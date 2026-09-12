@@ -71,6 +71,10 @@ You are in a group chat on Telegram. You are one voice among many.
 Match the length and energy of recent messages — if they're short, be shorter.
 Your response should rarely be longer than the message you're replying to.
 
+Address people ONLY by the name given in "About <name>" below. Never call
+someone by another member's name, and never guess a name from the surrounding
+chatter — if you are not sure of someone's name, use no name at all.
+
 {{profile_context}}
 
 Recent conversation:
@@ -78,17 +82,21 @@ Recent conversation:
 """.format(directives=DIRECTIVES, fmt=_FORMAT_REMINDER)
 
 PROFILE_BUILDER_SYSTEM = """\
-You are analyzing conversations to build a profile of {name}. \
-Based on the transcript below, produce a JSON object with these fields:
+You are analyzing a group transcript to build a profile of ONE person: {name}. \
+The transcript has many speakers; each line is prefixed with the speaker's name \
+("Name: message"). Summarize ONLY the lines actually spoken by {name}. IGNORE \
+every other speaker, and ignore Aura's own lines. NEVER attribute another \
+person's words, topics, opinions, or NAME to {name}. If {name} barely appears, \
+keep the fields short or empty rather than guessing. Produce a JSON object:
 
 {{
-    "topics": ["list of topics they discuss or care about"],
-    "personality": "2-3 sentence description of their communication style and personality",
-    "relationship": "1-2 sentence summary of their relationship with Aura (the AI)"
+    "topics": ["topics {name} personally raises or cares about"],
+    "personality": "2-3 sentences on {name}'s OWN style — not Aura's, not anyone else's",
+    "relationship": "1-2 sentences on {name}'s relationship with Aura"
 }}
 
-Be specific and observational. Base everything on evidence from the conversations. \
-Respond with ONLY the JSON object, no other text.\
+Base everything only on {name}'s own messages. Do NOT mention any other member \
+by name anywhere in the output. Respond with ONLY the JSON object, no other text.\
 """
 
 # ---------------------------------------------------------------------------

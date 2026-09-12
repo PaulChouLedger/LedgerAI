@@ -899,6 +899,12 @@ class Socialite:
 
             if not reputation_tracker.is_cold_group_eligible(chat_id):
                 continue
+            try:
+                import annoyance
+                if annoyance.suppressed(chat_id=chat_id):
+                    continue
+            except Exception:
+                pass
             if not _hourly_rate_ok():
                 break
 
@@ -1017,8 +1023,24 @@ class Socialite:
                 continue
             if not config.chat_allowed(chat_id):
                 continue
+            # Courtesy backoff: a room that has rebuffed her gets quiet, not
+            # another unprompted riff (2026-09-12).
+            try:
+                import annoyance
+                if annoyance.suppressed(chat_id=chat_id):
+                    continue
+            except Exception:
+                pass
 
             warmth = rep.get("warmth_level", "new")
+            # WARMTH GATE (2026-09-10): only riff UNPROMPTED where the room
+            # actually wants her — established/trusted groups. In a cold or
+            # merely "warming" room (e.g. CryptoKids, warmth "warming") an
+            # unbidden opinion about football or curry reads as spam and got
+            # her flagged by the owner. Reply-when-addressed still works
+            # everywhere; this gates only the unprompted lull-breaker.
+            if warmth not in ("established", "trusted"):
+                continue
             temp = get_temperature(chat_id)
             top_topics = reputation_tracker.get_top_topics(chat_id, n=5)
 
@@ -1246,6 +1268,11 @@ class Socialite:
             if rep.get("kicked") or rep.get("unreachable"):
                 continue
             if not config.chat_allowed(chat_id):
+                continue
+            # Same warmth gate as the lull-breaker: no unprompted polls into
+            # cold/warming rooms (2026-09-10).
+            if reputation_tracker.get_warmth_level(chat_id) not in (
+                    "established", "trusted"):
                 continue
             if _is_muted(chat_id):
                 continue

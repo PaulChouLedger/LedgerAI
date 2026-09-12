@@ -61,7 +61,30 @@ FEED = os.environ.get(
     os.path.join(os.path.dirname(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__)))), "data", "tg_feed.jsonl"))
 AREA31 = -1003025733750
+AURAVISION = -1002111119265          # "auravision | $ledger"
+#: ── BOTH ROOMS (2026-08-31) ──────────────────────────────────────────
+#: Owner: "use the acccumulated posts in the main aura vision channel."
+#: Area31 has 124 of his posts and auravision has 24 — and 24 is under
+#: MIN_CORPUS, deliberately, because a cadence fitted to two dozen
+#: messages sounds like two dozen messages. So the corpus is BOTH rooms:
+#: it is one man's voice either way, and dropping the Area31 half to
+#: honour the letter of the request would produce a worse model of him in
+#: the room he actually asked about.
+#:
+#: The auravision half also stops at 2026-04-09, when the bot lost access
+#: to that channel. It is 143 days stale and it cannot grow until the bot
+#: is a member again. Said out loud in the log every load, because a
+#: corpus quietly ageing out is indistinguishable from a fresh one.
+ROOMS = {AREA31: "Area31", AURAVISION: "auravision"}
 OWNER_IDS = {110875514, 5460850697}
+#: ── AND THE LEGACY ROWS HAVE NO user_id ──────────────────────────────
+#: April's feed writer did not record it, so his 24 auravision posts have
+#: user_id None and would be invisible to an id filter. They are matched
+#: on display name INSTEAD — but ONLY when the id is missing, never as an
+#: alternative to it. A row that carries an id must match the id, so a
+#: member who renames themselves "The Real Paul Chou" tomorrow cannot
+#: inject text into the corpus.
+OWNER_NAME = "the real paul chou"
 MIN_CORPUS = 25
 RELOAD_S = 3600           # the corpus grows; re-read hourly
 
@@ -85,11 +108,45 @@ FIRST_PERSON_PLURAL = re.compile(r"\b(we|we're|we've|our|ours|us)\b", re.I)
 
 _CACHE: dict = {"ts": 0.0, "posts": [], "prof": None}
 
+#: ── A LEADING QUOTE MARK DEFEATED THE OPENER FILTER (2026-08-31) ─────
+#: The very first message posted under this model went out as:
+#:
+#:     "anyone else think that movie endings are just a form of
+#:      emotional blackmail?"
+#:
+#: — wrapped in literal quotes, and using "anyone else think", which is
+#: IN BANNED_OPENERS. It got through because the check was
+#: `low.startswith(b)` and the string starts with a double quote, so no
+#: opener ever matched. One punctuation character disabled a content
+#: filter, silently, on the first live use.
+#:
+#: The lesson is the general one: NORMALISE BEFORE YOU MATCH. A filter
+#: that inspects raw model output is matching against whatever decoration
+#: the model chose to add that time. Everything below now runs on the
+#: cleaned string, and clean() is exported so the SEND path uses the same
+#: text the gate judged — otherwise the two disagree about what is being
+#: posted, which is how this got out in the first place.
+_WRAP = ' \t\r\n"“”‘’\'`*_'
+
+
+def clean(text: str) -> str:
+    """Strip the decoration a chat model adds around a one-liner."""
+    t = (text or "").strip()
+    #: repeatedly, because models produce  *"like this"*
+    for _ in range(4):
+        s = t.strip(_WRAP)
+        if s == t:
+            break
+        t = s
+    return " ".join(t.split())
+
 
 def _load() -> tuple[list[str], dict | None]:
     if time.time() - _CACHE["ts"] < RELOAD_S and _CACHE["prof"]:
         return _CACHE["posts"], _CACHE["prof"]
     posts: list[str] = []
+    per_room: dict = {AREA31: 0, AURAVISION: 0}
+    newest: dict = {AREA31: 0.0, AURAVISION: 0.0}
     try:
         with open(FEED) as f:
             for line in f:
@@ -100,10 +157,20 @@ def _load() -> tuple[list[str], dict | None]:
                     r = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                #: owner only, this channel only, before anything else
-                if (r.get("user_id") in OWNER_IDS
-                        and r.get("chat_id") == AREA31 and r.get("text")):
-                    posts.append(r["text"].strip())
+                #: owner only, known rooms only, before anything else
+                if r.get("chat_id") not in ROOMS or not r.get("text"):
+                    continue
+                uid = r.get("user_id")
+                if uid is None:
+                    #: legacy row — name is all there is. See OWNER_NAME.
+                    if str(r.get("name", "")).strip().lower() != OWNER_NAME:
+                        continue
+                elif uid not in OWNER_IDS:
+                    continue
+                posts.append(r["text"].strip())
+                per_room[r["chat_id"]] += 1
+                newest[r["chat_id"]] = max(newest[r["chat_id"]],
+                                           float(r.get("ts") or 0))
     except OSError as e:
         log.warning("aura_voice: cannot read %s (%s) — VOICE MODEL OFF, "
                     "falling back to the generic starter prompt", FEED, e)
@@ -130,6 +197,14 @@ def _load() -> tuple[list[str], dict | None]:
     log.info("aura_voice: %d owner posts; lowercase %.0f%%, median %d words, "
              "questions %.0f%%", n, 100 * prof["lower_start"],
              prof["words_median"], 100 * prof["question"])
+    #: PER ROOM AND HOW STALE — a corpus quietly ageing out looks exactly
+    #: like a fresh one from the totals alone, and the auravision half
+    #: cannot grow at all while the bot is not a member of that channel.
+    for cid, label in ROOMS.items():
+        age = ((time.time() - newest[cid]) / 86400) if newest[cid] else -1
+        log.info("aura_voice:   %-11s %3d posts, newest %.0f days old%s",
+                 label, per_room[cid], age,
+                 "  <-- FROZEN, bot is not in this chat" if age > 30 else "")
     return posts, prof
 
 
@@ -170,7 +245,10 @@ def off_voice(text: str) -> str | None:
     conversation context on the next lull. Refusing is always cheap.
     """
     posts, prof = _load()
-    t = (text or "").strip()
+    #: NORMALISE BEFORE MATCHING — see clean(). The first live message
+    #: under this model slipped a banned opener past the filter with a
+    #: single leading quote character.
+    t = clean(text)
     if not t:
         return None
     low = t.lower()
@@ -183,8 +261,22 @@ def off_voice(text: str) -> str | None:
     if not prof:
         return None
     for b in BANNED_OPENERS:
-        if low.startswith(b):
+        #: not just startswith: "so, does anyone actually..." is the same
+        #: filler with a hedge bolted on, and the model reaches for it the
+        #: moment the bare opener is refused
+        if low.startswith(b) or f" {b}" in low[:40]:
             return f"opener worn out in this channel: {b!r}"
+    #: ── QUESTION RATE (2026-08-31) ───────────────────────────────────
+    #: He ends on '?' 10% of the time and the old generator did 32%, so
+    #: question-shaped filler is a big part of what reads as a bot. This
+    #: does NOT ban questions — a lull breaker legitimately uses them —
+    #: it bans the GENERIC ones, which is what the opener list above is
+    #: for. What is refused here is the tell that survives both: a
+    #: question aimed at nobody, opening with a bare interrogative.
+    if t.rstrip().endswith("?") and re.match(
+            r"^(is|are|does|do|did|will|would|can|could|should|has|have|"
+            r"what|why|who|when|how)\b", low):
+        return "generic question, aimed at nobody"
     if len(t.split()) > prof["words_p90"] + 6:
         return "longer than he ever writes"
     if t[:1].isupper() and prof["lower_start"] > 0.5:

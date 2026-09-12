@@ -116,8 +116,16 @@ class ProfileCache:
                 parts.append(f"IMPORTANT — this user's response preference: {profile['response_style']}")
         return "\n".join(parts)
 
-    def update_message_count(self, user_id: int, display_name: str, username: str = "") -> None:
-        """Increment message count for a user and update Telegram metadata."""
+    def update_message_count(self, user_id: int, display_name: str,
+                             username: str = "", chat_id: int | None = None) -> None:
+        """Increment message count for a user and update Telegram metadata.
+
+        `chat_id` records WHERE we last saw them, added 2026-08-07. Profiles
+        carried no room, so the background refresher could not tell a member
+        of the pilot group from a stranger in a group we only observe — and
+        so it refreshed all 289 of them, one 72B call each. See
+        _maybe_refresh_profiles in bot.py for what that cost.
+        """
         key = str(user_id)
         if key not in self._profiles:
             self._profiles[key] = {
@@ -130,9 +138,12 @@ class ProfileCache:
                 "message_count": 0,
                 "first_seen": time.time(),
                 "last_seen": time.time(),
+                "last_chat_id": chat_id,
             }
         self._profiles[key]["message_count"] = self._profiles[key].get("message_count", 0) + 1
         self._profiles[key]["last_seen"] = time.time()
+        if chat_id is not None:
+            self._profiles[key]["last_chat_id"] = chat_id
         if display_name:
             self._profiles[key]["display_name"] = display_name
         if username:
@@ -165,7 +176,8 @@ class ProfileCache:
             return
 
         # Pull recent conversations for this user from memory
-        conversations = search_user_conversations(user_id, limit=30)
+        conversations = search_user_conversations(
+            user_id, limit=30, name=profile.get("display_name"))
         if not conversations:
             log.info("No conversations found for user %s, skipping refresh", user_id)
             return
@@ -418,7 +430,8 @@ def search_relevant_memory(query: str, k: int = 5, exclude_dms: bool = False) ->
     return []
 
 
-def search_user_conversations(user_id: int, limit: int = 20) -> list[dict]:
+def search_user_conversations(user_id: int, limit: int = 20,
+                              name: str | None = None) -> list[dict]:
     """Get recent conversations for a specific user.
 
     The memory container doesn't support server-side metadata filtering,
@@ -438,7 +451,17 @@ def search_user_conversations(user_id: int, limit: int = 20) -> list[dict]:
         filtered = []
         for c in all_convos:
             meta = c.get("metadata", {})
-            if meta.get("user_id") == user_str or meta.get("platform") == "telegram":
+            text = c.get("text", "")
+            # SCOPE TO THE ACTUAL USER. The old `or platform == "telegram"`
+            # clause pulled EVERY telegram message from EVERYONE into this
+            # "per-user" transcript, so the profile summariser wrote other
+            # members' names (and Aura's own lines) into one person's record.
+            # That is the 2026-09-08 Area31 name-confusion bug: Dante summarised
+            # as "Cody", a phantom "Toni" glued onto Miko. Match this user's id,
+            # or — when a record carries no user_id — the stored "Name: ..."
+            # prefix that store_observation/store_interaction write.
+            if meta.get("user_id") == user_str or (
+                    name and text.startswith(f"{name}:")):
                 filtered.append(c)
             if len(filtered) >= limit:
                 break

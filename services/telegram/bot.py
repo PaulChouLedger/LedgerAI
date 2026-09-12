@@ -1052,9 +1052,13 @@ async def cmd_aurastop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     _muted_chats[chat_id] = time.time() + duration
     _save_muted()
-    gevents.negative(chat_id,
-                     update.effective_user.id if update.effective_user
-                     else None, "mute")
+    _stop_uid = update.effective_user.id if update.effective_user else None
+    gevents.negative(chat_id, _stop_uid, "mute")
+    try:
+        import annoyance
+        annoyance.note_negative(chat_id=chat_id, user_id=_stop_uid, kind="mute")
+    except Exception:
+        pass
     log.info("Muted in chat %d for %s (%.0fs)", chat_id, human, duration)
     await update.message.reply_text(f"Got it. I'll be quiet for {human}. Use /aurastart when you want me back.")
 
@@ -2237,6 +2241,11 @@ async def _handle_group(msg, chat_id, user_id, display_name, text, chat_type) ->
         if is_reply_to_bot:
             reputation_tracker.record_engagement(chat_id, "reply")
             analytics.track_event("reply_to_aura", chat_id=chat_id, user_id=user_id)
+            try:
+                import annoyance
+                annoyance.note_positive(chat_id=chat_id, user_id=user_id)
+            except Exception:
+                pass
             # Engagement metrics: attribute the reply to the message that
             # earned it (type/topic come from the sent-message index)
             metrics.record_reply(
@@ -2291,10 +2300,32 @@ async def _handle_group(msg, chat_id, user_id, display_name, text, chat_type) ->
             log.info("Complaint (%s) from %s recorded but NOT escalated — "
                      "not aimed at her (%s). Still talking.",
                      _complaint_cat, display_name, _complaint.strength)
-        elif config.ASK_BEFORE_QUIET:
-            await _ask_owner_to_go_quiet(
-                msg, chat_id, display_name, text, _aura_last or "",
-                _complaint_cat)
+        else:
+            # Policy 2026-09-12 (owner: leash off + "be apologetic but still
+            # dignified and do exponential backoff of that user and/or group").
+            # She no longer asks the owner for permission to go quiet — she
+            # apologizes once, dignified, and exponentially backs off her
+            # PROACTIVE contact with this person and this room. Reactive replies
+            # keep working; the backoff only silences self-initiated outreach.
+            try:
+                import annoyance
+                _res = annoyance.note_negative(
+                    chat_id=chat_id, user_id=user_id, kind="complaint")
+                if _res.get("owes_apology"):
+                    try:
+                        await msg.reply_text(annoyance.apology_text(user_id))
+                    except Exception:
+                        pass
+                log.info("Actionable complaint from %s — apologized, backing "
+                         "off %.1fh (%s).", display_name,
+                         _res.get("cooldown_h", 0), _complaint_cat)
+            except Exception as _e:
+                log.warning("annoyance backoff failed, falling back to "
+                            "ask-owner: %s", _e)
+                if config.ASK_BEFORE_QUIET:
+                    await _ask_owner_to_go_quiet(
+                        msg, chat_id, display_name, text, _aura_last or "",
+                        _complaint_cat)
 
     # Track feedback on cold group test posts
     _is_neg = any(re.search(p, text.lower()) for p in NEGATIVE_PHRASES)
@@ -2566,7 +2597,11 @@ async def _handle_group(msg, chat_id, user_id, display_name, text, chat_type) ->
         if rag_ctx:
             system = system + "\n\n" + rag_ctx
     elif _rag_keywords.search(text):
-        rag_ctx = rag_context_for(text, k=5)
+        # Wall off the news firehose and raw TG chat dumps the same way the
+        # project branch does. Without this, world-news chunks (and a fuzzy
+        # name match like miko->"Milky Way") leaked into casual replies and
+        # confused the room — Area31, 2026-09-09.
+        rag_ctx = rag_context_for(text, k=5, exclude_prefixes=("news_", "tg_"))
         if rag_ctx:
             system = system + "\n\n" + rag_ctx
     # Knowledge-edge handling for everything else: entity-triggered
@@ -3181,6 +3216,11 @@ async def handle_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE)
         gevents.log_event("group_remove", chat_id=chat_id)
         # A removal is the loudest negative signal a group can send.
         gevents.negative(chat_id, None, "removed")
+        try:
+            import annoyance
+            annoyance.note_negative(chat_id=chat_id, kind="removed")
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -3208,6 +3248,19 @@ async def handle_message_reaction(update: Update,
         if emojis:  # removal of a reaction arrives as empty new_reaction
             gevents.log_event("reaction", chat_id=mr.chat.id, user_id=uid,
                               emoji=emojis, on_message_id=mr.message_id)
+            # Courtesy backoff: negative emoji on her message = mild rebuff;
+            # positive emoji sheds backoff. (2026-09-12)
+            try:
+                import annoyance
+                _NEG = {"👎", "🤮", "💩", "🤡", "🤬", "😡", "🖕"}
+                _POS = {"👍", "❤", "❤️", "🔥", "🥰", "👏", "😁", "🎉", "🤩", "😍", "💯"}
+                if any(e in _NEG for e in emojis):
+                    annoyance.note_negative(chat_id=mr.chat.id, user_id=uid,
+                                            kind="reaction")
+                elif any(e in _POS for e in emojis):
+                    annoyance.note_positive(chat_id=mr.chat.id, user_id=uid)
+            except Exception:
+                pass
     except Exception as e:                                    # noqa: BLE001
         log.warning("reaction handling failed: %s", e)
 

@@ -170,6 +170,16 @@ class DMStrategy:
         if time.time() - last_dm < PROACTIVE_DM_COOLDOWN_PER_USER_S:
             return False
 
+        # Courtesy backoff (2026-09-12): if this user has rebuffed her, hold off
+        # proactive contact for the exponential window. Reactive replies never
+        # pass through here, so a direct DM is still always answered.
+        try:
+            import annoyance
+            if annoyance.suppressed(user_id=user_id):
+                return False
+        except Exception:
+            pass
+
         return True
 
     def mark_blocked(self, user_id: int) -> None:
