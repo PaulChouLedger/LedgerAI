@@ -82,7 +82,7 @@ from persona import (
 from token_intel import token_intel
 from feedback import feedback_engine
 from referral_rewards import referral_tracker
-from moderation import moderator
+from moderation import moderator, SEVERITY_AUTO_ACTION
 from reputation import reputation_tracker
 from social_graph import social_graph
 from rag import rag_context_for, sync_feed_to_rag
@@ -659,6 +659,19 @@ async def _send_human(
 
     Returns the text that was actually delivered (may be partial if interrupted).
     """
+    # Viral instrumentation (2026-09-20): score every outgoing message for
+    # forward-worthiness and log it, so growth_report can correlate shareability
+    # with the forwards/reactions it actually earns — measure before amplifying,
+    # never ramp volume. Fully guarded: scoring must never block a send.
+    try:
+        import shareability as _share
+        import virality as _vir
+        _vir.record_engagement("shareability", chat_id, type="score",
+                               text=response_text[:200],
+                               score=round(_share.score(response_text), 3))
+    except Exception:
+        pass
+
     chunks = _split_into_chunks(response_text)
     sent_ts = time.time()
     sent_chunks: list[str] = []
@@ -1285,6 +1298,20 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             pass
         with open(_feed, 'a') as _f:
             _f.write(_json.dumps(_entry) + '\n')
+        # Viral instrumentation (2026-09-20): a forward is the #1 organic-reach
+        # signal and was never recorded. Log it (and whether it was OUR message
+        # being forwarded) so we can see what actually spreads. Fully guarded.
+        try:
+            import virality as _vir
+            _fs = _vir.forward_signal(msg)
+            if _fs is not None:
+                _vir.record_engagement(
+                    "forward", chat_id,
+                    message_id=getattr(msg, 'message_id', None), type="forward",
+                    from_bot=_fs["from_bot"], origin=_fs["origin"],
+                    orig_message_id=_fs["orig_message_id"])
+        except Exception:
+            pass
         # Persistent DM history (never rotates)
         if chat_type == "private":
             _dm_log = _Path(__file__).parent.parent.parent / 'data' / 'telegram' / 'dm_history.jsonl'
@@ -1519,7 +1546,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         # In groups, respond if they @mention the bot OR say "aura"
         _bot_user = config.BOT_USERNAME.lower() if config.BOT_USERNAME else ""
         _mentions_bot = (_bot_user and _bot_user in text.lower()) or bool(re.search(r'\baura\b', text, re.IGNORECASE))
-        if chat_type == "private" or _mentions_bot:
+        # Briefs are DM-derived (relationship summary, personality notes, private
+        # conversations). NEVER assemble one in a group — that leaks a person's
+        # private profile into the room. Private chat ONLY; in a group, fall through
+        # to the normal group-safe reply path. (Fix 2026-09-17, CoS: in-group
+        # /brief privacy leak found by the Night Watch audit.)
+        if chat_type == "private":
             await _handle_brief(msg, chat_id, user_id, display_name)
             return
 
@@ -2046,6 +2078,33 @@ async def _execute_moderation(msg, chat_id, user_id, display_name, result) -> No
     # and a stale warn ledger counting toward ban thresholds. Until a human
     # reviews that state, moderation observes out loud and acts not at all.
     if config.MODERATION_LOG_ONLY:
+        # Narrow real-enforcement exception (default OFF): delete — and ONLY
+        # delete — the single message on the highest-confidence, context-free
+        # invite-spam (the 0.9 "t.me/+" regexes). No warn/mute/ban, no ledger
+        # write, no LLM judge. Immune users (owner/admins) never reach here:
+        # moderator.evaluate() returns action="none" for them upstream.
+        # We restrict to the delete/warn_delete tier so a stale-ledger
+        # escalation to mute/ban stays log-only and untouched.
+        if (
+            config.MOD_DELETE_INVITE_SPAM
+            and result.category == "invite_spam"
+            and result.severity >= SEVERITY_AUTO_ACTION
+            and result.action in ("delete", "warn_delete")
+        ):
+            try:
+                await msg.delete()
+                log.warning(
+                    "MOD (delete-only ENFORCED) invite_spam in %d for %s (%d): %s",
+                    chat_id, display_name, user_id, result.reason,
+                )
+                analytics.track_event(
+                    "moderation_deleted", chat_id=chat_id, user_id=user_id,
+                    details=f"invite_spam delete-only: {result.reason}",
+                )
+            except Exception as e:
+                # Fail safe: a delete failure must never crash the handler.
+                log.warning("Delete-only invite-spam delete failed: %s", e)
+            return
         log.warning(
             "MOD (log-only, NOT executed) %s in %d for %s (%d): %s",
             result.action, chat_id, display_name, user_id, result.reason,
