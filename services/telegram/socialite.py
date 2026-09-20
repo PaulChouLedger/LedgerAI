@@ -33,12 +33,13 @@ from analytics import analytics
 from network_expansion import network_expansion
 from persona import (
     DM_PROACTIVE_SYSTEM, GROUP_STARTER_SYSTEM, COLD_GROUP_ENTRY_SYSTEM,
-    EXPANSION_DM_CULTIVATION_SYSTEM, ADVOCATE_ASK_SYSTEM,
+    EXPANSION_DM_CULTIVATION_SYSTEM, ADVOCATE_ASK_SYSTEM, WARM_ASK_SYSTEM,
     MILESTONE_50_INJECTION, MILESTONE_100_INJECTION,
 )
 from token_intel import token_intel
 from reputation import reputation_tracker
 from social_graph import social_graph
+import room_welcome
 from metrics import metrics
 
 log = logging.getLogger(__name__)
@@ -471,9 +472,40 @@ class Socialite:
                     f"conversations and wondering where else those discussions are happening. "
                 )
 
-            prompt += "Let the idea of introducing you form naturally in their mind."
+            # WARM-TIER EXPLICIT ASK (2026-09-18). This is the warmest tier and
+            # the ONLY place a direct ask is permitted. Gated hard behind
+            # AURA_WARM_ASK (config.WARM_ASK, default OFF): when off, the pure
+            # "never ask, make them want it" seeding below is unchanged. When on,
+            # the ask still rides every existing rail — can_dm_user() above
+            # already enforced the per-user cooldown, PROACTIVE_DM daily cap and
+            # annoyance backoff — plus two extra guards here: never the owner,
+            # and never into a cooling/at_risk shared room (room_welcome). Every
+            # colder tier keeps pure seeding regardless of this flag.
+            use_warm_ask = False
+            if config.WARM_ASK and user_id not in config.OWNER_USER_IDS:
+                room_cooling = any(
+                    room_welcome.suppress_proactive(int(gid))
+                    for gid in shared_groups
+                )
+                if room_cooling:
+                    log.info(
+                        "warm_ask suppressed for %s (%d): a shared room is "
+                        "cooling/at_risk", name, user_id,
+                    )
+                else:
+                    use_warm_ask = True
 
-            system = ADVOCATE_ASK_SYSTEM.format(
+            if use_warm_ask:
+                prompt += (
+                    "Because you have real, established rapport, make ONE clear, "
+                    "low-pressure ask: warmly offer to join a community they run, "
+                    "or propose a single concrete next step, and explicitly leave "
+                    "them an easy out. Ask only once — a 'no' is a fine outcome."
+                )
+            else:
+                prompt += "Let the idea of introducing you form naturally in their mind."
+
+            system = (WARM_ASK_SYSTEM if use_warm_ask else ADVOCATE_ASK_SYSTEM).format(
                 name=name,
                 profile_context=f"About {name}: {profile_summary}" if profile_summary else "",
             )
@@ -491,13 +523,14 @@ class Socialite:
                     dm_strategy._state.setdefault("advocate_ask_cooldowns", {})[str(user_id)] = time.time()
                     dm_strategy._save_state()
 
+                    ask_mode = "warm_ask" if use_warm_ask else "soft_seed"
                     analytics.track_event(
                         "advocate_intro", user_id=user_id,
-                        details=f"name={name}, topics={topic_str[:60]}",
+                        details=f"mode={ask_mode}, name={name}, topics={topic_str[:60]}",
                     )
                     log.info(
-                        "Sent contextual intro DM to %s (%d), topics=%s",
-                        name, user_id, topic_str[:40],
+                        "Sent %s intro DM to %s (%d), topics=%s",
+                        ask_mode, name, user_id, topic_str[:40],
                     )
                 except Exception as e:
                     _mark_blocked_if_forbidden(user_id, e)
@@ -1032,6 +1065,15 @@ class Socialite:
             except Exception:
                 pass
 
+            # ROOM-WELCOME GUARD (2026-09-17): a proactive riff is always
+            # optional, so a cooling OR at_risk room gets silence, not another
+            # unprompted opinion. This is the send-type (lull breaker) that
+            # drove the removals. Reversible via AURA_ROOM_WELCOME_GUARD.
+            if room_welcome.suppress_proactive(chat_id):
+                log.info("Lull breaker SKIPPED for %s: room %s",
+                         chat_id, room_welcome.welcome_state(chat_id))
+                continue
+
             warmth = rep.get("warmth_level", "new")
             # WARMTH GATE (2026-09-10): only riff UNPROMPTED where the room
             # actually wants her — established/trusted groups. In a cold or
@@ -1117,8 +1159,14 @@ class Socialite:
 
             system = GROUP_STARTER_SYSTEM
 
+            # AMPLIFY (2026-09-20): best-of-2 shareability for this PROACTIVE
+            # starter — base vs a shareable-nudged variant, keep the higher score
+            # (never worse). Only proactive content; replies are untouched. The
+            # looks_fabricated gate below still runs on the chosen text. AURA_AMPLIFY=0
+            # falls straight back to the single base draft.
+            import amplify
             response = await asyncio.get_event_loop().run_in_executor(
-                None, llm_call, starter_prompt, system
+                None, amplify.amplified_starter, starter_prompt, system, llm_call
             )
 
             # LAST GATE BEFORE THE GROUP SEES IT. A lull breaker is an
@@ -1273,6 +1321,10 @@ class Socialite:
             # cold/warming rooms (2026-09-10).
             if reputation_tracker.get_warmth_level(chat_id) not in (
                     "established", "trusted"):
+                continue
+            # ROOM-WELCOME GUARD (2026-09-17): an unprompted poll is proactive
+            # too — skip cooling/at_risk rooms. Reversible via the env flag.
+            if room_welcome.suppress_proactive(chat_id):
                 continue
             if _is_muted(chat_id):
                 continue

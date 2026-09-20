@@ -122,8 +122,12 @@ PROACTIVE_DM_FOLLOWUP_DELAY_MIN_S = 1800    # 30 min min after group exchange
 PROACTIVE_DM_FOLLOWUP_DELAY_MAX_S = 7200    # 2 hours max after group exchange
 
 # Content engine — measured interjections
-GROUP_LULL_THRESHOLD_S = 2400                # 40 min of silence = lull
-GROUP_PROACTIVE_COOLDOWN_S = 7200            # 2 hours between proactive group messages
+# CHURN BACKOFF (2026-09-17): lull-breakers were the biggest send-type at ~5%
+# yield and drove the removals (12/23 groups kicked). Cadence cut hard: require
+# a deeper lull before riffing, and far longer between riffs. Old values kept in
+# comments for the revert. content_engine.check_lull adds 0-50% jitter on top.
+GROUP_LULL_THRESHOLD_S = 5400                # was 2400 (40m) -> 90m of silence = lull
+GROUP_PROACTIVE_COOLDOWN_S = 21600           # was 7200 (2h) -> 6h between proactive group messages
 
 # Onboarding phases — aggressive: get in the conversation fast
 ONBOARDING_SILENT_PHASE_S = 900              # 15 min: only direct mentions
@@ -203,9 +207,27 @@ ADVOCATE_ASK_COOLDOWN_S = 172800            # 2 days between asks to same advoca
 ADVOCATE_ASK_MIN_INTERACTIONS = 15          # min total interactions before asking
 ADVOCATE_ASK_MIN_DMS = 2                    # must have DM'd us at least 2 times
 
+# Warm-tier explicit ask (2026-09-18). At the WARMEST tier ONLY — the advocate
+# ask, which already assumes established rapport — allow ONE dignified,
+# low-pressure explicit ask (offer to join a group they run / a clear next step)
+# instead of the pure "never ask, make them want it" seeding. The moonshot
+# conversion sim measured warm_ask beating seed-only (conversion 0.34; annoyance
+# 0.19, within tolerance). OFF by default: shipping this changes NOTHING until
+# AURA_WARM_ASK=1. Every colder tier (network-expansion warm/value_demo/seed/
+# nurture, admin-cultivation) keeps pure seeding regardless of this flag. When
+# ON it still rides every existing rail — per-user cooldown, PROACTIVE_DM caps,
+# annoyance backoff (all via dm_strategy.can_dm_user) and the room_welcome
+# cooling/at_risk guard — and never targets the owner. Reversible with no code
+# change: set AURA_WARM_ASK=0.
+WARM_ASK = os.environ.get("AURA_WARM_ASK", "0") == "1"
+
 # Viral/shareable content
 SHAREABLE_INJECTION_PROBABILITY = 0.30      # 30% of group responses get "make it shareable" prompt
 CROSS_POLLINATE_PROBABILITY = 0.25          # 25% chance to reference other group discussions
+# Best-of-N shareability amplification for PROACTIVE starters only (2026-09-20,
+# "amplify — the obvious move"). Picks the higher-scoring of base vs shareable-nudged
+# draft; never worse, never touches replies. Reversible: AURA_AMPLIFY=0. See amplify.py.
+AMPLIFY = os.environ.get("AURA_AMPLIFY", "1") == "1"
 
 # ---------------------------------------------------------------------------
 # Token awareness (organic $LEDGER integration)
@@ -236,8 +258,8 @@ REFERRAL_TIERS = {
 SHILL_PATTERNS = [
     r'\b(?:NFA|DYOR|not financial advice)\b',
     r'\bto the moon\b',
-    r'\b\d+x\b',                          # "100x", "10x"
-    r'\byou should (?:buy|invest|get)\b',
+    r'\b\d{3,}x\b|\b\d+x\b(?=\s+(?:gains?|returns?|profits?|pump|moon))',  # "100x", "50x gains" — not "4x speedup"
+    r'\byou should (?:buy|invest)\b',
     r'\b(?:gem|moonshot|diamond hands?)\b',
     r'\b(?:going to explode|pump|ape in)\b',
     r'\bearly (?:bird|adopter)s? get\b',
@@ -280,6 +302,17 @@ OWNER_USER_ID = 110875514  # legacy name; moderation immunity still reads it
 #: was live for months with the LLM judge failing open and a stale warn
 #: ledger; nobody should be banned by that state until a human has read it.
 MODERATION_LOG_ONLY = os.environ.get("AURA_MODERATION_LOG_ONLY", "1") == "1"
+
+#: First real-enforcement exception carved out of LOG_ONLY (default OFF).
+#: When "1", _execute_moderation DELETES — and only deletes — a single
+#: message that matched the highest-confidence, context-free invite-spam
+#: regexes (the 0.9 "t.me/+" patterns in moderation.py). NOTHING else: no
+#: warn, no mute, no ban, no warn-ledger write, no LLM judge (these patterns
+#: are pure regex). Owner/admin immunity still applies — immune users never
+#: reach _execute_moderation (moderation.py:_is_immune, checked in evaluate).
+#: Every other category/action stays log-only. Shipping this changes nothing
+#: until someone sets AURA_MOD_DELETE_INVITE_SPAM=1.
+MOD_DELETE_INVITE_SPAM = os.environ.get("AURA_MOD_DELETE_INVITE_SPAM", "0") == "1"
 
 
 #: ── RUNTIME WIDENING (2026-08-14) ──────────────────────────────────────
