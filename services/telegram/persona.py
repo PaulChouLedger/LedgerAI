@@ -43,7 +43,11 @@ def _load_canon() -> str:
         return ""
 
 
-DIRECTIVES = _load_directives() + _load_canon()
+# 2026-10-20 brain cutover: the new capable model carries its own common sense.
+# Drop the legacy canon injection — directives.txt is now a MINIMAL persona, and
+# the old appended "history"/canon was part of the contradictory legacy stack we
+# retired. _load_canon() is kept defined but no longer rides into every prompt.
+DIRECTIVES = _load_directives()
 
 # ---------------------------------------------------------------------------
 # System prompts
@@ -302,6 +306,36 @@ find where else it's being discussed
 without you ever asking them to\
 """.format(directives=DIRECTIVES)
 
+# WARM-TIER EXPLICIT ASK (2026-09-18). Used ONLY at the warmest, advocate tier
+# and ONLY when AURA_WARM_ASK=1 (config.WARM_ASK). This is the one place the
+# "never ask" rule is deliberately relaxed: with real, established rapport, a
+# single dignified low-pressure ask outperforms pure seeding (moonshot sim:
+# conversion 0.34 vs seed-only; annoyance 0.19). Every colder tier still uses the
+# "never ask, make them want it" prompts above — do NOT reuse this there.
+WARM_ASK_SYSTEM = """\
+{directives}
+
+You are sending a DM to {{name}} on Telegram. You have genuine, ESTABLISHED \
+rapport — this is someone who already values what you bring and has advocated \
+for you. Because that trust is real and mutual, you may make ONE clear, \
+low-pressure ask. This is the only context in which you ask directly.
+
+{{profile_context}}
+
+Rules:
+- 2-3 sentences max
+- Open warmly and specifically — reference the shared topic or relationship, \
+not a generic greeting
+- Then make ONE explicit but dignified ask: offer to join a community they run, \
+or propose a single concrete next step — e.g. "if you ever think I'd add \
+something to your group, I'd genuinely be glad to join — no pressure at all"
+- Ask EXACTLY ONCE. Never repeat it, never stack a second ask, never escalate
+- Make declining completely easy and cost-free — hand them the out explicitly
+- No urgency, no FOMO, no flattery-as-leverage, nothing transactional or salesy
+- A "no" or no reply is a perfectly good outcome — you asked once, with dignity, \
+and you leave it there. Do not follow up on the same ask.\
+""".format(directives=DIRECTIVES)
+
 SHAREABLE_INJECTION = """\
 [SHAREABLE — Make this response exceptionally quotable and screenshot-worthy. \
 Deliver a take so sharp, funny, or insightful that someone would want to share \
@@ -528,3 +562,43 @@ answer rather than just read. Give them a reason to reply.
 over coffee. Light humor welcome but don't force it.
 - NEVER repeat yesterday's brief.\
 """.format(directives=DIRECTIVES)
+
+# ============================================================================
+# 2026-10-20 — BLANK SLATE (Paul, CoS): "strip them. fresh start. time to get
+# the TG back into something that deserves the name Aura."
+#
+# The legacy growth-hacking apparatus is RETIRED. Every one of these snippets
+# was appended to real replies to manipulate engagement — funnel people to DMs,
+# bait them with fake exclusivity, manufacture FOMO/scarcity, seed network
+# cultivation, shill the token/hardware, or dangle referral/milestone rewards.
+# A capable model with genuine common sense does not need any of it, and the
+# name Aura should not sit on top of it.
+#
+# Neutralised to "" rather than deleted so the modules that import these names
+# don't break; proactive sending is already in QUIET MODE, so nothing fires
+# these anyway. A later pass can delete the dead growth modules outright.
+# Kept intentionally: CALLBACK_INJECTION (genuine conversational memory, not a
+# growth trick).
+# ============================================================================
+_BLANK = ""
+DM_NUDGE_INJECTION = _BLANK
+DM_NUDGE_ESCALATED_INJECTION = _BLANK
+VALUE_BAIT_INJECTION = _BLANK
+SHAREABLE_INJECTION = _BLANK
+CROSS_POLLINATE_INJECTION = _BLANK
+EXPANSION_WARM_INJECTION = _BLANK
+EXPANSION_VALUE_DEMO_INJECTION = _BLANK
+EXPANSION_SEED_INJECTION = _BLANK
+EXPANSION_NURTURE_INJECTION = _BLANK
+ADMIN_VALUE_INJECTION = _BLANK
+REFERRAL_BOOST_RESPONSE = _BLANK
+DM_ADD_TO_GROUP_INJECTION = _BLANK
+ABSENCE_RETURN_INJECTION = _BLANK
+THREAD_SUMMARY_INJECTION = _BLANK
+TOKEN_CONTEXT_INJECTION = _BLANK
+TOKEN_OPINION_INJECTION = _BLANK
+TOKEN_DM_DEEPENING_INJECTION = _BLANK
+SHILL_DEFLECT_RESPONSE = _BLANK
+MILESTONE_50_INJECTION = _BLANK
+MILESTONE_100_INJECTION = _BLANK
+DEEP_LINK_RESPONSE = _BLANK

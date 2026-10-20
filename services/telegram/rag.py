@@ -108,7 +108,7 @@ def format_context(results: list[dict], max_chars: int = 2000) -> str:
     return "RELEVANT KNOWLEDGE:\n" + "\n---\n".join(lines)
 
 
-def rag_context_for(query: str, k: int = 5, max_chars: int = 3000,
+def rag_context_for(query: str, k: int = 12, max_chars: int = 10000,
                     threshold: float = 0.15,
                     exclude_prefixes: tuple = (),
                     pin_docs: tuple = ()) -> str:

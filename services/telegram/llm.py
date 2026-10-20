@@ -68,7 +68,7 @@ from config import LLM_ENDPOINT, LLM_MAX_TOKENS, LLM_TIMEOUT
 
 log = logging.getLogger(__name__)
 
-OLLAMA_URL = os.environ.get("AURA_OLLAMA_URL", "http://localhost:11434")
+OLLAMA_URL = os.environ.get("AURA_OLLAMA_URL", "http://127.0.0.1:11502")  # moderation-only bot -> dedicated fast 7B, off the council-saturated 72B on :11500 (Paul 2026-09-28 CoS)
 
 #: What she'd LIKE to speak with. Not a requirement -- see _resolve_model.
 #: AURA_OLLAMA_MODEL still wins if it is set AND installed. Kept accurate so
@@ -81,7 +81,7 @@ OLLAMA_URL = os.environ.get("AURA_OLLAMA_URL", "http://localhost:11434")
 #: it is two processes evicting 55 GB from each other. See ollama_policy.py.
 #: The resolution logic below is unchanged and still the safety net: the
 #: policy states a PREFERENCE, this box's /api/tags still has the last word.
-OLLAMA_MODEL = os.environ.get("AURA_OLLAMA_MODEL", OP.MODEL)
+OLLAMA_MODEL = os.environ.get("AURA_OLLAMA_MODEL", "qwen3:32b")  # 2026-10-20: INTERIM. GLM-Air Q4 is highest quality but only ~13 tok/s (106B spills to CPU) — too slow for a live bot. Running fast qwen3:32b (35-68 tok/s, 93.3%) until the GLM-Air **Q3** quant (fits fully on GPU -> fast) finishes downloading + benches clean, then promote that. AURA_OLLAMA_MODEL still overrides.
 
 #: substrings that mark a model as not-for-conversation. An embedder answers
 #: every chat request with an error, which reads downstream as silence.
@@ -178,23 +178,32 @@ def _try_ollama(prompt: str, system_prompt: str, max_tokens: int,
                       "that file; this process is on a local copy and the "
                       "two can now drift apart into a 55 GB eviction loop "
                       "with nothing in either log marked wrong.", OP.PATH)
+        _body = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": prompt},
+            ],
+            "options": {
+                "num_predict": max(64, int(max_tokens)),
+                "temperature": 0.85,
+                "repeat_penalty": 1.1,
+                "num_ctx": pol["num_ctx"],
+            },
+            "keep_alive": pol["keep_alive"],
+            "stream": False,
+        }
+        #: THINKING OFF for hybrid reasoners (2026-10-20). qwen3 defaults to a
+        #: <think> pass that, at chat num_predict, eats the whole budget and
+        #: returns an EMPTY answer (verified: think=false -> 2s coherent reply;
+        #: thinking on -> blank). This is a conversational bot, not a solver.
+        #: Guarded by name so a non-thinking model never gets a flag it rejects.
+        if any(t in (model or "").lower()
+               for t in ("qwen3", "glm", "deepseek-r1", "-r1", "qwq", "think")):
+            _body["think"] = False
         resp = requests.post(
             f"{OLLAMA_URL}/api/chat",
-            json={
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": prompt},
-                ],
-                "options": {
-                    "num_predict": max(64, int(max_tokens)),
-                    "temperature": 0.85,
-                    "repeat_penalty": 1.1,
-                    "num_ctx": pol["num_ctx"],
-                },
-                "keep_alive": pol["keep_alive"],
-                "stream": False,
-            },
+            json=_body,
             timeout=LLM_TIMEOUT,
         )
         if resp.status_code != 200:
@@ -246,6 +255,60 @@ def _try_farsight(prompt: str, system_prompt: str, max_tokens: int) -> str | Non
         return None
 
 
+# ── STYLE SANITISER: kill the "Imagine … whispering" tic (2026-10-20) ────────
+#: The 72B opens replies with 'Imagine a puck whispering, "…"'. Community
+#: members asked her to stop IN-CHANNEL ("Aura stop! No more Imagine bla bla";
+#: "Stop with « imagine »"); she replied "straightforward from now on" and did
+#: it again the very next message. A style the model ignores when ASKED is
+#: enforced here instead (canon: a style you only ask for is a style you do not
+#: get). Regenerate once with a hard rule, then deterministically strip.
+import re as _re
+
+_IMAGINE_OPEN = _re.compile(r'^\s*[*_>#\-\s]*imagine\b', _re.I)
+_WHISPER = _re.compile(
+    r'\bimagine\s+(?:a|an|the)\b[^"“”„«]{0,80}?'
+    r'\bwhisper(?:ing|s)?\b', _re.I)
+_OQ = '"“„«‹'
+_CQ = '"”»›'
+
+def _has_imagine_tic(t):
+    return bool(t) and bool(_IMAGINE_OPEN.match(t) or _WHISPER.search(t))
+
+def _strip_imagine(t):
+    # 'Imagine a <X> whispering, "<real answer>" <trailing>' -> inner + trailing
+    m = _re.match(r'^\s*imagine\b.*?\bwhisper(?:ing|s)?\b[,:]?\s*['
+                  + _OQ + r'](.+?)[' + _CQ + r'](.*)$', t, _re.I | _re.S)
+    if m:
+        inner = (m.group(1).strip()
+                 + ((" " + m.group(2).strip()) if m.group(2).strip() else "")).strip()
+        if inner:
+            return inner
+    # 'Imagine <clause>. <rest>' -> rest
+    m2 = _re.match(r'^\s*imagine\b[^.!?]*[.!?]+\s*(.+)$', t, _re.I | _re.S)
+    if m2 and m2.group(1).strip():
+        return m2.group(1).strip()
+    # bare leading 'Imagine,' -> drop it
+    return _re.sub(r'^\s*imagine[,:]?\s*', '', t, flags=_re.I).strip() or t
+
+_HARD_STYLE = (
+    "\n\nHARD STYLE RULE (non-negotiable): Answer directly and plainly, as "
+    "yourself. Do NOT begin with the word 'Imagine'. Never use a storybook or "
+    "'<something> whispering, \"...\"' framing. People in the channel have "
+    "explicitly asked you to stop doing this.")
+
+def _destyle(result, prompt, system_prompt, max_tokens):
+    """Enforce the no-'Imagine'/no-whisper rule on a generated reply."""
+    if not _has_imagine_tic(result):
+        return result
+    log.warning("STYLE: 'imagine/whisper' tic detected -- regenerating once")
+    retry = (_try_ollama(prompt, system_prompt + _HARD_STYLE, max_tokens)
+             or _try_farsight(prompt, system_prompt + _HARD_STYLE, max_tokens))
+    if retry and not _has_imagine_tic(retry):
+        return retry
+    log.warning("STYLE: tic persisted after retry -- stripping opener")
+    return _strip_imagine(retry or result)
+
+
 def llm_call(
     prompt: str,
     system_prompt: str,
@@ -266,7 +329,7 @@ def llm_call(
             log.warning("LLM recovered after %d consecutive failures",
                         _consecutive_failures)
         _consecutive_failures = 0
-        return result
+        return _destyle(result, prompt, system_prompt, max_tokens)
 
     _consecutive_failures += 1
     if _consecutive_failures == 1 or _consecutive_failures % 50 == 0:
