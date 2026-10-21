@@ -66,6 +66,25 @@ import requests
 import ollama_policy as OP
 from config import LLM_ENDPOINT, LLM_MAX_TOKENS, LLM_TIMEOUT
 
+# Prometheus Bus (P4): feed TG exchanges into the unified memory, fire-and-forget.
+import threading as _threading
+_PROM_TOKEN = ""
+try:
+    _pbf = os.path.expanduser("~/.prometheus_bus")
+    if os.path.exists(_pbf): _PROM_TOKEN = open(_pbf).read().strip()
+except Exception:
+    _PROM_TOKEN = ""
+def _prometheus_log(q, a):
+    if not _PROM_TOKEN: return
+    def _p():
+        try:
+            requests.post("http://127.0.0.1:8096/event",
+                json={"channel": "telegram", "q": (q or "")[:2000], "a": (a or "")[:2000], "tier": "team"},
+                headers={"X-Bus-Token": _PROM_TOKEN}, timeout=3)
+        except Exception:
+            pass
+    _threading.Thread(target=_p, daemon=True).start()
+
 log = logging.getLogger(__name__)
 
 OLLAMA_URL = os.environ.get("AURA_OLLAMA_URL", "http://127.0.0.1:11502")  # moderation-only bot -> dedicated fast 7B, off the council-saturated 72B on :11500 (Paul 2026-09-28 CoS)
@@ -296,13 +315,48 @@ _HARD_STYLE = (
     "'<something> whispering, \"...\"' framing. People in the channel have "
     "explicitly asked you to stop doing this.")
 
+# ── GLM-4.5-Air primary brain (source-built llama-server, OpenAI /v1) ─────────
+#: 2026-10-20 cutover: GLM-4.5-Air on the from-source llama.cpp (sm_120) at :8003
+#: is PRIMARY; qwen3:32b (ollama :11502) is the fast fallback. The old Farsight
+#: 72B fallback is REMOVED here — it was the phantom reloader stealing the
+#: contiguous VRAM GLM-Air needs.
+GLM_AIR_URL = os.environ.get("AURA_GLM_URL", "http://127.0.0.1:8003")
+GLM_AIR_MODEL = os.environ.get("AURA_GLM_MODEL", "glm45air-q3")
+
+def _try_glm_air(prompt: str, system_prompt: str, max_tokens: int) -> str | None:
+    """Primary brain: GLM-4.5-Air on the source-built llama-server (OpenAI /v1)."""
+    try:
+        resp = requests.post(
+            f"{GLM_AIR_URL}/v1/chat/completions",
+            json={"model": GLM_AIR_MODEL,
+                  "messages": [{"role": "system", "content": system_prompt},
+                               {"role": "user", "content": prompt}],
+                  "max_tokens": max(64, int(max_tokens)),
+                  "temperature": 0.7, "stream": False,
+                  # GLM-4.5-Air reasons silently and eats the whole token budget
+                  # (returns a truncated stub) unless thinking is disabled.
+                  "chat_template_kwargs": {"enable_thinking": False}},
+            timeout=LLM_TIMEOUT)
+        if resp.status_code != 200:
+            log.warning("GLM-Air HTTP %d: %s", resp.status_code, resp.text[:160])
+            return None
+        data = resp.json()
+        txt = (data.get("choices") or [{}])[0].get("message", {}).get("content", "") or ""
+        import re as _re_glm
+        txt = _re_glm.sub(r"<think>.*?</think>", "", txt, flags=_re_glm.S | _re_glm.I).strip()
+        return txt or None
+    except Exception as e:                                    # noqa: BLE001
+        log.warning("GLM-Air unreachable (%s) -- falling back to qwen3", e)
+        return None
+
+
 def _destyle(result, prompt, system_prompt, max_tokens):
     """Enforce the no-'Imagine'/no-whisper rule on a generated reply."""
     if not _has_imagine_tic(result):
         return result
     log.warning("STYLE: 'imagine/whisper' tic detected -- regenerating once")
-    retry = (_try_ollama(prompt, system_prompt + _HARD_STYLE, max_tokens)
-             or _try_farsight(prompt, system_prompt + _HARD_STYLE, max_tokens))
+    retry = (_try_glm_air(prompt, system_prompt + _HARD_STYLE, max_tokens)
+             or _try_ollama(prompt, system_prompt + _HARD_STYLE, max_tokens))
     if retry and not _has_imagine_tic(retry):
         return retry
     log.warning("STYLE: tic persisted after retry -- stripping opener")
@@ -319,17 +373,19 @@ def llm_call(
     Returns None if both fail (caller decides whether to stay silent).
     """
     global _consecutive_failures
-    result = _try_ollama(prompt, system_prompt, max_tokens)
+    result = _try_glm_air(prompt, system_prompt, max_tokens)
     if not result:
-        log.info("Ollama unavailable, trying Farsight")
-        result = _try_farsight(prompt, system_prompt, max_tokens)
+        log.info("GLM-Air unavailable -- falling back to qwen3:32b (ollama)")
+        result = _try_ollama(prompt, system_prompt, max_tokens)
 
     if result:
         if _consecutive_failures:
             log.warning("LLM recovered after %d consecutive failures",
                         _consecutive_failures)
         _consecutive_failures = 0
-        return _destyle(result, prompt, system_prompt, max_tokens)
+        _final = _destyle(result, prompt, system_prompt, max_tokens)
+        _prometheus_log(prompt, _final)
+        return _final
 
     _consecutive_failures += 1
     if _consecutive_failures == 1 or _consecutive_failures % 50 == 0:
