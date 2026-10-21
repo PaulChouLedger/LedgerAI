@@ -84,6 +84,21 @@ def _prometheus_log(q, a):
         except Exception:
             pass
     _threading.Thread(target=_p, daemon=True).start()
+def _try_prometheus(user_text):
+    """Route the reply through Prometheus (unified GLM-Air brain + company RAG +
+    clean persona). This is the coordinated brain; returns None on any failure so
+    the local GLM/qwen3 path still covers us."""
+    if not _PROM_TOKEN:
+        return None
+    try:
+        r = requests.post("http://127.0.0.1:8096/tg",
+                          json={"text": (user_text or "")[:3000]},
+                          headers={"X-Bus-Token": _PROM_TOKEN}, timeout=90)
+        if r.status_code == 200:
+            return ((r.json().get("reply") or "").strip()) or None
+    except Exception:
+        return None
+    return None
 
 log = logging.getLogger(__name__)
 
@@ -373,6 +388,10 @@ def llm_call(
     Returns None if both fail (caller decides whether to stay silent).
     """
     global _consecutive_failures
+    _prom = _try_prometheus(prompt)
+    if _prom:
+        _consecutive_failures = 0
+        return _prom
     result = _try_glm_air(prompt, system_prompt, max_tokens)
     if not result:
         log.info("GLM-Air unavailable -- falling back to qwen3:32b (ollama)")
