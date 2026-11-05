@@ -378,6 +378,88 @@ def _destyle(result, prompt, system_prompt, max_tokens):
     return _strip_imagine(retry or result)
 
 
+# --- wallet-address safety guard (money-safety) ---------------------------- #
+# Added 2026-10-31 after the bot handed a member a HALLUCINATED treasury address
+# for a live payment (0x742d35Cc… — a well-known example address, not ours). A
+# wrong address means irrecoverable funds, so this fails SAFE: the bot may emit
+# ONLY our verified, real addresses; any other 0x…40-hex is treated as a
+# fabrication and the ENTIRE reply is swapped for a redirect to the real source.
+_VERIFIED_ADDRS = {
+    "0x602f39f7afab6ed6d0f5bbd233e7c98dbe956443",   # TREASURY — the only send target
+    "0xd1f2586790a5bd6da1e443441df53af6ec213d83",   # $LEDGER token contract (CA)
+}
+_ADDR_RE = _re.compile(r"0x[0-9a-fA-F]{40}")
+_ADDR_SAFE_REPLY = (
+    "I don't give out wallet addresses in chat — it's too easy for a single digit "
+    "to be wrong, and a wrong address means funds are lost for good. For anything "
+    "involving a payment, please use the official site or confirm with Paul directly. "
+    "The one verified treasury address is 0x602f39f7afab6ed6d0f5bbd233e7c98dbe956443."
+)
+
+
+def _address_guard(text):
+    """Never let the bot emit an unverified wallet address. Fails safe."""
+    if not text:
+        return text
+    found = _ADDR_RE.findall(text)
+    if not found:
+        return text
+    bad = [a for a in found if a.lower() not in _VERIFIED_ADDRS]
+    if bad:
+        log.error("ADDRESS GUARD: blocked reply with %d unverified wallet "
+                  "address(es) %s — replaced with safe redirect",
+                  len(bad), [b[:10] + "…" for b in bad])
+        return _ADDR_SAFE_REPLY
+    return text
+
+
+# --- Live-price interceptor: the model has NO market feed, so it must never quote one.
+# Fetch the real number (CoinGecko) or refuse — never a hallucinated price. Area31 noticed. ---
+_COIN_IDS = {
+    "btc": "bitcoin", "bitcoin": "bitcoin", "eth": "ethereum", "ethereum": "ethereum",
+    "sol": "solana", "solana": "solana", "bnb": "binancecoin", "xrp": "ripple", "ripple": "ripple",
+    "doge": "dogecoin", "dogecoin": "dogecoin", "ada": "cardano", "cardano": "cardano",
+    "avax": "avalanche-2", "matic": "matic-network", "pol": "matic-network", "dot": "polkadot",
+    "link": "chainlink", "ltc": "litecoin", "trx": "tron", "ton": "the-open-network",
+    "sui": "sui", "sei": "sei-network", "arb": "arbitrum", "op": "optimism", "bch": "bitcoin-cash",
+}
+
+
+def _price_answer(text: str) -> str | None:
+    """Real crypto price, or a refusal — so the LLM can never invent one.
+    Returns a string to send verbatim, or None to let the normal model handle it."""
+    import re
+    if not text:
+        return None
+    t = text.lower()
+    if not re.search(r"(\bprice\b|\bworth\b|how much|trading|\bat\b|\bmcap\b|market ?cap|\busd\b|\$\d|\bvalu)", t):
+        return None
+    if re.search(r"\$?\b(ledger|psi)\b", t):   # our own tokens: no feed / gated — never guess
+        return ("I don't post live $LEDGER or $PSI prices here — check the official on-chain source "
+                "for $LEDGER, and $PSI specifics come from the team when they're ready. I won't guess a number.")
+    cid = None
+    for k, v in _COIN_IDS.items():
+        if re.search(r"\b" + re.escape(k) + r"\b", t):
+            cid = v
+            break
+    if not cid:
+        return None   # price-ish but no coin we track — let the model answer (likely not a price question)
+    try:
+        r = requests.get("https://api.coingecko.com/api/v3/simple/price",
+                         params={"ids": cid, "vs_currencies": "usd", "include_24hr_change": "true"},
+                         headers={"User-Agent": "aura-tg/1.0"}, timeout=8)
+        d = r.json()[cid]
+        p = d["usd"]
+        ch = d.get("usd_24h_change")
+        name = cid.replace("-2", "").replace("-", " ").title()
+        chs = f" ({ch:+.1f}% 24h)" if isinstance(ch, (int, float)) else ""
+        pstr = f"${p:,.2f}" if p < 10 else f"${p:,.0f}"
+        return f"{name}: {pstr} right now{chs} — live, via CoinGecko. (Not financial advice.)"
+    except Exception:
+        return ("I don't have a live price feed this second — check CoinGecko or Coinbase for the "
+                "current number. I won't guess one.")
+
+
 def llm_call(
     prompt: str,
     system_prompt: str,
@@ -388,10 +470,13 @@ def llm_call(
     Returns None if both fail (caller decides whether to stay silent).
     """
     global _consecutive_failures
+    _pa = _price_answer(prompt)        # real price or refusal — never a hallucinated number
+    if _pa is not None:
+        return _pa
     _prom = _try_prometheus(prompt)
     if _prom:
         _consecutive_failures = 0
-        return _prom
+        return _address_guard(_prom)
     result = _try_glm_air(prompt, system_prompt, max_tokens)
     if not result:
         log.info("GLM-Air unavailable -- falling back to qwen3:32b (ollama)")
@@ -402,7 +487,7 @@ def llm_call(
             log.warning("LLM recovered after %d consecutive failures",
                         _consecutive_failures)
         _consecutive_failures = 0
-        _final = _destyle(result, prompt, system_prompt, max_tokens)
+        _final = _address_guard(_destyle(result, prompt, system_prompt, max_tokens))
         _prometheus_log(prompt, _final)
         return _final
 
