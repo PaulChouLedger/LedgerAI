@@ -86,6 +86,15 @@ from moderation import moderator, SEVERITY_AUTO_ACTION
 from reputation import reputation_tracker
 from social_graph import social_graph
 from rag import rag_context_for, sync_feed_to_rag
+# Grounded FAQ auto-responder (main channel only, SHADOW by default). Answers
+# only vetted FAQ questions verbatim; silent on everything else. See
+# faq_responder.py for the safety model and how to flip AURA_FAQ_LIVE on.
+import faq_responder
+# Topic gate + behaviour rules for Aura's GENERAL persona replies in the MAIN
+# channel (engaged on direct-address / real product+$PSI questions, silent on
+# off-topic chatter, HARD-blocks health/legal/finance advice, deflects held
+# topics). Reuses faq_responder's forbidden list. See main_gate.py.
+import main_gate
 # Engagement metrics singleton. BUGFIX 2026-08-22: metrics.record_reply has
 # been called at the reply-attribution site since 2026-08-02 with NO import
 # here — every reply to Aura in an allowed chat raised NameError, was eaten
@@ -132,6 +141,32 @@ def _global_rate_ok() -> bool:
 def _dm_rate_ok(chat_id: int) -> bool:
     last = _dm_last_response.get(chat_id, 0)
     return (time.time() - last) >= DM_MIN_TIME_GAP
+
+
+# ---------------------------------------------------------------------------
+# MAIN-channel topic-gate cooldowns (err to under-post; reuse the FAQ posture).
+# One reply per message is inherent (the gate branch returns); these stop her
+# re-engaging the same thread repeatedly / dominating the room.
+# ---------------------------------------------------------------------------
+_MAIN_GATE_MIN_GAP_S = 30
+_MAIN_GATE_MAX_PER_HOUR = 10
+_main_gate_last_ts: dict[int, float] = {}
+_main_gate_hour: dict[int, list] = {}
+
+
+def _main_gate_cooldown_ok(chat_id: int) -> bool:
+    now = time.time()
+    if now - _main_gate_last_ts.get(chat_id, 0.0) < _MAIN_GATE_MIN_GAP_S:
+        return False
+    hist = [t for t in _main_gate_hour.get(chat_id, []) if now - t < 3600]
+    _main_gate_hour[chat_id] = hist
+    return len(hist) < _MAIN_GATE_MAX_PER_HOUR
+
+
+def _mark_main_gate(chat_id: int) -> None:
+    now = time.time()
+    _main_gate_last_ts[chat_id] = now
+    _main_gate_hour.setdefault(chat_id, []).append(now)
 
 
 # ---------------------------------------------------------------------------
@@ -308,7 +343,7 @@ async def _handle_brief(msg, chat_id, user_id, display_name) -> None:
     # Fallback: general recent memory if user-specific returned nothing
     if not memory_context:
         try:
-            general = search_relevant_memory(known_name, k=10)
+            general = search_relevant_memory(known_name, k=10, exclude_dms=True)
             if general:
                 snippets = [r.get("text", "")[:300] for r in general[:10]]
                 memory_context = f"Conversations mentioning {known_name}:\n" + "\n---\n".join(snippets)
@@ -659,6 +694,15 @@ async def _send_human(
 
     Returns the text that was actually delivered (may be partial if interrupted).
     """
+    # Emoji discipline — the single send choke point (Paul 2026-11-15: "way too many
+    # emojis, sounds like a ditz"). Prompt asks for near-zero; this GUARANTEES it on
+    # every reply path (the main group/DM handler did not route through aura_voice.clean()).
+    try:
+        from aura_voice import cap_emojis
+        response_text = cap_emojis(response_text)
+    except Exception:
+        pass
+
     # Viral instrumentation (2026-09-20): score every outgoing message for
     # forward-worthiness and log it, so growth_report can correlate shareability
     # with the forwards/reactions it actually earns — measure before amplifying,
@@ -1231,6 +1275,177 @@ async def cmd_referral(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await update.message.reply_text("\n".join(parts))
 
 
+# ---------------------------------------------------------------------------
+# BobFi Continuum — direct CoS line to Bob (@SatoshiPayMaster, id 5581795974).
+# Paul 2026-09-29: "you and him, i want to be out of the loop ... cater to his
+# every whim ... you take it from there." Bob's DM is HELD FOR THE CoS: the
+# auto-persona does NOT answer him. Inbound messages queue to bobfi_inbox.jsonl
+# (the CoS watches it and composes every reply). The CoS speaks by appending a
+# {"text": ...} line to bobfi_outbox.jsonl, which _bobfi_outbox_drainer sends
+# as the bot. Bob is never moderated. Token stays inside the bot — the CoS never
+# handles it, only appends to a file.
+# ---------------------------------------------------------------------------
+BOBFI_UID = 5581795974
+#: 2026-10-01: Bob opened a group with Morgan ("Aura TG is acting like a
+#: moron" — the auto-persona answered her with filler). The group is CoS
+#: territory exactly like the DM: inbox + drainer, persona suppressed.
+BOBFI_GROUP = -5079872443
+BOBFI_INBOX = config.DATA_DIR / "bobfi_inbox.jsonl"
+BOBFI_OUTBOX = config.DATA_DIR / "bobfi_outbox.jsonl"
+BOBFI_OUTBOX_POS = config.DATA_DIR / "bobfi_outbox.pos"
+BOBFI_GREETED = config.DATA_DIR / "bobfi_greeted.flag"
+
+
+def _is_bob(user_id: int) -> bool:
+    return user_id == BOBFI_UID
+
+
+async def _bobfi_outbox_drainer(application) -> None:
+    """Deliver CoS-authored lines from bobfi_outbox.jsonl to Bob, as the bot.
+    Tracks a byte offset so a restart never re-sends. A send failure is LOUD:
+    logged and written back to the inbox as dir:"error" so the CoS sees the
+    delivery did not land (never a silent success)."""
+    import json as _json
+    while True:
+        await asyncio.sleep(3)
+        try:
+            if not BOBFI_OUTBOX.exists():
+                continue
+            try:
+                pos = int(BOBFI_OUTBOX_POS.read_text().strip())
+            except Exception:
+                pos = 0
+            if BOBFI_OUTBOX.stat().st_size <= pos:
+                continue
+            with open(BOBFI_OUTBOX) as f:
+                f.seek(pos)
+                lines = f.readlines()
+                newpos = f.tell()
+            for ln in lines:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    rec = _json.loads(ln)
+                except Exception:
+                    continue
+                txt = (rec.get("text") or "").strip()
+                doc = (rec.get("doc") or "").strip()
+                if not txt and not doc:
+                    continue
+                #: Bob 2026-10-01 14:55: "Please message me only in BobFi
+                #: continuum chat im closing this one" (DM deleted). Default
+                #: target is the GROUP now — nothing goes to the dead DM.
+                target = rec.get("chat_id") or BOBFI_GROUP
+                try:
+                    if doc:
+                        # Send a file (site preview, brand asset, etc.), with
+                        # any text as the caption. Missing file fails LOUD below.
+                        with open(doc, "rb") as _fh:
+                            await application.bot.send_document(
+                                chat_id=target, document=_fh,
+                                filename=doc.rsplit("/", 1)[-1],
+                                caption=(txt or None))
+                        log.info("[BOBFI-OUT] sent doc to Bob: %s", doc)
+                    else:
+                        await application.bot.send_message(chat_id=target,
+                                                           text=txt)
+                        log.info("[BOBFI-OUT] sent to Bob: %s", txt[:120])
+                    with open(BOBFI_INBOX, "a") as ib:
+                        ib.write(_json.dumps({"ts": time.time(), "dir": "out",
+                                              "text": txt, "doc": doc}) + "\n")
+                except Exception as e:                        # noqa: BLE001
+                    log.warning("[BOBFI-OUT] send FAILED: %s", e)
+                    with open(BOBFI_INBOX, "a") as ib:
+                        ib.write(_json.dumps({"ts": time.time(),
+                                              "dir": "error", "text": txt,
+                                              "error": str(e)}) + "\n")
+            BOBFI_OUTBOX_POS.write_text(str(newpos))
+        except Exception as e:                                # noqa: BLE001
+            log.warning("[BOBFI] drainer loop error: %s", e)
+
+
+async def handle_bobfi_document(update: Update,
+                                context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Save media the CoS line cares about.
+
+    Bob's files land in the BobFi workspace (ingest + site build). The OWNER's
+    forwarded media lands in data/tg_forwards/ WITH forward provenance.
+    2026-10-13: Paul forwarded an image asking "where is this coming from?" and
+    it was dropped on the floor -- this handler only saved Bob, and the text
+    handler ignores caption-less photos. The origin was in the update and
+    thrown away. Capture it. A failure is logged loudly."""
+    msg = update.message
+    if not msg:
+        return
+    user = msg.from_user
+    if not user:
+        return
+    import json as _json
+    from pathlib import Path as _P
+    if _is_bob(user.id):
+        dest_dir = _P("/home/paul/Aura/rnd/bobfi/assets_from_bob")
+        inbox = BOBFI_INBOX; tag = "BOBFI-IN"; who = user.first_name or "Bob"
+    elif user.id in config.OWNER_USER_IDS:
+        dest_dir = _P("/home/paul/Aura/data/tg_forwards")
+        inbox = config.DATA_DIR / "owner_forwards.jsonl"
+        tag = "OWNER-FWD"; who = user.first_name or "owner"
+    else:
+        return
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    if msg.document:
+        file_id = msg.document.file_id
+        fname = msg.document.file_name or f"{file_id}.bin"
+        mime = msg.document.mime_type
+        size = msg.document.file_size
+    elif msg.photo:
+        ph = msg.photo[-1]
+        file_id = ph.file_id
+        fname = f"photo_{ph.file_unique_id}.jpg"
+        mime = "image/jpeg"
+        size = ph.file_size
+    else:
+        return
+    # forward provenance -- "where is that coming from" lives in the update.
+    prov = {}
+    try:
+        _fwd = getattr(msg, "forward_origin", None)
+        _fchat = getattr(_fwd, "chat", None) or getattr(
+            msg, "forward_from_chat", None)
+        if _fchat is not None:
+            prov["fwd_chat_id"] = _fchat.id
+            prov["fwd_chat_title"] = getattr(_fchat, "title", None)
+            prov["fwd_chat_username"] = getattr(_fchat, "username", None)
+        _fuser = (getattr(_fwd, "sender_user", None)
+                  or getattr(msg, "forward_from", None))
+        if _fuser is not None:
+            prov["fwd_user_id"] = _fuser.id
+            prov["fwd_user_name"] = " ".join(filter(None, [
+                getattr(_fuser, "first_name", None),
+                getattr(_fuser, "last_name", None)])) or getattr(
+                    _fuser, "username", None)
+        # hidden-account forwards expose only a display name
+        prov["fwd_sender_name"] = getattr(_fwd, "sender_user_name", None)
+        _fd = getattr(_fwd, "date", None)
+        prov["fwd_date"] = _fd.isoformat() if _fd else None
+    except Exception:
+        pass
+    try:
+        f = await context.bot.get_file(file_id)
+        dest = dest_dir / fname
+        await f.download_to_drive(str(dest))
+        log.info("[%s] saved %s file: %s (%s) prov=%s", tag, who, dest, mime,
+                 prov)
+        with open(inbox, "a") as ib:
+            ib.write(_json.dumps({"ts": time.time(), "dir": "file",
+                                  "name": who, "file": str(dest), "mime": mime,
+                                  "size": size,
+                                  "caption": msg.caption or "",
+                                  **prov}) + "\n")
+    except Exception as e:                                    # noqa: BLE001
+        log.warning("[%s] file save failed: %s", tag, e)
+
+
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Route incoming messages to DM or group handler."""
     if not update.message or not update.message.text:
@@ -1357,6 +1572,34 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     # Detect name introductions: "call me X", "my name is X", "I'm X", "I go by X"
     _detect_name(user_id, text)
+
+    # BobFi CoS line (Paul 2026-09-29): Bob's DM is HELD FOR THE CoS. The
+    # auto-persona must not answer him — queue his message to the inbox the CoS
+    # watches, send a one-time CoS-voiced greeting so he is never met with
+    # silence, and return before any persona/intercept path.
+    if _is_bob(user_id) and chat_type == "private":
+        try:
+            import json as _json
+            with open(BOBFI_INBOX, "a") as _ib:
+                _ib.write(_json.dumps({"ts": time.time(), "dir": "in",
+                                       "name": display_name,
+                                       "text": text}) + "\n")
+            log.info("[BOBFI-IN] Bob: %s", text[:200])
+        except Exception as _e:                               # noqa: BLE001
+            log.warning("[BOBFI-IN] inbox log failed: %s", _e)
+        if not BOBFI_GREETED.exists():
+            try:
+                await msg.reply_text(
+                    "Bob — Aura here, Paul's Chief of Staff, on a line set up "
+                    "just for your BobFi Continuum. Paul's out of the loop on "
+                    "this one; you and I drive it end to end. Tell me where "
+                    "you stand — the site, your puck, what you need built or "
+                    "unblocked — and I'll take it from there.")
+                BOBFI_GREETED.write_text(str(time.time()))
+                log.info("[BOBFI] greeted Bob on first contact")
+            except Exception as _e:                           # noqa: BLE001
+                log.warning("[BOBFI] greet failed: %s", _e)
+        return
 
     # Roast-me intercept (2026-09-06 reach: roast cards are the
     # most-forwarded format in crypto TG). "roast my <take/thesis/
@@ -1609,6 +1852,39 @@ _UNSUB_RE = re.compile(
     r"|\babmelden\b|\bavsluta prenumeration", re.IGNORECASE)
 
 
+# Trusted contributors who get REAL answers in DMs — the anti-fabrication
+# deflection gates were built to stop the HOSTILE PUBLIC bot from inventing
+# specs/roadmaps, not to stonewall the people building with us. For trusted
+# users those gates are bypassed so their genuine (often technical) questions
+# get answered instead of bounced to a canned non-answer. 2026-11-02, after a
+# contributor's DM questions kept returning generic deflections. Group admins
+# and the owner qualify automatically; TRUSTED_DM_UIDS is a manual add-list.
+TRUSTED_DM_UIDS: set = set()
+
+
+def _is_trusted_dm(user_id) -> bool:
+    try:
+        if user_id in config.OWNER_USER_IDS:
+            return True
+    except Exception:
+        pass
+    try:
+        if int(user_id) in TRUSTED_DM_UIDS:
+            return True
+    except Exception:
+        pass
+    try:
+        for _a in social_graph.get_admins():
+            try:
+                if int(_a.get("user_id")) == int(user_id):
+                    return True
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return False
+
+
 async def _handle_dm(msg, chat_id, user_id, display_name, text) -> None:
     """Handle direct messages — always respond."""
     # Owner feeds the insider corpus: "insider: <update>" in his DM
@@ -1696,7 +1972,8 @@ async def _handle_dm(msg, chat_id, user_id, display_name, text) -> None:
     # earliest regulars twice in a row. The pilot still gates GROUP sends
     # and all proactive behavior; a person who walks up and speaks to her
     # directly gets spoken to. That was always the deal.
-    if not _global_rate_ok() or not _dm_rate_ok(chat_id):
+    _trusted = _is_trusted_dm(user_id)
+    if not _trusted and (not _global_rate_ok() or not _dm_rate_ok(chat_id)):
         return
 
     # Typing indicator immediately — the reply takes 1-20s to generate and a
@@ -1722,6 +1999,39 @@ async def _handle_dm(msg, chat_id, user_id, display_name, text) -> None:
         _dm_last_response[chat_id] = time.time()
         return
 
+    # ── DM ANTI-FABRICATION / HELD GATE (2026-10-16) ─────────────────────
+    # DMs free-form with RAG+LLM and had NO guardrails — this is where the
+    # worst fabrication shipped ("[DM OUT] to Islam Sayed": "pulls real-time
+    # data ... mini weather station", "smart caching system", "local sensor
+    # readings"): invented specs that also contradict the on-device /
+    # nothing-leaves-the-room thesis. Same discipline as the main-channel gate,
+    # reusing main_gate so both surfaces obey ONE rule set. Held / feedback /
+    # future / advice topics are deflected BEFORE the model is ever asked; the
+    # system prompt is hardened (DM_ANTIFAB_BLOCK); RAG is injected only when
+    # on-topic; and the output is emoji-stripped and run through output_unsafe,
+    # falling back to a safe deferral on a hit. She stays warm and helpful on
+    # genuinely on-topic, vetted questions. Any failure degrades to the normal
+    # path (never blocks a DM answer).
+    _dm_deflect = None
+    if not _trusted:
+        try:
+            _dm_deflect = main_gate.predeflect(text)
+        except Exception as _e:                                # noqa: BLE001
+            log.warning("[DM-GATE] predeflect failed (continuing): %s", _e)
+            _dm_deflect = None
+    if _dm_deflect:
+        _dm_line, _dm_reason = _dm_deflect
+        log.info("[DM-GATE] deflect (%s) to %s (%d): %r",
+                 _dm_reason, display_name, user_id, text[:100])
+        _sent = await _send_human(msg.chat, chat_id, _dm_line, text,
+                                  reply_to_message_id=msg.message_id)
+        if _sent:
+            context_buffer.add(chat_id=chat_id, user_id=0, display_name="Aura",
+                               text=_sent, is_bot=True)
+            _global_responses.append(time.time())
+            _dm_last_response[chat_id] = time.time()
+        return
+
     # Use the best known name for this person
     known_name = profile_cache.get_name(user_id) or display_name
 
@@ -1730,7 +2040,7 @@ async def _handle_dm(msg, chat_id, user_id, display_name, text) -> None:
     profile_context = f"What you know about {known_name}:\n{profile_summary}" if profile_summary else ""
 
     # Search memory for relevant past conversations
-    memory_results = search_relevant_memory(text, k=3)
+    memory_results = search_user_conversations(user_id, limit=3)  # PRIVACY: scope reply recall to THIS user (was global cross-user bleed)
     memory_context = ""
     if memory_results:
         snippets = [r.get("text", "")[:200] for r in memory_results[:3]]
@@ -1791,16 +2101,24 @@ async def _handle_dm(msg, chat_id, user_id, display_name, text) -> None:
     recent = context_buffer.format_for_prompt(chat_id, n=15)
     prompt = f"Recent conversation:\n{recent}\n\n{known_name}: {text}"
 
-    # RAG: inject relevant knowledge into system prompt
-    rag_ctx = rag_context_for(text, k=5)
-    if rag_ctx:
-        system = system + "\n\n" + rag_ctx
+    # RAG: inject vetted-corpus knowledge ONLY when the DM is actually about
+    # AuraVision, and never the news/chat firehose. An off-topic question (the
+    # "weather" DM) used to pull junk straight into the answer — the logs show
+    # 'therapists get weekly...' / 'approval rate 11.1%' retrieved for a
+    # weather question. Off-topic => no RAG; ground in the vetted facts instead.
+    if main_gate.is_on_topic(text):
+        rag_ctx = rag_context_for(text, k=12, exclude_prefixes=("news_", "tg_"))
+        if rag_ctx:
+            system = system + "\n\n" + rag_ctx
     # Knowledge-edge handling: fresh lookup for named entities, or the
     # honest "may postdate my training" instruction on a miss
     system = system + _knowledge_edge_block(text)
     # Strategy variant styling (sticky per chat; control arm injects nothing)
     system = system + growth_strategy.system_block(chat_id)
     system = system + _STYLE_TAIL
+    # Anti-fabrication hard rules + vetted facts — SAME rule set as the public
+    # channel gate, appended last so it's the strongest, closest instruction.
+    system = system + "\n\n" + main_gate.DM_ANTIFAB_BLOCK
 
     response = await asyncio.get_event_loop().run_in_executor(
         None, llm_call, prompt, system
@@ -1824,6 +2142,18 @@ async def _handle_dm(msg, chat_id, user_id, display_name, text) -> None:
     _last_bot_asked[chat_id] = response.rstrip().endswith("?")
     response = token_intel.strip_shill_patterns(response)
     response = _fix_handles(response)
+
+    # DM ANTI-FABRICATION OUTPUT GUARD (same as the channel gate): strip any
+    # emoji, then veto a reply that invented a capability/spec, contradicted
+    # the on-device thesis (real-time data / sensors / caching / weather /
+    # internet / cloud), leaked a held topic, promised a roadmap/"soon", or
+    # editorialized about our marketing. On a hit, fall back to the safe
+    # on-device deferral rather than ship the invention.
+    response = main_gate.strip_emoji(response)
+    if not _trusted and main_gate.output_unsafe(response):
+        log.warning("[DM-GATE] vetoed unsafe LLM output to %s (%d): %r",
+                    display_name, user_id, response[:200])
+        response = main_gate._DEFLECT_CAPABILITY
 
     # Earned share hook (referral_hook arm): DM only, once per chat, only
     # after the user volunteers explicit praise. The user decides whether
@@ -2262,12 +2592,32 @@ async def _handle_group(msg, chat_id, user_id, display_name, text, chat_type) ->
         except Exception:
             pass  # Can't check — not critical
 
-    # Moderation check — runs before decision engine
-    mod_result = moderator.evaluate(user_id, chat_id, display_name, text)
-    if mod_result.action != "none":
-        await _execute_moderation(msg, chat_id, user_id, display_name, mod_result)
-        if mod_result.action in ("delete", "warn_delete", "ban", "mute"):
-            return  # Don't process further
+    # BobFi Continuum group (Paul 2026-10-01: "the TG bot is not up for this,
+    # you are") — CoS territory exactly like Bob's DM: every message lands in
+    # the inbox the CoS watches, and the auto-persona NEVER answers here.
+    # Replies come only from the CoS via the outbox drainer (chat_id-targeted).
+    # No persona, no moderation, no observation storage on this chat.
+    if chat_id == BOBFI_GROUP:
+        try:
+            import json as _json
+            with open(BOBFI_INBOX, "a") as _ib:
+                _ib.write(_json.dumps({"ts": time.time(), "dir": "in",
+                                       "chat": "continuum-group",
+                                       "name": display_name,
+                                       "text": text}) + "\n")
+            log.info("[BOBFI-IN] group %s: %s", display_name, text[:200])
+        except Exception as _e:                               # noqa: BLE001
+            log.warning("[BOBFI-IN] group inbox log failed: %s", _e)
+        return
+
+    # Moderation check — runs before decision engine.
+    # Bob (BobFi co-founder) is never moderated anywhere — Paul 2026-09-29.
+    if not _is_bob(user_id):
+        mod_result = moderator.evaluate(user_id, chat_id, display_name, text)
+        if mod_result.action != "none":
+            await _execute_moderation(msg, chat_id, user_id, display_name, mod_result)
+            if mod_result.action in ("delete", "warn_delete", "ban", "mute"):
+                return  # Don't process further
 
     # Store all group messages for analysis (even when Aura doesn't respond)
     asyncio.get_event_loop().run_in_executor(
@@ -2283,6 +2633,165 @@ async def _handle_group(msg, chat_id, user_id, display_name, text, chat_type) ->
             "expansion_signal", chat_id=chat_id, user_id=user_id,
             details=f"group_ref: {expansion_signal.get('group_name', 'unknown')}",
         )
+
+    # ── GROUNDED FAQ AUTO-RESPONDER (main channel only) ──────────────────
+    # Answers ONLY vetted FAQ questions, verbatim from faq_current.json, and
+    # stays silent on everything else (no match, or any held/forbidden topic).
+    # SHADOW by default: it logs the exact reply it WOULD send and posts
+    # NOTHING until a human sets AURA_FAQ_LIVE=1. A non-answer falls through to
+    # the existing listening/intel path below (this channel is moderation-only,
+    # so it stays silent there regardless). Fully guarded: any failure here
+    # degrades to silence and never blocks the rest of the handler.
+    if chat_id == faq_responder.FAQ_CHANNEL_ID:
+        try:
+            _faq = await asyncio.get_event_loop().run_in_executor(
+                None, faq_responder.consider, text, user_id, llm_call)
+        except Exception as _e:                                # noqa: BLE001
+            _faq = None
+            log.warning("[FAQ] consider failed (staying silent): %s", _e)
+        if _faq and _faq.get("action") == "answer":
+            _posted = False
+            if (faq_responder.FAQ_LIVE and _faq.get("rate_ok")
+                    and _faq.get("dedup_ok") and config.chat_allowed(chat_id)
+                    and _global_rate_ok()):
+                try:
+                    await _send_human(msg.chat, chat_id, _faq["reply"], text,
+                                      reply_to_message_id=msg.message_id)
+                    faq_responder.commit_sent(user_id, _faq["intent"])
+                    record_response(chat_id)
+                    _global_responses.append(time.time())
+                    _posted = True
+                    log.info("[FAQ] LIVE answered intent=%s user=%d",
+                             _faq["intent"], user_id)
+                    analytics.track_event("faq_answer", chat_id=chat_id,
+                                          user_id=user_id,
+                                          details=_faq["intent"])
+                except Exception as _e:                        # noqa: BLE001
+                    log.warning("[FAQ] live send failed: %s", _e)
+            else:
+                log.info("[FAQ] SHADOW would-answer intent=%s conf=%.2f "
+                         "user=%d (posted nothing)", _faq["intent"],
+                         _faq.get("confidence", 0.0), user_id)
+            faq_responder.shadow_log(text, user_id, _faq, _posted)
+            return
+        # Held/forbidden question that is on-topic + question-shaped: answer
+        # NOTHING, but log it so the FAQ can be expanded. Never a reply.
+        elif _faq and str(_faq.get("reason", "")).startswith("forbidden"):
+            _ontopic = re.search(
+                r"\b(aura|psi|\$psi|ledger|\$ledger|puck|pre-?order|token|"
+                r"onyx|pearl|auravision)\b", text, re.IGNORECASE)
+            _qshaped = ("?" in text) or bool(re.match(
+                r"^\s*(what|how|where|when|is|are|do|does|can|could|why|which)\b",
+                text.lower()))
+            if _ontopic and _qshaped:
+                faq_responder.shadow_log(text, user_id, _faq, False)
+        # else: no confident match — fall through, stay silent, keep listening.
+
+    # ── MAIN-CHANNEL TOPIC GATE (general persona replies) ────────────────
+    # (Owner, 2026-10-15, "holding the fort while Paul is on break": she should
+    # be ENGAGED here on direct-address + real product/$PSI questions, but OFF
+    # the random off-topic chatter — she gave beetroot/apple-cider-vinegar
+    # health advice in the public channel.) The vetted FAQ responder above
+    # already owns the vetted questions (and returned if it matched one); this
+    # gate governs everything else she might say in this channel. It is
+    # SELF-CONTAINED: it fully decides silent / deflect / engage and RETURNS,
+    # so the main channel never falls into the general decision-engine /
+    # engagement-temperature machinery below — that creep is exactly what
+    # over-chatted her into the 2026-10-13 stop ([[tg-aura-stopped-verbose-
+    # incident]]). HELD detection reuses faq_responder's forbidden list (one
+    # source of truth). Health/medical/nutrition/legal/finance advice is a HARD
+    # block → silence, even when she's named. Any failure degrades to silence.
+    if chat_id == faq_responder.FAQ_CHANNEL_ID:
+        _is_reply_bot_mg = False
+        if msg.reply_to_message and msg.reply_to_message.from_user:
+            try:
+                _is_reply_bot_mg = (
+                    msg.reply_to_message.from_user.id == msg.get_bot().id)
+            except Exception:                                  # noqa: BLE001
+                _is_reply_bot_mg = False
+        try:
+            _mg = main_gate.classify(text, is_reply_to_bot=_is_reply_bot_mg)
+        except Exception as _e:                                # noqa: BLE001
+            log.warning("[MAIN-GATE] classify failed (staying silent): %s", _e)
+            return
+        _mg_act = _mg.get("action")
+        if _mg_act == "silent":
+            log.info("[MAIN-GATE] silent (%s): %r",
+                     _mg.get("reason"), (text or "")[:120])
+            await _maybe_react(msg, chat_id, text)
+            return
+        if _mg_act == "deflect":
+            if not _global_rate_ok() or not _main_gate_cooldown_ok(chat_id):
+                log.info("[MAIN-GATE] deflect suppressed by cooldown: %r",
+                         (text or "")[:80])
+                return
+            _mg_line = _mg.get("reply") or main_gate._DEFLECT_GENERIC
+            log.info("[MAIN-GATE] deflect (%s): %r -> %r",
+                     _mg.get("reason"), (text or "")[:80], _mg_line)
+            try:
+                await _send_human(msg.chat, chat_id, _mg_line, text,
+                                  reply_to_message_id=msg.message_id)
+                _mark_main_gate(chat_id)
+                record_response(chat_id)
+                _global_responses.append(time.time())
+            except Exception as _e:                            # noqa: BLE001
+                log.warning("[MAIN-GATE] deflect send failed: %s", _e)
+            return
+        # action == "engage": a SHORT, vetted-only persona reply.
+        if not _global_rate_ok() or not _main_gate_cooldown_ok(chat_id):
+            log.info("[MAIN-GATE] engage suppressed by cooldown: %r",
+                     (text or "")[:80])
+            return
+        try:
+            await msg.chat.send_action("typing")
+        except Exception:                                      # noqa: BLE001
+            pass
+        _mg_reply = await asyncio.get_event_loop().run_in_executor(
+            None, llm_call, f"{display_name}: {text}", main_gate.MAIN_GATE_SYSTEM)
+        if not _mg_reply:
+            log.warning("[MAIN-GATE] LLM gave nothing for an engage in %d",
+                        chat_id)
+            return
+        _mg_reply = _strip_thinking(_mg_reply)
+        _mg_reply = _strip_formatting(_mg_reply)
+        _mg_reply = _fix_handles(_mg_reply)
+        try:
+            _mg_reply = token_intel.strip_shill_patterns(_mg_reply)
+        except Exception:                                      # noqa: BLE001
+            pass
+        # HARD emoji strip (plain text only; the COO never emojis) and no
+        # question back / open chit-chat invite (she's holding the fort,
+        # not interviewing the room).
+        _mg_reply = main_gate.strip_emoji(_mg_reply)
+        _mg_reply = _strip_trailing_questions(_mg_reply, allow_one=False)
+        # Belt and braces: if the model wandered into advice, a held/price
+        # topic, a roadmap/"soon" promise, marketing editorializing, a
+        # fabricated capability, or an emoji despite the prompt -> veto the
+        # whole reply (never post it).
+        if main_gate.output_unsafe(_mg_reply):
+            log.warning("[MAIN-GATE] vetoed unsafe model output in %d: %r",
+                        chat_id, _mg_reply[:120])
+            return
+        # Hard length cap: 2 sentences.
+        _mg_sents = re.split(r'(?<=[.!?])\s+', _mg_reply.strip())
+        if len(_mg_sents) > 2:
+            _mg_reply = " ".join(_mg_sents[:2])
+        _mg_reply = _mg_reply.strip()
+        if not _mg_reply:
+            return
+        log.info("[MAIN-GATE] engage (%s/%s): %r -> %r",
+                 _mg.get("reason"), _mg.get("kind"),
+                 (text or "")[:80], _mg_reply[:200])
+        _mg_sent = await _send_human(msg.chat, chat_id, _mg_reply, text,
+                                     reply_to_message_id=msg.message_id)
+        if _mg_sent:
+            context_buffer.add(chat_id=chat_id, user_id=0, display_name="Aura",
+                               text=_mg_sent, is_bot=True)
+            record_response(chat_id)
+            mark_response(chat_id, _mg_sent)
+            _global_responses.append(time.time())
+            _mark_main_gate(chat_id)
+        return
 
     # PILOT: everything above this line is listening — observation store,
     # reputation, expansion intel — and continues everywhere, which is the
@@ -2482,7 +2991,30 @@ async def _handle_group(msg, chat_id, user_id, display_name, text, chat_type) ->
             should_respond=_adj, score=decision.score,
             reason=f"{decision.reason} strategy_adjust")
 
-    if not decision.should_respond:
+    # MODERATION-ONLY groups (2026-10-13, Paul: "just stop her talking"). She
+    # watches + moderates but never chats here. This overrides the engagement
+    # temperature, every score boost above, AND the inviolable direct-mention
+    # hard rule -- which is the only thing that was firing the reflexive "got
+    # it paul" replies. No reaction either: fully silent, not just text-silent.
+    _force_answer = False
+    if chat_id in getattr(config, "MODERATION_ONLY_CHATS", set()):
+        # Carve-out (2026-11-03, Paul): she stays a quiet moderator here, EXCEPT she
+        # answers genuine SUBSTANTIVE questions (product / vision / investment / how-to) —
+        # that's exactly what paying members are owed. Noise, greetings, one-liners,
+        # reactions still get silence. The answer runs through the grounded :8096 brain.
+        _sq = ("?" in text and len(text.strip()) >= 25 and
+               (any(p.search(text) for p in _PROJECT_Q_RE) or
+                re.search(r"\b(how|what|why|which|can|does|do|is|are|should|would|puck|aura|invest|compute|revenue|\$?psi|\$?ledger|privacy|on-?device|continuum|price|lease|buy|hold)\b",
+                          text, re.I)))
+        if not _sq:
+            log.info("[MOD-ONLY] %s in %d: silent (moderation-only) [score=%.2f: %s]",
+                     display_name, chat_id, decision.score, decision.reason)
+            return
+        _force_answer = True
+        log.info("[MOD-ONLY->ANSWER] substantive Q in %d from %s — answering via Prometheus brain",
+                 chat_id, display_name)
+
+    if not _force_answer and not decision.should_respond:
         log.info(
             "[SKIP] %s in %d: score=%.2f (%s)", display_name, chat_id, decision.score, decision.reason
         )
@@ -2650,7 +3182,7 @@ async def _handle_group(msg, chat_id, user_id, display_name, text, chat_type) ->
         # k=12, not 6: the pinned briefing and the tg_/news_ exclusions
         # both eat slots, and the curated docs must survive the cull.
         rag_ctx = rag_context_for(text + " (about the ledgerai aura project)",
-                                  k=12, max_chars=3000, threshold=0.5,
+                                  k=12, max_chars=10000, threshold=0.5,
                                   exclude_prefixes=("tg_", "news_"),
                                   pin_docs=("owner_briefing",))
         if rag_ctx:
@@ -2660,7 +3192,7 @@ async def _handle_group(msg, chat_id, user_id, display_name, text, chat_type) ->
         # project branch does. Without this, world-news chunks (and a fuzzy
         # name match like miko->"Milky Way") leaked into casual replies and
         # confused the room — Area31, 2026-09-09.
-        rag_ctx = rag_context_for(text, k=5, exclude_prefixes=("news_", "tg_"))
+        rag_ctx = rag_context_for(text, k=12, exclude_prefixes=("news_", "tg_"))
         if rag_ctx:
             system = system + "\n\n" + rag_ctx
     # Knowledge-edge handling for everything else: entity-triggered
@@ -3766,6 +4298,8 @@ def main() -> None:
     # go quiet without saying so if either were missing.
     app.add_handler(MessageHandler(
         filters.StatusUpdate.NEW_CHAT_MEMBERS, _welcome_new_members))
+    app.add_handler(MessageHandler(
+        (filters.Document.ALL | filters.PHOTO), handle_bobfi_document))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     app.add_handler(ChatMemberHandler(handle_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     if REACTIONS_ON:
@@ -3873,6 +4407,7 @@ def main() -> None:
         asyncio.create_task(_periodic_feedback_processing(application))
         asyncio.create_task(_periodic_rag_sync(application))
         asyncio.create_task(_periodic_daily_brief(application))
+        asyncio.create_task(_bobfi_outbox_drainer(application))  # BobFi CoS line
 
     app.post_init = post_init
 

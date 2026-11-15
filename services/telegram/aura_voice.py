@@ -129,8 +129,28 @@ _CACHE: dict = {"ts": 0.0, "posts": [], "prof": None}
 _WRAP = ' \t\r\n"“”‘’\'`*_'
 
 
+def cap_emojis(text: str, maxn: int = 1) -> str:
+    """Emoji discipline (Paul 2026-11-15: 'way too many emojis, sounds like a ditz').
+    Keep at most `maxn` emoji; strip the rest. 2+ emoji reads as a bubbly mascot and
+    undercuts trust — the prompt asks for near-zero, this GUARANTEES it on the send path."""
+    if not text:
+        return text
+    found = EMOJI.findall(text)
+    if len(found) <= maxn:
+        return text
+    kept = 0
+    def _sub(m):
+        nonlocal kept
+        if kept < maxn:
+            kept += 1
+            return m.group(0)
+        return ""
+    out = EMOJI.sub(_sub, text)
+    return " ".join(out.split())  # tidy any double spaces left behind
+
+
 def clean(text: str) -> str:
-    """Strip the decoration a chat model adds around a one-liner."""
+    """Strip the decoration a chat model adds around a one-liner, and cap emoji."""
     t = (text or "").strip()
     #: repeatedly, because models produce  *"like this"*
     for _ in range(4):
@@ -138,7 +158,7 @@ def clean(text: str) -> str:
         if s == t:
             break
         t = s
-    return " ".join(t.split())
+    return cap_emojis(" ".join(t.split()))
 
 
 def _load() -> tuple[list[str], dict | None]:
