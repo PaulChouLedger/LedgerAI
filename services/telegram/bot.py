@@ -2153,7 +2153,7 @@ async def _handle_dm(msg, chat_id, user_id, display_name, text) -> None:
     if not _trusted and main_gate.output_unsafe(response):
         log.warning("[DM-GATE] vetoed unsafe LLM output to %s (%d): %r",
                     display_name, user_id, response[:200])
-        response = main_gate._DEFLECT_CAPABILITY
+        return  # no canned fallback — stay silent on an unsafe generation, never a robot line
 
     # Earned share hook (referral_hook arm): DM only, once per chat, only
     # after the user volunteers explicit praise. The user decides whether
@@ -2720,23 +2720,9 @@ async def _handle_group(msg, chat_id, user_id, display_name, text, chat_type) ->
                      _mg.get("reason"), (text or "")[:120])
             await _maybe_react(msg, chat_id, text)
             return
-        if _mg_act == "deflect":
-            if not _global_rate_ok() or not _main_gate_cooldown_ok(chat_id):
-                log.info("[MAIN-GATE] deflect suppressed by cooldown: %r",
-                         (text or "")[:80])
-                return
-            _mg_line = _mg.get("reply") or main_gate._DEFLECT_GENERIC
-            log.info("[MAIN-GATE] deflect (%s): %r -> %r",
-                     _mg.get("reason"), (text or "")[:80], _mg_line)
-            try:
-                await _send_human(msg.chat, chat_id, _mg_line, text,
-                                  reply_to_message_id=msg.message_id)
-                _mark_main_gate(chat_id)
-                record_response(chat_id)
-                _global_responses.append(time.time())
-            except Exception as _e:                            # noqa: BLE001
-                log.warning("[MAIN-GATE] deflect send failed: %s", _e)
-            return
+        # (The "deflect" action is retired — 2026-11-23. Held/price/tokenomics now ENGAGE the brain,
+        # which reasons over the retrieved corpus + vetted facts; output_unsafe() drops any leak.
+        # No canned deflection lines anywhere.)
         # action == "engage": a SHORT, vetted-only persona reply.
         if not _global_rate_ok() or not _main_gate_cooldown_ok(chat_id):
             log.info("[MAIN-GATE] engage suppressed by cooldown: %r",

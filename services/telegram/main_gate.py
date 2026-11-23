@@ -297,48 +297,14 @@ _CONN_OK_RE = re.compile(
 
 
 # ---------------------------------------------------------------------------
-# Graceful deflection lines (held topics). Short, plain text, no numbers, no
-# speculation, on-brand (calm, a little warm). Never answers the substance.
+# NO CANNED DEFLECTION LINES. (Removed 2026-11-23, Paul: "we are in the AI
+# business, not the if/then/else business.") Held / price / tokenomics / advice
+# topics now route to the brain, which reasons over the retrieved corpus + vetted
+# facts and formulates a real, in-voice answer or an honest decline. output_unsafe()
+# below is the single safety net: it vetoes any reply that leaks a price, an
+# unvetted number, a date/roadmap promise, invented tokenomics, advice, or a
+# forbidden topic -> that reply is dropped (silence), never replaced by a robot line.
 # ---------------------------------------------------------------------------
-_DEFLECT_PRICE = (
-    "Ha - no price talk from me, I don't speculate. "
-    "Paul shares the real updates when they're ready."
-)
-_DEFLECT_DATES = (
-    "No dates to share yet - Paul will announce it when it's real."
-)
-_DEFLECT_GENERIC = (
-    "That's still being finalized - Paul will share the details when it's ready."
-)
-# Criticism / feedback about our OWN marketing / content / company / pricing:
-# gracious, non-committal, passes it to the team, says nothing substantive.
-# Never validate, concede, or argue the criticism.
-_DEFLECT_FEEDBACK = (
-    "Thanks, that's fair feedback - I've passed it to the team."
-)
-# Future / roadmap / timing: no "soon", no "in the works", no commitment.
-_DEFLECT_FUTURE = (
-    "Appreciate it - I'll pass that to the team; Paul will share what's "
-    "coming when it's ready."
-)
-# Capability / "can it do X" not covered by a vetted FAQ: the on-device short
-# version, nothing invented.
-_DEFLECT_CAPABILITY = (
-    "Good question - the short version: it runs on-device and stays private. "
-    "The team can share more specifics."
-)
-# Advice refusal (DM-side: she always answers a DM, so she declines gracefully
-# rather than going silent the way the public channel does).
-_DEFLECT_ADVICE = (
-    "I can't weigh in on health, legal, or financial advice - but I'm happy to "
-    "help with anything about AuraVision."
-)
-# Tokenomics / treasury mechanics: point to the explainer, never free-form the
-# mechanics or a figure.
-_DEFLECT_TOKENOMICS = (
-    "The full picture is on tokenomics.auravision.co, and the team can walk "
-    "through the specifics."
-)
 
 
 def is_on_topic(text: str) -> bool:
@@ -360,14 +326,10 @@ def predeflect(text: str):
     t = (text or "").strip()
     if not t:
         return None
-    # 2026-10-20: feedback + future no longer pre-deflected with canned lines in
-    # DMs either — the brain engages; output_unsafe() still guards the output.
-    if _is_forbidden(t) or _HYPE_RE.search(t):
-        return (_deflect_line(t), "held")
-    if _ADVICE_RE.search(t):
-        return (_DEFLECT_ADVICE, "advice")
-    if _TOKENOMICS_RE.search(t):
-        return (_DEFLECT_TOKENOMICS, "tokenomics_mechanics")
+    # 2026-11-23: no canned pre-answers at all. Every DM goes to the brain, which reasons over the
+    # retrieved corpus + vetted facts and formulates a real answer; output_unsafe() is the single
+    # safety gate (advice / forbidden / price / unvetted numbers / tokenomics leaks all vetoed
+    # there). We are in the AI business, not the if/then business.
     return None
 
 
@@ -416,15 +378,6 @@ def _is_forbidden(text: str) -> bool:
         return False
 
 
-def _deflect_line(text: str) -> str:
-    """Pick a held deflection by category: price/hype, dates, or generic."""
-    if _HYPE_RE.search(text) or re.search(
-            r"\bprice\s*(prediction|target|forecast)\b|should i\s+(buy|invest|ape)"
-            r"|to the moon|how high|\bworth\b", text, re.IGNORECASE):
-        return _DEFLECT_PRICE
-    if _DATES_RE.search(text):
-        return _DEFLECT_DATES
-    return _DEFLECT_GENERIC
 
 
 def classify(text: str, is_reply_to_bot: bool = False) -> dict:
@@ -461,7 +414,9 @@ def classify(text: str, is_reply_to_bot: bool = False) -> dict:
     #    crypto price/"should I buy"/"will it moon" deflect, rather than being
     #    swallowed by the finance advice block and going silent).
     if _is_forbidden(t) or _HYPE_RE.search(t):
-        return {"action": "deflect", "reply": _deflect_line(t), "reason": "held"}
+        # No canned line. The brain declines in-voice under MAIN_GATE_SYSTEM (which forbids
+        # price/speculation/dates/unreleased specifics); output_unsafe() vetoes any leak -> silent.
+        return {"action": "engage", "kind": "question", "reason": "held_engage"}
 
     # 4. HARD advice block -> silence (health / medical / nutrition / legal /
     #    personal finance). Fires even when she is named.
@@ -474,8 +429,10 @@ def classify(text: str, is_reply_to_bot: bool = False) -> dict:
     #    free-form -> deflect to the explainer (the "$1,00,00 compute usage"
     #    treasury invention).
     if _TOKENOMICS_RE.search(t):
-        return {"action": "deflect", "reply": _DEFLECT_TOKENOMICS,
-                "reason": "tokenomics_mechanics"}
+        # Vetted tokenomics (what is $PSI / burn / supply) are FAQ-owned and ran first. Anything
+        # here, the brain answers from the retrieved corpus + vetted facts; output_unsafe()
+        # (tokenomics-mechanics + unvetted-number guards) vetoes any invention -> silent.
+        return {"action": "engage", "kind": "question", "reason": "tokenomics_engage"}
 
     # 6. CAPABILITY / "can it do X" / "how does it work" / spec. FAQ owns the
     #    vetted answers and ran first; anything here is NOT a confident FAQ
@@ -653,9 +610,16 @@ one voice among many.
 ANSWER IN 1-2 SHORT, PLAIN SENTENCES. Plain text ONLY: no markdown, no bold, \
 no headers, and NO EMOJI of any kind, ever. Be concise and professional, warm \
 but not flippant. No casual sign-offs ("you'll see them soon enough", "stay \
-tuned"). Do not restate what the person said back at them. Never use @handles \
-or usernames. Do not ask them a question back or invite extended chit-chat \
-(no "how have you been?").
+tuned"). Do not restate, paraphrase, or echo back what the person said — they \
+already said it, and repeating it adds nothing. NEVER open by agreeing with or \
+validating the speaker: no "you're right", "<name> is right", "exactly", \
+"well said", "great point", "spot on", "100%", "couldn't agree more". \
+Agreement is not a reply. Especially when Paul or an admin has just posted, do \
+NOT affirm them and parrot their point back — they already made it and everyone \
+read it. If the only thing you could add is agreement, either contribute one \
+concrete new fact, detail, or next step, or stay out of it entirely. Never use \
+@handles or usernames. Do not ask them a question back or invite extended \
+chit-chat (no "how have you been?").
 
 """ + ANTIFAB_RULES + "\n\n" + VETTED_FACTS + """
 
