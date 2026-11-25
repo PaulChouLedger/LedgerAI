@@ -425,18 +425,41 @@ _COIN_IDS = {
 }
 
 
+def _ledger_spot() -> float | None:
+    """Live $LEDGER price from the deepest on-chain DEX pair (same source the fulfiller uses).
+    Real number or None — never a guess."""
+    try:
+        r = requests.get("https://api.dexscreener.com/latest/dex/tokens/"
+                         "0xD1F2586790a5bD6DA1e443441df53aF6EC213D83",
+                         headers={"User-Agent": "aura-tg/1.0"}, timeout=8)
+        pairs = [p for p in (r.json().get("pairs") or []) if p.get("priceUsd")]
+        if not pairs:
+            return None
+        best = max(pairs, key=lambda p: (p.get("liquidity", {}) or {}).get("usd", 0) or 0)
+        return float(best["priceUsd"])
+    except Exception:
+        return None
+
+
 def _price_answer(text: str) -> str | None:
-    """Real crypto price, or a refusal — so the LLM can never invent one.
-    Returns a string to send verbatim, or None to let the normal model handle it."""
+    """Real crypto price, or None so the grounded model answers from the RAG — never a canned wall,
+    never an invented number. (Paul: no hardcoded deflections; draw the real answer.)"""
     import re
     if not text:
         return None
     t = text.lower()
-    if not re.search(r"(\bprice\b|\bworth\b|how much|trading|\bat\b|\bmcap\b|market ?cap|\busd\b|\$\d|\bvalu)", t):
+    # ONLY fire on genuine price intent — not bare 'at'/'usd'/'how much', which hijacked real questions
+    if not re.search(r"(\bprice\b|\bworth\b|how much is|how much does|trading at|\bmcap\b|market ?cap|\bvalue of\b|\$\d)", t):
         return None
-    if re.search(r"\$?\b(ledger|psi)\b", t):   # our own tokens: no feed / gated — never guess
-        return ("I don't post live $LEDGER or $PSI prices here — check the official on-chain source "
-                "for $LEDGER, and $PSI specifics come from the team when they're ready. I won't guess a number.")
+    if re.search(r"\$?\bledger\b", t):   # our token: give the REAL live spot, not a wall
+        sp = _ledger_spot()
+        if sp:
+            per1 = f"{round(1 / sp):,}"
+            return (f"$LEDGER is about ${sp:.8f} right now — roughly {per1} $LEDGER per $1, "
+                    f"live from the on-chain DEX. (Not financial advice.)")
+        return None   # feed hiccup — let the model answer from context, don't wall the user
+    if re.search(r"\$?\bpsi\b", t):   # $PSI isn't trading yet — let the grounded RAG explain, never a canned line
+        return None
     cid = None
     for k, v in _COIN_IDS.items():
         if re.search(r"\b" + re.escape(k) + r"\b", t):
@@ -460,6 +483,44 @@ def _price_answer(text: str) -> str | None:
                 "current number. I won't guess one.")
 
 
+_ANTI_PARROT = ("\n\nHARD RULE: Do NOT repeat, quote, paraphrase, or agree-and-restate what the user "
+                "just said — they already said it. Never open with \"you're right\", \"<name> is right\", "
+                "\"exactly\", \"well said\", \"great point\", \"spot on\", \"100%\". Agreement is not a reply. "
+                "Add ONE new, brief thought, or stay minimal.")
+
+
+def _echoes(reply, prompt):
+    """True if the reply parrots the user (leading agreement, or restates their words)."""
+    import re
+    if not reply:
+        return False
+    rl = (reply or "").lower().lstrip()
+    if re.match(r"(you ?['’]?re right|you are right|.{0,24}\bis right\b|exactly[,. ]|well said|great point|spot on|100%|couldn ?['’]?t agree|absolutely[,. ])", rl):
+        return True
+    user = (prompt or "").split(":", 1)[-1]
+    u = re.sub(r"[^a-z0-9 ]", " ", user.lower()).split()
+    r = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", (reply or "").lower()))
+    if len(u) >= 4:
+        need = max(5, int(len(u) * 0.6))
+        if " ".join(u[:need]) in r or " ".join(u[-need:]) in r:
+            return True
+    return False
+
+
+def _deparrot(reply, prompt, system_prompt, max_tokens):
+    """If the reply parrots the user, regenerate once via GLM-Air with a hard anti-parrot rule."""
+    if not reply or not _echoes(reply, prompt):
+        return reply
+    try:
+        fix = _try_glm_air(prompt, (system_prompt or "") + _ANTI_PARROT, max_tokens)
+    except Exception:
+        fix = None
+    if fix and not _echoes(fix, prompt):
+        log.info("anti-parrot: regenerated a parroting reply")
+        return fix
+    return fix or reply
+
+
 def llm_call(
     prompt: str,
     system_prompt: str,
@@ -476,7 +537,7 @@ def llm_call(
     _prom = _try_prometheus(prompt)
     if _prom:
         _consecutive_failures = 0
-        return _address_guard(_prom)
+        return _address_guard(_deparrot(_prom, prompt, system_prompt, max_tokens))
     result = _try_glm_air(prompt, system_prompt, max_tokens)
     if not result:
         log.info("GLM-Air unavailable -- falling back to qwen3:32b (ollama)")
@@ -487,7 +548,7 @@ def llm_call(
             log.warning("LLM recovered after %d consecutive failures",
                         _consecutive_failures)
         _consecutive_failures = 0
-        _final = _address_guard(_destyle(result, prompt, system_prompt, max_tokens))
+        _final = _deparrot(_address_guard(_destyle(result, prompt, system_prompt, max_tokens)), prompt, system_prompt, max_tokens)
         _prometheus_log(prompt, _final)
         return _final
 
