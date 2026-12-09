@@ -1,14 +1,10 @@
 """
 voice.llm_engine -- In-process LLM for zero-overhead voice conversation.
 
-Replaces the HTTP call to the LLM Flask service for voice queries.
 Loads llama-cpp-python directly, builds system prompts, streams tokens
 with sentence tagging — all in-process.
 
 Thread-safe via core.gpu.gpu_lock.
-
-NOTE: This is the VOICE FAST PATH only.  Memory storage and CoT stay in
-the Flask container_rest.py service, which the puck does not run.
 """
 
 from __future__ import annotations
@@ -23,7 +19,7 @@ from typing import Iterator, Optional
 from core.config import DATA_DIR, MODELS_DIR, SETTINGS_FILE
 from core.gpu import gpu_lock
 
-# ── Constants (from container_rest.py) ──
+# ── Constants ──
 
 # Model file loaded from core.config.MODELS_DIR. setup/install_board.sh
 # downloads the file of the same name; a test keeps the two in step.
@@ -173,7 +169,7 @@ def _pick_system_prompt(query_type: str) -> str:
     return _SYSTEM_SUBSTANTIVE
 
 
-# ── Stream processing helpers (ported from container_rest.py) ──
+# ── Stream processing helpers ──
 
 def _strip_chatbot_isms(text: str) -> str:
     for p in _CHATBOT_PATTERNS:
@@ -434,7 +430,7 @@ class LLMEngine:
         try:
             from llama_cpp import Llama
 
-            # Resolve model path (same logic as container_rest.py)
+            # Resolve model path
             model_path = os.environ.get("SIMPLE_MODEL_PATH", "")
             if not model_path or not os.path.isfile(model_path):
                 model_path = str(MODELS_DIR / LLM_MODEL_FILE)

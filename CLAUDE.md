@@ -80,11 +80,10 @@ aura/                   # Main application (entry point: aura.py)
   services/             # health, perpetual, memlog, diaglog, ingest_watcher
   ble_server.py         # On-demand BLE GATT server for AuraConnect file transfers
 
-containers/
-  llm/                  # Qwen2.5 model + RAG modules (loaded in-process by aura.py)
-  whisper/              # faster-whisper STT (loaded in-process by aura.py)
+containers/llm/
+  rag/                  # RAG client and document ingest (imported by aura.py and the ingest watcher)
+  models/               # The LLM model file; on the board only, never in git
 
-shared/                 # Code shared across services (symlinked to /shared)
 data/                   # Runtime state, settings, voice profiles, briefings
 assets/                 # Media: boot prompts, voice samples, thinking fillers, logos
 voices/                 # Voice model files (Piper ONNX)
@@ -107,7 +106,7 @@ tests/                  # ops/, aura/, setup/: tests that run on a development m
 
 `aura.py` shares the CUDA context across LLM + Whisper (unified memory on Jetson). Nothing on the boot path names an account or a fixed folder. The model file is read from `containers/llm/models/` (`MODELS_DIR` in `core/config.py`), the RAG index and the settings file from the repo's `data/` folder, and `boot/paths.sh` works out the repo folder and the Python environment for the boot script. `aura.py` does not use `/app`, `/models` or `/shared`.
 
-> **Heads-up for older docs:** earlier revisions of this file described the LLM and Whisper as separate REST services (`run_llm_native.sh` on :11434, `run_whisper_native.sh` on :5000). That architecture was retired; both are now in-process. The boot log line `[health] Whisper+LLM run in-process; no external services to start` is the canonical confirmation.
+> **Heads-up for older docs:** the files in `docs/` and earlier revisions of this file describe the LLM and Whisper as separate REST services on :11434 and :5000. That architecture was retired and its code removed (the Flask servers, their launch scripts and `shared/`); both are now in-process. The boot log line `[health] Whisper+LLM run in-process; no external services to start` is the canonical confirmation.
 
 ### Main Application (`aura/`)
 
@@ -123,25 +122,19 @@ The entry point is `aura/aura.py`. It orchestrates:
 - **`services/ingest_watcher.py`** — Standalone RAG auto-ingest daemon (run by `aura-ingest.service`, not by `aura.py`).
 - **`ble_server.py`** — Standalone BLE GATT server, launched on-demand by the AuraConnect watchface page.
 
-### Shared Module (`shared/`)
+### LLM and RAG
 
-`shared/llm_base.py` contains `BaseLLMContainer` — the base class for LLM services. It handles model loading, llama.cpp inference, health checks, and sentence tagging for TTS chunking.
+`aura/voice/llm_engine.py` loads the model with llama-cpp-python, builds the prompts and streams sentence-tagged tokens to the speaker, all inside `aura.py`. Model: Qwen2.5-7B-Instruct-Q4_K_M.
 
-`shared/rag/` contains the modular RAG client (CPU mode: in-process FAISS, no external service).
-
-### LLM (`containers/llm/`)
-
-The LLM module lives at `containers/llm/`, but on the puck it is **loaded in-process** by `aura.py` (no Flask server, no port 11434). `container_rest.py` is still used as the inference module — its routes and helpers are imported and called directly from Python rather than reached over HTTP. Model: Qwen2.5-7B-Instruct-Q4_K_M.
-
-If you need to expose it as a REST service for testing on a non-puck machine, the legacy `run_llm_native.sh` will still work — but on the pucks themselves nothing listens on 11434.
+`containers/llm/rag/` is the RAG package: `rag_client.py` searches the FAISS index for the LLM, `cpu_faiss_auto_ingest.py` turns files in `data/input/` into that index. The folder name is left over from the container layout.
 
 ### Settings Priority
 
 1. `data/app_settings.json` (GUI selections, persisted by `state.py`)
 2. Environment variables, including a `.env` file in the repo root if there is one (loaded by `voice/speaker.py`)
-3. Hardcoded defaults in `container_rest.py` or `state.py`
+3. Constants at the top of the module that uses them, and the defaults in `core/state.py`
 
-LLM/RAG parameters are hardcoded at the top of `containers/llm/container_rest.py` as module-level constants.
+Tunable values are constants at the top of the file that uses them (`aura/voice/llm_engine.py` for the LLM, `aura/voice/whisper_engine.py` for Whisper, `aura/core/config.py` for the rest). Environment variables are for API keys only.
 
 ### Audio Pipeline
 
@@ -176,6 +169,5 @@ Mac AuraConnect app
 ## Key Conventions
 
 - **RAG mode**: Set via `RAG_MODE` env var (`CPU` or `GPU`). Defaults to CPU (in-process FAISS).
-- **Whisper model default**: Read dynamically from `containers/whisper/container_rest.py`'s `MODEL_NAME` variable.
-- **`shared/` rule**: Any resource used by 2+ services belongs in `shared/` and is symlinked at `/shared`.
+- **Whisper model**: `MODEL_NAME` at the top of `aura/voice/whisper_engine.py`.
 - **No containers**: Everything runs natively on Jetson via Python virtualenv. No Docker anywhere.

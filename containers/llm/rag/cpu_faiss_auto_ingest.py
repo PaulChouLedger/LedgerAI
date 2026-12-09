@@ -56,8 +56,8 @@ class CPUFAISSAutoIngest:
     """Auto-ingestion system for CPU FAISS"""
 
     def __init__(self, base_dir: str | Path | None = None):
-        # Use absolute paths based on container working directory (/app)
-        # Data lives at /app/data (symlinked by run_llm_native.sh)
+        # Every caller in the app passes the repo's data folder. The default
+        # is left over from the container layout.
         base_dir = Path(base_dir) if base_dir else Path("/app/data")
         self.input_dir = base_dir / "input"
         self.parsed_dir = base_dir / "parsed"  # For future use if needed

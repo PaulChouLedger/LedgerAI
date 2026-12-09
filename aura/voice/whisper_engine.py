@@ -17,7 +17,7 @@ import numpy as np
 
 from core.gpu import gpu_lock
 
-# ── Config (mirrors containers/whisper/container_rest.py) ──
+# ── Config ──
 
 MODEL_NAME = os.environ.get(
     "WHISPER_MODEL", "distil-whisper/distil-large-v3.5-ct2"
