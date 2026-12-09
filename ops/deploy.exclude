@@ -1,0 +1,41 @@
+# Paths ops/deploy.sh never copies to the Jetson. Excluded paths are also
+# protected from --delete, so nothing listed here can be removed on the board.
+
+# Written on the board by ops/deploy.sh after each copy
+/.deploy_stamp
+
+# Version control and Mac-side tooling
+.git/
+.cursor/
+.claude/
+.vscode/
+.idea/
+.venv/
+.DS_Store
+
+# Secrets stay on the machine they were created on
+.env
+*.env
+
+# Build and runtime leftovers
+__pycache__/
+*.pyc
+cache/
+log*.txt
+scratch/
+
+# Model weights live only on the board
+models/
+*.gguf
+
+# Runtime state. data/ is copied in a separate pass that only adds files
+# missing on the board and never overwrites what is there.
+/data/
+
+# Leftovers from the pre-reorganisation layout; not part of the running system
+/aura-control/
+/chatterbox-container/
+/llm-container/
+/llm-medical-container/
+/memory-container/
+/whisper-container/
