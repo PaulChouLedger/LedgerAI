@@ -1,49 +1,18 @@
 services:
   whisper:
-    build: ../whisper-container
+    build: ../containers/whisper
     network_mode: host
     runtime: nvidia
     volumes:
       - ../shared:/shared
+      - ../containers/whisper/container_rest.py:/app/container_rest.py:ro
     environment:
       - NVIDIA_VISIBLE_DEVICES=all
       - NVIDIA_DRIVER_CAPABILITIES=compute,utility
-      # NOTE: Default value should match MODEL_NAME default in whisper-container/container_rest.py
-      # The actual value is set by main.py from state.py, which reads from container_rest.py
-      # This is only a fallback if WHISPER_MODEL env var is not set
-      - WHISPER_MODEL=${WHISPER_MODEL:-distil-whisper/distil-large-v3.5-ct2}
-
-  llm-medical:
-    build: ../llm-medical-container
-    network_mode: host
-    runtime: nvidia
-    volumes:
-      - ../shared:/shared
-      - ../data:/app/data
-      - ../.env:/app/.env
-    working_dir: /app
-    env_file: ../.env
-    environment:
-      - NVIDIA_VISIBLE_DEVICES=all
-      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
-
-  llm-generic:
-    build: ../llm-container
-    network_mode: host
-    runtime: nvidia
-    volumes:
-      - ../shared:/shared
-      - ../data:/app/data
-      - ../.env:/app/.env
-    working_dir: /app
-    env_file: ../.env
-    environment:
-      - NVIDIA_VISIBLE_DEVICES=all
-      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
-      - SHOW_REASONING_DEBUG=false
+      - WHISPER_MODEL=${WHISPER_MODEL:-deepdml/faster-whisper-large-v3-turbo-ct2}
 
   memory:
-    build: ../memory-container
+    build: ../containers/memory
     network_mode: host
     runtime: nvidia
     volumes:
@@ -60,37 +29,4 @@ services:
       - MEMORY_DIR=/app/data/memory
       - AUDIO_DEVICE_NAME=reSpeaker
       - PORT=11438
-      - LOG_LEVEL=${LOG_LEVEL:-INFO}  # Set to DEBUG for detailed logging
-    # Note: Audio device access may require additional permissions
-    # If audio conflicts occur, disable background listener and use API-based transcription forwarding
-    # To enable debug logging: LOG_LEVEL=DEBUG docker-compose up memory
-
-  chatterbox-tts:
-    build: ../chatterbox-container
-    network_mode: host
-    runtime: nvidia
-    volumes:
-      - ../shared:/shared
-      - ../assets/voice_samples:/app/voice_samples
-      - ../assets/prompts:/app/prompts
-      - ../data/voice_cache:/app/voice_cache
-      - ../.env:/app/.env
-    working_dir: /app
-    env_file: ../.env
-    environment:
-      - NVIDIA_VISIBLE_DEVICES=all
-      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
-
-  # rag:
-  #   build: ../rag-container
-  #   network_mode: host
-  #   runtime: nvidia
-  #   volumes:
-  #     - ../shared:/shared
-  #     - ../data:/app/data
-  #     - ../rag-container/cache:/app/cache
-  #   working_dir: /app
-  #   environment:
-  #     - NVIDIA_VISIBLE_DEVICES=all
-  #     - NVIDIA_DRIVER_CAPABILITIES=compute,utility
-
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
