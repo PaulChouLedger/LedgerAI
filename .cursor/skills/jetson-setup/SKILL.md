@@ -101,6 +101,7 @@ The app starts without these, but each one leaves a feature not working. Tell th
 - **Bluetooth file transfer.** `aura/ble_server.py` runs `sudo btmgmt ...`. The old setup added a sudo rule for `/usr/bin/btmgmt` and started `bluetoothd` with `--experimental`. The USB Bluetooth adapter's driver comes first.
 - **Power mode.** The old setup switched the board to its highest power mode (`nvpmodel -m 0`) and ran `jetson_clocks` at boot. A separate daemon for battery-powered pucks, which dropped to the 25 W mode when the supply voltage sagged, was never installed by anything and was removed; it is in git history as `aura/boot/power_manager.py`.
 - **Screen.** Automatic login to the desktop, which the app's window needs.
+- **Boot screens.** Not needed for the app to work. Hiding the kernel's boot text is done by adding `quiet loglevel=0` to the `APPEND` line in `/boot/extlinux/extlinux.conf` and setting `mminit_loglevel=0` there. Hiding the NVIDIA logo needs UEFI firmware rebuilt from NVIDIA's source with the logo switched off, then flashed. The six guides written for this were removed with `docs/` (they told the reader to run scripts that no longer exist); they are in git history under `docs/` before the commit that removed the folder, and were never checked on JetPack 6.
 
 ## After a change to a unit template
 
