@@ -84,13 +84,6 @@ PIPER_NOISE_SCALE  = float(os.environ.get("AURA_PIPER_NOISE_SCALE", "0.85"))
 PIPER_NOISE_W      = float(os.environ.get("AURA_PIPER_NOISE_W", "0.9"))
 
 # ---------------------------------------------------------------------------
-# Container endpoints
-# ---------------------------------------------------------------------------
-WHISPER_URL  = os.environ.get("AURA_WHISPER_URL",  "http://localhost:5000")
-LLM_URL      = os.environ.get("AURA_LLM_URL",      "http://localhost:11434")
-RAG_URL      = os.environ.get("AURA_RAG_URL",      "http://localhost:11435")
-
-# ---------------------------------------------------------------------------
 # Wake word
 # ---------------------------------------------------------------------------
 WAKE_WORDS = [

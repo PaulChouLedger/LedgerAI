@@ -1,41 +1,20 @@
 """
-voice.llm_client -- HTTP client to LLM containers.
+voice.llm_client -- Turns the LLM's token stream into sentences for the speaker.
 
-Handles /chat-tts streaming with sentence tag parsing and fallback buffering.
-Emits bus events per sentence for the speaker to consume.
+Runs the in-process engine (voice/llm_engine.py), splits its sentence-tagged
+token stream and emits one bus event per sentence. Keeps a short history of
+turns so the model sees the recent conversation.
 
 Zero Qt imports.
 """
 
 from __future__ import annotations
 
-import os
 import re
 import threading
-import time
-from typing import Optional
-
-import requests
 
 from core.bus import bus
-from core.config import LLM_URL
-from core.state import state
 from voice.router import choose_style
-
-# ---------------------------------------------------------------------------
-# Sentence parsing config
-# ---------------------------------------------------------------------------
-
-TAG_START = {"<sentence_start>", "[sentence_start]"}
-TAG_END   = {"<sentence_end>",   "[sentence_end]"}
-FLUSH_PUNCT = re.compile(r'[.!?…]+["\'\)\]\}]*\s*$')
-
-FALLBACK_MAX_CHARS = int(os.getenv("TTS_FALLBACK_MAX_CHARS", "240"))
-FALLBACK_MAX_SEC   = float(os.getenv("TTS_FALLBACK_MAX_SEC", "1.0"))
-FALLBACK_MIN_CHARS = int(os.getenv("TTS_FALLBACK_MIN_CHARS", "40"))
-
-# Early flush: send the first small chunk to TTS ASAP to reduce time-to-first-audio
-EARLY_FLUSH_MIN_CHARS = int(os.getenv("TTS_EARLY_FLUSH_MIN", "20"))
 
 # Text cleaner (subset of voice/speaker.py's _CLEAN_RE — keep in sync)
 _CLEAN_RE = [
@@ -46,14 +25,6 @@ _CLEAN_RE = [
     (re.compile(r"([a-zA-Z0-9])([.!?])([a-zA-Z-])"), r"\1\2 \3"),
     (re.compile(r"([,.!?:;])([a-zA-Z])"), r"\1 \2"),
     (re.compile(r" {2,}"), " "),
-    # CoT reasoning artifacts that may leak through the container filter
-    (re.compile(r"-?\s*End of scan\.?", re.I), ""),
-    (re.compile(r"REASONING:.*?(?=FINAL ANSWER:|$)", re.S | re.I), ""),
-    (re.compile(r"FINAL ANSWER:\s*", re.I), ""),
-    (re.compile(r"\[(KEEP|DISCARD)\]", re.I), ""),
-    (re.compile(r"- Item:.*$", re.M), ""),
-    (re.compile(r"- Evidence:.*$", re.M), ""),
-    (re.compile(r"- Action:.*$", re.M), ""),
 ]
 
 
@@ -72,15 +43,13 @@ def _is_empty(text: str) -> bool:
 # ---------------------------------------------------------------------------
 
 class LLMClient:
-    """Streams /chat-tts from the LLM container, emits bus sentences."""
+    """Streams a reply from the in-process LLM and emits it sentence by sentence."""
 
     _MAX_TURNS = 4  # sliding window — 4 turns for conversational continuity
 
     def __init__(self) -> None:
-        self.base_url = LLM_URL
         self._turn_history: list = []               # [(user_text, assistant_text), ...]
-        self._abort = threading.Event()             # signal to cancel in-flight request
-        self._active_resp: Optional[requests.Response] = None  # current streaming response
+        self._abort = threading.Event()             # signal to cancel in-flight generation
         self._muted = False                         # blocks new stream_chat starts
         # Abort any in-flight generation when the user mutes — without
         # this, the LLM keeps tokens streaming and they get queued for
@@ -95,12 +64,7 @@ class LLMClient:
             self.abort()
 
     # ------------------------------------------------------------------
-    # Main entry point
-    # (Note: the old _PLEASANTRY_MAP shortcut — 35 hardcoded one-liners
-    # like 'cool' → 'Right?', 'ok' → 'Cool.', 'thanks' → 'Yeah, no
-    # problem.' — was removed. It saved a small amount of latency at
-    # the cost of making Aura sound canned and robotic. Everything now
-    # goes through the LLM so responses are contextual and varied.)
+    # Turn history
     # ------------------------------------------------------------------
 
     def _build_history_messages(self) -> list:
@@ -119,22 +83,12 @@ class LLMClient:
                 self._turn_history = self._turn_history[-self._MAX_TURNS:]
 
     def abort(self) -> None:
-        """Cancel any in-flight LLM request so a new one can start."""
+        """Cancel any in-flight generation so a new one can start."""
         self._abort.set()
-        resp = self._active_resp
-        if resp is not None:
-            try:
-                resp.close()
-            except Exception:
-                pass
-            self._active_resp = None
-            print("[llm_client] Aborted in-flight request")
 
     # ------------------------------------------------------------------
-    # In-process LLM engine (Phase B)
+    # Generation
     # ------------------------------------------------------------------
-
-    _USE_IN_PROCESS_LLM = True
 
     def _get_llm_engine(self):
         """Lazy import to avoid circular deps during boot."""
@@ -144,8 +98,8 @@ class LLMClient:
         except Exception:
             return None
 
-    def _process_in_process_stream(self, token_stream, user_text: str = "") -> str:
-        """Process sentence-tagged token stream from in-process LLM engine.
+    def _emit_sentences(self, token_stream, user_text: str = "") -> str:
+        """Process the sentence-tagged token stream from the LLM engine.
 
         Emits bus events per sentence for the speaker to consume.
         Returns the full response text for turn history.
@@ -191,9 +145,8 @@ class LLMClient:
 
         return " ".join(all_text)
 
-    def stream_chat(self, text: str, context: str = "",
-                    chat_id: str = "voice_session") -> None:
-        """Stream LLM response: in-process engine (Phase B) or HTTP fallback."""
+    def stream_chat(self, text: str) -> None:
+        """Generate a reply to `text` and emit it sentence by sentence."""
         # Inviolable: don't even start a generation while muted.
         if self._muted:
             print(f"[llm_client] Skipping stream_chat — muted: '{text[:60]}'")
@@ -205,214 +158,31 @@ class LLMClient:
 
         bus.emit("llm.started", text=text)
 
-        # ── In-process path (no HTTP overhead) ──
         # Every transcript — including short pleasantries — goes through
         # the LLM so the reply is contextual and varied, not a canned
         # one-liner from a lookup table.
-        engine = self._get_llm_engine() if self._USE_IN_PROCESS_LLM else None
-        if engine and engine.loaded:
-            try:
-                history = self._build_history_messages()
-                if history:
-                    print(f"[llm_client] In-process, {len(history)//2} turn(s) of history")
-                token_stream = engine.generate_stream(
-                    prompt=text,
-                    turn_history=history,
-                    abort_event=self._abort,
-                )
-                full_response = self._process_in_process_stream(token_stream, user_text=text)
-                self._record_turn(text, full_response)
-            except Exception as e:
-                if self._abort.is_set():
-                    print("[llm_client] In-process aborted")
-                else:
-                    print(f"[llm_client] In-process error: {e}")
-                    bus.emit("llm.error", error=str(e))
+        engine = self._get_llm_engine()
+        if engine is None or not engine.loaded:
+            print("[llm_client] LLM is not loaded; no reply")
+            bus.emit("llm.error", error="LLM is not loaded")
             bus.emit("llm.finished")
             return
 
-        # ── HTTP fallback ──
-        port = "11434"
-        url = f"http://localhost:{port}/chat-tts"
-
         try:
-            payload = {"prompt": text, "context": context, "chat_id": chat_id}
             history = self._build_history_messages()
             if history:
-                payload["history"] = history
-                print(f"[llm_client] Sending {len(history)//2} turn(s) of history")
-
-            resp = requests.post(
-                url,
-                json=payload,
-                stream=True,
-                timeout=20,
+                print(f"[llm_client] {len(history)//2} turn(s) of history")
+            token_stream = engine.generate_stream(
+                prompt=text,
+                turn_history=history,
+                abort_event=self._abort,
             )
-            self._active_resp = resp
-            if resp.status_code != 200:
-                print(f"[llm_client] HTTP {resp.status_code} from {url}")
-                bus.emit("llm.error", error=f"HTTP {resp.status_code}")
-                return
-
-            if self._abort.is_set():
-                resp.close()
-                print("[llm_client] Aborted before streaming")
-                return
-
-            full_response = self._process_stream(resp, user_text=text)
-            self._active_resp = None
+            full_response = self._emit_sentences(token_stream, user_text=text)
             self._record_turn(text, full_response)
-
         except Exception as e:
             if self._abort.is_set():
-                print("[llm_client] Request aborted")
+                print("[llm_client] Generation aborted")
             else:
-                print(f"[llm_client] Streaming error: {e}")
+                print(f"[llm_client] Generation error: {e}")
                 bus.emit("llm.error", error=str(e))
-
         bus.emit("llm.finished")
-
-    def _fast_direct(self, text: str) -> None:
-        """Fast path via /chat-direct — no RAG, no memory, ~5-8s on Jetson."""
-        url = "http://localhost:11434/chat-direct"
-        system = os.environ.get("AURA_FAST_SYSTEM",
-            "You are Aura — sharp, warm, opinionated. 2-3 sentences MAX. No markdown. "
-            "Never start with filler words like 'okay' or 'interesting' or 'let me think'. "
-            "Jump straight to your point.")
-        try:
-            resp = requests.post(url, json={
-                "prompt": text,
-                "system": system,
-                "max_tokens": 120,
-                "temperature": 0.7,
-            }, timeout=30)
-            if resp.status_code != 200:
-                print(f"[llm_client] fast_direct HTTP {resp.status_code}")
-                bus.emit("llm.error", error=f"HTTP {resp.status_code}")
-                return
-            result = resp.json().get("response", "").strip()
-            if result:
-                style = choose_style(text, result, "qwen")
-                print(f"[llm_client] fast_direct: {len(result)} chars, style={style}")
-                # Split into sentences for natural TTS pacing
-                sentences = re.split(r'(?<=[.!?])\s+', result)
-                for i, s in enumerate(sentences):
-                    s = s.strip()
-                    if s:
-                        bus.emit("llm.sentence", text=s,
-                                 style=style if i == 0 else "")
-                self._record_turn(text, result)
-        except Exception as e:
-            print(f"[llm_client] fast_direct error: {e}")
-            bus.emit("llm.error", error=str(e))
-
-    # ----- Stream processor -----
-
-    def _process_stream(self, response, user_text: str = "") -> str:
-        """Parse SSE tokens with sentence tag support + fallback buffering.
-
-        Key optimisation: the first chunk is flushed aggressively (as few as
-        EARLY_FLUSH_MIN_CHARS characters) so TTS synthesis starts while the
-        LLM is still streaming.  Subsequent chunks use the normal sentence
-        boundary / fallback logic.
-
-        Returns the full response text for turn history tracking.
-        """
-        sentence_buf: list = []
-        free_buf: list = []
-        all_text: list = []            # accumulate full response
-        in_sentence = False
-        last_flush = time.time()
-        first_flushed = False          # track whether we've sent anything yet
-
-        def emit_sentence(text: str):
-            nonlocal first_flushed
-            text = re.sub(r"\s+", " ", text).strip()
-            text = _clean(text)
-            if not _is_empty(text):
-                all_text.append(text)
-                # First sentence gets a content-aware style from the router;
-                # subsequent sentences have no style (speaker cycles refs).
-                style = ""
-                if not first_flushed:
-                    style = choose_style(user_text, text, "qwen")
-                    print(f"[llm_client] first chunk to TTS ({len(text)} chars, style={style})")
-                    first_flushed = True
-                bus.emit("llm.sentence", text=text, style=style)
-
-        def flush_sentence():
-            nonlocal sentence_buf, last_flush
-            if sentence_buf:
-                chunk = "".join(sentence_buf)
-                chunk = re.sub(
-                    r"<sentence_start>|<sentence_end>|\[sentence_start\]|\[sentence_end\]",
-                    "", chunk,
-                )
-                emit_sentence(chunk)
-                sentence_buf = []
-                last_flush = time.time()
-
-        def flush_free(force: bool = False):
-            nonlocal free_buf, last_flush
-            if not free_buf:
-                return
-            chunk = "".join(free_buf)
-            if force or len(chunk.strip()) >= FALLBACK_MIN_CHARS or FLUSH_PUNCT.search(chunk):
-                emit_sentence(chunk)
-                free_buf = []
-                last_flush = time.time()
-
-        for line in response.iter_lines(decode_unicode=True):
-            token = (line or "").rstrip("\r\n")
-            if not token:
-                continue
-
-            # Sentence markers
-            if token in TAG_START:
-                sentence_buf = []
-                in_sentence = True
-                continue
-            if token in TAG_END:
-                flush_sentence()
-                in_sentence = False
-                continue
-
-            # Inside tagged sentence
-            if in_sentence:
-                sentence_buf.append(token)
-                # Early flush: send the first sentence chunk ASAP
-                if not first_flushed:
-                    partial = "".join(sentence_buf)
-                    if FLUSH_PUNCT.search(partial) and len(partial.strip()) >= EARLY_FLUSH_MIN_CHARS:
-                        flush_sentence()
-                        in_sentence = False
-                continue
-
-            # Fallback: no tags or between sentences
-            free_buf.append(token)
-            free_text = "".join(free_buf)
-
-            # Early flush for first chunk: lower threshold to get audio started fast
-            if not first_flushed and len(free_text.strip()) >= EARLY_FLUSH_MIN_CHARS:
-                if FLUSH_PUNCT.search(free_text):
-                    flush_free(force=True)
-                    continue
-
-            if FLUSH_PUNCT.search(free_text):
-                flush_free(force=True)
-                continue
-
-            if len(free_text) >= FALLBACK_MAX_CHARS:
-                flush_free(force=True)
-                continue
-
-            if (time.time() - last_flush) >= FALLBACK_MAX_SEC and \
-               len(free_text.strip()) >= FALLBACK_MIN_CHARS:
-                flush_free(force=True)
-
-        # End of stream — flush remaining
-        if in_sentence:
-            flush_sentence()
-        flush_free(force=True)
-
-        return " ".join(all_text)

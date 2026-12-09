@@ -7,18 +7,17 @@ for live GUI updates (alerts, gauges, service health).
 All hardware reads are wrapped in try/except so this never crashes,
 even on non-Jetson dev machines.
 
-Health checks use short timeouts and run on a staggered schedule
-to avoid blocking the Jetson's limited CPU.
+"Service health" is whether the in-process Whisper and LLM engines have
+loaded (services/health.py).
 """
 
 from __future__ import annotations
 
 import glob
 import threading
-import time
-import urllib.request
 
 from core.bus import bus
+from services.health import check_service
 
 # ── Severity constants (match alerts.py) ─────────────────────
 _SEV_INFO = 0
@@ -30,15 +29,11 @@ _HWMON = "/sys/bus/i2c/drivers/ina3221/1-0040/hwmon/hwmon1"
 _VDD_V = f"{_HWMON}/in1_input"   # mV
 _VDD_I = f"{_HWMON}/curr1_input"  # mA
 
-# ── Service health endpoints ─────────────────────────────────
-_SERVICES = {
-    "whisper": "http://localhost:5000/health",
-    "llm":     "http://localhost:11434/health",
-}
+# ── In-process engines whose state is reported as "services" ──
+_SERVICES = ("whisper", "llm")
 
 # ── Intervals ────────────────────────────────────────────────
 _SENSOR_INTERVAL = 10.0    # sensor reads every 10s (lightweight)
-_HEALTH_INTERVAL = 30.0    # HTTP health checks every 30s (expensive)
 
 
 class SystemMonitor:
@@ -48,9 +43,7 @@ class SystemMonitor:
         self._stop = threading.Event()
         self._thread = None
         self._thermal_paths = {}  # cached: {"GPU-therm": "/sys/.../temp", ...}
-        # Cached health state (updated on slower cadence)
-        self._services = {"whisper": False, "llm": False}
-        self._last_health_check = 0.0
+        self._services = {name: False for name in _SERVICES}
 
     def start(self):
         self._discover_thermal_zones()
@@ -141,29 +134,6 @@ class SystemMonitor:
         except Exception:
             return "?"
 
-    def _check_service(self, url, timeout=1.0):
-        """HTTP GET with short timeout, return True if 200."""
-        try:
-            r = urllib.request.urlopen(url, timeout=timeout)
-            return r.status == 200
-        except Exception:
-            return False
-
-    # ── Health checks (expensive, run less frequently) ───────
-    def _maybe_check_health(self):
-        """Run HTTP health checks only every _HEALTH_INTERVAL seconds."""
-        now = time.time()
-        if (now - self._last_health_check) < _HEALTH_INTERVAL:
-            return  # use cached values
-
-        self._last_health_check = now
-
-        # Local services — 1s timeout each, sequential but fast for localhost
-        for name, url in _SERVICES.items():
-            if self._stop.is_set():
-                return
-            self._services[name] = self._check_service(url, timeout=1.0)
-
     # ── Main loop ────────────────────────────────────────────
     def _poll_loop(self):
         # Initial delay — let boot complete before hammering sensors
@@ -185,10 +155,9 @@ class SystemMonitor:
         power_w = self._read_power()
         uptime_str = self._read_uptime()
 
-        # Slow health checks (HTTP, only every 30s)
-        self._maybe_check_health()
+        # Whether each engine has loaded (an attribute read, no I/O)
+        self._services = {name: check_service(name) for name in _SERVICES}
 
-        # Emit metrics (uses cached health state)
         bus.emit("system.metrics",
                  gpu_pct=gpu_pct, gpu_temp=gpu_temp, cpu_temp=cpu_temp,
                  ram_pct=ram_pct, ram_used_gb=ram_used, ram_total_gb=ram_total,
@@ -211,7 +180,7 @@ class SystemMonitor:
 
         for name, ok in self._services.items():
             if not ok:
-                alerts.append({"msg": f"{name.capitalize()} service unreachable",
+                alerts.append({"msg": f"{name.capitalize()} model not loaded",
                                "sev": _SEV_WARN, "ago": "now"})
 
         # Nominal status

@@ -106,7 +106,7 @@ tests/                  # ops/, aura/, setup/: tests that run on a development m
 
 `aura.py` shares the CUDA context across LLM + Whisper (unified memory on Jetson). Nothing on the boot path names an account or a fixed folder. The model file is read from `containers/llm/models/` (`MODELS_DIR` in `core/config.py`), the RAG index and the settings file from the repo's `data/` folder, and `boot/paths.sh` works out the repo folder and the Python environment for the boot script. `aura.py` does not use `/app`, `/models` or `/shared`.
 
-> **Heads-up for older docs:** the files in `docs/` and earlier revisions of this file describe the LLM and Whisper as separate REST services on :11434 and :5000. That architecture was retired and its code removed (the Flask servers, their launch scripts and `shared/`); both are now in-process. The boot log line `[health] Whisper+LLM run in-process; no external services to start` is the canonical confirmation.
+> **Heads-up for older docs:** the files in `docs/` and earlier revisions of this file describe the LLM and Whisper as separate REST services on :11434 and :5000. That architecture was retired and its code removed (the Flask servers, their launch scripts and `shared/`); both are now in-process.
 
 ### Main Application (`aura/`)
 

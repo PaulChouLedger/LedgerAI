@@ -24,7 +24,3 @@ def check_service(name: str) -> bool:
             return False
     return False
 
-
-def ensure_containers() -> None:
-    """No-op, kept for the boot orchestrator. Nothing is started outside aura.py."""
-    print("[health] Whisper+LLM run in-process; no external services to start")

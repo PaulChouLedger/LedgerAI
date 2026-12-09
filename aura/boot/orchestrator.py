@@ -51,7 +51,7 @@ from boot.prompts import (
     BootPrompt,
 )
 from boot.voice_capture import BootMic
-from services.health import check_service, ensure_containers
+from services.health import check_service
 from services.memlog import memlog
 
 
@@ -112,10 +112,8 @@ class BootOrchestrator:
         # Progress tracking
         self._phase = Phase.INIT
         self._start_time = 0.0
-        # LLM not required for boot — both llm-medical and llm-generic bind
-        # :11434 so only the active one will respond, and it takes longer than
-        # the boot timeout to load models on Jetson anyway.  It will be ready
-        # by the time the user actually speaks post-boot.
+        # Only Whisper is waited for. The LLM takes longer than the boot
+        # timeout to load and is ready by the time the user speaks post-boot.
         self._services_up: dict[str, bool] = {
             "whisper": False,
         }
@@ -817,10 +815,6 @@ class BootOrchestrator:
         self._start_time = time.time()
         print("[boot] Orchestrator started")
         memlog.delta("boot orchestrator started")
-
-        # Nothing external to start: Whisper and the LLM load in-process below
-        ensure_containers()
-        memlog.delta("services checked")
 
         # Set system volume before any audio plays
         self._set_system_volume()

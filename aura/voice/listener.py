@@ -13,7 +13,6 @@ Extracted from core/listener.py.  Zero Qt imports.
 
 from __future__ import annotations
 
-import io
 import os
 import re
 import time
@@ -22,7 +21,6 @@ import subprocess
 from typing import Optional
 
 import numpy as np
-import requests
 import sounddevice as sd
 import soundfile as sf
 import torch
@@ -33,7 +31,7 @@ from services.diaglog import heard as _diag_heard, rejected as _diag_rejected
 
 from core.bus import bus
 from core.config import (
-    SAMPLE_RATE, WHISPER_URL, MIC_GAIN,
+    SAMPLE_RATE, MIC_GAIN,
 )
 from core.state import state
 from services.memlog import memlog
@@ -254,11 +252,8 @@ def _find_alsa_card(name_fragment: str = "Array", max_retries: int = 10) -> Opti
 
 
 # ---------------------------------------------------------------------------
-# Whisper — in-process (Phase B) with HTTP fallback
+# Whisper — in-process (voice/whisper_engine.py)
 # ---------------------------------------------------------------------------
-
-# Try in-process engine first; fall back to HTTP if unavailable
-_USE_IN_PROCESS_WHISPER = True
 
 def _get_whisper_engine():
     """Lazy import to avoid circular deps during boot."""
@@ -270,7 +265,7 @@ def _get_whisper_engine():
 
 
 def transcribe(audio: np.ndarray, sr: int = SAMPLE_RATE) -> tuple[str, float, float]:
-    """Transcribe audio via in-process Whisper (or HTTP fallback)."""
+    """Transcribe audio with the in-process Whisper engine."""
     # Final speech filter
     feats = calculate_audio_features(audio, sr)
     dur = len(audio) / sr
@@ -299,47 +294,18 @@ def transcribe(audio: np.ndarray, sr: int = SAMPLE_RATE) -> tuple[str, float, fl
     except Exception:
         pass
 
-    # ── In-process path (no HTTP, no WAV encode) ──
-    engine = _get_whisper_engine() if _USE_IN_PROCESS_WHISPER else None
-    if engine and engine.loaded:
-        return engine.transcribe(filtered, sr)
-
-    # ── HTTP fallback ──
-    buf = io.BytesIO()
-    sf.write(buf, filtered, sr, format="WAV", subtype="PCM_16")
-    buf.seek(0)
-    try:
-        resp = requests.post(
-            f"{WHISPER_URL}/transcribe",
-            files={"audio": ("audio.wav", buf, "audio/wav")},
-            timeout=15,
-        )
-        if resp.status_code != 200:
-            print(f"[listener] Whisper HTTP {resp.status_code}")
-            return "", -1.0, 1.0
-        data = resp.json()
-        return (
-            data.get("text", "").strip(),
-            data.get("avg_log_prob", -1.0),
-            data.get("no_speech_prob", 1.0),
-        )
-    except Exception as e:
-        print(f"[listener] Whisper error: {e}")
+    engine = _get_whisper_engine()
+    if engine is None or not engine.loaded:
+        print("[listener] Whisper is not loaded; nothing transcribed")
         return "", -1.0, 1.0
+    return engine.transcribe(filtered, sr)
 
 
 def warmup_whisper():
-    """Prime Whisper JIT with 1s silence."""
-    engine = _get_whisper_engine() if _USE_IN_PROCESS_WHISPER else None
-    if engine and engine.loaded:
+    """Prime Whisper with 1s of silence, once the engine has loaded."""
+    engine = _get_whisper_engine()
+    if engine is not None and engine.loaded:
         engine.warmup()
-        return
-    silence = np.zeros(SAMPLE_RATE, dtype=np.float32)
-    try:
-        transcribe(silence, SAMPLE_RATE)
-        print("[listener] Whisper warmed up")
-    except Exception:
-        pass
 
 
 # ---------------------------------------------------------------------------
