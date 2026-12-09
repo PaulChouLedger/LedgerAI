@@ -27,6 +27,7 @@ import subprocess
 import threading
 import time
 import wave
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
@@ -101,20 +102,85 @@ def _piper_synthesize_raw(text: str) -> np.ndarray:
 
 # Silence durations injected at punctuation boundaries (in seconds).
 _PAUSE_DURATIONS = {
-    '.': 0.55, '!': 0.55, '?': 0.55,
-    ';': 0.45, ':': 0.35,
-    ',': 0.25, '\u2014': 0.40, '\u2013': 0.35,
+    '.': 0.35, '!': 0.35, '?': 0.40,
+    ';': 0.30, ':': 0.25,
+    ',': 0.15, '\u2014': 0.25, '\u2013': 0.20,
 }
 # Regex: split text keeping the delimiter attached to the preceding fragment.
 _PUNCT_SPLIT_RE = re.compile(r'(?<=[.!?;:,\u2014\u2013])\s+')
+
+# Crossfade length in samples to prevent clicks/pops at fragment boundaries.
+_XFADE_SAMPLES = int(PIPER_SAMPLE_RATE * 0.012)  # 12ms
+
+# Pre-generated breath sound for sentence pauses (loaded once on first use).
+_breath_sample: Optional[np.ndarray] = None
+_BREATH_WAV = Path(__file__).resolve().parents[1] / "assets" / "breath_pause.wav"
+
+def _get_breath_pause(duration_s: float) -> np.ndarray:
+    """Return a soft breath-like pause of the given duration.
+
+    Uses a pre-recorded breath WAV if available, trimmed/padded to fit.
+    Falls back to shaped noise that mimics room tone (not dead silence).
+    """
+    global _breath_sample
+    n_samples = int(PIPER_SAMPLE_RATE * duration_s)
+
+    # Try loading the breath WAV once
+    if _breath_sample is None and _BREATH_WAV.exists():
+        try:
+            import soundfile as _sf
+            data, sr = _sf.read(str(_BREATH_WAV), dtype="float32")
+            if data.ndim > 1:
+                data = data[:, 0]
+            # Resample if needed
+            if sr != PIPER_SAMPLE_RATE:
+                from scipy.signal import resample
+                data = resample(data, int(len(data) * PIPER_SAMPLE_RATE / sr)).astype(np.float32)
+            _breath_sample = data
+        except Exception as e:
+            print(f"[speaker] Could not load breath WAV: {e}")
+            _breath_sample = np.array([], dtype=np.float32)
+
+    if _breath_sample is not None and len(_breath_sample) > 0:
+        # Tile/trim the breath sample to the requested duration
+        if len(_breath_sample) >= n_samples:
+            out = _breath_sample[:n_samples].copy()
+        else:
+            reps = (n_samples // len(_breath_sample)) + 1
+            out = np.tile(_breath_sample, reps)[:n_samples]
+        # Gentle fade in/out to avoid clicks
+        fade = min(n_samples // 4, _XFADE_SAMPLES * 2)
+        if fade > 0:
+            out[:fade] *= np.linspace(0, 1, fade, dtype=np.float32)
+            out[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
+        return out
+
+    # Fallback: very quiet shaped noise (sounds like room tone, not static)
+    noise = np.random.randn(n_samples).astype(np.float32) * 0.002
+    # Fade in/out
+    fade = min(n_samples // 4, _XFADE_SAMPLES * 2)
+    if fade > 0:
+        noise[:fade] *= np.linspace(0, 1, fade, dtype=np.float32)
+        noise[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
+    return noise
+
+
+def _apply_fade(audio: np.ndarray) -> np.ndarray:
+    """Apply fade-in and fade-out to prevent clicks at boundaries."""
+    if len(audio) < _XFADE_SAMPLES * 2:
+        return audio
+    audio = audio.copy()
+    audio[:_XFADE_SAMPLES] *= np.linspace(0, 1, _XFADE_SAMPLES, dtype=np.float32)
+    audio[-_XFADE_SAMPLES:] *= np.linspace(1, 0, _XFADE_SAMPLES, dtype=np.float32)
+    return audio
 
 
 def _piper_synthesize(text: str) -> np.ndarray:
     """Synthesize text to float32 numpy array using Piper.
 
-    Splits on punctuation and injects calibrated silence gaps so that
-    commas, semicolons, and periods produce natural pauses that VITS
-    doesn't generate on its own.
+    Splits on punctuation and injects breath-like pauses so that
+    commas, semicolons, and periods sound natural — no dead silence
+    or static between fragments.
     """
     fragments = _PUNCT_SPLIT_RE.split(text.strip())
     if not fragments:
@@ -125,12 +191,12 @@ def _piper_synthesize(text: str) -> np.ndarray:
         frag = frag.strip()
         if not frag:
             continue
-        audio_parts.append(_piper_synthesize_raw(frag))
+        raw = _piper_synthesize_raw(frag)
+        audio_parts.append(_apply_fade(raw))
         # Determine pause from trailing punctuation
         last_char = frag.rstrip()[-1] if frag.rstrip() else ''
         pause_s = _PAUSE_DURATIONS.get(last_char, 0.08)
-        audio_parts.append(np.zeros(int(PIPER_SAMPLE_RATE * pause_s),
-                                    dtype=np.float32))
+        audio_parts.append(_get_breath_pause(pause_s))
 
     if not audio_parts:
         return np.array([], dtype=np.float32)
@@ -150,16 +216,92 @@ def is_local_tts_ready() -> bool:
 
 
 def warm_local_tts_background():
-    """Load Piper in a background thread. Non-blocking."""
+    """Load Piper in a background thread. Non-blocking.
+
+    Also pre-synthesizes common opener words for instant playback.
+    """
     def _warm():
         try:
             _get_piper()
             _local_tts_ready.set()
             print("[speaker] Local TTS pipeline warm (Piper ready)")
+            # Pre-cache common openers after model is loaded
+            _warm_opener_cache()
         except Exception as e:
             print(f"[speaker] Local TTS warmup failed: {e}")
             _local_tts_ready.set()
     threading.Thread(target=_warm, daemon=True, name="tts-local-warm").start()
+
+
+# ---------------------------------------------------------------------------
+# Cached opener PCM — pre-synthesized common first words for instant playback
+# ---------------------------------------------------------------------------
+
+# Common sentence starters that Aura uses frequently.
+# Pre-synthesized to int16 PCM so the first word plays with 0ms synth delay.
+_OPENER_PHRASES = [
+    "Well,", "So,", "Yeah,", "Honestly,", "Look,",
+    "Right,", "Okay,", "Hey,", "Hey.", "Hmm,",
+    "Not bad.", "Anytime.", "Night.",
+]
+
+_opener_cache: dict[str, np.ndarray] = {}  # phrase -> int16 PCM
+
+# Persistent opener cache — keyed by model filename so it regenerates
+# only when the voice model changes, not on every boot.
+_OPENER_CACHE_DIR = WORKSPACE_ROOT / "data" / "opener_cache"
+
+
+def _warm_opener_cache():
+    """Load opener PCMs from disk cache, synthesize only if missing."""
+    global _opener_cache
+    model_tag = Path(PIPER_MODEL_PATH).stem  # e.g. aura_olga_19499
+    cache_dir = _OPENER_CACHE_DIR / model_tag
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    t0 = time.perf_counter()
+    synthesized = 0
+    for phrase in _OPENER_PHRASES:
+        key = phrase.lower().rstrip(".,!?")
+        cache_file = cache_dir / f"{key}.npy"
+        try:
+            if cache_file.exists():
+                _opener_cache[key] = np.load(str(cache_file))
+            else:
+                audio_np = _piper_synthesize_raw(phrase)
+                if audio_np.size > 0:
+                    audio_np = _normalize_audio(audio_np)
+                    pcm = (audio_np * 32767.0).astype(np.int16)
+                    _opener_cache[key] = pcm
+                    np.save(str(cache_file), pcm)
+                    synthesized += 1
+        except Exception:
+            pass
+    elapsed = (time.perf_counter() - t0) * 1000
+    print(f"[speaker] Cached {len(_opener_cache)} opener PCMs in {elapsed:.0f}ms ({synthesized} synthesized, {len(_opener_cache) - synthesized} from disk)")
+
+
+# ---------------------------------------------------------------------------
+# Verbal filler WAVs — pre-generated static files (assets/thinking_fillers/)
+# ---------------------------------------------------------------------------
+
+# These are pre-synthesized with the current Piper voice model and committed
+# to the repo. No boot-time synthesis needed.
+_verbal_filler_wavs: list[str] = sorted(
+    _glob.glob(str(WORKSPACE_ROOT / "assets" / "thinking_fillers" / "verbal_*.wav"))
+)
+
+
+def _get_cached_opener(clause: str) -> Optional[np.ndarray]:
+    """If clause starts with a cached opener, return its pre-synth PCM.
+
+    Only matches if the clause IS the opener (short responses like "Hey."
+    or "Anytime.") — we don't split mid-clause.
+    """
+    if not _opener_cache:
+        return None
+    clean = clause.strip().lower().rstrip(".,!?")
+    return _opener_cache.get(clean)
 
 
 # ---------------------------------------------------------------------------
@@ -234,12 +376,24 @@ _CLEAN_RE = [
 ]
 
 
+# Trailing filler words Qwen likes to append — strip before TTS
+_TRAILING_FILLERS_RE = re.compile(
+    r'\s*\b(?:ok|okay|alright|right|yeah|yep|so|anyway)\s*[.!?]?\s*$',
+    re.IGNORECASE,
+)
+
 def _clean_tts_text(text: str) -> str:
     if not text:
         return text
     for pat, repl in _CLEAN_RE:
         text = pat.sub(repl, text)
-    return text.strip()
+    text = text.strip()
+    # Strip trailing filler words (Qwen quirk)
+    text = _TRAILING_FILLERS_RE.sub('', text).strip()
+    # Ensure we still have a sentence-ending punctuation
+    if text and text[-1] not in '.!?':
+        text += '.'
+    return text
 
 
 def preprocess(text: str) -> str:
@@ -254,10 +408,11 @@ def preprocess(text: str) -> str:
 _volume_set = False
 _current_vol_pct = 0
 
-# Adaptive volume: maps ambient RMS to ALSA mixer percentage.
-# Quiet room (RMS ~0.002) -> 90%, noisy room (RMS ~0.03+) -> 100%.
-_ADAPTIVE_VOL_MIN = 90
-_ADAPTIVE_VOL_MAX = 100
+# Adaptive volume: scales relative to TTS_VOLUME from config.
+# Quiet room -> base volume, noisy room -> base + 15%.
+_ADAPTIVE_VOL_BASE = int(TTS_VOLUME * 100) if TTS_VOLUME <= 2.0 else int(TTS_VOLUME)
+_ADAPTIVE_VOL_MIN = _ADAPTIVE_VOL_BASE
+_ADAPTIVE_VOL_MAX = min(_ADAPTIVE_VOL_BASE + 15, 100)
 _AMBIENT_RMS_QUIET = 0.002   # typical quiet room
 _AMBIENT_RMS_LOUD = 0.03     # TV, conversation nearby
 
@@ -397,6 +552,7 @@ class Speaker:
 
         bus.on("llm.sentence", self._on_sentence)
         bus.on("mute.toggled", self._on_mute_toggled)
+        bus.on("bargein", lambda **_kw: self.interrupt())
 
     def _on_mute_toggled(self, muted: bool = False, **_kw):
         """When muted, immediately interrupt all playback and block new work."""
@@ -404,10 +560,51 @@ class Speaker:
         if muted:
             self.interrupt()
 
+    @staticmethod
+    def _is_degenerate(text: str) -> bool:
+        """LLM-degenerate-loop detector: drop strings that are mostly a
+        single repeated character ("GGGGGGG...", "GG", "GGGG") or a
+        single repeated word ("the the the the"). These come from
+        sampling pathologies and never represent real intent.
+
+        Even SHORT chunks need to be caught here — token-streaming
+        emits per-fragment, so a degenerate burst can arrive as a
+        sequence of 2- or 3-char chunks each of which would otherwise
+        slip past a length floor.
+        """
+        if not text:
+            return False
+        s = text.strip()
+        letters = [c.lower() for c in s if c.isalnum()]
+        if not letters:
+            return False
+        # Two or more alphanumeric chars and they're ALL the same letter
+        # → degenerate, regardless of total length. Catches "GG" through
+        # "GGGGGGGG..." while still letting valid one-letter tokens
+        # ("I", "A") through.
+        if len(letters) >= 2 and len(set(letters)) == 1:
+            return True
+        # For longer strings, allow up to 70 % single-letter dominance.
+        if len(letters) >= 5:
+            from collections import Counter
+            _most_char, n_most = Counter(letters).most_common(1)[0]
+            if n_most / len(letters) > 0.70:
+                return True
+        # Same word repeated 4+ times in a row.
+        words = [w for w in s.lower().split() if w]
+        if len(words) >= 4:
+            for i in range(len(words) - 3):
+                if words[i] == words[i + 1] == words[i + 2] == words[i + 3]:
+                    return True
+        return False
+
     def _on_sentence(self, text: str = "", style: str = "", **_kw):
         if self._muted:
             return  # inviolable: nothing queued while muted
         text = preprocess(text)
+        if self._is_degenerate(text):
+            print(f"[speaker] Dropped degenerate output: {text[:50]!r}")
+            return
         if text and not re.match(r"^[\s.,!?]+$", text):
             self._work_q.put((_SENTINEL_TEXT, (text, style or "neutral")))
 
@@ -416,6 +613,9 @@ class Speaker:
         if self._muted:
             return
         text = preprocess(text)
+        if self._is_degenerate(text):
+            print(f"[speaker] Dropped degenerate enqueue: {text[:50]!r}")
+            return
         if text:
             # Set playing IMMEDIATELY so listener echo gate activates
             # before any audio actually starts (prevents race condition)
@@ -481,6 +681,29 @@ class Speaker:
         print(f"[speaker] Thinking filler ({complexity}): {os.path.basename(wav)}")
         self._work_q.put((_SENTINEL_WAV, wav))
 
+    def play_breath_backchannel(self, query: str = ""):
+        """Play breath + verbal acknowledgment combo, like a human gathering thoughts.
+
+        Always starts with a short breath intake, then:
+        - Quick queries: just the breath (~0.5-1.5s total)
+        - Complex queries: breath + verbal filler (~2-4s total)
+          e.g. *inhale* "hmm, let me think..."
+        """
+        if self._muted:
+            return
+        # Always play a breath first
+        if self._breath_wavs:
+            wav = random.choice(self._breath_wavs)
+            print(f"[speaker] Breath: {os.path.basename(wav)}")
+            self._work_q.put((_SENTINEL_WAV, wav))
+
+        # For complex queries, follow with a verbal filler
+        complexity = self._estimate_complexity(query) if query else "quick"
+        if complexity == "complex" and _verbal_filler_wavs:
+            filler = random.choice(_verbal_filler_wavs)
+            print(f"[speaker] + verbal filler: {os.path.basename(filler)}")
+            self._work_q.put((_SENTINEL_WAV, filler))
+
     # ----- Control -----
 
     def start(self):
@@ -495,12 +718,24 @@ class Speaker:
     def stop(self):
         self._stop.set()
 
+    def is_playing(self) -> bool:
+        """Return True if speaker is currently playing audio."""
+        return state.playing
+
     def interrupt(self):
         """Immediately kill playback, flush pending work, and silence output."""
+        # Signal synth loop to abort FIRST (checked between clauses)
+        self._interrupted.set()
         # Kill any running aplay process
         proc = getattr(self, '_current_aplay', None)
         if proc and proc.poll() is None:
             try:
+                # Close stdin first to unblock any pending pipe writes
+                if proc.stdin:
+                    try:
+                        proc.stdin.close()
+                    except Exception:
+                        pass
                 proc.kill()
             except Exception:
                 pass
@@ -510,8 +745,6 @@ class Speaker:
                 self._work_q.get_nowait()
             except queue.Empty:
                 break
-        # Signal synth threads to abort
-        self._interrupted.set()
         state.playing = False
         bus.emit("tts.finished")
         bus.emit("speaker.state", state="idle")
@@ -673,11 +906,11 @@ class Speaker:
     _CLAUSE_WAV_SLOTS = [f"/tmp/aura_clause_{i}.wav" for i in range(4)]
 
     def _stream_synth(self, text: str, style: str, alsa_device: str):
-        """Synthesize text with clause-level pipelining using Piper.
+        """Synthesize text with direct PCM streaming — no WAV files, no subprocess per clause.
 
-        Splits text into clauses, synthesizes each to a WAV file, and plays
-        via aplay. Synthesis of clause N+1 overlaps with playback of clause N
-        using a background synth thread.
+        Phase C: Opens a single aplay process with piped stdin. Synthesizes
+        each clause via Piper and writes raw PCM directly to the pipe.
+        First audio byte reaches the DAC ~100ms faster than the WAV file path.
 
         If local Piper isn't loaded yet and Farsight RTX is reachable, uses
         Farsight for synthesis (RTX is always warm -- never restarted).
@@ -699,84 +932,95 @@ class Speaker:
         bus.emit("tts.started")
         bus.emit("speaker.state", state="playing")
         state.playing = True
+        self._interrupted.clear()
 
-        # WAV queue: synth thread produces paths, main plays them
-        wav_ready: queue.Queue = queue.Queue(maxsize=4)
-        synth_done = threading.Event()
         synth_stats = {"clauses": 0, "samples": 0, "first_ms": 0.0}
 
-        def _synth_clauses():
-            """Background: synthesize each clause via Piper."""
-            slot = 0
+        # Open a single aplay process for the entire utterance — pipe raw PCM
+        try:
+            proc = subprocess.Popen(
+                [
+                    "aplay", "-D", alsa_device,
+                    "-f", "S16_LE",      # signed 16-bit little-endian
+                    "-r", str(PIPER_SAMPLE_RATE),
+                    "-c", "1",           # mono
+                    "--buffer-size", "4096",  # smaller buffer = lower latency
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self._current_aplay = proc
+        except Exception as e:
+            print(f"[speaker] Failed to open aplay pipe: {e}")
+            state.playing = False
+            bus.emit("tts.finished")
+            bus.emit("speaker.state", state="idle")
+            return
+
+        try:
             for clause in clauses:
                 clause = clause.strip()
-                if not clause:
-                    continue
-                if self._interrupted.is_set():
+                if not clause or self._interrupted.is_set():
                     break
-                out_path = self._CLAUSE_WAV_SLOTS[slot % len(self._CLAUSE_WAV_SLOTS)]
-                slot += 1
-                try:
-                    audio_np = _piper_synthesize(clause)
-                    if audio_np.size == 0:
-                        continue
 
-                    audio_np = _normalize_audio(audio_np)
-                    pcm16 = (audio_np * 32767.0).astype(np.int16)
-
-                    with wave.open(out_path, "wb") as wf:
-                        wf.setnchannels(1)
-                        wf.setsampwidth(2)
-                        wf.setframerate(PIPER_SAMPLE_RATE)
-                        wf.writeframes(pcm16.tobytes())
-
+                # Check for cached opener PCM
+                cached_pcm = _get_cached_opener(clause)
+                if cached_pcm is not None:
+                    pcm16 = cached_pcm
                     if synth_stats["clauses"] == 0:
                         synth_stats["first_ms"] = (time.perf_counter() - t0) * 1000
-                    synth_stats["clauses"] += 1
-                    synth_stats["samples"] += len(pcm16)
-                    wav_ready.put(out_path, timeout=60)
+                else:
+                    # Check interrupt before blocking synthesis
+                    if self._interrupted.is_set():
+                        break
+                    audio_np = _piper_synthesize(clause)
+                    if self._interrupted.is_set():
+                        break
+                    if audio_np.size == 0:
+                        continue
+                    audio_np = _normalize_audio(audio_np)
+                    pcm16 = (audio_np * 32767.0).astype(np.int16)
+                    if synth_stats["clauses"] == 0:
+                        synth_stats["first_ms"] = (time.perf_counter() - t0) * 1000
 
-                except Exception as e:
-                    print(f"[speaker] Clause synth error: {e}")
-            synth_done.set()
+                synth_stats["clauses"] += 1
+                synth_stats["samples"] += len(pcm16)
 
-        # Start synth in background
-        synth_t = threading.Thread(target=_synth_clauses, daemon=True, name="clause-synth")
-        synth_t.start()
-
-        # Play WAVs as they arrive (clause N plays while N+1 synthesizes)
-        self._interrupted.clear()
-        try:
-            while not synth_done.is_set() or not wav_ready.empty():
+                # Write raw PCM directly to aplay's stdin
                 if self._interrupted.is_set():
                     break
                 try:
-                    wav_path = wav_ready.get(timeout=0.5)
-                except queue.Empty:
-                    continue
-                if self._interrupted.is_set():
-                    break
-                try:
-                    amp_t = threading.Thread(
-                        target=self._emit_amplitude_envelope,
-                        args=(wav_path, self._interrupted),
-                        daemon=True, name="amp-clause",
-                    )
-                    amp_t.start()
-                    proc = subprocess.Popen(
-                        ["aplay", "-D", alsa_device, wav_path],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    self._current_aplay = proc
-                    proc.wait()
-                    self._current_aplay = None
-                except Exception as e:
-                    print(f"[speaker] Clause play error: {e}")
+                    proc.stdin.write(pcm16.tobytes())
+                    proc.stdin.flush()
+                    # Emit amplitude for GUI (approximate from PCM)
+                    rms = float(np.sqrt(np.mean((pcm16.astype(np.float32) / 32768.0) ** 2)))
+                    bus.emit("tts.amplitude", level=min(1.0, rms * 10))
+                except (BrokenPipeError, OSError, ValueError):
+                    break  # aplay was killed or stdin closed (interrupt)
+
         finally:
+            # Pad ~150ms of silence so ALSA hardware buffer drains fully
+            # (prevents the last syllable from being clipped)
+            try:
+                if proc.stdin and not self._interrupted.is_set():
+                    silence = np.zeros(int(PIPER_SAMPLE_RATE * 0.15), dtype=np.int16)
+                    proc.stdin.write(silence.tobytes())
+                    proc.stdin.flush()
+            except Exception:
+                pass
+            # Close stdin to signal EOF, then wait for aplay to finish
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=10)
+            except Exception:
+                proc.kill()
             self._current_aplay = None
             bus.emit("tts.amplitude", level=0.0)
-            synth_t.join(timeout=30)
             state.playing = False
             if not self._interrupted.is_set():
                 bus.emit("tts.finished")
@@ -786,7 +1030,7 @@ class Speaker:
         audio_ms = synth_stats["samples"] / PIPER_SAMPLE_RATE * 1000 if synth_stats["samples"] else 0
         pending = self._work_q.qsize()
         pipeline_info = f" [pending={pending}]" if pending else ""
-        print(f"[speaker] Pipelined: {total_ms:.0f}ms total, {audio_ms:.0f}ms audio, "
+        print(f"[speaker] Direct PCM: {total_ms:.0f}ms total, {audio_ms:.0f}ms audio, "
               f"first={synth_stats['first_ms']:.0f}ms, {synth_stats['clauses']} clauses"
               f" -> \"{preview}\"{pipeline_info}")
         _diag_said(preview, synth_stats['first_ms'])

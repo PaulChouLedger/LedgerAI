@@ -41,19 +41,33 @@
       "chat_id": 5027732909,
       "user_id": null,
       "details": ""
+    },
+    {
+      "ts": 1774960714.9663718,
+      "type": "joined",
+      "chat_id": -1002903110439,
+      "user_id": null,
+      "details": "Added by Luca to Sleyman and his crew \ud83e\udee1"
+    },
+    {
+      "ts": 1775378216.092691,
+      "type": "referral",
+      "chat_id": -1001876350591,
+      "user_id": 1830876637,
+      "details": "Referral: @TheRealAura_bot mentioned"
     }
   ],
   "stats": {
-    "total_groups_joined": 3,
+    "total_groups_joined": 4,
     "total_groups_kicked": 3,
-    "total_invites_received": 3,
-    "active_groups": 2,
-    "growth_rate_30d": 0.0
+    "total_invites_received": 4,
+    "active_groups": 3,
+    "growth_rate_30d": 1.0
   },
   "banned_groups": [
     8239631844,
     8308030979,
     5027732909
   ],
-  "join_cooldown_until": 1774253865.4960115
+  "join_cooldown_until": 1775047114.9664993
 }

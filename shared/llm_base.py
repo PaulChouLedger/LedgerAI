@@ -32,7 +32,7 @@ class BaseLLMContainer:
     SIMPLE_N_CTX = 4096
     SIMPLE_CHAT_FORMAT = "qwen"
     N_THREADS = 8
-    N_BATCH = 256
+    N_BATCH = 128  # Prompt eval speed vs GGGG stability (GGGG fixed by n_gpu_layers=28 + flash_attn=False)
     CACHE_PROMPT = True
     
     def __init__(self, service_name: str, default_model_path: str = "/models/Qwen2.5-7B-Instruct-Q4_K_M.gguf"):
@@ -71,7 +71,7 @@ class BaseLLMContainer:
         except Exception as e:
             print(f"[{self.service_name}] ⚠️ Failed reading app settings: {e}")
         
-        # 2) Use environment variable (set by Dockerfile) as fallback
+        # 2) Use environment variable as fallback
         env_path = os.getenv("SIMPLE_MODEL_PATH", "")
         if env_path and os.path.isfile(env_path):
             print(f"[{self.service_name}] 🛟 Using model from environment: {env_path}")

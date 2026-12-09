@@ -17,12 +17,14 @@ import logging
 import time
 from typing import Optional
 
+import config
+
 from config import (
     SOCIALITE_LOOP_INTERVAL_S,
     SOCIALITE_MAX_ACTIONS_PER_HOUR,
 )
 from brain import get_temperature
-from content_engine import content_engine
+from content_engine import content_engine, looks_fabricated
 from context import context_buffer
 from dm_strategy import dm_strategy
 from llm import llm_call as _raw_llm_call
@@ -31,10 +33,14 @@ from analytics import analytics
 from network_expansion import network_expansion
 from persona import (
     DM_PROACTIVE_SYSTEM, GROUP_STARTER_SYSTEM, COLD_GROUP_ENTRY_SYSTEM,
-    EXPANSION_DM_CULTIVATION_SYSTEM, ADVOCATE_ASK_SYSTEM,
+    EXPANSION_DM_CULTIVATION_SYSTEM, ADVOCATE_ASK_SYSTEM, WARM_ASK_SYSTEM,
+    MILESTONE_50_INJECTION, MILESTONE_100_INJECTION,
 )
+from token_intel import token_intel
 from reputation import reputation_tracker
 from social_graph import social_graph
+import room_welcome
+from metrics import metrics
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +61,11 @@ def _clean_response(text: str) -> str:
     text = re.sub(r'\n', ' ', text)
     text = re.sub(r'  +', ' ', text)
     text = re.sub(r'\s*\b(?:Over and out|Over|Roger that|Roger|Copy that|Copy)\.\s*$', '', text, flags=re.IGNORECASE)
-    return text.strip()
+    text = text.strip()
+    # Strip wrapping double quotes (model sometimes quotes the whole response)
+    if text.startswith('"') and text.endswith('"') and text.count('"') == 2:
+        text = text[1:-1].strip()
+    return text
 
 
 def llm_call(prompt: str, system_prompt: str, **kw) -> str | None:
@@ -82,15 +92,22 @@ def _record_action() -> None:
 
 
 # Users who blocked the bot — stop retrying DMs to them
+# Seeded from persisted dm_strategy state on first use; also updated in-memory
 _blocked_users: set[int] = set()
+# Populate from persisted state at import time
+for _uid_str in dm_strategy._state.get("blocked_users", []):
+    try:
+        _blocked_users.add(int(_uid_str))
+    except (ValueError, TypeError):
+        pass
 
 
 def _mark_blocked_if_forbidden(user_id: int, error: Exception) -> None:
-    """If the error is a Telegram 'blocked by user' error, remember it."""
+    """If the error is a Telegram 'blocked by user' error, persist the block."""
     err_str = str(error).lower()
-    if "blocked" in err_str or "forbidden" in err_str:
+    if "blocked" in err_str or "forbidden" in err_str or "initiate" in err_str:
         _blocked_users.add(user_id)
-        log.info("Marked user %d as blocked — will stop DM attempts", user_id)
+        dm_strategy.mark_blocked(user_id)  # persist to disk
 
 
 class Socialite:
@@ -115,6 +132,35 @@ class Socialite:
     async def _tick(self) -> None:
         """One orchestrator cycle — check all action sources."""
         if not _hourly_rate_ok():
+            return
+
+        # PILOT: the entire proactive repertoire sleeps except lull breakers
+        # in the allowed chats. She relearns one room before she works the
+        # whole estate again — every cooldown in the machinery below is
+        # months stale and would fire everywhere at once.
+        if config.PILOT_MODE:
+            await self._process_lull_breakers()
+            await self._process_weekly_poll()
+            # 2026-09-05 — owner: "be more ambitious with DMs to TG users
+            # who have already DM'ed her." The proactive repertoire stays
+            # asleep during the pilot EXCEPT the paths whose audience is
+            # people with an existing inbound DM thread: followups,
+            # milestones, and win-backs. Cultivation/expansion/advocate
+            # machinery stays dormant — that audience never chose a DM.
+            #
+            # A prior inbound DM is stronger eligibility evidence than
+            # /start: the /start ledger only exists since 08-02 and held 5
+            # names while 40 people have DM threads — without this sync,
+            # is_dm_eligible silently vetoed 33/34 win-back candidates
+            # (measured before shipping; §7's two-gates shape again).
+            for _uid, _info in dm_strategy.prior_dm_users().items():
+                dm_strategy.mark_dm_eligible(_uid, _info.get("name", ""))
+            await self._process_dm_followups(prior_dm_only=True)
+            await self._process_milestones(prior_dm_only=True)
+            await self._process_dm_winback()
+            self._close_expired_visits()
+            self._expansion_housekeeping()
+            self._evaluate_stale_test_posts()
             return
 
         # Priority 1: DM followups (relationship deepening)
@@ -148,6 +194,10 @@ class Socialite:
         if _hourly_rate_ok():
             await self._process_lull_breakers()
 
+        # Priority 7: Weekly poll (max 1/week, flagged)
+        if _hourly_rate_ok():
+            await self._process_weekly_poll()
+
         # Housekeeping: advance expansion stages + cleanup stale targets
         self._expansion_housekeeping()
 
@@ -169,15 +219,14 @@ class Socialite:
 
             user_id = int(target["user_id"])
 
-            # Must be DM-eligible and pass cooldown
+            # If user hasn't /started the bot, we can't DM — just mark as
+            # needing group cultivation (brain will boost their score)
             if not dm_strategy.can_dm_user(user_id):
-                continue
-
-            # Must have at least acquaintance depth
-            depth = social_graph.get_relationship_depth(user_id)
-            from config import EXPANSION_MIN_RELATIONSHIP_DEPTH
-            _depth_order = ["stranger", "acquaintance", "familiar", "advocate"]
-            if _depth_order.index(depth) < _depth_order.index(EXPANSION_MIN_RELATIONSHIP_DEPTH):
+                network_expansion.mark_cultivated(user_id)
+                log.info(
+                    "Expansion target %s (%d) not DM-eligible — flagged for group cultivation",
+                    target.get("display_name", "?"), user_id,
+                )
                 continue
 
             stage = target["stage"]
@@ -270,6 +319,33 @@ class Socialite:
                     log.warning("Failed expansion DM to %d: %s", user_id, e)
 
             break  # One cultivation DM per tick
+
+    def _close_expired_visits(self) -> None:
+        """Narrow chats whose visiting-hours AAA window has lapsed
+        (2026-09-06). A visit widened the chat; when it expires we take
+        the send permission back so the pilot returns to its floor."""
+        import json as _json
+        from brain import AAA_FILE
+        try:
+            aaa = _json.loads(AAA_FILE.read_text())
+        except Exception:  # noqa: BLE001
+            return
+        changed = False
+        for cid, e in list(aaa.items()):
+            if (isinstance(e, dict) and e.get("visiting")
+                    and time.time() > float(e.get("until", 0))):
+                try:
+                    config.narrow_chat(int(cid))
+                except Exception:  # noqa: BLE001
+                    pass
+                aaa.pop(cid, None)
+                changed = True
+                log.warning("[VISIT] window closed for %s — narrowed", cid)
+        if changed:
+            try:
+                AAA_FILE.write_text(_json.dumps(aaa))
+            except OSError:
+                pass
 
     def _expansion_housekeeping(self) -> None:
         """Advance pipeline stages and clean up stale targets."""
@@ -396,9 +472,40 @@ class Socialite:
                     f"conversations and wondering where else those discussions are happening. "
                 )
 
-            prompt += "Let the idea of introducing you form naturally in their mind."
+            # WARM-TIER EXPLICIT ASK (2026-09-18). This is the warmest tier and
+            # the ONLY place a direct ask is permitted. Gated hard behind
+            # AURA_WARM_ASK (config.WARM_ASK, default OFF): when off, the pure
+            # "never ask, make them want it" seeding below is unchanged. When on,
+            # the ask still rides every existing rail — can_dm_user() above
+            # already enforced the per-user cooldown, PROACTIVE_DM daily cap and
+            # annoyance backoff — plus two extra guards here: never the owner,
+            # and never into a cooling/at_risk shared room (room_welcome). Every
+            # colder tier keeps pure seeding regardless of this flag.
+            use_warm_ask = False
+            if config.WARM_ASK and user_id not in config.OWNER_USER_IDS:
+                room_cooling = any(
+                    room_welcome.suppress_proactive(int(gid))
+                    for gid in shared_groups
+                )
+                if room_cooling:
+                    log.info(
+                        "warm_ask suppressed for %s (%d): a shared room is "
+                        "cooling/at_risk", name, user_id,
+                    )
+                else:
+                    use_warm_ask = True
 
-            system = ADVOCATE_ASK_SYSTEM.format(
+            if use_warm_ask:
+                prompt += (
+                    "Because you have real, established rapport, make ONE clear, "
+                    "low-pressure ask: warmly offer to join a community they run, "
+                    "or propose a single concrete next step, and explicitly leave "
+                    "them an easy out. Ask only once — a 'no' is a fine outcome."
+                )
+            else:
+                prompt += "Let the idea of introducing you form naturally in their mind."
+
+            system = (WARM_ASK_SYSTEM if use_warm_ask else ADVOCATE_ASK_SYSTEM).format(
                 name=name,
                 profile_context=f"About {name}: {profile_summary}" if profile_summary else "",
             )
@@ -416,13 +523,14 @@ class Socialite:
                     dm_strategy._state.setdefault("advocate_ask_cooldowns", {})[str(user_id)] = time.time()
                     dm_strategy._save_state()
 
+                    ask_mode = "warm_ask" if use_warm_ask else "soft_seed"
                     analytics.track_event(
                         "advocate_intro", user_id=user_id,
-                        details=f"name={name}, topics={topic_str[:60]}",
+                        details=f"mode={ask_mode}, name={name}, topics={topic_str[:60]}",
                     )
                     log.info(
-                        "Sent contextual intro DM to %s (%d), topics=%s",
-                        name, user_id, topic_str[:40],
+                        "Sent %s intro DM to %s (%d), topics=%s",
+                        ask_mode, name, user_id, topic_str[:40],
                     )
                 except Exception as e:
                     _mark_blocked_if_forbidden(user_id, e)
@@ -513,20 +621,24 @@ class Socialite:
                         name, user_id, len(admin_groups),
                     )
                 except Exception as e:
+                    _mark_blocked_if_forbidden(user_id, e)
                     log.warning("Failed admin DM to %d: %s", user_id, e)
 
             break  # One per tick
 
     # -- DM followups -------------------------------------------------------
 
-    async def _process_dm_followups(self) -> None:
+    async def _process_dm_followups(self, prior_dm_only: bool = False) -> None:
         """Send queued post-group followup DMs."""
         ready = dm_strategy.get_ready_followups()
+        prior = dm_strategy.prior_dm_users() if prior_dm_only else None
         for followup in ready:
             if not _hourly_rate_ok():
                 break
 
             user_id = int(followup["user_id"])
+            if prior is not None and user_id not in prior:
+                continue
             if not dm_strategy.can_dm_user(user_id):
                 continue
 
@@ -553,6 +665,8 @@ class Socialite:
             )
 
             if response:
+                # Strip any shill patterns from proactive DMs
+                response = token_intel.strip_shill_patterns(response)
                 try:
                     await self._bot.send_message(chat_id=user_id, text=response)
                     dm_strategy.record_proactive_dm(user_id)
@@ -625,12 +739,15 @@ class Socialite:
 
     # -- milestones ---------------------------------------------------------
 
-    async def _process_milestones(self) -> None:
+    async def _process_milestones(self, prior_dm_only: bool = False) -> None:
         """Check for message milestones and send congratulatory DMs."""
+        prior = dm_strategy.prior_dm_users() if prior_dm_only else None
         for uid_str, profile in list(profile_cache._profiles.items()):
             user_id = int(uid_str)
             msg_count = profile.get("message_count", 0)
 
+            if prior is not None and user_id not in prior:
+                continue
             if user_id in _blocked_users:
                 continue
             milestone = dm_strategy.check_milestone(user_id, msg_count)
@@ -644,6 +761,10 @@ class Socialite:
             name = profile_cache.get_name(user_id) or "there"
             m = milestone["milestone"]
 
+            # Token-aware milestone injection
+            token_bonus = token_intel.get_milestone_injection(user_id, m)
+            token_context = f"\n{token_bonus}" if token_bonus else ""
+
             prompt = (
                 f"Send a brief, warm DM to {name} acknowledging they've exchanged {m} messages "
                 f"with you. Make it personal — reference something you know about them. "
@@ -652,7 +773,7 @@ class Socialite:
 
             system = DM_PROACTIVE_SYSTEM.format(
                 name=name,
-                profile_context=profile_cache.get_summary(user_id),
+                profile_context=(profile_cache.get_summary(user_id) or "") + token_context,
                 reason=f"Milestone: {m} messages",
             )
 
@@ -672,6 +793,124 @@ class Socialite:
                     log.warning("Failed to send milestone DM to %d: %s", user_id, e)
 
             break  # Only one milestone per tick
+
+    # -- win-back DMs (2026-09-05) -------------------------------------------
+
+    async def _process_dm_winback(self) -> None:
+        """Re-open DM threads that went quiet — people who already chose
+        to talk to her once (owner: "be more ambitious with DMs to TG
+        users who have already DM'ed her").
+
+        Most of this population went quiet during the months the bot was
+        mute (llm.py header): they DMed her, got silence, and left. So
+        the message OWNS the gap when it is long — she does not pretend
+        the thread just happened to lapse. Freshest dropouts first: a
+        30-day thread is warmer than a 140-day one.
+
+        ONE TOUCH ONLY — measured, not a vibe (rd_night #3, 496 sims):
+        every second-touch style after 7 days of silence got BLOCKED
+        40-51% of the time against 2-6% replies. A non-responder is an
+        answer. The 14-day per-user cooldown plus the ledger means an
+        ignored win-back is never followed up; do not add a second
+        touch without beating that experiment first.
+        """
+        if not config.WINBACK_ON:
+            return
+        state = dm_strategy._state
+        now = time.time()
+        if now - state.get("winback_day_reset", 0) > 86400:
+            state["winback_day_reset"] = now
+            state["winback_daily"] = 0
+        if state.get("winback_daily", 0) >= config.WINBACK_MAX_PER_DAY:
+            return
+        if not _hourly_rate_ok():
+            return
+
+        wb_sent = state.setdefault("winback_sent", {})
+        cands = []
+        for uid, info in dm_strategy.prior_dm_users().items():
+            if uid in config.OWNER_USER_IDS:
+                continue
+            quiet_days = (now - info["last_in"]) / 86400
+            if quiet_days < config.WINBACK_MIN_QUIET_DAYS:
+                continue
+            _wb_ts = float(wb_sent.get(str(uid), 0))
+            if _wb_ts and info["last_in"] < _wb_ts:
+                continue     # one touch EVER: an ignored win-back is an answer
+            if now - _wb_ts < config.WINBACK_COOLDOWN_S:
+                continue
+            if not dm_strategy.can_dm_user(uid):
+                continue
+            cands.append((quiet_days, uid, info))
+        if not cands:
+            return
+        cands.sort()
+        quiet_days, uid, info = cands[0]
+
+        name = profile_cache.get_name(uid) or info.get("name") or "there"
+        profile_summary = profile_cache.get_summary(uid)
+        their_lines = "; ".join(info.get("recent_in", [])[-4:])
+
+        own_gap = ""
+        if quiet_days > 60:
+            own_gap = (
+                "Part of that silence was YOURS: your language model was "
+                "down for months, so own the gap in a half-sentence — "
+                "plainly, no over-apologizing, no excuses essay. ")
+        #: Opener style: value_drop — the 09-05 DM tournament's winner
+        #: (149 rounds vs this prompt's previous form: 99% sim-reply vs
+        #: 85%, best welcome 66% and authenticity 76%, 1% annoyed). The
+        #: tournament also showed LEADING with the gap reads as a guilt
+        #: trip (honest_gap: 16% annoyed) — so the >60d own-the-gap
+        #: half-sentence stays, but the message's spine is a gift.
+        prompt = (
+            f"You and {name} used to DM, then the thread went quiet "
+            f"{int(quiet_days)} days ago. Their last messages to you were: "
+            f"\"{their_lines}\". {own_gap}"
+            f"Write ONE opening message to restart the conversation. Bring "
+            f"them one fresh, specific take or nugget on the topic they "
+            f"cared about — a gift, not a request; no questions anywhere "
+            f"in the message. No guilt trips, no 'long time no see' "
+            f"cliches, no feature announcements. Two sentences max."
+        )
+        system = DM_PROACTIVE_SYSTEM.format(
+            name=name,
+            profile_context=(f"About {name}: {profile_summary}"
+                             if profile_summary else ""),
+            reason=f"Re-opening a DM thread quiet for {int(quiet_days)} days",
+        )
+        response = await asyncio.get_event_loop().run_in_executor(
+            None, llm_call, prompt, system)
+        if not response:
+            return
+        #: same refusal posture as lull breakers: a win-back is OPTIONAL,
+        #: so a fabricated memory costs more than silence.
+        _fake = looks_fabricated(response)
+        if _fake:
+            log.warning("[WINBACK] BLOCKED for %d (%s): %r — not sending",
+                        uid, _fake, response[:100])
+            return
+        response = token_intel.strip_shill_patterns(response)
+        import re as _re
+        _sents = _re.split(r"(?<=[.!?])\s+", response.strip())
+        response = " ".join(_sents[:2])
+
+        try:
+            sent = await self._bot.send_message(chat_id=uid, text=response)
+        except Exception as e:                                # noqa: BLE001
+            _mark_blocked_if_forbidden(uid, e)
+            log.warning("[WINBACK] send to %d failed: %s", uid, e)
+            return
+        wb_sent[str(uid)] = now
+        state["winback_daily"] = state.get("winback_daily", 0) + 1
+        dm_strategy.record_proactive_dm(uid)
+        _record_action()
+        metrics.record_sent(uid, sent.message_id, "winback_dm",
+                            topic=f"quiet_{int(quiet_days)}d", text=response)
+        analytics.track_event("winback_dm", user_id=uid,
+                              details=f"quiet {int(quiet_days)}d")
+        log.info("[WINBACK] %s (%d, quiet %.0fd): %s",
+                 name, uid, quiet_days, response[:120])
 
     # -- cold group activation ----------------------------------------------
 
@@ -693,6 +932,12 @@ class Socialite:
 
             if not reputation_tracker.is_cold_group_eligible(chat_id):
                 continue
+            try:
+                import annoyance
+                if annoyance.suppressed(chat_id=chat_id):
+                    continue
+            except Exception:
+                pass
             if not _hourly_rate_ok():
                 break
 
@@ -803,18 +1048,53 @@ class Socialite:
     # -- lull breakers ------------------------------------------------------
 
     async def _process_lull_breakers(self) -> None:
-        """Drop hot takes in quiet groups."""
+        """Drop a conversation starter in quiet groups to keep things alive."""
         for gid_str, rep in list(reputation_tracker._data.items()):
             chat_id = int(gid_str)
 
-            if rep.get("kicked"):
+            if rep.get("kicked") or rep.get("unreachable"):
+                continue
+            if not config.chat_allowed(chat_id):
+                continue
+            # Courtesy backoff: a room that has rebuffed her gets quiet, not
+            # another unprompted riff (2026-09-12).
+            try:
+                import annoyance
+                if annoyance.suppressed(chat_id=chat_id):
+                    continue
+            except Exception:
+                pass
+
+            # ROOM-WELCOME GUARD (2026-09-17): a proactive riff is always
+            # optional, so a cooling OR at_risk room gets silence, not another
+            # unprompted opinion. This is the send-type (lull breaker) that
+            # drove the removals. Reversible via AURA_ROOM_WELCOME_GUARD.
+            if room_welcome.suppress_proactive(chat_id):
+                log.info("Lull breaker SKIPPED for %s: room %s",
+                         chat_id, room_welcome.welcome_state(chat_id))
                 continue
 
             warmth = rep.get("warmth_level", "new")
+            # WARMTH GATE (2026-09-10): only riff UNPROMPTED where the room
+            # actually wants her — established/trusted groups. In a cold or
+            # merely "warming" room (e.g. CryptoKids, warmth "warming") an
+            # unbidden opinion about football or curry reads as spam and got
+            # her flagged by the owner. Reply-when-addressed still works
+            # everywhere; this gates only the unprompted lull-breaker.
+            if warmth not in ("established", "trusted"):
+                continue
             temp = get_temperature(chat_id)
             top_topics = reputation_tracker.get_top_topics(chat_id, n=5)
 
             last_age = context_buffer.last_message_age(chat_id)
+
+            # An empty buffer is "I cannot tell how quiet it is", not "it has
+            # been quiet for 12 hours" — the old None->12h coercion made every
+            # restart treat every group as lull-eligible at once. She now
+            # waits until she has actually heard the room since boot before
+            # deciding it has gone quiet.
+            if last_age is None:
+                continue
 
             # Respect /aurastop — don't send proactive messages to muted groups
             from bot import _is_muted
@@ -834,12 +1114,30 @@ class Socialite:
             if not _hourly_rate_ok():
                 break
 
-            # Gather active user names for tagging
-            recent = context_buffer.get_recent(chat_id, 30)
+            # Gather deep context — use as much history as available
+            recent = context_buffer.get_recent(chat_id, 50)
             active_users = list({
                 m.display_name for m in recent
                 if not m.is_bot and m.display_name
             })
+
+            # Build conversation context from recent messages (deeper look)
+            convo_lines = [
+                f"{m.display_name}: {m.text[:150]}"
+                for m in recent if not m.is_bot and m.text
+            ]
+            conversation_context = "\n".join(convo_lines[-25:]) if convo_lines else ""
+
+            # Also pull from memory if in-memory buffer is thin
+            if len(convo_lines) < 5:
+                from memory import search_group_conversations
+                stored = await asyncio.get_event_loop().run_in_executor(
+                    None, search_group_conversations, chat_id, 25,
+                )
+                if stored:
+                    conversation_context = "\n".join(
+                        c.get("text", "")[:150] for c in stored[:25]
+                    )
 
             # Use controversy in groups with low engagement (nothing to lose)
             total_responses = rep.get("total_responses", 0)
@@ -855,18 +1153,78 @@ class Socialite:
                 active_users=active_users if active_users else None,
                 use_controversy=use_controversy,
                 recent_aura_messages=recent_aura,
+                conversation_context=conversation_context,
+                chat_id=chat_id,
             )
 
             system = GROUP_STARTER_SYSTEM
 
+            # AMPLIFY (2026-09-20): best-of-2 shareability for this PROACTIVE
+            # starter — base vs a shareable-nudged variant, keep the higher score
+            # (never worse). Only proactive content; replies are untouched. The
+            # looks_fabricated gate below still runs on the chosen text. AURA_AMPLIFY=0
+            # falls straight back to the single base draft.
+            import amplify
             response = await asyncio.get_event_loop().run_in_executor(
-                None, llm_call, starter_prompt, system
+                None, amplify.amplified_starter, starter_prompt, system, llm_call
             )
+
+            # LAST GATE BEFORE THE GROUP SEES IT. A lull breaker is an
+            # OPTIONAL message, so silence costs nothing and a fabrication
+            # costs a lot: it enters the group history, comes back as
+            # conversation context, and gets followed up on as though it
+            # were real. That is exactly how a ramen place nobody had ever
+            # been to got asked about three times. Skip and say so loudly.
+            _fake = looks_fabricated(response) if response else None
+            if _fake:
+                log.warning(
+                    "Lull breaker BLOCKED for %s (%s): %r — not sending; "
+                    "a starter that invents lived experience becomes shared "
+                    "context the group is expected to play along with",
+                    chat_id, _fake, (response or "")[:120],
+                )
+                response = None
+
+            #: ── AND THE SAME GATE FOR VOICE AND FOR CLAIMS (2026-08-31) ──
+            #: looks_fabricated catches invented EXPERIENCE — the ramen
+            #: place. It does not catch an invented MILESTONE, and the
+            #: first offline run of the cadence model produced four of
+            #: those in twelve lines ("top secret project with NASA", "our
+            #: team just landed a huge grant"), every one of them
+            #: stylistically perfect. Style and truth are orthogonal;
+            #: enforcing only style produces a fluent liar.
+            #:
+            #: Refusing is cheap here for exactly the reason stated above:
+            #: a lull breaker is optional, so silence costs nothing.
+            if response:
+                try:
+                    import aura_voice
+                    #: CLEAN FIRST, THEN JUDGE, THEN SEND THE CLEANED TEXT.
+                    #: The first live message under this model went out
+                    #: wrapped in literal quotes AND using a banned opener
+                    #: — the quote character made `startswith` miss. If
+                    #: the gate inspects one string and the sender posts
+                    #: another, the gate is decorative.
+                    response = aura_voice.clean(response)
+                    _off = aura_voice.off_voice(response)
+                except Exception as e:                      # noqa: BLE001
+                    log.warning("aura_voice gate unavailable (%r)", e)
+                    _off = None
+                if _off:
+                    log.warning(
+                        "Lull breaker BLOCKED for %s (%s): %r — not sending",
+                        chat_id, _off, response[:120])
+                    response = None
 
             if response:
                 try:
-                    await self._bot.send_message(chat_id=chat_id, text=response)
-                    content_engine.record_proactive_send(chat_id)
+                    _theme = content_engine.get_last_theme(chat_id)
+                    sent_msg = await self._bot.send_message(chat_id=chat_id, text=response)
+                    content_engine.record_proactive_send(chat_id, sent_text=response)
+                    metrics.record_sent(
+                        chat_id, sent_msg.message_id, "lull_breaker",
+                        topic=_theme, text=response,
+                    )
                     _record_action()
 
                     # Add to context buffer
@@ -879,13 +1237,165 @@ class Socialite:
                     )
 
                     log.info(
-                        "Sent lull breaker to %d (quiet %.1fh)",
-                        chat_id, action["lull_duration_hours"],
+                        "Sent lull breaker to %d (quiet %.1fh): %s",
+                        chat_id, action["lull_duration_hours"], response[:150],
                     )
+                    break  # Success — one lull breaker per tick
                 except Exception as e:
-                    log.warning("Failed to send lull breaker to %d: %s", chat_id, e)
+                    err_str = str(e).lower()
+                    if "not found" in err_str or "chat not found" in err_str:
+                        rep["unreachable"] = True
+                        reputation_tracker._save()
+                        log.warning("Marked %d as unreachable: %s", chat_id, e)
+                    else:
+                        log.warning("Failed to send lull breaker to %d: %s", chat_id, e)
+                    continue  # Try next group instead of giving up
 
-            break  # Only one lull breaker per tick
+    # -- weekly poll (interactivity upgrade, 2026-08-02) ----------------------
+
+    #: 2026-09-05: polls alternate between the utility question ("what
+    #: should Aura cover") and a hot-take poll people vote on for fun. The
+    #: utility poll earns its keep, but every week the same question reads
+    #: as a survey; opinion polls are the ones that start arguments, and
+    #: arguments are engagement. (question, options, allows_multiple)
+    _HOT_TAKES: list[tuple] = [
+        ("Most 'AI agents' shipping in 2026 are:",
+         ["Actually agents", "Chatbots in a trenchcoat",
+          "Cron jobs with vibes", "Marketing decks"], False),
+        ("Where does most AI actually run by 2028?",
+         ["On your own device", "Cloud keeps it all",
+          "Hybrid forever", "Wherever's subsidized"], False),
+        ("What kicks off the next real crypto leg?",
+         ["ETF flows", "AI x crypto actually shipping",
+          "Rate cuts", "Pure chaos, as usual"], False),
+        ("Be honest — group chats are:",
+         ["Peak internet", "A group project with no grade",
+          "Background noise", "Where news breaks first"], False),
+        ("Most underrated sign a project is real:",
+         ["Shipping cadence", "Team answers hard questions",
+          "A demo you can touch", "Docs that don't lie"], False),
+    ]
+
+    @staticmethod
+    def _poll_topics() -> list[str]:
+        """Poll options from the puck's content-pack categories."""
+        options: list[str] = []
+        try:
+            for d in sorted(config.PUCK_PACKS_DIR.iterdir()):
+                if d.is_dir() and not d.name.startswith((".", "_")):
+                    options.append(
+                        config.POLL_TOPIC_LABELS.get(d.name, d.name.title()))
+        except OSError as e:
+            log.warning("Poll: cannot read packs dir %s: %s",
+                        config.PUCK_PACKS_DIR, e)
+        if not options:
+            options = list(config.POLL_TOPIC_LABELS.values())
+        options.append("Whatever the room brings up")
+        return options[:10]  # Telegram cap
+
+    async def _process_weekly_poll(self) -> None:
+        """Post 'what should Aura cover this week?' — max one per week per chat.
+
+        Flag: config.WEEKLY_POLL (AURA_TG_WEEKLY_POLL / AURA_TG_INTERACTIVE).
+        Non-anonymous so each vote arrives as a PollAnswer update and lands
+        in the engagement metrics with a user id.
+        """
+        if not config.WEEKLY_POLL:
+            return
+
+        import json as _json
+        try:
+            state = _json.loads(config.POLL_STATE_FILE.read_text())
+        except (FileNotFoundError, _json.JSONDecodeError, OSError):
+            state = {}
+
+        from bot import _is_muted
+
+        for gid_str, rep in list(reputation_tracker._data.items()):
+            chat_id = int(gid_str)
+            if rep.get("kicked") or rep.get("unreachable"):
+                continue
+            if not config.chat_allowed(chat_id):
+                continue
+            # Same warmth gate as the lull-breaker: no unprompted polls into
+            # cold/warming rooms (2026-09-10).
+            if reputation_tracker.get_warmth_level(chat_id) not in (
+                    "established", "trusted"):
+                continue
+            # ROOM-WELCOME GUARD (2026-09-17): an unprompted poll is proactive
+            # too — skip cooling/at_risk rooms. Reversible via the env flag.
+            if room_welcome.suppress_proactive(chat_id):
+                continue
+            if _is_muted(chat_id):
+                continue
+
+            chat_state = state.get(str(chat_id), {})
+            last_ts = chat_state.get("last_poll_ts", 0)
+            if time.time() - last_ts < config.WEEKLY_POLL_MIN_INTERVAL_S:
+                continue
+            if not _hourly_rate_ok():
+                break
+
+            # Alternate poll kinds per chat: topics <-> hot take.
+            import random as _random
+            kind = ("topics" if chat_state.get("kind") == "hot_take"
+                    else "hot_take" if chat_state.get("kind") == "topics"
+                    else "topics")   # first-ever poll in a chat: topics
+            hot_used = list(chat_state.get("hot_takes_used", []))
+            if kind == "topics":
+                options = self._poll_topics()
+                question = "What should Aura cover this week?"
+                multi = True
+            else:
+                fresh = [i for i in range(len(self._HOT_TAKES))
+                         if i not in hot_used]
+                if not fresh:
+                    hot_used, fresh = [], list(range(len(self._HOT_TAKES)))
+                idx = _random.choice(fresh)
+                hot_used.append(idx)
+                question, options, multi = self._HOT_TAKES[idx]
+            try:
+                sent = await self._bot.send_poll(
+                    chat_id=chat_id,
+                    question=question,
+                    options=options,
+                    is_anonymous=False,
+                    allows_multiple_answers=multi,
+                )
+            except Exception as e:
+                log.warning("Poll send to %d FAILED: %s", chat_id, e)
+                continue
+
+            _record_action()
+            poll_id = sent.poll.id if sent.poll else ""
+            state[str(chat_id)] = {
+                "last_poll_ts": time.time(),
+                "last_poll_id": poll_id,
+                "message_id": sent.message_id,
+                "options": options,
+                "kind": kind,
+                "hot_takes_used": hot_used,
+            }
+            # Poll-id lookup for PollAnswer attribution in bot.py
+            polls = state.setdefault("_polls", {})
+            polls[poll_id] = {"chat_id": chat_id, "options": options,
+                              "ts": time.time()}
+            # Keep only the last 20 polls in the lookup
+            if len(polls) > 20:
+                for k in sorted(polls, key=lambda k: polls[k].get("ts", 0))[:-20]:
+                    polls.pop(k, None)
+            try:
+                config.POLL_STATE_FILE.write_text(_json.dumps(state, indent=2))
+            except OSError as e:
+                log.error("Poll state save FAILED (%s) — next tick may "
+                          "double-post; muting polls for this run", e)
+            metrics.record_sent(
+                chat_id, sent.message_id, "poll",
+                topic=("weekly_topics" if kind == "topics" else "hot_take"),
+                text=question)
+            log.info("[socialite] Weekly poll (%s) sent to %d (%d options)",
+                     kind, chat_id, len(options))
+            break  # one poll per tick
 
     # -- advocacy recognition -----------------------------------------------
 

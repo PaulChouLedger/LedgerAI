@@ -117,6 +117,10 @@ _RING_GRADIENTS = {
         "G0": [(0.0, (200, 40, 25)), (0.5, (255, 110, 55)), (1.0, (200, 40, 25))],
         "G1": [(0.0, (220, 60, 35)), (0.5, (255, 140, 70)), (1.0, (200, 50, 30))],
     },
+    "pink": {
+        "G0": [(0.0, (210, 100, 160)), (0.5, (255, 180, 220)), (1.0, (210, 100, 160))],
+        "G1": [(0.0, (230, 130, 185)), (0.5, (255, 200, 235)), (1.0, (220, 120, 175))],
+    },
 }
 
 # Boot accent colors per palette (stars, ticks, dial, arc, text)
@@ -138,6 +142,24 @@ _BOOT_ACCENTS = {
         "phase":    (255, 180, 130),
         "bg":       (54, 10, 16),
         "text":     (255, 240, 230),
+    },
+    "pink": {
+        "star":     (255, 200, 230),
+        "tick":     (245, 180, 215),
+        "tick_hi":  (255, 195, 230),
+        "arc":      (240, 165, 205),
+        "phase":    (230, 150, 195),
+        "bg":       (72, 42, 60),
+        "text":     (255, 220, 240),
+    },
+    "steel": {
+        "star":     (215, 215, 218),
+        "tick":     (192, 194, 200),
+        "tick_hi":  (210, 212, 218),
+        "arc":      (150, 152, 160),
+        "phase":    (140, 142, 152),
+        "bg":       (0, 0, 0),
+        "text":     (218, 218, 222),
     },
 }
 
@@ -218,12 +240,13 @@ def draw_falcon_stars(p: QPainter, W: int, H: int, t: float,
 
 
 def draw_falcon_vignette(p: QPainter, cx: float, cy: float, mind: float,
-                         W: int, H: int) -> None:
-    """Radial dark gradient for depth."""
+                         W: int, H: int, palette: str = "blue") -> None:
+    """Radial dark gradient for depth — tinted to match palette."""
+    bg = _BOOT_ACCENTS.get(palette, _BOOT_ACCENTS["blue"])["bg"]
     vg = QRadialGradient(QPointF(cx, cy), mind * 0.62)
-    vg.setColorAt(0.0, QColor(0, 0, 0, 0))
-    vg.setColorAt(0.7, QColor(0, 0, 0, 70))
-    vg.setColorAt(1.0, QColor(0, 0, 0, 165))
+    vg.setColorAt(0.0, QColor(bg[0], bg[1], bg[2], 0))
+    vg.setColorAt(0.7, QColor(bg[0], bg[1], bg[2], 70))
+    vg.setColorAt(1.0, QColor(bg[0], bg[1], bg[2], 165))
     p.setBrush(QBrush(vg))
     p.setPen(Qt.NoPen)
     p.drawRect(0, 0, W, H)
@@ -415,7 +438,8 @@ def draw_falcon_fade(p: QPainter, W: int, H: int, alpha: int) -> None:
 
 def paint_boot_frame(p: QPainter, W: int, H: int, t: float,
                      vis: BootVisuals,
-                     palette: str = "blue") -> None:
+                     palette: str = "blue",
+                     demo_mode: bool = False) -> None:
     """Draw a complete falcon boot frame.
 
     Called from AuraWindow._paint_boot(). The QPainter is already set up
@@ -435,24 +459,28 @@ def paint_boot_frame(p: QPainter, W: int, H: int, t: float,
     else:
         pulse_amt = 1.0
 
-    # Clear — use scheme background
-    bg = _BOOT_ACCENTS.get(palette, _BOOT_ACCENTS["blue"])["bg"]
-    p.fillRect(0, 0, W, H, QColor(bg[0], bg[1], bg[2]))
+    # Clear background
+    if demo_mode:
+        p.fillRect(0, 0, W, H, QColor(0, 0, 0))
+    else:
+        bg = _BOOT_ACCENTS.get(palette, _BOOT_ACCENTS["blue"])["bg"]
+        p.fillRect(0, 0, W, H, QColor(bg[0], bg[1], bg[2]))
 
-    # Stars
-    draw_falcon_stars(p, W, H, t, vis.stars, palette)
+        # Stars
+        draw_falcon_stars(p, W, H, t, vis.stars, palette)
 
-    # Vignette
-    draw_falcon_vignette(p, cx, cy, mind, W, H)
+        # Vignette
+        draw_falcon_vignette(p, cx, cy, mind, W, H, palette)
 
-    # Progress dial
-    draw_falcon_dial(p, cx, cy, mind, prog, vis.phase_bounds, pulse_amt, palette)
+        # Progress dial
+        draw_falcon_dial(p, cx, cy, mind, prog, vis.phase_bounds, pulse_amt, palette)
 
-    # Loops
+    # Loops (always drawn)
     draw_falcon_loops(p, cx, cy, mind, t, vis, palette)
 
-    # Text
-    draw_falcon_text(p, W, H, mind, vis.phase_text, pct, palette)
+    if not demo_mode:
+        # Text
+        draw_falcon_text(p, W, H, mind, vis.phase_text, pct, palette)
 
     # Fade overlay
     draw_falcon_fade(p, W, H, vis.fade_alpha)

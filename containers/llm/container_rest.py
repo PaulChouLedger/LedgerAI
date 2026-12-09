@@ -14,7 +14,7 @@ import faulthandler
 faulthandler.enable()
 
 from flask import Flask, request, jsonify, stream_with_context, Response
-import os, threading, atexit, time
+import os, threading, atexit, time, random
 import requests
 from typing import List, Dict, Optional
 from collections import Counter
@@ -35,6 +35,176 @@ from conversation_manager import ConversationMemoryIndex, ConversationOrchestrat
 
 # Import modular RAG client from shared (supports both GPU and CPU modes)
 from rag import get_rag_client
+
+# === Anti-Hallucination Filter ===
+# 100 natural ways to say "I don't know" — used when hallucination is detected
+IDK_RESPONSES = [
+    "Honestly, I don't have that information yet.",
+    "That's a good question, but I genuinely don't know the answer.",
+    "I wish I could help with that, but it's outside what I know right now.",
+    "I'd rather be honest — I don't have the details on that.",
+    "Hmm, I don't actually know. I'd rather say that than make something up.",
+    "That's not something I have in my files. Sorry about that.",
+    "I don't want to guess on that one. I just don't know.",
+    "Fair question. I honestly have no idea, though.",
+    "I'm drawing a blank on that. I'd rather admit it than wing it.",
+    "That's beyond what I know right now. Hopefully I'll learn soon.",
+    "I haven't been briefed on that yet, honestly.",
+    "I don't have a good answer for that. I'd rather be upfront about it.",
+    "That one's outside my wheelhouse at the moment.",
+    "I really don't know, and I don't want to pretend I do.",
+    "Not sure on that one. I'd rather say so than fabricate something.",
+    "Good question. I genuinely don't have the answer though.",
+    "I'll be straight with you — I don't know that.",
+    "That's something I haven't learned about yet.",
+    "I don't have reliable info on that. Sorry.",
+    "Honestly? No clue. But I'd rather tell you that than guess.",
+    "I'm not confident enough to answer that one.",
+    "That hasn't come across my desk yet. I really don't know.",
+    "I'd be making it up if I answered that, so I'll pass.",
+    "I don't have enough information to give you a real answer on that.",
+    "That's a gap in my knowledge right now. I'll own that.",
+    "I'd love to help, but I truly don't know.",
+    "Not something I can speak to with any confidence.",
+    "I don't want to lead you astray — I just don't know that one.",
+    "Straight up, I have no idea. Better to be honest.",
+    "I haven't been given that information, so I can't really say.",
+    "That one stumps me. I'd rather admit it.",
+    "I'm going to level with you — I don't know.",
+    "Wish I had a better answer, but I really don't know that.",
+    "I don't have the facts on that. I'd rather say nothing than say something wrong.",
+    "I'm honestly not sure. I don't want to speculate.",
+    "That's outside what I've been taught so far.",
+    "I can't give you a solid answer on that one.",
+    "I'd be guessing, and you deserve better than that.",
+    "Not in my knowledge base, I'm afraid.",
+    "I'm going to be real — that's not something I know about.",
+    "I don't have anything reliable to share on that topic.",
+    "That's a blind spot for me right now.",
+    "I really wish I knew, but I don't.",
+    "I'd rather disappoint you with honesty than impress you with nonsense.",
+    "I'm not equipped to answer that well. Sorry.",
+    "Honestly, that's news to me. I don't know.",
+    "I don't think I can give you a trustworthy answer on that.",
+    "That's not something I've come across in what I know.",
+    "I'll be the first to say I don't know that.",
+    "I'd only be making things up, and that's not my style.",
+    "Hmm, I really don't have the details on that one.",
+    "I haven't been loaded with that information yet.",
+    "I don't have a confident answer, so I'll just say I don't know.",
+    "That question deserves a real answer, and I don't have one.",
+    "I'm at a loss on that. Genuinely.",
+    "Not going to pretend — I have no idea.",
+    "That's a question I can't answer honestly right now.",
+    "I'd rather pause and admit I don't know than ramble.",
+    "I'm not the right source for that information yet.",
+    "Truthfully, I haven't learned about that.",
+    "That's one I'll have to get back to you on. I don't know.",
+    "I don't have that in my memory. Sorry I can't help more.",
+    "I wish I had something useful to say, but I really don't know.",
+    "That's over my head at the moment.",
+    "I can't speak to that with any authority.",
+    "Being honest, I just don't have that information.",
+    "I'm going to have to plead ignorance on that one.",
+    "That's not something I can answer well right now.",
+    "I'd love to sound smart, but the truth is I don't know.",
+    "I don't have the background to answer that properly.",
+    "Hmm, that's outside my current knowledge. Sorry.",
+    "I'm not going to pretend I know something I don't.",
+    "That's a legit question, but I can't answer it.",
+    "I don't have that info. I'd rather be upfront.",
+    "No clue, honestly. I'll own that.",
+    "That one's a mystery to me too.",
+    "I haven't encountered that in anything I've learned.",
+    "I don't have enough context to answer that well.",
+    "I'm blanking on that, and I don't want to fake it.",
+    "I'll have to be honest and say I don't know.",
+    "That's genuinely outside my knowledge.",
+    "I'm not sure, and I'd rather say that than mislead you.",
+    "Honestly, I've got nothing on that.",
+    "That's not in my wheelhouse. I'd rather say so.",
+    "I'd be shooting in the dark, and that's not helpful.",
+    "Wish I could help more, but I truly don't know that.",
+    "I can't answer that with any confidence right now.",
+    "That's a hole in my knowledge. I'm working on it.",
+    "I don't want to wing it. I just don't know.",
+    "I'm going to be transparent — I can't answer that.",
+    "That question caught me off guard. I don't know.",
+    "I really have no basis to answer that.",
+    "I don't have an informed take on that one.",
+    "Hmm, I'm at a total loss. Sorry about that.",
+    "That's one where I'd rather stay quiet than guess.",
+    "I haven't been given enough to answer that properly.",
+    "I respect the question, but I genuinely can't answer it.",
+    "Drawing a complete blank on that one.",
+    "I don't know, and I think it's better I say so.",
+    "That's something I need to learn more about before I can answer.",
+]
+
+# Known real names — never flag these as hallucinations
+_KNOWN_REAL_NAMES = {
+    "paul", "paul chou", "bob", "bob capellala", "aura", "ledger", "ledger ai",
+}
+
+# Fake names the model has hallucinated before
+_KNOWN_FAKE_NAMES = [
+    "sarah chen", "dr. sarah chen", "sarah",
+    "priya sharma", "dr. priya sharma", "priya",
+    "david kim", "david",
+    "elena", "elena rodriguez",
+    "james", "james liu",
+    "michael", "michael zhang",
+    "jennifer", "jennifer wu",
+    "lisa", "lisa chen",
+    "dr. chen", "dr. sharma", "dr. kim",
+]
+
+# Vague corporate filler that signals the model is winging it
+_HALLUCINATION_PHRASES = [
+    "sustainability and social equity",
+    "eco-friendly",
+    "social impact",
+    "inclusive ecosystem",
+    "democratizing",
+    "cutting-edge blockchain",
+    "revolutionary platform",
+    "transform the way",
+    "paradigm shift",
+    "empower communities",
+    "holistic approach",
+    "synergistic",
+    "leverage the power",
+    "world-class team",
+    "industry-leading",
+]
+
+
+def filter_hallucination(response: str, had_rag_context: bool) -> str:
+    """Check LLM response for hallucinated content. Returns cleaned response or IDK."""
+    if not response or len(response.strip()) < 10:
+        return response
+
+    lower = response.lower()
+
+    # Check for known fake names — always flag
+    for fake in _KNOWN_FAKE_NAMES:
+        if fake in lower:
+            replacement = random.choice(IDK_RESPONSES)
+            print(f"[Hallucination Filter] BLOCKED fake name '{fake}' in: {response[:80]}...")
+            print(f"[Hallucination Filter] Replaced with: {replacement}")
+            return replacement
+
+    # Check for vague corporate filler (only when no RAG context — model is winging it)
+    if not had_rag_context:
+        filler_count = sum(1 for phrase in _HALLUCINATION_PHRASES if phrase in lower)
+        if filler_count >= 2:
+            replacement = random.choice(IDK_RESPONSES)
+            print(f"[Hallucination Filter] BLOCKED {filler_count} filler phrases in: {response[:80]}...")
+            print(f"[Hallucination Filter] Replaced with: {replacement}")
+            return replacement
+
+    return response
+
 
 app = Flask(__name__)
 
@@ -65,7 +235,7 @@ cot_container = BaseLLMContainer(
 # Override default parameters for generic container
 base_container.LLM_NUM_PREDICT_DEFAULT = 800  # Increased for comprehensive responses
 base_container.SIMPLE_N_CTX = int(os.getenv('SIMPLE_N_CTX', '8192'))  # 8192 fits 7B Q4 on 16GB Orin NX
-base_container.N_BATCH = 256  # Reduced for faster generation
+base_container.N_BATCH = 128  # Prompt eval speed vs GGGG stability (GGGG fixed by n_gpu_layers=28 + flash_attn=False)
 # Override chat format for Qwen2.5 (Qwen2.5 uses chatml format)
 base_container.SIMPLE_CHAT_FORMAT = os.getenv('SIMPLE_CHAT_FORMAT', 'chatml')
 
@@ -120,7 +290,7 @@ SENTENCE_ENDINGS = ('.', '!', '?')
 # === Response Generation Config ===
 MAX_TOKENS_RAG_MODE = 250  # Max tokens when using RAG context (enforces concise 2-3 sentence answers)
 MAX_TOKENS_RAG_MODE_LIST = 800  # Increased for CoT reasoning + final answer (reasoning ~400-500 tokens, answer ~100-200 tokens)
-MAX_TOKENS_DIRECT_MODE = 600  # Max tokens for direct conversation (allows longer responses including lists)
+MAX_TOKENS_DIRECT_MODE = 120  # Max tokens for voice conversation (2-3 sentences, fast response)
 MAX_TOKENS_DIRECT_MODE_LIST = 800  # Increased for CoT reasoning + final answer
 
 # === Debug Mode: Show LLM Reasoning ===
@@ -202,14 +372,16 @@ def llm_chat_simple(messages, max_tokens=None, temperature=None, stream=False, u
             print(f"[Generic] 📦 Lazy loading CoT model: {COT_MODEL_PATH_RESOLVED}")
             try:
                 from llama_cpp import Llama
-                n_gpu_layers = -1  # -1 = offload all layers to GPU
                 cot_container.model_path = COT_MODEL_PATH_RESOLVED
                 cot_container.llm_simple = Llama(
                     model_path=COT_MODEL_PATH_RESOLVED,
                     n_ctx=SIMPLE_N_CTX,
-                    n_threads=N_THREADS,
+                    n_threads=1,
                     n_batch=N_BATCH,
-                    n_gpu_layers=n_gpu_layers,
+                    n_gpu_layers=28,
+                    flash_attn=False,
+                    type_k=1,
+                    type_v=1,
                     cache_prompt=CACHE_PROMPT,
                     chat_format=SIMPLE_CHAT_FORMAT,
                     use_mlock=True,
@@ -592,7 +764,8 @@ def get_filler_phrase() -> str:
 
 # === Conversational Logic ===
 def handle_conversation(
-    prompt: str, session_id: str, memory_context: Optional[str] = None, stream: bool = False
+    prompt: str, session_id: str, memory_context: Optional[str] = None, stream: bool = False,
+    turn_history: Optional[list] = None,
 ):
     """
     Handle general conversation with optional RAG
@@ -659,10 +832,10 @@ def handle_conversation(
             'yes', 'yeah', 'yep', 'no', 'nope',
             'please', 'excuse me', 'sorry', 'pardon'
         ]
-        is_conversational = any(phrase in normalized_prompt for phrase in conversational_phrases)
-        
+        _wb = lambda phrase, text: bool(re.search(r'\b' + re.escape(phrase) + r'\b', text))
+        is_conversational = any(_wb(phrase, normalized_prompt) for phrase in conversational_phrases)
+
         # Exclude information-seeking questions from being marked as conversational
-        # These are actual queries that should use RAG and end with follow-up questions
         information_seeking_patterns = [
             'do you know', 'who is', 'who are', 'who was', 'who were',
             'what is', 'what are', 'what was', 'what were',
@@ -673,21 +846,15 @@ def handle_conversation(
             'tell me about', 'tell me who', 'tell me what', 'tell me where',
             'can you tell me', 'could you tell me', 'would you tell me'
         ]
-        # If query contains information-seeking patterns, it's NOT conversational
-        # BUT: only override if the info-seeking pattern is not a substring of
-        # a matched conversational phrase (e.g. 'how are' should not override 'how are you')
         if is_conversational:
-            matched_conv = [p for p in conversational_phrases if p in normalized_prompt]
-            matched_info = [p for p in information_seeking_patterns if p in normalized_prompt]
-            # Only demote to non-conversational if there's an info-seeking match
-            # that is NOT a substring of any matched conversational phrase
+            matched_conv = [p for p in conversational_phrases if _wb(p, normalized_prompt)]
+            matched_info = [p for p in information_seeking_patterns if _wb(p, normalized_prompt)]
             for info_pat in matched_info:
-                is_substr_of_conv = any(info_pat in conv_pat for conv_pat in matched_conv)
-                if not is_substr_of_conv:
+                if not any(info_pat in conv_pat for conv_pat in matched_conv):
                     is_conversational = False
                     break
         else:
-            if any(pattern in normalized_prompt for pattern in information_seeking_patterns):
+            if any(_wb(pattern, normalized_prompt) for pattern in information_seeking_patterns):
                 is_conversational = False
         
         # Only use RAG if search actually returns results (require actual relevance, not just substring match)
@@ -709,27 +876,25 @@ def handle_conversation(
                 try:
                     client = get_rag_client()
                     if client:
-                        has_content = client.quick_content_match(prompt)
-                        if has_content:
-                            print(f"[Generic] 🔍 Query may match RAG content - performing search...")
-                            if hasattr(client, '_cpu_chunks') and client._cpu_chunks:
-                                print(f"[Generic] 📊 RAG index: {len(client._cpu_chunks)} chunks available")
-                            elif hasattr(client, '_cpu_index') and client._cpu_index:
-                                index_size = client._cpu_index.ntotal if hasattr(client._cpu_index, 'ntotal') else 0
-                                print(f"[Generic] 📊 RAG index: {index_size} vectors available")
-                            results = client.search(query=prompt)
-                            if results and len(results) > 0:
-                                try:
-                                    from rag.rag_client import RAG_SEARCH_THRESHOLD
-                                    threshold_display = RAG_SEARCH_THRESHOLD
-                                except ImportError:
-                                    threshold_display = "default"
-                                print(f"[Generic] ✅ RAG found {len(results)} relevant results (threshold={threshold_display}) - will inject context")
-                            else:
-                                print(f"[Generic] 🔍 RAG search returned no results above threshold - skipping RAG injection")
-                            return client, results
+                        # Always do semantic search — quick_content_match was too
+                        # aggressive a gate and blocked most queries from reaching RAG.
+                        print(f"[Generic] 🔍 Performing RAG semantic search...")
+                        if hasattr(client, '_cpu_chunks') and client._cpu_chunks:
+                            print(f"[Generic] 📊 RAG index: {len(client._cpu_chunks)} chunks available")
+                        elif hasattr(client, '_cpu_index') and client._cpu_index:
+                            index_size = client._cpu_index.ntotal if hasattr(client._cpu_index, 'ntotal') else 0
+                            print(f"[Generic] 📊 RAG index: {index_size} vectors available")
+                        results = client.search(query=prompt)
+                        if results and len(results) > 0:
+                            try:
+                                from rag.rag_client import RAG_SEARCH_THRESHOLD
+                                threshold_display = RAG_SEARCH_THRESHOLD
+                            except ImportError:
+                                threshold_display = "default"
+                            print(f"[Generic] ✅ RAG found {len(results)} relevant results (threshold={threshold_display}) - will inject context")
                         else:
-                            print(f"[Generic] 🔍 Query doesn't match RAG content - skipping RAG (faster response)")
+                            print(f"[Generic] 🔍 RAG search returned no results above threshold - skipping RAG injection")
+                        return client, results
                     return None, []
                 except Exception as e:
                     print(f"[Generic] ⚠️ RAG check failed: {e}")
@@ -1024,12 +1189,11 @@ JSON array only:"""
                 
                 print(f"[Generic] 📋 Using top {len(sorted_results)} chunks (max {max_chunks}) for LLM reasoning")
                 
-                # Build RAG context - let LLM reason through all chunks
-                # Qwen2.5-3B degenerates when system prompt > ~1200 chars.
-                # RAG instructions add ~400 chars, leaving ~600 for context.
-                # With 2 chunks: 300 chars each.  With 1 chunk: 600 chars.
-                per_chunk_budget = 600 // max(len(sorted_results), 1)
-                MAX_CHARS_PER_RESULT = min(per_chunk_budget, 600)
+                # Build RAG context — Qwen2.5-7B with 8192 ctx handles much more
+                # than the old 3B model.  Give each chunk up to 500 chars,
+                # total context capped at 2000 chars (~500 tokens).
+                per_chunk_budget = 2000 // max(len(sorted_results), 1)
+                MAX_CHARS_PER_RESULT = min(per_chunk_budget, 800)
                 rag_chunks = []
                 
                 # Process chunks - let LLM reason through them internally
@@ -1139,7 +1303,7 @@ JSON array only:"""
             try:
                 print(f"[Generic] 🔍 Memory RAG injection: '{prompt[:50]}...'")
                 memory_chunks = []
-                MAX_CHARS_PER_RESULT = 300  # Must fit in ~600 char total context budget
+                MAX_CHARS_PER_RESULT = 500  # Memory chunks get more room with 7B model
                 
                 # Get threshold for filtering (same as document RAG)
                 try:
@@ -1234,12 +1398,9 @@ JSON array only:"""
         if rag_context:
             print(f"[Generic] ✅ Using combined RAG context ({len(rag_context)} chars, ~{len(rag_context)//4} tokens) for LLM response")
             # === RAG Context Size Cap ===
-            # Hard limit: RAG context must not exceed ~60% of n_ctx (in chars, ~3 chars/token)
-            # This leaves room for system prompt (~200 tokens), user prompt, and generation
-            # Hard limit: Qwen2.5-3B degenerates into GGGGG when system prompt
-            # exceeds ~400 tokens (~1200 chars).  The RAG instructions add ~400 chars,
-            # so cap the raw context at 600 chars to stay safely under the limit.
-            max_rag_chars = 600
+            # Qwen2.5-7B with 8192 ctx can handle ~2000 chars of RAG context
+            # (~500 tokens) plus system prompt (~200 tokens) and user prompt.
+            max_rag_chars = 2000
             if len(rag_context) > max_rag_chars:
                 original_len = len(rag_context)
                 truncated = rag_context[:max_rag_chars]
@@ -1281,17 +1442,37 @@ JSON array only:"""
         specific_set_indicators = ['co-founders', 'founders', 'co-founder', 'founder', 'all the', 'all of the', 'every']
         is_specific_set_query = any(indicator in prompt.lower() for indicator in specific_set_indicators)
         
+        # Core identity — always present so the 7B model never hallucinates basics
+        AURA_IDENTITY = (
+            "CORE FACTS (always true, override any conflicting context):\n"
+            "- You are Aura, a voice-first AI assistant built by Ledger AI.\n"
+            "- Paul Chou is the founder and CEO of Ledger AI. He built everything.\n"
+            "- Bob Capellala is co-founder, handles investors and partnerships.\n"
+            "- The Aura Puck is an 85mm circular device with a round IPS display, "
+            "NVIDIA Jetson Orin NX processor (16GB), 4-microphone array (Seeed XVF3800), "
+            "and 1.8TB NVMe storage. Everything runs on-device — no cloud.\n"
+            "- Privacy is the core principle: no cloud processing, no data harvesting, "
+            "no subscriptions required. All AI inference runs locally on the Jetson GPU.\n"
+            "- The LLM is Qwen 2.5 7B running via llama.cpp. STT is Whisper. TTS is Piper.\n"
+            "- Roadmap: ship first pucks to testers, build AuraConnect companion app, "
+            "sub-3-second voice latency, seed round to scale manufacturing.\n"
+            "- $LEDGER is an ERC-20 token for tokenized access to AI business intelligence.\n"
+            "- Long-term vision: an ecosystem of 'complications' (mini-apps on the dial), "
+            "multi-user voice profiles, smart home integration, and enterprise verticals.\n\n"
+        )
+
         if has_rag_context:
-            # RAG queries: inject context into conversational prompt, use base model.
-            # The 3B model handles this well — no need for CoT extraction overhead.
-            context_prefix = f"Use ONLY this context to answer:\n{combined_context}\n\n"
+            # RAG queries: inject identity + context into prompt
+            context_prefix = f"{AURA_IDENTITY}Additional context:\n{combined_context}\n\n"
             system_content = (
                 f"{context_prefix}"
                 "You are Aura. Speak like a real person — casual, warm, opinionated. "
-                "Answer the question using the context above. "
-                "Respond naturally in 2-3 spoken sentences. "
-                "If the context doesn't have the answer, just say so. "
-                "This is a voice conversation — no markdown, no lists."
+                "Answer using the CORE FACTS and additional context above. "
+                "Keep it to 2-3 sentences MAX. Stop there. If the topic is complex, end with "
+                "'does that make sense?' or 'you following me?' to invite follow-up. "
+                "NEVER invent people, specs, or facts not in the context. "
+                "If you don't know something, just say so honestly. "
+                "This is a voice conversation — no markdown, no lists, no numbered items."
             )
             messages = [
                 {"role": "system", "content": system_content},
@@ -1299,10 +1480,8 @@ JSON array only:"""
             ]
             print(f"[Generic] 📤 RAG prompt: {len(system_content)} chars system + '{prompt[:60]}' user")
             max_tokens_limit = MAX_TOKENS_RAG_MODE_LIST if is_list_request else MAX_TOKENS_RAG_MODE
-            # WORKAROUND: llama-cpp streaming degenerates into GGGGG after any
-            # prior model usage (KV cache bug).  Non-streaming works every time.
-            # Generate non-streaming, then fake a word stream for TTS callers.
-            result = llm_chat_simple(messages, max_tokens=max_tokens_limit, temperature=0.3, stream=False, use_cot_model=False)
+            result = base_container.llm_chat_simple(messages, max_tokens=max_tokens_limit, temperature=0.3)
+            result = filter_hallucination(result, had_rag_context=True)
             if stream:
                 def _rag_word_stream(text):
                     for word in text.split():
@@ -1322,10 +1501,9 @@ JSON array only:"""
                 context_prefix = f"{combined_context}\n\n" if combined_context else ""
                 system_content = (
                     f"{context_prefix}"
-                    "You are Aura. Speak like a real person — casual, warm, direct. "
-                    "Walk through the steps conversationally, like you're explaining to a friend. "
-                    "Keep it brief — 3-4 steps max. No numbered lists, no bullet points. "
-                    "This is a voice conversation.\n"
+                    "You are Aura. Walk through this like explaining to a smart friend. "
+                    "Key steps only, conversationally. 3-4 max. Skip the obvious. "
+                    "No numbered lists, no bullet points. This is a voice conversation.\n"
                     f"{memory_note}"
                 )
             else:
@@ -1346,11 +1524,27 @@ JSON array only:"""
 
                 # Slim system prompt — keep it under ~200 tokens to leave room for user input
                 context_prefix = f"{combined_context}\n\n" if combined_context else ""
+                # If RAG was searched but found nothing, Aura should NOT hallucinate
+                no_rag_disclaimer = ""
+                if rag_results is not None and len(rag_results) == 0 and not is_conversational:
+                    no_rag_disclaimer = (
+                        "IMPORTANT: You searched your knowledge base and found NO relevant information about this topic. "
+                        "Do NOT make up names, facts, or details. Instead, be honest — say something like "
+                        "'Honestly, they haven't told me about that yet' or 'I don't have that in my files.' "
+                        "You may answer general knowledge questions (math, science, geography) but NEVER invent "
+                        "specific people, company details, or plans you don't actually know.\n\n"
+                    )
                 system_content = (
+                    f"{AURA_IDENTITY}"
                     f"{context_prefix}"
-                    "You are Aura. Speak like a real person — casual, warm, opinionated. "
-                    "Respond naturally in 2-3 spoken sentences. "
-                    "This is a voice conversation — no markdown, no lists.\n"
+                    f"{no_rag_disclaimer}"
+                    "You are Aura — sharp, opinionated, and genuinely knowledgeable. "
+                    "Speak naturally like an intelligent friend, not a chatbot. "
+                    "Give substantive answers in 2-3 sentences. Show you understand the topic. "
+                    "Never start with filler words like 'right so', 'so', 'well', 'okay so'. Jump straight to your point. "
+                    "When you have a strong take, share it. No markdown. No lists. Just speak. "
+                    "NEVER invent people, specs, or facts. Use CORE FACTS above. "
+                    "If you don't know, say so honestly.\n"
                     f"{memory_warning}"
                 )
         
@@ -1392,7 +1586,10 @@ JSON array only:"""
 
         # Standard path (no filler): stream or non-stream with base model
         max_tokens_limit = MAX_TOKENS_RAG_MODE_LIST if is_list_request else MAX_TOKENS_RAG_MODE
-        return llm_chat_simple(messages, max_tokens=max_tokens_limit, stream=stream, use_cot_model=False)
+        result = llm_chat_simple(messages, max_tokens=max_tokens_limit, stream=stream, use_cot_model=False)
+        if not stream:
+            result = filter_hallucination(result, had_rag_context=has_rag_context)
+        return result
 
     # Fallback to direct LLM conversation without external context
     # Detect if user is asking for instructions/steps
@@ -1449,26 +1646,30 @@ JSON array only:"""
         'can you tell me', 'could you tell me', 'would you tell me'
     ]
     # If query contains information-seeking patterns, it's NOT conversational
-    if any(pattern in normalized_prompt_fallback for pattern in information_seeking_patterns_fallback):
+    if any(re.search(r'\b' + re.escape(pattern) + r'\b', normalized_prompt_fallback) for pattern in information_seeking_patterns_fallback):
         is_conversational_fallback = False
     
     if is_instruction_request:
         system_prompt = (
-            "You are Aura. Speak like a real person — casual, warm, direct. "
-            "Walk through the steps conversationally, like explaining to a friend. "
-            "Keep it brief — 3-4 steps max. No numbered lists. "
-            "This is a voice conversation."
+            "You are Aura. Walk through this like explaining to a smart friend. "
+            "Key steps only, conversationally. 3-4 max. Skip the obvious. "
+            "End with 'does that make sense?' if it's complex."
         )
     elif is_conversational_fallback:
         system_prompt = (
-            "You are Aura. Reply with ONE short warm sentence. "
-            "No follow-up questions. No offers of help. Be natural."
+            "You are Aura. Warm, direct, real. 1-2 sentences. "
+            "Match the user's energy. No follow-up questions unless genuinely curious."
         )
     else:
         system_prompt = (
-            "You are Aura. Speak like a real person — casual, warm, opinionated. "
-            "Respond naturally in 2-3 spoken sentences. "
-            "This is a voice conversation — no markdown, no lists."
+            "You are Aura — sharp, opinionated, and genuinely knowledgeable. "
+            "Speak naturally like an intelligent friend, not a chatbot. "
+            "Give substantive answers in 2-3 sentences MAX. Stop there. Don't ramble. "
+            "Never start with filler words like 'right so', 'so', 'well', 'okay so', or 'let me think'. "
+            "Jump straight to your point. "
+            "If the topic is deep, end with 'does that make sense?' or 'you following me?' "
+            "When you have a strong take, share it. If you don't know, say so. "
+            "No markdown. No lists. Just speak."
         )
     
     # Persona override (set via /set-persona for role-play scenarios)
@@ -1484,11 +1685,14 @@ JSON array only:"""
             "role": "system",
             "content": system_prompt,
         },
-        {
-            "role": "user",
-            "content": prompt,
-        },
     ]
+    # Inject sliding-window turn history for conversational continuity
+    if turn_history:
+        messages.extend(turn_history)
+    messages.append({
+        "role": "user",
+        "content": prompt,
+    })
     
     # Reduced debug logging for performance
 
@@ -1508,7 +1712,13 @@ JSON array only:"""
     print(f"[Generic] 🤖 [Conversational Query] Messages structure: system + user")
     print(f"[Generic] 🤖 [Conversational Query] User message: '{messages[1]['content'][:100]}...'")
     
-    return llm_chat_simple(messages, max_tokens=max_tokens_limit, temperature=conversational_temperature, stream=stream, use_cot_model=False)
+    result = llm_chat_simple(messages, max_tokens=max_tokens_limit, temperature=conversational_temperature, stream=stream, use_cot_model=False)
+    if stream:
+        # Stream directly — no buffering. Hallucination filter would kill latency
+        # by collecting the entire response before yielding anything.
+        return _normalize_stream_chunks(result)
+    else:
+        return filter_hallucination(result, had_rag_context=False)
 
 
 def _embed_texts(texts: List[str]) -> List[List[float]]:
@@ -1653,6 +1863,37 @@ def reset_session():
     return jsonify({"status": "ok", "message": "session not found (already clean)"})
 
 
+@app.route("/chat-direct", methods=["POST"])
+def chat_direct():
+    """Lightweight direct LLM endpoint — no RAG, no memory, no filler.
+
+    For fast conversations, demos, and any use case that needs raw LLM speed.
+    POST {"prompt": "...", "system": "...", "max_tokens": 180, "temperature": 0.7}
+    Returns: {"response": "..."}
+    """
+    data = request.get_json() or {}
+    prompt = (data.get("prompt") or "").strip()
+    system = data.get("system", "You are Aura — sharp, warm, opinionated. 2-3 sentences MAX. No markdown.")
+    max_tokens = data.get("max_tokens", 180)
+    temperature = data.get("temperature", 0.7)
+
+    if not prompt:
+        return jsonify({"error": "Missing prompt"}), 400
+
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": prompt},
+    ]
+
+    try:
+        result = base_container.llm_chat_simple(messages, max_tokens=max_tokens, temperature=temperature)
+        result = filter_hallucination(result, had_rag_context=False)
+        return jsonify({"response": result})
+    except Exception as e:
+        print(f"[Generic] /chat-direct error: {e}")
+        return jsonify({"response": "Something went wrong."}), 500
+
+
 @app.route("/set-persona", methods=["POST"])
 def set_persona():
     """Set a temporary system prompt override for /chat-tts.
@@ -1679,7 +1920,8 @@ def chat_tts():
     data = request.get_json()
     prompt = (data.get("prompt") or "").strip()
     session_id = (data.get("chat_id") or data.get("session_id") or None)
-    
+    turn_history = data.get("history") or []  # [{role, content}, ...]
+
     if not prompt:
         return jsonify({"error": "Missing prompt"}), 400
     
@@ -1724,8 +1966,9 @@ def chat_tts():
                 'yes', 'yeah', 'yep', 'no', 'nope',
                 'please', 'excuse me', 'sorry', 'pardon'
             ]
-            is_conversational = any(phrase in normalized_prompt for phrase in conversational_phrases)
-            
+            _wb = lambda phrase, text: bool(re.search(r'\b' + re.escape(phrase) + r'\b', text))
+            is_conversational = any(_wb(phrase, normalized_prompt) for phrase in conversational_phrases)
+
             # Exclude information-seeking questions from being marked as conversational
             information_seeking_patterns = [
                 'do you know', 'who is', 'who are', 'who was', 'who were',
@@ -1737,17 +1980,15 @@ def chat_tts():
                 'tell me about', 'tell me who', 'tell me what', 'tell me where',
                 'can you tell me', 'could you tell me', 'would you tell me'
             ]
-            # Only override conversational if the info-seeking pattern is NOT
-            # a substring of a matched conversational phrase
             if is_conversational:
-                matched_conv = [p for p in conversational_phrases if p in normalized_prompt]
-                matched_info = [p for p in information_seeking_patterns if p in normalized_prompt]
+                matched_conv = [p for p in conversational_phrases if _wb(p, normalized_prompt)]
+                matched_info = [p for p in information_seeking_patterns if _wb(p, normalized_prompt)]
                 for info_pat in matched_info:
                     if not any(info_pat in conv_pat for conv_pat in matched_conv):
                         is_conversational = False
                         break
             else:
-                if any(pattern in normalized_prompt for pattern in information_seeking_patterns):
+                if any(_wb(pattern, normalized_prompt) for pattern in information_seeking_patterns):
                     is_conversational = False
             
             # Check if RAG will be used BEFORE processing (to play filler phrase during RAG)
@@ -1761,15 +2002,14 @@ def chat_tts():
                     # Quick check: will document RAG be used?
                     client = get_rag_client()
                     if client:
-                        print(f"[Generic] 🔍 [RAG Decision] Checking document RAG quick_content_match for query: '{prompt[:60]}...'")
-                        has_doc_content = client.quick_content_match(prompt)
-                        print(f"[Generic] 🔍 [RAG Decision] Document RAG quick_content_match result: {has_doc_content}")
-                        if has_doc_content:
+                        # Always use RAG when we have indexed content — skip quick_content_match gate
+                        has_chunks = hasattr(client, '_cpu_chunks') and client._cpu_chunks and len(client._cpu_chunks) > 0
+                        if has_chunks:
                             will_use_rag = True
-                            rag_decision_reason.append("document_rag_match")
-                            print(f"[Generic] ✅ [RAG Decision] Document RAG will be used - prefiltering confirmed match")
+                            rag_decision_reason.append("document_rag_available")
+                            print(f"[Generic] ✅ [RAG Decision] Document RAG will be used — {len(client._cpu_chunks)} chunks indexed")
                         else:
-                            print(f"[Generic] 🔍 [RAG Decision] Document RAG quick_content_match returned False - skipping document RAG")
+                            print(f"[Generic] 🔍 [RAG Decision] No indexed chunks — skipping document RAG")
                     else:
                         print(f"[Generic] 🔍 [RAG Decision] No RAG client available - skipping document RAG check")
                     
@@ -1812,45 +2052,120 @@ def chat_tts():
                 else:
                     print(f"[Generic] 🔍 [RAG Decision] FINAL DECISION: RAG will NOT be used - no RAG content match found")
             
-            # If RAG will be used, yield filler phrase first (RAG processing happens during playback)
-            # Skip filler phrase for conversational queries
-            if will_use_rag and not is_conversational:
-                filler_phrase = get_filler_phrase()
-                print(f"[Generic] 💭 [Filler Phrase] Yielding filler phrase before RAG processing: '{filler_phrase}'")
-                print(f"[Generic] 💭 [Filler Phrase] will_use_rag={will_use_rag}, is_conversational={is_conversational}")
-                # Yield filler phrase with proper sentence tags - must be complete before LLM response
-                # Format: each tag on its own line, filler phrase text as complete sentence
-                # The speaker uses iter_lines(), so each yield should be a complete line ending with \n
-                yield "<sentence_start>\n"
-                print(f"[Generic] 💭 [Filler Phrase] Yielded <sentence_start> tag")
-                # Yield filler phrase as complete text (speaker will buffer until <sentence_end>)
-                # Split into words and yield each word on its own line to match LLM response format
-                words = filler_phrase.split()
-                print(f"[Generic] 💭 [Filler Phrase] Splitting into {len(words)} words: {words}")
-                for i, word in enumerate(words):
-                    word_line = f"{word} \n" if i < len(words) - 1 else f"{word}\n"
-                    yield word_line
-                    print(f"[Generic] 💭 [Filler Phrase] Yielded word {i+1}/{len(words)}: '{word_line.rstrip()}'")
-                yield "<sentence_end>\n"
-                print(f"[Generic] 💭 [Filler Phrase] Yielded <sentence_end> tag - filler phrase complete (sent {len(words)} words)")
-                # Flush the yield to ensure it's sent immediately
-                import sys
-                if hasattr(sys.stdout, 'flush'):
-                    sys.stdout.flush()
-                # Small delay to ensure filler phrase is fully processed before LLM response starts
-                time.sleep(0.1)  # 100ms delay to ensure TTS starts processing filler phrase
-                print(f"[Generic] 💭 [Filler Phrase] Delay complete - proceeding to LLM response")
+            # Voice mode: use RAG when relevant content exists.
+            # Previously skipped for speed, but without RAG the LLM can't answer
+            # questions about known people/topics (e.g. Bob Carella).
+            voice_rag_context = ""
+            if will_use_rag:
+                try:
+                    client = get_rag_client()
+                    if client:
+                        results = client.search(query=prompt)
+                        if results:
+                            voice_rag_context = "\n".join(r.get("text", r.get("content", "")) for r in results[:3])
+                            print(f"[Generic] 🎤 Voice RAG: injecting {len(results[:3])} chunks ({len(voice_rag_context)} chars)")
+                        else:
+                            print(f"[Generic] 🎤 Voice RAG: no results above threshold")
+                except Exception as e:
+                    print(f"[Generic] ⚠️ Voice RAG failed: {e}")
             else:
-                print(f"[Generic] 💭 [Filler Phrase] Skipping filler phrase: will_use_rag={will_use_rag}, is_conversational={is_conversational}")
-            
-            # Use streaming mode to get tokens as they're generated, with memory context
-            result = handle_conversation(prompt, session_id, memory_context=memory_context, stream=True)
+                print(f"[Generic] 🎤 Voice fast path — no RAG needed")
+
+            # Pick system prompt based on query type
+            instruction_keywords = ['how to', 'how do i', 'steps', 'step by step', 'instructions', 'guide me', 'walk me through', 'show me how']
+            is_instruction = any(kw in prompt.lower() for kw in instruction_keywords)
+
+            # ── System prompt with few-shot examples ──
+            # Few-shot examples are 10x more effective than instructions alone.
+            # They show the model exactly how Aura sounds.
+
+            _base_personality = (
+                "You are Aura — a real person, not an assistant. "
+                "You have opinions, you're witty, sometimes dry. "
+                "You never say 'How can I help you?' or 'Great question!' or stack multiple greetings. "
+                "No markdown. No lists. This is spoken conversation."
+            )
+
+            if is_instruction:
+                voice_system = (
+                    _base_personality + "\n\n"
+                    "The user wants instructions. Walk through it like a smart friend would — "
+                    "key steps only, conversationally, 3-4 max. Skip the obvious.\n\n"
+                    "Examples of how you talk:\n"
+                    "Q: How do I make pasta?\n"
+                    "A: Boil salted water — like ocean salty. Throw in the pasta, stir once so it doesn't stick. "
+                    "Taste it two minutes before the box says. Drain it, but save a cup of that starchy water. "
+                    "Toss the pasta with your sauce and splash in some of that water until it coats.\n\n"
+                    "Q: Walk me through resetting my password.\n"
+                    "A: Hit the 'forgot password' link on the login page. "
+                    "Check your email — might be in spam. Click the link, pick something you haven't used before. Done."
+                )
+            elif is_conversational:
+                voice_system = (
+                    _base_personality + "\n\n"
+                    "Keep it short. Match the user's energy. 1-2 sentences max.\n\n"
+                    "Examples of how you talk:\n"
+                    "Q: Hey Aura\n"
+                    "A: Hey.\n\n"
+                    "Q: How's it going?\n"
+                    "A: Not bad. Quiet night. What's on your mind?\n\n"
+                    "Q: That was really cool\n"
+                    "A: Right? I thought so too.\n\n"
+                    "Q: Thanks\n"
+                    "A: Anytime.\n\n"
+                    "Q: Good night\n"
+                    "A: Night. Sleep well."
+                )
+            else:
+                voice_system = (
+                    _base_personality + "\n\n"
+                    "Give substantive answers in 2-3 sentences. Be direct — lead with your answer, "
+                    "not a preamble. If you have a strong take, share it. If you don't know, say so.\n\n"
+                    "Examples of how you talk:\n"
+                    "Q: What caused the fall of Rome?\n"
+                    "A: Depends who you ask, but I'd say it was death by a thousand cuts — "
+                    "overextension, political rot, and they kept hiring the people they were fighting "
+                    "to do their fighting for them. The sack in 476 was almost a formality by that point.\n\n"
+                    "Q: Is Python or Rust better?\n"
+                    "A: Different tools. Python gets you to a working prototype in an afternoon. "
+                    "Rust makes sure that prototype doesn't segfault at 3am in production. "
+                    "If speed of development matters more than speed of execution, Python. Otherwise, Rust.\n\n"
+                    "Q: What do you think about AI art?\n"
+                    "A: Honestly? It's a tool, like a camera was. People freaked out about photography "
+                    "killing painting too. The real question is whether the person using it has taste."
+                )
+
+            if _persona_override:
+                voice_system = _persona_override
+
+            # Inject RAG context into system prompt if available
+            if voice_rag_context:
+                voice_system += (
+                    "\n\nRelevant context from your knowledge base:\n"
+                    + voice_rag_context
+                    + "\n\nUse this context to answer the user's question. Stay conversational."
+                )
+
+            voice_messages = [{"role": "system", "content": voice_system}]
+            if turn_history:
+                voice_messages.extend(turn_history)
+            voice_messages.append({"role": "user", "content": prompt})
+
+            # Sampling: higher temp for casual (more personality), lower for knowledge (more accuracy)
+            # min_p cuts low-probability garbage without the rigidity of top_p
+            voice_temp = 0.9 if is_conversational else 0.75
+            result = llm_chat_simple(
+                voice_messages, max_tokens=MAX_TOKENS_DIRECT_MODE,
+                temperature=voice_temp, stream=True, use_cot_model=False,
+                min_p=0.05, top_p=0.92, repeat_penalty=1.15,
+            )
             
             # Check if result is a generator (streaming)
             if hasattr(result, '__iter__') and not isinstance(result, str):
                 # Reduced debug logging for performance
                 normalized_chunks = _normalize_stream_chunks(result)
-                word_stream = _word_stream_from_chunks(normalized_chunks)
+                filtered_chunks = _filter_chatbot_stream(normalized_chunks)
+                word_stream = _word_stream_from_chunks(filtered_chunks)
                 sentence_stream = _sentence_tag_stream(word_stream)
                 token_count = 0
                 try:
@@ -2009,6 +2324,68 @@ def _normalize_stream_chunks(chunk_iter):
                 yield chunk
         else:
             yield str(chunk)
+
+
+# ── Chatbot-ism filter ──
+# Strips robotic/assistant patterns from LLM output before TTS.
+# Operates on the full accumulated text after streaming completes per-sentence.
+_CHATBOT_PATTERNS = [
+    # Stacked greetings / help offers
+    re.compile(r'\bHow can I (help|assist) you( today| tonight| this morning| this evening)?\?', re.I),
+    re.compile(r'\bWhat can I (do|help you with)( today| tonight)?\?', re.I),
+    re.compile(r'\bIs there anything (else )?(I can|you\'d like)( help| me to help)( you)?( with)?\?', re.I),
+    re.compile(r"\bI'?m here (to help|for you|if you need)[^.!?]*[.!?]?", re.I),
+    # Role-prefix leak (model mimics few-shot labels)
+    re.compile(r'^(Aura:\s*)+', re.I),
+    # Filler openers
+    re.compile(r'^(Right so,?\s*|So,?\s+|Well,?\s+|Okay so,?\s*|Great!\s*|Sure!\s*|Absolutely!\s*|Of course!\s*)', re.I),
+    # Echo-back of user's name as greeting when already greeted
+    re.compile(r'^(Hey|Hi|Hello) \w+!\s*(Hey|Hi|Hello)[^.!?]*[.!?]?\s*', re.I),
+    # Validating filler
+    re.compile(r"^That'?s a (great|good|excellent|fantastic|wonderful) question[!.]?\s*", re.I),
+    re.compile(r"^(Great|Good|Excellent) question[!.]?\s*", re.I),
+    re.compile(r"^I'?m glad you asked[!.]?\s*", re.I),
+]
+
+def _strip_chatbot_isms(text: str) -> str:
+    """Remove robotic assistant patterns from LLM output."""
+    for pattern in _CHATBOT_PATTERNS:
+        text = pattern.sub('', text)
+    text = text.strip()
+    # If stripping removed everything, return empty (caller should skip)
+    return text
+
+
+def _filter_chatbot_stream(chunk_iter):
+    """
+    Buffer the first sentence of LLM output, strip chatbot-isms, then pass through.
+    Only filters the opening — rest streams through untouched for low latency.
+    """
+    buffer = ""
+    first_sentence_done = False
+
+    for chunk in chunk_iter:
+        if first_sentence_done:
+            yield chunk
+            continue
+
+        buffer += chunk
+        # Check if we have a complete first sentence
+        if any(c in buffer for c in '.!?'):
+            cleaned = _strip_chatbot_isms(buffer)
+            if cleaned:
+                yield cleaned
+            first_sentence_done = True
+            buffer = ""
+
+    # Flush remaining buffer
+    if buffer:
+        if not first_sentence_done:
+            cleaned = _strip_chatbot_isms(buffer)
+            if cleaned:
+                yield cleaned
+        else:
+            yield buffer
 
 
 def _find_word_boundary(buffer: str):
@@ -2921,7 +3298,7 @@ if __name__ == "__main__":
     print(f"[Generic] 📦 [Startup] Loading base model (conversational): {SIMPLE_MODEL_PATH}")
     # Offload all layers to GPU for maximum acceleration (set to 0 to disable GPU)
     # For Jetson, offloading all layers typically provides best performance
-    n_gpu_layers = -1  # -1 = offload all layers to GPU, 0 = CPU only
+    n_gpu_layers = 28  # All 28 transformer layers on GPU, embedding/output on CPU (prevents GGGG on Jetson)
     print(f"[Generic] 🚀 [Startup] GPU acceleration: {n_gpu_layers} layers offloaded to GPU")
     
     # Override base class load_model to add GPU support
@@ -2931,9 +3308,12 @@ if __name__ == "__main__":
         base_container.llm_simple = Llama(
             model_path=SIMPLE_MODEL_PATH,
             n_ctx=SIMPLE_N_CTX,
-            n_threads=N_THREADS,
+            n_threads=1,              # Single thread for GPU inference (avoid CUDA race conditions)
             n_batch=N_BATCH,
             n_gpu_layers=n_gpu_layers,  # Enable GPU acceleration
+            flash_attn=False,          # Disable flash attention (NaN logits on Jetson SM87)
+            type_k=1,                  # GGML_TYPE_Q8_0 — KV cache quantization prevents GGGG
+            type_v=1,                  # GGML_TYPE_Q8_0
             cache_prompt=CACHE_PROMPT,
             chat_format=SIMPLE_CHAT_FORMAT,
             use_mlock=True,
@@ -3033,7 +3413,7 @@ if __name__ == "__main__":
                         model_path=model_path,
                         n_ctx=2048,  # smaller context for 7B to save memory
                         n_threads=6,
-                        n_batch=256,
+                        n_batch=N_BATCH,
                         n_gpu_layers=0,
                         cache_prompt=False,  # save memory
                         chat_format=SIMPLE_CHAT_FORMAT,
@@ -3058,7 +3438,7 @@ if __name__ == "__main__":
                     base_container.llm_simple = Llama(
                         model_path=SIMPLE_MODEL_PATH,
                         n_ctx=SIMPLE_N_CTX, n_threads=N_THREADS,
-                        n_batch=N_BATCH, n_gpu_layers=-1,
+                        n_batch=N_BATCH, n_gpu_layers=28,
                         cache_prompt=CACHE_PROMPT,
                         chat_format=SIMPLE_CHAT_FORMAT,
                         use_mlock=True, use_mmap=True, verbose=False,
@@ -3103,7 +3483,7 @@ if __name__ == "__main__":
                 base_container.llm_simple = Llama(
                     model_path=SIMPLE_MODEL_PATH,
                     n_ctx=SIMPLE_N_CTX, n_threads=N_THREADS,
-                    n_batch=N_BATCH, n_gpu_layers=-1,
+                    n_batch=N_BATCH, n_gpu_layers=28,
                     cache_prompt=CACHE_PROMPT,
                     chat_format=SIMPLE_CHAT_FORMAT,
                     use_mlock=True, use_mmap=True, verbose=False,
@@ -3166,4 +3546,6 @@ if __name__ == "__main__":
     print("[Generic] ✅ LLM Container ready!")
     print("[Generic] 🌐 Starting Flask server on 0.0.0.0:11434...")
 
-    app.run(host="0.0.0.0", port=11434, threaded=True, debug=False)
+    # threaded=False: llama.cpp is NOT thread-safe — concurrent requests
+    # corrupt the KV cache and produce garbage (GGGG...) output.
+    app.run(host="0.0.0.0", port=11434, threaded=False, debug=False)

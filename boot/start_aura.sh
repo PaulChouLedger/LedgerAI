@@ -1,8 +1,24 @@
 #!/bin/bash
-# start_aura.sh — Boot script for Aura v9
-# Waits for X display, starts docker containers, launches aura.py
-
+# start_aura.sh — Boot script for Aura v9 (fully native, no containers)
+# Waits for X display, starts all services natively, launches aura.py
 set -e
+
+# ── BOOT DIAGNOSTIC — sends status to Paul via Telegram ──────────
+# Runs in background so it doesn't block boot
+(
+  sleep 10  # wait for network
+  DIAG_SCRIPT="/home/ledger/Aura4/diag.sh"
+  BOT_TOKEN=$(grep TELEGRAM_BOT_TOKEN /home/ledger/Aura4/.env 2>/dev/null | cut -d= -f2)
+  PAUL_CHAT_ID="5460850697"
+  if [ -n "$BOT_TOKEN" ] && [ -f "$DIAG_SCRIPT" ]; then
+    OUTPUT=$(bash "$DIAG_SCRIPT" 2>&1 | head -80)
+    curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+      -d chat_id="$PAUL_CHAT_ID" \
+      -d parse_mode="HTML" \
+      --data-urlencode "text=<pre>$(echo "$OUTPUT" | head -60)</pre>" \
+      > /dev/null 2>&1
+  fi
+) &
 
 # Detect X display
 for i in $(seq 1 30); do
@@ -54,13 +70,19 @@ export GOTO_NUM_THREADS=2
 # Farsight: remote GPU server for Perpetual deep thinking (via Tailscale)
 export AURA_FARSIGHT_URL="http://100.76.191.92:11435"
 
+# ── Maximize XVF3800 mic capture volume ────────────────────────
+# The ALSA default is 52/60 (-8dB). Max it to 60/60 (0dB) for best SNR.
+amixer -c 1 cset numid=10 60,60 2>/dev/null || true
+
 # ── Kill ALL stale processes from prior boots ──────────────────
 # Without this, zombie python3/aplay/ffmpeg processes hold the mic
 # and audio devices, causing "Device or resource busy" on restart.
 # Use --older-than to avoid killing ourselves (we just started).
+# SIGKILL (-9) for container_rest: SIGTERM leaves CUDA contexts alive,
+# blocking GPU VRAM for seconds and causing the new LLM to fail model load.
 MY_PID=$$
 pkill -f "python3.*aura\.py" --older-than 5s 2>/dev/null || true
-pkill -f "python3.*container_rest\.py" 2>/dev/null || true
+pkill -9 -f "python3.*container_rest\.py" 2>/dev/null || true
 pkill -f "aplay.*plughw" 2>/dev/null || true
 pkill -f "ffmpeg.*plughw" 2>/dev/null || true
 pkill -f "unclutter" 2>/dev/null || true
@@ -70,34 +92,49 @@ for dev in /dev/snd/pcmC*c /dev/snd/pcmC*p; do
 done
 sleep 2
 
-# Stop any running Docker containers that hold GPU memory — LLM must load first
-cd /home/ledger/Aura4/setup
-docker compose stop whisper memory 2>/dev/null || true
+# Wait for GPU VRAM to be released by killed CUDA processes.
+# CUDA driver cleanup after SIGKILL can take several seconds on Jetson
+# (unified memory, no discrete VRAM to free instantly).
+for i in $(seq 1 10); do
+    # Check if any python3 container_rest processes still linger
+    if ! pgrep -f "python3.*container_rest" >/dev/null 2>&1; then
+        break
+    fi
+    echo "[start_aura] Waiting for stale GPU processes to exit ($i/10)..."
+    pkill -9 -f "python3.*container_rest\.py" 2>/dev/null || true
+    sleep 1
+done
 
-# Start native LLM FIRST — needs GPU memory before Docker/TTS claim it
+# ── OTA self-heal: force-sync to latest remote on every boot ─────
+# Ensures puck always boots with latest code even if prior pull failed
 cd /home/ledger/Aura4
-nohup bash run_llm_native.sh > /tmp/aura-llm.log 2>&1 &
+echo "[start_aura] Syncing to latest origin/puck-native..."
+git fetch origin --timeout=15 2>/dev/null || true
+git stash --include-untracked 2>/dev/null || true
+git reset --hard origin/puck-native 2>/dev/null || true
 
-# Wait for LLM to load model and claim GPU memory (7B Q4 ≈ 4.4GB on Jetson)
-echo "[start_aura] Waiting for LLM to load..."
-for i in $(seq 1 60); do
-    if curl -sf http://localhost:11434/health >/dev/null 2>&1; then
-        echo "[start_aura] LLM is up after ${i}s"
+# Ensure Tailscale is running (may stop after reboot)
+sudo systemctl restart tailscaled 2>/dev/null || true
+
+# ── Start native Memory service (still external — has its own FAISS index) ──
+echo "[start_aura] Starting native Memory service..."
+nohup bash run_memory_native.sh > /tmp/aura-memory.log 2>&1 &
+
+# Wait for Memory to come up
+echo "[start_aura] Waiting for Memory..."
+for i in $(seq 1 30); do
+    if curl -sf http://localhost:11438/health >/dev/null 2>&1; then
+        echo "[start_aura] Memory service up after ${i}s"
         break
     fi
     sleep 1
 done
 
-# Start Docker containers (whisper + memory only — no GPU-heavy services)
-cd /home/ledger/Aura4/setup
-docker compose up -d whisper memory 2>/dev/null \
-    || docker-compose up -d whisper memory 2>/dev/null || true
-
-# Small delay for containers to bind ports
-sleep 3
-
 # Ensure data dir is writable (sudo git reset can make files root-owned)
 chown -R ledger:ledger /home/ledger/Aura4/data 2>/dev/null || true
+
+# Ensure /app/data symlink exists (RAG auto-ingest watches /app/data/input)
+[ ! -e /app/data ] && sudo ln -sf /home/ledger/Aura4/data /app/data 2>/dev/null || true
 
 # Launch Aura
 cd /home/ledger/Aura4/aura

@@ -633,3 +633,241 @@ if wake_word_enabled:
 - `numpy`: Audio processing
 - `scipy`: Signal processing
 
+
+---
+
+## 2026-08-06 — she went quiet in Area31, and the logs could not say why
+
+Reported as "why did she not respond to Cody". Two causes, and only the
+second is a defect. Recorded together because the first one is the answer
+people will reach for and the second is the one that actually cost the room
+two hours of silence.
+
+### 1. Cody's two messages were SCORED OUT (working as designed)
+
+`RESPOND_THRESHOLD = 0.30` (`config.py:55`).
+
+    00:45:46  "Can you see reactions to your messages"
+              score 0.15 — conversational turn, rapid-fire (5 in last 10)
+    00:47:49  "@phasic17 have you worked out getting her to react..."
+              score 0.00 — addressed to someone else, msg cooldown (1/2),
+                           rapid-fire (4 in last 10)
+
+`W_RAPID_FIRE_PENALTY = -0.35` dominated both. The first is worth a second
+look: he was asking HER, quickly, whether she notices things, and the
+penalty that silenced her exists to stop her interrupting a fast exchange
+between other people. The penalty does not distinguish "this room is busy"
+from "this person is talking to me quickly". If the threshold gets retuned,
+that is the case to tune against.
+
+### 2. The room was HARD-MUTED by a false positive, and it logged nothing
+
+`/home/paul/LedgerAI/data/telegram/muted_chats.json` held
+`{"-1003025733750": 1786002373}` — Area31, muted 01:46:13 → 03:46:13.
+
+The trigger was Paul DESCRIBING THE ALGORITHM:
+
+    01:46:12 [IN] The Real Paul Chou: yes, it's dynamically adaptive. she
+             will jump in if she feels it crosses a certain "value add"
+             threshold but also doesn't breach the "i already spoke too
+             much recently" threshold...
+    01:46:13 WARNING RETRACT: too_much complaint from The Real Paul Chou
+             in -1003025733750 — deleted 1 msgs, paused 2h pending review
+
+`feedback.py:52` is a bare substring match:
+
+    (re.compile(r"\btoo\s+much\b", re.I), "too_much"),
+
+and `record_implicit()` (`feedback.py:278-302`) has **no guards at all**:
+it does not check whether the message replies to her, does not check
+whether she has spoken recently, does not handle quotation or negation,
+and has **no owner exemption despite `OWNER_USER_IDS` existing**. Any
+message in an allowed group containing "too much" / "relax" / "chill out" /
+"tone it down" deletes up to three of her messages and mutes the room for
+`RETRACT_PAUSE_S` (7200s).
+
+**TALKING ABOUT THE FEATURE IS ENOUGH TO TRIGGER THE FEATURE.** That is the
+part worth remembering: demoing her means describing her, so anyone showing
+her off will walk into this. It fired twice in one evening — once
+legitimately ("lol ok aura tone it down", 20:47:08) and once on a sentence
+that was praising her.
+
+**The silence was unexplainable from the logs.** `_is_muted()` returns at
+`bot.py:1285`, BEFORE scoring — so a muted room produces no `[SKIP]`, no
+`[RESPOND]`, no line of any kind. The investigation that found this had to
+read a JSON state file to discover why a healthy process was saying
+nothing. A gate that can decline to act must leave a mark (PRINCIPLES §1).
+
+### Fixes, in order of value
+
+1. **Owner exemption** on `record_implicit()`. `OWNER_USER_IDS` is right
+   there and unused by this path.
+2. **Require the complaint to be ABOUT her** — a reply to one of her
+   messages, or at minimum her having spoken in the last N turns.
+3. **Quote/description detection** — the trigger phrase inside quotation
+   marks is somebody discussing the rule, not invoking it.
+4. **Log the mute.** One line per dropped message, or one line per mute
+   with its expiry, at minimum.
+
+### Two operational notes found on the way
+
+- **The mute is held in memory.** `_muted_chats` is loaded once at startup
+  (`bot.py:619`), so editing `muted_chats.json` does NOT release a running
+  bot. `/aurastart` in the group is the clean release (`bot.py:669-678`).
+- **The unit does not match the process.** `aura-telegram.service` is
+  `disabled; inactive (dead)` and points at `/home/paul/.venvs/aura/bin/
+  python`; the live bot is a manually launched, detached `/usr/bin/python3`
+  (PPID 1). `systemctl --user start aura-telegram` would put a SECOND
+  poller on the same token and 409 them both. Reconcile before any reboot.
+
+### What was done
+
+Nothing was changed, restarted, or unmuted. At the owner's instruction the
+bot was made to post the explanation to Area31 itself — sent over the Bot
+API directly, which bypasses the in-process mute — because an explanation
+of her silence means more in her own voice than in a status report.
+Message 15477.
+
+## 2026-08-06, later — the complaint detector gets a target, not a vocabulary
+
+Implements the four fixes listed in the section above. `feedback.py`
+`record_implicit()` and its one caller (`bot.py:1391`); tests in
+`tests/test_complaint_guard.py`.
+
+### The shape of the answer, which is not the shape the fix list assumed
+
+The fix list said "require the complaint to be ABOUT her — a reply to one of
+her messages, or at minimum her having spoken in the last N turns", and that
+is what was built first. It passed thirteen hand-written tests. It was
+wrong, and the thing that showed it was wrong was **replaying the detector
+over `data/telegram/dm_history.jsonl`** — 1058 real recorded inbound
+messages. Seven of them fired the old detector. Every one of the seven is
+now a fixture in the test file, the whole population rather than a
+selection. Two of them:
+
+    Do you know, is too much farting good for my health? 😁
+    And he likes taco bell too much
+
+Both would have deleted three of her messages and muted the chat for two
+hours. Neither is a complaint about anything. And in a DM the first rule
+drafted — a reply, or her name — is useless in both directions: **nobody
+says "aura" in a one-to-one chat**, so it silenced every genuine complaint
+in the sample while the farting one still passed on "Do you know".
+
+The discriminator that survives the replay is **second person in the same
+clause as the trigger phrase**, plus imperatives that open a message. A
+complaint has to be aimed at somebody, and she is only a candidate if it is
+aimed at a "you". "he likes taco bell too much" is third person. "Do you
+know, is too much farting good for my health" has a *you* and a *too much*
+in different clauses — hence the clause split, which is crude, and is the
+entire difference between that message being learned from and it gagging
+the room.
+
+### The three outcomes
+
+Two outcomes were the bug. The gate now has three (PRINCIPLES §2), because
+the costs are wildly asymmetric (§8): a missed complaint costs one unwanted
+message; a false one costs two hours of silence with her own messages
+deleted out from under the room.
+
+| | what it takes | what happens |
+|---|---|---|
+| IGNORED | quoted, or she has not spoken and is not named | nothing, but a log line |
+| RECORDED | she spoke lately, or is named/replied to | queued, learned from, nothing deleted |
+| ACTIONABLE | that, **and** aimed at a "you" | may delete and mute, as before |
+
+Measured on the 1058: **7 old fires → 4 actionable, 3 recorded.** The four
+are the four that were real ("Stop being evasive", "you hallucinated",
+"you are acting like…", "Stop that over shit"). One genuine complaint is
+conceded as a downgrade — Cody's "if i am asking too much. Your responses
+so far come off as passive aggressive", where the trigger phrase describes
+his own asking and not her. It is recorded and learned from; it just does
+not delete anything. **Downgraded is not dropped**, and a test asserts that
+all seven are still recorded.
+
+### The guards, in the order they run
+
+1. **Quoted → ignored.** `"…"`, `“…”`, `«…»`, `` `…` ``. Apostrophes are
+   deliberately not quote characters, or "don't" swallows the sentence.
+   This one rule alone kills the Area31 message, whoever sends it.
+2. **Not pointed at her and she has not spoken in 5 messages → ignored.**
+3. **Owner, not pointed at her → ignored.** `OWNER_USER_IDS` existed and
+   this path never used it. He describes her for a living, and describing
+   her means saying the trigger phrases out loud. When he means it he
+   replies to her or says her name — both tested.
+4. **Not aimed at a "you" → recorded, never actioned.**
+
+### And the mute now says so
+
+`_is_muted()` returned silently and `handle_message` returns on it *before*
+scoring, so a muted room produced no line of any kind — which is how two
+hours of silence became unexplainable from the logs. It now logs `[MUTED]`
+with the minutes remaining and the wall-clock expiry, throttled to one line
+per chat per 5 minutes, and a line when the mute lapses. `RETRACT` logs the
+expiry time and the triggering text, so the next false positive identifies
+itself in the log instead of in a JSON file.
+
+### Not verified
+
+**Nothing was restarted, so none of this is live.** The running bot is PID
+221981, a detached `/usr/bin/python3` started 18:28 on 2026-08-05, and it
+holds the old code plus `_muted_chats` in memory. Restarting it is not free
+— see the unit/process mismatch in the section above, which will 409 two
+pollers against one token if `systemctl` is used to do it.
+
+Area31's mute from the incident was still live while this was written
+(expiry 03:46:13 EDT) with `muted_chats.json` reading `{}` — the in-memory
+copy exactly as documented. It lapses on its own; `/aurastart` in the group
+releases it now.
+
+## 2026-08-06, later still — she asks; she does not decide
+
+Owner, same evening, after reading the section above: *"remove the mute
+forever, it's unnecessary unless it gets bad, in which case have the TG bot
+telegram DM me directly for approval to stop talking."*
+
+So the guards in the previous section are now the *first* of two gates, and
+the second one is a human. Nothing in the complaint path mutes or deletes
+anything any more. An actionable complaint sends him a DM — who said what,
+what she had said, and four buttons:
+
+    [ Quiet 2h ] [ Quiet 24h ]
+    [ Delete my last 3 + quiet 2h ]
+    [ Leave it — keep talking ]
+
+**She keeps talking while she waits.** There is no pending state and no
+provisional silence; if he never presses anything, nothing happens. That is
+the deliberate direction — the previous default treated two hours of
+enforced silence as free, and the incident above is what it actually cost.
+
+One ask per chat per 30 minutes (`_QUIET_ASK_COOLDOWN_S`), because a room
+that is genuinely annoyed produces the same complaint several times and it
+is the same question every time. Only `OWNER_USER_IDS` can press the
+buttons. If the DM cannot be delivered she carries on and logs that she
+could not ask — it must not be possible to believe she asked.
+
+### The invariant, and how it is held
+
+Two places can mute a chat and both are him deciding directly:
+`on_quiet_decision` (the button) and `cmd_aurastop` (`/aurastop`).
+
+`tests/test_complaint_guard.py::test_only_the_owner_can_mute` walks
+`bot.py`'s AST and fails if any other function assigns `_muted_chats`. It is
+structural rather than behavioural on purpose — importing `bot.py` needs a
+live token and the whole stack, and the thing worth protecting is not "this
+complaint does not mute" but "**nothing** mutes on its own authority". A
+future session re-adding an automatic pause trips it without having to
+reproduce a complaint. `test_the_owner_can_still_mute` is its other half:
+the leash came off, the hand did not.
+
+`RETRACT_ON_COMPLAINT` is dead. It is left in `config.py` with its date and
+a SUPERSEDED note rather than deleted, because the flag name still appears
+in the 2026-07-31 write-up and a reader who greps for it should find out
+what happened to it rather than nothing.
+
+### Not verified
+
+Still nothing restarted. PID 221981 holds the pre-fix code, and the
+unit/process mismatch in the first section still applies — `systemctl` would
+put a second poller on the same token. The approval flow is committed and
+tested and is NOT live until that restart happens.

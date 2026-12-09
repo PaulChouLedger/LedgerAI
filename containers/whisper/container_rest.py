@@ -18,14 +18,15 @@ MODEL_NAME = os.environ.get("WHISPER_MODEL", "distil-whisper/distil-large-v3.5-c
 
 CACHE_DIR = "/app/cache/whisper"
 
-BEAM_SIZE = 5
+BEAM_SIZE = 1                  # greedy — fastest for short conversational utterances
 TEMPERATURE = 0.0
 PATIENCE = 1.0
 LENGTH_PENALTY = 1.0
 COMPUTE_TYPE = "int8"
 
-# Simple conversational prompt — no domain-specific biasing
-INITIAL_PROMPT = "This is a conversation."
+# Condition tokens — biases Whisper toward known names and vocabulary.
+# Keep neutral enough to not suppress numbers, math, or non-conversational speech.
+INITIAL_PROMPT = "Paul is talking to Aura, a voice assistant. Bob Carella, Mussolini, Hitler, Ledger, $LEDGER."
 
 # ============================================================================
 # END CONFIGURATION
@@ -47,25 +48,36 @@ MODEL_MAPPING = {
 }
 
 model_repo = MODEL_MAPPING.get(MODEL_NAME, f"models--Systran--faster-{MODEL_NAME.replace('.', '-')}")
-model_cache_path = f"/root/.cache/huggingface/hub/{model_repo}"
+# Use home dir cache (native) — avoids /root permission issues
+HF_CACHE = os.path.expanduser("~/.cache/huggingface/hub")
+model_cache_path = f"{HF_CACHE}/{model_repo}"
 if os.path.exists(model_cache_path):
-    print(f"[Whisper] Model found in cache")
+    print(f"[Whisper] Model found in cache: {model_cache_path}")
 else:
-    print(f"[Whisper] Model not cached, will download")
+    print(f"[Whisper] Model not cached at {model_cache_path}, will download")
 
-try:
-    model = WhisperModel(MODEL_NAME, device="cuda", compute_type=COMPUTE_TYPE,
-                         download_root="/root/.cache/huggingface/hub")
-    print(f"[Whisper] Model loaded ({COMPUTE_TYPE})")
-except Exception as e:
-    print(f"[Whisper] {COMPUTE_TYPE} failed: {e}, trying int8_float16...")
+model = None
+for _attempt in range(5):
     try:
-        model = WhisperModel(MODEL_NAME, device="cuda", compute_type="int8_float16",
-                             download_root="/root/.cache/huggingface/hub")
-        print(f"[Whisper] Model loaded (int8_float16 fallback)")
-    except Exception as e2:
-        print(f"[Whisper] FATAL: GPU loading failed: {e2}")
-        raise RuntimeError("GPU initialization failed")
+        model = WhisperModel(MODEL_NAME, device="cuda", compute_type=COMPUTE_TYPE,
+                             download_root=HF_CACHE)
+        print(f"[Whisper] Model loaded ({COMPUTE_TYPE})")
+        break
+    except Exception as e:
+        print(f"[Whisper] {COMPUTE_TYPE} failed (attempt {_attempt+1}/5): {e}")
+        try:
+            model = WhisperModel(MODEL_NAME, device="cuda", compute_type="int8_float16",
+                                 download_root=HF_CACHE)
+            print(f"[Whisper] Model loaded (int8_float16 fallback)")
+            break
+        except Exception as e2:
+            print(f"[Whisper] int8_float16 also failed: {e2}")
+            if _attempt < 4:
+                import gc; gc.collect()
+                print(f"[Whisper] Retrying in 5s (GPU memory may still be freeing)...")
+                time.sleep(5)
+            else:
+                raise RuntimeError("GPU initialization failed after 5 attempts")
 
 # Timing statistics
 timing_stats = {
@@ -120,10 +132,15 @@ def transcribe():
                 patience=PATIENCE,
                 length_penalty=LENGTH_PENALTY,
                 initial_prompt=custom_prompt,
+                condition_on_previous_text=False,
+                no_speech_threshold=0.6,
+                log_prob_threshold=-1.0,
             )
             segment_list = list(segments)
             text = " ".join([s.text.strip() for s in segment_list if s.text.strip()])
-            print(f"[Whisper] '{text}' ({time.time()-t0:.2f}s, {audio_duration:.1f}s audio)")
+            avg_log_prob = np.mean([s.avg_logprob for s in segment_list]) if segment_list else -1.0
+            no_speech_prob = np.mean([s.no_speech_prob for s in segment_list]) if segment_list else 1.0
+            print(f"[Whisper] '{text}' ({time.time()-t0:.2f}s, {audio_duration:.1f}s audio, conf={avg_log_prob:.2f}, nsp={no_speech_prob:.2f})")
 
         except RuntimeError as e:
             error_str = str(e)
@@ -143,6 +160,8 @@ def transcribe():
                         audio, language="en", beam_size=BEAM_SIZE,
                         temperature=TEMPERATURE, patience=PATIENCE,
                         length_penalty=LENGTH_PENALTY, initial_prompt=custom_prompt,
+                        condition_on_previous_text=False,
+                        no_speech_threshold=0.6, log_prob_threshold=-1.0,
                     )
                     text = " ".join([s.text.strip() for s in list(segments) if s.text.strip()])
                     print(f"[Whisper] OOM retry OK: '{text}'")
@@ -169,6 +188,8 @@ def transcribe():
 
         return jsonify({
             "text": text,
+            "avg_log_prob": round(avg_log_prob, 4) if 'avg_log_prob' in dir() else -1.0,
+            "no_speech_prob": round(no_speech_prob, 4) if 'no_speech_prob' in dir() else 1.0,
             "timing": {
                 "request_to_completion": round(total_time, 3),
                 "model_transcription": round(transcription_time, 3),

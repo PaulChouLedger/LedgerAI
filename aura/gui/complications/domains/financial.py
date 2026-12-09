@@ -1,467 +1,794 @@
 """
-gui.complications.domains.financial -- Financial domain complication.
+gui.complications.domains.financial -- Daily Brief overlay (solar system).
 
-Joke portfolio overlay: four meme tickers ($PENGUIN, $LOBSTAR, $ALIENS,
-$PSYOPANIME) all pump for 10 seconds, then crash wildly to zero over
-120 seconds total.  gone.mp3 plays immediately on open (140s clip).
-The overlay persists for 140s so the audio plays out 20s past the crash.
+The most-important topic from the active briefing sits at the center as
+the sun. The next 4-5 most-important topics orbit it as planets. A
+"focus" cycles around the system: at any moment exactly one body (sun
+OR a planet) is highlighted, Aura narrates the relevant sentence from
+the briefing, then the focus moves to the next body. Other bodies stay
+visible but dim so the user can see what's coming up.
+
+Class name + `name = "Financial"` are kept for registry compatibility;
+only the `label` is renamed to "Daily Brief".
 """
 
 from __future__ import annotations
 
+import json
 import math
 import os
-import subprocess
-import random
-from typing import TYPE_CHECKING, List, Tuple, Dict
+import re
+import threading
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
 if TYPE_CHECKING:
     from PyQt5.QtGui import QPainter
 
 from PyQt5.QtCore import Qt, QPointF, QRectF
-from PyQt5.QtGui import QBrush, QColor, QFont, QPen, QRadialGradient, QPainterPath
+from PyQt5.QtGui import (
+    QBrush, QColor, QFont, QFontMetricsF, QLinearGradient, QPainterPath,
+    QPen, QRadialGradient,
+)
 
 from gui.complications.domains.base_domain import BaseDomainComplication
 from gui.renderer import clamp
 
 
-# ---------------------------------------------------------------------------
-# Ticker config
-# ---------------------------------------------------------------------------
+# ─────────────────────────────────────────────────────────────────────────
+# Data
+# ─────────────────────────────────────────────────────────────────────────
 
-_DURATION = 140.0       # total overlay time (matches audio clip)
-_N_TICKS = 280          # one tick every 0.5s for the full 140s
-_ZERO_TICK = 240        # tick at which all stocks hit zero (= 120s = 12/14 of 140)
-_BULL_TICKS = 20        # first 20 ticks (10s) are the bull pump
+_BRIEFINGS_DIR = Path(__file__).resolve().parents[4] / "data" / "briefings"
 
-_PORTFOLIO_START = 1_000_000.00   # $1M starting portfolio value
+_STOPWORDS = frozenset({
+    "the","a","an","and","or","but","is","are","was","were","be","been",
+    "being","have","has","had","do","does","did","will","would","could",
+    "should","may","might","shall","can","must","of","in","on","at","to",
+    "for","with","from","by","as","into","about","after","before","up",
+    "down","out","off","over","under","again","further","then","once",
+    "here","there","when","where","why","how","all","any","both","each",
+    "few","more","most","other","some","such","no","nor","not","only",
+    "own","same","so","than","too","very","i","me","my","myself","we",
+    "our","ours","ourselves","you","your","yours","he","him","his","she",
+    "her","it","its","they","them","their","theirs","this","that","these",
+    "those","am","im","ive","youre","thats","whats","lets","dont","didnt",
+    "wont","wouldnt","if","yes","no","ok","okay","well","right","good",
+    "morning","today","just","also","still","really","going","got","get",
+    "you","us","let","now","one","two","lot","way","back","around",
+    "through","things","thing","lots","much","make","made","see","seen",
+    "saying","say","said","look","looks","looking","seems","seem","seemed",
+    "while","across","front",
+})
 
-_TICKERS: List[Dict] = [
-    {"sym": "$PENGUIN",      "start": 4.20,   "peak_mult": 3.2,  "seed": 101,
-     "color": (85, 210, 235),   "color_hi": (140, 235, 255)},
-    {"sym": "$LOBSTAR",      "start": 0.85,   "peak_mult": 3.8,  "seed": 202,
-     "color": (255, 120, 80),   "color_hi": (255, 175, 140)},
-    {"sym": "$ALIENS",       "start": 47.00,  "peak_mult": 2.6,  "seed": 303,
-     "color": (120, 255, 140),  "color_hi": (180, 255, 200)},
-    {"sym": "$PSYOPANIME",   "start": 12.50,  "peak_mult": 3.0,  "seed": 404,
-     "color": (200, 140, 255),  "color_hi": (225, 185, 255)},
-]
+_WORD_RE = re.compile(r"\b[a-zA-Z][a-zA-Z\-']{2,}\b")
+_SENT_SPLIT = re.compile(r"(?<=[.!?])\s+")
 
 
-def _generate_ticker(start: float, peak_mult: float, seed: int) -> List[float]:
-    """Generate one ticker: pump for 10s, crash to zero by 120s, stay at zero to 140s."""
-    rng = random.Random(seed)
-    punch_rng = random.Random(seed + 1000)
-    p1 = punch_rng.uniform(0.15, 0.30)
-    p2 = punch_rng.uniform(0.42, 0.58)
-    p3 = punch_rng.uniform(0.72, 0.85)
-    b1 = punch_rng.uniform(0.25, 0.40)
-    b2 = punch_rng.uniform(0.55, 0.70)
+def _read_json(path: Path) -> Optional[dict]:
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return None
 
-    vals = [start]
-    v = start
-    peak = start * peak_mult
 
-    for i in range(1, _N_TICKS):
-        if i >= _ZERO_TICK:
-            # --- DEAD ZONE: stay at zero for the last 20s ---
-            vals.append(0.00)
+def _load_recent_briefings(limit: int = 10) -> List[dict]:
+    if not _BRIEFINGS_DIR.is_dir():
+        return []
+    files = sorted(
+        _BRIEFINGS_DIR.glob("*.json"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )[:limit]
+    return [b for b in (_read_json(p) for p in files) if b]
+
+
+def _top_topics(text: str, top_n: int = 6) -> List[str]:
+    counts: dict[str, int] = {}
+    for w in _WORD_RE.findall(text or ""):
+        wl = w.lower()
+        if wl in _STOPWORDS or len(wl) < 4:
             continue
+        counts[wl] = counts.get(wl, 0) + 1
+    pairs = sorted(counts.items(), key=lambda kv: -kv[1])
+    return [w for w, _ in pairs[:top_n]]
 
-        bull_progress = i / max(1, _BULL_TICKS)
 
-        if i <= _BULL_TICKS:
-            # --- BULL PHASE: pump it up ---
-            target = start + (peak - start) * (bull_progress ** 0.7)
-            noise = rng.gauss(0, 0.04) * v
-            v = v * 0.85 + target * 0.15 + noise
-            v = max(start * 0.5, v)
+def _sentence_for_topic(topic: str, text: str) -> str:
+    if not text:
+        return ""
+    needle = topic.lower()
+    for s in _SENT_SPLIT.split(text):
+        if needle in s.lower():
+            cleaned = s.strip().strip("\"'`*_").strip()
+            if len(cleaned) > 220:
+                cleaned = cleaned[:217].rstrip() + "…"
+            return cleaned
+    return ""
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# HUD palette
+# ─────────────────────────────────────────────────────────────────────────
+
+_HUD_BG_DEEP   = QColor(4, 10, 22)
+_HUD_BG_MID    = QColor(8, 18, 38)
+_HUD_GRID      = QColor(60, 200, 230)
+_HUD_PRIMARY   = QColor(120, 230, 255)        # cyan — for active body
+_HUD_SUN       = QColor(255, 195, 90)          # warm gold — for the sun
+_HUD_DIM       = QColor(110, 145, 180)         # for inactive planets
+_HUD_TEXT      = QColor(220, 240, 255)
+_HUD_TEXT_DIM  = QColor(140, 175, 210)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# Backdrop helpers
+# ─────────────────────────────────────────────────────────────────────────
+
+def _draw_starfield(p, cx, cy, R, t, alpha):
+    """A handful of tiny static stars, very translucent — they're set
+    dressing, never competing with the text in front of them."""
+    n = 22
+    for i in range(n):
+        sa = (i * 2.39996323) % (2.0 * math.pi)
+        sr = math.sqrt((i + 0.5) / n) * R * 0.95
+        sx = cx + sr * math.cos(sa)
+        sy = cy + sr * math.sin(sa)
+        pulse = max(0.0, 0.4 + 0.6 * math.sin(t * (0.6 + (i % 7) * 0.15) + i * 1.3))
+        a = int(alpha * pulse ** 1.6)
+        if a < 4:
+            continue
+        sz = max(0.4, R * (0.0008 + (i % 5) * 0.00025))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 252, 235, a))
+        p.drawEllipse(QPointF(sx, sy), sz, sz)
+
+
+def _draw_scan_line(p, cx, cy, R, t, trans):
+    period = 9.0
+    phase = (t % period) / period
+    y = (cy - R) + phase * (2 * R)
+    h_band = R * 0.13
+    grad = QLinearGradient(0, y - h_band, 0, y + h_band)
+    grad.setColorAt(0.0, QColor(0, 0, 0, 0))
+    grad.setColorAt(0.5, QColor(_HUD_PRIMARY.red(), _HUD_PRIMARY.green(),
+                                  _HUD_PRIMARY.blue(), int(35 * trans)))
+    grad.setColorAt(1.0, QColor(0, 0, 0, 0))
+    p.setPen(Qt.NoPen)
+    p.setBrush(QBrush(grad))
+    p.drawRect(QRectF(cx - R, y - h_band, 2 * R, 2 * h_band))
+
+
+def _draw_arc_text(p, cx, cy, text, radius, center_deg, font, color,
+                   spacing_deg=6.5, flip=False):
+    chars = list(text)
+    if flip:
+        chars = chars[::-1]
+    n = len(chars)
+    if n == 0:
+        return
+    span = (n - 1) * spacing_deg
+    start = center_deg - span * 0.5
+    p.save()
+    p.setFont(font)
+    fm = p.fontMetrics()
+    ch_h = fm.height()
+    extra_rot = 180.0 if flip else 0.0
+    for i, ch in enumerate(chars):
+        a = math.radians(start + i * spacing_deg)
+        x = cx + radius * math.cos(a)
+        y = cy + radius * math.sin(a)
+        ch_w = max(fm.horizontalAdvance(ch), ch_h)
+        p.save()
+        p.translate(x, y)
+        p.rotate(math.degrees(a) + 90.0 + extra_rot)
+        rect = QRectF(-ch_w * 0.7, -ch_h * 0.6, ch_w * 1.4, ch_h * 1.2)
+        p.setPen(color)
+        p.drawText(rect, Qt.AlignCenter, ch)
+        p.restore()
+    p.restore()
+
+
+def _wrap_text(text: str, font, max_w: float, max_lines: int) -> List[str]:
+    fm = QFontMetricsF(font)
+    words = (text or "").split()
+    lines: List[str] = []
+    current = ""
+    for w in words:
+        trial = (current + " " + w).strip()
+        if fm.horizontalAdvance(trial) <= max_w:
+            current = trial
         else:
-            # --- CRASH PHASE: chaotic decline toward zero at _ZERO_TICK ---
-            crash_progress = (i - _BULL_TICKS) / (_ZERO_TICK - _BULL_TICKS - 1)
-
-            envelope = peak * max(0.0, (1.0 - crash_progress ** 1.2) ** 2.5)
-
-            chaos = 1.0 - abs(crash_progress - 0.4) * 1.3
-            chaos = max(0.15, min(1.0, chaos))
-            noise = rng.gauss(0, 0.25 * chaos) * v
-
-            gut = 1.0
-            for pt in [p1, p2, p3]:
-                if abs(crash_progress - pt) < 0.02:
-                    gut = rng.uniform(0.30, 0.55)
-
-            bounce = 1.0
-            if abs(crash_progress - b1) < 0.03:
-                bounce = rng.uniform(1.10, 1.25)
-            elif abs(crash_progress - b2) < 0.02:
-                bounce = rng.uniform(1.05, 1.15)
-
-            v = v * gut * bounce + noise
-            v = v * 0.92 + envelope * 0.08
-            v = max(0.001, v)
-
-        vals.append(v)
-
-    # Force the last 8 active ticks (before the dead zone) into the dirt
-    for i in range(_ZERO_TICK - 8, _ZERO_TICK):
-        if 0 <= i < len(vals):
-            vals[i] = max(0.001, vals[i] * 0.12)
-    # Ensure exact zero at the boundary
-    for i in range(_ZERO_TICK, _N_TICKS):
-        if i < len(vals):
-            vals[i] = 0.00
-
-    return vals
+            if current:
+                lines.append(current)
+            current = w
+            if len(lines) >= max_lines:
+                break
+    if current and len(lines) < max_lines:
+        lines.append(current)
+    if lines and len(lines) == max_lines:
+        last = lines[-1]
+        if fm.horizontalAdvance(last) > max_w:
+            while last and fm.horizontalAdvance(last + "…") > max_w:
+                last = last[:-1]
+            lines[-1] = last.rstrip() + "…"
+    return lines
 
 
-# Pre-bake all trajectories
-_TRAJECTORIES: List[List[float]] = []
-_PEAKS: List[float] = []
-for _tk in _TICKERS:
-    _traj = _generate_ticker(_tk["start"], _tk["peak_mult"], _tk["seed"])
-    _TRAJECTORIES.append(_traj)
-    _PEAKS.append(max(_traj))
+# ─────────────────────────────────────────────────────────────────────────
+# Complication
+# ─────────────────────────────────────────────────────────────────────────
+
+# Total brief = four minutes. Per-body window = 240s / number of bodies.
+# Hard cut-off so the tour never loops on the user.
+_TOTAL_BRIEF_S   = 240.0
+_BODY_FADE_S     = 0.8
 
 
 class FinancialComplication(BaseDomainComplication):
     name = "Financial"
-    label = "Financial"
+    label = "Daily Brief"
     category = "Topics"
 
     def __init__(self, bus):
         super().__init__(bus)
         self._t0: float = 0.0
-        self._audio_proc = None
-        self._audio_started = False
+        # Cache
+        self._cache_ts: float = 0.0
+        self._date_label: str = ""
+        self._user_label: str = ""
+        # bodies: list of dicts. Index 0 is the sun (primary topic),
+        # 1..N are planets. Each dict:
+        #   { "word": str, "sentence": str (one-line fallback),
+        #     "orbit_r": float (0 for sun, fraction-of-R for planets),
+        #     "orbit_phase": float (radians, fixed at extract time),
+        #     "size_mult": float (relative size) }
+        self._bodies: List[dict] = []
+        # Per-body LLM-generated long-form analyses (≈ 80-120 words
+        # each). Filled asynchronously by _generate_analyses(); index
+        # mirrors self._bodies. None means "not ready yet — fall back
+        # to the one-line sentence in body['sentence']".
+        self._analyses: List[Optional[str]] = []
+        # Threads
+        self._narration_thread: Optional[threading.Thread] = None
+        self._analyses_thread: Optional[threading.Thread] = None
+        self._narration_stop = threading.Event()
 
-    # ------------------------------------------------------------------
-    def draw_content(self, p: "QPainter", inner: float, t: float, accent: QColor) -> None:
-        pass  # Icon drawn by BaseDomainComplication.draw_glyph
+    # ── Lifecycle ─────────────────────────────────────────────────────
 
-    # ------------------------------------------------------------------
     def play_audio(self):
-        """Play gone.mp3 immediately when overlay opens."""
+        print("[daily_brief] play_audio() called")
+        self._narration_stop.clear()
+        self._refresh()
+        print(f"[daily_brief] {len(self._bodies)} bodies queued for narration")
+        if not self._bodies:
+            print("[daily_brief] no bodies — aborting narration")
+            return
         self._t0 = 0.0
-        self._audio_started = False
+        # Reset analyses so we re-generate against the current briefing.
+        self._analyses = [None] * len(self._bodies)
+
+        # Async LLM analysis generation in the background — narration
+        # uses each one as it becomes ready, otherwise falls back to
+        # the one-line sentence so the user never hits dead air.
+        if not (self._analyses_thread and self._analyses_thread.is_alive()):
+            self._analyses_thread = threading.Thread(
+                target=self._generate_analyses, daemon=True,
+                name="dailybrief-analyse",
+            )
+            self._analyses_thread.start()
+
+        if self._narration_thread and self._narration_thread.is_alive():
+            print("[daily_brief] narration thread already alive — not re-spawning")
+            return
+        self._narration_thread = threading.Thread(
+            target=self._narrate, daemon=True, name="dailybrief-narrate",
+        )
+        self._narration_thread.start()
+        print("[daily_brief] narration thread started")
 
     def stop_audio(self):
-        if self._audio_proc and self._audio_proc.poll() is None:
-            self._audio_proc.terminate()
-        self._audio_proc = None
-        self._audio_started = False
-        self._t0 = 0.0
+        self._narration_stop.set()
+        try:
+            from voice.speaker import speaker
+            speaker.interrupt()
+        except Exception:
+            pass
 
-    def _start_audio(self):
-        """Play gone.mp3 at overlay open."""
-        if self._audio_started:
-            return
-        self._audio_started = True
-        mp3 = os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "..",
-                           "assets", "gone.mp3")
-        if os.path.exists(mp3):
+    def draw_content(self, p, inner, t, accent):
+        pass
+
+    # ── Narration thread ──────────────────────────────────────────────
+
+    def _narrate(self):
+        # The speaker singleton is constructed in aura.py and is NOT
+        # exposed at module scope, so importing it directly fails. The
+        # speaker IS subscribed to the "llm.sentence" bus event though,
+        # so we route through that — same path the LLM-driven voice
+        # replies use.
+        from core.bus import bus
+        print("[daily_brief] beginning narration via bus.emit('llm.sentence')")
+
+        n = max(1, len(self._bodies))
+        body_dur = _TOTAL_BRIEF_S / n
+        for i, body in enumerate(self._bodies):
+            if self._narration_stop.is_set():
+                return
+            word = body["word"].title()
+
+            # Wait for the LLM analysis to be ready. The in-process LLM
+            # takes ~30-40 s per 5-sentence analysis, so the first body
+            # gets a generous 45 s window. Subsequent bodies get a
+            # shorter window — their analyses have been cooking in the
+            # background since play_audio fired, so by the time it's
+            # their turn (48 s into the 240 s brief at 5 bodies) the
+            # analysis is usually already there.
+            wait_max = 45.0 if i == 0 else 15.0
+            wait_deadline = time.time() + wait_max
+            while (i < len(self._analyses) and self._analyses[i] is None
+                   and time.time() < wait_deadline):
+                if self._narration_stop.is_set():
+                    return
+                time.sleep(0.3)
+            text = (self._analyses[i] if i < len(self._analyses)
+                    else None) or body["sentence"] or f"No detail on {word}."
+
+            if i == 0:
+                lead = f"The headline today is {word}."
+            else:
+                lead = f"Next, {word}."
+            spoken = f"{lead} {text}"
+            kind = "LLM" if (i < len(self._analyses) and self._analyses[i]) else "fallback"
+            print(f"[daily_brief] narrating ({i+1}/{n}, {body_dur:.1f}s, {kind}): "
+                  f"{spoken[:90]}")
             try:
-                from core.config import ALSA_PLAYBACK_DEVICE
-                ff = subprocess.Popen(
-                    ["ffmpeg", "-i", mp3, "-loglevel", "quiet",
-                     "-f", "s16le", "-acodec", "pcm_s16le",
-                     "-ac", "2", "-ar", "48000", "-"],
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                )
-                self._audio_proc = subprocess.Popen(
-                    ["aplay", "-D", ALSA_PLAYBACK_DEVICE,
-                     "-f", "S16_LE", "-c", "2", "-r", "48000", "-q"],
-                    stdin=ff.stdout,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                )
-                ff.stdout.close()
-            except FileNotFoundError:
-                pass
+                bus.emit("llm.sentence", text=spoken, style="warm")
+            except Exception as e:
+                print(f"[daily_brief] bus emit failed for {word}: {e}")
 
-    # ------------------------------------------------------------------
+            # Hold this topic's window so on-screen highlight stays in
+            # sync with the spoken sentence.
+            elapsed = 0.0
+            while elapsed < body_dur:
+                if self._narration_stop.is_set():
+                    return
+                time.sleep(0.2)
+                elapsed += 0.2
+        print("[daily_brief] narration complete (4-minute brief done)")
+
+    def _generate_analyses(self) -> None:
+        """Asynchronously fill self._analyses with longer LLM-generated
+        per-topic write-ups. Each runs serially through llm_engine
+        (which holds gpu_lock internally), populating the list as each
+        finishes so _narrate can pick them up as soon as they're ready.
+        """
+        try:
+            from voice.llm_engine import llm_engine
+        except Exception as e:
+            print(f"[daily_brief] llm_engine import failed: {e}")
+            return
+        if not getattr(llm_engine, "loaded", False):
+            print("[daily_brief] llm_engine not loaded — skipping analyses")
+            return
+
+        from core.state import state
+        primary = state.pending_briefing
+        insight = (primary or {}).get("insight") or ""
+
+        sys_prompt = (
+            "You are Aura delivering a deep, multi-sentence analysis as "
+            "part of a spoken daily brief. For the requested topic, "
+            "produce a conversational analysis of AT LEAST FIVE FULL "
+            "SENTENCES (six or seven is ideal — between 130 and 200 "
+            "words). Cover: (1) what this is and what's actually "
+            "happening, (2) why it matters right now and to whom, "
+            "(3) the specific signal or evidence behind it, (4) what to "
+            "watch for in the coming days, and (5) what action — if any "
+            "— makes sense. Connect the dots between the topic and the "
+            "broader briefing context. Speak as if briefing a CEO in "
+            "person — direct, specific, no filler. Output ONLY the "
+            "paragraph: no headings, no bullet points, no preamble, no "
+            "quotes, no list formatting."
+        )
+
+        for i, body in enumerate(self._bodies):
+            if self._narration_stop.is_set():
+                return
+            topic = body["word"].title()
+            user_prompt = (
+                f"Briefing context (for grounding):\n{insight[:1800]}\n\n"
+                f"Topic to expand into a 5+ sentence analysis: {topic}\n\n"
+                f"One-line lead-in already known (don't just repeat it — "
+                f"go deeper):\n{body['sentence']}\n\n"
+                f"Now write the full analysis paragraph. Remember: at "
+                f"least five complete sentences."
+            )
+            try:
+                text = llm_engine.chat_direct(
+                    sys_prompt, user_prompt,
+                    max_tokens=420, temperature=0.65,
+                )
+                if text:
+                    text = text.strip().strip('"').strip("'")
+                    # Quick sentence count — if the model still under-
+                    # delivered, log it so we know.
+                    n_sent = sum(text.count(c) for c in ".!?")
+                    if text:
+                        self._analyses[i] = text
+                        print(f"[daily_brief] analysis ready for {topic} "
+                              f"({len(text)} chars, ~{n_sent} sentences)")
+            except Exception as e:
+                print(f"[daily_brief] analysis gen failed for {topic}: {e}")
+
+    # ── Cache refresh ─────────────────────────────────────────────────
+
+    def _refresh(self) -> None:
+        from core.state import state
+
+        recent = _load_recent_briefings(limit=10)
+        primary = state.pending_briefing or (recent[0] if recent else None)
+
+        if primary:
+            ts = primary.get("generated_at")
+            if ts:
+                self._date_label = time.strftime("%b %d  %H:%M",
+                                                 time.localtime(ts)).upper()
+            else:
+                self._date_label = (primary.get("date") or "").upper()
+            self._user_label = (primary.get("user_name") or "").upper()
+            insight = primary.get("insight") or ""
+        else:
+            self._date_label = time.strftime("%b %d  %H:%M").upper()
+            self._user_label = ""
+            insight = ""
+
+        all_text = " ".join(
+            [insight] + [r.get("insight") or "" for r in recent]
+        )
+        topics = _top_topics(all_text, top_n=6)
+
+        # Build bodies — sun first, then planets.
+        bodies: List[dict] = []
+        used_sentences: set[str] = set()
+        for i, topic in enumerate(topics):
+            sentence = _sentence_for_topic(topic, insight)
+            if not sentence:
+                for r in recent:
+                    s = _sentence_for_topic(topic, r.get("insight") or "")
+                    if s:
+                        sentence = s
+                        break
+            if not sentence or sentence in used_sentences:
+                continue
+            used_sentences.add(sentence)
+            if i == 0:
+                bodies.append({
+                    "word": topic.upper(),
+                    "sentence": sentence,
+                    "orbit_r": 0.0,        # sun is at center
+                    "orbit_phase": 0.0,
+                    "size_mult": 1.0,
+                })
+            else:
+                # Planets at varied orbital radii so they don't all sit on
+                # the same circle. Phase is evenly spaced — they'll all
+                # rotate together at a common angular speed in the draw.
+                planet_count_so_far = len(bodies) - 1   # exclude sun
+                bodies.append({
+                    "word": topic.upper(),
+                    "sentence": sentence,
+                    "orbit_r": [0.30, 0.45, 0.55, 0.65, 0.72][planet_count_so_far % 5],
+                    "orbit_phase": planet_count_so_far * (2 * math.pi / 5),
+                    "size_mult": [0.85, 0.78, 0.72, 0.68, 0.62][planet_count_so_far % 5],
+                })
+
+        if not bodies:
+            bodies = [{
+                "word": "STAND BY",
+                "sentence": "No briefing is queued yet — Aura will fill this out at the next rumination cycle.",
+                "orbit_r": 0.0, "orbit_phase": 0.0, "size_mult": 1.0,
+            }]
+        self._bodies = bodies
+        self._cache_ts = time.time()
+
+    # ── Layout helpers ────────────────────────────────────────────────
+
+    def _body_position(self, i: int, R: float, t: float) -> Tuple[float, float]:
+        """Where is body i right now? Sun is locked at origin; planets
+        rotate slowly so the system feels alive without the eye having
+        to chase anything."""
+        body = self._bodies[i]
+        if body["orbit_r"] == 0.0:
+            return 0.0, 0.0
+        ang = body["orbit_phase"] + t * 0.06   # ~one revolution per ~100 s
+        rr = R * body["orbit_r"]
+        return rr * math.cos(ang), rr * math.sin(ang)
+
+    # ── Main draw ─────────────────────────────────────────────────────
+
     def draw_overlay(self, p, cx, cy, mind, t, trans):
-        """Live meme-stock portfolio crash over 140 seconds."""
         a = clamp(float(trans), 0.0, 1.0)
         if a < 0.002:
             return
-
-        # Track elapsed time from first draw
         if self._t0 == 0.0:
             self._t0 = t
-            self._start_audio()
         elapsed = max(0.0, t - self._t0)
 
-        if elapsed > _DURATION:
-            elapsed = _DURATION
+        if not self._bodies or (time.time() - self._cache_ts) > 30.0:
+            self._refresh()
 
-        # Single unified timeline: 0→1 over 140s, one tick per 0.5s
-        progress = clamp(elapsed / _DURATION, 0.0, 1.0)
-        ticks_shown = int(progress * (_N_TICKS - 1)) + 1
-        ticks_shown = min(ticks_shown, _N_TICKS)
+        n = max(1, len(self._bodies))
+        body_dur = _TOTAL_BRIEF_S / n
+        # Hard cut-off at 2 minutes — stick on the last body afterward
+        # so the screen still has something readable, but everything
+        # stops moving and the narration thread has already exited.
+        brief_complete = elapsed >= _TOTAL_BRIEF_S
+        if brief_complete:
+            cur_idx = n - 1
+            cur_phase = 1.0
+            seg_alpha = 1.0
+        else:
+            cur_idx = int(elapsed // body_dur) % n
+            cur_phase = (elapsed % body_dur) / body_dur
+            fade_frac = _BODY_FADE_S / body_dur
+            if cur_phase < fade_frac:
+                seg_alpha = cur_phase / fade_frac
+            elif cur_phase > 1.0 - fade_frac:
+                seg_alpha = (1.0 - cur_phase) / fade_frac
+            else:
+                seg_alpha = 1.0
+            seg_alpha = clamp(seg_alpha, 0.0, 1.0)
 
-        # All dead once we reach the zero tick (120s = tick 240)
-        all_dead = ticks_shown >= _ZERO_TICK
-        post_crash_secs = max(0, int(elapsed - (_ZERO_TICK * _DURATION / _N_TICKS)))
+        R = mind * 0.36
+        # The system lives in a small zone near the top of the dial,
+        # so the BIG TEXT can own the visual center. The planets are
+        # context, not the main event.
+        sys_cx = cx
+        sys_cy = cy - R * 0.50
+        sys_R  = R * 0.36                  # tighter orbits, smaller system
 
         p.save()
         try:
             p.setRenderHint(p.Antialiasing, True)
 
-            R = mind * 0.36
+            # Clip
+            clip = QPainterPath()
+            clip.addEllipse(QPointF(cx, cy), R, R)
+            p.setClipPath(clip)
 
-            # --- Portfolio value ($1M at start, proportional to aggregate) ---
-            total_start_raw = sum(tk["start"] for tk in _TICKERS)
-            total_now_raw = sum(_TRAJECTORIES[ti][ticks_shown - 1] for ti in range(4))
-            ratio = total_now_raw / total_start_raw if total_start_raw > 0 else 0
-            portfolio_val = _PORTFOLIO_START * ratio
-            portfolio_chg = (ratio - 1.0) * 100.0
-
-            doom = clamp(1.0 - ratio, 0.0, 1.0)
-
-            # --- Backdrop (reddens as doom rises) ---
-            bg = QRadialGradient(cx, cy, R)
-            bg_r = int(6 + 45 * doom)
-            bg_g = int(14 - 8 * doom)
-            bg_b = int(32 - 18 * doom)
-            bg.setColorAt(0.00, QColor(bg_r, bg_g, bg_b, int(248 * a)))
-            bg.setColorAt(0.65, QColor(int(4 + 22 * doom), 8, 22, int(235 * a)))
-            bg.setColorAt(1.00, QColor(0, 0, 0, 0))
+            # Backdrop
+            bg = QRadialGradient(QPointF(cx, cy), R)
+            bg.setColorAt(0.0, _HUD_BG_MID)
+            bg.setColorAt(0.7, _HUD_BG_DEEP)
+            bg.setColorAt(1.0, QColor(1, 3, 8))
             p.setPen(Qt.NoPen)
             p.setBrush(QBrush(bg))
             p.drawEllipse(QPointF(cx, cy), R, R)
 
-            clip = QPainterPath()
-            clip.addEllipse(QPointF(cx, cy), R * 0.96, R * 0.96)
-            p.setClipPath(clip)
+            # Stars are background dressing only — knocked way down so
+            # they never compete with the text in front.
+            _draw_starfield(p, cx, cy, R, t, int(70 * a))
+            _draw_scan_line(p, cx, cy, R, t, a * 0.6)
 
-            # --- Portfolio value line (top) ---
-            pv_h = R * 0.10
-            pv_top = cy - R * 0.88
-            if not all_dead:
-                f_pv = QFont("Helvetica", max(6, int(R * 0.055)))
-                f_pv.setBold(True)
-                p.setFont(f_pv)
+            # Bezel
+            bz = QPen(QColor(_HUD_PRIMARY.red(), _HUD_PRIMARY.green(),
+                              _HUD_PRIMARY.blue(), int(160 * a)))
+            bz.setWidthF(max(1.6, mind * 0.0028))
+            p.setPen(bz)
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(QPointF(cx, cy), R * 0.985, R * 0.985)
+            inner_pen = QPen(QColor(_HUD_PRIMARY.red(), _HUD_PRIMARY.green(),
+                                     _HUD_PRIMARY.blue(), int(70 * a)))
+            inner_pen.setWidthF(max(1.0, mind * 0.0014))
+            p.setPen(inner_pen)
+            p.drawEllipse(QPointF(cx, cy), R * 0.94, R * 0.94)
 
-                if portfolio_chg >= 0:
-                    pv_col = QColor(80, 220, 155, int(220 * a))
-                else:
-                    ri = clamp(abs(portfolio_chg) / 100.0, 0.0, 1.0)
-                    pv_col = QColor(int(80 + 175 * ri), int(220 - 170 * ri),
-                                    int(155 - 130 * ri), int(220 * a))
-                p.setPen(pv_col)
-                sign = "+" if portfolio_chg >= 0 else ""
-                if portfolio_val >= 1000:
-                    pv_str = f"${portfolio_val:,.0f}"
-                elif portfolio_val >= 1:
-                    pv_str = f"${portfolio_val:,.2f}"
-                else:
-                    pv_str = f"${portfolio_val:.4f}"
-                p.drawText(
-                    QRectF(cx - R * 0.85, pv_top, R * 1.70, pv_h),
-                    Qt.AlignCenter, f"{pv_str}  ({sign}{portfolio_chg:.1f}%)"
-                )
+            # Top arc
+            hdr_font = QFont("Helvetica Neue", max(11, int(mind * 0.020)))
+            hdr_font.setWeight(QFont.DemiBold)
+            hdr_font.setLetterSpacing(QFont.PercentageSpacing, 175)
+            _draw_arc_text(p, cx, cy, "DAILY  BRIEF", R * 0.86, -90.0,
+                           hdr_font,
+                           QColor(_HUD_PRIMARY.red(), _HUD_PRIMARY.green(),
+                                   _HUD_PRIMARY.blue(), int(245 * a)),
+                           spacing_deg=6.5)
+            sub_font = QFont("Helvetica Neue", max(8, int(mind * 0.012)))
+            sub_font.setWeight(QFont.Medium)
+            sub_font.setLetterSpacing(QFont.PercentageSpacing, 165)
+            sub_text = self._date_label
+            if self._user_label:
+                sub_text = f"{self._date_label}  ·  {self._user_label}"
+            _draw_arc_text(p, cx, cy, sub_text, R * 0.78, -90.0,
+                           sub_font,
+                           QColor(_HUD_TEXT_DIM.red(), _HUD_TEXT_DIM.green(),
+                                   _HUD_TEXT_DIM.blue(), int(220 * a)),
+                           spacing_deg=4.5)
 
-            # --- 2x2 chart grid (centered vertically in the circle) ---
-            gap = R * 0.03
-            cell_w = R * 0.74
-            cell_h = R * 0.46
-            grid_total_h = 2 * cell_h + gap
-            grid_total_w = 2 * cell_w + gap
-            grid_x0 = cx - grid_total_w * 0.5
-            grid_y0 = cy - grid_total_h * 0.5 + R * 0.04  # nudge down slightly for portfolio text
-            grid_positions = [
-                (grid_x0,              grid_y0),
-                (grid_x0 + cell_w + gap, grid_y0),
-                (grid_x0,              grid_y0 + cell_h + gap),
-                (grid_x0 + cell_w + gap, grid_y0 + cell_h + gap),
-            ]
-
-            for ti in range(4):
-                tk = _TICKERS[ti]
-                traj = _TRAJECTORIES[ti]
-                peak = _PEAKS[ti]
-                gx, gy = grid_positions[ti]
-                cr, cg, cb = tk["color"]
-
-                cur_val = traj[ticks_shown - 1]
-                tk_doom = clamp(1.0 - (cur_val / max(0.001, peak)), 0.0, 1.0)
-
-                # Cell background
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor(12, 16, 30, int(50 * a)))
-                p.drawRoundedRect(QRectF(gx, gy, cell_w, cell_h),
-                                  R * 0.012, R * 0.012)
-
-                # Cell border
-                alive_a = int((20 + 22 * (1.0 - tk_doom)) * a)
-                border_pen = QPen(QColor(cr, cg, cb, alive_a))
-                border_pen.setWidthF(max(0.4, R * 0.003))
-                p.setPen(border_pen)
+            # ── Faint orbit guides (one per planet, centered on sun) ─
+            for i, body in enumerate(self._bodies):
+                if body["orbit_r"] == 0.0:
+                    continue
+                rr = sys_R * body["orbit_r"]
+                guide_pen = QPen(QColor(_HUD_DIM.red(), _HUD_DIM.green(),
+                                          _HUD_DIM.blue(), int(40 * a)))
+                guide_pen.setWidthF(max(0.4, mind * 0.0008))
+                guide_pen.setStyle(Qt.DotLine)
+                p.setPen(guide_pen)
                 p.setBrush(Qt.NoBrush)
-                p.drawRoundedRect(QRectF(gx, gy, cell_w, cell_h),
-                                  R * 0.012, R * 0.012)
+                p.drawEllipse(QPointF(sys_cx, sys_cy), rr, rr)
 
-                # Ticker label (small, top-left inside chart)
-                f_sym = QFont("Helvetica", max(4, int(R * 0.034)))
-                f_sym.setBold(True)
-                p.setFont(f_sym)
-                p.setPen(QColor(cr, cg, cb, int(200 * a)))
-                p.drawText(
-                    QRectF(gx + cell_w * 0.04, gy + cell_h * 0.04,
-                           cell_w * 0.92, cell_h * 0.16),
-                    Qt.AlignVCenter | Qt.AlignLeft, tk["sym"]
-                )
+            # ── Spotlight beam from sun to active planet ─────────
+            if 0 < cur_idx < n:
+                px, py = self._body_position(cur_idx, sys_R, t)
+                bx = sys_cx + px
+                by = sys_cy + py
+                beam_pen = QPen(QColor(_HUD_PRIMARY.red(), _HUD_PRIMARY.green(),
+                                        _HUD_PRIMARY.blue(),
+                                        int(110 * seg_alpha * a)))
+                beam_pen.setWidthF(max(1.2, mind * 0.0024))
+                beam_pen.setCapStyle(Qt.RoundCap)
+                p.setPen(beam_pen)
+                p.drawLine(QPointF(sys_cx, sys_cy), QPointF(bx, by))
 
-                # Chart area (fills most of the cell)
-                ch_l = gx + cell_w * 0.04
-                ch_r_x = gx + cell_w * 0.96
-                ch_top = gy + cell_h * 0.20
-                ch_bot = gy + cell_h * 0.96
-                ch_w = ch_r_x - ch_l
-                ch_h = ch_bot - ch_top
+            # ── Draw planets first, sun on top ───────────────────
+            # (so the sun's glow always reads, even if a planet
+            #  overlaps it during transitions)
+            for i, body in enumerate(self._bodies):
+                if body["orbit_r"] == 0.0:
+                    continue
+                px, py = self._body_position(i, sys_R, t)
+                bx = sys_cx + px
+                by = sys_cy + py
+                is_active = (i == cur_idx)
+                base_size = sys_R * 0.06 * body["size_mult"]
+                if is_active:
+                    size = base_size * 1.6
+                    halo_col = QColor(_HUD_PRIMARY.red(), _HUD_PRIMARY.green(),
+                                        _HUD_PRIMARY.blue(),
+                                        int(180 * seg_alpha * a))
+                    body_inner = QColor(255, 252, 240, int(245 * seg_alpha * a))
+                    body_mid = QColor(_HUD_PRIMARY.red(), _HUD_PRIMARY.green(),
+                                        _HUD_PRIMARY.blue(),
+                                        int(230 * seg_alpha * a))
+                    body_outer = QColor(40, 90, 130, int(190 * seg_alpha * a))
+                else:
+                    size = base_size
+                    halo_col = QColor(_HUD_DIM.red(), _HUD_DIM.green(),
+                                        _HUD_DIM.blue(), int(40 * a))
+                    body_inner = QColor(190, 210, 230, int(200 * a))
+                    body_mid = QColor(_HUD_DIM.red(), _HUD_DIM.green(),
+                                        _HUD_DIM.blue(), int(180 * a))
+                    body_outer = QColor(35, 60, 90, int(150 * a))
 
-                v_max = peak * 1.08
-                if v_max < 0.01:
-                    v_max = 1.0
-
-                def _v2y(v, _vmax=v_max, _top=ch_top, _h=ch_h):
-                    vn = clamp(v / _vmax, 0.0, 1.0)
-                    return _top + (1.0 - math.sqrt(vn)) * _h
-
-                # Subtle grid
-                grid_pen = QPen(QColor(80, 110, 150, int(8 * a)))
-                grid_pen.setWidthF(max(0.3, R * 0.001))
-                p.setPen(grid_pen)
-                for gi in range(4):
-                    gy_l = ch_top + gi * (ch_h / 3)
-                    p.drawLine(QPointF(ch_l, gy_l), QPointF(ch_r_x, gy_l))
-
-                # Price line
-                if ticks_shown >= 2:
-                    step_x = ch_w / (_N_TICKS - 1)
-                    line_path = QPainterPath()
-                    for i in range(ticks_shown):
-                        px = ch_l + i * step_x
-                        py = _v2y(traj[i])
-                        if i == 0:
-                            line_path.moveTo(px, py)
-                        else:
-                            line_path.lineTo(px, py)
-
-                    # Fill under line
-                    fill_path = QPainterPath(line_path)
-                    last_x = ch_l + (ticks_shown - 1) * step_x
-                    fill_path.lineTo(last_x, ch_bot)
-                    fill_path.lineTo(ch_l, ch_bot)
-                    fill_path.closeSubpath()
-
-                    fr = int(cr * (1.0 - 0.5 * tk_doom) + 200 * 0.5 * tk_doom)
-                    fg = int(cg * (1.0 - 0.7 * tk_doom) + 60 * 0.7 * tk_doom)
-                    fb = int(cb * (1.0 - 0.6 * tk_doom) + 50 * 0.6 * tk_doom)
-                    p.setPen(Qt.NoPen)
-                    p.setBrush(QColor(fr, fg, fb, int(20 * a)))
-                    p.drawPath(fill_path)
-
-                    # Line stroke
-                    lr = int(cr * (1.0 - 0.4 * tk_doom) + 230 * 0.4 * tk_doom)
-                    lg_ = int(cg * (1.0 - 0.6 * tk_doom) + 70 * 0.6 * tk_doom)
-                    lb = int(cb * (1.0 - 0.5 * tk_doom) + 55 * 0.5 * tk_doom)
-                    line_pen = QPen(QColor(lr, lg_, lb, int(190 * a)))
-                    line_pen.setWidthF(max(0.7, R * 0.005))
-                    line_pen.setCapStyle(Qt.RoundCap)
-                    line_pen.setJoinStyle(Qt.RoundJoin)
-                    p.setPen(line_pen)
-                    p.setBrush(Qt.NoBrush)
-                    p.drawPath(line_path)
-
-                    # Live dot
-                    dot_x = ch_l + (ticks_shown - 1) * step_x
-                    dot_y = _v2y(cur_val)
-                    pulse = 0.5 + 0.5 * math.sin(t * 5.0 + ti * 1.5)
-                    dot_sz = R * (0.007 + 0.003 * pulse)
-                    p.setPen(Qt.NoPen)
-                    p.setBrush(QColor(255, 255, 255, int(200 * a)))
-                    p.drawEllipse(QPointF(dot_x, dot_y), dot_sz, dot_sz)
-                    p.setBrush(QColor(lr, lg_, lb, int(35 * a * pulse)))
-                    p.drawEllipse(QPointF(dot_x, dot_y), dot_sz * 2.5, dot_sz * 2.5)
-
-                # Red X when zeroed
-                if cur_val <= 0.001:
-                    x_pen = QPen(QColor(235, 70, 60, int(110 * a)))
-                    x_pen.setWidthF(max(1.2, R * 0.010))
-                    x_pen.setCapStyle(Qt.RoundCap)
-                    p.setPen(x_pen)
-                    mx = ch_h * 0.12
-                    p.drawLine(QPointF(ch_l + mx, ch_top + mx),
-                               QPointF(ch_r_x - mx, ch_bot - mx))
-                    p.drawLine(QPointF(ch_r_x - mx, ch_top + mx),
-                               QPointF(ch_l + mx, ch_bot - mx))
-
-            # --- "And... it's gone." when all dead ---
-            if all_dead:
-                # Dark overlay dims the charts
-                p.setClipPath(clip)
+                # Halo
+                halo = QRadialGradient(QPointF(bx, by), size * 4)
+                halo.setColorAt(0.0, halo_col)
+                halo.setColorAt(1.0, QColor(0, 0, 0, 0))
                 p.setPen(Qt.NoPen)
-                p.setBrush(QColor(6, 3, 3, int(180 * a)))
-                p.drawEllipse(QPointF(cx, cy), R, R)
+                p.setBrush(QBrush(halo))
+                p.drawEllipse(QPointF(bx, by), size * 4, size * 4)
+                # Body
+                bg2 = QRadialGradient(QPointF(bx - size * 0.3, by - size * 0.3),
+                                       size * 1.4)
+                bg2.setColorAt(0.0, body_inner)
+                bg2.setColorAt(0.7, body_mid)
+                bg2.setColorAt(1.0, body_outer)
+                p.setBrush(QBrush(bg2))
+                p.drawEllipse(QPointF(bx, by), size, size)
 
-                # Pulsing red vignette on top
-                vig_pulse = 0.5 + 0.5 * math.sin(t * 2.0)
-                vig = QRadialGradient(cx, cy, R * 0.90)
-                vig.setColorAt(0.0, QColor(0, 0, 0, 0))
-                vig.setColorAt(0.6, QColor(100, 15, 10, int(50 * a * vig_pulse)))
-                vig.setColorAt(1.0, QColor(160, 25, 15, int(100 * a * vig_pulse)))
-                p.setBrush(QBrush(vig))
-                p.drawEllipse(QPointF(cx, cy), R, R)
+            # Sun at center of the system
+            sun_active = (cur_idx == 0)
+            sun_size = sys_R * 0.13
+            # Wide corona — always visible since sun is the anchor
+            corona = QRadialGradient(QPointF(sys_cx, sys_cy), sun_size * 5)
+            corona_alpha = int((180 if sun_active else 100) * a *
+                                (seg_alpha if sun_active else 1.0))
+            corona.setColorAt(0.0, QColor(_HUD_SUN.red(), _HUD_SUN.green(),
+                                            _HUD_SUN.blue(), corona_alpha))
+            corona.setColorAt(0.45, QColor(_HUD_SUN.red(), _HUD_SUN.green(),
+                                             _HUD_SUN.blue(),
+                                             int(corona_alpha * 0.4)))
+            corona.setColorAt(1.0, QColor(0, 0, 0, 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(corona))
+            p.drawEllipse(QPointF(sys_cx, sys_cy), sun_size * 5, sun_size * 5)
+            # Sun body
+            sun_grad = QRadialGradient(
+                QPointF(sys_cx - sun_size * 0.25, sys_cy - sun_size * 0.30),
+                sun_size * 1.6)
+            sun_grad.setColorAt(0.0, QColor(255, 252, 230, int(255 * a)))
+            sun_grad.setColorAt(0.5, QColor(255, 215, 130, int(245 * a)))
+            sun_grad.setColorAt(1.0, QColor(195, 130, 60, int(220 * a)))
+            p.setBrush(QBrush(sun_grad))
+            p.drawEllipse(QPointF(sys_cx, sys_cy), sun_size, sun_size)
+            # Catchlight
+            p.setBrush(QColor(255, 255, 255, int(170 * a)))
+            p.drawEllipse(QPointF(sys_cx - sun_size * 0.3, sys_cy - sun_size * 0.32),
+                          sun_size * 0.32, sun_size * 0.22)
 
-                blink = 0.5 + 0.5 * math.sin(t * 3.0)
+            # ── Active body label + sentence (description card) ──
+            cur = self._bodies[cur_idx]
+            word = cur["word"]
+            sentence = cur["sentence"]
 
-                # Portfolio value: $0.00 at top
-                f_zero = QFont("Helvetica", max(7, int(R * 0.060)))
-                f_zero.setBold(True)
-                p.setFont(f_zero)
-                p.setPen(QColor(235, 70, 60, int(220 * a * blink)))
-                p.drawText(
-                    QRectF(cx - R * 0.80, pv_top, R * 1.60, pv_h),
-                    Qt.AlignCenter, "$0.00  (-100.0%)"
-                )
+            # Description card — must stay strictly inside the circle.
+            # At y = cy + R*0.30, max chord half-width = R*sqrt(1-0.09) ≈ R*0.95
+            # At y = cy + R*0.55, max chord half-width = R*sqrt(1-0.30) ≈ R*0.84
+            # Pick conservative widths well inside those bounds.
+            word_max_w = R * 1.55       # 0.775*R either side, well inside chord
+            body_max_w = R * 1.30       # 0.65*R either side
 
-                # Red glow behind main text
-                glow = QRadialGradient(cx, cy, R * 0.40)
-                glow.setColorAt(0.0, QColor(255, 50, 30, int(45 * a * blink)))
-                glow.setColorAt(1.0, QColor(0, 0, 0, 0))
-                p.setPen(Qt.NoPen)
-                p.setBrush(QBrush(glow))
-                p.drawEllipse(QPointF(cx, cy), R * 0.55, R * 0.25)
+            # Auto-fit the big word: shrink font until it fits.
+            word_size = max(16, int(mind * 0.050))
+            word_font = QFont("Helvetica Neue", word_size, QFont.DemiBold)
+            word_font.setLetterSpacing(QFont.PercentageSpacing, 130)
+            fm = QFontMetricsF(word_font)
+            while fm.horizontalAdvance(word) > word_max_w and word_size > 10:
+                word_size -= 1
+                word_font = QFont("Helvetica Neue", word_size, QFont.DemiBold)
+                word_font.setLetterSpacing(QFont.PercentageSpacing, 130)
+                fm = QFontMetricsF(word_font)
+            tw = fm.horizontalAdvance(word)
+            th = fm.height()
+            wcx = cx
+            wcy = cy + R * 0.05         # near the visual center
+            # Glow behind the word (also clamped to in-bounds size)
+            glow_r = min(max(tw, th) * 0.85, R * 0.55)
+            glow = QRadialGradient(QPointF(wcx, wcy), glow_r)
+            glow.setColorAt(0.0, QColor(_HUD_PRIMARY.red(), _HUD_PRIMARY.green(),
+                                          _HUD_PRIMARY.blue(),
+                                          int(70 * seg_alpha * a)))
+            glow.setColorAt(1.0, QColor(0, 0, 0, 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(glow))
+            p.drawEllipse(QPointF(wcx, wcy), glow_r, glow_r * 0.7)
+            p.setFont(word_font)
+            p.setPen(QColor(_HUD_TEXT.red(), _HUD_TEXT.green(),
+                             _HUD_TEXT.blue(), int(255 * seg_alpha * a)))
+            word_rect = QRectF(cx - word_max_w / 2, wcy - th * 0.6,
+                                word_max_w, th * 1.2)
+            p.drawText(word_rect, Qt.AlignCenter, word)
 
-                # "And... it's gone." — large, dead center
-                f_gone = QFont("Helvetica", max(14, int(R * 0.14)))
-                f_gone.setBold(True)
-                p.setFont(f_gone)
+            # Description sentence (wrapped, 2 lines max)
+            body_size = max(10, int(mind * 0.017))
+            body_font = QFont("Helvetica Neue", body_size)
+            body_font.setWeight(QFont.Light)
+            body_font.setLetterSpacing(QFont.PercentageSpacing, 110)
+            p.setFont(body_font)
+            body_lines = _wrap_text(sentence, body_font, body_max_w, max_lines=2)
+            body_top = cy + R * 0.27
+            line_h = body_size * 1.32
+            p.setPen(QColor(_HUD_TEXT.red(), _HUD_TEXT.green(),
+                             _HUD_TEXT.blue(), int(230 * seg_alpha * a)))
+            for li, line in enumerate(body_lines):
+                rect = QRectF(cx - body_max_w / 2, body_top + li * line_h,
+                               body_max_w, line_h)
+                p.drawText(rect, Qt.AlignHCenter | Qt.AlignVCenter, line)
 
-                gone_rect = QRectF(cx - R * 0.85, cy - R * 0.12, R * 1.70, R * 0.24)
+            # If the brief is over, replace the dot row with a clear
+            # "BRIEF COMPLETE" indicator so the user knows it's safe to
+            # dismiss.
+            if brief_complete:
+                done_font = QFont("Helvetica Neue", max(8, int(mind * 0.013)),
+                                   QFont.Medium)
+                done_font.setLetterSpacing(QFont.PercentageSpacing, 175)
+                p.setFont(done_font)
+                p.setPen(QColor(_HUD_PRIMARY.red(), _HUD_PRIMARY.green(),
+                                 _HUD_PRIMARY.blue(), int(220 * a)))
+                p.drawText(QRectF(cx - R * 0.6, cy + R * 0.72,
+                                   R * 1.2, R * 0.10),
+                           Qt.AlignCenter, "BRIEF  COMPLETE")
 
-                # Shadow
-                shd = R * 0.008
-                p.setPen(QColor(0, 0, 0, int(200 * a)))
-                p.drawText(gone_rect.adjusted(shd, shd, shd, shd),
-                           Qt.AlignCenter, "And... it's gone.")
-
-                # Main text
-                gone_a = int((210 + 45 * blink) * a)
-                p.setPen(QColor(245, 70, 50, gone_a))
-                p.drawText(gone_rect, Qt.AlignCenter, "And... it's gone.")
-
-                # Subtitle below
-                f_sub = QFont("Helvetica", max(5, int(R * 0.038)))
-                p.setFont(f_sub)
-                p.setPen(QColor(180, 120, 110, int(140 * a * blink)))
-                secs_since = post_crash_secs
-                p.drawText(
-                    QRectF(cx - R * 0.70, cy + R * 0.14, R * 1.40, R * 0.10),
-                    Qt.AlignCenter,
-                    f"All positions liquidated  \u00b7  {secs_since}s ago"
-                )
-
+            # Bottom arc — call to action
+            cta_font = QFont("Helvetica Neue", max(8, int(mind * 0.012)))
+            cta_font.setWeight(QFont.Medium)
+            cta_font.setLetterSpacing(QFont.PercentageSpacing, 175)
+            _draw_arc_text(p, cx, cy, "TAP  TO  DISMISS",
+                           R * 0.92, 90.0, cta_font,
+                           QColor(_HUD_PRIMARY.red(), _HUD_PRIMARY.green(),
+                                   _HUD_PRIMARY.blue(), int(180 * a)),
+                           spacing_deg=4.8, flip=True)
         finally:
             p.restore()

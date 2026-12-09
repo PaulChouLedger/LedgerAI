@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
 from typing import Optional
 
@@ -86,9 +87,26 @@ class LLMClient:
         r'break down|in depth|detail|history of|origin of)\b', re.I
     )
 
+    _MAX_TURNS = 4  # sliding window — 4 turns for conversational continuity
+
     def __init__(self) -> None:
         self.base_url = LLM_URL
         self._farsight_ok: Optional[bool] = None   # cached reachability
+        self._turn_history: list = []               # [(user_text, assistant_text), ...]
+        self._abort = threading.Event()             # signal to cancel in-flight request
+        self._active_resp: Optional[requests.Response] = None  # current streaming response
+        self._muted = False                         # blocks new stream_chat starts
+        # Abort any in-flight generation when the user mutes — without
+        # this, the LLM keeps tokens streaming and they get queued for
+        # TTS even though the speaker drops them. Cleaner to stop the
+        # generation entirely.
+        bus.on("mute.toggled", self._on_mute_toggled)
+
+    def _on_mute_toggled(self, muted: bool = False, **_kw) -> None:
+        self._muted = muted
+        if muted:
+            print("[llm_client] Mute on — aborting any in-flight generation")
+            self.abort()
 
     # ------------------------------------------------------------------
     # Farsight availability (cached, re-checked on failure)
@@ -153,7 +171,7 @@ class LLMClient:
                         "No markdown, no lists, no bullet points. This is a voice conversation."
                     ),
                     "context": context,
-                    "max_tokens": 200,
+                    "max_tokens": 120,
                 },
                 timeout=15,
             )
@@ -193,114 +211,232 @@ class LLMClient:
             return False
 
     # ------------------------------------------------------------------
-    # Instant pleasantry responses (no LLM needed)
-    # ------------------------------------------------------------------
-
-    _PLEASANTRY_MAP = {
-        # greeting → varied, human-sounding replies (no LLM round-trip needed)
-        'good to be here':    'Hey, glad you made it.',
-        'good to be back':    'Oh hey, welcome back.',
-        'nice to be here':    'Good to have you.',
-        'nice to be back':    'Welcome back.',
-        'glad to be here':    'Same here.',
-        'glad to be back':    'Missed you. Kind of.',
-        'great to be here':   'Right? Let\'s get into it.',
-        'great to be back':   'Welcome back.',
-        'good to see you':    'You too.',
-        'good to see you too':'Likewise.',
-        'nice to see you':    'Hey, you too.',
-        'hello':              'Hey.',
-        'hi':                 'Hey, what\'s up?',
-        'hey':                'Hey.',
-        'good morning':       'Morning.',
-        'good afternoon':     'Hey there.',
-        'good evening':       'Evening.',
-        'thanks':             'Yeah, no problem.',
-        'thank you':          'Anytime.',
-        'bye':                'Later.',
-        'goodbye':            'See you.',
-        'see you':            'Later.',
-        'i\'m good':          'Good.',
-        'i\'m fine':          'Cool.',
-        'i\'m okay':          'Alright.',
-        'i\'m great':         'Nice.',
-        'doing well':         'Good to hear.',
-        'doing good':         'Nice.',
-        'not bad':            'That\'s the spirit.',
-        'ok':                 'Cool.',
-        'sounds good':        'Alright.',
-        'cool':               'Right?',
-        'nice':               'Yeah.',
-        'awesome':            'Totally.',
-    }
-
-    def _try_pleasantry(self, text: str) -> bool:
-        """Check for instant pleasantry match. Returns True if handled."""
-        normalized = text.lower().strip().rstrip('.!?,')
-        reply = self._PLEASANTRY_MAP.get(normalized)
-        if reply:
-            print(f"[llm_client] Pleasantry match: {normalized!r} → {reply!r}")
-            style = choose_style(text, reply, "qwen")
-            print(f"[llm_client] first chunk to TTS ({len(reply)} chars, style={style})")
-            bus.emit("llm.sentence", text=reply, style=style)
-            return True
-        return False
-
-    # ------------------------------------------------------------------
     # Main entry point
+    # (Note: the old _PLEASANTRY_MAP shortcut — 35 hardcoded one-liners
+    # like 'cool' → 'Right?', 'ok' → 'Cool.', 'thanks' → 'Yeah, no
+    # problem.' — was removed. It saved a small amount of latency at
+    # the cost of making Aura sound canned and robotic. Everything now
+    # goes through the LLM so responses are contextual and varied.)
     # ------------------------------------------------------------------
+
+    def _build_history_messages(self) -> list:
+        """Build message list from sliding-window turn history."""
+        msgs = []
+        for user_msg, asst_msg in self._turn_history:
+            msgs.append({"role": "user", "content": user_msg})
+            msgs.append({"role": "assistant", "content": asst_msg})
+        return msgs
+
+    def _record_turn(self, user_text: str, assistant_text: str) -> None:
+        """Append a turn and trim to sliding window."""
+        if assistant_text.strip():
+            self._turn_history.append((user_text, assistant_text))
+            if len(self._turn_history) > self._MAX_TURNS:
+                self._turn_history = self._turn_history[-self._MAX_TURNS:]
+
+    def abort(self) -> None:
+        """Cancel any in-flight LLM request so a new one can start."""
+        self._abort.set()
+        resp = self._active_resp
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
+            self._active_resp = None
+            print("[llm_client] Aborted in-flight request")
+
+    # ------------------------------------------------------------------
+    # In-process LLM engine (Phase B)
+    # ------------------------------------------------------------------
+
+    _USE_IN_PROCESS_LLM = True
+
+    def _get_llm_engine(self):
+        """Lazy import to avoid circular deps during boot."""
+        try:
+            from voice.llm_engine import llm_engine
+            return llm_engine
+        except Exception:
+            return None
+
+    def _process_in_process_stream(self, token_stream, user_text: str = "") -> str:
+        """Process sentence-tagged token stream from in-process LLM engine.
+
+        Emits bus events per sentence for the speaker to consume.
+        Returns the full response text for turn history.
+        """
+        all_text: list = []
+        sentence_buf: list = []
+        in_sentence = False
+        first_flushed = False
+
+        def emit_sentence(text: str):
+            nonlocal first_flushed
+            text = re.sub(r"\s+", " ", text).strip()
+            text = _clean(text)
+            if not _is_empty(text):
+                all_text.append(text)
+                style = ""
+                if not first_flushed:
+                    style = choose_style(user_text, text, "qwen")
+                    print(f"[llm_client] first chunk to TTS ({len(text)} chars, style={style})")
+                    first_flushed = True
+                bus.emit("llm.sentence", text=text, style=style)
+
+        for token in token_stream:
+            if not token:
+                continue
+            if token == "<sentence_start>":
+                sentence_buf = []
+                in_sentence = True
+                continue
+            if token == "<sentence_end>":
+                if sentence_buf:
+                    chunk = "".join(sentence_buf)
+                    emit_sentence(chunk)
+                sentence_buf = []
+                in_sentence = False
+                continue
+            if in_sentence:
+                sentence_buf.append(token)
+
+        # Flush remaining
+        if sentence_buf:
+            emit_sentence("".join(sentence_buf))
+
+        return " ".join(all_text)
 
     def stream_chat(self, text: str, context: str = "",
                     chat_id: str = "voice_session") -> None:
-        """Smart route: simple → local 3B (streaming), complex → Farsight 72B."""
+        """Stream LLM response: in-process engine (Phase B) or HTTP fallback."""
+        # Inviolable: don't even start a generation while muted.
+        if self._muted:
+            print(f"[llm_client] Skipping stream_chat — muted: '{text[:60]}'")
+            bus.emit("llm.finished")
+            return
+
+        self.abort()
+        self._abort.clear()
+
         bus.emit("llm.started", text=text)
 
-        # Instant pleasantries — zero latency, no LLM needed
-        if self._try_pleasantry(text):
+        # ── In-process path (no HTTP overhead) ──
+        # Every transcript — including short pleasantries — goes through
+        # the LLM so the reply is contextual and varied, not a canned
+        # one-liner from a lookup table.
+        engine = self._get_llm_engine() if self._USE_IN_PROCESS_LLM else None
+        if engine and engine.loaded:
+            try:
+                history = self._build_history_messages()
+                if history:
+                    print(f"[llm_client] In-process, {len(history)//2} turn(s) of history")
+                token_stream = engine.generate_stream(
+                    prompt=text,
+                    turn_history=history,
+                    abort_event=self._abort,
+                )
+                full_response = self._process_in_process_stream(token_stream, user_text=text)
+                self._record_turn(text, full_response)
+            except Exception as e:
+                if self._abort.is_set():
+                    print("[llm_client] In-process aborted")
+                else:
+                    print(f"[llm_client] In-process error: {e}")
+                    bus.emit("llm.error", error=str(e))
             bus.emit("llm.finished")
             return
 
-        # Route complex queries to Farsight 72B if available
-        if self._needs_farsight(text) and self._farsight_chat(text, context):
-            bus.emit("llm.finished")
-            return
-
-        # Local 3B (native, low latency, streaming)
+        # ── HTTP fallback ──
         port = "11434"
         url = f"http://localhost:{port}/chat-tts"
 
         try:
+            payload = {"prompt": text, "context": context, "chat_id": chat_id}
+            history = self._build_history_messages()
+            if history:
+                payload["history"] = history
+                print(f"[llm_client] Sending {len(history)//2} turn(s) of history")
+
             resp = requests.post(
                 url,
-                json={"prompt": text, "context": context, "chat_id": chat_id},
+                json=payload,
                 stream=True,
-                timeout=60,
+                timeout=20,
             )
+            self._active_resp = resp
             if resp.status_code != 200:
                 print(f"[llm_client] HTTP {resp.status_code} from {url}")
                 bus.emit("llm.error", error=f"HTTP {resp.status_code}")
                 return
 
-            self._process_stream(resp, user_text=text)
+            if self._abort.is_set():
+                resp.close()
+                print("[llm_client] Aborted before streaming")
+                return
+
+            full_response = self._process_stream(resp, user_text=text)
+            self._active_resp = None
+            self._record_turn(text, full_response)
 
         except Exception as e:
-            print(f"[llm_client] Streaming error: {e}")
-            bus.emit("llm.error", error=str(e))
+            if self._abort.is_set():
+                print("[llm_client] Request aborted")
+            else:
+                print(f"[llm_client] Streaming error: {e}")
+                bus.emit("llm.error", error=str(e))
 
         bus.emit("llm.finished")
 
+    def _fast_direct(self, text: str) -> None:
+        """Fast path via /chat-direct — no RAG, no memory, ~5-8s on Jetson."""
+        url = "http://localhost:11434/chat-direct"
+        system = os.environ.get("AURA_FAST_SYSTEM",
+            "You are Aura — sharp, warm, opinionated. 2-3 sentences MAX. No markdown. "
+            "Never start with filler words like 'okay' or 'interesting' or 'let me think'. "
+            "Jump straight to your point.")
+        try:
+            resp = requests.post(url, json={
+                "prompt": text,
+                "system": system,
+                "max_tokens": 120,
+                "temperature": 0.7,
+            }, timeout=30)
+            if resp.status_code != 200:
+                print(f"[llm_client] fast_direct HTTP {resp.status_code}")
+                bus.emit("llm.error", error=f"HTTP {resp.status_code}")
+                return
+            result = resp.json().get("response", "").strip()
+            if result:
+                style = choose_style(text, result, "qwen")
+                print(f"[llm_client] fast_direct: {len(result)} chars, style={style}")
+                # Split into sentences for natural TTS pacing
+                sentences = re.split(r'(?<=[.!?])\s+', result)
+                for i, s in enumerate(sentences):
+                    s = s.strip()
+                    if s:
+                        bus.emit("llm.sentence", text=s,
+                                 style=style if i == 0 else "")
+                self._record_turn(text, result)
+        except Exception as e:
+            print(f"[llm_client] fast_direct error: {e}")
+            bus.emit("llm.error", error=str(e))
+
     # ----- Stream processor -----
 
-    def _process_stream(self, response, user_text: str = "") -> None:
+    def _process_stream(self, response, user_text: str = "") -> str:
         """Parse SSE tokens with sentence tag support + fallback buffering.
 
         Key optimisation: the first chunk is flushed aggressively (as few as
         EARLY_FLUSH_MIN_CHARS characters) so TTS synthesis starts while the
         LLM is still streaming.  Subsequent chunks use the normal sentence
         boundary / fallback logic.
+
+        Returns the full response text for turn history tracking.
         """
         sentence_buf: list = []
         free_buf: list = []
+        all_text: list = []            # accumulate full response
         in_sentence = False
         last_flush = time.time()
         first_flushed = False          # track whether we've sent anything yet
@@ -310,6 +446,7 @@ class LLMClient:
             text = re.sub(r"\s+", " ", text).strip()
             text = _clean(text)
             if not _is_empty(text):
+                all_text.append(text)
                 # First sentence gets a content-aware style from the router;
                 # subsequent sentences have no style (speaker cycles refs).
                 style = ""
@@ -393,3 +530,5 @@ class LLMClient:
         if in_sentence:
             flush_sentence()
         flush_free(force=True)
+
+        return " ".join(all_text)

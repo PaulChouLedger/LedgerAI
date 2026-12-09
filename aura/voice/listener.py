@@ -27,6 +27,7 @@ import sounddevice as sd
 import soundfile as sf
 import torch
 from scipy.fft import rfft, rfftfreq
+from scipy.signal import butter, sosfilt
 
 from services.diaglog import heard as _diag_heard, rejected as _diag_rejected
 
@@ -43,20 +44,32 @@ from voice.wake import heard_wake, should_respond, strip_wake
 # ---------------------------------------------------------------------------
 
 FRAME_SIZE          = int(SAMPLE_RATE * 0.032)      # ~512 samples, 32ms
-SILENCE_TIMEOUT     = 1.8                           # seconds (generous for XVF3800 AGC)
-VAD_START_THRESH    = 0.08                            # low: XVF3800 AGC compresses signal heavily
-VAD_SILENCE_THRESH  = 0.04
+SILENCE_TIMEOUT     = 0.5                            # seconds — aggressive for fast turn-taking
+VAD_START_THRESH    = 0.45                          # raised: 0.30 triggered on dishes/clanks, real speech at 4ft scores 0.6+
+VAD_SILENCE_THRESH  = 0.10
 MIN_AUDIO_SAMPLES   = 2000                          # ~125ms
+MIN_RMS_TO_RECORD   = 0.001                         # very low for cross-device audio
+MIN_RECORD_DURATION = 0.8                           # seconds — sub-800ms is almost never real speech (catches dish clinks)
 
 DEVICE_NAME         = "reSpeaker"
-MIC_CHANNEL         = 0                             # XVF3800 channel 0 = beamformed
+MIC_CHANNEL         = 0                             # XVF3800 channel 0 (AEC-processed: beamformed + echo cancellation)
 
 # Advanced filter thresholds (calibrated for XVF3800 + beamforming)
 SPEECH_ZCR_MAX        = 0.50
-SPEECH_FLATNESS_MAX   = 0.75
+SPEECH_FLATNESS_MAX   = 0.55                        # tightened: dish/metal clinks are spectrally flat (0.6-0.8), speech has formant peaks (0.2-0.5)
 SPEECH_CENTROID_MIN   = 200.0
 SPEECH_CENTROID_MAX   = 5000.0
 SPEECH_BAND_MIN       = 0.03
+
+# Barge-in: interrupt Aura when user speaks over her
+# Strategy: compare ch0 (AEC) vs ch1 (raw). During speaker-only playback,
+# ch0/ch1 ratio ≈ 0.5 (AEC provides ~2x suppression). When human speaks,
+# their voice appears equally on both channels, pushing ratio toward 1.0.
+BARGEIN_VAD_THRESH    = 0.85          # VAD on ch0 must detect speech (high to avoid false positives)
+BARGEIN_FRAMES        = 6             # consecutive frames (~192ms)
+BARGEIN_RATIO_MIN     = 1.2            # ch0 must be louder than ch1 — proves it's the user, not echo
+BARGEIN_RMS_MIN       = 0.10          # minimum ch0 RMS
+BARGEIN_AEC_WARMUP    = 1.0           # seconds after TTS starts before enabling barge-in
 SPEECH_DURATION_MIN   = 0.2
 SPEECH_HIGH_FREQ_MAX  = 0.40
 SPEECH_RMS_MIN        = 0.0005
@@ -65,15 +78,26 @@ SPEECH_PEAK_MIN       = 0.0008
 
 CONTEXT_DEPTH = 6
 
+# Whisper confidence gating — reject low-confidence transcriptions
+WHISPER_MIN_LOG_PROB     = -1.0   # avg_log_prob below this → likely hallucination/confabulation
+WHISPER_MAX_NO_SPEECH    = 0.70   # re-enabled: catches non-speech audio that slips past VAD (dishes, clanks)
+
+# Bandpass filter for speech (80-7500 Hz) — removes fan rumble + high-freq hiss
+_BANDPASS_SOS = butter(4, [80.0, 7500.0], btype="bandpass", fs=SAMPLE_RATE, output="sos")
+
 # Common Whisper hallucinations on silence/noise — reject these outright
 WHISPER_HALLUCINATIONS = {
-    "you", "bye", "bye.", "thank you", "thank you.", "thanks.",
-    "thanks", "yeah", "yes", "no", "okay", "ok", "hmm", "hm",
-    "oh", "ah", "uh", "um", "so", "the", "a", "i", "it",
+    "bye", "bye.", "hmm", "hm",
+    "oh", "ah", "uh", "um",
+    "well", "well.", "well,",
+    "you", "you.", "yeah", "yeah.",
+    "okay", "okay.", "ok", "ok.",
+    "right", "right.", "so", "so.",
+    "hey", "hey.", "hi", "hi.",
     "the end", "the end.", "thanks for watching", "thanks for watching.",
-    "thank you for watching", "thank you for watching.",
+    "thank you", "thank you.", "thank you for watching", "thank you for watching.",
     "subscribe", "like and subscribe",
-    "you're welcome", "you're welcome.",
+    "this is a conversation", "this is a conversation.",
 }
 
 # Regex patterns for hallucinations that vary slightly each time
@@ -82,6 +106,10 @@ _HALLUCINATION_PATTERNS = [
     re.compile(r"^thank you[,.]?\s+\w+[.!]?$", re.IGNORECASE),
     re.compile(r"^thanks for \w+[.!]?$", re.IGNORECASE),
     re.compile(r"^(please )?subscribe[.!]?$", re.IGNORECASE),
+    # Catch repeated phrases (Whisper INITIAL_PROMPT leak) e.g. "X. X. X. X."
+    re.compile(r"^(.{4,40}?)[\s.!?,]*(?:\1[\s.!?,]*){2,}$", re.IGNORECASE),
+    # Catch "this is a conversation" with any surrounding text
+    re.compile(r"this is a conversation", re.IGNORECASE),
 ]
 
 # ---------------------------------------------------------------------------
@@ -226,24 +254,60 @@ def _find_alsa_card(name_fragment: str = "Array", max_retries: int = 10) -> Opti
 
 
 # ---------------------------------------------------------------------------
-# Whisper HTTP
+# Whisper — in-process (Phase B) with HTTP fallback
 # ---------------------------------------------------------------------------
 
-def transcribe(audio: np.ndarray, sr: int = SAMPLE_RATE) -> str:
-    """POST audio to Whisper container, return transcribed text."""
+# Try in-process engine first; fall back to HTTP if unavailable
+_USE_IN_PROCESS_WHISPER = True
+
+def _get_whisper_engine():
+    """Lazy import to avoid circular deps during boot."""
+    try:
+        from voice.whisper_engine import whisper_engine
+        return whisper_engine
+    except Exception:
+        return None
+
+
+def transcribe(audio: np.ndarray, sr: int = SAMPLE_RATE) -> tuple[str, float, float]:
+    """Transcribe audio via in-process Whisper (or HTTP fallback)."""
     # Final speech filter
     feats = calculate_audio_features(audio, sr)
     dur = len(audio) / sr
     ok, reason = is_likely_speech(feats, dur)
     if not ok:
         print(f"[listener] Rejected (post-filter): {reason}")
-        return ""
+        return "", -1.0, 1.0
 
-    # Encode as WAV
+    # Apply bandpass filter to clean audio before Whisper
+    filtered = sosfilt(_BANDPASS_SOS, audio).astype(np.float32)
+
+    # RMS-normalize: target 0.1, cap gain at 15x
+    rms_raw = float(np.sqrt(np.mean(filtered ** 2)))
+    if rms_raw > 0.001:
+        gain = min(0.1 / rms_raw, 15.0)
+        filtered = np.clip(filtered * gain, -1.0, 1.0)
+
+    # Save diagnostic WAV (last 3 recordings)
+    try:
+        _diag_idx = getattr(transcribe, "_diag_idx", 0)
+        _diag_path = f"/tmp/aura_whisper_diag_{_diag_idx % 3}.wav"
+        sf.write(_diag_path, filtered, sr, format="WAV", subtype="PCM_16")
+        transcribe._diag_idx = _diag_idx + 1
+        rms_filtered = float(np.sqrt(np.mean(filtered ** 2)))
+        print(f"[listener] Diag WAV saved: {_diag_path} (rms={rms_filtered:.4f}, dur={dur:.1f}s)")
+    except Exception:
+        pass
+
+    # ── In-process path (no HTTP, no WAV encode) ──
+    engine = _get_whisper_engine() if _USE_IN_PROCESS_WHISPER else None
+    if engine and engine.loaded:
+        return engine.transcribe(filtered, sr)
+
+    # ── HTTP fallback ──
     buf = io.BytesIO()
-    sf.write(buf, audio, sr, format="WAV", subtype="PCM_16")
+    sf.write(buf, filtered, sr, format="WAV", subtype="PCM_16")
     buf.seek(0)
-
     try:
         resp = requests.post(
             f"{WHISPER_URL}/transcribe",
@@ -252,16 +316,24 @@ def transcribe(audio: np.ndarray, sr: int = SAMPLE_RATE) -> str:
         )
         if resp.status_code != 200:
             print(f"[listener] Whisper HTTP {resp.status_code}")
-            return ""
-        text = resp.json().get("text", "").strip()
-        return text
+            return "", -1.0, 1.0
+        data = resp.json()
+        return (
+            data.get("text", "").strip(),
+            data.get("avg_log_prob", -1.0),
+            data.get("no_speech_prob", 1.0),
+        )
     except Exception as e:
         print(f"[listener] Whisper error: {e}")
-        return ""
+        return "", -1.0, 1.0
 
 
 def warmup_whisper():
-    """Send 1s silence to prime Whisper JIT."""
+    """Prime Whisper JIT with 1s silence."""
+    engine = _get_whisper_engine() if _USE_IN_PROCESS_WHISPER else None
+    if engine and engine.loaded:
+        engine.warmup()
+        return
     silence = np.zeros(SAMPLE_RATE, dtype=np.float32)
     try:
         transcribe(silence, SAMPLE_RATE)
@@ -304,11 +376,12 @@ class Listener:
 
     # Echo gate holdoff: keep mic suppressed for this many seconds after
     # TTS finishes, so the room reverb / speaker tail doesn't trigger VAD.
-    _ECHO_HOLDOFF_S = 3.0
+    _ECHO_HOLDOFF_S = 1.0
 
     def _on_tts_start(self, **_kw):
         print(f"[listener] tts.started → echo gate ON")
         self._playing = True
+        self._tts_start_ts = time.time()
 
     def _on_tts_end(self, **_kw):
         print(f"[listener] tts.finished → holdoff {self._ECHO_HOLDOFF_S}s")
@@ -389,6 +462,8 @@ class Listener:
         print("[listener] Listening...")
         bus.emit("listener.state", state="waiting")
         listening_active = not wake_enabled
+        _wake_grace_until = 0.0  # keep listening after wake word for this long
+        _bargein_count = 0
 
         _heartbeat_ts = time.time()
         try:
@@ -416,16 +491,55 @@ class Listener:
                         stream.start()
                     continue
 
-                # Echo gate: skip mic frames while Aura is speaking.
-                # Check both the bus-driven flag AND state.playing (which
-                # stays True across the entire multi-clause synthesis).
+                # Barge-in detection: while Aura is speaking, monitor ch0
+                # (AEC-processed) for real human speech. The XVF3800 DSP
+                # cancels the speaker output on ch0, so any signal above
+                # threshold is the user trying to interrupt.
                 if self._playing or state.playing:
-                    # Log once per second so we can diagnose stuck gates
+                    # Wait for AEC to converge before checking for barge-in
+                    _tts_elapsed = time.time() - getattr(self, '_tts_start_ts', 0)
+                    if _tts_elapsed < BARGEIN_AEC_WARMUP:
+                        _bargein_count = 0
+                        continue
+
+                    # Extract both channels for ratio comparison
+                    if data.ndim > 1:
+                        _bi_ch0 = data[:, 0].astype(np.float32) / 32768.0
+                        _bi_ch1 = data[:, 1].astype(np.float32) / 32768.0
+                    else:
+                        _bi_ch0 = data.astype(np.float32) / 32768.0
+                        _bi_ch1 = _bi_ch0
+                    _bi_rms0 = float(np.sqrt(np.mean(_bi_ch0 ** 2)))
+                    _bi_rms1 = float(np.sqrt(np.mean(_bi_ch1 ** 2)))
+                    _bi_ratio = _bi_rms0 / max(_bi_rms1, 0.0001)
+                    _bi_tensor = torch.from_numpy(_bi_ch0)
+                    _bi_vad = float(vad(_bi_tensor, SAMPLE_RATE).detach())
+
+                    # Human speech: high VAD + high RMS on AEC channel
+                    # Speaker-only: VAD may fire but RMS stays low on ch0 (AEC suppresses)
+                    if (_bi_vad >= BARGEIN_VAD_THRESH
+                            and _bi_rms0 >= BARGEIN_RMS_MIN
+                            and _bi_ratio >= BARGEIN_RATIO_MIN):
+                        _bargein_count += 1
+                    else:
+                        _bargein_count = max(0, _bargein_count - 1)
+
+                    if _bargein_count >= BARGEIN_FRAMES:
+                        print(f"[listener] 🔊 BARGE-IN detected (vad={_bi_vad:.2f}, "
+                              f"ch0={_bi_rms0:.4f}, ratio={_bi_ratio:.2f}, frames={_bargein_count})")
+                        bus.emit("bargein")
+                        _bargein_count = 0
+                        # Brief pause for speaker to stop, then resume normal listening
+                        time.sleep(0.15)
+                        vad.reset_states()
+                        continue
+
+                    # Still playing, no barge-in — suppress normal processing
                     _now = time.time()
-                    if not hasattr(self, '_echo_gate_log_ts') or (_now - self._echo_gate_log_ts) > 5.0:
+                    if not hasattr(self, '_echo_gate_log_ts') or (_now - self._echo_gate_log_ts) > 2.0:
                         self._echo_gate_log_ts = _now
-                        print(f"[listener] Echo gate active (_playing={self._playing}, "
-                              f"state.playing={state.playing})")
+                        print(f"[listener] Echo gate (vad={_bi_vad:.2f}, rms0={_bi_rms0:.4f}, "
+                              f"ratio={_bi_ratio:.2f}, cnt={_bargein_count})")
                     continue
 
                 # Extract mono channel + apply digital mic gain
@@ -437,28 +551,57 @@ class Listener:
                     mono = np.clip(mono * MIC_GAIN, -1.0, 1.0)
 
                 # Stage 1: Wake word gate
+                # Conversation mode bypass: after Aura speaks proactively,
+                # skip wake word so the user can respond naturally.
                 if wake_enabled and not listening_active:
-                    if self._wake_detector:
+                    # Grace period: stay active after wake word so the
+                    # actual question gets captured even if "Aura" itself
+                    # was rejected as too short.
+                    if time.time() < _wake_grace_until:
+                        listening_active = True
+                        # don't reset VAD — keep momentum
+                    elif time.time() < state.conversation_mode_until:
+                        listening_active = True
+                        vad.reset_states()
+                        bus.emit("listener.state", state="listening")
+                        print("[listener] Conversation mode — wake word bypassed")
+                    elif self._wake_detector:
                         try:
-                            conf = self._wake_detector.process(mono)
-                            if conf > 0.5:
+                            detected, conf = self._wake_detector.process(mono)
+                            if detected:
                                 listening_active = True
+                                _wake_grace_until = time.time() + 8.0  # 8s window
                                 vad.reset_states()
                                 bus.emit("listener.state", state="listening")
                                 print("[listener] Wake word detected!")
                         except Exception:
                             pass
-                    continue
+                    if not listening_active:
+                        continue
+                    # fall through to VAD if listening became active
+
+                # Wake word timeout: if grace period expired without any speech,
+                # reset back to wake word detection mode
+                if wake_enabled and listening_active and _wake_grace_until > 0:
+                    if time.time() >= _wake_grace_until and time.time() >= state.conversation_mode_until:
+                        listening_active = False
+                        _wake_grace_until = 0.0
+                        self._vad_confirm_count = 0
+                        vad.reset_states()
+                        bus.emit("listener.state", state="waiting")
+                        print("[listener] Wake grace expired — no speech detected, returning to wake word mode")
+                        continue
 
                 # Emit mic level for VU meter (cheap RMS, every frame)
                 _rms = float(np.sqrt(np.mean(mono ** 2)))
                 bus.emit("mic.level", rms=_rms)
 
-                # Stage 2: VAD
+                # Stage 2: VAD with confirmation (reject single-frame spikes from clinks/clanks)
                 tensor = torch.from_numpy(mono)
                 vad_prob = float(vad(tensor, SAMPLE_RATE).detach())
 
                 if vad_prob < VAD_START_THRESH:
+                    self._vad_confirm_count = 0
                     # Ambient noise measurement (silence frames only)
                     a = self._AMBIENT_EMA_ALPHA
                     self._ambient_rms = (1 - a) * self._ambient_rms + a * _rms
@@ -468,9 +611,16 @@ class Listener:
                         bus.emit("ambient.level", rms=self._ambient_rms)
                     continue
 
-                # Speech detected — start recording
+                # Require 3 consecutive frames above threshold (~96ms) before recording.
+                # Single-frame spikes from dishes/doors/clinks won't pass this.
+                self._vad_confirm_count = getattr(self, '_vad_confirm_count', 0) + 1
+                if self._vad_confirm_count < 3:
+                    continue
+
+                # Speech confirmed — start recording
                 bus.emit("listener.state", state="listening")
                 bus.emit("listener.vad", active=True)
+                self._mid_rec_bargein_sent = False
                 buffer = [data]
                 silence_start: Optional[float] = None
                 _rec_start = time.time()
@@ -485,13 +635,15 @@ class Listener:
                         buffer.clear()
                         break
 
-                    # Echo gate mid-recording: if TTS started playing while
-                    # we were recording, the buffer is contaminated with
-                    # speaker output — discard it entirely.
+                    # Mid-recording: if TTS started playing, this is a barge-in
+                    # in progress. Keep recording — ch0 AEC removes speaker output.
+                    # Emit bargein to stop TTS so we capture clean audio.
                     if self._playing or state.playing:
-                        print("[listener] TTS started mid-recording — discarding buffer")
-                        buffer.clear()
-                        break
+                        if not hasattr(self, '_mid_rec_bargein_sent') or not self._mid_rec_bargein_sent:
+                            print("[listener] TTS playing mid-recording — barge-in, stopping TTS")
+                            bus.emit("bargein")
+                            self._mid_rec_bargein_sent = True
+                        # Continue recording (ch0 AEC handles echo)
 
                     try:
                         data2, _ = stream.read(FRAME_SIZE)
@@ -531,6 +683,30 @@ class Listener:
 
                 # If buffer was cleared (mute during recording), skip
                 if not buffer:
+                    bus.emit("listener.state", state="waiting")
+                    vad.reset_states()
+                    if wake_enabled:
+                        listening_active = False
+                    continue
+
+                # Too-short recordings are never real speech — skip Whisper
+                if _rec_dur < MIN_RECORD_DURATION:
+                    print(f"[listener] Rejected (too short): {_rec_dur:.1f}s < {MIN_RECORD_DURATION}s")
+                    bus.emit("listener.state", state="waiting")
+                    vad.reset_states()
+                    if wake_enabled:
+                        listening_active = False
+                    continue
+
+                # Check RMS of full recording — very quiet = ambient noise, not speech
+                _full_tmp = np.concatenate(buffer)
+                if _full_tmp.ndim > 1:
+                    _full_mono = _full_tmp[:, MIC_CHANNEL].astype(np.float32) / 32768.0
+                else:
+                    _full_mono = _full_tmp.astype(np.float32) / 32768.0
+                _full_rms = float(np.sqrt(np.mean(_full_mono ** 2)))
+                if _full_rms < MIN_RMS_TO_RECORD:
+                    print(f"[listener] Rejected (too quiet): rms={_full_rms:.4f} < {MIN_RMS_TO_RECORD}")
                     bus.emit("listener.state", state="waiting")
                     vad.reset_states()
                     if wake_enabled:
@@ -578,11 +754,15 @@ class Listener:
                     continue
 
                 # Transcribe
-                text = transcribe(audio)
+                text, avg_log_prob, no_speech_prob = transcribe(audio)
                 vad.reset_states()
 
                 if text:
-                    # Drop Whisper hallucinations (common phantom transcripts)
+                    # Compute hallucination flag FIRST so we can suppress
+                    # the live-caption emit for known phantom transcripts
+                    # (Whisper trained on YouTube tails out as "thank you",
+                    # "thanks for watching", etc. on silence — those used
+                    # to flash on screen before being rejected).
                     clean_lower = text.strip().lower().rstrip(".,!?")
                     _is_hallucination = (
                         len(text.strip()) < 3
@@ -590,6 +770,45 @@ class Listener:
                         or text.strip().lower() in WHISPER_HALLUCINATIONS
                         or any(p.match(text.strip()) for p in _HALLUCINATION_PATTERNS)
                     )
+                    _low_conf = (avg_log_prob < WHISPER_MIN_LOG_PROB
+                                 or no_speech_prob > WHISPER_MAX_NO_SPEECH)
+
+                    # Live caption — only show real speech, not hallucinations
+                    # or low-confidence noise. The watchface shouldn't flash
+                    # phantom phrases.
+                    if not _is_hallucination and not _low_conf:
+                        bus.emit("transcript.heard", text=text,
+                                 avg_log_prob=float(avg_log_prob),
+                                 no_speech_prob=float(no_speech_prob))
+
+                    # Confidence gate — reject low-confidence transcriptions
+                    if _low_conf:
+                        print(f"[listener] Rejected (low confidence): '{text}' "
+                              f"(log_prob={avg_log_prob:.2f}, nsp={no_speech_prob:.2f})")
+                        _diag_rejected(text, f"low_confidence lp={avg_log_prob:.2f} nsp={no_speech_prob:.2f}")
+                        bus.emit("listener.state", state="waiting")
+                        if wake_enabled:
+                            listening_active = False
+                        continue
+
+                    # Short utterances (1-2 words) with mediocre confidence
+                    # Pre-filter emit — lets demo pipeline catch short
+                    # trigger words that would be rejected below.
+                    if not _is_hallucination:
+                        bus.emit("transcript.unfiltered", text=text.strip())
+
+                    # are almost always echo or noise, not real speech
+                    _word_count = len(text.strip().split())
+                    if _word_count <= 2 and avg_log_prob < -0.40:
+                        print(f"[listener] Rejected (short+low conf): '{text}' "
+                              f"(words={_word_count}, log_prob={avg_log_prob:.2f})")
+                        _diag_rejected(text, f"short_low_conf words={_word_count} lp={avg_log_prob:.2f}")
+                        bus.emit("listener.state", state="waiting")
+                        if wake_enabled:
+                            listening_active = False
+                        continue
+
+                    # Drop Whisper hallucinations (common phantom transcripts)
                     if _is_hallucination:
                         print(f"[listener] Rejected (hallucination): '{text}'")
                         _diag_rejected(text, "hallucination")
@@ -597,18 +816,35 @@ class Listener:
                         if wake_enabled:
                             listening_active = False
                         continue
-                    print(f"[mic] \"{text}\"")
+                    print(f"[mic] \"{text}\" (conf={avg_log_prob:.2f}, nsp={no_speech_prob:.2f})")
                     _diag_heard(text)
-                    # When wake word is disabled, respond to everything
-                    # When enabled, use wake word + context window logic
-                    if not wake_enabled or should_respond(text, self._last_active_ts):
+
+                    # Emit raw audio for speaker identification (household engagement)
+                    bus.emit("audio.captured", audio=audio.copy(), sr=SAMPLE_RATE)
+
+                    # When wake word is disabled, respond to everything.
+                    # When OWW detected the wake word, always respond — the
+                    # transcript won't contain "Aura" since OWW consumed it.
+                    _oww_triggered = time.time() < _wake_grace_until
+                    if not wake_enabled or _oww_triggered or should_respond(text, self._last_active_ts):
                         clean = strip_wake(text) if heard_wake(text) else text
                         if clean:
-                            self._last_active_ts = time.time()
-                            self._prompt_history.append(clean)
-                            if len(self._prompt_history) > CONTEXT_DEPTH:
-                                self._prompt_history = self._prompt_history[-CONTEXT_DEPTH:]
-                            bus.emit("transcript.ready", text=clean)
+                            # Final mute check before emit. If the user
+                            # muted during the ~500-2000 ms Whisper took
+                            # to transcribe, we MUST drop this transcript
+                            # — the listener-level mute check at the top
+                            # of the loop runs BEFORE the read, so a
+                            # transcript already in flight could otherwise
+                            # leak past it.
+                            if self._muted:
+                                print(f"[listener] Discarding post-transcribe text — muted: '{clean[:60]}'")
+                            else:
+                                self._last_active_ts = time.time()
+                                _wake_grace_until = 0.0
+                                self._prompt_history.append(clean)
+                                if len(self._prompt_history) > CONTEXT_DEPTH:
+                                    self._prompt_history = self._prompt_history[-CONTEXT_DEPTH:]
+                                bus.emit("transcript.ready", text=clean)
                     else:
                         print(f"[listener] Ignored (no wake/context): '{text[:60]}'")
 

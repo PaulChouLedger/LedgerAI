@@ -34,7 +34,7 @@ from core.config import WORKSPACE_ROOT
 
 CHECK_INTERVAL_S = float(os.environ.get("AURA_UPDATE_INTERVAL", "60"))
 GIT_REMOTE       = os.environ.get("AURA_UPDATE_REMOTE", "origin")
-GIT_BRANCH       = os.environ.get("AURA_UPDATE_BRANCH", "rafael_2.0")
+GIT_BRANCH       = os.environ.get("AURA_UPDATE_BRANCH", "puck-native")
 GIT_TIMEOUT_S    = 30
 
 
@@ -103,19 +103,31 @@ class _Updater:
         bus.emit("updates.applying")
 
         try:
+            cwd = str(WORKSPACE_ROOT)
+
+            # Stash any local changes that would block ff-only pull
+            subprocess.run(
+                ["git", "stash", "--include-untracked"],
+                cwd=cwd, capture_output=True, text=True, timeout=10,
+            )
+
+            # Reset to match remote exactly (handles diverged state)
+            subprocess.run(
+                ["git", "fetch", GIT_REMOTE],
+                cwd=cwd, capture_output=True, text=True, timeout=GIT_TIMEOUT_S,
+            )
             result = subprocess.run(
-                ["git", "pull", "--ff-only", GIT_REMOTE, GIT_BRANCH],
-                cwd=str(WORKSPACE_ROOT),
-                capture_output=True, text=True,
+                ["git", "reset", "--hard", f"{GIT_REMOTE}/{GIT_BRANCH}"],
+                cwd=cwd, capture_output=True, text=True,
                 timeout=GIT_TIMEOUT_S,
             )
             if result.returncode != 0:
-                print(f"[updater] pull failed: {result.stderr.strip()}")
+                print(f"[updater] reset failed: {result.stderr.strip()}")
                 bus.emit("updates.failed", error=result.stderr.strip())
                 self._applying = False
                 return False
 
-            print(f"[updater] pull succeeded: {result.stdout.strip()}")
+            print(f"[updater] reset succeeded: {result.stdout.strip()}")
 
             # Sync systemd service file (copy from repo → /etc/systemd/system)
             # Symlinks break after reboot ("Link has been severed"), so we copy.
@@ -133,6 +145,16 @@ class _Updater:
                 print("[updater] service file synced + daemon-reload")
             except Exception as e:
                 print(f"[updater] service file sync failed (non-fatal): {e}")
+
+            # Ensure Tailscale is running (may be stopped after reboot)
+            try:
+                subprocess.run(
+                    ["sudo", "systemctl", "restart", "tailscaled"],
+                    timeout=10, capture_output=True,
+                )
+                print("[updater] tailscaled restarted")
+            except Exception as e:
+                print(f"[updater] tailscale restart failed (non-fatal): {e}")
 
             bus.emit("updates.applied")
 
@@ -237,7 +259,8 @@ class _Updater:
             self._available = True
             bus.emit("updates.available",
                      count=len(commits), commits=commits)
-            print(f"[updater] {len(commits)} update(s) available", flush=True)
+            print(f"[updater] {len(commits)} update(s) available — auto-applying", flush=True)
+            self.apply_update()
 
 
 # Module-level singleton

@@ -97,6 +97,48 @@ class DMStrategy:
     def get_eligible_users(self) -> dict:
         return dict(self._eligible)
 
+    # -- prior-DM census (win-back audience, 2026-09-05) --------------------
+
+    _dm_hist_cache: dict = {"mtime": 0.0, "users": {}}
+
+    def prior_dm_users(self) -> dict[int, dict]:
+        """{user_id: {last_in, n_in, name, recent_in[]}} for everyone who
+        has ever SENT her a DM — the only population proactive DMs may
+        target during the pilot. Source is dm_history.jsonl (their own
+        thread with her); cached by mtime."""
+        from config import DM_HISTORY_FILE
+        try:
+            mt = DM_HISTORY_FILE.stat().st_mtime
+        except OSError:
+            return {}
+        c = self._dm_hist_cache
+        if c["mtime"] == mt:
+            return c["users"]
+        users: dict[int, dict] = {}
+        try:
+            with open(DM_HISTORY_FILE) as f:
+                for line in f:
+                    try:
+                        r = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if r.get("direction") != "in":
+                        continue
+                    u = users.setdefault(int(r["user_id"]), {
+                        "last_in": 0.0, "first_in": 1e18, "n_in": 0,
+                        "name": "", "recent_in": []})
+                    u["n_in"] += 1
+                    u["last_in"] = max(u["last_in"], float(r.get("ts", 0)))
+                    u["first_in"] = min(u["first_in"], float(r.get("ts", 0)))
+                    u["name"] = r.get("display_name") or u["name"]
+                    txt = (r.get("text") or "").strip()
+                    if txt:
+                        u["recent_in"] = (u["recent_in"] + [txt[:150]])[-6:]
+        except OSError:
+            return c["users"]
+        c["mtime"], c["users"] = mt, users
+        return users
+
     # -- cooldown checks ----------------------------------------------------
 
     def _reset_daily_if_needed(self) -> None:
@@ -112,6 +154,10 @@ class DMStrategy:
         if not self.is_dm_eligible(user_id):
             return False
 
+        # Blocked users — never retry
+        if str(user_id) in self._state.get("blocked_users", []):
+            return False
+
         self._reset_daily_if_needed()
 
         # Daily limit
@@ -124,7 +170,26 @@ class DMStrategy:
         if time.time() - last_dm < PROACTIVE_DM_COOLDOWN_PER_USER_S:
             return False
 
+        # Courtesy backoff (2026-09-12): if this user has rebuffed her, hold off
+        # proactive contact for the exponential window. Reactive replies never
+        # pass through here, so a direct DM is still always answered.
+        try:
+            import annoyance
+            if annoyance.suppressed(user_id=user_id):
+                return False
+        except Exception:
+            pass
+
         return True
+
+    def mark_blocked(self, user_id: int) -> None:
+        """Permanently block DM attempts to a user (blocked bot / can't initiate)."""
+        blocked = self._state.setdefault("blocked_users", [])
+        uid_str = str(user_id)
+        if uid_str not in blocked:
+            blocked.append(uid_str)
+            self._save_state()
+            log.info("Permanently blocked DMs to user %d", user_id)
 
     def record_proactive_dm(self, user_id: int) -> None:
         """Record that we sent a proactive DM."""
@@ -140,13 +205,16 @@ class DMStrategy:
         user_id: int,
         chat_id: int,
         exchange_summary: str,
+        topic_tags: list[str] | None = None,
+        delay_s: int | None = None,
     ) -> None:
         """Queue a DM followup after an engaging group exchange."""
         if not self.is_dm_eligible(user_id):
             return
 
-        # Random delay between 2-8 hours
-        delay = random.randint(
+        # Random delay between 2-8 hours (or an explicit delay — the
+        # day-2 new-user touch passes ~22h)
+        delay = delay_s if delay_s is not None else random.randint(
             PROACTIVE_DM_FOLLOWUP_DELAY_MIN_S,
             PROACTIVE_DM_FOLLOWUP_DELAY_MAX_S,
         )
@@ -166,6 +234,7 @@ class DMStrategy:
             "earliest_send": earliest,
             "reason": exchange_summary[:200],
             "queued_at": time.time(),
+            "topic_tags": topic_tags or [],
         })
 
         # Keep max 20 pending

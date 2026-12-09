@@ -17,7 +17,7 @@ from typing import List, Optional
 
 from PyQt5.QtWidgets import QWidget
 from PyQt5.QtCore import Qt, QTimer, QPointF
-from PyQt5.QtGui import QBrush, QColor, QPainter, QRadialGradient
+from PyQt5.QtGui import QBrush, QColor, QFont, QPainter, QRadialGradient
 
 from core.bus import bus
 from core.config import SCREEN_W, SCREEN_H, FIXED_ROTATION_DEG
@@ -32,9 +32,11 @@ from gui.renderer import (
     clamp, lerp, ease_in_out,
     make_celestial_stars, make_particles,
     draw_celestial, draw_chapter_ticks, draw_center_ring,
+    draw_listening_glow,
     draw_mist, draw_nebula, draw_rings, draw_mute_wash,
     draw_perpetual_hand,
 )
+from gui.demo_renderer import DemoVisualState, FileParticle, KPICard, paint_demo_overlay
 from gui.shutdown_overlay import ShutdownOverlay
 from gui.touch import (
     RotationState,
@@ -111,7 +113,10 @@ class AuraWindow(QWidget):
 
         # State flags
         self.speaking = False
+        self.listening = False
+        self.thinking = False
         self.muted = False
+        self.demo_mode = False       # Demo mode: rings only on black, no peripheral chrome
         self.audio_amplitude = 0.0   # 0.0–1.0 real-time TTS amplitude for ring pulsing
         self._amp_decay = 0.0        # smoothed amplitude (decays toward 0)
 
@@ -156,6 +161,11 @@ class AuraWindow(QWidget):
         self._alert_spike_until = 0.0
         self._alert_spike_level = 0.0
 
+        # Demo pipeline visual state
+        self._demo_vs = DemoVisualState()
+        self._demo_active = False
+        self._demo_overlay_alpha = 0.0
+
         # Shutdown overlay
         self._shutdown_overlay = ShutdownOverlay()
 
@@ -180,13 +190,109 @@ class AuraWindow(QWidget):
         self._timer.start(self._FPS_IDLE)
         self._last_tick = time.perf_counter()
 
+        # Check for demo mode (env var or bus event)
+        import os
+        if os.environ.get("AURA_DEMO_MODE", "").lower() in ("1", "true", "yes"):
+            self.demo_mode = True
+
+        # Live caption — last thing Whisper heard, fades out 4s after emit
+        self._live_caption: str = ""
+        self._live_caption_ts: float = 0.0
+
         # Bus subscriptions
         bus.on("mute.toggled", self._on_mute)
         bus.on("volume.changed", self._on_volume)
         bus.on("tour.highlight", self._on_tour_highlight)
         bus.on("state.color_scheme", self._on_scheme_change)
+        bus.on("demo.mode", lambda enabled=False, **kw: setattr(self, "demo_mode", enabled))
+        bus.on("transcript.heard", self._on_transcript_heard)
+        bus.on("demo.stage", self._on_demo_stage)
+        bus.on("demo.file", self._on_demo_file)
+        bus.on("demo.chunk", self._on_demo_chunk)
+        bus.on("demo.brief_segment", self._on_demo_brief_segment)
+        bus.on("demo.kpi", self._on_demo_kpi)
+        bus.on("demo.qa_ready", self._on_demo_qa_ready)
+        bus.on("demo.followup", self._on_demo_followup)
+        bus.on("demo.tokens", self._on_demo_tokens)
+        bus.on("demo.followup_patient", self._on_demo_followup_patient)
         if boot_mode:
             bus.on("boot.phase", self._on_boot_phase)
+
+    def _on_transcript_heard(self, text: str = "", **_kw) -> None:
+        self._live_caption = (text or "").strip()
+        self._live_caption_ts = time.time()
+
+    # -- Demo pipeline visual event handlers ----------------------------
+
+    def _on_demo_stage(self, stage: str = "", progress: float = 0.0,
+                       text: str = "", **_kw) -> None:
+        self._demo_vs.stage = stage
+        self._demo_vs.progress = progress
+        self._demo_vs.text = text
+        if stage in ("FILE_DROP", "ANALYZING", "BRIEFING", "QA", "FOLLOWUP"):
+            self._demo_active = True
+            self._demo_vs.stage_start = time.time() - self.t0
+        elif stage == "IDLE":
+            self._demo_active = False
+        self._request_active(2.0)
+
+    def _on_demo_file(self, name: str = "", index: int = 0,
+                      total: int = 0, **_kw) -> None:
+        import math as _m
+        angle = _m.pi * 2 * (index / max(total, 1)) - _m.pi / 2
+        self._demo_vs.files.append(
+            FileParticle(name=name, appear_time=time.time() - self.t0, angle=angle)
+        )
+        self._demo_vs.file_count = total
+        self._request_active(3.0)
+
+    def _on_demo_chunk(self, count: int = 0, total: int = 0, **_kw) -> None:
+        self._demo_vs.chunk_count = count
+        self._demo_vs.chunk_total = total
+
+    def _on_demo_brief_segment(self, index: int = 0, total: int = 0,
+                               text: str = "", **_kw) -> None:
+        self._demo_vs.brief_segment = index
+        self._demo_vs.brief_total = total
+        self._demo_vs.brief_segment_start = time.time() - self.t0
+        self._request_active(80.0)
+
+    def _on_demo_kpi(self, label: str = "", value: str = "",
+                     unit: str = "", duration: float = 5.0, **_kw) -> None:
+        self._demo_vs.active_kpis.append(
+            KPICard(label=label, value=value, unit=unit,
+                    appear_time=time.time() - self.t0, duration=duration)
+        )
+        self._request_active(duration + 1.0)
+
+    def _on_demo_qa_ready(self, **_kw) -> None:
+        self._demo_vs.stage = "QA"
+        self._request_active(2.0)
+
+    def _on_demo_followup(self, **_kw) -> None:
+        self._demo_vs.stage = "FOLLOWUP"
+        self._request_active(2.0)
+
+    def _on_demo_tokens(self, count: int = 0, delta: int = 0,
+                        operation: str = "", **_kw) -> None:
+        self._demo_vs.tokens_used = count
+        self._demo_vs.token_last_delta = delta
+        self._demo_vs.token_last_op = operation
+        self._demo_vs.token_last_time = time.time() - self.t0
+        self._request_active(2.0)
+
+    def _on_demo_followup_patient(self, name: str = "", age: int = 0,
+                                  risk: str = "", conditions: str = "",
+                                  action: str = "", doctor: str = "",
+                                  specialty: str = "", **_kw) -> None:
+        from gui.demo_renderer import FollowupPatient
+        self._demo_vs.followup_patients.append(
+            FollowupPatient(name=name, age=age, risk=risk,
+                            conditions=conditions, action=action,
+                            doctor=doctor, specialty=specialty,
+                            appear_time=time.time() - self.t0)
+        )
+        self._request_active(12.0)
 
     def show(self):
         if not self._boot_mode:
@@ -285,6 +391,26 @@ class AuraWindow(QWidget):
         self._boot_transitioning = True
         self._boot_crossfade = 0.0
 
+    def _offer_wifi_if_offline(self) -> None:
+        """First-run safety net. If the unit finishes booting with no internet, open the
+        WiFi setup page so a new owner on a new network can connect on-screen instead of
+        being stranded in the boot/voice phase (the ship-to-a-new-network failure). The
+        connectivity probe runs OFF the GUI thread (an 8s nmcli call must never block the
+        UI); it only sets a flag that _tick consumes on the GUI thread."""
+        import threading
+        import subprocess as _sp
+
+        def _check():
+            try:
+                r = _sp.run(["nmcli", "-t", "networking", "connectivity", "check"],
+                            capture_output=True, text=True, timeout=8)
+                if (r.stdout or "").strip().lower() != "full":
+                    self._want_wifi_setup = True
+            except Exception as e:
+                print(f"[window] wifi-offline check failed (non-fatal): {e}")
+
+        threading.Thread(target=_check, daemon=True).start()
+
     # ------------------------------------------------------------------
     # Complication / glyph labels (from registry)
     # ------------------------------------------------------------------
@@ -318,6 +444,22 @@ class AuraWindow(QWidget):
                 self._boot_vis = None
                 bus.off("boot.phase", self._on_boot_phase)
                 print("[window] Boot transition complete")
+                self._offer_wifi_if_offline()   # first-run: strand-proof WiFi setup if no network
+
+        # First-run WiFi setup: the offline probe (bg thread) asked to open it. Done on the
+        # GUI thread here so a shipped unit on an unknown network lands on WiFi setup, not a
+        # dead-end voice/boot screen.
+        if getattr(self, "_want_wifi_setup", False):
+            self._want_wifi_setup = False
+            _settings = registry.get("Settings")
+            if _settings is not None:
+                _settings.settings_page = "wifi"
+            self.focus_comp = "Settings"
+            self.settings_open = True
+            self.set_trans = 1.0
+            self.set_trans_dir = 0
+            self._request_active(2.0)
+            print("[window] No internet at boot → opened WiFi setup")
 
         # In pure boot mode, only update timer for repaint
         if self._boot_mode and not self._boot_transitioning:
@@ -327,6 +469,8 @@ class AuraWindow(QWidget):
         # Detect if we need high frame rate
         needs_active = (
             self.speaking
+            or self.listening
+            or self.thinking
             or self._boot_transitioning
             or self._fade_in_alpha > 0
             or self._vol_num_fade > 0.01
@@ -340,6 +484,7 @@ class AuraWindow(QWidget):
             or self._focus_anim > 0.02
             or self._tour_highlight is not None
             or self._shutdown_overlay.active or self._shutdown_overlay._trans > 0.01
+            or self._demo_active or self._demo_overlay_alpha > 0.01
         )
 
         if needs_active:
@@ -558,15 +703,52 @@ class AuraWindow(QWidget):
             if _hw_angle != 0.0:
                 p.restore()
 
+            if not self._demo_active:
+                self._paint_live_caption(p, W, H, mind)
+
         finally:
             p.end()
+
+    def _paint_live_caption(self, p: QPainter, W: int, H: int, mind: float) -> None:
+        """Show what Whisper just heard, fading out over 4s. Drawn in screen
+        space (after the rotation restore) so it stays readable regardless of
+        watchface orientation."""
+        if not self._live_caption:
+            return
+        age = time.time() - self._live_caption_ts
+        if age > 4.0:
+            return
+        # 1.0 → fully opaque for the first 2.5s, then ramps to 0 by 4s
+        if age < 2.5:
+            alpha = 1.0
+        else:
+            alpha = max(0.0, 1.0 - (age - 2.5) / 1.5)
+
+        font = QFont("Helvetica Neue", max(10, int(mind * 0.024)))
+        font.setLetterSpacing(QFont.AbsoluteSpacing, mind * 0.004)
+        p.setFont(font)
+        # Pill rect near the bottom of the screen, centered
+        text = f"“{self._live_caption}”"
+        fm = p.fontMetrics()
+        tw = min(int(W * 0.85), fm.horizontalAdvance(text) + int(mind * 0.04))
+        th = int(fm.height() * 1.6)
+        rx = (W - tw) / 2
+        ry = H - th - max(8, int(mind * 0.04))
+        p.save()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, int(170 * alpha)))
+        p.drawRoundedRect(int(rx), int(ry), tw, th, th // 2, th // 2)
+        p.setPen(QColor(255, 255, 255, int(230 * alpha)))
+        p.drawText(int(rx), int(ry), tw, th, Qt.AlignCenter, text)
+        p.restore()
 
     def _paint_boot(self, p: QPainter, W: int, H: int,
                     cx: float, cy: float, mind: float, t: float) -> None:
         """Render the falcon boot animation."""
         scheme = self._get_scheme()
         palette = scheme.get("ring_palette", "blue")
-        paint_boot_frame(p, W, H, t, self._boot_vis, palette)
+        paint_boot_frame(p, W, H, t, self._boot_vis, palette,
+                         demo_mode=self.demo_mode)
 
     def _paint_transition(self, p: QPainter, W: int, H: int,
                           cx: float, cy: float, mind: float, t: float) -> None:
@@ -579,7 +761,8 @@ class AuraWindow(QWidget):
             p.setOpacity(1.0 - cf)
             scheme = self._get_scheme()
             palette = scheme.get("ring_palette", "blue")
-            paint_boot_frame(p, W, H, t, self._boot_vis, palette)
+            paint_boot_frame(p, W, H, t, self._boot_vis, palette,
+                             demo_mode=self.demo_mode)
             p.restore()
 
         # Draw normal frame with increasing alpha
@@ -601,13 +784,20 @@ class AuraWindow(QWidget):
         rings_alpha = 1.0 - overlay_trans
 
         # Pre-rotation fill (prevents black corners on non-black schemes)
-        rot_fill = scheme.get("rotation_fill")
-        if rot_fill is not None:
+        if self.demo_mode:
             p.save()
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(*rot_fill))
+            p.setBrush(QColor(0, 0, 0))
             p.drawRect(0, 0, W, H)
             p.restore()
+        else:
+            rot_fill = scheme.get("rotation_fill")
+            if rot_fill is not None:
+                p.save()
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(*rot_fill))
+                p.drawRect(0, 0, W, H)
+                p.restore()
 
         # Global dial rotation wrapper
         p.save()
@@ -615,8 +805,13 @@ class AuraWindow(QWidget):
         p.rotate(self.rs.rot_deg)
         p.translate(-cx, -cy)
 
-        # --- Layer 1: Background (cached dial plate) ---
-        if self._bg is not None:
+        # --- Layer 1: Background ---
+        if self.demo_mode:
+            # Demo mode: pure black background, no dial plate
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0))
+            p.drawRect(0, 0, W, H)
+        elif self._bg is not None:
             if self.muted:
                 bg = self._bg.get_muted(W, H, mind)
             else:
@@ -632,32 +827,53 @@ class AuraWindow(QWidget):
             p.setBrush(QColor(*scheme["bg_fill"]))
             p.drawRect(0, 0, W, H)
 
-        # --- Layer 1b: Subtle shifting nebula ---
-        draw_nebula(p, cx, cy, mind, t, scheme=scheme)
+        if not self.demo_mode:
+            # --- Layer 1b: Subtle shifting nebula ---
+            draw_nebula(p, cx, cy, mind, t, scheme=scheme)
 
-        # --- Layer 2: Celestial starfield ---
-        if self._stars is not None:
-            draw_celestial(p, cx, cy, mind, t, self._stars, scheme=scheme)
+            # --- Layer 2: Celestial starfield ---
+            if self._stars is not None:
+                draw_celestial(p, cx, cy, mind, t, self._stars, scheme=scheme)
 
-        # --- Layer 3: Chapter ticks ---
-        draw_chapter_ticks(p, cx, cy, mind, t, alpha=0.85, scheme=scheme)
+            # --- Layer 3: Chapter ticks ---
+            draw_chapter_ticks(p, cx, cy, mind, t, alpha=0.85, scheme=scheme)
 
         # --- Layer 3b: Perpetual second hand (when enabled) ---
-        from core.state import state as _st
-        if _st.perpetual_enabled:
-            draw_perpetual_hand(p, cx, cy, mind, t, alpha=0.75, scheme=scheme)
+        if not self.demo_mode:
+            from core.state import state as _st
+            if _st.perpetual_enabled:
+                draw_perpetual_hand(p, cx, cy, mind, t, alpha=0.75, scheme=scheme)
 
         # --- Layer 4: Inner rings (hero element) ---
-        glyph_ra = self._glyph_rings_alpha
-        domain_overlay_t = self._max_domain_overlay_trans()
-        combined_rings = rings_alpha * glyph_ra * (1.0 - domain_overlay_t)
-        base_speed = 0.32 if self.speaking else 0.20
+        if self.demo_mode:
+            combined_rings = 1.0  # Full brightness, no overlay dimming
+        else:
+            glyph_ra = self._glyph_rings_alpha
+            domain_overlay_t = self._max_domain_overlay_trans()
+            combined_rings = rings_alpha * glyph_ra * (1.0 - domain_overlay_t)
+        if self.speaking:
+            base_speed = 0.32
+        elif self.thinking:
+            base_speed = 0.45    # fast tight orbits = processing
+        elif self.listening:
+            base_speed = 0.28    # gentle acceleration = I hear you
+        else:
+            base_speed = 0.20    # idle drift
+
+        # Contract rings inward when thinking (processing visual)
+        if self.thinking:
+            loop_scale *= 0.85
 
         # Pulse rings with audio amplitude: modulate scale and speed
         amp = self._amp_decay
         if amp > 0.01:
-            base_speed += amp * 0.15              # faster flow with voice energy
-            loop_scale += amp * 0.18              # rings breathe outward on loud syllables
+            if self.demo_mode:
+                # Demo mode: aggressive vibration — rings dance with the voice
+                base_speed += amp * 0.40
+                loop_scale += amp * 0.45
+            else:
+                base_speed += amp * 0.15              # faster flow with voice energy
+                loop_scale += amp * 0.18              # rings breathe outward on loud syllables
 
         if combined_rings > 0.01 and self._loops is not None:
             draw_rings(
@@ -668,13 +884,30 @@ class AuraWindow(QWidget):
                 scheme=scheme,
             )
 
-        # --- Layer 5: (center ring removed) ---
+        # --- Layer 5: Listening center glow ---
+        if self.listening and not self.speaking:
+            draw_listening_glow(p, cx, cy, mind, t, alpha=combined_rings, scheme=scheme)
 
         # --- Layer 6: Mist / gold dust ---
-        if self._particles is not None:
+        if not self.demo_mode and self._particles is not None:
             draw_mist(p, cx, cy, mind, self._particles, scheme=scheme)
 
-        # --- Layer 7: Domain glyph content (driven by active complication) ---
+        # --- Layer 7: Demo pipeline overlay ---
+        if self._demo_active:
+            self._demo_overlay_alpha = min(1.0, self._demo_overlay_alpha + 0.03)
+            self._demo_vs.active_kpis = [
+                k for k in self._demo_vs.active_kpis
+                if t - k.appear_time < k.duration + 1.5
+            ]
+            paint_demo_overlay(p, cx, cy, mind, t, self._demo_vs,
+                               scheme, self._demo_overlay_alpha)
+        elif self._demo_overlay_alpha > 0:
+            self._demo_overlay_alpha = max(0.0, self._demo_overlay_alpha - 0.03)
+            if self._demo_overlay_alpha > 0.01:
+                paint_demo_overlay(p, cx, cy, mind, t, self._demo_vs,
+                                   scheme, self._demo_overlay_alpha)
+
+        # --- Layer 7b: Domain glyph content (driven by active complication) ---
 
         # --- Layer 8: Domain overlays (Education atom, Medical heart, etc.) ---
         # Suppress when Settings overlay is open (prevents double-display)
@@ -701,11 +934,12 @@ class AuraWindow(QWidget):
             elif comp.overlay_trans > 0.0 and comp.name not in ("Mute", "Volume"):
                 comp.draw_overlay(p, cx, cy, mind, t, comp.overlay_trans)
 
-        # --- Layer 12: Perimeter complications ---
-        self._draw_perimeter_complications(p, cx, cy, mind, t)
+        if not self.demo_mode:
+            # --- Layer 12: Perimeter complications ---
+            self._draw_perimeter_complications(p, cx, cy, mind, t)
 
-        # --- Layer 13: Domain glyphs (between complications) ---
-        self._draw_domain_glyphs(p, cx, cy, mind, t)
+            # --- Layer 13: Domain glyphs (between complications) ---
+            self._draw_domain_glyphs(p, cx, cy, mind, t)
 
         # --- Layer 14: Mute wash ---
         if self.muted:

@@ -19,8 +19,8 @@ RAG_SERVICE_URL = os.environ.get('RAG_SERVICE_URL', 'http://localhost:11435')
 RAG_TIMEOUT = int(os.environ.get('RAG_TIMEOUT', '10'))
 
 # RAG Search Configuration
-RAG_SEARCH_THRESHOLD = float(os.environ.get('RAG_SEARCH_THRESHOLD', '0.30'))  # Similarity threshold (0-1), lower = more results (lowered to 0.30 for better recall)
-RAG_SEARCH_K = int(os.environ.get('RAG_SEARCH_K', '3'))  # Number of results to return (default: 3)
+RAG_SEARCH_THRESHOLD = float(os.environ.get('RAG_SEARCH_THRESHOLD', '0.15'))  # Similarity threshold (0-1), lower = more results (lowered to 0.15 for better recall)
+RAG_SEARCH_K = int(os.environ.get('RAG_SEARCH_K', '5'))  # Number of results to return (default: 5)
 
 class RAGClient:
     """
@@ -40,13 +40,15 @@ class RAGClient:
         - Better for development and systems without GPU
     """
     
-    def __init__(self, use_gpu: bool = None):
+    def __init__(self, use_gpu: bool = None, base_dir: str | None = None):
         """
         Initialize RAG client
-        
+
         Args:
             use_gpu: Force GPU mode (True) or CPU mode (False). If None, uses RAG_MODE env var
+            base_dir: Override base data directory (default: /app/data)
         """
+        self._base_dir = base_dir
         self.use_gpu = (RAG_MODE == 'GPU') if use_gpu is None else use_gpu
         self._cpu_rag = None
         self._mode = "GPU (External RAG Container - HTTP API)" if self.use_gpu else "CPU (Local FAISS - In-Process)"
@@ -86,7 +88,8 @@ class RAGClient:
             logger.info("[RAG Client] 🔧 Initializing CPU RAG system with auto-ingestion...")
             
             # Use all-distilroberta-v1 (benchmarked as best performing model)
-            self._embedding_model = SentenceTransformer('all-distilroberta-v1')
+            # Force CPU — CUDA VRAM is owned by llama.cpp, contention causes hangs
+            self._embedding_model = SentenceTransformer('all-distilroberta-v1', device="cpu")
             self._embedding_dim = 768
             
             # Initialize FAISS CPU index
@@ -115,7 +118,7 @@ class RAGClient:
         print("[RAG Client] 📂 Attempting to load CPU FAISS index from disk...")
         # Use absolute path to match auto-ingest system (/app/data/embeddings)
         # This matches the path used in cpu_faiss_auto_ingest.py
-        index_path = "/app/data/embeddings"
+        index_path = f"{self._base_dir}/embeddings" if self._base_dir else "/app/data/embeddings"
         print(f"[RAG Client] 📂 Index path: {index_path}")
         
         try:
@@ -152,9 +155,9 @@ class RAGClient:
                     self._rebuild_cpu_index()
                     print(f"[RAG Client] ✅ Index built on startup with {len(self._cpu_chunks)} chunks")
                 else:
-                    # Create empty index
+                    # Create empty index (use IndexFlatIP to match _rebuild_cpu_index)
                     import faiss
-                    self._cpu_index = faiss.IndexFlatL2(self._embedding_dim)
+                    self._cpu_index = faiss.IndexFlatIP(self._embedding_dim)
                 
         except Exception as e:
             print(f"[RAG Client] ❌ Failed to load CPU index: {e}")
@@ -173,7 +176,7 @@ class RAGClient:
             
             print("[RAG Client] 🔄 Initializing auto-ingestion system...")
             # Initialize auto-ingestion
-            self._auto_ingest = CPUFAISSAutoIngest()
+            self._auto_ingest = CPUFAISSAutoIngest(base_dir=self._base_dir)
             
             # Load existing embeddings
             print("[RAG Client] 📂 Loading existing embeddings...")
@@ -189,15 +192,20 @@ class RAGClient:
             scan_result = self._auto_ingest.scan_and_process()
             if scan_result['processed'] > 0:
                 print(f"[RAG Client] ✅ Initial scan processed {scan_result['processed']} file(s)")
-                # Reload embeddings after processing
+                # Reload embeddings after processing (scan_and_process saves to disk)
                 self._auto_ingest.load_existing_embeddings()
                 # Update our local references
                 self._cpu_chunks = self._auto_ingest.chunks
                 self._cpu_metadata = self._auto_ingest.metadata
-                # Rebuild index if we have chunks
+                # Load the FAISS index from disk instead of re-encoding everything
                 if self._cpu_chunks and len(self._cpu_chunks) > 0:
-                    print(f"[RAG Client] 🔧 Rebuilding FAISS index with {len(self._cpu_chunks)} chunks...")
-                    self._rebuild_cpu_index()
+                    self._load_cpu_index()
+                    # Only rebuild if disk load failed
+                    if self._cpu_index is None or self._cpu_index.ntotal == 0:
+                        print(f"[RAG Client] 🔧 Rebuilding FAISS index with {len(self._cpu_chunks)} chunks...")
+                        self._rebuild_cpu_index()
+                    else:
+                        print(f"[RAG Client] ✅ Loaded FAISS index from disk: {self._cpu_index.ntotal} vectors")
             else:
                 print(f"[RAG Client] ℹ️ Initial scan: {scan_result['processed']} processed, {scan_result['skipped']} skipped")
             
@@ -328,10 +336,10 @@ class RAGClient:
             # Extract words (3+ characters) that aren't stop words
             query_lower = query.lower()
             words = re.findall(r'\b\w{3,}\b', query_lower)  # Minimum 3 chars to avoid very short words
-        key_terms = [w for w in words if w not in stop_words]
+            key_terms = [w for w in words if w not in stop_words]
             # Sort by length (longest first) - prioritize specific terms
             key_terms = sorted(key_terms, key=len, reverse=True)
-            print(f"[RAG Client] 🔍 Extracted key terms (no names found): {key_terms}")
+            print(f"[RAG Client] Extracted key terms (no names found): {key_terms}")
         
         if not key_terms:
             print(f"[RAG Client] ⚠️ No key terms extracted from query: '{query}'")
@@ -467,7 +475,18 @@ class RAGClient:
         import re
         
         # Extract key terms from query (non-stopwords)
-        stop_words = {'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'is', 'are', 'was', 'were'}
+        stop_words = {'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'is', 'are', 'was', 'were',
+                      # 2026-08-18: question words and pronouns were missing here,
+                      # so 'how are you doing?' kept every chunk containing 'how'
+                      # and fed board-meeting notes in as context. The correct list
+                      # already existed 20 lines below as question_words, used only
+                      # for name extraction.
+                      'who', 'what', 'where', 'when', 'why', 'how', 'which', 'whose', 'whom',
+                      'do', 'does', 'did', 'can', 'could', 'will', 'would', 'should',
+                      'you', 'your', 'yours', 'me', 'my', 'mine', 'we', 'our', 'us',
+                      'it', 'its', 'that', 'this', 'these', 'those', 'they', 'them',
+                      'be', 'been', 'being', 'have', 'has', 'had', 'am', 'doing',
+                      'going', 'just', 'about', 'there', 'here', 'from', 'not', 'got'}
         query_terms = [w.lower() for w in re.findall(r'\b\w+\b', query.lower()) if w not in stop_words and len(w) > 2]
         
         # Extract person names/entities from query (capitalized words, 2+ words)
@@ -612,7 +631,11 @@ class RAGClient:
                             print(f"[RAG Pre-filter] ❌ No name match found for '{query_capitalized_lower[0]}' in '{original_text[:60]}...'")
             
             # If query has names but chunk has no name match, exclude it
-            if query_capitalized_lower and not has_name_match:
+            # EXCEPTION: Never exclude news chunks — they contain current events
+            # where capitalized words are places/topics, not person names
+            _doc_name = result.get('metadata', {}).get('document_name', '')
+            _is_news = _doc_name.startswith('news_')
+            if query_capitalized_lower and not has_name_match and not _is_news:
                 print(f"[RAG Pre-filter] ❌ Excluded (query has names but chunk has no name match): '{original_text[:60]}...'")
                 continue
 
@@ -624,10 +647,19 @@ class RAGClient:
             if query_terms:
                 required_matches = min(
                     len(query_terms),
-                    max(2, math.ceil(len(query_terms) * 0.35))
+                    max(1, math.ceil(len(query_terms) * 0.25))
                 )
             else:
-                required_matches = 0
+                # 2026-08-20: was 0, which made 0 < 0 false and let EVERY chunk
+                # through. Once the stopword list above learned 'how'/'you',
+                # 'how are you doing?' reduces to no terms at all — and the
+                # emptiest possible evidence was scoring as a pass. Measured on
+                # the real corpus: "how's it going?" kept 16/20 chunks before the
+                # stopword fix and 20/20 after it, i.e. the fix made this copy
+                # worse until this line changed. No content terms means nothing
+                # to match on, so nothing qualifies; the empty filtered_results
+                # below then reports it out loud.
+                required_matches = 1
 
             if match_count < required_matches:
                 print(f"[RAG Pre-filter] ❌ Excluded (insufficient term overlap: {match_count}/{required_matches}) '{original_text[:60]}...'")
@@ -1070,13 +1102,13 @@ class RAGClient:
 # Singleton instance
 _rag_client = None
 
-def get_rag_client(use_gpu: bool = None) -> RAGClient:
+def get_rag_client(use_gpu: bool = None, base_dir: str | None = None) -> RAGClient:
     """Get or create RAG client singleton"""
     global _rag_client
     if _rag_client is None:
-        print(f"[RAG Client] 🚀 Initializing RAG client (first call)...")
-        print(f"[RAG Client] 🔧 RAG_MODE={RAG_MODE}, use_gpu={use_gpu}")
-        _rag_client = RAGClient(use_gpu=use_gpu)
-        print(f"[RAG Client] ✅ RAG client initialized: {_rag_client._mode}")
+        print(f"[RAG Client] Initializing RAG client (first call)...")
+        print(f"[RAG Client] RAG_MODE={RAG_MODE}, use_gpu={use_gpu}, base_dir={base_dir}")
+        _rag_client = RAGClient(use_gpu=use_gpu, base_dir=base_dir)
+        print(f"[RAG Client] RAG client initialized: {_rag_client._mode}")
     return _rag_client
 

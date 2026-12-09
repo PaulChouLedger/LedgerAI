@@ -413,6 +413,7 @@ class BootOrchestrator:
         print(f"[boot] Asking: {fname}")
         self._mic.play_prompt(wav)
         self._mic.wait_for_prompt(timeout=12.0)
+        self._mic.drain_echo(1.0)
 
         # Capture response — doubles as voice profile deepening
         audio = self._mic.capture_utterance(
@@ -470,6 +471,53 @@ class BootOrchestrator:
     # Enrollment (lazy init)
     # ------------------------------------------------------------------
 
+    # ------------------------------------------------------------------
+    # Boot intro line — plays during the progress screen
+    # ------------------------------------------------------------------
+
+    def _play_boot_intro(self) -> None:
+        """Speak the fixed intro line while the boot-progress screen is
+        visible. Waits up to 10 s for Piper to warm; if Piper isn't
+        ready by then we silently skip rather than block the rest of
+        boot.
+        """
+        from voice.speaker import _local_tts_ready, _synth_to_file
+
+        deadline = time.time() + 10.0
+        while time.time() < deadline and not _local_tts_ready.is_set():
+            time.sleep(0.2)
+        if not _local_tts_ready.is_set():
+            print("[boot] Piper not ready in 10 s — skipping boot intro line")
+            return
+
+        intro_text = (
+            "Hey, as you know, I'm Aura. Just give me a minute or two "
+            "to set things up and then we can get to work."
+        )
+        intro_wav = "/tmp/aura_boot_intro.wav"
+        try:
+            print(f"[boot] Synthesizing boot-intro: \"{intro_text}\"")
+            _synth_to_file(intro_text, "warm", intro_wav)
+        except Exception as e:
+            print(f"[boot] Boot-intro synth failed: {e}")
+            return
+
+        # Duck music for the line, play it, then bring music back up.
+        try:
+            self._duck_music()
+            from core.config import TTS_VOLUME
+            vol_pct = int(TTS_VOLUME * 100) if TTS_VOLUME <= 2.0 else int(TTS_VOLUME)
+            self._alsa_set_vol(vol_pct)
+            self._mic.play_prompt(intro_wav)
+            self._mic.wait_for_prompt(timeout=15.0)
+            self._unduck_music()
+        except Exception as e:
+            print(f"[boot] Boot-intro playback failed: {e}")
+
+    # ------------------------------------------------------------------
+    # Enrollment (lazy init)
+    # ------------------------------------------------------------------
+
     def _get_enrollment(self):
         if self._enrollment is None:
             try:
@@ -510,9 +558,14 @@ class BootOrchestrator:
         vol_pct = int(TTS_VOLUME * 100) if TTS_VOLUME <= 2.0 else int(TTS_VOLUME)
         self._alsa_set_vol(vol_pct)
 
-        # Play the prompt audio
+        # Play the prompt audio (or skip silently if the prompt has no
+        # wav_file — used by phases that capture voice without speaking
+        # first, like the returning-user identification step).
         wav = prompt.wav_path
-        if os.path.isfile(wav):
+        if not prompt.wav_file:
+            # Silent prompt — go straight to capture.
+            pass
+        elif os.path.isfile(wav):
             print(f"[boot] Playing prompt: {prompt.phase_name} ({os.path.basename(wav)})"
                   f" [{'capture' if needs_capture else 'announce'}]")
             self._mic.play_prompt(wav)
@@ -532,9 +585,8 @@ class BootOrchestrator:
             self._unduck_music()
             return None
 
-        # Brief pause before listening
-        if prompt.pause_after > 0:
-            time.sleep(prompt.pause_after)
+        # Drain mic buffer to flush speaker echo before listening
+        self._mic.drain_echo(max(prompt.pause_after, 1.0))
 
         # Capture user's response (music stays ducked for clear recording)
         audio = self._mic.capture_utterance(
@@ -627,7 +679,8 @@ class BootOrchestrator:
             return None
         try:
             from voice.listener import transcribe
-            text = transcribe(audio, SAMPLE_RATE)
+            result = transcribe(audio, SAMPLE_RATE)
+            text = result[0] if isinstance(result, tuple) else result
             if text:
                 # Clean up — the user probably just said their name
                 text = text.strip().strip(".,!?").strip()
@@ -686,8 +739,7 @@ class BootOrchestrator:
         ("This is Education. Tap it for interactive lessons and learning tools.", "neutral", "Education"),
         ("This is the Mute button. It toggles the microphone, and also stops me mid-sentence.", "soft", "Mute"),
         ("This is your Financial domain. Market data, portfolio tracking, and financial insights.", "neutral", "Financial"),
-        ("This is Aura Concierge, your personal assistant for tasks, reminders, and recommendations.", "warm", "Aura Concierge"),
-        ("And this is Medical. Tap it for health insights, vitals, and clinical guidance.", "warm", "Medical"),
+        ("You also have Aura Concierge and Medical. You can pin them to your dial from Topics Center.", "warm", None),
         ("You can talk to me anytime. Just say what is on your mind, and I will do my best to help.", "playful", None),
     ]
     TOUR_DIR = BOOT_MUSIC_PATH.parent / "boot_prompts" / "tour"
@@ -766,12 +818,34 @@ class BootOrchestrator:
         print("[boot] Orchestrator started")
         memlog.delta("boot orchestrator started")
 
-        # Ensure Docker containers are running
+        # Services started by start_aura.sh (memory only — Whisper+LLM now in-process)
         ensure_containers()
-        memlog.delta("containers ensured")
+        memlog.delta("services checked")
 
         # Set system volume before any audio plays
         self._set_system_volume()
+
+        # ---- Load in-process inference engines (sequential: Whisper first, then LLM) ----
+        # Must be sequential: Whisper (~1GB) must claim GPU memory before LLM (~5GB)
+        # to avoid CUDA OOM from fragmentation on Jetson unified memory.
+        def _load_engines():
+            try:
+                from voice.whisper_engine import whisper_engine
+                whisper_engine.load()
+                self._services_up["whisper"] = True
+                bus.emit("boot.service_up", name="whisper")
+                memlog.delta("whisper loaded (in-process)")
+            except Exception as e:
+                print(f"[boot] Whisper in-process load failed: {e}")
+
+            try:
+                from voice.llm_engine import llm_engine
+                llm_engine.load()
+                memlog.delta("LLM loaded (in-process)")
+            except Exception as e:
+                print(f"[boot] LLM in-process load failed: {e}")
+
+        threading.Thread(target=_load_engines, daemon=True, name="engine-load").start()
 
         # ---- TTS warmup (parallel, non-blocking) ----
         from voice.speaker import warm_local_tts_background
@@ -785,6 +859,14 @@ class BootOrchestrator:
 
         # Start background music
         self._start_music()
+
+        # ── Boot intro line — plays DURING the progress screen ──────
+        # Synthesise the fixed intro the moment Piper is warm, then
+        # duck the music and play it. This way the user hears Aura
+        # introduce herself while the AURAVISION boot loader is still
+        # visible (loading bar still climbing) instead of the line
+        # arriving after the dial has already faded in.
+        self._play_boot_intro()
 
         # ── Voice phase (mic acquired + released here) ──────────────
         try:
@@ -806,8 +888,11 @@ class BootOrchestrator:
         # Close boot mic again — fillers may have reopened it
         self._mic.close()
 
-        # ── Retroactive name transcription (first-boot only) ──────
-        if self._name_audio is not None and self._services_up.get("whisper"):
+        # ── Retroactive name transcription (only if name wasn't resolved during enrollment) ──
+        already_named = (state.active_user_name and
+                         state.active_user_name not in ("User", "friend"))
+        if (self._name_audio is not None and self._services_up.get("whisper")
+                and not already_named):
             self._set_phase(Phase.TRANSCRIBING, 0.95, "Recognizing your name")
             raw_name = self._retroactive_transcribe(self._name_audio)
             if raw_name and self._user_id and enrollment:
@@ -829,34 +914,75 @@ class BootOrchestrator:
             # Fillers during TTS warmup may have reopened mic
             self._mic.close()
 
-        # ── Pre-synthesize welcome greeting ───────────────────────
-        import random as _rnd
+        # ── Choose the post-boot welcome ──────────────────────────
+        # The fixed "I'm Aura, give me a minute" intro already played
+        # during the boot progress screen. THIS line is a separate,
+        # warm greeting that fires the moment the GUI fades in.
+        #
+        # Priority order:
+        #   1. Pick a random pre-baked WAV from the voicelines pool
+        #      (10k+ unique LLM-written + Piper-synthesised lines).
+        #      This is the dominant path -- no live synth, no LLM
+        #      latency, and a different greeting every boot for
+        #      thousands of boots before any line repeats.
+        #   2. Live LLM via conversation_engine.
+        #   3. Curated fallback bank.
         name = state.active_user_name or "friend"
         is_first = self._enrolled_this_boot
-        if is_first:
-            welcome_text = f"Welcome to AuraVision, {name}. I'm so glad you're here."
-        else:
-            _openers = [
-                "Hey there. I'm Aura. Say something, I dare you.",
-                "Oh good, someone's here. I was getting bored talking to myself.",
-                "Hey. I'm Aura. Tell me something interesting or I'm going back to sleep.",
-                "Finally, some company. What's on your mind?",
-                "I'm Aura. I live here now. So what are we talking about?",
-                "Hey. Quick question. If you could only eat one food for the rest of your life, what would it be?",
-                "Oh hey. I'm Aura. Fair warning, I have opinions about everything.",
-                "Alright, I'm awake. Hit me with your best conversation starter.",
-            ]
-            welcome_text = _rnd.choice(_openers)
-        welcome_wav = "/tmp/aura_welcome.wav"
+        has_briefing = state.pending_briefing is not None
+
+        category = (
+            "welcome_briefing" if has_briefing and not is_first
+            else "welcome_returning" if name not in ("User", "friend") and not is_first
+            else "welcome_guest"
+        )
+
+        self._welcome_wav = None
         try:
-            from voice.speaker import _synth_to_file
-            print(f"[boot] Pre-synthesizing welcome: \"{welcome_text}\"")
-            ms = _synth_to_file(welcome_text, "warm", welcome_wav)
-            self._welcome_wav = welcome_wav
-            print(f"[boot] Welcome pre-synthesized: {ms:.0f}ms")
+            from voice.voicelines import random_voiceline, category_size
+            picked = random_voiceline(category)
+            if picked:
+                wav, text, style = picked
+                self._welcome_wav = wav
+                pool = category_size(category)
+                print(f"[boot] Pre-baked welcome [{category}, pool={pool}]: \"{text}\"")
         except Exception as e:
-            print(f"[boot] Welcome pre-synth failed: {e}")
-            self._welcome_wav = None
+            print(f"[boot] voiceline lookup failed: {e}")
+
+        if self._welcome_wav is None:
+            # Fall back to live generation (cold pool or missing manifest).
+            try:
+                from boot.conversation_engine import EnrollmentConversation
+                from voice.llm_engine import llm_engine as _llm_for_welcome
+
+                _wait_deadline = time.time() + 8.0
+                while time.time() < _wait_deadline and not _llm_for_welcome.loaded:
+                    time.sleep(0.2)
+                if _llm_for_welcome.loaded:
+                    print("[boot] LLM ready — post-boot greeting will be LLM-generated")
+                else:
+                    print("[boot] LLM not ready after 8 s — falling back to curated pool")
+
+                _wconvo = EnrollmentConversation(llm=_llm_for_welcome)
+                welcome_text, welcome_style = _wconvo.welcome(
+                    name=name, is_first=is_first, has_briefing=has_briefing,
+                )
+            except Exception as e:
+                print(f"[boot] welcome engine failed (using safe default): {e}")
+                welcome_text = (f"Hey {name}." if name not in ("User", "friend")
+                                else "Hi there.")
+                welcome_style = "warm"
+
+            welcome_wav = "/tmp/aura_welcome.wav"
+            try:
+                from voice.speaker import _synth_to_file
+                print(f"[boot] Pre-synthesizing welcome [{welcome_style}]: \"{welcome_text}\"")
+                ms = _synth_to_file(welcome_text, welcome_style, welcome_wav)
+                self._welcome_wav = welcome_wav
+                print(f"[boot] Welcome pre-synthesized: {ms:.0f}ms")
+            except Exception as e:
+                print(f"[boot] Welcome pre-synth failed: {e}")
+                self._welcome_wav = None
 
         # ── Stop music → complete ─────────────────────────────────
         if self._music_proc and self._music_proc.poll() is None:
@@ -864,7 +990,7 @@ class BootOrchestrator:
             self._stop_music()
 
         self._set_phase(Phase.COMPLETE, 1.0, "Ready")
-        memlog("boot complete (pre-emit)", include_docker=True)
+        memlog("boot complete (pre-emit)")
         bus.emit("boot.complete")
         print(f"[boot] Complete ({self._elapsed():.1f}s)")
 
@@ -903,6 +1029,9 @@ class BootOrchestrator:
             self._use_persisted_user("no_audio_captured")
             return
 
+        dur = len(captured_audio) / SAMPLE_RATE
+        print(f"[boot] [VOICE] Identification capture: {dur:.1f}s")
+
         # Match voice against stored profiles
         try:
             uid, score = enrollment.identify(captured_audio)
@@ -911,16 +1040,219 @@ class BootOrchestrator:
                 state.active_user_id = uid
                 state.active_user_name = name
                 state.boot_enrollment_done = True
+                print(f"[boot] ═══════════════════════════════════════════")
                 print(f"[boot] Identified: {name} (score={score:.3f})")
+                print(f"[boot] ═══════════════════════════════════════════")
                 bus.emit("boot.user_enrolled", user_id=uid, name=name or "User")
                 enrollment.deepen_profile(uid, [captured_audio])
                 return
             else:
                 print(f"[boot] Voice not recognized (best score={score:.3f})")
-                self._use_persisted_user("voice_no_match")
+                # Offer enrollment to the unknown speaker
+                self._enroll_unknown_user(enrollment, captured_audio)
         except Exception as e:
             print(f"[boot] Identification error: {e}")
             self._use_persisted_user("identify_exception")
+
+    # ------------------------------------------------------------------
+    # Mid-life enrollment: unknown voice on a puck that already has profiles
+    # ------------------------------------------------------------------
+
+    def _speak(self, text: str, style: str = "warm") -> None:
+        """Synthesize text with Piper and play it through the boot mic.
+
+        `style` controls Piper voice expressiveness — varies per
+        utterance via the conversation engine so Aura doesn't sound
+        monotone.
+        """
+        from voice.speaker import _synth_to_file
+        tmp_wav = "/tmp/aura_boot_speak.wav"
+        _synth_to_file(text, style, tmp_wav)
+        if os.path.isfile(tmp_wav):
+            self._mic.play_prompt(tmp_wav)
+            self._mic.wait_for_prompt(timeout=15.0)
+
+    def _try_transcribe_name(self, audio: np.ndarray) -> Optional[str]:
+        """Try to transcribe name audio immediately if Whisper is up."""
+        if not self._services_up.get("whisper"):
+            return None
+        return self._retroactive_transcribe(audio)
+
+    def _enroll_unknown_user(self, enrollment, initial_audio: np.ndarray) -> None:
+        """Enroll a new user who doesn't match any existing voice profile.
+
+        Uses boot.conversation_engine.EnrollmentConversation so every
+        enrollment uses different opening lines, questions, reactions,
+        and closings — LLM-driven when the engine is loaded, deeply
+        varied curated banks otherwise. Replaces the old script that
+        always asked the same four questions in the same order.
+        """
+        self._stop_music()
+        print("[boot] ═══════════════════════════════════════════")
+        print("[boot] Unknown voice — starting new-user enrollment")
+        self._set_phase(Phase.GREETING, self._progress_from_time(),
+                        "New user detected")
+
+        # Hook up the conversation engine. llm_engine may not be loaded
+        # yet; the engine's own check (`loaded` attribute) handles that
+        # and falls back to curated banks transparently.
+        try:
+            from boot.conversation_engine import EnrollmentConversation
+            from voice.llm_engine import llm_engine as _llm
+            convo = EnrollmentConversation(llm=_llm)
+        except Exception as e:
+            print(f"[boot] conversation engine init failed (using fallback): {e}")
+            from boot.conversation_engine import EnrollmentConversation
+            convo = EnrollmentConversation(llm=None)
+
+        name = "User"
+        all_voice_samples = [initial_audio]
+        print(f"[boot] [VOICE] Initial capture: {len(initial_audio)/SAMPLE_RATE:.1f}s")
+
+        # ── Step 1: Ask full name ─────────────────────────────────
+        opener_text, opener_style = convo.opener()
+        self._speak(opener_text, opener_style)
+        print(f"[boot] [AURA/{opener_style}] {opener_text}")
+        self._mic.drain_echo(1.5)
+
+        name_audio = self._mic.capture_utterance(
+            max_duration=8.0, wait_timeout=10.0)
+        if name_audio is not None:
+            dur = len(name_audio) / SAMPLE_RATE
+            print(f"[boot] [VOICE] Name response: {dur:.1f}s")
+            self._name_audio = name_audio
+            all_voice_samples.append(name_audio)
+
+            # Try to transcribe name right now
+            transcribed = self._try_transcribe_name(name_audio)
+            if transcribed:
+                name = transcribed
+                print(f"[boot] [TRANSCRIPT] Name heard: '{name}'")
+
+                # ── Step 2: Confirm spelling ──────────────────────
+                confirm_text, confirm_style = convo.name_confirm(name)
+                self._speak(confirm_text, confirm_style)
+                print(f"[boot] [AURA/{confirm_style}] {confirm_text}")
+                self._mic.drain_echo(1.5)
+
+                confirm_audio = self._mic.capture_utterance(
+                    max_duration=8.0, wait_timeout=10.0)
+                if confirm_audio is not None:
+                    dur = len(confirm_audio) / SAMPLE_RATE
+                    print(f"[boot] [VOICE] Spelling confirmation: {dur:.1f}s")
+                    all_voice_samples.append(confirm_audio)
+
+                    # Transcribe spelling confirmation
+                    spelling = self._try_transcribe_name(confirm_audio)
+                    if spelling:
+                        print(f"[boot] [TRANSCRIPT] Spelling response: '{spelling}'")
+                        lower = spelling.lower().strip()
+                        # Check for corrections like "No, it's Bob" or "B-O-B"
+                        for prefix in ("no it's ", "no, it's ", "it's ", "actually it's ",
+                                       "no ", "actually "):
+                            if lower.startswith(prefix):
+                                corrected = spelling[len(prefix):].strip().strip(".,!?")
+                                if corrected:
+                                    name = corrected[0].upper() + corrected[1:] if len(corrected) > 1 else corrected.upper()
+                                    print(f"[boot] [TRANSCRIPT] Name corrected to: '{name}'")
+                                    break
+                        # If they said "yes" / "yeah" / "correct" / "that's right", keep the name
+                        if lower.startswith(("yes", "yeah", "yep", "correct", "that's right", "right")):
+                            print(f"[boot] [TRANSCRIPT] Name confirmed: '{name}'")
+            else:
+                print("[boot] Whisper not ready yet — name will be resolved after services load")
+        else:
+            print("[boot] [VOICE] No name audio captured")
+
+        # ── Step 3: Conversational voice gathering ────────────────
+        # 4-5 questions through the conversation engine — LLM-driven
+        # when loaded, theme-rotating curated bank otherwise. Each
+        # capture also doubles as a voice-print sample.
+        n_voice_questions = 4
+        for qi in range(n_voice_questions):
+            q_text, q_style = convo.next_question(qi, name)
+            max_dur = 12.0 if qi == 0 else 10.0
+            self._speak(q_text, q_style)
+            print(f"[boot] [AURA/{q_style}] {q_text}")
+            self._mic.drain_echo(1.5)
+
+            audio = self._mic.capture_utterance(
+                max_duration=max_dur, wait_timeout=12.0)
+            if audio is not None:
+                dur = len(audio) / SAMPLE_RATE
+                print(f"[boot] [VOICE] Sample {qi+1}: {dur:.1f}s")
+                all_voice_samples.append(audio)
+
+                # Transcribe so the engine can react contextually.
+                transcript = None
+                if self._services_up.get("whisper"):
+                    try:
+                        from voice.listener import transcribe
+                        result = transcribe(audio, SAMPLE_RATE)
+                        transcript = result[0] if isinstance(result, tuple) else result
+                    except Exception:
+                        pass
+                if transcript:
+                    print(f"[boot] [TRANSCRIPT] Response {qi+1}: '{transcript}'")
+
+                if qi < n_voice_questions - 1:
+                    ack_text, ack_style = convo.react(transcript=transcript)
+                    self._speak(ack_text, ack_style)
+                    print(f"[boot] [AURA/{ack_style}] {ack_text}")
+                    self._mic.drain_echo(1.0)
+                else:
+                    convo.react(transcript=transcript)  # update history only
+            else:
+                print(f"[boot] [VOICE] No response to question {qi+1}")
+
+        # ── Step 3b: Retry name transcription if still "User" ─────
+        # Whisper may have hit CUDA OOM during name capture (Piper was
+        # still on GPU).  By now GPU memory has settled — retry.
+        if name == "User" and self._name_audio is not None:
+            retried = self._try_transcribe_name(self._name_audio)
+            if retried:
+                name = retried
+                print(f"[boot] [TRANSCRIPT] Retroactive name transcription: '{name}'")
+
+        # ── Step 4: Enroll ────────────────────────────────────────
+        valid_samples = [s for s in all_voice_samples if s is not None and len(s) > SAMPLE_RATE * 0.5]
+        if not valid_samples:
+            print("[boot] No usable voice samples — cannot enroll")
+            self._use_persisted_user("no_voice_samples")
+            return
+
+        primary = max(valid_samples, key=len)
+        try:
+            self._set_phase(Phase.ENROLLMENT, self._progress_from_time(),
+                            "Creating voice profile")
+            user_id = enrollment.enroll(name=name, audio=primary)
+
+            # Deepen with all remaining samples
+            extras = [s for s in valid_samples if s is not primary]
+            if extras:
+                enrollment.deepen_profile(user_id, extras)
+
+            state.active_user_id = user_id
+            state.active_user_name = name
+            state.boot_enrollment_done = True
+            self._enrolled_this_boot = True
+            self._user_id = user_id
+            print(f"[boot] ═══════════════════════════════════════════")
+            print(f"[boot] New user enrolled: {name} [{user_id}] "
+                  f"({len(valid_samples)} voice samples)")
+            print(f"[boot] ═══════════════════════════════════════════")
+            bus.emit("boot.user_enrolled", user_id=user_id, name=name)
+
+            # Closing — varied "I've got your voice" line from the
+            # conversation engine's CLOSINGS pool.
+            close_text, close_style = convo.closing(name)
+            self._speak(close_text, close_style)
+            print(f"[boot] [AURA/{close_style}] {close_text}")
+        except Exception as e:
+            print(f"[boot] Enrollment failed: {e}")
+            import traceback
+            traceback.print_exc()
+            self._use_persisted_user("enrollment_failed")
 
     def _use_persisted_user(self, reason: str) -> None:
         """Fall back to the last known user from app_settings.json.
@@ -960,12 +1292,12 @@ class BootOrchestrator:
     # ------------------------------------------------------------------
 
     def _boot_first_time(self, enrollment) -> None:
-        """Full enrollment for a brand-new user.
+        """First boot: continuously listen and enroll anyone who speaks.
 
-        Waits for sustained speech before starting prompts — won't wake
-        the house by blasting audio when nobody's in front of the mic.
-        Then: greeting → ask name → voice sample → create profile.
-        Only runs when zero voice profiles exist.
+        No tight capture windows. Sits silently until it hears a voice,
+        then runs the conversational enrollment flow. After enrolling one
+        person, keeps listening for more voices (other family members).
+        Continues until services are ready or skip is requested.
         """
         self._set_phase(Phase.WAITING_MIC, 0.02, "Waiting for microphone")
         mic_ready = self._mic.wait_for_mic()
@@ -975,78 +1307,106 @@ class BootOrchestrator:
             print("[boot] Mic unavailable for enrollment — skipping")
             return
 
-        # ── Wait for a real voice before starting enrollment ──────────
-        # Sit silently until we detect sustained speech (VAD > 0.3 for
-        # at least 0.5s). This prevents the puck from blasting enrollment
-        # prompts into an empty room or waking up sleeping families.
-        # Stop music first so the mic doesn't hear the speaker.
+        # Stop music so the mic doesn't hear the speaker
         self._stop_music()
-        print("[boot] Waiting for someone to approach (silent until voice detected)...")
+        print("[boot] ═══════════════════════════════════════════")
+        print("[boot] First boot — listening for voices to enroll")
+        print("[boot] Will enroll anyone who speaks (no time limit)")
+        print("[boot] ═══════════════════════════════════════════")
         self._set_phase(Phase.WAITING_MIC, 0.05, "Listening for a voice")
-        _voice_detected = False
-        _max_wait = 3600  # wait up to 1 hour
+
+        _enrolled_count = 0
+        _max_wait = 3600  # listen up to 1 hour total
+
         _start = time.time()
         while time.time() - _start < _max_wait and not self._skip.is_set():
+            # Listen for any voice
+            if _enrolled_count == 0:
+                print("[boot] Waiting for someone to speak...")
+            else:
+                print(f"[boot] Listening for another voice ({_enrolled_count} enrolled so far)...")
+
             audio = self._mic.capture_utterance(
-                max_duration=3.0,
-                wait_timeout=30.0,
-                silence_timeout=1.0,
+                max_duration=5.0,
+                wait_timeout=60.0,
+                silence_timeout=1.5,
             )
-            if audio is not None and len(audio) / SAMPLE_RATE >= 0.5:
-                print(f"[boot] Voice detected! ({len(audio)/SAMPLE_RATE:.1f}s) — starting enrollment")
-                _voice_detected = True
-                break
-        if not _voice_detected:
-            print("[boot] No voice detected after wait — skipping enrollment")
-            return
 
-        script = FIRST_BOOT_SCRIPT
-        for prompt in script:
-            if self._skip.is_set():
-                break
+            if audio is None or len(audio) / SAMPLE_RATE < 0.5:
+                continue
 
-            phase_map = {
-                "greeting": Phase.GREETING,
-                "ask_name": Phase.ASK_NAME,
-                "confirm_name": Phase.ASK_NAME,
-                "ask_voice_sample": Phase.ASK_VOICE_SAMPLE,
-                "enrollment_done": Phase.ENROLLMENT,
-                "waiting": Phase.WAITING_SERVICES,
-            }
-            phase = phase_map.get(prompt.phase_name, Phase.GREETING)
-            self._set_phase(phase, self._progress_from_time(), prompt.progress_text)
+            dur = len(audio) / SAMPLE_RATE
+            print(f"[boot] Voice detected! ({dur:.1f}s)")
 
-            audio = self._run_prompt(prompt)
+            # If we already have profiles, check if this voice matches someone enrolled
+            if _enrolled_count > 0:
+                try:
+                    uid, score = enrollment.identify(audio)
+                    if uid:
+                        name = enrollment.get_name(uid)
+                        print(f"[boot] Already enrolled: {name} (score={score:.3f}) — skipping")
+                        if _enrolled_count == 1:
+                            # First person spoke again — we're done, they're alone
+                            self._speak("I already have your voice. Is anyone else here who'd like to introduce themselves?")
+                            print("[boot] [AURA] I already have your voice. Is anyone else here who'd like to introduce themselves?")
+                            self._mic.drain_echo(1.5)
+                            resp = self._mic.capture_utterance(max_duration=8.0, wait_timeout=15.0)
+                            if resp is None:
+                                print("[boot] No response — done enrolling")
+                                break
+                            # Check if the response is a new voice
+                            uid2, score2 = enrollment.identify(resp)
+                            if uid2:
+                                print(f"[boot] Same person again (score={score2:.3f}) — done enrolling")
+                                break
+                            else:
+                                print(f"[boot] New voice detected (score={score2:.3f}) — enrolling")
+                                self._enroll_unknown_user(enrollment, resp)
+                                _enrolled_count += 1
+                                continue
+                        continue
+                except Exception as e:
+                    print(f"[boot] Identification check failed: {e}")
 
-            if prompt.response_type == ResponseType.NAME:
-                self._name_audio = audio
-                if audio is not None:
-                    print(f"[boot] NAME audio captured: {len(audio)/SAMPLE_RATE:.2f}s")
-                else:
-                    print("[boot] NAME prompt: no audio captured")
-            elif prompt.response_type == ResponseType.VOICE_SAMPLE and audio is not None:
-                self._voice_audio = audio
+            # New voice — run conversational enrollment
+            self._enroll_unknown_user(enrollment, audio)
+            _enrolled_count += 1
 
-        # Attempt enrollment with whatever audio we got
-        if self._skip.is_set() or not enrollment:
-            return
+            # After first enrollment, ask if anyone else is around
+            if _enrolled_count >= 1:
+                self._speak("Is there anyone else here who'd like me to learn their voice?")
+                print("[boot] [AURA] Is there anyone else here who'd like me to learn their voice?")
+                self._mic.drain_echo(1.5)
+                next_audio = self._mic.capture_utterance(
+                    max_duration=5.0, wait_timeout=15.0)
+                if next_audio is None:
+                    print("[boot] No response — done enrolling")
+                    break
+                # Check if it's a new voice or same person
+                if enrollment._profiles:
+                    try:
+                        uid, score = enrollment.identify(next_audio)
+                        if uid:
+                            print(f"[boot] Same person responded (score={score:.3f}) — checking response")
+                            # Transcribe to see if they said yes/no
+                            transcript = self._try_transcribe_name(next_audio)
+                            if transcript:
+                                lower = transcript.lower().strip()
+                                print(f"[boot] [TRANSCRIPT] '{transcript}'")
+                                if any(w in lower for w in ('no', 'nope', 'just me', 'only me', 'that\'s it', 'nobody')):
+                                    print("[boot] No more people — done enrolling")
+                                    break
+                            # Keep listening for another person
+                            continue
+                        else:
+                            # New voice! Enroll them
+                            print(f"[boot] New voice! (score={score:.3f})")
+                            self._enroll_unknown_user(enrollment, next_audio)
+                            _enrolled_count += 1
+                            continue
+                    except Exception:
+                        pass
 
-        voice = self._voice_audio if self._voice_audio is not None else self._name_audio
-        if voice is None:
-            print("[boot] No voice audio captured — cannot enroll")
-            return
-
-        try:
-            self._set_phase(Phase.ENROLLMENT, self._progress_from_time(),
-                            "Creating voice profile")
-            self._user_id = enrollment.enroll(name="User", audio=voice)
-            state.active_user_id = self._user_id
-            state.active_user_name = "User"
-            state.boot_enrollment_done = True
-            self._enrolled_this_boot = True
-            bus.emit("boot.user_enrolled", user_id=self._user_id, name="User")
-            print(f"[boot] Enrolled as {self._user_id}")
-            if self._extra_voice_samples:
-                enrollment.deepen_profile(self._user_id, self._extra_voice_samples)
-        except Exception as e:
-            print(f"[boot] Enrollment failed: {e}")
+        print(f"[boot] ═══════════════════════════════════════════")
+        print(f"[boot] First boot enrollment complete: {_enrolled_count} people enrolled")
+        print(f"[boot] ═══════════════════════════════════════════")

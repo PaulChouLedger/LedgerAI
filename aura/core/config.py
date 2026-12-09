@@ -48,10 +48,10 @@ FRAME_MS         = 30
 SAMPLE_WIDTH      = 2       # bytes (s16le)
 VAD_MODE         = 2
 MAX_RECORD_S     = 10
-END_SILENCE_MS   = 650
-MAX_SILENCE_MS   = 900
+END_SILENCE_MS   = 400
+MAX_SILENCE_MS   = 600
 IDLE_BACKOFF_S   = 0.01     # prevents busy-loop when audio stalls
-MIC_GAIN         = float(os.environ.get("AURA_MIC_GAIN", "5.0"))  # digital gain on captured audio (XVF3800 AGC handles most amplification)
+MIC_GAIN         = float(os.environ.get("AURA_MIC_GAIN", "3.0"))  # digital gain on captured audio (XVF3800 AGC handles most amplification)
 
 # Derived
 BYTES_PER_FRAME  = int(SAMPLE_RATE * (FRAME_MS / 1000.0) * SAMPLE_WIDTH)
@@ -71,16 +71,16 @@ WHISPER_BEST_OF    = int(os.environ.get("AURA_WHISPER_BEST_OF", "2"))
 # ---------------------------------------------------------------------------
 TTS_DEVICE   = os.environ.get("AURA_TTS_DEVICE", "cuda")
 TTS_OUT_WAV  = Path("/tmp/aura_tts.wav")
-TTS_VOLUME   = float(os.environ.get("TTS_VOLUME", "0.78"))   # ALSA volume (0.78 = 78%)
-TTS_GAIN     = float(os.environ.get("TTS_GAIN", "3.6"))     # digital gain applied to audio before playback
+TTS_VOLUME   = float(os.environ.get("TTS_VOLUME", "0.75"))   # ALSA volume (0.75 = 75%)
+TTS_GAIN     = float(os.environ.get("TTS_GAIN", "4.7"))     # digital gain applied to audio before playback
 TTS_STEPS    = int(os.environ.get("AURA_TTS_STEPS", "50"))    # 50 ≈ 25s on Jetson
 
 # Piper TTS (VITS-based, ~63MB ONNX, <1s synthesis on CPU)
-PIPER_MODEL_PATH   = WORKSPACE_ROOT / "voices" / "aura_olga_2249.onnx"
+PIPER_MODEL_PATH   = WORKSPACE_ROOT / "voices" / "aura_olga_29999.onnx"
 PIPER_SAMPLE_RATE  = 22050
-PIPER_LENGTH_SCALE = float(os.environ.get("AURA_PIPER_LENGTH_SCALE", "1.21"))
-PIPER_NOISE_SCALE  = float(os.environ.get("AURA_PIPER_NOISE_SCALE", "0.667"))
-PIPER_NOISE_W      = float(os.environ.get("AURA_PIPER_NOISE_W", "0.8"))
+PIPER_LENGTH_SCALE = float(os.environ.get("AURA_PIPER_LENGTH_SCALE", "1.20"))
+PIPER_NOISE_SCALE  = float(os.environ.get("AURA_PIPER_NOISE_SCALE", "0.85"))
+PIPER_NOISE_W      = float(os.environ.get("AURA_PIPER_NOISE_W", "0.9"))
 
 # ---------------------------------------------------------------------------
 # Container endpoints
@@ -178,6 +178,73 @@ COLOR_SCHEMES = {
         # Speaking highlights
         "speak_hi":      (248, 200, 190),
     },
+    "rose_quartz": {
+        # Background — warm rose-pink, visible not black
+        "bg_base":       (62, 38, 52),
+        "bg_fill":       (72, 42, 60),
+        "bg_style":      "radial",
+        "bg_emboss":     (80, 50, 68),
+        "bg_thread":     (230, 210, 225),
+        "bg_thread_strong": (240, 220, 235),
+        "stylesheet_bg": "#482a3c",
+        "fade_overlay":  (72, 42, 60),
+        "rotation_fill": (72, 42, 60),
+        # Stars — warm pink-white
+        "star_white":    (240, 215, 235),
+        "star_gold":     (225, 195, 220),
+        # Nebula — rose quartz pink, bright and pronounced
+        "nebula_core":   (200, 140, 180),
+        "nebula_mid":    (160, 95, 135),
+        "nebula_deep":   (100, 55, 82),
+        "nebula_edge":   (72, 42, 60),
+        "nebula_bright": (225, 180, 210),
+        # Mist
+        "mist_color":    (210, 180, 200),
+        # Ticks / center ring — rose quartz pink (200,200,230 tinted warmer)
+        "tick_color":    (220, 195, 225),
+        "ring_main":     (200, 170, 205),
+        "ring_hi":       (235, 215, 240),
+        # Bezel
+        "bezel_hi":      (225, 205, 230),
+        # Ring palette
+        "ring_palette":  "pink",
+        # Speaking highlights
+        "speak_hi":      (230, 205, 230),
+    },
+    "steel": {
+        # Flagship enclosure: true gunmetal gray, near-neutral
+        # Background — deep neutral charcoal
+        "bg_base":       (20, 20, 22),
+        "bg_fill":       (14, 14, 15),
+        "bg_style":      "lacquer",
+        "bg_emboss":     (26, 27, 28),
+        "bg_thread":     (188, 190, 194),       # pure silver threads
+        "bg_thread_strong": (210, 212, 215),
+        "stylesheet_bg": "black",
+        "fade_overlay":  (0, 0, 0),
+        "rotation_fill": None,
+        # Stars — warm silver
+        "star_white":    (215, 215, 218),
+        "star_gold":     (182, 182, 186),
+        # Nebula — true gray, barely any blue
+        "nebula_core":   (82, 84, 90),
+        "nebula_mid":    (56, 57, 62),
+        "nebula_deep":   (34, 34, 37),
+        "nebula_edge":   (20, 20, 22),
+        "nebula_bright": (132, 134, 142),
+        # Mist — neutral gray
+        "mist_color":    (150, 152, 158),
+        # Ticks / center ring — bright silver
+        "tick_color":    (192, 194, 200),
+        "ring_main":     (140, 142, 150),
+        "ring_hi":       (210, 212, 218),
+        # Bezel — polished silver
+        "bezel_hi":      (198, 200, 206),
+        # Ring palette
+        "ring_palette":  "steel",
+        # Speaking highlights — silver flash
+        "speak_hi":      (196, 198, 206),
+    },
 }
 
 DEFAULT_COLOR_SCHEME = os.environ.get("AURA_COLOR_SCHEME", "rafael")
@@ -234,3 +301,30 @@ FARSIGHT_URL = os.environ.get("AURA_FARSIGHT_URL", "http://100.76.191.92:11435")
 
 # Farsight TTS: pre-synthesize briefing audio on remote GPU for higher quality
 FARSIGHT_TTS_STEPS = int(os.environ.get("AURA_FARSIGHT_TTS_STEPS", "200"))  # diffusion steps
+
+# ---------------------------------------------------------------------------
+# Presence (proactive voice initiation)
+# ---------------------------------------------------------------------------
+PRESENCE_RMS_QUIET          = 0.003
+PRESENCE_RMS_ACTIVE         = 0.008
+PRESENCE_WINDOW_SIZE        = 12       # 12 samples × 5s = 60s sliding window
+PRESENCE_MIN_SILENCE_S      = 1800     # 30 min quiet before greeting triggers
+PRESENCE_GREETING_COOLDOWN  = 7200     # 2 hours between greetings
+MORNING_BRIEFING_HOUR_MIN   = 6
+MORNING_BRIEFING_HOUR_MAX   = 11
+IDLE_COMMENT_COOLDOWN_S     = 2700     # 45 min between idle comments
+IDLE_COMMENT_MIN_SILENCE_S  = 900      # 15 min silence before idle comment
+IDLE_COMMENT_MAX_SILENCE_S  = 1800     # 30 min max (user may have left)
+IDLE_SESSION_WINDOW_S       = 7200     # 2 hours — user spoke within this window
+TELEGRAM_ALERT_COOLDOWN_S   = 1800     # 30 min between alerts
+TELEGRAM_ALERT_MAX_HOUR     = 2        # max 2 alerts per hour
+PROACTIVE_DAILY_BUDGET      = 4        # max unprompted utterances per day
+
+# ---------------------------------------------------------------------------
+# Household engagement
+# ---------------------------------------------------------------------------
+HOUSEHOLD_PROFILES_FILE         = DATA_DIR / "household_profiles.json"
+HOUSEHOLD_IDENTIFY_COOLDOWN     = 30      # seconds between re-identifying same voice
+HOUSEHOLD_UNKNOWN_GREET_COOLDOWN = 300    # 5 min between greeting unknown visitors
+HOUSEHOLD_CONVERSATION_MODE_S   = 30      # seconds to bypass wake word after proactive speech
+HOUSEHOLD_GREETING_COOLDOWN     = 1800    # 30 min before re-greeting same known user

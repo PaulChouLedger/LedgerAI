@@ -23,8 +23,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import config as _cfg
 from config import (
-    BOT_USERNAME,
     GROUP_MAX_PER_HOUR,
     CALLBACK_SCORE_BOOST,
     DATA_DIR,
@@ -32,6 +32,7 @@ from config import (
 from context import context_buffer, Message
 from onboarding import should_override_decision, get_warmth_dampening
 from reputation import reputation_tracker
+from network_expansion import network_expansion
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +56,78 @@ _UNICODE_NORMALIZE = str.maketrans({
     "\u0443": "y",                 # Cyrillic у (looks like y)
 })
 
+# ---------------------------------------------------------------------------
+# Project questions — the owner shouldn't have to field these
+# ---------------------------------------------------------------------------
+# (owner, 2026-09-03: "make her defend these questions in area31 with her
+# RAG context... i just don't have time to deal with these questions
+# anymore"). Two shapes count: a question that names the project, or one
+# of the canonical what-is-this / why-different questions which, in a
+# project group, can only be about the project. Anything that says "aura"
+# is already a hard-rule mention and never reaches this list.
+PROJECT_Q_PATTERNS = [
+    # anchored: names the project and asks something
+    r"(?:ledger\s*ai|\$\s*ledger|\bledger\b|aura\s?vision"
+    r"|the\s+(?:puck|project|token|device))"
+    r"[^.!?]{0,80}\?",
+    # canonical unanchored questions
+    r"how\s+(?:is|are)\s+(?:this|it|that|you\s+guys|y'?all)\s+(?:any\s+)?different",
+    r"why\s+not\s+just\s+use\s+(?:chat\s*gpt|gpt|openai|claude|gemini|grok|alexa|siri)",
+    r"what(?:'s|\s+is)\s+the\s+(?:point|use\s*case|utility|difference|moat|edge)",
+    r"what\s+(?:does|do)\s+(?:this|it|the\s+project|the\s+token)\s+(?:actually\s+|even\s+)?do",
+    r"is\s+(?:my|our|the)\s+data\s+(?:safe|private|secure)",
+    r"where\s+(?:does|do|is)\s+(?:my|our|the)\s+data\s+(?:go|end\s+up|live|stored)",
+    r"why\s+(?:do\s+(?:we|you)\s+need|use)\s+(?:a\s+)?(?:token|blockchain|crypto)",
+    r"how\s+does\s+(?:it|this|the\s+puck|the\s+ai|the\s+device)\s+work",
+    r"what\s+makes\s+(?:this|it|you)\s+(?:different|special|unique|better)",
+    r"what\s+are\s+you\s+(?:guys\s+)?(?:building|working\s+on|making)",
+    r"\bon.?device\s+ai\b",
+    r"\broad\s*map\b",
+]
+_PROJECT_Q_RE = [re.compile(p, re.IGNORECASE) for p in PROJECT_Q_PATTERNS]
+
+# ---------------------------------------------------------------------------
+# AAA — "Ask Aura Anything" event mode
+# ---------------------------------------------------------------------------
+# (owner, 2026-09-04: "i'm going to launch AAA in Area31, ask aura
+# anything. she needs to respond to any user question.")
+# While a chat is in AAA mode, ANY question in it is answered — no
+# cooldowns, no hourly cap. Toggled by `aaa_mode.py on|off`, which writes
+# the file below; it is re-read on mtime change so toggling needs no
+# restart. An event switch, not a personality change: the file off means
+# every rule above applies exactly as before.
+AAA_FILE = DATA_DIR / "telegram" / "aaa_mode.json"
+
+_aaa_cache: dict = {"mtime": -1.0, "chats": {}}
+
+_QUESTION_RE = re.compile(
+    r"\?\s*$"
+    r"|^(?:what|how|why|when|where|who|which|can|could|does|do|did|is|are"
+    r"|will|would|should|has|have|any\s+chance|wen)\b",
+    re.IGNORECASE)
+
+
+def aaa_active(chat_id: int) -> bool:
+    """True while the chat is in an AAA event window."""
+    try:
+        mt = AAA_FILE.stat().st_mtime
+    except OSError:
+        return False
+    if mt != _aaa_cache["mtime"]:
+        try:
+            _aaa_cache["chats"] = json.loads(AAA_FILE.read_text())
+            _aaa_cache["mtime"] = mt
+        except (OSError, ValueError):
+            return False
+    entry = _aaa_cache["chats"].get(str(chat_id))
+    if not entry:
+        return False
+    until = entry.get("until")
+    if until and time.time() > float(until):
+        return False
+    return bool(entry.get("on"))
+
+
 # Negative feedback phrases — instant temperature drop
 NEGATIVE_PHRASES = [
     r"\bshut\s*up\b", r"\bstfu\b", r"\bstop\s+talk", r"\bquiet\b",
@@ -77,7 +150,7 @@ _TEMP_FILE = DATA_DIR / "engagement_temp.json"
 _temperatures: dict[str, dict] = {}
 
 # Temperature bounds
-TEMP_DEFAULT = 0.5
+TEMP_DEFAULT = 0.6
 TEMP_MIN = 0.05
 TEMP_MAX = 0.95
 TEMP_FLOOR_AFTER_NEGATIVE = 0.10  # hard floor after "shut up" etc.
@@ -87,11 +160,11 @@ OUTCOME_WINDOW_MSGS = 5   # check next 5 messages after Aura speaks
 OUTCOME_WINDOW_SECS = 120  # or 2 minutes, whichever comes first
 
 # Temperature adjustments per outcome
-TEMP_REPLY_BOOST = 0.08       # someone replied to Aura
-TEMP_CONTINUATION_BOOST = 0.04  # conversation continued on Aura's topic
-TEMP_QUESTION_BOOST = 0.06    # someone asked Aura a follow-up
-TEMP_IGNORED_PENALTY = -0.06  # Aura's message was completely ignored
-TEMP_SILENCE_PENALTY = -0.10  # conversation died after Aura spoke
+TEMP_REPLY_BOOST = 0.10       # someone replied to Aura
+TEMP_CONTINUATION_BOOST = 0.06  # conversation continued on Aura's topic
+TEMP_QUESTION_BOOST = 0.08    # someone asked Aura a follow-up
+TEMP_IGNORED_PENALTY = -0.04  # Aura's message was completely ignored
+TEMP_SILENCE_PENALTY = -0.07  # conversation died after Aura spoke
 TEMP_NEGATIVE_PENALTY = -0.25  # someone told Aura to shut up
 TEMP_DECAY_RATE = 0.005       # per-hour drift toward 0.5 (self-correcting)
 
@@ -283,7 +356,7 @@ def should_respond(
         is_hard_rule = True
 
     # HARD RULE: Always respond to direct @mention or name mention
-    bot_user = BOT_USERNAME.lower() if BOT_USERNAME else ""
+    bot_user = _cfg.BOT_USERNAME.lower() if _cfg.BOT_USERNAME else ""
     mentioned = any(re.search(p, text_lower) for p in MENTION_PATTERNS)
     if bot_user and f"@{bot_user}" in text_lower:
         mentioned = True
@@ -297,6 +370,14 @@ def should_respond(
         reason = "reply to Aura" if is_reply_to_bot else "direct mention"
         log.info("HARD RULE %d: %s — responding unconditionally", chat_id, reason)
         return Decision(True, 1.0, f"{reason} (inviolable)")
+
+    # ── AAA event: any question in an AAA chat is answered ───────────
+    # Sits above the hourly limit and negative-feedback gates on purpose:
+    # during an "ask aura anything" event, "why is this project trash?"
+    # is a question she takes, not feedback she retreats from.
+    if aaa_active(chat_id) and _QUESTION_RE.search(text_lower.strip()):
+        log.info("AAA MODE %d: question — responding", chat_id)
+        return Decision(True, 0.95, "AAA event question")
 
     # Hourly rate limit — only applies to non-hard-rule (organic) responses
     now = time.time()
@@ -324,6 +405,31 @@ def should_respond(
     state = _get_temp(chat_id)
     temperature = state["temperature"]
     score = 0.0
+
+    # --- Price FUD / low-effort panic — always engage ---
+    _FUD_PATTERNS = [
+        r"^\s*help\s*[!.]*\s*$",           # just "help!" by itself
+        r"\bwen\s*(pump|moon|lambo)\b",
+        r"\bwhy.*(down|dump|drop|crash|red)\b",
+        r"\b(is\s+this|project\s+is|this.{0,10})\s*(dead|rug|over)\b",
+        r"\b(do\s+something|team\s+do)\b",
+        r"\brugg?ed\b",
+        r"\bprice\s*\?\s*$",
+        r"\bpump\s+(it|when|wen)\b",
+        r"\bnobody.*(talks?|cares?|here)\b",
+        r"\b(scam|exit\s*scam|ponzi)\b",
+        r"\bsell|selling|sold|dump(ing|ed)?\b",
+        r"\bwhere.*(team|dev|update)\b",
+        r"\b(losing|lost)\s*(money|everything|hope)\b",
+    ]
+    if any(re.search(p, text_lower) for p in _FUD_PATTERNS):
+        score += 0.80
+        reasons.append("price FUD / low-effort panic")
+
+    # --- Project questions — engage even unaddressed (see PROJECT_Q_PATTERNS) ---
+    elif any(p.search(text_lower) for p in _PROJECT_Q_RE):
+        score += 0.75
+        reasons.append("project question")
 
     # --- Conversational context signals ---
 
@@ -383,17 +489,21 @@ def should_respond(
         msgs_since = context_buffer.messages_since_last_bot(chat_id)
         last_bot_age = context_buffer.last_bot_message_age(chat_id)
 
+        # Skip cooldown penalties for groups where Aura barely has a foothold
+        _total_resp = reputation_tracker.get_total_responses(chat_id)
+        _skip_cooldown = _total_resp < 15
+
         # Message cooldown — scales with temperature
         # High temp = shorter cooldown (people want her), low temp = longer
         effective_cooldown_msgs = max(2, int(8 * (1.0 - temperature)))
-        if msgs_since < effective_cooldown_msgs:
+        if not _skip_cooldown and msgs_since < effective_cooldown_msgs:
             penalty = -0.3 * (1.0 - temperature)
             score += penalty
             reasons.append(f"msg cooldown ({msgs_since}/{effective_cooldown_msgs})")
 
         # Time cooldown — also scales with temperature
         effective_cooldown_secs = max(15, int(90 * (1.0 - temperature)))
-        if last_bot_age is not None and last_bot_age < effective_cooldown_secs:
+        if not _skip_cooldown and last_bot_age is not None and last_bot_age < effective_cooldown_secs:
             penalty = -0.3 * (1.0 - temperature)
             score += penalty
             reasons.append(f"time cooldown ({last_bot_age:.0f}s/{effective_cooldown_secs}s)")
@@ -408,6 +518,11 @@ def should_respond(
     if has_callback:
         score += CALLBACK_SCORE_BOOST
         reasons.append("callback available")
+
+    # Expansion target boost — engage more with users in the cultivation pipeline
+    if network_expansion.is_active_target(message.user_id):
+        score += 0.25
+        reasons.append("expansion target")
 
     # --- Apply temperature as threshold modifier ---
 
@@ -427,7 +542,8 @@ def should_respond(
     warmth = reputation_tracker.get_warmth_level(chat_id)
     total_responses = reputation_tracker.get_total_responses(chat_id)
     if warmth in ("new", "warming") and total_responses < 15:
-        threshold = max(0.10, threshold * 0.5)  # halve the threshold
+        threshold = 0.10  # very low bar — she needs to establish herself
+        score = max(score, 0.15)  # floor — always have a fighting chance
         reasons.append("low-response aggressive")
 
     # Onboarding dampening — gradual phase raises threshold

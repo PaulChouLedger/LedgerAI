@@ -605,6 +605,38 @@ def draw_perpetual_hand(
 
 
 # ---------------------------------------------------------------------------
+# Listening center glow
+# ---------------------------------------------------------------------------
+
+def draw_listening_glow(
+    p: QPainter, cx: float, cy: float, mind: float, t: float,
+    alpha: float = 1.0,
+    scheme: Optional[dict] = None,
+) -> None:
+    """Subtle radial pulse at center when listening — visual 'I hear you'."""
+    alpha = clamp(alpha, 0.0, 1.0)
+    if alpha <= 0.0:
+        return
+
+    speak_hi = scheme["speak_hi"] if scheme else (190, 218, 248)
+
+    # 3 Hz pulse
+    pulse = 0.5 + 0.5 * math.sin(t * 3.0 * 2.0 * math.pi)
+    glow_alpha = int(35 * alpha * (0.4 + 0.6 * pulse))
+    radius = mind * 0.12
+
+    grad = QRadialGradient(QPointF(cx, cy), radius)
+    grad.setColorAt(0.0, QColor(*speak_hi, glow_alpha))
+    grad.setColorAt(1.0, QColor(*speak_hi, 0))
+
+    p.save()
+    p.setPen(Qt.NoPen)
+    p.setBrush(QBrush(grad))
+    p.drawEllipse(QPointF(cx, cy), radius, radius)
+    p.restore()
+
+
+# ---------------------------------------------------------------------------
 # Center encircling ring
 # ---------------------------------------------------------------------------
 
@@ -835,7 +867,39 @@ def _ring_color(
                      (1.0, (72, 15, 15))]),
     ]
 
-    PLANETS = RED_PLANETS if palette == "red" else BLUE_PLANETS
+    PINK_PLANETS = [
+        ("Rose",    [(0.0, (68, 28, 52)), (0.5, (195, 110, 155)), (1.0, (55, 22, 42))]),
+        ("Blush",   [(0.0, (85, 35, 60)), (0.4, (215, 140, 175)), (0.7, (235, 180, 210)),
+                     (1.0, (85, 35, 60))]),
+        ("Quartz",  [(0.0, (48, 18, 38)),  (0.35, (165, 85, 130)), (0.65, (200, 140, 175)),
+                     (0.85, (225, 180, 205)), (1.0, (48, 18, 38))]),
+        ("Mauve",   [(0.0, (55, 25, 45)), (0.3, (155, 90, 130)), (0.6, (195, 145, 175)),
+                     (0.85, (165, 105, 140)), (1.0, (55, 25, 45))]),
+        ("Orchid",  [(0.0, (62, 22, 52)), (0.4, (185, 95, 155)), (0.7, (220, 145, 190)),
+                     (1.0, (62, 22, 52))]),
+    ]
+
+    # Steel palette — true gunmetal gray, near-neutral
+    STEEL_PLANETS = [
+        ("Gunmetal",  [(0.0, (24, 24, 27)),  (0.5, (82, 84, 90)),   (1.0, (20, 20, 22))]),
+        ("Titanium",  [(0.0, (36, 37, 40)),  (0.4, (112, 114, 122)),(0.7, (162, 164, 172)),
+                       (1.0, (36, 37, 40))]),
+        ("Graphite",  [(0.0, (18, 18, 20)),  (0.35, (60, 62, 68)),  (0.65, (100, 102, 112)),
+                       (0.85, (132, 134, 142)), (1.0, (18, 18, 20))]),
+        ("Platinum",  [(0.0, (46, 47, 50)),  (0.3, (124, 126, 134)),(0.6, (175, 176, 184)),
+                       (0.85, (140, 142, 150)), (1.0, (46, 47, 50))]),
+        ("Brushed",   [(0.0, (28, 28, 32)),  (0.4, (86, 88, 96)),   (0.7, (122, 124, 134)),
+                       (1.0, (28, 28, 32))]),
+    ]
+
+    if palette == "red":
+        PLANETS = RED_PLANETS
+    elif palette == "pink":
+        PLANETS = PINK_PLANETS
+    elif palette == "steel":
+        PLANETS = STEEL_PLANETS
+    else:
+        PLANETS = BLUE_PLANETS
 
     PLANET_DUR = 16.0
     FADE = 4.0
