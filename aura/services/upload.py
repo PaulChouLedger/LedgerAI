@@ -1,24 +1,60 @@
 """
-services.upload -- HTTP file upload → RAG ingestion.
+services.upload -- password-protected page for sending documents to the puck.
 
-Lightweight upload server on port 8080. Drop files from any browser,
-they land in data/input/ and the RAG watchdog auto-ingests them.
+A browser on the same network opens http://<puck>:8080, gives the device's
+password and drops files. Each file is saved to data/input/, where the ingest
+service (aura-ingest) picks it up.
 
-No dependencies beyond stdlib. Runs in a daemon thread.
+The password belongs to the device. It is made the first time the app starts
+and kept in data/upload_password.txt, readable by the app's account only. It
+is never in git and never printed in the log. To read it from the Mac:
+
+    ops/run_remote.sh 'cat data/upload_password.txt'
+
+To choose your own, write it to that file and restart the app. The browser
+also asks for a user name; any name is accepted.
+
+The page is plain HTTP, so the password and the files cross the local network
+unencrypted. Standard library only. Runs in a daemon thread.
 """
 
 from __future__ import annotations
 
-import cgi
+import base64
+import hmac
+import json
 import os
+import secrets
+import socketserver
+import tempfile
 import threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
+import time
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from core.config import WORKSPACE_ROOT
+from core.config import DATA_DIR
 
-INPUT_DIR = WORKSPACE_ROOT / "data" / "input"
 PORT = 8080
+INPUT_DIR = DATA_DIR / "input"
+PASSWORD_FILE = DATA_DIR / "upload_password.txt"
+
+# The file types the ingest service reads (rag/cpu_faiss_auto_ingest.py).
+# The page shows this list and the size limit below.
+ALLOWED_SUFFIXES = {".pdf", ".txt", ".md", ".docx", ".xlsx", ".xls"}
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+MAX_NAME_BYTES = 255            # the file system's limit
+MIN_PASSWORD_LENGTH = 8
+FAILED_LOGIN_DELAY_S = 1.0      # slows down guessing
+REQUEST_TIMEOUT_S = 60          # a stalled connection is dropped after this
+COPY_CHUNK_BYTES = 1024 * 1024
+
+# A generated password: four groups of four, without the look-alikes l/1, o/0, i.
+PASSWORD_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+PASSWORD_GROUPS = 4
+PASSWORD_GROUP_LENGTH = 4
+
+TEMP_PREFIX = ".upload-"        # unfinished uploads, in data/ next to input/
 
 _UPLOAD_HTML = """\
 <!DOCTYPE html>
@@ -56,15 +92,17 @@ _UPLOAD_HTML = """\
 <body>
 <div class="drop" id="drop">
   <h1>Drop files for Aura</h1>
-  <p>pdf, txt, md, docx, xlsx</p>
+  <p>__TYPES_SHOWN__</p>
   <div class="status" id="status"></div>
 </div>
 <input type="file" id="file" multiple
-       accept=".pdf,.txt,.md,.docx,.xlsx,.xls">
+       accept="__TYPES_ACCEPTED__">
 <script>
 const drop = document.getElementById('drop');
 const file = document.getElementById('file');
 const status = document.getElementById('status');
+const TYPES = '__TYPES_ACCEPTED__'.split(',');
+const MAX_BYTES = __MAX_BYTES__;
 
 drop.addEventListener('click', () => file.click());
 drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
@@ -75,25 +113,30 @@ drop.addEventListener('drop', e => {
 });
 file.addEventListener('change', () => upload(file.files));
 
+// One line per file, so an error is not hidden by the file after it.
 async function upload(files) {
+  status.replaceChildren();
   for (const f of files) {
-    status.textContent = 'Uploading ' + f.name + '...';
-    status.className = 'status';
-    const form = new FormData();
-    form.append('file', f);
+    const line = document.createElement('div');
+    status.appendChild(line);
+    const show = (text, kind) => { line.textContent = text; line.className = kind; };
+    // The puck checks type and size again; checking here gives the reason at once.
+    if (!TYPES.some(t => f.name.toLowerCase().endsWith(t))) {
+      show(f.name + ': file type not accepted', 'err');
+      continue;
+    }
+    if (f.size > MAX_BYTES) {
+      show(f.name + ': larger than ' + (MAX_BYTES / 1048576) + ' MB', 'err');
+      continue;
+    }
+    show('Uploading ' + f.name + '...', '');
     try {
-      const r = await fetch('/upload', { method: 'POST', body: form });
+      const r = await fetch(location.origin + '/upload?name=' + encodeURIComponent(f.name), { method: 'POST', body: f });
       const j = await r.json();
-      if (r.ok) {
-        status.textContent = f.name + ' — ingested';
-        status.className = 'status ok';
-      } else {
-        status.textContent = j.error || 'Upload failed';
-        status.className = 'status err';
-      }
+      if (r.ok) show(f.name + ': received', 'ok');
+      else show(f.name + ': ' + j.error, 'err');
     } catch(e) {
-      status.textContent = 'Connection error';
-      status.className = 'status err';
+      show(f.name + ': connection error', 'err');
     }
   }
 }
@@ -103,65 +146,162 @@ async function upload(files) {
 """
 
 
+def new_password() -> str:
+    groups = ["".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(PASSWORD_GROUP_LENGTH))
+              for _ in range(PASSWORD_GROUPS)]
+    return "-".join(groups)
+
+
+def load_or_create_password(path: Path) -> str:
+    """The device's upload password; made and saved the first time."""
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(new_password() + "\n")
+    password = path.read_text().strip()
+    if len(password) < MIN_PASSWORD_LENGTH:
+        raise ValueError(f"the password in {path} is shorter than {MIN_PASSWORD_LENGTH} characters")
+    return password
+
+
+def name_problem(name: str) -> str | None:
+    """Why a file name is refused, or None if it is acceptable."""
+    if not name or len(name.encode()) > MAX_NAME_BYTES:
+        return "bad file name"
+    if name != os.path.basename(name) or name.startswith("."):
+        return "bad file name"
+    if any(ord(character) < 32 for character in name):
+        return "bad file name"
+    if Path(name).suffix.lower() not in ALLOWED_SUFFIXES:
+        return "file type not accepted"
+    return None
+
+
+class UploadServer(socketserver.ThreadingTCPServer):
+    """Holds what the handler needs. One thread per connection, so a browser's
+    idle connection does not hold up an upload.
+
+    Not http.server.HTTPServer: that looks up the machine's name when it
+    starts, which can take half a minute on a device with no name server.
+    """
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, address: tuple[str, int], password: str, input_dir: Path, temp_dir: Path):
+        super().__init__(address, _Handler)
+        self.password = password
+        self.input_dir = input_dir
+        self.temp_dir = temp_dir
+
+
+def page_html() -> str:
+    types = sorted(ALLOWED_SUFFIXES)
+    return (_UPLOAD_HTML
+            .replace("__TYPES_SHOWN__", ", ".join(suffix[1:] for suffix in types))
+            .replace("__TYPES_ACCEPTED__", ",".join(types))
+            .replace("__MAX_BYTES__", str(MAX_UPLOAD_BYTES)))
+
+
 class _Handler(BaseHTTPRequestHandler):
+    timeout = REQUEST_TIMEOUT_S
+
     def do_GET(self):
+        if not self._authorized():
+            return
+        if urlsplit(self.path).path != "/":
+            self._json(404, {"error": "not found"})
+            return
+        page = page_html().encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(page)))
         self.end_headers()
-        self.wfile.write(_UPLOAD_HTML.encode())
+        self.wfile.write(page)
 
     def do_POST(self):
-        if self.path != "/upload":
+        if not self._authorized():
+            return
+        url = urlsplit(self.path)
+        if url.path != "/upload":
             self._json(404, {"error": "not found"})
             return
 
-        content_type = self.headers.get("Content-Type", "")
-        if "multipart/form-data" not in content_type:
-            self._json(400, {"error": "multipart required"})
+        name = parse_qs(url.query).get("name", [""])[0]
+        problem = name_problem(name)
+        if problem:
+            self._json(400, {"error": problem})
             return
 
-        form = cgi.FieldStorage(
-            fp=self.rfile,
-            headers=self.headers,
-            environ={"REQUEST_METHOD": "POST",
-                     "CONTENT_TYPE": content_type},
-        )
-        item = form["file"]
-        if not item.filename:
-            self._json(400, {"error": "no file"})
+        length_text = self.headers.get("Content-Length", "")
+        if not length_text.isdigit():
+            self._json(411, {"error": "length required"})
+            return
+        length = int(length_text)
+        if length == 0:
+            self._json(400, {"error": "empty file"})
+            return
+        if length > MAX_UPLOAD_BYTES:
+            self._json(413, {"error": f"larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB"})
             return
 
-        # Sanitize filename
-        fname = os.path.basename(item.filename)
-        if not fname:
-            self._json(400, {"error": "bad filename"})
-            return
+        # The body is the file. It is written next to the input folder and
+        # moved in when complete, so the ingest service never sees part of one.
+        descriptor, temp_name = tempfile.mkstemp(prefix=TEMP_PREFIX, dir=self.server.temp_dir)
+        try:
+            with os.fdopen(descriptor, "wb") as out:
+                remaining = length
+                while remaining:
+                    chunk = self.rfile.read(min(COPY_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        raise ConnectionError("the upload stopped before the end of the file")
+                    out.write(chunk)
+                    remaining -= len(chunk)
+            os.replace(temp_name, self.server.input_dir / name)
+        except BaseException:
+            os.unlink(temp_name)
+            raise
+        print(f"[upload] {name} ({length} bytes) → {self.server.input_dir / name}")
+        self._json(200, {"ok": True, "file": name, "bytes": length})
 
-        INPUT_DIR.mkdir(parents=True, exist_ok=True)
-        dest = INPUT_DIR / fname
-        dest.write_bytes(item.file.read())
-        size = dest.stat().st_size
-        print(f"[upload] {fname} ({size} bytes) → {dest}")
-        self._json(200, {"ok": True, "file": fname, "bytes": size})
+    def _authorized(self) -> bool:
+        """True if the request carries the password; otherwise answers 401."""
+        scheme, _, encoded = self.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() == "basic":
+            try:
+                _user, _, given = base64.b64decode(encoded, validate=True).decode("utf-8").partition(":")
+            except ValueError:      # not base64, or not text
+                given = ""
+            if hmac.compare_digest(given.encode(), self.server.password.encode()):
+                return True
+            print(f"[upload] wrong password from {self.client_address[0]}")
+            time.sleep(FAILED_LOGIN_DELAY_S)
+        self._json(401, {"error": "password required"},
+                   {"WWW-Authenticate": 'Basic realm="Aura", charset="UTF-8"'})
+        return False
 
-    def _json(self, code, obj):
-        import json
+    def _json(self, code: int, obj: dict, extra_headers: dict[str, str] | None = None) -> None:
         body = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        for header, value in (extra_headers or {}).items():
+            self.send_header(header, value)
         self.end_headers()
         self.wfile.write(body)
 
     def log_message(self, fmt, *args):
-        # Suppress per-request logging
-        pass
+        """Nothing per request; uploads and wrong passwords are printed above."""
 
 
-def start():
-    """Start upload server in a daemon thread."""
+def start() -> None:
+    """Start the upload server in a daemon thread."""
+    password = load_or_create_password(PASSWORD_FILE)
     INPUT_DIR.mkdir(parents=True, exist_ok=True)
-    server = HTTPServer(("0.0.0.0", PORT), _Handler)
-    t = threading.Thread(target=server.serve_forever, daemon=True, name="upload-http")
-    t.start()
-    print(f"[upload] Listening on port {PORT}")
+    # Parts of uploads that a restart cut short.
+    for leftover in DATA_DIR.glob(TEMP_PREFIX + "*"):
+        leftover.unlink()
+    server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR)
+    threading.Thread(target=server.serve_forever, daemon=True, name="upload-http").start()
+    print(f"[upload] Listening on port {PORT}; the password is in {PASSWORD_FILE}")

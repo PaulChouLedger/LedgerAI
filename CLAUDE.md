@@ -104,6 +104,7 @@ tests/                  # ops/, aura/, setup/: tests that run on a development m
 | Whisper STT (faster-whisper) | **In-process** inside `aura.py` (GPU, int8) | — | No HTTP endpoint |
 | RAG auto-ingest watcher | `aura-ingest.service` (systemd, independent) | — | Watches `data/input/`, embeds new files into `data/embeddings/faiss_index.bin` |
 | BLE GATT server (`ble_server.py`) | On-demand subprocess from watchface AuraConnect page | — | Receives files from Mac AuraConnect app, drops them in `data/input/` for ingest |
+| Upload page (`services/upload.py`) | Thread inside `aura.py` | 8080 | Web page for sending documents from a browser on the same network; needs the device's password; saves to `data/input/` for ingest |
 
 `aura.py` shares the CUDA context across LLM + Whisper (unified memory on Jetson). Nothing on the boot path names an account or a fixed folder. The model file is read from `models/` (`MODELS_DIR` in `core/config.py`), the RAG index and the settings file from the repo's `data/` folder, and `boot/paths.sh` works out the repo folder and the Python environment for the boot script. Everything runs natively — no Docker.
 
@@ -119,6 +120,7 @@ The entry point is `aura/aura.py`. It orchestrates:
 - **`gui/window.py`** — PyQt5 circular GUI with animated states.
 - **`services/household.py`** — Speaker-ID greetings and enrolling new voices mid-conversation. Switched off for the MVP by `HOUSEHOLD_SERVICE_ENABLED` in `core/config.py`. The MVP only speaks when spoken to.
 - **`services/ingest_watcher.py`** — Standalone RAG auto-ingest daemon (run by `aura-ingest.service`, not by `aura.py`).
+- **`services/upload.py`** — The upload page on port 8080 (see "File-transfer" below). Standard library only.
 - **`ble_server.py`** — Standalone BLE GATT server, launched on-demand by the AuraConnect watchface page.
 
 ### LLM and RAG
@@ -159,10 +161,19 @@ Mac AuraConnect app
   → in-process LLM RAG retrieval on next query
 ```
 
+The second way in is the upload page: a browser on the same network opens `http://<puck>:8080`, gives the device's password (any user name) and drops files. It takes the file types the ingest reads, up to 100 MB each, and each file appears in `data/input/` only once it is complete. The password is made the first time the app starts and kept in `data/upload_password.txt` on the board (readable by the app's account only, never in git, never in the log):
+
+```bash
+ops/run_remote.sh 'cat data/upload_password.txt'    # read it; to choose your own, write it to that file and restart aura4.service
+```
+
+The page is plain HTTP: the password and the files cross the local network unencrypted.
+
 ## Configuration Files
 
 - `.env` — for API keys only. The app reads none at present and nothing loads the file, so it is not needed.
 - `data/app_settings.json` — Runtime settings (TTS engine, wake word on/off)
+- `data/upload_password.txt` — The upload page's password, on the board only
 
 ## Key Conventions
 

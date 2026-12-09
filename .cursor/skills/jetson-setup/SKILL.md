@@ -97,6 +97,15 @@ ops/run_remote.sh 'python3 boot/tune_xvf3800.py show'         # reads the settin
 
 If the log says the microphone did not accept its settings, the usual cause is the udev rule: `ls -l /dev/bus/usb/*/*` on the board should show the microphone's device in the `audio` group. `--check` reports whether the rule, the tool and the group membership are in place, and prints a `warn` line when no Seeed device is on USB.
 
+Check the upload page. The app makes the page's password the first time it starts:
+
+```bash
+ops/logs.sh unit aura4.service 200 | grep '\[upload\]'      # "Listening on port 8080", or "upload page NOT started" with the reason
+ops/run_remote.sh 'cat data/upload_password.txt'             # the password; give it to the user, do not paste it into files or commits
+```
+
+Then the user opens `http://<board's address>:8080` in a browser on the same network, enters any user name and that password, and drops a document. `ops/logs.sh unit aura-ingest.service 50` shows the ingest picking it up. The page is plain HTTP, so it is for a trusted local network only.
+
 ## Not covered by the install script
 
 The app starts without these, but each one leaves a feature not working. Tell the user about them rather than guessing at commands. The scripts that used to do this were written for the Docker-era install and one fixed account, and have been removed; what each did is recorded here.

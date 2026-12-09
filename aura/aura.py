@@ -193,9 +193,14 @@ def main() -> int:
 
         print(f"[aura] household service: {'on' if config.HOUSEHOLD_SERVICE_ENABLED else 'off'}")
 
-        # Start file upload server (HTTP :8080 → data/input/ → RAG)
-        from services.upload import start as _start_upload
-        _start_upload()
+        # Start the upload page (HTTP :8080, password → data/input/ → RAG).
+        # The voice app runs without it, so a failure here is reported and
+        # start-up carries on.
+        try:
+            from services.upload import start as _start_upload
+            _start_upload()
+        except Exception as exc:
+            print(f"[aura] upload page NOT started: {exc}")
 
         # Start system monitor (hardware metrics → bus events for GUI)
         from services.system_monitor import SystemMonitor
