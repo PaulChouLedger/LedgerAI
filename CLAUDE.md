@@ -33,9 +33,18 @@ Run the local checks before committing or deploying. They need no Jetson:
 ops/check.sh
 ```
 
-gstack's `/build-check` runs the same command through this declaration:
+The `ops/` scripts have their own tests, which run against a stand-in for the board. Run them after changing anything in `ops/`:
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install pytest   # once per machine
+.venv/bin/python -m pytest                              # runs tests/ops (see pytest.ini)
+```
+
+gstack's `/build-check` runs the check through this declaration:
 
 gstack:verify: ops/check.sh
+
+It also runs the tests for changed files. That needs a gstack policy file, which is kept outside the repo at `~/.gstack/projects/PaulChouLedger-LedgerAI/pregate.json` on each developer's machine: runner `.venv/bin/python -m pytest {files}`, `ops/**` mapped to `tests/ops/test_ops_scripts.py`, and `tests/colab/**` (scripts that run in Google Colab) declared as needing no local test.
 
 The Jetson is controlled from the Mac over SSH with the scripts in `ops/` (`status.sh`, `deploy.sh`, `logs.sh`, `run_remote.sh`; settings in `ops/jetson.conf`). The step-by-step workflows are the project skills in `.cursor/skills/`: `jetson-setup`, `jetson-status`, `jetson-deploy` and `bug-loop`.
 

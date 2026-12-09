@@ -20,6 +20,7 @@
 # Build and runtime leftovers
 __pycache__/
 *.pyc
+.pytest_cache/
 cache/
 log*.txt
 scratch/
