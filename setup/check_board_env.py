@@ -33,7 +33,6 @@ REQUIRED_IMPORTS = {
     "PyQt5.QtWidgets": "apt: python3-pyqt5",
     "numpy": "pip: numpy",
     "scipy": "pip: scipy",
-    "requests": "pip: requests",
     "soundfile": "pip: soundfile",
     "alsaaudio": "pip: pyalsaaudio",
     "dbus_next": "pip: dbus-next",

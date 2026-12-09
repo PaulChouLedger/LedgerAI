@@ -55,10 +55,9 @@ except ImportError:
 class CPUFAISSAutoIngest:
     """Auto-ingestion system for CPU FAISS"""
 
-    def __init__(self, base_dir: str | Path | None = None):
-        # Every caller in the app passes the repo's data folder. The default
-        # is left over from the container layout.
-        base_dir = Path(base_dir) if base_dir else Path("/app/data")
+    def __init__(self, base_dir: str | Path):
+        """base_dir is the data folder: input/ is read, embeddings/ is written."""
+        base_dir = Path(base_dir)
         self.input_dir = base_dir / "input"
         self.parsed_dir = base_dir / "parsed"  # For future use if needed
         self.cpu_embeddings_dir = base_dir / "embeddings"
@@ -895,14 +894,3 @@ class CPUFAISSAutoIngest:
             self.observer.join()
             self.watching = False
             print("[Auto-Ingest] 🛑 Stopped file watching")
-
-if __name__ == "__main__":
-    # Test the auto-ingestion system
-    auto_ingest = CPUFAISSAutoIngest()
-    
-    # Load existing embeddings
-    auto_ingest.load_existing_embeddings()
-    
-    # Scan and process
-    result = auto_ingest.scan_and_process()
-    print(f"Result: {result}")

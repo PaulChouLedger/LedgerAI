@@ -1,11 +1,9 @@
 """
-RAG Module for LLM Medical Container
+The RAG package.
 
-This module contains all RAG-related components:
-- RAG Client for CPU/GPU FAISS operations
-- Auto-ingestion system for dynamic updates
-- Conversion scripts for different FAISS formats
-- Architecture optimization tools
+- rag_client: searches the FAISS index in data/embeddings/ for the LLM (inside aura.py)
+- cpu_faiss_auto_ingest: turns the files in data/input/ into that index
+  (run by aura/services/ingest_watcher.py, the aura-ingest service)
 """
 
 from .rag_client import RAGClient, get_rag_client
@@ -14,5 +12,3 @@ __all__ = [
     'RAGClient',
     'get_rag_client'
 ]
-
-__version__ = "1.0.0"

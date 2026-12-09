@@ -1,84 +1,28 @@
 """
-RAG Client - Modular RAG system with GPU/CPU fallback
-Supports both external RAG container (GPU) and internal FAISS (CPU)
+RAG client: searches the FAISS index in data/embeddings/ for the LLM.
+
+Everything runs in this process on the CPU. The index is written by
+cpu_faiss_auto_ingest.py (the aura-ingest service).
 """
 
 import os
-import requests
 import numpy as np
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict
 import logging
 from difflib import SequenceMatcher
 import math
 
 logger = logging.getLogger(__name__)
 
-# Configuration
-RAG_MODE = os.environ.get('RAG_MODE', 'CPU').upper()  # GPU = RAG container, CPU = CPU FAISS
-RAG_SERVICE_URL = os.environ.get('RAG_SERVICE_URL', 'http://localhost:11435')
-RAG_TIMEOUT = int(os.environ.get('RAG_TIMEOUT', '10'))
-
-# RAG Search Configuration
-RAG_SEARCH_THRESHOLD = float(os.environ.get('RAG_SEARCH_THRESHOLD', '0.15'))  # Similarity threshold (0-1), lower = more results (lowered to 0.15 for better recall)
-RAG_SEARCH_K = int(os.environ.get('RAG_SEARCH_K', '5'))  # Number of results to return (default: 5)
 
 class RAGClient:
-    """
-    Unified RAG client that supports both GPU (external container) and CPU (local) modes
-    
-    GPU Mode:
-        - Uses HTTP API calls to external RAG container
-        - GPU-accelerated FAISS for faster searches on large datasets
-        - Network overhead for small queries, but faster for large batches
-        - Better for distributed systems and production deployments
-    
-    CPU Mode:
-        - Direct in-process FAISS operations
-        - Faster for small queries (no network overhead)
-        - Simpler (no external dependencies)
-        - All operations happen locally within the LLM container
-        - Better for development and systems without GPU
-    """
-    
-    def __init__(self, use_gpu: bool = None, base_dir: str | None = None):
-        """
-        Initialize RAG client
+    """Searches the local FAISS index with a CPU sentence-transformers model."""
 
-        Args:
-            use_gpu: Force GPU mode (True) or CPU mode (False). If None, uses RAG_MODE env var
-            base_dir: Override base data directory (default: /app/data)
-        """
+    def __init__(self, base_dir: str):
+        """base_dir is the data folder that holds embeddings/ (the repo's data/)."""
         self._base_dir = base_dir
-        self.use_gpu = (RAG_MODE == 'GPU') if use_gpu is None else use_gpu
-        self._cpu_rag = None
-        self._mode = "GPU (External RAG Container - HTTP API)" if self.use_gpu else "CPU (Local FAISS - In-Process)"
-        
-        logger.info(f"[RAG Client] Initialized in {self._mode} mode")
-        
-        if self.use_gpu:
-            self._check_rag_service()
-        else:
-            # CPU mode: Initialize local FAISS - NO HTTP calls needed!
-            self._initialize_cpu_rag()
-    
-    def _check_rag_service(self) -> bool:
-        """Check if external RAG service is available"""
-        try:
-            response = requests.get(f"{RAG_SERVICE_URL}/health", timeout=2)
-            if response.status_code == 200:
-                logger.info(f"[RAG Client] ✅ RAG service available at {RAG_SERVICE_URL}")
-                return True
-            else:
-                logger.warning(f"[RAG Client] ⚠️ RAG service unhealthy: {response.status_code}")
-                return False
-        except Exception as e:
-            logger.error(f"[RAG Client] ❌ RAG service unavailable: {e}")
-            logger.info(f"[RAG Client] 🔄 Falling back to CPU mode")
-            self.use_gpu = False
-            self._mode = "CPU (Local FAISS - Fallback)"
-            self._initialize_cpu_rag()
-            return False
-    
+        self._initialize_cpu_rag()
+
     def _initialize_cpu_rag(self):
         """Initialize local CPU-based RAG system with auto-ingestion"""
         try:
@@ -116,9 +60,8 @@ class RAGClient:
     def _load_cpu_index(self):
         """Load existing FAISS index from disk"""
         print("[RAG Client] 📂 Attempting to load CPU FAISS index from disk...")
-        # Use absolute path to match auto-ingest system (/app/data/embeddings)
-        # This matches the path used in cpu_faiss_auto_ingest.py
-        index_path = f"{self._base_dir}/embeddings" if self._base_dir else "/app/data/embeddings"
+        # The folder cpu_faiss_auto_ingest.py writes the index to
+        index_path = f"{self._base_dir}/embeddings"
         print(f"[RAG Client] 📂 Index path: {index_path}")
         
         try:
@@ -276,156 +219,6 @@ class RAGClient:
                     return True
         
         return False
-    
-    def quick_content_match(self, query: str) -> bool:
-        """
-        Quick substring/fuzzy match to check if query terms appear in RAG content.
-        Uses exact substring matching first (fast), then fuzzy matching for transcription errors.
-        Much faster than full semantic search - used to decide if RAG should be used.
-        
-        Args:
-            query: Search query
-        
-        Returns:
-            True if query terms match any RAG content, False otherwise
-        """
-        if not query or not query.strip():
-            return False
-        
-        # Extract ONLY key terms (skip all everyday words)
-        # Focus on: capitalized names, important nouns, technical terms
-        import re
-        
-        # Comprehensive stop words list (all everyday/conversational words)
-        stop_words = {
-            # Articles and prepositions
-            'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'from',
-            # Pronouns
-            'i', 'you', 'he', 'she', 'it', 'we', 'they', 'me', 'him', 'her', 'us', 'them', 'your', 'my', 'his', 'her', 'its', 'our', 'their',
-            # Common verbs
-            'is', 'are', 'was', 'were', 'do', 'does', 'did', 'have', 'has', 'had', 'be', 'been', 'being', 'get', 'got', 'gets',
-            # Question words
-            'how', 'what', 'when', 'where', 'why', 'which', 'who', 'whom', 'whose',
-            # Modal verbs
-            'can', 'could', 'should', 'would', 'may', 'might', 'must', 'will', 'shall',
-            # Conversational words (ALL query framing words)
-            'tell', 'me', 'about', 'know', 'knows', 'show', 'give', 'find', 'search', 'explain', 'describe',
-            'list', 'say', 'says', 'said', 'talk', 'talks', 'discuss', 'discusses', 'please', 'help',
-            # Temporal/contextual words (common but not content-specific)
-            'last', 'next', 'this', 'that', 'these', 'those', 'previous', 'current', 'recent', 'past', 'future',
-            'today', 'yesterday', 'tomorrow', 'week', 'month', 'year', 'time', 'times'
-        }
-        
-        # First, extract capitalized names (highest priority - these are always key terms)
-        # Multi-word names: "Bob Carella", "Liam Hugill", "Paul Chou"
-        capitalized_names = re.findall(r'\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b', query)
-        # Single capitalized words (likely names): "Liam", "Bob", "Paul"
-        single_capitalized = re.findall(r'\b([A-Z][a-z]+)\b', query)
-        # Filter out question words from single capitalized
-        question_words = {'who', 'what', 'where', 'when', 'why', 'how', 'which', 'whose', 'whom'}
-        single_capitalized = [w for w in single_capitalized if w.lower() not in question_words]
-        
-        # Combine all names (multi-word first, then single)
-        key_terms = [name.lower() for name in capitalized_names] + [name.lower() for name in single_capitalized]
-        
-        # If we found names, use only those (names are specific enough)
-        if key_terms:
-            print(f"[RAG Client] 🔍 Extracted key terms (names only): {key_terms}")
-        else:
-            # No names found - extract other key terms (nouns, technical terms)
-            # Extract words (3+ characters) that aren't stop words
-            query_lower = query.lower()
-            words = re.findall(r'\b\w{3,}\b', query_lower)  # Minimum 3 chars to avoid very short words
-            key_terms = [w for w in words if w not in stop_words]
-            # Sort by length (longest first) - prioritize specific terms
-            key_terms = sorted(key_terms, key=len, reverse=True)
-            print(f"[RAG Client] Extracted key terms (no names found): {key_terms}")
-        
-        if not key_terms:
-            print(f"[RAG Client] ⚠️ No key terms extracted from query: '{query}'")
-            return False
-        
-        # Quick substring/fuzzy match against RAG chunks
-        if self.use_gpu:
-            # For GPU mode, we'd need to check via API, but that's slow
-            # Instead, assume GPU has content if service is available
-            try:
-                response = requests.get(f"{RAG_SERVICE_URL}/rag/stats", timeout=1)
-                if response.status_code == 200:
-                    stats = response.json()
-                    return stats.get('chunks_loaded', 0) > 0
-            except:
-                pass
-            return False
-        else:
-            # CPU mode: quick substring/fuzzy match against chunk text
-            if not self._cpu_chunks or len(self._cpu_chunks) == 0:
-                # Try to reload if empty
-                if self._auto_ingest:
-                    if self._auto_ingest.load_existing_embeddings():
-                        self._cpu_chunks = self._auto_ingest.chunks
-                        self._cpu_metadata = self._auto_ingest.metadata
-            
-            if not self._cpu_chunks or len(self._cpu_chunks) == 0:
-                return False
-            
-            # Check if any key term appears in any chunk text (exact match first, then fuzzy)
-            # For medical/technical queries, check more chunks (up to 500) to catch relevant content
-            # This is still fast (substring/fuzzy match) compared to full semantic search
-            chunks_to_check = min(500, len(self._cpu_chunks))
-            
-            # Prioritize longer/more specific terms (e.g., "vasopressin" over "tell")
-            # The longest term is most likely to be the actual subject of the query
-            primary_term = key_terms[0] if key_terms else None  # Longest term (already sorted)
-            
-            found_primary_match = False
-            found_secondary_matches = 0
-            
-            for i in range(chunks_to_check):
-                # Chunks are strings, not dictionaries
-                chunk = self._cpu_chunks[i]
-                if isinstance(chunk, dict):
-                    chunk_text = chunk.get('text', '').lower()
-                else:
-                    chunk_text = str(chunk).lower()
-                
-                # First check if the primary (longest/most specific) term matches
-                # This is the most important check - if "Liam" or "Bob Carella" isn't in the docs, don't use RAG
-                # Handle both single-word terms (e.g., "liam") and multi-word terms (e.g., "bob carella")
-                if primary_term:
-                    # For multi-word terms (names like "bob carella"), check if all words appear in chunk
-                    if ' ' in primary_term:
-                        # Multi-word term: check if all words appear (in order, but allow some flexibility)
-                        words = primary_term.split()
-                        # Check if all words appear in chunk (allows some word order flexibility)
-                        if all(word in chunk_text for word in words):
-                            found_primary_match = True
-                        # Also try fuzzy match for transcription errors
-                        elif self._fuzzy_match_term(primary_term, chunk_text, threshold=0.75):
-                            found_primary_match = True
-                    else:
-                        # Single-word term: simple substring or fuzzy match
-                        if primary_term in chunk_text:
-                            found_primary_match = True
-                        elif self._fuzzy_match_term(primary_term, chunk_text, threshold=0.75):
-                            found_primary_match = True
-                
-                # Also check other key terms (for queries with multiple specific terms)
-                if len(key_terms) > 1:
-                    for term in key_terms[1:]:  # Skip primary term
-                        if term in chunk_text:
-                            found_secondary_matches += 1
-                        elif self._fuzzy_match_term(term, chunk_text, threshold=0.75):
-                            found_secondary_matches += 1
-                
-                # If we found the primary term, we can return early (most specific match found)
-                if found_primary_match:
-                        return True
-            
-            # Only use RAG if we found the primary (most specific) term
-            # This ensures queries like "Tell me about vasopressin" only trigger RAG if "vasopressin" is actually in the documents
-            # Secondary matches are only used for multi-term queries where the primary term is also found
-            return found_primary_match
     
     def _expand_query(self, query: str) -> str:
         """
@@ -764,25 +557,19 @@ class RAGClient:
         
         return reranked
     
-    def search(self, query: str, k: int = None, threshold: float = None, rerank: bool = True) -> List[Dict]:
+    def search(self, query: str, k: int, threshold: float, rerank: bool = True) -> List[Dict]:
         """
         Search for relevant information with improved retrieval
         
         Args:
             query: Search query
-            k: Number of results to return (default: RAG_SEARCH_K)
-            threshold: Similarity threshold 0-1 (default: RAG_SEARCH_THRESHOLD)
+            k: Number of results to return
+            threshold: Similarity threshold 0-1
             rerank: Whether to re-rank results for better relevance (default: True)
         
         Returns:
             List of search results with text, score, and metadata
         """
-        # Use configuration defaults if not provided
-        if k is None:
-            k = RAG_SEARCH_K
-        if threshold is None:
-            threshold = RAG_SEARCH_THRESHOLD
-        
         # Expand query for better retrieval
         expanded_query = self._expand_query(query)
         
@@ -805,10 +592,7 @@ class RAGClient:
             search_threshold = threshold * 0.8  # Slightly lower threshold for re-ranking
         
         # Search with expanded query (but use original for embedding)
-        if self.use_gpu:
-            results = self._search_gpu(expanded_query, search_k, search_threshold)
-        else:
-            results = self._search_cpu(expanded_query, search_k, search_threshold)
+        results = self._search_cpu(expanded_query, search_k, search_threshold)
         
         # Re-rank results if enabled (includes pre-filtering)
         if rerank and results:
@@ -831,35 +615,6 @@ class RAGClient:
             results = filtered_results
         
         return results[:k]  # Return top k results
-    
-    def _search_gpu(self, query: str, k: int, threshold: float) -> List[Dict]:
-        """Search using external RAG container (GPU)"""
-        print(f"[RAG Client] 🚀 GPU search: query='{query[:50]}...', k={k}, threshold={threshold}")
-        try:
-            response = requests.post(
-                f"{RAG_SERVICE_URL}/rag/search",
-                json={"query": query, "k": k, "threshold": threshold},
-                timeout=RAG_TIMEOUT
-            )
-            
-            if response.status_code == 200:
-                data = response.json()
-                results = data.get('results', [])
-                print(f"[RAG Client] ✅ GPU search returned {len(results)} results")
-                return results
-            else:
-                print(f"[RAG Client] ❌ GPU search failed: HTTP {response.status_code}")
-                logger.error(f"[RAG Client] GPU search failed: {response.status_code}")
-                return []
-                
-        except requests.exceptions.Timeout:
-            print(f"[RAG Client] ⏱️ GPU search timeout after {RAG_TIMEOUT}s")
-            logger.error(f"[RAG Client] GPU search timeout after {RAG_TIMEOUT}s")
-            return []
-        except Exception as e:
-            print(f"[RAG Client] ❌ GPU search error: {e}")
-            logger.error(f"[RAG Client] GPU search error: {e}")
-            return []
     
     def _search_cpu(self, query: str, k: int, threshold: float) -> List[Dict]:
         """Search using local CPU FAISS"""
@@ -990,125 +745,17 @@ class RAGClient:
             logger.error(f"[RAG Client] ❌ Failed to rebuild CPU index: {e}")
             import traceback
             traceback.print_exc()
-    
-    def embed(self, texts: List[str]) -> List[List[float]]:
-        """
-        Generate embeddings for texts
-        
-        Args:
-            texts: List of texts to embed
-        
-        Returns:
-            List of embedding vectors
-        """
-        if self.use_gpu:
-            return self._embed_gpu(texts)
-        else:
-            return self._embed_cpu(texts)
-    
-    def _embed_gpu(self, texts: List[str]) -> List[List[float]]:
-        """Generate embeddings using external RAG container (GPU)"""
-        try:
-            response = requests.post(
-                f"{RAG_SERVICE_URL}/embed",
-                json={"texts": texts},
-                timeout=RAG_TIMEOUT
-            )
-            
-            if response.status_code == 200:
-                data = response.json()
-                return data.get('embeddings', [])
-            else:
-                logger.error(f"[RAG Client] GPU embedding failed: {response.status_code}")
-                return []
-                
-        except Exception as e:
-            logger.error(f"[RAG Client] GPU embedding error: {e}")
-            return []
-    
-    def _embed_cpu(self, texts: List[str]) -> List[List[float]]:
-        """Generate embeddings using local CPU model"""
-        try:
-            embeddings = self._embedding_model.encode(texts)
-            return embeddings.tolist()
-        except Exception as e:
-            logger.error(f"[RAG Client] CPU embedding error: {e}")
-            return []
-    
-    def get_guideline(self, guideline_name: str) -> Dict:
-        """
-        Get all chunks for a specific guideline
-        
-        Args:
-            guideline_name: Name of the guideline
-        
-        Returns:
-            Dictionary with guideline chunks and metadata
-        """
-        if self.use_gpu:
-            return self._get_guideline_gpu(guideline_name)
-        else:
-            return self._get_guideline_cpu(guideline_name)
-    
-    def _get_guideline_gpu(self, guideline_name: str) -> Dict:
-        """Get guideline using external RAG container (GPU)"""
-        try:
-            response = requests.get(
-                f"{RAG_SERVICE_URL}/rag/guideline/{guideline_name}",
-                timeout=RAG_TIMEOUT
-            )
-            
-            if response.status_code == 200:
-                return response.json()
-            else:
-                logger.error(f"[RAG Client] GPU guideline fetch failed: {response.status_code}")
-                return {}
-                
-        except Exception as e:
-            logger.error(f"[RAG Client] GPU guideline fetch error: {e}")
-            return {}
-    
-    def _get_guideline_cpu(self, guideline_name: str) -> Dict:
-        """Get guideline from local CPU index"""
-        try:
-            # Filter chunks by guideline name in metadata
-            guideline_chunks = []
-            for i, metadata in enumerate(self._cpu_metadata):
-                if metadata.get('guideline_name') == guideline_name:
-                    guideline_chunks.append({
-                        'text': self._cpu_chunks[i],
-                        'metadata': metadata
-                    })
-            
-            return {
-                'guideline_name': guideline_name,
-                'chunks': guideline_chunks,
-                'total': len(guideline_chunks)
-            }
-            
-        except Exception as e:
-            logger.error(f"[RAG Client] CPU guideline fetch error: {e}")
-            return {}
-    
-    def get_mode(self) -> str:
-        """Get current RAG mode"""
-        return self._mode
-    
-    def is_gpu_enabled(self) -> bool:
-        """Check if GPU mode is enabled"""
-        return self.use_gpu
 
 
 # Singleton instance
 _rag_client = None
 
-def get_rag_client(use_gpu: bool = None, base_dir: str | None = None) -> RAGClient:
+def get_rag_client(base_dir: str) -> RAGClient:
     """Get or create RAG client singleton"""
     global _rag_client
     if _rag_client is None:
-        print(f"[RAG Client] Initializing RAG client (first call)...")
-        print(f"[RAG Client] RAG_MODE={RAG_MODE}, use_gpu={use_gpu}, base_dir={base_dir}")
-        _rag_client = RAGClient(use_gpu=use_gpu, base_dir=base_dir)
-        print(f"[RAG Client] RAG client initialized: {_rag_client._mode}")
+        print(f"[RAG Client] Initializing RAG client, base_dir={base_dir}")
+        _rag_client = RAGClient(base_dir=base_dir)
+        print("[RAG Client] RAG client initialized")
     return _rag_client
 

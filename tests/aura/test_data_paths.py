@@ -18,7 +18,8 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 
 # Files that run on the board at boot or inside the app.
-BOOT_PATH_FILES = sorted((REPO / "aura").rglob("*.py")) + sorted((REPO / "boot").glob("*.sh"))
+BOOT_PATH_FILES = (sorted((REPO / "aura").rglob("*.py")) + sorted((REPO / "rag").rglob("*.py"))
+                   + sorted((REPO / "boot").glob("*.sh")))
 
 FIXED_LOCATIONS = {
     "a home folder": re.compile(r"/home/\w"),

@@ -167,6 +167,6 @@ Mac AuraConnect app
 
 ## Key Conventions
 
-- **RAG mode**: Set via `RAG_MODE` env var (`CPU` or `GPU`). Defaults to CPU (in-process FAISS).
+- **RAG**: one mode. FAISS and the embedding model run on the CPU inside the process that uses them; there is no RAG service.
 - **Whisper model**: `MODEL_NAME` at the top of `aura/voice/whisper_engine.py`.
 - **No containers**: Everything runs natively on Jetson via Python virtualenv. No Docker anywhere.

@@ -25,7 +25,6 @@ pyalsaaudio
 scipy
 
 # App
-requests
 dbus-next
 
 # Document intake and search
