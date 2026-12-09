@@ -391,6 +391,26 @@ class AuraWindow(QWidget):
         self._boot_transitioning = True
         self._boot_crossfade = 0.0
 
+    def _offer_wifi_if_offline(self) -> None:
+        """First-run safety net. If the unit finishes booting with no internet, open the
+        WiFi setup page so a new owner on a new network can connect on-screen instead of
+        being stranded in the boot/voice phase (the ship-to-a-new-network failure). The
+        connectivity probe runs OFF the GUI thread (an 8s nmcli call must never block the
+        UI); it only sets a flag that _tick consumes on the GUI thread."""
+        import threading
+        import subprocess as _sp
+
+        def _check():
+            try:
+                r = _sp.run(["nmcli", "-t", "networking", "connectivity", "check"],
+                            capture_output=True, text=True, timeout=8)
+                if (r.stdout or "").strip().lower() != "full":
+                    self._want_wifi_setup = True
+            except Exception as e:
+                print(f"[window] wifi-offline check failed (non-fatal): {e}")
+
+        threading.Thread(target=_check, daemon=True).start()
+
     # ------------------------------------------------------------------
     # Complication / glyph labels (from registry)
     # ------------------------------------------------------------------
@@ -424,6 +444,22 @@ class AuraWindow(QWidget):
                 self._boot_vis = None
                 bus.off("boot.phase", self._on_boot_phase)
                 print("[window] Boot transition complete")
+                self._offer_wifi_if_offline()   # first-run: strand-proof WiFi setup if no network
+
+        # First-run WiFi setup: the offline probe (bg thread) asked to open it. Done on the
+        # GUI thread here so a shipped unit on an unknown network lands on WiFi setup, not a
+        # dead-end voice/boot screen.
+        if getattr(self, "_want_wifi_setup", False):
+            self._want_wifi_setup = False
+            _settings = registry.get("Settings")
+            if _settings is not None:
+                _settings.settings_page = "wifi"
+            self.focus_comp = "Settings"
+            self.settings_open = True
+            self.set_trans = 1.0
+            self.set_trans_dir = 0
+            self._request_active(2.0)
+            print("[window] No internet at boot → opened WiFi setup")
 
         # In pure boot mode, only update timer for repaint
         if self._boot_mode and not self._boot_transitioning:
