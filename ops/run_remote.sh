@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run one command on the Jetson, from inside the deployed repo directory.
 #
-#   ops/run_remote.sh 'python3 -m py_compile shared/rag/rag_client.py'
+#   ops/run_remote.sh 'ls -la data/embeddings'
 #
 # Exit code: the command's own exit code, or 2 if the board is unreachable.
 set -euo pipefail

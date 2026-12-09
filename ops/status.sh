@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Show the state of the Jetson: what is deployed, memory, temperature,
-# containers and service health.
+# Show the state of the Jetson: what is deployed, memory, temperature
+# and whether the systemd units from ops/jetson.conf are active.
 #
 #   ops/status.sh
 #
-# Exit code: 0 all health checks pass, 1 at least one service is down,
+# Exit code: 0 every unit is active, 1 at least one unit is not,
 # 2 the board is unreachable.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -41,17 +41,10 @@ else
     echo "tegrastats not available"
 fi
 
-section "containers"
-if command -v docker >/dev/null 2>&1; then
-    docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}' 2>&1 || true
-else
-    echo "docker not available"
-fi
-
 section "largest processes by memory (MB)"
 ps -eo rss=,pid=,comm= 2>/dev/null | sort -rn | head -6 | awk '{printf "%7d  %-7s %s\n", $1/1024, $2, $3}'
 EOF
 
 echo
-echo "== service health"
-remote_health
+echo "== units"
+remote_units

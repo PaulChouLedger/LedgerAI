@@ -2,9 +2,7 @@
 #
 # Launches via boot/start_aura.sh which handles:
 #   1. Display/cursor setup
-#   2. Native LLM startup (Qwen2.5-7B on GPU)
-#   3. Native Whisper + Memory services
-#   4. aura.py (GUI + voice pipeline)
+#   2. aura.py (GUI + voice pipeline; Whisper and the LLM load inside it)
 #
 # Install (symlink — auto-updates on git pull):
 #   sudo ln -sf /home/ledger/Aura4/aura/services/aura-v2.service /etc/systemd/system/aura4.service

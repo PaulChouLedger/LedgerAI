@@ -28,20 +28,19 @@ require_board() {
     fi
 }
 
-# Print one line per health check ("name port UP|DOWN") and return non-zero
-# if any service is down.
-remote_health() {
-    remote "HEALTH_CHECKS='$JETSON_HEALTH_CHECKS' bash -s" <<'EOF'
+# Print one line per unit in JETSON_UNITS ("unit state pid N") and return
+# non-zero if any unit is not active. The state is systemd's own word
+# (active, inactive, failed, activating). "active" means the process is
+# running; it does not show that the models inside it have loaded.
+remote_units() {
+    remote "UNITS='$JETSON_UNITS' bash -s" <<'EOF'
 failed=0
-for pair in $HEALTH_CHECKS; do
-    name="${pair%%:*}"
-    port="${pair##*:}"
-    if curl -sf -m 3 "http://localhost:$port/health" >/dev/null 2>&1; then
-        echo "$name $port UP"
-    else
-        echo "$name $port DOWN"
-        failed=1
-    fi
+for unit in $UNITS; do
+    state="$(systemctl is-active "$unit" 2>/dev/null)"
+    [ -n "$state" ] || state=unknown
+    pid="$(systemctl show -p MainPID --value "$unit" 2>/dev/null)"
+    echo "$unit $state pid ${pid:-0}"
+    [ "$state" = active ] || failed=1
 done
 exit $failed
 EOF

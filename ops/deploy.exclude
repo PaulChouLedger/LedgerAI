@@ -32,11 +32,3 @@ models/
 # Runtime state. data/ is copied in a separate pass that only adds files
 # missing on the board and never overwrites what is there.
 /data/
-
-# Leftovers from the pre-reorganisation layout; not part of the running system
-/aura-control/
-/chatterbox-container/
-/llm-container/
-/llm-medical-container/
-/memory-container/
-/whisper-container/

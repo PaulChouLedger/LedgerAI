@@ -50,6 +50,10 @@ It also runs the tests for changed files. That needs a gstack policy file, which
 
 The Jetson is controlled from the Mac over SSH with the scripts in `ops/` (`status.sh`, `deploy.sh`, `logs.sh`, `run_remote.sh`; settings in `ops/jetson.conf`). The step-by-step workflows are the project skills in `.cursor/skills/`: `jetson-setup`, `jetson-status`, `jetson-deploy` and `bug-loop`.
 
+The board counts as up when both systemd units in `JETSON_UNITS` are active. That shows the processes are running, not that the models loaded; the log lines `[whisper_engine] Model loaded` and `[llm_engine] Model loaded` show that.
+
+The board runs the code that `ops/deploy.sh` last copied to it. On this branch the boot script does not sync from git (`BOOT_SYNC_BRANCH` in `boot/start_aura.sh` is empty) and the in-app update checker is off (`OTA_UPDATER_ENABLED` in `aura/core/config.py`).
+
 ## Directory Structure
 
 ```

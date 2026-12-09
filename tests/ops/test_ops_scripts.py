@@ -1,8 +1,8 @@
 """Tests for the ops/ scripts, run against a stand-in for the Jetson.
 
 No board is needed. Each test builds a small throwaway repo containing a copy
-of ops/, plus a fake home directory that plays the board. Fake `ssh`, `curl`,
-`docker`, `sudo` and `systemctl` commands on PATH run everything locally and
+of ops/, plus a fake home directory that plays the board. Fake `ssh`, `sudo`,
+`systemctl` and `journalctl` commands on PATH run everything locally and
 record what the scripts asked the board to do.
 
 Run:  .venv/bin/python -m pytest tests/ops -q
@@ -12,6 +12,7 @@ and which exit codes result). It does not prove behaviour on a real Jetson.
 """
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -38,22 +39,6 @@ fi
 cd "$FAKE_HOME" && HOME="$FAKE_HOME" exec bash -c "$*"
 """
 
-# A service is "up" when the file $FAKE_HOME/.up_<port> exists.
-FAKE_CURL = """#!/bin/bash
-for arg in "$@"; do url="$arg"; done
-port="${url##*localhost:}"; port="${port%%/*}"
-[ -e "$FAKE_HOME/.up_$port" ]
-"""
-
-FAKE_DOCKER = """#!/bin/bash
-echo "docker $*" >> "$FAKE_HOME/calls.log"
-if [ "$1 $2" = "compose build" ] && [ -e "$FAKE_HOME/.docker_build_fails" ]; then
-  echo "build error" >&2
-  exit 1
-fi
-exit 0
-"""
-
 FAKE_SUDO = """#!/bin/bash
 if [ -e "$FAKE_HOME/.sudo_needs_password" ]; then
   echo "sudo: a password is required" >&2
@@ -63,15 +48,42 @@ fi
 exec "$@"
 """
 
+# A unit is active when $FAKE_HOME/.active_<unit> exists. Its process id is
+# the content of .pid_<unit>. A unit with a .crashing_<unit> file reports a new
+# process id every time it is asked, the way a crash-looping unit does.
 FAKE_SYSTEMCTL = """#!/bin/bash
-echo "systemctl $*" >> "$FAKE_HOME/calls.log"
+for arg in "$@"; do unit="$arg"; done
+case "$1" in
+  is-active)
+    if [ -e "$FAKE_HOME/.active_$unit" ]; then echo active; exit 0; fi
+    echo inactive; exit 3
+    ;;
+  show)
+    if [ -e "$FAKE_HOME/.crashing_$unit" ]; then
+      pid=$(( $(cat "$FAKE_HOME/.crashing_$unit") + 1 ))
+      echo "$pid" > "$FAKE_HOME/.crashing_$unit"
+      echo "$pid"
+    else
+      cat "$FAKE_HOME/.pid_$unit" 2>/dev/null || echo 0
+    fi
+    ;;
+  *)
+    echo "systemctl $*" >> "$FAKE_HOME/calls.log"
+    ;;
+esac
 """
+
+FAKE_JOURNALCTL = """#!/bin/bash
+echo "journalctl $*"
+"""
+
+UNITS = ["aura4.service", "aura-ingest.service"]
 
 CONF = """JETSON_SSH_HOST={host}
 JETSON_REMOTE_DIR=LedgerAI
-JETSON_HEALTH_CHECKS="llm:1111 whisper:2222"
-JETSON_SYSTEMD_UNIT=aura.service
+JETSON_UNITS="aura4.service aura-ingest.service"
 JETSON_HEALTH_WAIT_SECONDS=0
+JETSON_SETTLE_SECONDS=0
 """
 
 
@@ -93,8 +105,8 @@ class Board:
         self.remote = self.home / "LedgerAI"
         self.home.mkdir()
 
-        for name, body in [("ssh", FAKE_SSH), ("curl", FAKE_CURL), ("docker", FAKE_DOCKER),
-                           ("sudo", FAKE_SUDO), ("systemctl", FAKE_SYSTEMCTL)]:
+        for name, body in [("ssh", FAKE_SSH), ("sudo", FAKE_SUDO),
+                           ("systemctl", FAKE_SYSTEMCTL), ("journalctl", FAKE_JOURNALCTL)]:
             write(self.bin / name, body, executable=True)
         self.set_host("fakejetson")
 
@@ -102,7 +114,7 @@ class Board:
         shutil.copytree(REAL_OPS, self.repo / "ops")
         write(self.repo / "ops" / "check.known_failures", "")
         write(self.repo / "app" / "main.py", "print('hello')\n")
-        write(self.repo / "setup" / "docker-compose.yml", "services: {}\n")
+        write(self.repo / "boot" / "start_aura.sh", "#!/bin/bash\nexec python3 aura.py\n")
         write(self.repo / "data" / "settings.json", '{"from": "repo"}\n')
         write(self.repo / ".gitignore", ".env\n__pycache__/\nmodels/\n.cursor/\n")
         # Present in the working tree, but must never reach the board:
@@ -140,9 +152,13 @@ class Board:
             env=env, capture_output=True, text=True, timeout=120,
         )
 
-    def service_up(self, *ports: int) -> None:
-        for port in ports:
-            (self.home / f".up_{port}").touch()
+    def units_up(self, *units: str) -> None:
+        for number, unit in enumerate(units, start=100):
+            (self.home / f".active_{unit}").touch()
+            (self.home / f".pid_{unit}").write_text(f"{number}\n")
+
+    def unit_crash_loops(self, unit: str) -> None:
+        (self.home / f".crashing_{unit}").write_text("500\n")
 
     def calls(self) -> list:
         log = self.home / "calls.log"
@@ -167,20 +183,20 @@ def test_status_exits_2_with_guidance_when_board_unreachable(board):
     assert "jetson-setup" in result.stderr
 
 
-def test_status_exits_1_and_names_the_service_that_is_down(board):
-    board.service_up(1111)
+def test_status_exits_1_and_names_the_unit_that_is_not_active(board):
+    board.units_up("aura4.service")
     result = board.run("status.sh")
     assert result.returncode == 1
-    assert "llm 1111 UP" in result.stdout
-    assert "whisper 2222 DOWN" in result.stdout
+    assert "aura4.service active pid 100" in result.stdout
+    assert "aura-ingest.service inactive pid 0" in result.stdout
     assert "no deploy stamp" in result.stdout
 
 
-def test_status_exits_0_when_every_service_is_up(board):
-    board.service_up(1111, 2222)
+def test_status_exits_0_when_every_unit_is_active(board):
+    board.units_up(*UNITS)
     result = board.run("status.sh")
     assert result.returncode == 0
-    assert "DOWN" not in result.stdout
+    assert "inactive" not in result.stdout
 
 
 # --- deploy.sh: what gets copied ------------------------------------------------
@@ -197,7 +213,7 @@ def test_deploy_copies_code_but_not_secrets_weights_or_tooling(board):
     assert result.returncode == 0, result.stderr
 
     assert (board.remote / "app" / "main.py").read_text() == "print('hello')\n"
-    assert (board.remote / "setup" / "docker-compose.yml").exists()
+    assert (board.remote / "boot" / "start_aura.sh").exists()
     assert (board.remote / "data" / "settings.json").exists()
 
     for never_copied in [".env", ".git", ".cursor", "app/__pycache__", "containers/llm/models"]:
@@ -207,7 +223,7 @@ def test_deploy_copies_code_but_not_secrets_weights_or_tooling(board):
 def test_copy_only_deploy_restarts_nothing_and_says_so(board):
     result = board.run("deploy.sh")
     assert result.returncode == 0
-    assert "running services still use the old code" in result.stdout
+    assert "the running app still uses the old code" in result.stdout
     assert board.calls() == []
 
 
@@ -282,44 +298,42 @@ def test_delete_removes_stale_code_but_keeps_secrets_weights_data_and_stamp(boar
         assert (board.remote / protected).exists(), protected
 
 
-# --- deploy.sh: build, restart, health gate ---------------------------------------
+# --- deploy.sh: restart and the check that follows ---------------------------------
 
-def test_build_and_restart_run_on_board_and_pass_when_healthy(board):
-    board.service_up(1111, 2222)
-    result = board.run("deploy.sh", "--build", "whisper", "--build", "memory", "--restart")
+def test_restart_restarts_every_unit_and_passes_when_they_stay_up(board):
+    board.units_up(*UNITS)
+    result = board.run("deploy.sh", "--restart")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "all services healthy" in result.stdout
-    calls = board.calls()
-    assert "docker compose build whisper" in calls
-    assert "docker compose up -d whisper" in calls
-    assert "docker compose build memory" in calls
-    assert "systemctl restart aura.service" in calls
+    assert "every unit is active and stayed up" in result.stdout
+    assert board.calls() == ["systemctl restart aura4.service",
+                             "systemctl restart aura-ingest.service"]
 
 
-def test_deploy_exits_1_when_a_service_stays_down_after_restart(board):
-    board.service_up(1111)
+def test_deploy_exits_1_when_a_unit_is_not_active_after_restart(board):
+    board.units_up("aura4.service")
     result = board.run("deploy.sh", "--restart")
     assert result.returncode == 1
-    assert "whisper 2222 DOWN" in result.stdout
-    assert "still DOWN" in result.stderr
+    assert "aura-ingest.service inactive" in result.stdout
+    assert "not active" in result.stderr
+    assert "Deploy complete" not in result.stdout
+
+
+def test_deploy_exits_1_when_a_unit_is_active_but_keeps_restarting(board):
+    board.units_up(*UNITS)
+    board.unit_crash_loops("aura4.service")
+    result = board.run("deploy.sh", "--restart")
+    assert result.returncode == 1
+    assert "stopped or was restarted by systemd" in result.stderr
+    assert "Deploy complete" not in result.stdout
 
 
 def test_deploy_exits_1_when_sudo_needs_a_password(board):
-    board.service_up(1111, 2222)
+    board.units_up(*UNITS)
     (board.home / ".sudo_needs_password").touch()
     result = board.run("deploy.sh", "--restart")
     assert result.returncode == 1
-    assert "Restart failed" in result.stderr
-    assert "all services healthy" not in result.stdout
-
-
-def test_deploy_exits_1_when_a_build_fails(board):
-    board.service_up(1111, 2222)
-    (board.home / ".docker_build_fails").touch()
-    result = board.run("deploy.sh", "--build", "whisper")
-    assert result.returncode == 1
-    assert "Build or start of 'whisper' failed" in result.stderr
-    assert "docker compose up -d whisper" not in board.calls()
+    assert "Restart of aura4.service failed" in result.stderr
+    assert "Deploy complete" not in result.stdout
 
 
 def test_deploy_exits_2_when_board_unreachable(board):
@@ -328,8 +342,7 @@ def test_deploy_exits_2_when_board_unreachable(board):
 
 
 @pytest.mark.parametrize("args", [
-    ["--build", "whisper; rm -rf /"],
-    ["--build"],
+    ["--build", "whisper"],   # Docker builds are gone; the old option must not be silently accepted
     ["--no-such-option"],
 ])
 def test_deploy_rejects_bad_arguments_before_touching_the_board(board, args):
@@ -355,7 +368,14 @@ def test_logs_file_returns_last_lines(board):
     assert result.stdout == "two\nthree\n"
 
 
-@pytest.mark.parametrize("args", [["nonsense", "x"], ["file", "app.log", "many"], ["file"]])
+def test_logs_unit_asks_the_journal_for_that_unit(board):
+    result = board.run("logs.sh", "unit", "aura4.service", "50")
+    assert result.returncode == 0
+    assert result.stdout.strip() == "journalctl -u aura4.service -n 50 --no-pager"
+
+
+@pytest.mark.parametrize("args", [["nonsense", "x"], ["docker", "whisper"],
+                                  ["file", "app.log", "many"], ["file"]])
 def test_logs_rejects_bad_arguments(board, args):
     assert board.run("logs.sh", *args).returncode == 64
 
@@ -388,3 +408,20 @@ def test_check_tolerates_listed_failures_and_rejects_stale_entries(board):
     fixed_but_still_listed = board.run("check.sh")
     assert fixed_but_still_listed.returncode == 1
     assert "STALE   app/broken.py" in fixed_but_still_listed.stdout
+
+
+# --- ops/jetson.conf ---------------------------------------------------------------
+
+def settings_used_by_the_scripts() -> set:
+    used = set()
+    for script in REAL_OPS.glob("*.sh"):
+        used |= set(re.findall(r"JETSON_[A-Z_]+", script.read_text()))
+    return used
+
+
+@pytest.mark.parametrize("conf_text", [(REAL_OPS / "jetson.conf").read_text(), CONF],
+                         ids=["ops/jetson.conf", "the config these tests use"])
+def test_config_defines_every_setting_the_scripts_read(conf_text):
+    """The scripts run with `set -u`, so a setting missing from the config stops them."""
+    defined = set(re.findall(r"^(JETSON_[A-Z_]+)=", conf_text, flags=re.MULTILINE))
+    assert defined == settings_used_by_the_scripts()

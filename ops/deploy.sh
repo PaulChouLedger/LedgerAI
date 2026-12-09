@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Copy this working tree to the Jetson, record exactly what was deployed,
-# and optionally rebuild containers or restart the app.
+# and optionally restart the app.
 #
 #   ops/deploy.sh --dry-run          list what would change; touches nothing
 #   ops/deploy.sh                    copy code only
-#   ops/deploy.sh --build whisper    copy, then rebuild and start that compose service (repeatable)
-#   ops/deploy.sh --restart          copy, then restart the systemd unit from ops/jetson.conf
+#   ops/deploy.sh --restart          copy, restart the systemd units from ops/jetson.conf,
+#                                    then check they are active and stay up
 #   ops/deploy.sh --delete           also remove files on the board that are gone from the repo
 #
 # Never copied: .env files, model weights, .git (see ops/deploy.exclude).
 # data/ only gains files the board is missing; existing files are untouched.
 #
-# Exit code: 0 ok, 1 a build, restart or health check failed,
+# Exit code: 0 ok, 1 a restart failed or a unit is not up,
 # 2 the board is unreachable, 64 bad arguments.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -24,20 +24,11 @@ usage() {
 dry_run=0
 delete=0
 restart=0
-builds=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) dry_run=1 ;;
         --delete)  delete=1 ;;
         --restart) restart=1 ;;
-        --build)
-            [ $# -ge 2 ] || usage
-            case "$2" in
-                ''|*[!A-Za-z0-9_-]*) echo "invalid service name '$2'" >&2; exit 64 ;;
-            esac
-            builds="$builds $2"
-            shift
-            ;;
         -h|--help) usage 0 ;;
         *) echo "unknown option '$1'" >&2; usage ;;
     esac
@@ -106,42 +97,47 @@ echo "Copied: $count path(s) changed."
     fi
 } | remote "cat > '$JETSON_REMOTE_DIR/.deploy_stamp'"
 
-# --- Rebuild / restart ---------------------------------------------------------
-if [ -z "$builds" ] && [ "$restart" = 0 ]; then
-    echo "Code copied. Nothing was rebuilt or restarted, so running services still use the old code."
+# --- Restart -------------------------------------------------------------------
+if [ "$restart" = 0 ]; then
+    echo "Code copied. Nothing was restarted, so the running app still uses the old code."
     exit 0
 fi
 
-for service in $builds; do
-    echo "Building and starting compose service: $service"
-    remote "cd '$JETSON_REMOTE_DIR/setup' && if docker compose version >/dev/null 2>&1; then c='docker compose'; else c='docker-compose'; fi && \$c build '$service' && \$c up -d '$service'" || {
-        echo "Build or start of '$service' failed." >&2
+for unit in $JETSON_UNITS; do
+    echo "Restarting $unit"
+    remote "sudo -n systemctl restart '$unit'" || {
+        echo "Restart of $unit failed. Either sudo asked for a password or the unit is not installed on the board; see .cursor/skills/jetson-setup/SKILL.md." >&2
         exit 1
     }
 done
 
-if [ "$restart" = 1 ]; then
-    echo "Restarting $JETSON_SYSTEMD_UNIT"
-    remote "sudo -n systemctl restart '$JETSON_SYSTEMD_UNIT'" || {
-        echo "Restart failed. If sudo asked for a password, see .cursor/skills/jetson-setup/SKILL.md." >&2
-        exit 1
-    }
-fi
-
 # --- Verify --------------------------------------------------------------------
-echo "Waiting up to ${JETSON_HEALTH_WAIT_SECONDS}s for health checks..."
+echo "Waiting up to ${JETSON_HEALTH_WAIT_SECONDS}s for every unit to be active..."
 waited=0
 while :; do
-    if health="$(remote_health)"; then
-        echo "$health"
-        echo "Deploy complete: all services healthy."
-        exit 0
+    if before="$(remote_units)"; then
+        break
     fi
     if [ "$waited" -ge "$JETSON_HEALTH_WAIT_SECONDS" ]; then
-        echo "$health"
-        echo "Deploy finished but at least one service is still DOWN after ${JETSON_HEALTH_WAIT_SECONDS}s." >&2
+        echo "$before"
+        echo "Deploy finished but at least one unit is not active after ${JETSON_HEALTH_WAIT_SECONDS}s." >&2
         exit 1
     fi
     sleep 5
     waited=$((waited + 5))
 done
+echo "$before"
+
+# A unit that crashes is restarted by systemd, so it can look active at any
+# single moment. It has really stayed up only if its process is still the same.
+echo "Checking the units stay up for ${JETSON_SETTLE_SECONDS}s..."
+sleep "$JETSON_SETTLE_SECONDS"
+if after="$(remote_units)" && [ "$after" = "$before" ]; then
+    echo "Deploy complete: every unit is active and stayed up for ${JETSON_SETTLE_SECONDS}s."
+    echo "This shows the processes are running, not that Whisper and the LLM loaded."
+    echo "To confirm the models: ops/logs.sh unit aura4.service  (look for 'Model loaded')"
+    exit 0
+fi
+echo "$after"
+echo "A unit stopped or was restarted by systemd within ${JETSON_SETTLE_SECONDS}s of starting. Read its log with ops/logs.sh unit <unit>." >&2
+exit 1

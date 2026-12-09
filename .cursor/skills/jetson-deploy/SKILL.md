@@ -1,11 +1,11 @@
 ---
 name: jetson-deploy
-description: Deploy this repo to the Jetson over SSH - copy code, rebuild Docker services, restart the app and verify health. Use when the user asks to deploy, push changes to the board, rebuild a container on the Jetson, or test a fix on the device.
+description: Deploy this repo to the Jetson over SSH - copy code, restart the app's systemd units and check they stay up. Use when the user asks to deploy, push changes to the board, restart the app on the Jetson, or test a fix on the device.
 ---
 
 # Jetson deploy
 
-`ops/deploy.sh` copies the working tree (committed or not) to the board and writes `.deploy_stamp` there with the commit, branch and any uncommitted files.
+`ops/deploy.sh` copies the working tree (committed or not) to the board and writes `.deploy_stamp` there with the commit, branch and any uncommitted files. Everything on the board runs natively under systemd; there are no containers to build.
 
 ## Workflow
 
@@ -16,16 +16,19 @@ description: Deploy this repo to the Jetson over SSH - copy code, rebuild Docker
 
    | Change | Command |
    | --- | --- |
-   | Code inside a Docker service | `ops/deploy.sh --build <service>` (repeat `--build` for several) |
-   | The main app or natively run code | `ops/deploy.sh --restart` |
+   | Code the app or the ingest service runs | `ops/deploy.sh --restart` |
    | Files only, nothing running needs them yet | `ops/deploy.sh` |
 
-5. **Verify**: with `--build` or `--restart` the script waits for every health check and exits 1 if any stays DOWN. On failure, fetch logs with `ops/logs.sh` before changing anything.
-6. **Report** the deployed commit, whether it had uncommitted changes, and the health result.
+5. **Verify**: with `--restart` the script restarts every unit in `JETSON_UNITS`, waits for all of them to be active, then checks each is still up with the same process after `JETSON_SETTLE_SECONDS`. It exits 1 if a unit is not active or was restarted by systemd in that time. On failure, fetch logs with `ops/logs.sh unit <unit>` before changing anything.
+6. **Confirm the models** when the change could affect loading: `ops/logs.sh unit aura4.service 400` must show `[whisper_engine] Model loaded` and `[llm_engine] Model loaded` after the restart. The deploy check cannot see this.
+7. **Report** the deployed commit, whether it had uncommitted changes, the unit lines, and whether the model log lines were seen.
 
 ## Rules
 
-- A plain `ops/deploy.sh` does not change running services. Never report a fix as live after a copy-only deploy.
+- A plain `ops/deploy.sh` does not change the running app. Never report a fix as live after a copy-only deploy.
+- A unit being `active` is not proof the app works. Say which of steps 5 and 6 were done.
 - `--delete` removes files on the board that no longer exist in the repo. Run it with `--dry-run` first and show the user the `*deleting` lines before running it for real.
 - Never copied or deleted: `.env` files, model weights, `.git` (`ops/deploy.exclude`). `data/` only gains files the board lacks; the board's runtime state is never overwritten.
+- The board keeps what was deployed. `BOOT_SYNC_BRANCH` in `boot/start_aura.sh` and `OTA_UPDATER_ENABLED` in `aura/core/config.py` are both off; turning either on lets the board replace deployed code with a git branch.
+- A unit file changed in the repo does not take effect on the board until it is installed again (`jetson-setup`, step 4).
 - Results measured on a deploy with uncommitted changes are not reproducible from git. Commit, redeploy and re-run before recording a result as final.
