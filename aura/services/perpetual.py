@@ -34,7 +34,6 @@ from core.config import (
     FARSIGHT_URL,
     FARSIGHT_TTS_STEPS,
     LLM_URL,
-    MEMORY_URL,
     PERPETUAL_IDLE_THRESHOLD_S,
     PERPETUAL_MAX_ITERATIONS,
     PERPETUAL_CONVERGENCE,
@@ -452,29 +451,10 @@ class Perpetual:
     # ------------------------------------------------------------------
 
     def _gather_memory_context(self) -> str:
-        """Pull recent conversations from the memory container."""
-        try:
-            resp = requests.get(
-                f"{MEMORY_URL}/recent",
-                params={"hours": 72, "limit": 20},
-                timeout=5,
-            )
-            if resp.status_code != 200:
-                return ""
-            convos = resp.json().get("conversations", [])
-            if not convos:
-                return ""
-            # Build context string from recent conversations
-            lines = []
-            for c in convos[:15]:
-                text = c.get("text", "")
-                ts = c.get("timestamp", "")
-                if text:
-                    lines.append(f"[{ts}] {text[:300]}")
-            return "\n".join(lines)
-        except Exception as e:
-            print(f"[perpetual] Memory fetch error: {e}")
-            return ""
+        """Recent conversations. Always empty: the memory service that held
+        them was removed from this branch, so Perpetual needs a new source of
+        conversation history before it is switched back on."""
+        return ""
 
     def _gather_rag_context(self) -> str:
         """Search RAG for user goals, plans, priorities."""
@@ -485,10 +465,12 @@ class Perpetual:
             "important upcoming deadline schedule",
         ]
         results = []
+        if not self._faiss_available():
+            return ""
         for q in queries:
             try:
                 resp = requests.post(
-                    f"{LLM_URL}/cpu-faiss/search" if self._faiss_available() else f"{MEMORY_URL}/search",
+                    f"{LLM_URL}/cpu-faiss/search",
                     json={"query": q, "k": 3, "threshold": 0.3},
                     timeout=5,
                 )

@@ -20,6 +20,7 @@ import time
 from collections import Counter
 from typing import Iterator, Optional
 
+from core.config import DATA_DIR, SETTINGS_FILE
 from core.gpu import gpu_lock
 
 # ── Constants (from container_rest.py) ──
@@ -387,7 +388,8 @@ class LLMEngine:
             if llm_dir not in _sys.path:
                 _sys.path.insert(0, llm_dir)
             from rag import get_rag_client
-            self._rag_client = get_rag_client()
+            # Same folder the ingest watcher writes to (data/embeddings).
+            self._rag_client = get_rag_client(base_dir=str(DATA_DIR))
             print("[llm_engine] RAG client initialized")
         except Exception as e:
             print(f"[llm_engine] RAG init failed (continuing without): {e}")
@@ -436,7 +438,7 @@ class LLMEngine:
             # Check app_settings for override
             try:
                 import json
-                settings = "/app/data/app_settings.json"
+                settings = str(SETTINGS_FILE)
                 if os.path.isfile(settings):
                     data = json.load(open(settings))
                     name = (data.get("llm_model") or "").strip()

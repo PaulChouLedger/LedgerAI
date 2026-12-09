@@ -14,8 +14,7 @@ On a puck, everything is launched by systemd at boot via `aura4.service` (which 
 # Manual start (boot script does this automatically on the puck)
 cd aura && python3 -u aura.py
 
-# Memory + RAG ingest are separate processes; aura.py starts memory itself.
-# RAG ingest runs as its own systemd unit:
+# RAG ingest is a separate process with its own systemd unit:
 sudo systemctl status aura-ingest.service
 
 # Configure API keys / credentials
@@ -25,7 +24,7 @@ sudo systemctl status aura-ingest.service
 All services run natively via Python virtualenv (`~/aura-env`). No containers.
 
 **Persistent systemd units on each puck:**
-- `aura4.service` — runs `boot/start_aura.sh` → `aura.py` (Whisper + LLM in-process, plus child memory process)
+- `aura4.service` — runs `boot/start_aura.sh` → `aura.py` (Whisper + LLM in-process)
 - `aura-ingest.service` — standalone RAG auto-ingest watcher (decoupled from aura.py so the FAISS index stays in sync even if aura.py is down)
 
 ## Checks and Jetson Operations
@@ -65,7 +64,6 @@ aura/                   # Main application (entry point: aura.py)
 containers/
   llm/                  # Qwen2.5 model + RAG modules (loaded in-process by aura.py)
   whisper/              # faster-whisper STT (loaded in-process by aura.py)
-  memory/               # Conversation memory + FAISS (separate REST proc, port 11438)
 
 shared/                 # Code shared across services (symlinked to /shared)
 data/                   # Runtime state, settings, voice profiles, briefings
@@ -84,13 +82,12 @@ tests/                  # QA and benchmark scripts
 |---|---|---|---|
 | LLM (Qwen2.5-7B Q4_K_M) | **In-process** inside `aura.py` via llama.cpp | — | No HTTP endpoint; called directly from Python |
 | Whisper STT (faster-whisper) | **In-process** inside `aura.py` (GPU, int8) | — | No HTTP endpoint |
-| Memory + FAISS | Separate process, child of `aura.py` | 11438 | REST API for conversation memory & semantic search |
 | RAG auto-ingest watcher | `aura-ingest.service` (systemd, independent) | — | Watches `data/input/`, embeds new files into `data/embeddings/faiss_index.bin` |
 | BLE GATT server (`ble_server.py`) | On-demand subprocess from watchface AuraConnect page | — | Receives files from Mac AuraConnect app, drops them in `data/input/` for ingest |
 
-`aura.py` shares the CUDA context across LLM + Whisper (unified memory on Jetson). Symlinks at `/shared`, `/app`, `/models` point into the repo.
+`aura.py` shares the CUDA context across LLM + Whisper (unified memory on Jetson). The model file is read from `/models`, a symlink to `containers/llm/models`. Nothing in the boot path creates that symlink (`run_llm_native.sh` used to), so a new board needs it made once. The RAG index and the settings file are read from the repo's `data/` folder directly; `aura.py` does not use `/app` or `/shared`.
 
-> **Heads-up for older docs:** earlier revisions of this file described the LLM and Whisper as separate REST services (`run_llm_native.sh` on :11434, `run_whisper_native.sh` on :5000). That architecture was retired; both are now in-process. The boot log line `[health] Memory service managed by start_aura.sh; Whisper+LLM in-process` is the canonical confirmation.
+> **Heads-up for older docs:** earlier revisions of this file described the LLM and Whisper as separate REST services (`run_llm_native.sh` on :11434, `run_whisper_native.sh` on :5000). That architecture was retired; both are now in-process. The boot log line `[health] Whisper+LLM run in-process; no external services to start` is the canonical confirmation.
 
 ### Main Application (`aura/`)
 

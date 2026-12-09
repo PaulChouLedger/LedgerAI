@@ -87,7 +87,6 @@ PIPER_NOISE_W      = float(os.environ.get("AURA_PIPER_NOISE_W", "0.9"))
 # ---------------------------------------------------------------------------
 WHISPER_URL  = os.environ.get("AURA_WHISPER_URL",  "http://localhost:5000")
 LLM_URL      = os.environ.get("AURA_LLM_URL",      "http://localhost:11434")
-MEMORY_URL   = os.environ.get("AURA_MEMORY_URL",   "http://localhost:11438")
 RAG_URL      = os.environ.get("AURA_RAG_URL",      "http://localhost:11435")
 
 # ---------------------------------------------------------------------------

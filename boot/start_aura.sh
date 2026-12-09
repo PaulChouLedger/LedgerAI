@@ -99,25 +99,8 @@ git reset --hard origin/puck-native 2>/dev/null || true
 # Ensure Tailscale is running (may stop after reboot)
 sudo systemctl restart tailscaled 2>/dev/null || true
 
-# ── Start native Memory service (still external — has its own FAISS index) ──
-echo "[start_aura] Starting native Memory service..."
-nohup bash run_memory_native.sh > /tmp/aura-memory.log 2>&1 &
-
-# Wait for Memory to come up
-echo "[start_aura] Waiting for Memory..."
-for i in $(seq 1 30); do
-    if curl -sf http://localhost:11438/health >/dev/null 2>&1; then
-        echo "[start_aura] Memory service up after ${i}s"
-        break
-    fi
-    sleep 1
-done
-
 # Ensure data dir is writable (sudo git reset can make files root-owned)
 chown -R ledger:ledger /home/ledger/Aura4/data 2>/dev/null || true
-
-# Ensure /app/data symlink exists (RAG auto-ingest watches /app/data/input)
-[ ! -e /app/data ] && sudo ln -sf /home/ledger/Aura4/data /app/data 2>/dev/null || true
 
 # Launch Aura
 cd /home/ledger/Aura4/aura

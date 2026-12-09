@@ -1,29 +1,15 @@
 """
 services.health -- Lightweight service health checks.
 
-Phase B: Whisper + LLM run in-process.  Only Memory stays as HTTP service.
-This module provides health checks for both in-process engines and HTTP services.
+Whisper and the LLM run inside aura.py, so a check is a look at whether the
+engine has loaded. There are no HTTP services left to ping.
 """
 
 from __future__ import annotations
 
-import urllib.request
-
-from core.config import MEMORY_URL
-
-# Only memory is still an HTTP service
-_SERVICE_URLS = {
-    "memory":  MEMORY_URL,
-}
-
 
 def check_service(name: str) -> bool:
-    """Non-blocking health check for a single service by name.
-
-    For 'whisper' and 'llm': checks in-process engine loaded state.
-    For 'memory': HTTP ping to /health.
-    """
-    # In-process engines
+    """Return True when the named in-process engine ('whisper' or 'llm') is loaded."""
     if name == "whisper":
         try:
             from voice.whisper_engine import whisper_engine
@@ -36,18 +22,9 @@ def check_service(name: str) -> bool:
             return llm_engine.loaded
         except Exception:
             return False
-
-    # HTTP services
-    url = _SERVICE_URLS.get(name)
-    if url is None:
-        return False
-    try:
-        r = urllib.request.urlopen(f"{url}/health", timeout=2.0)
-        return r.status == 200
-    except Exception:
-        return False
+    return False
 
 
 def ensure_containers() -> None:
-    """No-op. Memory service started by start_aura.sh, Whisper+LLM in-process."""
-    print("[health] Memory service managed by start_aura.sh; Whisper+LLM in-process")
+    """No-op, kept for the boot orchestrator. Nothing is started outside aura.py."""
+    print("[health] Whisper+LLM run in-process; no external services to start")

@@ -117,7 +117,7 @@ class BootOrchestrator:
         # the boot timeout to load models on Jetson anyway.  It will be ready
         # by the time the user actually speaks post-boot.
         self._services_up: dict[str, bool] = {
-            "whisper": False, "memory": False,
+            "whisper": False,
         }
 
         bus.on("boot.skip", self._on_skip)
@@ -818,7 +818,7 @@ class BootOrchestrator:
         print("[boot] Orchestrator started")
         memlog.delta("boot orchestrator started")
 
-        # Services started by start_aura.sh (memory only — Whisper+LLM now in-process)
+        # Nothing external to start: Whisper and the LLM load in-process below
         ensure_containers()
         memlog.delta("services checked")
 

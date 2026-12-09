@@ -301,7 +301,7 @@ class DemoPipeline:
             if llm_dir not in sys.path:
                 sys.path.insert(0, llm_dir)
             from rag import get_rag_client
-            client = get_rag_client()
+            client = get_rag_client(base_dir=str(repo_root / "data"))
             if client:
                 test = client.search("healthcare", k=1)
                 n = getattr(client, 'total_chunks', None)

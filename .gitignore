@@ -55,3 +55,8 @@ data/cpu_ingest_state.json
 # verbatim user messages, so a leftover copy must never be swept into a commit.
 data/telegram/
 data/tg_feed.jsonl
+
+# The memory service and the website were removed from this branch too. Their
+# data files hold recorded conversations and visitor chats, so the same applies.
+data/memory/
+data/site_chats.jsonl

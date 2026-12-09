@@ -34,7 +34,6 @@ _VDD_I = f"{_HWMON}/curr1_input"  # mA
 _SERVICES = {
     "whisper": "http://localhost:5000/health",
     "llm":     "http://localhost:11434/health",
-    "memory":  "http://localhost:11438/health",
 }
 
 _FARSIGHT_URL = "http://100.76.191.92:11435/health"
@@ -52,7 +51,7 @@ class SystemMonitor:
         self._thread = None
         self._thermal_paths = {}  # cached: {"GPU-therm": "/sys/.../temp", ...}
         # Cached health state (updated on slower cadence)
-        self._services = {"whisper": False, "llm": False, "memory": False}
+        self._services = {"whisper": False, "llm": False}
         self._farsight_ok = False
         self._last_health_check = 0.0
 
