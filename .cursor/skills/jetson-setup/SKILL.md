@@ -90,12 +90,17 @@ Units being active does not show that the models loaded. Look in the log for `[w
 
 ## Not covered by the install script
 
-Tell the user about these rather than guessing at commands:
+The app starts without these, but each one leaves a feature not working. Tell the user about them rather than guessing at commands. The scripts that used to do this were written for the Docker-era install and one fixed account, and have been removed; what each did is recorded here.
 
-- **Wake word model.** The trained wake word file (`hey_orah*.onnx`) is not in git. Without it in `data/models/wake_words/` the app falls back to openWakeWord's stock phrases. `--check` prints a `warn` line for it. Put the file in `data/models/wake_words/` on the Mac and run `ops/deploy.sh`.
-- **Microphone and speaker setup**: `setup/scripts/xvf3800-tuning.service` and `set-default-audio.service` are from the earlier Docker-based install and have not been adapted.
-- **Screen**: automatic login to the desktop, which the app's window needs.
-- **Bluetooth file transfer**: `setup/scripts/setup_ble_advertising.sh` still names the account `ledger`.
+- **Wake word.** The trained wake word file was lost and has to be remade or replaced. Without a `hey_orah*.onnx` in `data/models/wake_words/` the app falls back to openWakeWord's stock phrases; `--check` prints a `warn` line.
+- **Microphone tuning (XVF3800).** `setup/scripts/tune_xvf3800.py`, run at boot by `setup/scripts/xvf3800-tuning.service`, switches on the microphone's automatic gain and echo cancellation; the app's speech thresholds were set with those on. Neither file is installed by the install script, and both need Seeed's `xvf_host` tool built on the board, which nothing installs either.
+- **Microphone capture level.** `boot/start_aura.sh` raises it with `amixer -c 1`, which assumes the microphone is sound card 1.
+- **Speaker.** The app plays to the sound card named `UACDemoV10` (`ALSA_PLAYBACK_DEVICE` in `aura/core/config.py`). Check the name on the board with `aplay -l`.
+- **Shutdown by voice.** The app runs `sudo systemctl poweroff`, which needs a sudo rule that nothing installs.
+- **Wi-Fi page.** It uses `nmcli`. The old setup added a polkit rule letting the account use every `org.freedesktop.NetworkManager.*` action without a password.
+- **Bluetooth file transfer.** `aura/ble_server.py` runs `sudo btmgmt ...`. The old setup added a sudo rule for `/usr/bin/btmgmt` and started `bluetoothd` with `--experimental`. The USB Bluetooth adapter's driver comes first.
+- **Power mode.** The old setup switched the board to its highest power mode (`nvpmodel -m 0`) and ran `jetson_clocks` at boot.
+- **Screen.** Automatic login to the desktop, which the app's window needs.
 
 ## After a change to a unit template
 

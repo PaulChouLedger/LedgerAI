@@ -16,9 +16,6 @@ cd aura && python3 -u aura.py
 
 # RAG ingest is a separate process with its own systemd unit:
 sudo systemctl status aura-ingest.service
-
-# Configure API keys / credentials
-./aura_config.sh
 ```
 
 All services run natively via Python virtualenv (`~/aura-env`). No containers. On a new board that environment, the system packages, the models and the two systemd units are set up by `setup/install_board.sh` (see "New board" below).
@@ -91,9 +88,10 @@ shared/                 # Code shared across services (symlinked to /shared)
 data/                   # Runtime state, settings, voice profiles, briefings
 assets/                 # Media: boot prompts, voice samples, thinking fillers, logos
 voices/                 # Voice model files (Piper ONNX)
-setup/                  # install_board.sh (new-board install) and older hardware scripts
+setup/                  # install_board.sh (new-board install); scripts/ holds the XVF3800 microphone tuning, not yet part of the install
+tools/                  # Generators for the audio in assets/ and data/voicelines/; clone_factory/ copies a finished puck's disk
 boot/                   # start_aura.sh (systemd entry point)
-tests/                  # QA and benchmark scripts
+tests/                  # ops/, aura/, setup/: tests that run on a development machine
 ```
 
 ## Architecture
@@ -140,7 +138,7 @@ If you need to expose it as a REST service for testing on a non-puck machine, th
 ### Settings Priority
 
 1. `data/app_settings.json` (GUI selections, persisted by `state.py`)
-2. Environment variables in `.env` (API keys; loaded via `aura_config.sh`)
+2. Environment variables, including a `.env` file in the repo root if there is one (loaded by `voice/speaker.py`)
 3. Hardcoded defaults in `container_rest.py` or `state.py`
 
 LLM/RAG parameters are hardcoded at the top of `containers/llm/container_rest.py` as module-level constants.
@@ -172,7 +170,7 @@ Mac AuraConnect app
 
 ## Configuration Files
 
-- `.env` — API keys (`GITHUB_TOKEN`)
+- `.env` — for API keys only. The app reads none at present, so the file is not needed.
 - `data/app_settings.json` — Runtime settings (TTS engine, wake word on/off)
 
 ## Key Conventions

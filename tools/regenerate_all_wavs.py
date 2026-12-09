@@ -2,7 +2,7 @@
 """Regenerate ALL pre-synthesized WAVs using current Piper voice model.
 
 Boot prompts, fillers, responses, greetings, tour lines, and thinking fillers.
-Run on a puck: cd ~/Aura4 && python3 scripts/regenerate_all_wavs.py
+Run on the board, from the repo folder: python3 tools/regenerate_all_wavs.py
 """
 
 import sys
@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-PIPER_MODEL = str(ROOT / "voices" / "aura_olga_19499.onnx")
+PIPER_MODEL = str(ROOT / "voices" / "aura_olga_29999.onnx")
 BOOT_DIR = ROOT / "assets" / "boot_prompts"
 THINK_DIR = ROOT / "assets" / "thinking_fillers"
 LENGTH_SCALE = 1.05

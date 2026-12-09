@@ -17,8 +17,8 @@
 
 [Unit]
 Description=Aura Voice Assistant
-After=network.target display-manager.service xvf3800-tuning.service set-default-audio.service
-Wants=display-manager.service xvf3800-tuning.service set-default-audio.service
+After=network.target display-manager.service xvf3800-tuning.service
+Wants=display-manager.service xvf3800-tuning.service
 
 [Service]
 Type=simple

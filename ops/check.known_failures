@@ -5,6 +5,3 @@
 
 # A Colab notebook cell saved as .py; not valid Python outside a notebook.
 data/wake_word_training/TTS_SAMPLE_UPLOAD_CELL.py
-
-# Indentation error after an `except` near line 362.
-setup/scripts/find_optimal_rms.py
