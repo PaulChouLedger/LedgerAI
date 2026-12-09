@@ -49,17 +49,16 @@ _SVC_ACCENT = {
     "CHAT":      QColor(155, 150, 210),   # cool periwinkle
     "BRAIN":     QColor(175, 150, 220),   # mid violet
     "SPEAK":     QColor(160, 155, 215),   # blue-violet
-    "FARSIGHT":  QColor(180, 170, 210),   # silver-lavender
 }
 
-# Service definitions: (label, angle_degrees, default_active)
+# Service sub-dials, clockwise from 12 o'clock and spaced evenly:
+# (label, active when the page first opens)
 _SERVICES = [
-    ("VOICE",     -90.0,  True),    # 12 o'clock — Whisper STT
-    ("SCHEDULE",  -30.0,  False),   # 2 o'clock  — verbal reminders (planned)
-    ("CHAT",       30.0,  False),   # 4 o'clock  — Twilio calls (planned)
-    ("BRAIN",      90.0,  True),    # 6 o'clock  — LLM inference
-    ("SPEAK",     150.0,  True),    # 8 o'clock  — TTS engine
-    ("FARSIGHT",  210.0,  False),   # 10 o'clock — RTX offload
+    ("VOICE",     True),    # Whisper STT
+    ("SCHEDULE",  False),   # verbal reminders (planned)
+    ("CHAT",      False),   # Twilio calls (planned)
+    ("BRAIN",     True),    # LLM inference
+    ("SPEAK",     True),    # TTS engine
 ]
 
 
@@ -72,17 +71,14 @@ class ConciergeComplication(BaseComplication):
 
     def __init__(self, bus):
         super().__init__(bus)
-        self._svc_active = {
-            "VOICE": True, "SCHEDULE": False, "CHAT": False,
-            "BRAIN": True, "SPEAK": True, "FARSIGHT": False,
-        }
+        self._svc_active = dict(_SERVICES)
         bus.on("system.metrics", self._on_metrics)
 
     def _on_metrics(self, services=None, **_kw):
         if services:
             self._svc_active["VOICE"] = services.get("whisper", False)
             self._svc_active["BRAIN"] = services.get("llm", False)
-        # SPEAK always True (local Piper); SCHEDULE, CHAT and FARSIGHT stay False
+        # SPEAK always True (local Piper); SCHEDULE and CHAT stay False
 
     # ------------------------------------------------------------------
     def draw_content(self, p: "QPainter", inner: float, t: float, accent: QColor) -> None:
@@ -94,7 +90,7 @@ class ConciergeComplication(BaseComplication):
 
     # ------------------------------------------------------------------
     def draw_overlay(self, p, cx, cy, mind, t, trans):
-        """Concierge: grand complication with six satellite Nautilus sub-dials."""
+        """Concierge: grand complication with a ring of satellite Nautilus sub-dials."""
         a = clamp(float(trans), 0.0, 1.0)
         if a <= 0.002:
             return
@@ -203,17 +199,16 @@ class ConciergeComplication(BaseComplication):
             # ── Central tourbillon cage ───────────────────────────────
             _draw_tourbillon(p, cx, cy, R, mind, t, a)
 
-            # ── Six satellite Nautilus sub-dials (live active state) ──
+            # ── Satellite Nautilus sub-dials (live active state) ──────
             orbit_r = R * 0.76
             cell_r = R * 0.22
             icon_s = cell_r * 0.72
 
-            for label, angle_deg, default_active in _SERVICES:
-                ang_rad = math.radians(angle_deg)
+            for i, (label, _active_at_start) in enumerate(_SERVICES):
+                ang_rad = -math.pi / 2 + i * (2 * math.pi / len(_SERVICES))
                 sx = cx + orbit_r * math.cos(ang_rad)
                 sy = cy + orbit_r * math.sin(ang_rad)
-                active = self._svc_active.get(label, default_active)
-                _draw_subdial(p, sx, sy, cell_r, icon_s, label, active, t, a, mind)
+                _draw_subdial(p, sx, sy, cell_r, icon_s, label, self._svc_active[label], t, a, mind)
 
         finally:
             p.restore()
@@ -327,7 +322,7 @@ def _draw_subdial(p, sx, sy, cell_r, icon_s, label, active, t, a, mind):
     M_HI   = _METAL_HI
     M_MID  = _METAL_MID
     M_DARK = _METAL_DARK
-    accent = _SVC_ACCENT.get(label, _AMETHYST())
+    accent = _SVC_ACCENT[label]
     D_DARK = _DIAL_DARK
     D_MID  = _DIAL_MID
 
@@ -614,27 +609,6 @@ def _draw_service_icon(p, cx, cy, s, label, col, a):
         for wr in (s * 0.28, s * 0.45):
             arc_r = QRectF(cx + s * 0.10 - wr, cy - wr, wr * 2, wr * 2)
             p.drawArc(arc_r, -40 * 16, 80 * 16)
-
-    elif label == "FARSIGHT":
-        # Lightning bolt / uplink
-        p.setPen(pen)
-        bolt = QPainterPath()
-        bolt.moveTo(cx + s * 0.10, cy - s * 0.60)
-        bolt.lineTo(cx - s * 0.20, cy - s * 0.05)
-        bolt.lineTo(cx + s * 0.05, cy - s * 0.05)
-        bolt.lineTo(cx - s * 0.10, cy + s * 0.60)
-        bolt.lineTo(cx + s * 0.20, cy + s * 0.05)
-        bolt.lineTo(cx - s * 0.05, cy + s * 0.05)
-        bolt.closeSubpath()
-        p.setBrush(Qt.NoBrush)
-        p.drawPath(bolt)
-        # Signal arcs emanating upward
-        wave_pen = QPen(col)
-        wave_pen.setWidthF(max(0.4, s * 0.06))
-        p.setPen(wave_pen)
-        for wr in (s * 0.20, s * 0.35):
-            arc_r = QRectF(cx - wr, cy - s * 0.60 - wr, wr * 2, wr * 2)
-            p.drawArc(arc_r, 30 * 16, 120 * 16)
 
 
 # =====================================================================

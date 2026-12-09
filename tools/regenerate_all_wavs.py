@@ -5,6 +5,7 @@ Boot prompts, fillers, responses, greetings, tour lines, and thinking fillers.
 Run on the board, from the repo folder: python3 tools/regenerate_all_wavs.py
 """
 
+import ast
 import sys
 import wave
 from pathlib import Path
@@ -86,20 +87,19 @@ BOOT_PROMPTS = {
 }
 
 # ---------------------------------------------------------------------------
-# Tour lines (from orchestrator.py)
+# Tour lines: the texts in TOUR_LINES of aura/boot/orchestrator.py, which
+# plays recording i for line i. Read from the source, so there is one list.
 # ---------------------------------------------------------------------------
-TOUR_LINES = [
-    "Let me give you a quick tour of your Aura.",
-    "This is Topics Center. Browse and pin different tools to your dial.",
-    "This is AuraNet, your connection to the wider Aura community and network.",
-    "This is Settings, where you adjust your voice, language model, and preferences.",
-    "This is Education. Tap it for interactive lessons and learning tools.",
-    "This is the Mute button. It toggles the microphone, and also stops me mid-sentence.",
-    "This is your Financial domain. Market data, portfolio tracking, and financial insights.",
-    "This is Aura Concierge, your personal assistant for tasks, reminders, and recommendations.",
-    "And this is Medical. Tap it for health insights, vitals, and clinical guidance.",
-    "You can talk to me anytime. Just say what is on your mind, and I will do my best to help.",
-]
+def tour_lines() -> list[str]:
+    source = (ROOT / "aura" / "boot" / "orchestrator.py").read_text()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "TOUR_LINES" for target in node.targets):
+            return [line[0] for line in ast.literal_eval(node.value)]
+    raise SystemExit("TOUR_LINES not found in aura/boot/orchestrator.py")
+
+
+TOUR_LINES = tour_lines()
 
 # ---------------------------------------------------------------------------
 # Breath fillers (5) — quick backchannel

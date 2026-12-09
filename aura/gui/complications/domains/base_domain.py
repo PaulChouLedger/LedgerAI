@@ -39,10 +39,12 @@ from gui.complications.base import BaseComplication
 DOMAIN_COLOR = {
     "Education":  QColor(80, 155, 235),    # cool blue
     "Medical":    QColor(195, 85, 75),     # muted crimson
-    "Financial":  QColor(60, 185, 140),    # sea-green
-    "AuraNet":    QColor(100, 140, 230),   # indigo-blue
-    "Business":   QColor(60, 185, 140),    # sea-green   (legacy)
-    "Counsel":    QColor(140, 120, 210),   # soft violet  (legacy)
+}
+
+# Pattern engraved on each domain's dial field
+DOMAIN_TEXTURE = {
+    "Education":  "guilloche",
+    "Medical":    "pulse",
 }
 
 
@@ -57,22 +59,6 @@ _DOMAIN_METAL = {
     "metal_dark": QColor(45, 54, 72),
     "metal_edge": QColor(230, 236, 248),
 }
-
-def _make_finish(name: str) -> dict:
-    col = DOMAIN_COLOR.get(name, QColor(90, 170, 245))
-    textures = {
-        "Education":  "guilloche",
-        "Medical":    "pulse",
-        "Financial":  "sunburst",
-        "AuraNet":    "matte",
-        "Business":   "sunburst",
-        "Counsel":    "stripe",
-    }
-    return {
-        **_DOMAIN_METAL,
-        "texture": textures.get(name, "stripe"),
-        "accent": col,
-    }
 
 
 class BaseDomainComplication(BaseComplication):
@@ -99,15 +85,13 @@ class BaseDomainComplication(BaseComplication):
         name = self.name
         r = size * 0.5
         inner = r * 0.78
-        col = DOMAIN_COLOR.get(name, QColor(180, 180, 180))
 
-        fin = _make_finish(name)
-        M_HI = fin["metal_hi"]
-        M_MID = fin["metal_mid"]
-        M_DARK = fin["metal_dark"]
-        M_EDGE = fin["metal_edge"]
-        TEX = fin["texture"]
-        ACCENT = fin["accent"]
+        M_HI = _DOMAIN_METAL["metal_hi"]
+        M_MID = _DOMAIN_METAL["metal_mid"]
+        M_DARK = _DOMAIN_METAL["metal_dark"]
+        M_EDGE = _DOMAIN_METAL["metal_edge"]
+        TEX = DOMAIN_TEXTURE[name]
+        ACCENT = DOMAIN_COLOR[name]
 
         # Dial field picks up a hint of the domain's signature colour
         _ar, _ag, _ab = ACCENT.red(), ACCENT.green(), ACCENT.blue()
@@ -180,26 +164,6 @@ class BaseDomainComplication(BaseComplication):
                 while yy <= r:
                     wob = 0.9 * math.sin((yy / step) * 0.55 + t * 0.6)
                     p.drawLine(QPointF(-r, yy + wob), QPointF(r, yy - wob))
-                    yy += step
-            elif TEX == "sunburst":
-                step = max(2.0, r * 0.085)
-                pen = QPen(QColor(255, 255, 255, 10))
-                pen.setWidthF(max(0.8, r * 0.012))
-                p.setPen(pen)
-                yy = -r
-                while yy <= r:
-                    wob = 0.9 * math.sin((yy / step) * 0.55 + t * 0.6)
-                    p.drawLine(QPointF(-r, yy + wob), QPointF(r, yy - wob))
-                    yy += step
-            else:
-                # stripe
-                step = max(2.0, r * 0.075)
-                pen = QPen(QColor(255, 255, 255, 16))
-                pen.setWidthF(max(0.8, r * 0.011))
-                p.setPen(pen)
-                yy = -r
-                while yy <= r:
-                    p.drawLine(QPointF(-r, yy), QPointF(r, yy))
                     yy += step
 
             # Color wash / lift
@@ -332,10 +296,6 @@ class BaseDomainComplication(BaseComplication):
 _ICON_COLORS = {
     "Medical":   (QColor(235, 75, 65),  QColor(255, 130, 120)),   # red
     "Education": (QColor(85, 170, 245), QColor(150, 210, 255)),    # blue
-    "Financial": (QColor(60, 205, 150), QColor(120, 235, 190)),    # green
-    "AuraNet":   (QColor(90, 185, 255), QColor(155, 215, 255)),    # azure
-    "Business":  (QColor(60, 205, 150), QColor(120, 235, 190)),
-    "Counsel":   (QColor(160, 140, 230), QColor(200, 185, 255)),
 }
 
 
@@ -346,7 +306,7 @@ _ICON_COLORS = {
 def _draw_domain_icon(p, name: str, ir: float, t: float,
                       shadow: bool = False, highlight: bool = False):
     """Draw the actual icon shape for a domain glyph.  ir = icon radius."""
-    main_col, hi_col = _ICON_COLORS.get(name, (QColor(150, 190, 240), QColor(200, 220, 250)))
+    main_col, hi_col = _ICON_COLORS[name]
 
     if shadow:
         pen = QPen(QColor(0, 0, 0, 70))
@@ -374,24 +334,6 @@ def _draw_domain_icon(p, name: str, ir: float, t: float,
         _draw_medical_icon(p, ir, t, main_col, hi_col, shadow, highlight)
     elif name == "Education":
         _draw_education_icon(p, ir, t, main_col, hi_col, shadow, highlight)
-    elif name == "Financial":
-        _draw_financial_icon(p, ir, t, main_col, hi_col, shadow, highlight)
-    elif name == "AuraNet":
-        _draw_auranet_icon(p, ir, t, main_col, hi_col, shadow, highlight)
-    elif name == "Business":
-        _draw_financial_icon(p, ir, t, main_col, hi_col, shadow, highlight)
-    elif name == "Counsel":
-        # Simple speech bubble fallback
-        bw, bh = ir * 0.75, ir * 0.55
-        bubble = QPainterPath()
-        bubble.addRoundedRect(QRectF(-bw, -bh, bw * 2, bh * 1.55), ir * 0.20, ir * 0.20)
-        tail = QPainterPath()
-        tail.moveTo(-bw * 0.12, bh * 0.55)
-        tail.lineTo(-bw * 0.38, bh * 0.92)
-        tail.lineTo(bw * 0.18, bh * 0.55)
-        tail.closeSubpath()
-        bubble.addPath(tail)
-        p.drawPath(bubble)
 
 
 def _draw_medical_icon(p, ir, t, col, hi, shadow, highlight):
@@ -589,189 +531,3 @@ def _draw_education_icon(p, ir, t, col, hi, shadow, highlight):
             p.drawLine(QPointF(-bw * 0.78, yy), QPointF(-ir * 0.12, yy))
             # Right page lines
             p.drawLine(QPointF(ir * 0.12, yy), QPointF(bw * 0.78, yy))
-
-
-def _draw_financial_icon(p, ir, t, col, hi, shadow, highlight):
-    """Dollar sign with ascending chart bars + trend arrow."""
-    # --- Background chart bars (ascending) ---
-    n_bars = 6
-    bar_w = ir * 0.14
-    bar_gap = ir * 0.24
-    base_y = ir * 0.65
-    heights = [0.22, 0.35, 0.28, 0.48, 0.42, 0.68]
-
-    for i, h in enumerate(heights):
-        bx = -ir * 0.60 + i * bar_gap
-        bar_h = ir * h * 1.1
-        bar_top = base_y - bar_h
-
-        if shadow:
-            p.drawRoundedRect(QRectF(bx - bar_w * 0.5, bar_top, bar_w, bar_h),
-                              ir * 0.015, ir * 0.015)
-        elif highlight:
-            p.drawRoundedRect(QRectF(bx - bar_w * 0.5, bar_top, bar_w, bar_h),
-                              ir * 0.015, ir * 0.015)
-        else:
-            # Bar fill with gradient
-            is_up = (i == 0) or (heights[i] >= heights[i - 1])
-            bar_a = 140 if is_up else 80
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(col.red(), col.green(), col.blue(), bar_a))
-            p.drawRoundedRect(QRectF(bx - bar_w * 0.5, bar_top, bar_w, bar_h),
-                              ir * 0.015, ir * 0.015)
-            # Bar outline
-            outline = QPen(QColor(col.red(), col.green(), col.blue(), 200))
-            outline.setWidthF(max(0.6, ir * 0.016))
-            p.setPen(outline)
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(QRectF(bx - bar_w * 0.5, bar_top, bar_w, bar_h),
-                              ir * 0.015, ir * 0.015)
-
-    # --- Trend arrow (sweeping upward curve) ---
-    if not shadow:
-        trend = QPainterPath()
-        trend.moveTo(-ir * 0.65, ir * 0.45)
-        trend.cubicTo(QPointF(-ir * 0.20, ir * 0.40),
-                      QPointF(ir * 0.15, ir * 0.05),
-                      QPointF(ir * 0.62, -ir * 0.35))
-        trend_pen = QPen(QColor(255, 255, 255, 160) if not highlight
-                         else QColor(hi.red(), hi.green(), hi.blue(), 60))
-        trend_pen.setWidthF(max(1.0, ir * 0.035))
-        trend_pen.setCapStyle(Qt.RoundCap)
-        p.setPen(trend_pen)
-        p.setBrush(Qt.NoBrush)
-        p.drawPath(trend)
-
-        # Arrowhead
-        if not highlight:
-            arr_pen = QPen(QColor(255, 255, 255, 180))
-            arr_pen.setWidthF(max(1.0, ir * 0.032))
-            arr_pen.setCapStyle(Qt.RoundCap)
-            p.setPen(arr_pen)
-            p.drawLine(QPointF(ir * 0.62, -ir * 0.35),
-                       QPointF(ir * 0.48, -ir * 0.28))
-            p.drawLine(QPointF(ir * 0.62, -ir * 0.35),
-                       QPointF(ir * 0.58, -ir * 0.18))
-
-    # --- Central dollar sign ---
-    if not shadow and not highlight:
-        from PyQt5.QtGui import QFont
-        f = QFont("Helvetica", max(8, int(ir * 0.48)))
-        f.setBold(True)
-        p.setFont(f)
-        # Shadow
-        p.setPen(QColor(0, 0, 0, 100))
-        p.drawText(QRectF(-ir * 0.5, -ir * 0.72, ir, ir * 0.8),
-                   Qt.AlignCenter, "$")
-        # Main
-        p.setPen(QColor(col.red(), col.green(), col.blue(), 240))
-        off = max(0.5, ir * 0.012)
-        p.drawText(QRectF(-ir * 0.5 - off, -ir * 0.72 - off, ir, ir * 0.8),
-                   Qt.AlignCenter, "$")
-
-    # --- Baseline ---
-    if not shadow:
-        base_pen = QPen(QColor(col.red(), col.green(), col.blue(), 60)
-                        if not highlight else
-                        QColor(hi.red(), hi.green(), hi.blue(), 30))
-        base_pen.setWidthF(max(0.6, ir * 0.018))
-        p.setPen(base_pen)
-        p.drawLine(QPointF(-ir * 0.72, base_y), QPointF(ir * 0.72, base_y))
-
-
-def _draw_auranet_icon(p, ir, t, col, hi, shadow, highlight):
-    """Globe wireframe with connection arcs + orbiting nodes."""
-    # --- Globe wireframe ---
-    globe_r = ir * 0.55
-
-    # Outer circle
-    p.drawEllipse(QPointF(0, 0), globe_r, globe_r)
-
-    # Equator (ellipse)
-    p.drawEllipse(QRectF(-globe_r, -globe_r * 0.18, globe_r * 2, globe_r * 0.36))
-
-    # Meridians (two vertical ellipses at different tilts)
-    p.save()
-    p.drawEllipse(QRectF(-globe_r * 0.32, -globe_r, globe_r * 0.64, globe_r * 2))
-    p.restore()
-    p.save()
-    p.drawEllipse(QRectF(-globe_r * 0.70, -globe_r, globe_r * 1.40, globe_r * 2))
-    p.restore()
-
-    # Latitude lines
-    for lat_f in [-0.52, 0.52]:
-        lat_y = globe_r * lat_f
-        # Width narrows at poles
-        w_factor = math.sqrt(max(0.01, 1.0 - lat_f * lat_f))
-        p.drawEllipse(QRectF(-globe_r * w_factor, lat_y - globe_r * 0.08,
-                              globe_r * w_factor * 2, globe_r * 0.16))
-
-    # --- Orbiting connection nodes ---
-    if not shadow and not highlight:
-        n_nodes = 5
-        orbit_r = ir * 0.82
-        for i in range(n_nodes):
-            ang = (2 * math.pi * i / n_nodes) + t * 0.4
-            nx = orbit_r * math.cos(ang)
-            ny = orbit_r * math.sin(ang)
-            node_r = ir * 0.055
-
-            # Connection line from globe surface to node
-            surf_x = globe_r * 0.92 * math.cos(ang)
-            surf_y = globe_r * 0.92 * math.sin(ang)
-            conn_pen = QPen(QColor(col.red(), col.green(), col.blue(), 55))
-            conn_pen.setWidthF(max(0.5, ir * 0.012))
-            conn_pen.setCapStyle(Qt.RoundCap)
-            p.setPen(conn_pen)
-            p.drawLine(QPointF(surf_x, surf_y), QPointF(nx, ny))
-
-            # Node glow
-            pulse_v = 0.5 + 0.5 * math.sin(t * 2.2 + i * 1.3)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(col.red(), col.green(), col.blue(),
-                              int(25 + 30 * pulse_v)))
-            p.drawEllipse(QPointF(nx, ny), node_r * 1.8, node_r * 1.8)
-
-            # Node body
-            p.setBrush(QColor(col.red(), col.green(), col.blue(), 200))
-            p.drawEllipse(QPointF(nx, ny), node_r, node_r)
-
-            # Bright core
-            p.setBrush(QColor(255, 255, 255, int(100 + 60 * pulse_v)))
-            p.drawEllipse(QPointF(nx, ny), node_r * 0.35, node_r * 0.35)
-
-        # Data pulse arcs between adjacent nodes
-        for i in range(n_nodes):
-            j = (i + 1) % n_nodes
-            a0 = (2 * math.pi * i / n_nodes) + t * 0.4
-            a1 = (2 * math.pi * j / n_nodes) + t * 0.4
-            mid_ang = (a0 + a1) * 0.5
-            # Only draw a few active arcs
-            if i % 2 == 0:
-                arc_pen = QPen(QColor(col.red(), col.green(), col.blue(), 35))
-                arc_pen.setWidthF(max(0.5, ir * 0.010))
-                p.setPen(arc_pen)
-                x0 = orbit_r * math.cos(a0)
-                y0 = orbit_r * math.sin(a0)
-                x1 = orbit_r * math.cos(a1)
-                y1 = orbit_r * math.sin(a1)
-                # Control point pushed outward
-                ctrl_r = orbit_r * 1.25
-                cx_a = ctrl_r * math.cos(mid_ang)
-                cy_a = ctrl_r * math.sin(mid_ang)
-                arc_path = QPainterPath()
-                arc_path.moveTo(x0, y0)
-                arc_path.quadTo(QPointF(cx_a, cy_a), QPointF(x1, y1))
-                p.drawPath(arc_path)
-
-    # --- Center glow ---
-    if not shadow and not highlight:
-        center_pulse = 0.5 + 0.5 * math.sin(t * 1.5)
-        glow_r = ir * 0.18
-        p.setPen(Qt.NoPen)
-        glow = QRadialGradient(QPointF(0, 0), glow_r)
-        glow.setColorAt(0.0, QColor(col.red(), col.green(), col.blue(),
-                                    int(80 + 50 * center_pulse)))
-        glow.setColorAt(1.0, QColor(0, 0, 0, 0))
-        p.setBrush(QBrush(glow))
-        p.drawEllipse(QPointF(0, 0), glow_r, glow_r)

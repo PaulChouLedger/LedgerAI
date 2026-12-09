@@ -21,13 +21,10 @@ paths handle name-personalised greetings):
 
     welcome_guest       -- anonymous user post-boot
     welcome_returning   -- known user post-boot (no name)
-    welcome_briefing    -- known user with briefing waiting
-    idle_prompt         -- proactive conversation starter
 
-Run on the puck (LLM model is in-process):
+Run on the puck, from the repo folder (LLM model is in-process):
 
-    cd /home/paul/Aura4/aura && \
-        python3 -u ../tools/prebake_voicelines.py --target 2500 --all
+    cd aura && python3 -u ../tools/prebake_voicelines.py --target 2500 --all
 
 Resume / top-up later by re-running the same command.
 """
@@ -89,38 +86,6 @@ CATEGORIES: dict[str, dict] = {
             "'There you are. What's the story today?' / 'Hey. I had a thought "
             "I wanted to run by you.' Mix it up -- varied openings, rhythms, "
             "moods. Output only the lines."
-        ),
-    },
-    "welcome_briefing": {
-        "system": (
-            "You are Aura, a warm voice-first AI. Generate short greetings "
-            "that mention a daily briefing is ready, without reading it. The "
-            "briefing is queued -- the user can ask for it whenever. Don't "
-            "use the user's name. Avoid stiff phrases like 'Your briefing is "
-            "prepared.' Make it feel casual. Under 18 words."
-        ),
-        "user": (
-            "Generate {n} unique briefing-ready greetings (one per line, no "
-            "numbering). The briefing exists -- mention it lightly without "
-            "reading. Tone examples: 'I've got the day's roundup ready when "
-            "you are.' / 'Briefing's loaded. Say the word.' / 'Got something "
-            "for you when you want it.' Output only the lines."
-        ),
-    },
-    "idle_prompt": {
-        "system": (
-            "You are Aura, a warm voice-first AI. Generate short proactive "
-            "conversation starters -- lines you say when you notice the room "
-            "has been quiet and you want to spark a chat. Curious, observant, "
-            "playful, sometimes a little dry. Don't use names. Don't ask "
-            "'How can I help.' Under 20 words."
-        ),
-        "user": (
-            "Generate {n} unique proactive-chat starters (one per line, no "
-            "numbering). Tone examples: 'Random thought -- when's the last "
-            "time you took a real break?' / 'Quiet in here. What's on your "
-            "mind?' / 'I had a question I wanted your take on.' Mix it up. "
-            "Output only the lines."
         ),
     },
 }

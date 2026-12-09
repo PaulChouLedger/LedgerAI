@@ -19,15 +19,6 @@ AURA = REPO / "aura"
 APP_FILES = sorted(p for p in AURA.rglob("*.py") if "__pycache__" not in p.parts)
 APP_PACKAGES = {p.name for p in AURA.iterdir() if (p / "__init__.py").exists()}
 
-# Imports that are already broken and not yet fixed. Each one is caught at run
-# time by a try/except, so it fails quietly rather than crashing. An entry
-# that stops being broken fails the test, so the list cannot go stale.
-KNOWN_MISSING = {
-    # The daily-brief page tries to stop narration through a module-level
-    # speaker that does not exist, so leaving the page does not stop the audio.
-    "aura/gui/complications/domains/financial.py": ["voice.speaker has no speaker"],
-}
-
 
 def tree_of(path: Path) -> ast.Module:
     return ast.parse(path.read_text(), filename=str(path))
@@ -147,7 +138,7 @@ def relative(path: Path) -> str:
 
 @pytest.mark.parametrize("path", APP_FILES, ids=relative)
 def test_imports_between_app_modules_exist(path):
-    assert missing_imports(path) == KNOWN_MISSING.get(relative(path), [])
+    assert missing_imports(path) == []
 
 
 @pytest.mark.parametrize("path", APP_FILES, ids=relative)

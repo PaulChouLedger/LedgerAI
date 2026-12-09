@@ -14,6 +14,9 @@ REPO = Path(__file__).resolve().parents[2]
 AURA = REPO / "aura"
 COMPLICATIONS = AURA / "gui" / "complications"
 SETTINGS = COMPLICATIONS / "settings.py"
+CONCIERGE = COMPLICATIONS / "concierge.py"
+DOMAINS = COMPLICATIONS / "domains"
+TOUR_RECORDINGS = REPO / "assets" / "boot_prompts" / "tour"
 APP_FILES = sorted(p for p in AURA.rglob("*.py") if "__pycache__" not in p.parts)
 
 # Functions whose first argument is a page name.
@@ -88,10 +91,87 @@ def test_every_page_the_code_looks_up_exists():
     assert "Settings" in names_looked_up(AURA / "gui" / "window.py")
 
 
+def tour_lines() -> list[tuple]:
+    return assigned(AURA / "boot" / "orchestrator.py", "TOUR_LINES")
+
+
 def test_the_boot_tour_points_at_pages_that_exist():
-    lines = assigned(AURA / "boot" / "orchestrator.py", "TOUR_LINES")
-    highlighted = {line[2] for line in lines if line[2] is not None}
+    highlighted = {line[2] for line in tour_lines() if line[2] is not None}
     assert highlighted and highlighted <= page_names()
+
+
+def test_there_is_one_recording_for_each_tour_line():
+    # The app plays tour_<i>.wav for line i, and skips making recordings when
+    # tour_0 .. tour_<n-1> all exist; a line added or removed without its
+    # recording leaves the voice describing a different page from the one lit.
+    recordings = sorted(path.name for path in TOUR_RECORDINGS.iterdir())
+    assert recordings == [f"tour_{i}.wav" for i in range(len(tour_lines()))]
+
+
+def test_the_recording_tool_reads_the_tour_from_the_app():
+    tool = REPO / "tools" / "regenerate_all_wavs.py"
+    function = [node for node in tree_of(tool).body
+                if isinstance(node, ast.FunctionDef) and node.name == "tour_lines"]
+    scope = {"ROOT": REPO, "ast": ast}
+    exec(compile(ast.Module(body=function, type_ignores=[]), str(tool), "exec"), scope)
+    assert scope["tour_lines"]() == [line[0] for line in tour_lines()]
+
+
+# --- Tables keyed by page or dial name ------------------------------------------
+
+def table_keys(path: Path, name: str) -> set[str]:
+    """The keys of a dictionary, or the first items of a list of tuples, assigned to `name`."""
+    for node in ast.walk(tree_of(path)):
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            if isinstance(node.value, ast.Dict):
+                return {key.value for key in node.value.keys}
+            return {item.elts[0].value for item in node.value.elts}
+    raise AssertionError(f"{name} is not assigned in {path}")
+
+
+def names_compared_in(path: Path, function: str, variable: str) -> set[str]:
+    """Every text that `variable` is compared with inside one function."""
+    found = set()
+    for node in ast.walk(tree_of(path)):
+        if isinstance(node, ast.FunctionDef) and node.name == function:
+            for inner in ast.walk(node):
+                if (isinstance(inner, ast.Compare) and isinstance(inner.left, ast.Name)
+                        and inner.left.id == variable):
+                    found |= {c.value for c in inner.comparators if isinstance(c, ast.Constant)}
+    return found
+
+
+def domain_pages() -> set[str]:
+    """Names of the pages drawn as small glyphs between the ring's pages."""
+    names = set()
+    for path in sorted(DOMAINS.glob("*.py")):
+        for node in ast.walk(tree_of(path)):
+            if isinstance(node, ast.ClassDef) and any(
+                    isinstance(base, ast.Name) and base.id == "BaseDomainComplication" for base in node.bases):
+                names |= {item.value.value for item in node.body
+                          if isinstance(item, ast.Assign) and getattr(item.targets[0], "id", "") == "name"}
+    return names
+
+
+def test_every_domain_page_has_its_colours_texture_and_icon_and_nothing_else_does():
+    base = DOMAINS / "base_domain.py"
+    pages = domain_pages()
+    assert pages
+    for table in ("DOMAIN_COLOR", "DOMAIN_TEXTURE", "_ICON_COLORS"):
+        assert table_keys(base, table) == pages, table
+    assert names_compared_in(base, "_draw_domain_icon", "name") == pages
+
+
+def test_every_concierge_dial_has_its_accent_and_icon_and_nothing_else_does():
+    dials = table_keys(CONCIERGE, "_SERVICES")
+    assert len(dials) >= 3
+    assert table_keys(CONCIERGE, "_SVC_ACCENT") == dials
+    assert names_compared_in(CONCIERGE, "_draw_service_icon", "label") == dials
+    # The dials whose state the health monitor updates are dials that exist.
+    updated = {node.slice.value for node in ast.walk(tree_of(CONCIERGE))
+               if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
+               and isinstance(node.value, ast.Attribute) and node.value.attr == "_svc_active"}
+    assert updated and updated <= dials
 
 
 # --- The Settings menu -------------------------------------------------------
