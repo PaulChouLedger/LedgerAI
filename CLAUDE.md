@@ -36,11 +36,11 @@ Run the local checks before committing or deploying. They need no Jetson:
 ops/check.sh
 ```
 
-The `ops/` scripts have their own tests, which run against a stand-in for the board. Run them after changing anything in `ops/`:
+The `ops/` scripts have their own tests, which run against a stand-in for the board. `tests/aura/` holds tests that read the app's source without importing it (the app needs PyQt5 and the Jetson audio stack). Run both after changing anything in `ops/` or `aura/`:
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install pytest   # once per machine
-.venv/bin/python -m pytest                              # runs tests/ops (see pytest.ini)
+.venv/bin/python -m pytest                              # runs tests/ops and tests/aura (see pytest.ini)
 ```
 
 gstack's `/build-check` runs the check through this declaration:
@@ -102,7 +102,7 @@ The entry point is `aura/aura.py`. It orchestrates:
 - **`core/state.py`** — Global singleton for playback state, settings. Persists to `data/app_settings.json`.
 - **`core/config.py`** — All paths, constants, color schemes. Single source of truth.
 - **`gui/window.py`** — PyQt5 circular GUI with animated states.
-- **`services/perpetual.py`** — Background rumination engine (daily briefs, proactive questions).
+- **`services/perpetual.py`**, **`services/household.py`**, **`services/presence.py`** — Background rumination, speaker-ID greetings and unprompted speech. All three are switched off for the MVP by the `*_SERVICE_ENABLED` constants in `core/config.py`.
 - **`services/ingest_watcher.py`** — Standalone RAG auto-ingest daemon (run by `aura-ingest.service`, not by `aura.py`).
 - **`ble_server.py`** — Standalone BLE GATT server, launched on-demand by the AuraConnect watchface page.
 

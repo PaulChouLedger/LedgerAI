@@ -341,27 +341,44 @@ def main() -> int:
         except Exception as exc:
             print(f"[aura] updater failed to start: {exc}", flush=True)
 
+        # The three background services below are switched on and off in
+        # core/config.py. Each stores its reference only when started, so
+        # _quit() stops exactly the ones that are running.
+
         # Start Aura Perpetual (background rumination engine)
-        from services.perpetual import Perpetual
-        perpetual = Perpetual()
-        perpetual.start()
+        if config.PERPETUAL_SERVICE_ENABLED:
+            from services.perpetual import Perpetual
+            perpetual = Perpetual()
+            perpetual.start()
+            _on_boot_complete._perpetual = perpetual
         state.last_conversation_ts = time.time()  # start idle timer from now
 
         # Start household engagement (speaker ID, enrollment, profiles)
-        from services.household import HouseholdEngagement
-        from boot.orchestrator import BootOrchestrator as _BO
-        _enrollment = getattr(orchestrator, '_enrollment', None)
-        if _enrollment is None:
-            # Fallback: create enrollment instance
-            from boot.enrollment import VoiceEnrollment
-            _enrollment = VoiceEnrollment()
-        household = HouseholdEngagement(speaker, llm_client, _enrollment)
-        household.start()
+        household = None
+        if config.HOUSEHOLD_SERVICE_ENABLED:
+            from services.household import HouseholdEngagement
+            _enrollment = getattr(orchestrator, '_enrollment', None)
+            if _enrollment is None:
+                # Fallback: create enrollment instance
+                from boot.enrollment import VoiceEnrollment
+                _enrollment = VoiceEnrollment()
+            household = HouseholdEngagement(speaker, llm_client, _enrollment)
+            household.start()
+            _on_boot_complete._household = household
 
         # Start proactive voice initiation (presence detection)
-        from services.presence import Presence
-        presence = Presence(speaker, llm_client, household=household)
-        presence.start()
+        if config.PRESENCE_SERVICE_ENABLED:
+            from services.presence import Presence
+            presence = Presence(speaker, llm_client, household=household)
+            presence.start()
+            _on_boot_complete._presence = presence
+
+        print(
+            "[aura] background services: "
+            f"perpetual={'on' if config.PERPETUAL_SERVICE_ENABLED else 'off'}, "
+            f"household={'on' if config.HOUSEHOLD_SERVICE_ENABLED else 'off'}, "
+            f"presence={'on' if config.PRESENCE_SERVICE_ENABLED else 'off'}"
+        )
 
         # Start file upload server (HTTP :8080 → data/input/ → RAG)
         from services.upload import start as _start_upload
@@ -383,9 +400,6 @@ def main() -> int:
         # Store references for shutdown
         _on_boot_complete._listener = listener
         _on_boot_complete._speaker = speaker
-        _on_boot_complete._perpetual = perpetual
-        _on_boot_complete._presence = presence
-        _on_boot_complete._household = household
         _on_boot_complete._sysmon = sysmon
         _voice_started.set()
 

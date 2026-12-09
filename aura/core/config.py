@@ -303,6 +303,16 @@ FARSIGHT_URL = os.environ.get("AURA_FARSIGHT_URL", "http://100.76.191.92:11435")
 FARSIGHT_TTS_STEPS = int(os.environ.get("AURA_FARSIGHT_TTS_STEPS", "200"))  # diffusion steps
 
 # ---------------------------------------------------------------------------
+# Background services started by aura.py at boot
+# ---------------------------------------------------------------------------
+# All three are off for the MVP, which only speaks when spoken to and answers
+# from the user's documents. Set one to True to have aura.py start it again.
+PERPETUAL_SERVICE_ENABLED = False   # services/perpetual.py — background rumination, daily briefs
+                                    # (when on, it still waits for the perpetual_enabled setting)
+HOUSEHOLD_SERVICE_ENABLED = False   # services/household.py — speaker ID greetings, new-voice enrollment
+PRESENCE_SERVICE_ENABLED  = False   # services/presence.py — unprompted speech on room presence
+
+# ---------------------------------------------------------------------------
 # Presence (proactive voice initiation)
 # ---------------------------------------------------------------------------
 PRESENCE_RMS_QUIET          = 0.003
