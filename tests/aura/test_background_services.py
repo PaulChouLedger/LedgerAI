@@ -1,10 +1,11 @@
-"""The MVP keeps perpetual, household and presence switched off.
+"""The MVP keeps household engagement switched off.
 
 aura.py needs PyQt5 and the Jetson audio stack, so it cannot be imported on a
-development machine. These tests read the source instead: each service must be
-constructed only under its switch in core/config.py, and each switch must be
-False. They fail if a merge from upstream starts a service unconditionally
-again or flips a switch back on.
+development machine. These tests read the source instead: the service must be
+constructed only under its switch in core/config.py, and the switch must be
+False. They fail if a merge from upstream starts it unconditionally again,
+flips the switch back on, or brings back perpetual or presence, which were
+removed because the LLM server they called no longer exists.
 """
 
 import ast
@@ -15,10 +16,10 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 
 SERVICES = {
-    "Perpetual": "PERPETUAL_SERVICE_ENABLED",
     "HouseholdEngagement": "HOUSEHOLD_SERVICE_ENABLED",
-    "Presence": "PRESENCE_SERVICE_ENABLED",
 }
+
+REMOVED_SERVICES = ["perpetual", "presence"]
 
 
 def guards_for(source: str, class_name: str) -> list[list[str]]:
@@ -68,6 +69,12 @@ def test_service_is_started_only_under_its_switch(class_name, flag):
 @pytest.mark.parametrize("flag", sorted(SERVICES.values()))
 def test_switch_is_off_for_the_mvp(flag):
     assert config_value(flag) is False
+
+
+@pytest.mark.parametrize("module", REMOVED_SERVICES)
+def test_removed_service_is_not_started(module):
+    assert not (REPO / "aura" / "services" / f"{module}.py").exists()
+    assert f"services.{module}" not in (REPO / "aura" / "aura.py").read_text()
 
 
 def test_guard_detection_sees_an_unguarded_call():

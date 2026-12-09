@@ -8,8 +8,6 @@ becomes a family member who knows everyone in the house.
 Subscribes to:
     audio.captured   — per-utterance speaker identification
     transcript.ready — name capture during enrollment, profile updates
-
-Integrates with Presence for proactive-speech budget management.
 """
 
 from __future__ import annotations
@@ -59,9 +57,6 @@ class HouseholdEngagement:
         # Enrollment flow state
         self._enrolling = False
         self._enrollment_audio: Optional[np.ndarray] = None
-
-        # Budget callback (set by Presence)
-        self._spend_budget_fn = None
 
         self._load_profiles()
 
@@ -223,8 +218,6 @@ class HouseholdEngagement:
                 self._speaker.enqueue(greeting)
                 self._last_greeting_ts[user_id] = time.time()
                 state.conversation_mode_until = time.time() + HOUSEHOLD_CONVERSATION_MODE_S
-                if self._spend_budget_fn:
-                    self._spend_budget_fn()
                 return
         except Exception as e:
             print(f"[household] LLM greeting error: {e}")
@@ -235,8 +228,6 @@ class HouseholdEngagement:
         self._speaker.enqueue(fallback)
         self._last_greeting_ts[user_id] = time.time()
         state.conversation_mode_until = time.time() + HOUSEHOLD_CONVERSATION_MODE_S
-        if self._spend_budget_fn:
-            self._spend_budget_fn()
 
     # ------------------------------------------------------------------
     # Unknown visitor enrollment
@@ -261,8 +252,6 @@ class HouseholdEngagement:
             "Hey there, I don't think we've met. I'm Aura. What's your name?"
         )
         state.conversation_mode_until = time.time() + HOUSEHOLD_CONVERSATION_MODE_S
-        if self._spend_budget_fn:
-            self._spend_budget_fn()
 
     def _complete_enrollment(self, transcript: str, audio: np.ndarray) -> None:
         """Extract name from transcript, enroll voice, create profile."""

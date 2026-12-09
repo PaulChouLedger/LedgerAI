@@ -37,7 +37,6 @@ class _State:
         "tts_engine":                      "piper",
         "whisper_model":                   None,       # None → read from container
         "dock":                            None,       # None → use DEFAULT_DOCK
-        "perpetual_enabled":               False,      # Aura Perpetual rumination (billed continuously)
         # Boot / voice enrollment
         "active_user_id":                  None,
         "active_user_name":                None,
@@ -295,86 +294,6 @@ class _State:
     @last_response_question.setter
     def last_response_question(self, v: bool) -> None:
         self._last_response_question = v
-
-    # ------------------------------------------------------------------
-    # Aura Perpetual (background rumination)
-    # ------------------------------------------------------------------
-
-    @property
-    def perpetual_enabled(self) -> bool:
-        return bool(self.get("perpetual_enabled", False))
-
-    @perpetual_enabled.setter
-    def perpetual_enabled(self, v: bool) -> None:
-        self.set("perpetual_enabled", bool(v))
-
-    @property
-    def perpetual_active(self) -> bool:
-        return getattr(self, "_perpetual_active", False)
-
-    @perpetual_active.setter
-    def perpetual_active(self, v: bool) -> None:
-        self._perpetual_active = v
-
-    @property
-    def perpetual_paused(self) -> bool:
-        return getattr(self, "_perpetual_paused", False)
-
-    @perpetual_paused.setter
-    def perpetual_paused(self, v: bool) -> None:
-        self._perpetual_paused = v
-
-    @property
-    def perpetual_model_swapping(self) -> bool:
-        return getattr(self, "_perpetual_model_swapping", False)
-
-    @perpetual_model_swapping.setter
-    def perpetual_model_swapping(self, v: bool) -> None:
-        self._perpetual_model_swapping = v
-
-    @property
-    def last_briefing_ts(self) -> float:
-        return getattr(self, "_last_briefing_ts", 0.0)
-
-    @last_briefing_ts.setter
-    def last_briefing_ts(self, v: float) -> None:
-        self._last_briefing_ts = v
-
-    @property
-    def pending_briefing(self):
-        return getattr(self, "_pending_briefing", None)
-
-    @pending_briefing.setter
-    def pending_briefing(self, v) -> None:
-        self._pending_briefing = v
-
-    @property
-    def pending_question(self):
-        return getattr(self, "_pending_question", None)
-
-    @pending_question.setter
-    def pending_question(self, v) -> None:
-        self._pending_question = v
-
-    @property
-    def last_conversation_ts(self) -> float:
-        return getattr(self, "_last_conversation_ts", 0.0)
-
-    @last_conversation_ts.setter
-    def last_conversation_ts(self, v: float) -> None:
-        self._last_conversation_ts = v
-
-    # ------------------------------------------------------------------
-    # Presence (proactive voice initiation) — runtime only
-    # ------------------------------------------------------------------
-
-    @property
-    def presence_suppressed_until(self) -> float:
-        return getattr(self, "_presence_suppressed_until", 0.0)
-
-    @presence_suppressed_until.setter
-    def presence_suppressed_until(self, v: float) -> None:
-        self._presence_suppressed_until = v
 
     # ------------------------------------------------------------------
     # Household engagement — runtime only

@@ -929,11 +929,9 @@ class BootOrchestrator:
         #   3. Curated fallback bank.
         name = state.active_user_name or "friend"
         is_first = self._enrolled_this_boot
-        has_briefing = state.pending_briefing is not None
 
         category = (
-            "welcome_briefing" if has_briefing and not is_first
-            else "welcome_returning" if name not in ("User", "friend") and not is_first
+            "welcome_returning" if name not in ("User", "friend") and not is_first
             else "welcome_guest"
         )
 
@@ -965,7 +963,7 @@ class BootOrchestrator:
 
                 _wconvo = EnrollmentConversation(llm=_llm_for_welcome)
                 welcome_text, welcome_style = _wconvo.welcome(
-                    name=name, is_first=is_first, has_briefing=has_briefing,
+                    name=name, is_first=is_first,
                 )
             except Exception as e:
                 print(f"[boot] welcome engine failed (using safe default): {e}")

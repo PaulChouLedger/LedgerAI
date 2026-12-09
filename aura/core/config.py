@@ -281,55 +281,24 @@ EMBEDDING_DIM             = 256
 EMBEDDING_MATCH_THRESHOLD = 0.45
 
 # ---------------------------------------------------------------------------
-# Aura Perpetual (background rumination engine)
+# Remote server
 # ---------------------------------------------------------------------------
-BRIEFINGS_DIR              = DATA_DIR / "briefings"
-PERPETUAL_IDLE_THRESHOLD_S = float(os.environ.get("AURA_PERPETUAL_IDLE_S", "120.0"))
-PERPETUAL_MAX_ITERATIONS   = int(os.environ.get("AURA_PERPETUAL_MAX_ITER", "5"))
-PERPETUAL_CONVERGENCE      = float(os.environ.get("AURA_PERPETUAL_CONVERGENCE", "0.92"))
-PERPETUAL_BRIEFING_COOLDOWN_S = 86400   # 24 hours between briefings
-PERPETUAL_QUESTION_COOLDOWN_S = 3600   # 1 hour between proactive questions
-PERPETUAL_7B_MODEL_PATH    = os.environ.get(
-    "AURA_PERPETUAL_7B_MODEL",
-    str(MODELS_DIR / "extra" / "Qwen2.5-7B-Instruct-Q4_K_M.gguf"),
-)
-
 # Farsight: remote GPU server for deep thinking (enterprise mode)
 # If set, Perpetual farms out LLM calls to this endpoint instead of local model swap.
 # If unset or empty, falls back to local Puck inference (swap to 7B on CPU).
 FARSIGHT_URL = os.environ.get("AURA_FARSIGHT_URL", "http://100.76.191.92:11435")  # Farsight RTX PRO 6000 Blackwell (72B Qwen)
 
-# Farsight TTS: pre-synthesize briefing audio on remote GPU for higher quality
-FARSIGHT_TTS_STEPS = int(os.environ.get("AURA_FARSIGHT_TTS_STEPS", "200"))  # diffusion steps
-
 # ---------------------------------------------------------------------------
-# Background services started by aura.py at boot
+# Switches
 # ---------------------------------------------------------------------------
-# All three are off for the MVP, which only speaks when spoken to and answers
-# from the user's documents. Set one to True to have aura.py start it again.
-PERPETUAL_SERVICE_ENABLED = False   # services/perpetual.py — background rumination, daily briefs
-                                    # (when on, it still waits for the perpetual_enabled setting)
+# Household engagement is off for the MVP, which only speaks when spoken to
+# and answers from the user's documents. True makes aura.py start it again.
 HOUSEHOLD_SERVICE_ENABLED = False   # services/household.py — speaker ID greetings, new-voice enrollment
-PRESENCE_SERVICE_ENABLED  = False   # services/presence.py — unprompted speech on room presence
 
 # The update checker polls git and puts an "update" button in Settings that
 # resets the code to the branch named in core/updater.py (puck-native). Off,
 # because the code on the board is whatever ops/deploy.sh last copied to it.
 OTA_UPDATER_ENABLED = False         # core/updater.py
-
-# ---------------------------------------------------------------------------
-# Presence (proactive voice initiation)
-# ---------------------------------------------------------------------------
-PRESENCE_RMS_QUIET          = 0.003
-PRESENCE_RMS_ACTIVE         = 0.008
-PRESENCE_WINDOW_SIZE        = 12       # 12 samples × 5s = 60s sliding window
-PRESENCE_MIN_SILENCE_S      = 1800     # 30 min quiet before greeting triggers
-PRESENCE_GREETING_COOLDOWN  = 7200     # 2 hours between greetings
-IDLE_COMMENT_COOLDOWN_S     = 2700     # 45 min between idle comments
-IDLE_COMMENT_MIN_SILENCE_S  = 900      # 15 min silence before idle comment
-IDLE_COMMENT_MAX_SILENCE_S  = 1800     # 30 min max (user may have left)
-IDLE_SESSION_WINDOW_S       = 7200     # 2 hours — user spoke within this window
-PROACTIVE_DAILY_BUDGET      = 4        # max unprompted utterances per day
 
 # ---------------------------------------------------------------------------
 # Household engagement

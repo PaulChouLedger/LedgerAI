@@ -373,9 +373,9 @@ class FinancialComplication(BaseDomainComplication):
             print("[daily_brief] llm_engine not loaded — skipping analyses")
             return
 
-        from core.state import state
-        primary = state.pending_briefing
-        insight = (primary or {}).get("insight") or ""
+        # The briefing text used to come from the perpetual service, which
+        # was removed; the analyses are now grounded on the topic alone.
+        insight = ""
 
         sys_prompt = (
             "You are Aura delivering a deep, multi-sentence analysis as "
@@ -425,10 +425,8 @@ class FinancialComplication(BaseDomainComplication):
     # ── Cache refresh ─────────────────────────────────────────────────
 
     def _refresh(self) -> None:
-        from core.state import state
-
         recent = _load_recent_briefings(limit=10)
-        primary = state.pending_briefing or (recent[0] if recent else None)
+        primary = recent[0] if recent else None
 
         if primary:
             ts = primary.get("generated_at")

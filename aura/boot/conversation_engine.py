@@ -219,13 +219,12 @@ CLOSINGS: list[str] = [
 # ─────────────────────────────────────────────────────────────────────────
 # Welcome openers (post-boot, when Aura first speaks)
 # ─────────────────────────────────────────────────────────────────────────
-# Four flavors:
+# Three flavors:
 #   FIRST_TIME    — user just finished enrolling, this is their first hello
 #   GUEST         — anonymous user (no name resolved yet)
-#   RETURNING     — known user, no daily briefing pending
-#   BRIEFING      — known user, briefing is ready for them
-# All take {name} format param (FIRST_TIME and RETURNING/BRIEFING
-# substitute it; GUEST ignores it).
+#   RETURNING     — known user
+# All take {name} format param (FIRST_TIME and RETURNING substitute it;
+# GUEST ignores it).
 
 WELCOME_FIRST_TIME: list[str] = [
     "Welcome to AuraVision, {name}. I'm so glad you're here.",
@@ -332,19 +331,6 @@ WELCOME_RETURNING: list[str] = [
     "{name}, hi. What's the goal today?",
 ]
 
-WELCOME_BRIEFING: list[str] = [
-    "Good morning, {name}. I've got your daily briefing ready.",
-    "Hey {name}, good to see you. Briefing's prepped, just say the word.",
-    "Welcome back, {name}. Your daily brief is ready when you are.",
-    "{name}, hi. Briefing's ready whenever you want it.",
-    "Morning, {name}. The brief is loaded — say so when you want it.",
-    "{name} — daily brief is ready. No rush.",
-    "Hey {name}. I've got a briefing waiting. Yours when you ask.",
-    "Welcome, {name}. Briefing's queued up.",
-    "Hi {name}. Daily brief is ready — say the word.",
-    "Hey {name}. I've prepped today's briefing. Ready when you are.",
-]
-
 
 # ─────────────────────────────────────────────────────────────────────────
 # Per-utterance style cycling (for Piper TTS expressiveness)
@@ -439,19 +425,18 @@ class EnrollmentConversation:
         return text, self._next_style()
 
     def welcome(self, name: str = "friend",
-                is_first: bool = False,
-                has_briefing: bool = False) -> tuple[str, str]:
+                is_first: bool = False) -> tuple[str, str]:
         """Post-boot welcome. LLM-driven when available, varied curated
         bank otherwise. Replaces the old fixed-pool _openers list.
         """
-        text = self._llm_welcome(name, is_first, has_briefing)
+        text = self._llm_welcome(name, is_first)
         if text:
             return text, self._next_style()
 
         if is_first:
             pool = WELCOME_FIRST_TIME
         elif name and name not in ("User", "friend"):
-            pool = WELCOME_BRIEFING if has_briefing else WELCOME_RETURNING
+            pool = WELCOME_RETURNING
         else:
             pool = WELCOME_GUEST
         text = random.choice(pool).format(name=name)
@@ -521,21 +506,15 @@ class EnrollmentConversation:
             print(f"[conversation] LLM question gen failed: {e}")
         return None
 
-    def _llm_welcome(self, name: str, is_first: bool,
-                     has_briefing: bool) -> Optional[str]:
+    def _llm_welcome(self, name: str, is_first: bool) -> Optional[str]:
         if not self._llm_loaded():
             return None
         if is_first:
             ctx = (f"They just finished enrolling — this is the first hello "
                    f"after voice setup. Their name is {name}.")
         elif name and name not in ("User", "friend"):
-            if has_briefing:
-                ctx = (f"This is {name}, a returning user, and a daily "
-                       "briefing is queued for them. Mention the briefing "
-                       "is ready, but don't read it yet.")
-            else:
-                ctx = (f"This is {name}, a returning user. No briefing "
-                       "queued. Just say hello and invite them to talk.")
+            ctx = (f"This is {name}, a returning user. Just say hello "
+                   "and invite them to talk.")
         else:
             ctx = ("Anonymous user — name not yet known. Casual, brief "
                    "introduction.")

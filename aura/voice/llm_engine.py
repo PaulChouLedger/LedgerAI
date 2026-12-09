@@ -560,8 +560,8 @@ class LLMEngine:
     ) -> str:
         """Non-streaming single-shot chat. Returns the full reply text.
 
-        Used by short out-of-band utterances (household greetings, presence
-        prompts, etc.) where streaming + sentence tagging is overkill.
+        Used by short out-of-band utterances (the boot welcome, household
+        greetings) where streaming + sentence tagging is overkill.
         Holds gpu_lock so it serializes against the main voice pipeline.
         """
         if not self._loaded or self._llm is None:

@@ -59,7 +59,7 @@ _SLEEP_RE = re.compile(
 )
 
 # ---------------------------------------------------------------------------
-# Quiet patterns — suppress proactive speech for 4 hours
+# Quiet patterns — acknowledged aloud; Aura only speaks when spoken to
 # ---------------------------------------------------------------------------
 
 _QUIET_PATTERNS = [

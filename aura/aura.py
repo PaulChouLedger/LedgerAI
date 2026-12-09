@@ -50,21 +50,6 @@ def main() -> int:
     print(f"[aura] settings loaded  (llm={state.llm_mode}, tts={state.tts_engine})")
     print(f"[aura] dock: {state.dock}")
 
-    # 1b. Load undelivered briefing from disk (survives restarts)
-    #     Skip in demo mode — daily brief competes for speaker/LLM
-    import json as _json
-    _is_demo = os.environ.get("AURA_DEMO_MODE", "").lower() in ("1", "true", "yes")
-    _today = time.strftime("%Y-%m-%d")
-    _bp = config.BRIEFINGS_DIR / f"{_today}.json"
-    if _bp.exists() and not state.pending_briefing and not _is_demo:
-        try:
-            _bd = _json.loads(_bp.read_text())
-            if not _bd.get("delivered", False) and _bd.get("insight", "").strip():
-                state.pending_briefing = _bd
-                print(f"[aura] Loaded undelivered briefing from {_bp.name}")
-        except Exception:
-            pass
-
     # 2. Qt application (create early so window can render during boot)
     from PyQt5.QtWidgets import QApplication
     from PyQt5.QtCore import Qt
@@ -167,130 +152,8 @@ def main() -> int:
                     return
                 if intent == "quiet":
                     print(f"[aura] Quiet intent detected: \"{text}\"")
-                    state.presence_suppressed_until = time.time() + 14400  # 4 hours
                     speaker.enqueue("Got it, I'll keep quiet.")
                     return
-                state.last_conversation_ts = time.time()
-
-                # Offer pending briefing on first interaction (don't auto-play)
-                # Respects defer window — if user said "later", wait 2h before re-offering
-                _defer_until = getattr(state, '_briefing_deferred_until', 0)
-                if (state.pending_briefing
-                        and not getattr(state, '_briefing_offered', False)
-                        and time.time() >= _defer_until):
-                    import datetime as _dt
-                    _now = _dt.datetime.now()
-                    hour = _now.hour
-                    if hour < 12:
-                        greeting = "Good morning"
-                    elif hour < 17:
-                        greeting = "Good afternoon"
-                    else:
-                        greeting = "Good evening"
-                    _date_str = _now.strftime("%A, %B %-d, %Y")
-                    _uname = state.active_user_name or "sir"
-                    speaker.enqueue(
-                        f"{greeting}, {_uname}. Today is {_date_str}. "
-                        "Your daily briefing has been prepared. "
-                        "When you're ready, just say: play my daily brief. "
-                        "Or you can say skip, or offer it to me later."
-                    )
-                    state._briefing_offered = True
-                    return
-
-                # Handle briefing acceptance/decline/defer
-                if getattr(state, '_briefing_offered', False) and state.pending_briefing:
-                    state._briefing_offered = False
-                    lower = text.lower().strip().rstrip('.!?,')
-
-                    # Check for "later" / defer
-                    deferred = any(p in lower for p in (
-                        'later', 'offer it to me later', 'not now', 'not right now',
-                        'bring it up later', 'maybe later', 'in a bit',
-                    ))
-                    if deferred:
-                        state._briefing_deferred_until = time.time() + 7200  # 2 hours
-                        speaker.enqueue("No problem. I'll bring it up again in a couple of hours.")
-                        return
-
-                    # Check for "skip" / dismiss for today
-                    skipped = any(p in lower for p in (
-                        'skip', 'skip the brief', 'skip it', 'skip for today',
-                        'no thanks', 'not today', 'pass',
-                    ))
-                    if skipped:
-                        state.pending_briefing = None
-                        speaker.enqueue("Got it, skipping today's brief.")
-                        return
-
-                    # Check for acceptance — be generous since we just offered.
-                    # Whisper often mangles "play my daily brief" into things
-                    # like "might be like brief", so match loosely.
-                    accepted = any(p in lower for p in (
-                        'play my daily brief', 'play my brief', 'play the brief',
-                        'daily brief', 'daily breathe', 'daily breed', 'dailybre',
-                        'brief', 'grief', 'breathe', 'breed', 'breeze',  # Whisper mishears
-                        'deliver', 'let me hear', 'go ahead', 'offer me',
-                        'yes', 'yeah', 'sure', 'ok', 'okay', 'please', 'go for it',
-                        'play it', 'read it', 'tell me', 'let\'s hear it',
-                    ))
-                    if accepted:
-                        briefing = state.pending_briefing
-                        state.pending_briefing = None
-                        insight = briefing.get("insight", "")
-                        audio_path = briefing.get("audio_path")
-                        # Prefer pre-synthesized WAV (smooth, no gaps between clauses)
-                        if audio_path and os.path.exists(audio_path):
-                            print(f"[aura] Playing pre-synthesized briefing: {audio_path}")
-                            speaker.enqueue_wav(audio_path)
-                        elif insight:
-                            # Fall back to live TTS synthesis
-                            print("[aura] No pre-synth audio — synthesizing briefing live")
-                            speaker.enqueue(insight)
-                        # Sign-off
-                        speaker.enqueue(
-                            "Let me know if you want to dig into any of that."
-                        )
-                        # Mark delivered
-                        try:
-                            from core.config import BRIEFINGS_DIR
-                            import json as _json
-                            bp = BRIEFINGS_DIR / f"{briefing.get('date', '')}.json"
-                            if bp.exists():
-                                bd = _json.loads(bp.read_text())
-                                bd["delivered"] = True
-                                bp.write_text(_json.dumps(bd, indent=2))
-                        except Exception:
-                            pass
-                        return
-                    else:
-                        # Unrecognized response — don't silently defer, just
-                        # proceed with normal LLM processing of the transcript.
-                        # The briefing will be re-offered on the next transcript.
-                        print(f"[aura] Briefing response not recognized: \"{text}\" — proceeding normally")
-                        pass  # fall through to normal LLM handling below
-
-                # Deliver proactive question (lighter than briefing)
-                if state.pending_question:
-                    question_data = state.pending_question
-                    state.pending_question = None
-                    q_text = question_data.get("text", "")
-                    if q_text:
-                        print(f"[aura] Delivering proactive question: \"{q_text[:80]}\"")
-                        speaker.play_breath_backchannel()
-                        threading.Thread(
-                            target=llm_client.stream_chat,
-                            args=(
-                                f"You had a question you wanted to ask the user: \"{q_text}\"\n\n"
-                                f"The user just said: \"{text}\"\n\n"
-                                f"Respond to what they said, but also naturally work in your question. "
-                                f"If their message already answers your question, skip it.",
-                            ),
-                            daemon=True,
-                            name="llm-stream",
-                        ).start()
-                        return
-
                 # Cancel any in-flight LLM request
                 llm_client.abort()
 
@@ -344,20 +207,9 @@ def main() -> int:
         else:
             print("[aura] update checker: off", flush=True)
 
-        # The three background services below are switched on and off in
-        # core/config.py. Each stores its reference only when started, so
-        # _quit() stops exactly the ones that are running.
-
-        # Start Aura Perpetual (background rumination engine)
-        if config.PERPETUAL_SERVICE_ENABLED:
-            from services.perpetual import Perpetual
-            perpetual = Perpetual()
-            perpetual.start()
-            _on_boot_complete._perpetual = perpetual
-        state.last_conversation_ts = time.time()  # start idle timer from now
-
-        # Start household engagement (speaker ID, enrollment, profiles)
-        household = None
+        # Household engagement (speaker ID greetings, new-voice enrollment),
+        # switched in core/config.py. The reference is stored only when it
+        # starts, so _quit() stops it only if it is running.
         if config.HOUSEHOLD_SERVICE_ENABLED:
             from services.household import HouseholdEngagement
             _enrollment = getattr(orchestrator, '_enrollment', None)
@@ -369,19 +221,7 @@ def main() -> int:
             household.start()
             _on_boot_complete._household = household
 
-        # Start proactive voice initiation (presence detection)
-        if config.PRESENCE_SERVICE_ENABLED:
-            from services.presence import Presence
-            presence = Presence(speaker, llm_client, household=household)
-            presence.start()
-            _on_boot_complete._presence = presence
-
-        print(
-            "[aura] background services: "
-            f"perpetual={'on' if config.PERPETUAL_SERVICE_ENABLED else 'off'}, "
-            f"household={'on' if config.HOUSEHOLD_SERVICE_ENABLED else 'off'}, "
-            f"presence={'on' if config.PRESENCE_SERVICE_ENABLED else 'off'}"
-        )
+        print(f"[aura] household service: {'on' if config.HOUSEHOLD_SERVICE_ENABLED else 'off'}")
 
         # Start file upload server (HTTP :8080 → data/input/ → RAG)
         from services.upload import start as _start_upload
@@ -426,9 +266,7 @@ def main() -> int:
             if not is_first:
                 try:
                     from voice.voicelines import random_voiceline
-                    has_briefing = state.pending_briefing is not None
-                    cat = ("welcome_briefing" if has_briefing
-                           else "welcome_returning" if name not in ("User", "friend")
+                    cat = ("welcome_returning" if name not in ("User", "friend")
                            else "welcome_guest")
                     picked = random_voiceline(cat)
                     if picked:
@@ -492,10 +330,6 @@ def main() -> int:
         if _voice_started.is_set():
             if hasattr(_on_boot_complete, "_household"):
                 _on_boot_complete._household.stop()
-            if hasattr(_on_boot_complete, "_presence"):
-                _on_boot_complete._presence.stop()
-            if hasattr(_on_boot_complete, "_perpetual"):
-                _on_boot_complete._perpetual.stop()
             if hasattr(_on_boot_complete, "_listener"):
                 _on_boot_complete._listener.stop()
             if hasattr(_on_boot_complete, "_speaker"):

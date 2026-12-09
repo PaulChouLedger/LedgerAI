@@ -34,7 +34,6 @@ from gui.renderer import (
     draw_celestial, draw_chapter_ticks, draw_center_ring,
     draw_listening_glow,
     draw_mist, draw_nebula, draw_rings, draw_mute_wash,
-    draw_perpetual_hand,
 )
 from gui.demo_renderer import DemoVisualState, FileParticle, KPICard, paint_demo_overlay
 from gui.shutdown_overlay import ShutdownOverlay
@@ -837,12 +836,6 @@ class AuraWindow(QWidget):
 
             # --- Layer 3: Chapter ticks ---
             draw_chapter_ticks(p, cx, cy, mind, t, alpha=0.85, scheme=scheme)
-
-        # --- Layer 3b: Perpetual second hand (when enabled) ---
-        if not self.demo_mode:
-            from core.state import state as _st
-            if _st.perpetual_enabled:
-                draw_perpetual_hand(p, cx, cy, mind, t, alpha=0.75, scheme=scheme)
 
         # --- Layer 4: Inner rings (hero element) ---
         if self.demo_mode:

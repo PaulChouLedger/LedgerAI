@@ -77,7 +77,7 @@ aura/                   # Main application (entry point: aura.py)
   voice/                # listener, speaker, llm_client, wake, intents
   gui/                  # PyQt5 circular GUI, complications, renderer
   boot/                 # orchestrator, enrollment, power_manager
-  services/             # health, perpetual, memlog, diaglog, ingest_watcher
+  services/             # health, system_monitor, upload, memlog, diaglog, ingest_watcher
   ble_server.py         # On-demand BLE GATT server for AuraConnect file transfers
 
 containers/llm/
@@ -118,7 +118,7 @@ The entry point is `aura/aura.py`. It orchestrates:
 - **`core/state.py`** — Global singleton for playback state, settings. Persists to `data/app_settings.json`.
 - **`core/config.py`** — All paths, constants, color schemes. Single source of truth.
 - **`gui/window.py`** — PyQt5 circular GUI with animated states.
-- **`services/perpetual.py`**, **`services/household.py`**, **`services/presence.py`** — Background rumination, speaker-ID greetings and unprompted speech. All three are switched off for the MVP by the `*_SERVICE_ENABLED` constants in `core/config.py`.
+- **`services/household.py`** — Speaker-ID greetings and enrolling new voices mid-conversation. Switched off for the MVP by `HOUSEHOLD_SERVICE_ENABLED` in `core/config.py`. The MVP only speaks when spoken to.
 - **`services/ingest_watcher.py`** — Standalone RAG auto-ingest daemon (run by `aura-ingest.service`, not by `aura.py`).
 - **`ble_server.py`** — Standalone BLE GATT server, launched on-demand by the AuraConnect watchface page.
 
