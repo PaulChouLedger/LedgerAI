@@ -600,8 +600,6 @@ def test_sudo_rule_allows_exactly_what_deploy_and_the_app_run(board):
 SUDO_NOT_GRANTED = {
     # Bluetooth file transfer; waits for the USB adapter's driver to be sorted out on the board.
     "btmgmt": "aura/ble_server.py",
-    # Only reached from the update checker, which is switched off (OTA_UPDATER_ENABLED).
-    "systemctl restart tailscaled": "aura/core/updater.py",
 }
 
 

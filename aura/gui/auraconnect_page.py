@@ -1,7 +1,7 @@
 """
 gui.auraconnect_page -- AuraConnect BLE sub-page (Settings overlay).
 
-Patek Philippe watchface treatment matching ``_draw_updates_page``:
+Patek Philippe watchface treatment:
 beveled bezel, 60-tick chapter ring, engine-turned guilloché, arc headers,
 scheme-aware palette, Helvetica Neue. Reads as a feature advertisement
 for the AuraConnect Mac companion — not a clinical toggle.
@@ -162,7 +162,7 @@ def get_ble_error() -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
-# Drawing — Patek Philippe watchface (matches _draw_updates_page)
+# Drawing — Patek Philippe watchface
 # ---------------------------------------------------------------------------
 
 # Match the parent settings overlay R exactly so the sub-page sits in
@@ -171,7 +171,7 @@ _R_FRAC = 0.27
 
 
 def _palette(trans: float) -> dict:
-    """Scheme-aware color set, mirroring _draw_updates_page conventions."""
+    """Scheme-aware color set."""
     from core.config import COLOR_SCHEMES
     from core.state import state
 

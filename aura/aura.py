@@ -194,16 +194,6 @@ def main() -> int:
         print("[aura] voice pipeline started")
         memlog.delta("voice pipeline started")
 
-        # Start OTA update checker (switched in core/config.py)
-        if config.OTA_UPDATER_ENABLED:
-            try:
-                from core.updater import updater
-                updater.start()
-            except Exception as exc:
-                print(f"[aura] updater failed to start: {exc}", flush=True)
-        else:
-            print("[aura] update checker: off", flush=True)
-
         # Household engagement (speaker ID greetings, new-voice enrollment),
         # switched in core/config.py. The reference is stored only when it
         # starts, so _quit() stops it only if it is running.

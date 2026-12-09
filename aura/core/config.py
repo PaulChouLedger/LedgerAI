@@ -236,11 +236,6 @@ EMBEDDING_MATCH_THRESHOLD = 0.45
 # and answers from the user's documents. True makes aura.py start it again.
 HOUSEHOLD_SERVICE_ENABLED = False   # services/household.py — speaker ID greetings, new-voice enrollment
 
-# The update checker polls git and puts an "update" button in Settings that
-# resets the code to the branch named in core/updater.py (puck-native). Off,
-# because the code on the board is whatever ops/deploy.sh last copied to it.
-OTA_UPDATER_ENABLED = False         # core/updater.py
-
 # ---------------------------------------------------------------------------
 # Household engagement
 # ---------------------------------------------------------------------------

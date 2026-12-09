@@ -69,13 +69,13 @@ It needs JetPack 6.1 or 6.2 with the JetPack components (CUDA 12.6) and refuses 
 
 The board counts as up when both systemd units in `JETSON_UNITS` are active (the tuning unit is not one of them). That shows the processes are running, not that the models loaded; the log lines `[whisper_engine] Model loaded` and `[llm_engine] Model loaded` show that.
 
-The board runs the code that `ops/deploy.sh` last copied to it. The boot script never fetches code, and the in-app update checker is off (`OTA_UPDATER_ENABLED` in `aura/core/config.py`).
+The board runs the code that `ops/deploy.sh` last copied to it. Nothing on the board fetches code: the boot script does not, and the app has no update checker.
 
 ## Directory Structure
 
 ```
 aura/                   # Main application (entry point: aura.py)
-  core/                 # bus, state, config, updater
+  core/                 # bus, state, config
   voice/                # listener, speaker, llm_client, wake, intents
   gui/                  # PyQt5 circular GUI, complications, renderer
   boot/                 # orchestrator, enrollment, voice capture
