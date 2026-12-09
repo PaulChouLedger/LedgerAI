@@ -297,9 +297,8 @@ class DemoPipeline:
         try:
             import sys
             repo_root = Path(__file__).resolve().parents[2]
-            llm_dir = str(repo_root / "containers" / "llm")
-            if llm_dir not in sys.path:
-                sys.path.insert(0, llm_dir)
+            if str(repo_root) not in sys.path:
+                sys.path.insert(0, str(repo_root))
             from rag import get_rag_client
             client = get_rag_client(base_dir=str(repo_root / "data"))
             if client:

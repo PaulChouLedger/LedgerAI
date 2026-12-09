@@ -147,7 +147,8 @@ MIN_FREE_GB=20
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/boot/paths.sh"
 
 VENV_PYTHON="$AURA_VENV_DIR/bin/python"
-MODELS_DIR="$AURA_REPO_DIR/containers/llm/models"
+MODELS_DIR="$AURA_REPO_DIR/models"
+OLD_MODELS_DIR="$AURA_REPO_DIR/containers/llm/models"
 LOG_FILE="$HOME/aura-install.log"
 
 venv_pip() { "$VENV_PYTHON" -m pip "$@"; }
@@ -484,7 +485,17 @@ stage_models() {
     [ -x "$VENV_PYTHON" ] || die "the Python environment is missing; run --stage python first"
     mkdir -p "$MODELS_DIR"
 
+    # One-time move from the old containers/llm/models path (pre-rename).
+    local old_target="$OLD_MODELS_DIR/$LLM_MODEL_FILE"
     local target="$MODELS_DIR/$LLM_MODEL_FILE"
+    if [ ! -f "$target" ] && [ -f "$old_target" ]; then
+        note "Moving LLM model from legacy path: $old_target -> $target"
+        mv "$old_target" "$target"
+        rmdir "$OLD_MODELS_DIR" 2>/dev/null || true
+        rmdir "$(dirname "$OLD_MODELS_DIR")" 2>/dev/null || true
+        rmdir "$(dirname "$(dirname "$OLD_MODELS_DIR")")" 2>/dev/null || true
+    fi
+
     if [ -f "$target" ] && sha256_matches "$target" "$LLM_MODEL_SHA256"; then
         note "LLM model already in place: $target"
     else

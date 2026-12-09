@@ -378,14 +378,13 @@ class LLMEngine:
             return self._rag_client
         self._rag_init_attempted = True
         try:
-            # Add containers/llm to sys.path so `from rag import ...` resolves
-            # to the same module the standalone ingest watcher uses.
+            # Add the repo root to sys.path so `from rag import ...` resolves
+            # to the same package the standalone ingest watcher uses.
             import sys as _sys
             from pathlib import Path as _Path
-            repo_root = _Path(__file__).resolve().parents[2]
-            llm_dir = str(repo_root / "containers" / "llm")
-            if llm_dir not in _sys.path:
-                _sys.path.insert(0, llm_dir)
+            repo_root = str(_Path(__file__).resolve().parents[2])
+            if repo_root not in _sys.path:
+                _sys.path.insert(0, repo_root)
             from rag import get_rag_client
             # Same folder the ingest watcher writes to (data/embeddings).
             self._rag_client = get_rag_client(base_dir=str(DATA_DIR))

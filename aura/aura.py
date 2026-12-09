@@ -2,7 +2,7 @@
 """
 Aura 2.0 -- Master entry point.
 
-Boot-first startup: shows Falcon animation while containers load,
+Boot-first startup: shows Falcon animation while models load,
 optionally enrolls the user's voice, then crossfades to the normal GUI.
 
     cd aura && python3 aura.py

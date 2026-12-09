@@ -18,7 +18,7 @@ from pathlib import Path
 WORKSPACE_ROOT = Path(__file__).resolve().parents[2]      # repo root
 DATA_DIR       = WORKSPACE_ROOT / "data"
 ASSETS_DIR     = WORKSPACE_ROOT / "assets"
-MODELS_DIR     = WORKSPACE_ROOT / "containers" / "llm" / "models"   # GGUF files; never in git
+MODELS_DIR     = WORKSPACE_ROOT / "models"   # GGUF files; on the board only, never in git
 SETTINGS_FILE  = DATA_DIR / "app_settings.json"
 
 # ---------------------------------------------------------------------------

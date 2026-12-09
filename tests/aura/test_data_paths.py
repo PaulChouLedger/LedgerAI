@@ -63,7 +63,7 @@ def test_model_folder_is_inside_the_repo(monkeypatch):
     monkeypatch.syspath_prepend(str(REPO / "aura"))
     from core import config
 
-    assert config.MODELS_DIR == REPO / "containers" / "llm" / "models"
+    assert config.MODELS_DIR == REPO / "models"
 
 
 def test_boot_paths_follow_the_repo_folder_and_the_account(tmp_path):

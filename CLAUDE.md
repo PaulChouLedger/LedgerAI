@@ -65,7 +65,7 @@ It needs JetPack 6.1 or 6.2 with the JetPack components (CUDA 12.6) and refuses 
 - `setup/requirements-board.txt`: everything that comes from PyPI;
 - `setup/check_board_env.py`: every third-party module the device code imports, checked after the install and by `--check`.
 
-**A new third-party import in `aura/` or `containers/llm/rag/` has to be added to `check_board_env.py` and to one of the install lists.** The unit files in `aura/services/` are templates (`*.service.in`); the script fills in the account and folders and installs them. As of this writing the script has only been run against the stand-in, never on a real board.
+**A new third-party import in `aura/` or `rag/` has to be added to `check_board_env.py` and to one of the install lists.** The unit files in `aura/services/` are templates (`*.service.in`); the script fills in the account and folders and installs them. As of this writing the script has only been run against the stand-in, never on a real board.
 
 The board counts as up when both systemd units in `JETSON_UNITS` are active (the tuning unit is not one of them). That shows the processes are running, not that the models loaded; the log lines `[whisper_engine] Model loaded` and `[llm_engine] Model loaded` show that.
 
@@ -82,9 +82,8 @@ aura/                   # Main application (entry point: aura.py)
   services/             # health, system_monitor, upload, memlog, diaglog, ingest_watcher
   ble_server.py         # On-demand BLE GATT server for AuraConnect file transfers
 
-containers/llm/
-  rag/                  # RAG client and document ingest (imported by aura.py and the ingest watcher)
-  models/               # The LLM model file; on the board only, never in git
+rag/                    # RAG client and document ingest (imported by aura.py and the ingest watcher)
+models/                 # The LLM model file; on the board only, never in git
 
 data/                   # Runtime state, settings, voice profiles; almost all of it exists on the board only
 assets/                 # Media: boot prompts, voice samples, thinking fillers, logos
@@ -106,9 +105,7 @@ tests/                  # ops/, aura/, setup/: tests that run on a development m
 | RAG auto-ingest watcher | `aura-ingest.service` (systemd, independent) | — | Watches `data/input/`, embeds new files into `data/embeddings/faiss_index.bin` |
 | BLE GATT server (`ble_server.py`) | On-demand subprocess from watchface AuraConnect page | — | Receives files from Mac AuraConnect app, drops them in `data/input/` for ingest |
 
-`aura.py` shares the CUDA context across LLM + Whisper (unified memory on Jetson). Nothing on the boot path names an account or a fixed folder. The model file is read from `containers/llm/models/` (`MODELS_DIR` in `core/config.py`), the RAG index and the settings file from the repo's `data/` folder, and `boot/paths.sh` works out the repo folder and the Python environment for the boot script. `aura.py` does not use `/app`, `/models` or `/shared`.
-
-> **Heads-up for older material:** earlier revisions of this file, and the `docs/` folder that used to be in the repo, describe the LLM and Whisper as separate REST services on :11434 and :5000. That architecture was retired and its code removed (the Flask servers, their launch scripts and `shared/`); both are now in-process.
+`aura.py` shares the CUDA context across LLM + Whisper (unified memory on Jetson). Nothing on the boot path names an account or a fixed folder. The model file is read from `models/` (`MODELS_DIR` in `core/config.py`), the RAG index and the settings file from the repo's `data/` folder, and `boot/paths.sh` works out the repo folder and the Python environment for the boot script. Everything runs natively — no Docker.
 
 ### Main Application (`aura/`)
 
@@ -128,7 +125,7 @@ The entry point is `aura/aura.py`. It orchestrates:
 
 `aura/voice/llm_engine.py` loads the model with llama-cpp-python, builds the prompts and streams sentence-tagged tokens to the speaker, all inside `aura.py`. Model: Qwen2.5-7B-Instruct-Q4_K_M.
 
-`containers/llm/rag/` is the RAG package: `rag_client.py` searches the FAISS index for the LLM, `cpu_faiss_auto_ingest.py` turns files in `data/input/` into that index. The folder name is left over from the container layout.
+`rag/` is the RAG package: `rag_client.py` searches the FAISS index for the LLM, `cpu_faiss_auto_ingest.py` turns files in `data/input/` into that index.
 
 ### Settings Priority
 

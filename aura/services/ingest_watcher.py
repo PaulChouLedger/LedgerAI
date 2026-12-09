@@ -22,7 +22,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = REPO_ROOT / "data"
 
-sys.path.insert(0, str(REPO_ROOT / "containers" / "llm"))
+sys.path.insert(0, str(REPO_ROOT))
 
 from rag.cpu_faiss_auto_ingest import CPUFAISSAutoIngest
 

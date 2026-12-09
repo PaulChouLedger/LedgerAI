@@ -65,9 +65,12 @@ code_args=("$flags" --itemize-changes --exclude-from "$OPS_DIR/deploy.exclude" -
 rsync "${code_args[@]}" "$REPO_ROOT/" "$JETSON_SSH_HOST:$JETSON_REMOTE_DIR/" > "$listing"
 
 # data/: add what the board is missing, never overwrite its runtime state.
-rsync "$flags" --itemize-changes --ignore-existing \
-    --exclude .DS_Store --exclude __pycache__/ -e "$ssh_cmd" \
-    "$REPO_ROOT/data/" "$JETSON_SSH_HOST:$JETSON_REMOTE_DIR/data/" | sed 's|^\([^ ]* \)|\1data/|' >> "$listing"
+# git tracks nothing under data/, so a fresh clone has no such folder.
+if [ -d "$REPO_ROOT/data" ]; then
+    rsync "$flags" --itemize-changes --ignore-existing \
+        --exclude .DS_Store --exclude __pycache__/ -e "$ssh_cmd" \
+        "$REPO_ROOT/data/" "$JETSON_SSH_HOST:$JETSON_REMOTE_DIR/data/" | sed 's|^\([^ ]* \)|\1data/|' >> "$listing"
+fi
 
 # Drop directory lines whose only change is a timestamp, and repeated lines
 # (macOS rsync reports each deletion twice); both are noise.

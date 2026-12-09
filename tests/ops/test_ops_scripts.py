@@ -120,7 +120,7 @@ class Board:
         # Present in the working tree, but must never reach the board:
         write(self.repo / ".env", "API_KEY=secret\n")
         write(self.repo / "app" / "__pycache__" / "main.cpython-310.pyc", "bytecode")
-        write(self.repo / "containers" / "llm" / "models" / "weights.gguf", "weights")
+        write(self.repo / "models" / "weights.gguf", "weights")
         write(self.repo / ".cursor" / "skills" / "x" / "SKILL.md", "skill")
         self.git("init", "-q", "-b", "main")
         self.commit("initial")
@@ -216,7 +216,7 @@ def test_deploy_copies_code_but_not_secrets_weights_or_tooling(board):
     assert (board.remote / "boot" / "start_aura.sh").exists()
     assert (board.remote / "data" / "settings.json").exists()
 
-    for never_copied in [".env", ".git", ".cursor", "app/__pycache__", "containers/llm/models"]:
+    for never_copied in [".env", ".git", ".cursor", "app/__pycache__", "models"]:
         assert not (board.remote / never_copied).exists(), never_copied
 
 
@@ -271,6 +271,16 @@ def test_board_data_is_never_overwritten_but_missing_files_are_added(board):
     assert (board.remote / "data" / "new_file.txt").read_text() == "new\n"
 
 
+def test_deploy_works_from_a_clone_that_has_no_data_folder(board):
+    """git tracks nothing under data/, so a fresh clone has no such folder."""
+    shutil.rmtree(board.repo / "data")
+    result = board.run("deploy.sh")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (board.remote / "app" / "main.py").exists()
+    # The board still gets the folder the app writes its state into.
+    assert (board.remote / "data").is_dir()
+
+
 def test_without_delete_stale_files_stay_on_board(board):
     board.run("deploy.sh")
     write(board.remote / "app" / "stale.py", "old\n")
@@ -282,7 +292,7 @@ def test_delete_removes_stale_code_but_keeps_secrets_weights_data_and_stamp(boar
     board.run("deploy.sh")
     write(board.remote / "app" / "stale.py", "old\n")
     write(board.remote / ".env", "BOARD_KEY=1\n")
-    write(board.remote / "containers" / "llm" / "models" / "board.gguf", "weights")
+    write(board.remote / "models" / "board.gguf", "weights")
     write(board.remote / "data" / "runtime_only.json", "{}\n")
 
     preview = board.run("deploy.sh", "--delete", "--dry-run")
@@ -293,7 +303,7 @@ def test_delete_removes_stale_code_but_keeps_secrets_weights_data_and_stamp(boar
     result = board.run("deploy.sh", "--delete")
     assert result.returncode == 0
     assert not (board.remote / "app" / "stale.py").exists()
-    for protected in [".env", "containers/llm/models/board.gguf",
+    for protected in [".env", "models/board.gguf",
                       "data/runtime_only.json", ".deploy_stamp"]:
         assert (board.remote / protected).exists(), protected
 

@@ -232,7 +232,7 @@ class Board:
         self.udev = self.etc / "udev" / "rules.d" / "70-ledgerai-xvf3800.rules"
         self.lib_dir = self.etc / "lib"
         self.library = self.lib_dir / self.library_name
-        self.model = self.repo / "containers" / "llm" / "models" / setting("LLM_MODEL_FILE")
+        self.model = self.repo / "models" / setting("LLM_MODEL_FILE")
         self.log = self.home / "aura-install.log"
 
     def flag(self, name: str, text: str = "") -> None:
@@ -870,9 +870,9 @@ def test_udev_rule_gives_the_microphone_to_the_accounts_group(board):
 # Removed from Python's standard library after 3.10, which is what the board runs.
 STDLIB_ON_THE_BOARD = set(sys.stdlib_module_names) | {"cgi", "audioop", "imghdr", "pipes"}
 
-# Folders the app puts on sys.path: aura/ itself, and containers/llm for the `rag` package.
-IMPORT_ROOTS = [REPO / "aura", REPO / "containers" / "llm"]
-DEVICE_CODE = [REPO / "aura", REPO / "containers" / "llm" / "rag"]
+# Folders the app puts on sys.path: aura/ itself, and the repo root for the `rag` package.
+IMPORT_ROOTS = [REPO / "aura", REPO]
+DEVICE_CODE = [REPO / "aura", REPO / "rag"]
 
 
 def third_party_imports() -> dict[str, str]:
@@ -956,7 +956,7 @@ def test_model_names_are_the_ones_the_app_loads():
     assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_SHA256"))
     assert constant("aura/voice/whisper_engine.py",
                     r'^MODEL_NAME\s*=\s*os\.environ\.get\(\s*"WHISPER_MODEL",\s*"([^"]+)"') == {setting("WHISPER_MODEL")}
-    for path in ("containers/llm/rag/cpu_faiss_auto_ingest.py", "containers/llm/rag/rag_client.py"):
+    for path in ("rag/cpu_faiss_auto_ingest.py", "rag/rag_client.py"):
         assert constant(path, r'''SentenceTransformer\(\s*['"]([^'"]+)['"]|self\.model_name\s*=\s*['"]([^'"]+)['"]''') \
             <= {(setting("EMBEDDING_MODEL"), ""), ("", setting("EMBEDDING_MODEL"))}, path
 
