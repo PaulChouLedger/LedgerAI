@@ -86,11 +86,11 @@ containers/llm/
   rag/                  # RAG client and document ingest (imported by aura.py and the ingest watcher)
   models/               # The LLM model file; on the board only, never in git
 
-data/                   # Runtime state, settings, voice profiles, briefings
+data/                   # Runtime state, settings, voice profiles; almost all of it exists on the board only
 assets/                 # Media: boot prompts, voice samples, thinking fillers, logos
 voices/                 # Voice model files (Piper ONNX)
 setup/                  # install_board.sh (new-board install) and the lists it installs from
-tools/                  # Generators for the audio in assets/ and data/voicelines/; clone_factory/ copies a finished puck's disk
+tools/                  # Generators for the audio in assets/ and data/voicelines/
 boot/                   # start_aura.sh (systemd entry point), tune_xvf3800.py (microphone settings, once per boot)
 tests/                  # ops/, aura/, setup/: tests that run on a development machine
 ```
