@@ -1,13 +1,12 @@
-# Aura RAG Auto-Ingest systemd Service
+# Aura RAG Auto-Ingest systemd Service (template for aura-ingest.service)
 #
 # Standalone watcher for data/input/ — keeps FAISS index in sync regardless
 # of whether the main LLM service is up. AuraConnect BLE drops files into
 # data/input/, this watcher embeds them; LLM reads the index on startup.
 #
-# Install (symlink — auto-updates on git pull):
-#   sudo ln -sf /home/ledger/Aura4/aura/services/aura-ingest.service /etc/systemd/system/aura-ingest.service
-#   sudo systemctl daemon-reload
-#   sudo systemctl enable --now aura-ingest.service
+# This file is a template. setup/install_board.sh replaces each @NAME@ and
+# installs the result as /etc/systemd/system/aura-ingest.service. Run it
+# again after changing this file.
 #
 # Logs:
 #   journalctl -u aura-ingest -f
@@ -18,13 +17,13 @@ After=network.target
 
 [Service]
 Type=simple
-User=ledger
-Group=ledger
-WorkingDirectory=/home/ledger/Aura4
-Environment="HOME=/home/ledger"
-Environment="PATH=/home/ledger/aura-env/bin:/usr/local/bin:/usr/bin:/bin"
+User=@AURA_USER@
+Group=@AURA_GROUP@
+WorkingDirectory=@AURA_REPO_DIR@
+Environment="HOME=@AURA_HOME@"
+Environment="PATH=@AURA_VENV_DIR@/bin:/usr/local/bin:/usr/bin:/bin"
 
-ExecStart=/home/ledger/aura-env/bin/python3 -u /home/ledger/Aura4/aura/services/ingest_watcher.py
+ExecStart=@AURA_VENV_DIR@/bin/python3 -u @AURA_REPO_DIR@/aura/services/ingest_watcher.py
 
 # Resource caps so embedding bursts can't starve aura.py (voice listener,
 # Whisper, LLM) or wedge WiFi. On Jetson Orin NX (8 cores), cap to 2 cores

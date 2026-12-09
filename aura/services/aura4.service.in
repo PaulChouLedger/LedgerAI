@@ -1,13 +1,13 @@
-# Aura Voice Assistant systemd Service
+# Aura Voice Assistant systemd Service (template for aura4.service)
 #
 # Launches via boot/start_aura.sh which handles:
 #   1. Display/cursor setup
 #   2. aura.py (GUI + voice pipeline; Whisper and the LLM load inside it)
 #
-# Install (symlink — auto-updates on git pull):
-#   sudo ln -sf /home/ledger/Aura4/aura/services/aura-v2.service /etc/systemd/system/aura4.service
-#   sudo systemctl daemon-reload
-#   sudo systemctl enable aura4.service
+# This file is a template. setup/install_board.sh replaces each @NAME@ with
+# the account, home folder, repo folder and Python environment of the board
+# it runs on, and installs the result as /etc/systemd/system/aura4.service.
+# Run it again after changing this file.
 #
 # Control:
 #   sudo systemctl start aura4
@@ -22,22 +22,22 @@ Wants=display-manager.service xvf3800-tuning.service set-default-audio.service
 
 [Service]
 Type=simple
-User=ledger
-Group=ledger
-WorkingDirectory=/home/ledger/Aura4
+User=@AURA_USER@
+Group=@AURA_GROUP@
+WorkingDirectory=@AURA_REPO_DIR@
 
 # Display / audio environment
 Environment="DISPLAY=:0"
-Environment="HOME=/home/ledger"
-Environment="PATH=/home/ledger/aura-env/bin:/usr/local/bin:/usr/bin:/bin"
-Environment="XDG_RUNTIME_DIR=/run/user/1000"
-Environment="XAUTHORITY=/run/user/1000/.Xauthority"
-Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
+Environment="HOME=@AURA_HOME@"
+Environment="PATH=@AURA_VENV_DIR@/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="XDG_RUNTIME_DIR=/run/user/@AURA_UID@"
+Environment="XAUTHORITY=/run/user/@AURA_UID@/.Xauthority"
+Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@AURA_UID@/bus"
 
 # Watch face color scheme (ferrari = red, rafael = blue)
 Environment="AURA_COLOR_SCHEME=ferrari"
 
-ExecStart=/home/ledger/Aura4/boot/start_aura.sh
+ExecStart=@AURA_REPO_DIR@/boot/start_aura.sh
 
 # Kill entire process group — catches backgrounded LLM + unclutter.
 # SIGTERM first (10s grace), then SIGKILL.  No orphans.

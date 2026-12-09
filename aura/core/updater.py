@@ -129,22 +129,10 @@ class _Updater:
 
             print(f"[updater] reset succeeded: {result.stdout.strip()}")
 
-            # Sync systemd service file (copy from repo → /etc/systemd/system)
-            # Symlinks break after reboot ("Link has been severed"), so we copy.
-            svc_src = str(WORKSPACE_ROOT / "aura" / "services" / "aura-v2.service")
-            svc_dst = "/etc/systemd/system/aura4.service"
-            try:
-                subprocess.run(
-                    ["sudo", "cp", svc_src, svc_dst],
-                    timeout=5, capture_output=True,
-                )
-                subprocess.run(
-                    ["sudo", "systemctl", "daemon-reload"],
-                    timeout=5, capture_output=True,
-                )
-                print("[updater] service file synced + daemon-reload")
-            except Exception as e:
-                print(f"[updater] service file sync failed (non-fatal): {e}")
+            # The systemd units are templates that setup/install_board.sh fills
+            # in and installs; an update that changes one needs that script
+            # run again. (They are copied rather than linked because a link
+            # into the home folder broke after a reboot on an earlier board.)
 
             # Ensure Tailscale is running (may be stopped after reboot)
             try:

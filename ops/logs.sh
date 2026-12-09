@@ -2,7 +2,7 @@
 # Fetch recent logs from the Jetson.
 #
 #   ops/logs.sh unit <systemd-unit>  [lines]   e.g. ops/logs.sh unit aura4.service
-#   ops/logs.sh file <path-on-board> [lines]   e.g. ops/logs.sh file Aura4/.deploy_stamp
+#   ops/logs.sh file <path-on-board> [lines]   e.g. ops/logs.sh file LedgerAI/.deploy_stamp
 #
 # Default is the last 200 lines. Exit code 2 if the board is unreachable.
 set -euo pipefail

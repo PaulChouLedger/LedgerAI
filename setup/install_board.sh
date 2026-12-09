@@ -1,0 +1,588 @@
+#!/usr/bin/env bash
+# Set up a new Jetson so the app can run: system packages, the Python
+# environment, the models and the systemd units.
+#
+# Run it on the board, in a terminal, after ops/deploy.sh has copied the repo.
+# From the Mac that is:
+#
+#   ssh -t jetson LedgerAI/setup/install_board.sh
+#
+#   setup/install_board.sh                     run every stage, then the check
+#   setup/install_board.sh --check             change nothing; report what is and is not in place
+#   setup/install_board.sh --stage NAME        run one stage: system, python, models or units
+#   setup/install_board.sh --render-units DIR  write the filled-in unit files to DIR; installs nothing
+#
+# Run it as the account the app will run under, not as root. It asks for the
+# sudo password (stages system and units). It is safe to run again: a stage
+# that is already done is quick, and a stage that failed can be repeated on
+# its own with --stage.
+#
+# Everything is written to ~/aura-install.log as well as the screen.
+#
+# Exit code: 0 everything is in place, 1 a stage failed or the check found
+# something missing, 64 bad arguments.
+set -euo pipefail
+
+# ============================================================================
+# Settings
+# ============================================================================
+
+# The JetPack release this script was written for. It refuses to install on
+# anything else, because the NVIDIA-built packages below are tied to it.
+SUPPORTED_L4T_MAJOR=36            # JetPack 6
+L4T_RELEASE_FILE="/etc/nv_tegra_release"
+SUPPORTED_PYTHON=3.10
+# The Jetson packages are built for CUDA 12.6 and cuDNN 9 (JetPack 6.1 and
+# 6.2). Both are part of the JetPack components, which a bare flash does not
+# always include.
+CUDA_DIR="/usr/local/cuda-12.6"
+
+# The LLM engine and onnxruntime: NVIDIA's Jetson builds. PyPI has packages
+# with the same names that run on the CPU only, so these are installed from
+# the Jetson index alone and their versions are fixed.
+JETSON_INDEX="https://pypi.jetson-ai-lab.io/jp6/cu126"
+JETSON_PACKAGES="llama-cpp-python==0.3.14 onnxruntime-gpu==1.23.0"
+
+# Whisper's engine, ctranslate2, comes in two halves that were built together:
+# the Python package (on the cu129 index only), and the library it loads,
+# libctranslate2.so, published separately as a tarball. The package alone
+# fails to import.
+CTRANSLATE2_VERSION="4.6.0"
+CTRANSLATE2_PACKAGE="ctranslate2==$CTRANSLATE2_VERSION"
+CTRANSLATE2_INDEX="https://pypi.jetson-ai-lab.io/jp6/cu129"
+CTRANSLATE2_LIB_URL="https://apt.jetson-ai-lab.io/jp6/cu126/ctranslate2-$CTRANSLATE2_VERSION.tar.gz"
+CTRANSLATE2_LIB_SHA256="ef7f2d2a9739dbba8101a0288cdb75682acd102dd19da2b9860cf0a50f3d1530"
+NATIVE_LIB_DIR="/usr/local/lib"
+
+# torch: the CPU build from PyTorch's own index. The app uses torch on the
+# CPU only (speech detection and document embeddings). The Jetson GPU build
+# needs NVIDIA libraries JetPack does not include (cuDSS), and PyPI's build
+# brings several GB of CUDA 13 libraries the Jetson cannot use.
+TORCH_INDEX="https://download.pytorch.org/whl/cpu"
+TORCH_PACKAGE="torch==2.14.1"
+
+NUMPY_REQUIREMENT="numpy>=1.24,<2"
+
+# Installed without their dependencies: each asks for the CPU build of
+# onnxruntime, which must not sit next to the Jetson one. Their other
+# dependencies are in setup/requirements-board.txt.
+NO_DEPS_PACKAGES="faster-whisper piper-tts openwakeword"
+
+# Installed if possible; the app runs without them (see setup/check_board_env.py).
+OPTIONAL_PACKAGES="resemblyzer"
+
+# Models. The names must match what the app loads; a test compares them.
+LLM_MODEL_FILE="Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_URL="https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_SHA256="65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423"
+WHISPER_MODEL="distil-whisper/distil-large-v3.5-ct2"
+EMBEDDING_MODEL="all-distilroberta-v1"
+
+# System packages (Ubuntu names).
+APT_PACKAGES="
+    python3-venv python3-pip python3-dev build-essential cmake pkg-config git curl
+    python3-pyqt5
+    libportaudio2 libsndfile1 libasound2-dev alsa-utils pulseaudio-utils ffmpeg
+    bluez network-manager
+    unclutter xdotool x11-xserver-utils psmisc libglib2.0-bin
+"
+
+# Groups the account needs: sound devices, the GPU, and reading unit logs.
+ACCOUNT_GROUPS="audio video render systemd-journal"
+
+# The systemd units, as "installed-name:template" pairs, and where they go.
+SYSTEMD_DIR="/etc/systemd/system"
+SUDOERS_FILE="/etc/sudoers.d/ledgerai-ops"
+UNITS="aura4.service:aura/services/aura4.service.in aura-ingest.service:aura/services/aura-ingest.service.in"
+
+# Free space needed in the home folder before installing (packages plus models).
+MIN_FREE_GB=20
+
+# ============================================================================
+
+# AURA_REPO_DIR and AURA_VENV_DIR
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/boot/paths.sh"
+
+VENV_PYTHON="$AURA_VENV_DIR/bin/python"
+MODELS_DIR="$AURA_REPO_DIR/containers/llm/models"
+LOG_FILE="$HOME/aura-install.log"
+
+venv_pip() { "$VENV_PYTHON" -m pip "$@"; }
+
+say()  { echo; echo "== $*"; }
+note() { echo "   $*"; }
+die()  { echo "ERROR: $*" >&2; exit 1; }
+
+usage() {
+    sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    exit "${1:-64}"
+}
+
+unit_names() {
+    local pair
+    for pair in $UNITS; do echo "${pair%%:*}"; done
+}
+
+sha256_matches() {
+    [ "$(sha256sum "$1" | awk '{print $1}')" = "$2" ]
+}
+
+# fetch_verified URL SHA256 TARGET: download a file and keep it only if its
+# checksum is right. Does nothing if TARGET is already there and correct.
+fetch_verified() {
+    local url="$1" sha256="$2" target="$3"
+    if [ -f "$target" ] && sha256_matches "$target" "$sha256"; then
+        return 0
+    fi
+    if [ -f "$target.part" ] && sha256_matches "$target.part" "$sha256"; then
+        note "Found a complete earlier download."
+    else
+        # -C - resumes a download that was cut off.
+        curl -L --fail --retry 3 -C - -o "$target.part" "$url"
+        sha256_matches "$target.part" "$sha256" \
+            || die "the file downloaded from $url does not have the expected checksum; delete $target.part and run this stage again"
+    fi
+    mv "$target.part" "$target"
+}
+
+# ----------------------------------------------------------------------------
+# Unit files
+# ----------------------------------------------------------------------------
+
+# Fill in one unit template and print the result.
+render_unit() {
+    local template="$1" value
+    for value in "$(id -un)" "$(id -gn)" "$HOME" "$AURA_REPO_DIR" "$AURA_VENV_DIR"; do
+        if printf '%s' "$value" | grep -q '[[:space:]|&\\]'; then
+            die "'$value' contains a space, '|', '&' or a backslash, which cannot be written into a unit file"
+        fi
+    done
+    sed -e "s|@AURA_USER@|$(id -un)|g" \
+        -e "s|@AURA_GROUP@|$(id -gn)|g" \
+        -e "s|@AURA_UID@|$(id -u)|g" \
+        -e "s|@AURA_HOME@|$HOME|g" \
+        -e "s|@AURA_REPO_DIR@|$AURA_REPO_DIR|g" \
+        -e "s|@AURA_VENV_DIR@|$AURA_VENV_DIR|g" \
+        "$AURA_REPO_DIR/$template"
+}
+
+# Write every filled-in unit file into a folder.
+render_units_into() {
+    local out="$1" pair name
+    mkdir -p "$out"
+    for pair in $UNITS; do
+        name="${pair%%:*}"
+        render_unit "${pair#*:}" > "$out/$name"
+        if grep -q '@AURA_[A-Z_]*@' "$out/$name"; then
+            die "$name still has an unfilled @AURA_...@ placeholder: $(grep -o '@AURA_[A-Z_]*@' "$out/$name" | sort -u | tr '\n' ' ')"
+        fi
+    done
+}
+
+# The sudo rule that lets ops/deploy.sh --restart restart the units without a password.
+sudoers_rule() {
+    local systemctl commands="" name action
+    systemctl="$(command -v systemctl || echo /usr/bin/systemctl)"
+    for name in $(unit_names); do
+        for action in restart stop start; do
+            commands="$commands${commands:+, }$systemctl $action $name"
+        done
+    done
+    echo "# Written by setup/install_board.sh. Lets ops/deploy.sh --restart work over SSH."
+    echo "$(id -un) ALL=(root) NOPASSWD: $commands"
+}
+
+# ----------------------------------------------------------------------------
+# Preflight
+# ----------------------------------------------------------------------------
+
+l4t_major() {
+    [ -r "$L4T_RELEASE_FILE" ] || return 0
+    sed -n 's/^# R\([0-9][0-9]*\) .*/\1/p' "$L4T_RELEASE_FILE" | head -1
+}
+
+python_version() {
+    python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true
+}
+
+free_gb() {
+    df -Pk "$HOME" 2>/dev/null | awk 'NR==2 { printf "%d", $4 / 1024 / 1024 }'
+}
+
+# Print one line per problem that makes this machine unsuitable. Prints nothing when all is well.
+preflight_problems() {
+    [ "$(id -u)" -ne 0 ] || echo "running as root; run it as the account the app will run under"
+    [ "$(uname -m)" = aarch64 ] || echo "this machine is $(uname -m), not a Jetson (aarch64)"
+    local l4t py free
+    l4t="$(l4t_major)"
+    if [ -z "$l4t" ]; then
+        echo "$L4T_RELEASE_FILE not found, so this is not a Jetson with JetPack installed"
+    elif [ "$l4t" != "$SUPPORTED_L4T_MAJOR" ]; then
+        echo "JetPack with L4T R$l4t found; this script is written for L4T R$SUPPORTED_L4T_MAJOR (JetPack 6) and its package versions will not fit"
+    elif [ ! -d "$CUDA_DIR" ]; then
+        echo "CUDA not found at $CUDA_DIR; either the JetPack components are not installed (sudo apt install nvidia-jetpack) or this is JetPack 6.0, which has an older CUDA"
+    fi
+    py="$(python_version)"
+    [ "$py" = "$SUPPORTED_PYTHON" ] || echo "python3 is ${py:-not installed}; the Jetson packages need Python $SUPPORTED_PYTHON"
+    free="$(free_gb)"
+    [ "${free:-0}" -ge "$MIN_FREE_GB" ] || echo "only ${free:-0} GB free in $HOME; at least $MIN_FREE_GB GB is needed"
+}
+
+require_preflight() {
+    local problems
+    problems="$(preflight_problems)"
+    if [ -n "$problems" ]; then
+        echo "This machine cannot be set up by this script:" >&2
+        echo "$problems" | sed 's/^/  - /' >&2
+        echo "Nothing was changed." >&2
+        exit 1
+    fi
+}
+
+# ----------------------------------------------------------------------------
+# Stage: system
+# ----------------------------------------------------------------------------
+
+whisper_library() { echo "$NATIVE_LIB_DIR/libctranslate2.so.$CTRANSLATE2_VERSION"; }
+
+# Put libctranslate2.so where the system's loader finds it. Only that one
+# file is taken from the tarball.
+install_whisper_library() {
+    local library work
+    library="$(whisper_library)"
+    if [ -f "$library" ]; then
+        note "Whisper's GPU library already in place: $library"
+        return 0
+    fi
+    work="$(mktemp -d)"
+    note "Downloading Whisper's GPU library"
+    fetch_verified "$CTRANSLATE2_LIB_URL" "$CTRANSLATE2_LIB_SHA256" "$work/ctranslate2.tar.gz"
+    tar -xzf "$work/ctranslate2.tar.gz" -C "$work"
+    [ -f "$work/lib/$(basename "$library")" ] || die "the tarball from $CTRANSLATE2_LIB_URL has no lib/$(basename "$library")"
+    sudo install -m 644 -o root -g root "$work/lib/$(basename "$library")" "$library"
+    sudo ldconfig
+    rm -rf "$work"
+    note "Installed $library"
+}
+
+stage_system() {
+    say "Stage system: packages, Whisper's GPU library, groups and the sudo rule (asks for the sudo password)"
+    sudo apt-get update
+    # shellcheck disable=SC2086
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_PACKAGES
+
+    install_whisper_library
+
+    local group added=""
+    for group in $ACCOUNT_GROUPS; do
+        if getent group "$group" >/dev/null && ! id -nG | tr ' ' '\n' | grep -qx "$group"; then
+            sudo usermod -aG "$group" "$(id -un)"
+            added="$added $group"
+        fi
+    done
+    if [ -n "$added" ]; then
+        note "Added $(id -un) to:$added. This takes effect at the next login or reboot."
+    fi
+
+    # A sudoers file with a mistake in it can lock sudo, so it is checked before it is installed.
+    local rule
+    rule="$(mktemp)"
+    sudoers_rule > "$rule"
+    sudo visudo -cf "$rule" >/dev/null || { rm -f "$rule"; die "the sudo rule did not pass visudo's check; nothing was installed"; }
+    sudo install -m 440 -o root -g root "$rule" "$SUDOERS_FILE"
+    rm -f "$rule"
+    note "Installed $SUDOERS_FILE:"
+    sudo cat "$SUDOERS_FILE" | sed 's/^/     /'
+}
+
+# ----------------------------------------------------------------------------
+# Stage: python
+# ----------------------------------------------------------------------------
+
+stage_python() {
+    say "Stage python: the environment at $AURA_VENV_DIR"
+    if [ ! -x "$VENV_PYTHON" ]; then
+        # PyQt5 comes from apt, so the environment has to see the system packages.
+        python3 -m venv --system-site-packages "$AURA_VENV_DIR"
+    fi
+    venv_pip install --upgrade pip setuptools wheel
+
+    # Every later install is held to these, so nothing swaps one of them for PyPI's build.
+    local constraints
+    constraints="$(mktemp)"
+    # shellcheck disable=SC2086
+    printf '%s\n' "$NUMPY_REQUIREMENT" $JETSON_PACKAGES "$CTRANSLATE2_PACKAGE" "$TORCH_PACKAGE" > "$constraints"
+
+    say "Jetson builds from $JETSON_INDEX"
+    # --index-url, not --extra-index-url: with both indexes visible pip prefers
+    # PyPI's build of the same version.
+    # shellcheck disable=SC2086
+    venv_pip install --index-url "$JETSON_INDEX" "$NUMPY_REQUIREMENT" $JETSON_PACKAGES
+    venv_pip install --index-url "$CTRANSLATE2_INDEX" -c "$constraints" "$CTRANSLATE2_PACKAGE"
+
+    say "torch (CPU build) from $TORCH_INDEX"
+    venv_pip install --index-url "$TORCH_INDEX" -c "$constraints" "$TORCH_PACKAGE"
+
+    say "Packages from PyPI"
+    venv_pip install -c "$constraints" -r "$AURA_REPO_DIR/setup/requirements-board.txt"
+    # shellcheck disable=SC2086
+    venv_pip install -c "$constraints" --no-deps $NO_DEPS_PACKAGES
+
+    local package
+    for package in $OPTIONAL_PACKAGES; do
+        venv_pip install -c "$constraints" "$package" || note "Optional package $package did not install; the app runs without it."
+    done
+    rm -f "$constraints"
+
+    # A dependency may have pulled in PyPI's onnxruntime after all; it shadows the Jetson build.
+    if venv_pip show onnxruntime >/dev/null 2>&1; then
+        note "Removing the CPU build of onnxruntime that a dependency pulled in."
+        venv_pip uninstall -y onnxruntime
+        # shellcheck disable=SC2086
+        venv_pip install --index-url "$JETSON_INDEX" --force-reinstall --no-deps $(echo $JETSON_PACKAGES | tr ' ' '\n' | grep '^onnxruntime-gpu')
+    fi
+
+    venv_pip freeze > "$AURA_VENV_DIR/installed-versions.txt"
+    note "Exact versions recorded in $AURA_VENV_DIR/installed-versions.txt"
+
+    say "Checking the environment"
+    "$VENV_PYTHON" "$AURA_REPO_DIR/setup/check_board_env.py"
+}
+
+# ----------------------------------------------------------------------------
+# Stage: models
+# ----------------------------------------------------------------------------
+
+stage_models() {
+    say "Stage models"
+    [ -x "$VENV_PYTHON" ] || die "the Python environment is missing; run --stage python first"
+    mkdir -p "$MODELS_DIR"
+
+    local target="$MODELS_DIR/$LLM_MODEL_FILE"
+    if [ -f "$target" ] && sha256_matches "$target" "$LLM_MODEL_SHA256"; then
+        note "LLM model already in place: $target"
+    else
+        note "Downloading the LLM model (about 4.7 GB) to $target"
+        fetch_verified "$LLM_MODEL_URL" "$LLM_MODEL_SHA256" "$target"
+    fi
+
+    # The app starts with HF_HUB_OFFLINE=1, so everything it loads by name
+    # has to be in the local cache before the first start.
+    note "Whisper model: $WHISPER_MODEL"
+    WHISPER_MODEL="$WHISPER_MODEL" "$VENV_PYTHON" -c '
+import os
+from faster_whisper.utils import download_model
+download_model(os.environ["WHISPER_MODEL"], cache_dir=os.path.expanduser("~/.cache/huggingface/hub"))'
+
+    note "Embedding model: $EMBEDDING_MODEL"
+    EMBEDDING_MODEL="$EMBEDDING_MODEL" "$VENV_PYTHON" -c '
+import os
+from sentence_transformers import SentenceTransformer
+SentenceTransformer(os.environ["EMBEDDING_MODEL"], device="cpu")'
+
+    note "Speech detector (Silero VAD)"
+    "$VENV_PYTHON" -c '
+import torch
+torch.hub.load("snakers4/silero-vad", "silero_vad", onnx=False, trust_repo=True)'
+
+    note "Wake word base models"
+    "$VENV_PYTHON" -c '
+import openwakeword.utils
+openwakeword.utils.download_models()' || note "The wake word base models did not download; the wake word will not work until they do."
+}
+
+# ----------------------------------------------------------------------------
+# Stage: units
+# ----------------------------------------------------------------------------
+
+stage_units() {
+    say "Stage units: install and enable the systemd units (asks for the sudo password)"
+    local rendered name
+    rendered="$(mktemp -d)"
+    render_units_into "$rendered"
+    for name in $(unit_names); do
+        sudo install -m 644 -o root -g root "$rendered/$name" "$SYSTEMD_DIR/$name"
+        note "Installed $SYSTEMD_DIR/$name"
+    done
+    rm -rf "$rendered"
+    sudo systemctl daemon-reload
+    # shellcheck disable=SC2046
+    sudo systemctl enable $(unit_names)
+    note "The units start at the next boot. To start them now, from the Mac: ops/deploy.sh --restart"
+}
+
+# ----------------------------------------------------------------------------
+# Check
+# ----------------------------------------------------------------------------
+
+# Report what is and is not in place. Changes nothing. Returns non-zero if anything required is missing.
+run_check() {
+    local missing=0 problems package name rendered
+
+    say "Check: this machine"
+    problems="$(preflight_problems)"
+    if [ -n "$problems" ]; then
+        echo "$problems" | sed 's/^/MISSING  /'
+        missing=1
+    else
+        echo "ok       Jetson with L4T R$SUPPORTED_L4T_MAJOR, Python $SUPPORTED_PYTHON, $(free_gb) GB free"
+    fi
+    echo "         account $(id -un), repo $AURA_REPO_DIR, environment $AURA_VENV_DIR"
+
+    say "Check: system packages"
+    if command -v dpkg-query >/dev/null 2>&1; then
+        for package in $APT_PACKAGES; do
+            if dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q "install ok installed"; then
+                echo "ok       $package"
+            else
+                echo "MISSING  $package"
+                missing=1
+            fi
+        done
+    else
+        echo "MISSING  dpkg-query not found, so system packages cannot be checked"
+        missing=1
+    fi
+    if [ -f "$(whisper_library)" ]; then
+        echo "ok       $(whisper_library) (Whisper's GPU library)"
+    else
+        echo "MISSING  $(whisper_library) (Whisper's GPU library); run --stage system"
+        missing=1
+    fi
+
+    say "Check: Python environment and models"
+    if [ -x "$VENV_PYTHON" ]; then
+        "$VENV_PYTHON" "$AURA_REPO_DIR/setup/check_board_env.py" --models \
+            --llm-file "$MODELS_DIR/$LLM_MODEL_FILE" --llm-sha256 "$LLM_MODEL_SHA256" \
+            --whisper-model "$WHISPER_MODEL" --embedding-model "$EMBEDDING_MODEL" || missing=1
+    else
+        echo "MISSING  no Python environment at $AURA_VENV_DIR"
+        missing=1
+    fi
+
+    say "Check: systemd units"
+    rendered="$(mktemp -d)"
+    render_units_into "$rendered"
+    for name in $(unit_names); do
+        if [ ! -f "$SYSTEMD_DIR/$name" ]; then
+            echo "MISSING  $name is not installed"
+            missing=1
+        elif ! cmp -s "$rendered/$name" "$SYSTEMD_DIR/$name"; then
+            echo "MISSING  $name is installed but differs from the repo's template; run --stage units"
+            missing=1
+        elif [ "$(systemctl is-enabled "$name" 2>/dev/null)" != enabled ]; then
+            echo "MISSING  $name is installed but not enabled"
+            missing=1
+        else
+            echo "ok       $name installed and enabled ($(systemctl is-active "$name" 2>/dev/null || true))"
+        fi
+    done
+    rm -rf "$rendered"
+    if [ -f "$SUDOERS_FILE" ]; then
+        echo "ok       $SUDOERS_FILE (restart without a password, for ops/deploy.sh)"
+    else
+        echo "MISSING  $SUDOERS_FILE (restart without a password, for ops/deploy.sh)"
+        missing=1
+    fi
+
+    echo
+    if [ "$missing" = 0 ]; then
+        echo "Everything is in place."
+    else
+        echo "Something is missing (lines marked MISSING above)."
+    fi
+    return "$missing"
+}
+
+# ----------------------------------------------------------------------------
+# Main
+# ----------------------------------------------------------------------------
+
+# Run one stage, or all of them and then the check. Runs in a subshell whose
+# output goes to the log as well as the screen (see main).
+run_stages() {
+    local only="$1" name
+    echo
+    echo "#### install_board.sh ${only:+--stage $only }started $(date -u +%Y-%m-%dT%H:%M:%SZ) by $(id -un) in $AURA_REPO_DIR"
+
+    current_stage=""
+    trap 'if [ $? -ne 0 ] && [ -n "$current_stage" ]; then
+              echo
+              echo "Stage $current_stage FAILED. Fix the cause shown above, then run: setup/install_board.sh --stage $current_stage"
+              echo "Full log: $LOG_FILE"
+          fi' EXIT
+
+    for name in ${only:-system python models units}; do
+        current_stage="$name"
+        "stage_$name"
+        current_stage=""
+    done
+
+    if [ -n "$only" ]; then
+        echo
+        echo "Stage $only finished. Run setup/install_board.sh --check to see the whole picture."
+    else
+        run_check
+        echo
+        echo "Next: reboot the board (sudo reboot). The app starts at boot, and the group"
+        echo "changes above take effect. Then, from the Mac: ops/status.sh"
+    fi
+}
+
+main() {
+    local mode=install stage="" render_dir="" status
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --check) mode=check ;;
+            --stage)
+                [ $# -ge 2 ] || usage
+                mode=stage
+                stage="$2"
+                shift
+                ;;
+            --render-units)
+                [ $# -ge 2 ] || usage
+                mode=render
+                render_dir="$2"
+                shift
+                ;;
+            -h|--help) usage 0 ;;
+            *) echo "unknown option '$1'" >&2; usage ;;
+        esac
+        shift
+    done
+
+    case "$mode" in
+        render)
+            render_units_into "$render_dir"
+            echo "Wrote $(unit_names | tr '\n' ' ')to $render_dir. Nothing was installed."
+            return 0
+            ;;
+        check)
+            run_check
+            return
+            ;;
+        stage)
+            case "$stage" in
+                system|python|models|units) ;;
+                *) echo "unknown stage '$stage' (expected system, python, models or units)" >&2; exit 64 ;;
+            esac
+            ;;
+    esac
+
+    require_preflight
+
+    # A pipe rather than `exec > >(tee ...)`, so the script does not return
+    # before the last lines are written. `|| status=$?` would switch off
+    # `set -e` inside the subshell, hence set +e around it instead.
+    set +e
+    ( set -e; run_stages "$stage" ) 2>&1 | tee -a "$LOG_FILE"
+    status="${PIPESTATUS[0]}"
+    set -e
+    return "$status"
+}
+
+# Tests source this file to call the stages against a stand-in board.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    main "$@"
+fi

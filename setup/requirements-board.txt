@@ -1,0 +1,53 @@
+# Python packages for the board that come from PyPI, installed by
+# setup/install_board.sh into the app's Python environment.
+#
+# Not listed here, because they need special handling (see the settings at the
+# top of setup/install_board.sh):
+#   - llama-cpp-python, onnxruntime-gpu and ctranslate2 come from NVIDIA's
+#     Jetson index. PyPI's builds of these run on the CPU only.
+#   - torch comes from PyTorch's CPU index. PyPI's build brings several GB of
+#     CUDA libraries the Jetson cannot use.
+#   - faster-whisper, piper-tts and openwakeword are installed without their
+#     dependencies, because each asks for the CPU build of onnxruntime, which
+#     must not sit next to the Jetson one. Their other dependencies are below.
+#   - PyQt5 comes from apt (python3-pyqt5).
+#
+# Versions are left to pip, which picks the newest release that supports the
+# board's Python. After the first install that works, the exact versions are
+# in <environment>/installed-versions.txt.
+
+# The Jetson build of onnxruntime-gpu is compiled against NumPy 1.
+numpy>=1.24,<2
+
+# Audio in and out
+sounddevice
+soundfile
+pyalsaaudio
+scipy
+
+# App
+requests
+python-dotenv
+dbus-next
+
+# Document intake and search
+sentence-transformers
+faiss-cpu
+watchdog
+PyPDF2
+PyMuPDF
+python-docx
+openpyxl
+pandas
+
+# Dependencies of faster-whisper (besides ctranslate2 and onnxruntime)
+huggingface-hub
+tokenizers
+av
+tqdm
+
+# Dependency of piper-tts (besides onnxruntime)
+pathvalidate
+
+# Dependencies of openwakeword (besides onnxruntime)
+scikit-learn

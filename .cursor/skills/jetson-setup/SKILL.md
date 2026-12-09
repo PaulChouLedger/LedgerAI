@@ -1,20 +1,22 @@
 ---
 name: jetson-setup
-description: One-time onboarding of a Jetson so this repo can control it over SSH without password prompts. Use when connecting a new or re-flashed board, or when ops/status.sh exits with code 2.
+description: One-time onboarding of a Jetson - SSH access from the Mac without password prompts, then the install script that sets up packages, the Python environment, models and systemd units. Use when connecting a new or re-flashed board, or when ops/status.sh exits with code 2.
 disable-model-invocation: true
 ---
 
 # Jetson setup (one time per board)
 
-Goal: `ops/status.sh` runs from the Mac with no password prompt, and `ops/deploy.sh --restart` can restart the app.
+Goal: `ops/status.sh` runs from the Mac with no password prompt, `setup/install_board.sh --check` on the board reports everything in place, and `ops/deploy.sh --restart` can restart the app.
 
 Steps marked **user** need a password typed into a real terminal. Ask the user to run them; do not attempt them yourself.
+
+`setup/install_board.sh` has not yet been run on a real board (see step 4). Treat its first run as a test of the script: read its output, do not assume it worked.
 
 ## 1. Collect
 
 Ask the user for the board's address and username. Confirm the board is on the same network as the Mac.
 
-The unit files and `boot/start_aura.sh` are written for an account called `ledger`, with the repo at `/home/ledger/Aura4` and the Python environment at `/home/ledger/aura-env`. If the board uses another account or folder, stop and tell the user: those paths have to be changed in the repo first.
+Any account name works, and the repo can sit in any folder under that account's home; nothing in the repo names either. The board must have been flashed with JetPack 6.1 or 6.2 **including the JetPack components** (CUDA). The install script checks this and refuses otherwise.
 
 ## 2. Key and alias (Mac)
 
@@ -22,7 +24,7 @@ Use a key dedicated to this project. Ask the user whether it should have a passp
 
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/ledgerai_jetson -C "ledgerai-jetson"   # user, if a passphrase is wanted
-ssh-copy-id -i ~/.ssh/ledgerai_jetson.pub ledger@<address>             # user: asks for the board password once
+ssh-copy-id -i ~/.ssh/ledgerai_jetson.pub <user>@<address>             # user: asks for the board password once
 ```
 
 Append to `~/.ssh/config` (create it with mode 600 if missing):
@@ -30,71 +32,71 @@ Append to `~/.ssh/config` (create it with mode 600 if missing):
 ```
 Host jetson
     HostName <address>
-    User ledger
+    User <user>
     IdentityFile ~/.ssh/ledgerai_jetson
     IdentitiesOnly yes
 ```
 
-The alias `jetson` must match `JETSON_SSH_HOST` in `ops/jetson.conf`.
+The alias `jetson` must match `JETSON_SSH_HOST` in `ops/jetson.conf`. Check with `ops/status.sh`: exit 0 or 1 means SSH works; exit 2 means it does not (run `ssh -v jetson true` and read the error before changing anything).
 
-## 3. Permissions on the board (user)
-
-Automated commands fail rather than wait for a password, so the board user needs to restart the two units without one:
+## 3. First copy (Mac)
 
 ```bash
-sudo visudo -f /etc/sudoers.d/ledgerai
+ops/deploy.sh          # creates ~/LedgerAI on the board (JETSON_REMOTE_DIR in ops/jetson.conf)
 ```
 
-Sudoers line, limited to what `ops/deploy.sh --restart` uses:
+## 4. Install (user)
 
-```
-ledger ALL=(root) NOPASSWD: /usr/bin/systemctl restart aura4.service, /usr/bin/systemctl restart aura-ingest.service, /usr/bin/systemctl stop aura4.service, /usr/bin/systemctl stop aura-ingest.service, /usr/bin/systemctl start aura4.service, /usr/bin/systemctl start aura-ingest.service
-```
-
-Only widen this to `NOPASSWD: ALL` if the user explicitly asks for unrestricted control.
-
-Reading unit logs needs membership of the journal group. If `ops/logs.sh unit aura4.service` comes back empty or with a permissions hint:
+The script asks for the sudo password, so it needs a real terminal (`-t`):
 
 ```bash
-sudo usermod -aG systemd-journal ledger     # log out and back in afterwards
+ssh -t jetson LedgerAI/setup/install_board.sh
 ```
 
-## 4. First copy, model folder and units (user for the sudo lines)
+It runs four stages and then a check:
 
-Copy the code, then install what the boot path does not create by itself:
+| Stage | What it does |
+|---|---|
+| `system` | apt packages; Whisper's GPU library (`libctranslate2.so`, checksum verified) into `/usr/local/lib`; adds the account to the sound, GPU and journal groups; installs a sudo rule limited to start/stop/restart of the two units (checked with `visudo` before it is installed) |
+| `python` | builds `~/aura-env`; `llama-cpp-python`, `onnxruntime-gpu` and `ctranslate2` from NVIDIA's Jetson index and `torch` (CPU build) from PyTorch's index, all at fixed versions; the rest from PyPI; then checks every import and that the LLM and Whisper can use the GPU |
+| `models` | downloads the LLM file (4.7 GB, checksum verified) and the Whisper, embedding and speech-detector models |
+| `units` | fills in the unit templates for this account and folder, installs and enables them; does not start them |
+
+How long it takes on a real board is not yet known; the downloads are several gigabytes. Everything is also written to `~/aura-install.log` on the board.
+
+If a stage fails, the script stops and names the stage. Read the error above that line (or `ops/logs.sh file aura-install.log 200`), fix the cause, and repeat only that stage:
 
 ```bash
-ops/deploy.sh          # from the Mac: creates ~/Aura4 on the board
+ssh -t jetson LedgerAI/setup/install_board.sh --stage python
 ```
 
-On the board:
+Do not work around a failed `python` stage by installing a package by hand from PyPI. PyPI's `llama-cpp-python`, `onnxruntime` and `ctranslate2` run on the CPU only, which is too slow for the app, and PyPI's `torch` brings several GB of CUDA libraries the Jetson cannot use. The versions and indexes are the settings at the top of `setup/install_board.sh`, each with the reason for its source; change them there.
+
+## 5. Verify
 
 ```bash
-mkdir -p /home/ledger/Aura4/containers/llm/models
-sudo ln -s /home/ledger/Aura4/containers/llm/models /models
-sudo cp /home/ledger/Aura4/aura/services/aura-v2.service     /etc/systemd/system/aura4.service
-sudo cp /home/ledger/Aura4/aura/services/aura-ingest.service /etc/systemd/system/aura-ingest.service
-sudo systemctl daemon-reload
-sudo systemctl enable aura4.service aura-ingest.service
+ops/run_remote.sh 'setup/install_board.sh --check'    # changes nothing; exit 0 = everything in place
 ```
 
-The unit files are copied, not linked: a note in `aura/core/updater.py` records that a link broke after a reboot on an earlier board. Repeat the two `cp` lines and `daemon-reload` whenever a unit file changes in the repo.
-
-Model weights are never copied by `ops/deploy.sh`. The model file named in `aura/voice/llm_engine.py` has to be placed in `containers/llm/models/` on the board by hand.
-
-**Not covered here:** the repo has no script that builds the Python environment at `~/aura-env` (llama.cpp with CUDA, faster-whisper, PyQt5, Piper and the rest). Until that environment exists the units cannot start and `ops/status.sh` exits 1. Tell the user this plainly instead of guessing at install commands.
-
-## 5. Match the config
-
-Edit `ops/jetson.conf` if the repo directory on the board or the unit names differ from the defaults.
-
-## 6. Verify
+Every line must read `ok`. A `warn` line is an optional feature that is unavailable (the line says which). Then:
 
 ```bash
-ops/status.sh
+ssh -t jetson sudo reboot          # user: the group changes need a new login, and the units start at boot
+ops/status.sh                      # once the board is back: both units active
+ops/logs.sh unit aura4.service 200
 ```
 
-- Exit 0 or 1: SSH works (1 only means a unit is not running yet).
-- Exit 2: SSH still fails. Run `ssh -v jetson true` and read the error before changing anything.
+Units being active does not show that the models loaded. Look in the log for `[whisper_engine] Model loaded` and `[llm_engine] Model loaded`.
 
-Then run `ops/run_remote.sh 'sudo -n -l'` and check the output lists the `systemctl restart` commands from step 3.
+## Not covered by the install script
+
+Tell the user about these rather than guessing at commands:
+
+- **Wake word model.** The trained wake word file (`hey_orah*.onnx`) is not in git. Without it in `data/models/wake_words/` the app falls back to openWakeWord's stock phrases. `--check` prints a `warn` line for it. Put the file in `data/models/wake_words/` on the Mac and run `ops/deploy.sh`.
+- **Microphone and speaker setup**: `setup/scripts/xvf3800-tuning.service` and `set-default-audio.service` are from the earlier Docker-based install and have not been adapted.
+- **Screen**: automatic login to the desktop, which the app's window needs.
+- **Bluetooth file transfer**: `setup/scripts/setup_ble_advertising.sh` still names the account `ledger`.
+
+## After a change to a unit template
+
+`ops/deploy.sh` copies the templates but does not install them. `--check` reports when the installed unit differs from the template; `--stage units` installs it again.

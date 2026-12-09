@@ -21,7 +21,7 @@ sudo systemctl status aura-ingest.service
 ./aura_config.sh
 ```
 
-All services run natively via Python virtualenv (`~/aura-env`). No containers.
+All services run natively via Python virtualenv (`~/aura-env`). No containers. On a new board that environment, the system packages, the models and the two systemd units are set up by `setup/install_board.sh` (see "New board" below).
 
 **Persistent systemd units on each puck:**
 - `aura4.service` — runs `boot/start_aura.sh` → `aura.py` (Whisper + LLM in-process)
@@ -35,11 +35,11 @@ Run the local checks before committing or deploying. They need no Jetson:
 ops/check.sh
 ```
 
-The `ops/` scripts have their own tests, which run against a stand-in for the board. `tests/aura/` holds tests that read the app's source without importing it (the app needs PyQt5 and the Jetson audio stack). Run both after changing anything in `ops/` or `aura/`:
+The `ops/` scripts and the install script have their own tests (`tests/ops/`, `tests/setup/`), which run against a stand-in for the board. `tests/aura/` holds tests that read the app's source without importing it (the app needs PyQt5 and the Jetson audio stack). Run them after changing anything in `ops/`, `setup/` or `aura/`:
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install pytest   # once per machine
-.venv/bin/python -m pytest                              # runs tests/ops and tests/aura (see pytest.ini)
+.venv/bin/python -m pytest                              # runs tests/ops, tests/aura and tests/setup (see pytest.ini)
 ```
 
 gstack's `/build-check` runs the check through this declaration:
@@ -49,6 +49,24 @@ gstack:verify: ops/check.sh
 It also runs the tests for changed files. That needs a gstack policy file, which is kept outside the repo at `~/.gstack/projects/PaulChouLedger-LedgerAI/pregate.json` on each developer's machine: runner `.venv/bin/python -m pytest {files}`, and `ops/**` mapped to `tests/ops/test_ops_scripts.py`.
 
 The Jetson is controlled from the Mac over SSH with the scripts in `ops/` (`status.sh`, `deploy.sh`, `logs.sh`, `run_remote.sh`; settings in `ops/jetson.conf`). The step-by-step workflows are the project skills in `.cursor/skills/`: `jetson-setup`, `jetson-status`, `jetson-deploy` and `bug-loop`.
+
+### New board
+
+After the first `ops/deploy.sh`, run the install script on the board in a terminal (it asks for the sudo password):
+
+```bash
+ssh -t jetson LedgerAI/setup/install_board.sh            # every stage, then a check
+ssh -t jetson LedgerAI/setup/install_board.sh --check    # change nothing; report what is and is not in place
+ssh -t jetson LedgerAI/setup/install_board.sh --stage python   # repeat one stage: system, python, models or units
+```
+
+It needs JetPack 6.1 or 6.2 with the JetPack components (CUDA 12.6) and refuses anything else. What it installs is listed in three places, and `tests/setup/` fails if they disagree with the code:
+
+- the settings at the top of `setup/install_board.sh`: apt packages; the packages that must not come from PyPI, at fixed versions (`llama-cpp-python`, `onnxruntime-gpu` and `ctranslate2` from NVIDIA's Jetson index because PyPI's builds are CPU-only; `torch` as the CPU build from PyTorch's index because the app uses it on the CPU only); Whisper's GPU library `libctranslate2.so`, which the Jetson `ctranslate2` package needs and does not contain; the model names and the LLM file's checksum;
+- `setup/requirements-board.txt`: everything that comes from PyPI;
+- `setup/check_board_env.py`: every third-party module the device code imports, checked after the install and by `--check`.
+
+**A new third-party import in `aura/` or `containers/llm/rag/` has to be added to `check_board_env.py` and to one of the install lists.** The unit files in `aura/services/` are templates (`*.service.in`); the script fills in the account and folders and installs them. As of this writing the script has only been run against the stand-in, never on a real board.
 
 The board counts as up when both systemd units in `JETSON_UNITS` are active. That shows the processes are running, not that the models loaded; the log lines `[whisper_engine] Model loaded` and `[llm_engine] Model loaded` show that.
 
@@ -73,7 +91,7 @@ shared/                 # Code shared across services (symlinked to /shared)
 data/                   # Runtime state, settings, voice profiles, briefings
 assets/                 # Media: boot prompts, voice samples, thinking fillers, logos
 voices/                 # Voice model files (Piper ONNX)
-setup/                  # Hardware scripts
+setup/                  # install_board.sh (new-board install) and older hardware scripts
 boot/                   # start_aura.sh (systemd entry point)
 tests/                  # QA and benchmark scripts
 ```

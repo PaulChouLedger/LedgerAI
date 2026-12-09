@@ -1,0 +1,748 @@
+"""Tests for setup/install_board.sh and setup/check_board_env.py.
+
+No board is needed. The install script is run against a stand-in: fake
+`sudo`, `apt-get`, `systemctl`, `curl`, `python3` and friends on PATH record
+what the script asked for, and the folders it would write under /etc are
+pointed at a temporary folder. The sudo rule it writes is checked by the real
+`visudo` when the machine has one.
+
+Run:  .venv/bin/python -m pytest tests/setup -q
+
+Limit: this proves the script's logic (the order of the stages, which package
+comes from which index, what a failure leaves behind, what --check reports).
+It does not prove that the packages install or that the models load on a real
+Jetson; no test here downloads or imports any of them.
+"""
+
+import ast
+import getpass
+import hashlib
+import io
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPT = REPO / "setup" / "install_board.sh"
+CHECK_ENV = REPO / "setup" / "check_board_env.py"
+
+JETSON_INDEX_HOST = "https://pypi.jetson-ai-lab.io/"
+TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
+MODEL_BYTES = b"stand-in for the LLM model file\n"
+LIBRARY_BYTES = b"stand-in for libctranslate2.so\n"
+
+
+def library_tarball(member: str) -> bytes:
+    """A tarball laid out like the real one: ./lib/<library>, plus a file the script must not install."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for name, content in ((member, LIBRARY_BYTES), ("./bin/ct2-translator", b"not wanted\n")):
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+    return buffer.getvalue()
+
+FAKES = {
+    "uname": """
+if [ "$1" = "-m" ]; then cat "$FAKE_STATE/machine"; else exec /usr/bin/uname "$@"; fi
+""",
+    # The board's own python3: reports its version and creates the environment.
+    "python3": """
+echo "python3 $*" >> "$FAKE_STATE/calls.log"
+case "$1" in
+  -c) cat "$FAKE_STATE/python_version" ;;
+  -m) for dir in "$@"; do :; done
+      mkdir -p "$dir/bin" && cp "$FAKE_BIN/venv-python" "$dir/bin/python" ;;
+esac
+""",
+    # The interpreter inside the environment: pip, the model downloads and check_board_env.py.
+    "venv-python": """
+echo "venv-python $*" >> "$FAKE_STATE/calls.log"
+case "$*" in
+  "-m pip show onnxruntime") [ -e "$FAKE_STATE/cpu_onnxruntime" ]; exit $? ;;
+  "-m pip uninstall -y onnxruntime") rm -f "$FAKE_STATE/cpu_onnxruntime" ;;
+  "-m pip freeze") echo "stand-in==1.0" ;;
+  "-m pip install "*)
+    if [ -e "$FAKE_STATE/pip_fails_on" ] && [[ "$*" == *"$(cat "$FAKE_STATE/pip_fails_on")"* ]]; then
+      echo "ERROR: No matching distribution found" >&2
+      exit 1
+    fi
+    if [ -e "$FAKE_STATE/pulls_cpu_onnxruntime" ] && [[ "$*" == *requirements-board.txt* ]]; then
+      touch "$FAKE_STATE/cpu_onnxruntime"
+    fi
+    ;;
+  -c*) echo "  with WHISPER_MODEL=${WHISPER_MODEL:-} EMBEDDING_MODEL=${EMBEDDING_MODEL:-}" >> "$FAKE_STATE/calls.log" ;;
+  *check_board_env.py*)
+    if [ -e "$FAKE_STATE/env_broken" ]; then echo "MISSING  import torch: stand-in"; exit 1; fi
+    echo "-- every required item is in place"
+    ;;
+esac
+exit 0
+""",
+    "sudo": """
+echo "sudo $*" >> "$FAKE_STATE/calls.log"
+if [ -e "$FAKE_STATE/sudo_refuses" ]; then echo "sudo: 3 incorrect password attempts" >&2; exit 1; fi
+while [[ "${1:-}" == *=* ]]; do export "$1"; shift; done
+exec "$@"
+""",
+    "apt-get": """
+echo "apt-get $*" >> "$FAKE_STATE/calls.log"
+if [ "$1" = install ]; then
+  shift
+  for package in "$@"; do
+    case "$package" in -*) ;; *) echo "$package" >> "$FAKE_STATE/apt_installed" ;; esac
+  done
+fi
+""",
+    "dpkg-query": """
+for package in "$@"; do :; done
+grep -qx -- "$package" "$FAKE_STATE/apt_installed" 2>/dev/null || exit 1
+printf 'install ok installed'
+""",
+    "getent": """
+[ "$1" = group ] && grep -qx -- "$2" "$FAKE_STATE/groups"
+""",
+    "usermod": """
+echo "usermod $*" >> "$FAKE_STATE/calls.log"
+""",
+    # Checks the rule for real when the machine has visudo.
+    "visudo": """
+echo "visudo $*" >> "$FAKE_STATE/calls.log"
+if [ -e "$FAKE_STATE/visudo_rejects" ]; then echo "syntax error" >&2; exit 1; fi
+if [ -x /usr/sbin/visudo ]; then exec /usr/sbin/visudo "$@"; fi
+""",
+    # install -m MODE -o OWNER -g GROUP SOURCE TARGET, without needing root.
+    "install": """
+echo "install $*" >> "$FAKE_STATE/calls.log"
+while [ $# -gt 2 ]; do shift; done
+mkdir -p "$(dirname "$2")" && cp "$1" "$2"
+""",
+    "systemctl": """
+echo "systemctl $*" >> "$FAKE_STATE/calls.log"
+case "$1" in
+  enable) shift; for unit in "$@"; do touch "$FAKE_STATE/enabled_$unit"; done ;;
+  is-enabled) if [ -e "$FAKE_STATE/enabled_$2" ]; then echo enabled; else echo disabled; exit 1; fi ;;
+  is-active) echo inactive; exit 3 ;;
+esac
+""",
+    "curl": """
+echo "curl $*" >> "$FAKE_STATE/calls.log"
+if [ -e "$FAKE_STATE/offline" ]; then echo "curl: (6) Could not resolve host" >&2; exit 6; fi
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; url="$1"; shift; done
+case "$url" in
+  *.tar.gz) cat "$FAKE_STATE/library_tarball" > "$out" ;;
+  *) cat "$FAKE_STATE/download_content" > "$out" ;;
+esac
+""",
+    "ldconfig": """
+echo "ldconfig $*" >> "$FAKE_STATE/calls.log"
+""",
+    "sha256sum": """
+if command -v shasum >/dev/null 2>&1; then exec shasum -a 256 "$@"; fi
+exec /usr/bin/sha256sum "$@"
+""",
+}
+
+
+class Board:
+    """A stand-in board: a copy of the files the script needs, a home folder and fake commands."""
+
+    def __init__(self, tmp: Path):
+        self.repo = tmp / "AnyFolderName"
+        self.home = tmp / "home"
+        self.etc = tmp / "etc"
+        self.state = tmp / "state"
+        self.bin = tmp / "bin"
+        for folder in (self.home, self.etc, self.state, self.bin, self.etc / "cuda"):
+            folder.mkdir(parents=True)
+
+        shutil.copytree(REPO / "setup", self.repo / "setup")
+        (self.repo / "boot").mkdir()
+        shutil.copy(REPO / "boot" / "paths.sh", self.repo / "boot" / "paths.sh")
+        (self.repo / "aura" / "services").mkdir(parents=True)
+        for template in (REPO / "aura" / "services").glob("*.service.in"):
+            shutil.copy(template, self.repo / "aura" / "services" / template.name)
+
+        for name, body in FAKES.items():
+            path = self.bin / name
+            path.write_text("#!/bin/bash\n" + body.lstrip("\n"))
+            path.chmod(path.stat().st_mode | stat.S_IEXEC)
+
+        # A Jetson with JetPack 6.2, Python 3.10 and the usual groups.
+        (self.state / "machine").write_text("aarch64\n")
+        (self.state / "python_version").write_text("3.10\n")
+        (self.state / "groups").write_text("audio\nvideo\nsystemd-journal\n")
+        (self.state / "download_content").write_bytes(MODEL_BYTES)
+        self.library_name = f"libctranslate2.so.{setting('CTRANSLATE2_VERSION')}"
+        self.tarball = library_tarball(f"./lib/{self.library_name}")
+        (self.state / "library_tarball").write_bytes(self.tarball)
+        (self.etc / "nv_tegra_release").write_text(
+            "# R36 (release), REVISION: 4.3, GCID: 38968081, BOARD: generic, EABI: aarch64, DATE: Wed Jan  8 01:49:37 UTC 2025\n"
+        )
+
+        self.venv = self.home / "aura-env"
+        self.units_dir = self.etc / "systemd"
+        self.sudoers = self.etc / "sudoers.d" / "ledgerai-ops"
+        self.lib_dir = self.etc / "lib"
+        self.library = self.lib_dir / self.library_name
+        self.model = self.repo / "containers" / "llm" / "models" / setting("LLM_MODEL_FILE")
+        self.log = self.home / "aura-install.log"
+
+    def flag(self, name: str, text: str = "") -> None:
+        (self.state / name).write_text(text)
+
+    def run(self, *args: str) -> subprocess.CompletedProcess:
+        # The script's settings are plain shell variables, so the stand-in
+        # locations are set after sourcing it, the way the script itself would.
+        program = f"""
+            source "{self.repo}/setup/install_board.sh"
+            L4T_RELEASE_FILE="{self.etc}/nv_tegra_release"
+            CUDA_DIR="{self.etc}/cuda"
+            SYSTEMD_DIR="{self.units_dir}"
+            SUDOERS_FILE="{self.sudoers}"
+            NATIVE_LIB_DIR="{self.lib_dir}"
+            CTRANSLATE2_LIB_SHA256="{hashlib.sha256(self.tarball).hexdigest()}"
+            MIN_FREE_GB=0
+            LLM_MODEL_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
+            main "$@"
+        """
+        env = {
+            "PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+            "HOME": str(self.home),
+            "FAKE_STATE": str(self.state),
+            "FAKE_BIN": str(self.bin),
+        }
+        return subprocess.run(["bash", "-c", program, "install_board.sh", *args],
+                              env=env, capture_output=True, text=True, timeout=120)
+
+    def calls(self) -> list[str]:
+        log = self.state / "calls.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def changes(self) -> list[str]:
+        """Calls that change the machine (reading its state does not count)."""
+        changing = ("sudo ", "apt-get ", "usermod ", "install ", "curl ", "ldconfig", "python3 -m venv",
+                    "venv-python -m pip install", "venv-python -m pip uninstall", "venv-python -c",
+                    "systemctl enable", "systemctl daemon-reload")
+        return [call for call in self.calls() if call.startswith(changing)]
+
+    def pip_installs(self) -> list[str]:
+        return [call for call in self.calls() if call.startswith("venv-python -m pip install")]
+
+    def downloads(self, url: str) -> list[str]:
+        return [call for call in self.calls() if call.startswith("curl ") and call.endswith(url)]
+
+
+def setting(name: str) -> str:
+    """The value of one of the settings at the top of the install script."""
+    result = subprocess.run(["bash", "-c", f'source "{SCRIPT}"; printf "%s" "${name}"'],
+                            capture_output=True, text=True, check=True)
+    return result.stdout
+
+
+@pytest.fixture
+def board(tmp_path):
+    return Board(tmp_path)
+
+
+def index_of(calls: list[str], start: str) -> int:
+    for position, call in enumerate(calls):
+        if call.startswith(start):
+            return position
+    raise AssertionError(f"no call starting with {start!r} in:\n" + "\n".join(calls))
+
+
+# --- A full install ------------------------------------------------------------
+
+def test_full_install_on_a_new_board(board):
+    result = board.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Everything is in place." in result.stdout
+    assert "MISSING" not in result.stdout
+
+    # Stages ran in the order each needs: system packages, environment, models, units.
+    calls = board.calls()
+    order = [index_of(calls, start) for start in (
+        "apt-get install", "ldconfig", "python3 -m venv --system-site-packages",
+        "venv-python -m pip install --index-url", f"curl -L --fail --retry 3 -C - -o {board.model}.part",
+        "systemctl daemon-reload", "systemctl enable")]
+    assert order == sorted(order), calls
+
+    # Of the library tarball, only the library itself is installed.
+    assert board.library.read_bytes() == LIBRARY_BYTES
+    assert [path.name for path in board.lib_dir.iterdir()] == [board.library_name]
+
+    assert board.model.read_bytes() == MODEL_BYTES
+    assert not board.model.with_name(board.model.name + ".part").exists()
+    assert (board.venv / "installed-versions.txt").read_text() == "stand-in==1.0\n"
+    assert "Stage system" in board.log.read_text()
+
+    for unit in ("aura4.service", "aura-ingest.service"):
+        installed = (board.units_dir / unit).read_text()
+        assert "@AURA_" not in installed
+        assert f"User={getpass.getuser()}" in installed
+        assert str(board.repo) in installed
+        assert str(board.venv) in installed
+    assert f"ExecStart={board.repo}/boot/start_aura.sh" in (board.units_dir / "aura4.service").read_text()
+
+    # The script never starts the app; that is ops/deploy.sh --restart.
+    assert not any(re.search(r"systemctl (start|restart)", call) for call in calls)
+
+
+def test_each_model_the_app_loads_by_name_is_downloaded_under_that_name(board):
+    assert board.run().returncode == 0
+    downloads = "\n".join(board.calls())
+    assert f"WHISPER_MODEL={setting('WHISPER_MODEL')} " in downloads
+    assert f"EMBEDDING_MODEL={setting('EMBEDDING_MODEL')}" in downloads
+    for module in ("faster_whisper", "sentence_transformers", "silero-vad", "openwakeword"):
+        assert module in downloads
+    assert setting("LLM_MODEL_URL") in downloads
+
+
+def test_packages_with_a_wrong_build_on_pypi_never_come_from_pypi(board):
+    """PyPI has CPU-only builds of the GPU packages, and a torch that brings CUDA libraries the Jetson cannot use."""
+    assert board.run().returncode == 0
+    installs = board.pip_installs()
+    # With PyPI visible as well as another index, pip prefers PyPI's build of the same version.
+    assert not any("--extra-index-url" in call for call in installs)
+
+    wanted = {package: JETSON_INDEX_HOST
+              for package in setting("JETSON_PACKAGES").split() + [setting("CTRANSLATE2_PACKAGE")]}
+    wanted[setting("TORCH_PACKAGE")] = TORCH_CPU_INDEX
+    assert sorted(package.split("==")[0] for package in wanted) == \
+        ["ctranslate2", "llama-cpp-python", "onnxruntime-gpu", "torch"]
+    for package, index in wanted.items():
+        assert re.fullmatch(r"[a-z0-9-]+==[0-9.]+", package), f"{package} must be fixed to one version"
+        named = [call for call in installs if f" {package}" in call]
+        assert named, f"{package} is never installed"
+        assert all(f"--index-url {index}" in call for call in named), named
+
+    # Everything installed from PyPI is held to those versions, and to NumPy 1.
+    from_pypi = [call for call in installs if "--index-url" not in call and "--upgrade pip" not in call]
+    assert len(from_pypi) >= 3
+    assert all(" -c " in call for call in from_pypi), from_pypi
+    assert "<2" in setting("NUMPY_REQUIREMENT")
+
+    # torch is in place before the packages that depend on it, so pip does not fetch PyPI's.
+    calls = board.calls()
+    assert index_of(calls, f"venv-python -m pip install --index-url {TORCH_CPU_INDEX}") < \
+        index_of(calls, "venv-python -m pip install -c")
+
+
+def test_packages_that_ask_for_cpu_onnxruntime_are_installed_without_dependencies(board):
+    assert board.run().returncode == 0
+    for package in ("faster-whisper", "piper-tts", "openwakeword"):
+        named = [call for call in board.pip_installs() if f" {package}" in call]
+        assert named and all("--no-deps" in call for call in named), named
+
+
+def test_cpu_onnxruntime_is_removed_if_a_dependency_brings_it_in(board):
+    board.flag("pulls_cpu_onnxruntime")
+    result = board.run("--stage", "python")
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = board.calls()
+    removed = index_of(calls, "venv-python -m pip uninstall -y onnxruntime")
+    restored = [call for call in calls[removed:] if "--force-reinstall" in call]
+    # Removing it deletes files the Jetson build shares, so that one is put back.
+    assert len(restored) == 1
+    assert "onnxruntime-gpu==" in restored[0] and f"--index-url {JETSON_INDEX_HOST}" in restored[0]
+    assert not (board.state / "cpu_onnxruntime").exists()
+
+
+def test_running_it_again_downloads_and_creates_nothing_twice(board):
+    assert board.run().returncode == 0
+    first = board.calls()
+    result = board.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    second = board.calls()[len(first):]
+    assert not any(call.startswith(("curl ", "ldconfig")) for call in second)
+    assert not any("-m venv" in call for call in second)
+    assert "LLM model already in place" in result.stdout
+    assert "Whisper's GPU library already in place" in result.stdout
+
+
+# --- Refusing and failing --------------------------------------------------------
+
+@pytest.mark.parametrize("change, said", [
+    (lambda b: b.flag("machine", "x86_64\n"), "not a Jetson"),
+    (lambda b: (b.etc / "nv_tegra_release").unlink(), "not a Jetson with JetPack"),
+    (lambda b: (b.etc / "nv_tegra_release").write_text("# R35 (release), REVISION: 4.1\n"), "L4T R35"),
+    (lambda b: (b.etc / "cuda").rmdir(), "nvidia-jetpack"),
+    (lambda b: b.flag("python_version", "3.8\n"), "Python 3.10"),
+])
+def test_refuses_an_unsuitable_machine_without_changing_it(board, change, said):
+    change(board)
+    for args in ((), ("--stage", "python")):
+        result = board.run(*args)
+        assert result.returncode == 1
+        assert said in result.stderr
+        assert "Nothing was changed." in result.stderr
+    assert board.changes() == []
+    assert not board.log.exists() and not board.venv.exists()
+
+
+def test_refuses_on_this_machine_without_any_stand_in(tmp_path):
+    """The script exactly as shipped, on the machine running the tests."""
+    if Path("/etc/nv_tegra_release").exists():
+        pytest.skip("this machine is a Jetson")
+    result = subprocess.run([str(SCRIPT)], env={**os.environ, "HOME": str(tmp_path)},
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 1
+    assert "Nothing was changed." in result.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_failed_stage_stops_the_install_and_says_how_to_repeat_it(board):
+    board.flag("pip_fails_on", "llama-cpp-python")
+    result = board.run()
+    assert result.returncode == 1
+    assert "No matching distribution found" in result.stdout
+    assert "Stage python FAILED" in result.stdout
+    assert "setup/install_board.sh --stage python" in result.stdout
+    assert "Everything is in place" not in result.stdout
+    # The later stages did not run.
+    assert board.downloads(setting("LLM_MODEL_URL")) == []
+    assert not board.units_dir.exists()
+    assert "Stage python FAILED" in board.log.read_text()
+
+    # Once the cause is gone, that one stage can be repeated on its own.
+    (board.state / "pip_fails_on").unlink()
+    result = board.run("--stage", "python")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Stage python finished" in result.stdout
+
+
+def test_a_sudo_rule_that_fails_visudo_is_never_installed(board):
+    """A sudoers file with a mistake in it can lock sudo on the board."""
+    board.flag("visudo_rejects")
+    result = board.run()
+    assert result.returncode == 1
+    assert "Stage system FAILED" in result.stdout
+    assert not board.sudoers.exists()
+    assert not board.venv.exists()
+
+
+def test_wrong_sudo_password_fails_the_first_stage(board):
+    board.flag("sudo_refuses")
+    result = board.run()
+    assert result.returncode == 1
+    assert "Stage system FAILED" in result.stdout
+    assert not board.venv.exists()
+
+
+def test_a_download_with_the_wrong_checksum_is_not_used(board):
+    board.flag("download_content", "an error page, not the model\n")
+    result = board.run()
+    assert result.returncode == 1
+    assert "does not have the expected checksum" in result.stdout
+    assert "Stage models FAILED" in result.stdout
+    assert not board.model.exists()
+    assert not board.units_dir.exists()
+
+
+def test_a_library_tarball_with_the_wrong_checksum_is_not_installed(board):
+    board.flag("library_tarball", "an error page, not the tarball\n")
+    result = board.run()
+    assert result.returncode == 1
+    assert "does not have the expected checksum" in result.stdout
+    assert "Stage system FAILED" in result.stdout
+    assert not board.lib_dir.exists()
+    assert not any(call.startswith("ldconfig") for call in board.calls())
+
+
+def test_a_library_tarball_without_the_library_is_refused(board):
+    """The tarball is laid out differently than expected, say after a version change."""
+    other = library_tarball("./lib64/libctranslate2.so.9.9.9")
+    (board.state / "library_tarball").write_bytes(other)
+    board.tarball = other
+    result = board.run("--stage", "system")
+    assert result.returncode == 1
+    assert f"has no lib/{board.library_name}" in result.stdout
+    assert not board.lib_dir.exists()
+
+
+def test_models_stage_needs_the_environment_first(board):
+    result = board.run("--stage", "models")
+    assert result.returncode == 1
+    assert "run --stage python first" in result.stdout
+    assert not any(call.startswith("curl ") for call in board.calls())
+
+
+def test_one_stage_runs_only_that_stage(board):
+    result = board.run("--stage", "units")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (board.units_dir / "aura4.service").exists()
+    assert not any(call.startswith(("apt-get", "curl", "python3 -m venv")) for call in board.calls())
+    assert not board.sudoers.exists()
+
+
+@pytest.mark.parametrize("args", [("--stage",), ("--stage", "everything"), ("--render-units",), ("--unknown",)])
+def test_bad_arguments_exit_64_and_change_nothing(board, args):
+    result = board.run(*args)
+    assert result.returncode == 64
+    assert board.changes() == []
+
+
+# --- The sudo rule ---------------------------------------------------------------
+
+def test_sudo_rule_allows_exactly_what_deploy_runs(board):
+    assert board.run("--stage", "system").returncode == 0
+    rule = board.sudoers.read_text()
+    systemctl = board.bin / "systemctl"       # where `command -v systemctl` points on the stand-in
+    assert f"{getpass.getuser()} ALL=(root) NOPASSWD: " in rule
+    # ops/deploy.sh --restart runs `sudo -n systemctl restart <unit>` for each unit in ops/jetson.conf.
+    conf = (REPO / "ops" / "jetson.conf").read_text()
+    units = re.search(r'^JETSON_UNITS="([^"]+)"', conf, re.M).group(1).split()
+    assert "sudo -n systemctl restart '$unit'" in (REPO / "ops" / "deploy.sh").read_text()
+    for unit in units:
+        assert f"{systemctl} restart {unit}" in rule
+    # Nothing wider than start, stop and restart of those units.
+    commands = rule.split("NOPASSWD: ")[1].strip().split(", ")
+    assert sorted(commands) == sorted(f"{systemctl} {action} {unit}"
+                                      for unit in units for action in ("restart", "stop", "start"))
+    assert "ALL" not in rule.split("NOPASSWD: ")[1]
+
+    if Path("/usr/sbin/visudo").exists():
+        checked = subprocess.run(["/usr/sbin/visudo", "-cf", str(board.sudoers)], capture_output=True, text=True)
+        assert checked.returncode == 0, checked.stdout + checked.stderr
+
+
+def test_account_is_added_only_to_groups_that_exist(board):
+    assert board.run("--stage", "system").returncode == 0
+    added = [call.split()[2] for call in board.calls() if call.startswith("usermod -aG")]
+    mine = subprocess.run(["id", "-nG"], capture_output=True, text=True).stdout.split()
+    # The stand-in has no "render" group.
+    assert added == [group for group in ("audio", "video", "systemd-journal") if group not in mine]
+
+
+# --- --check ---------------------------------------------------------------------
+
+def test_check_on_a_new_board_lists_what_is_missing_and_changes_nothing(board):
+    result = board.run("--check")
+    assert result.returncode == 1
+    for line in ("MISSING  python3-pyqt5", f"MISSING  {board.library} (Whisper's GPU library)",
+                 "MISSING  no Python environment",
+                 "MISSING  aura4.service is not installed", "MISSING  aura-ingest.service is not installed"):
+        assert line in result.stdout
+    assert "Something is missing" in result.stdout
+    assert board.changes() == []
+    assert not board.log.exists()
+
+
+def test_check_after_install_passes_and_notices_later_damage(board):
+    assert board.run().returncode == 0
+    before = board.changes()
+
+    assert board.run("--check").returncode == 0
+    assert board.changes() == before
+
+    # The environment stops working (say, a package was removed by hand).
+    board.flag("env_broken")
+    result = board.run("--check")
+    assert result.returncode == 1 and "MISSING  import torch" in result.stdout
+    (board.state / "env_broken").unlink()
+
+    # The repo's unit template changed since the unit was installed.
+    template = board.repo / "aura" / "services" / "aura4.service.in"
+    template.write_text(template.read_text() + "# changed\n")
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert "aura4.service is installed but differs from the repo's template; run --stage units" in result.stdout
+
+    assert board.run("--stage", "units").returncode == 0
+    assert board.run("--check").returncode == 0
+
+
+# --- Unit files --------------------------------------------------------------------
+
+def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
+    out = tmp_path / "rendered"
+    result = board.run("--render-units", str(out))
+    assert result.returncode == 0, result.stderr
+    assert sorted(path.name for path in out.iterdir()) == ["aura-ingest.service", "aura4.service"]
+    uid = os.getuid()
+    main_unit = (out / "aura4.service").read_text()
+    for line in (f"User={getpass.getuser()}", f"WorkingDirectory={board.repo}",
+                 f'Environment="HOME={board.home}"', f'Environment="XDG_RUNTIME_DIR=/run/user/{uid}"',
+                 f"ExecStart={board.repo}/boot/start_aura.sh"):
+        assert line in main_unit.splitlines()
+    ingest = (out / "aura-ingest.service").read_text()
+    assert f"ExecStart={board.venv}/bin/python3 -u {board.repo}/aura/services/ingest_watcher.py" in ingest.splitlines()
+    for text in (main_unit, ingest):
+        assert "@AURA_" not in text
+        assert "/home/ledger" not in text and "Aura4" not in text
+    assert board.changes() == []
+
+
+def test_a_placeholder_the_script_does_not_know_stops_the_install(board):
+    template = board.repo / "aura" / "services" / "aura4.service.in"
+    template.write_text(template.read_text() + "Environment=X=@AURA_SOMETHING_NEW@\n")
+    result = board.run("--stage", "units")
+    assert result.returncode == 1
+    assert "@AURA_SOMETHING_NEW@" in result.stdout
+    assert not board.units_dir.exists()
+
+
+def test_units_the_script_installs_are_the_ones_ops_controls():
+    conf = (REPO / "ops" / "jetson.conf").read_text()
+    ops_units = re.search(r'^JETSON_UNITS="([^"]+)"', conf, re.M).group(1).split()
+    pairs = [pair.split(":") for pair in setting("UNITS").split()]
+    assert [name for name, _ in pairs] == ops_units
+    for _, template in pairs:
+        assert (REPO / template).is_file()
+    # No other unit file for these two is left in the repo to be installed by hand.
+    assert sorted(path.name for path in (REPO / "aura" / "services").glob("aura*.service*")) == \
+        sorted(Path(template).name for _, template in pairs)
+
+
+# --- The lists agree with the code ---------------------------------------------------
+
+# Removed from Python's standard library after 3.10, which is what the board runs.
+STDLIB_ON_THE_BOARD = set(sys.stdlib_module_names) | {"cgi", "audioop", "imghdr", "pipes"}
+
+# Folders the app puts on sys.path: aura/ itself, and containers/llm for the `rag` package.
+IMPORT_ROOTS = [REPO / "aura", REPO / "containers" / "llm"]
+DEVICE_CODE = [REPO / "aura", REPO / "containers" / "llm" / "rag"]
+
+
+def third_party_imports() -> dict[str, str]:
+    """Top-level name of every non-standard, non-local module the device code imports -> one file that imports it."""
+    found = {}
+    for folder in DEVICE_CODE:
+        for path in sorted(folder.rglob("*.py")):
+            tree = ast.parse(path.read_text(), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    names = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                    names = [node.module]
+                else:
+                    continue
+                for name in names:
+                    top = name.split(".")[0]
+                    local = any((root / top).is_dir() or (root / f"{top}.py").is_file()
+                                for root in IMPORT_ROOTS + [path.parent])
+                    if top not in STDLIB_ON_THE_BOARD and not local:
+                        found.setdefault(top, str(path.relative_to(REPO)))
+    return found
+
+
+def check_env_tables() -> tuple[dict, dict]:
+    tree = ast.parse(CHECK_ENV.read_text())
+    tables = {node.targets[0].id: ast.literal_eval(node.value) for node in tree.body
+              if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+              and node.targets[0].id in ("REQUIRED_IMPORTS", "OPTIONAL_IMPORTS")}
+    return tables["REQUIRED_IMPORTS"], tables["OPTIONAL_IMPORTS"]
+
+
+def test_every_module_the_device_code_imports_is_checked_for():
+    required, optional = check_env_tables()
+    known = {name.split(".")[0] for name in list(required) + list(optional)}
+    imported = third_party_imports()
+    assert len(imported) >= 20, "the import scan found too little to be trusted"
+    unknown = {name: where for name, where in imported.items() if name not in known}
+    assert not unknown, (
+        f"imported by the device code but not in setup/check_board_env.py: {unknown}. "
+        "Add it there and to setup/requirements-board.txt (or the lists in setup/install_board.sh)."
+    )
+    unused = known - set(imported) - {"onnxruntime", "ctranslate2"}   # needed by other packages, not imported directly
+    assert not unused, f"checked for but no longer imported by the device code: {unused}"
+
+
+def test_every_module_checked_for_is_installed_by_the_script():
+    required, optional = check_env_tables()
+    requirements = {re.split(r"[<>=!~ ]", line, maxsplit=1)[0].lower()
+                    for line in (REPO / "setup" / "requirements-board.txt").read_text().splitlines()
+                    if line.strip() and not line.startswith("#")}
+    jetson = {package.split("==")[0] for package in
+              setting("JETSON_PACKAGES").split() + [setting("CTRANSLATE2_PACKAGE")]}
+    torch = {setting("TORCH_PACKAGE").split("==")[0]}
+    sources = {
+        "pip": requirements,
+        "jetson": jetson,
+        "pytorch-cpu": torch,
+        "no-deps": set(setting("NO_DEPS_PACKAGES").split()),
+        "apt": set(setting("APT_PACKAGES").split()),
+        "optional": set(setting("OPTIONAL_PACKAGES").split()),
+    }
+    for module, source in {**required, **optional}.items():
+        kind, package = source.split(": ")
+        assert package.lower() in {name.lower() for name in sources[kind]}, \
+            f"{module} is said to come from '{source}', but the install script does not install {package} that way"
+    # A package in two lists would be installed twice, the second time without the care the first took.
+    special = jetson | torch | sources["no-deps"]
+    assert not (requirements & special), requirements & special
+    assert "onnxruntime" not in requirements
+
+
+def test_model_names_are_the_ones_the_app_loads():
+    def constant(path: str, pattern: str) -> set:
+        values = set(re.findall(pattern, (REPO / path).read_text(), re.M | re.S))
+        assert values, f"{pattern} not found in {path}"
+        return values
+
+    assert constant("aura/voice/llm_engine.py", r'^LLM_MODEL_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_FILE")}
+    assert setting("LLM_MODEL_URL").endswith("/" + setting("LLM_MODEL_FILE"))
+    assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_SHA256"))
+    assert constant("aura/voice/whisper_engine.py",
+                    r'^MODEL_NAME\s*=\s*os\.environ\.get\(\s*"WHISPER_MODEL",\s*"([^"]+)"') == {setting("WHISPER_MODEL")}
+    for path in ("containers/llm/rag/cpu_faiss_auto_ingest.py", "containers/llm/rag/rag_client.py"):
+        assert constant(path, r'''SentenceTransformer\(\s*['"]([^'"]+)['"]|self\.model_name\s*=\s*['"]([^'"]+)['"]''') \
+            <= {(setting("EMBEDDING_MODEL"), ""), ("", setting("EMBEDDING_MODEL"))}, path
+
+
+def test_boot_script_and_install_script_agree_on_the_environment(board):
+    """Both read the environment's location from boot/paths.sh, and nowhere else."""
+    for path in ("boot/start_aura.sh", "setup/install_board.sh"):
+        text = (REPO / path).read_text()
+        assert "boot/paths.sh" in text or "/paths.sh" in text
+        assert "aura-env" not in re.sub(r"^\s*#.*$", "", text, flags=re.M), f"{path} names the environment itself"
+    assert "/home/" not in SCRIPT.read_text()
+
+
+# --- check_board_env.py ---------------------------------------------------------------
+
+def test_environment_check_names_what_is_missing_and_fails(tmp_path):
+    # -S -I: no site-packages, so every third-party import is missing whatever this machine has installed.
+    result = subprocess.run(
+        [sys.executable, "-S", "-I", str(CHECK_ENV), "--models", "--llm-file", str(tmp_path / "none.gguf"),
+         "--whisper-model", "some/whisper", "--embedding-model", "some-embedder"],
+        capture_output=True, text=True, timeout=60, env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
+    assert result.returncode == 1
+    out = result.stdout
+    assert "MISSING  import torch:" in out and "[pytorch-cpu: torch]" in out
+    assert "MISSING  import llama_cpp:" in out and "[jetson: llama-cpp-python]" in out
+    assert "MISSING  import PyQt5.QtWidgets:" in out and "[apt: python3-pyqt5]" in out
+    assert "warn     import resemblyzer:" in out
+    assert "MISSING  LLM can use the GPU" in out
+    assert "MISSING  Whisper can use the GPU" in out
+    assert "MISSING  LLM model file none.gguf: not found" in out
+    assert "MISSING  Whisper model: some/whisper is not in the local cache" in out
+    assert "MISSING  embedding model: sentence-transformers/some-embedder is not in the local cache" in out
+    assert "MISSING  speech detector (Silero VAD)" in out
+    assert "ok       Piper voice" in out
+    assert "required item(s) missing" in out
+
+
+def test_environment_check_verifies_the_model_checksum(tmp_path):
+    sys.path.insert(0, str(CHECK_ENV.parent))
+    try:
+        import check_board_env
+    finally:
+        sys.path.pop(0)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(MODEL_BYTES)
+
+    report = check_board_env.Report()
+    check_board_env.check_llm_file(report, str(model), hashlib.sha256(MODEL_BYTES).hexdigest())
+    assert report.missing == 0
+
+    check_board_env.check_llm_file(report, str(model), "0" * 64)
+    assert report.missing == 1

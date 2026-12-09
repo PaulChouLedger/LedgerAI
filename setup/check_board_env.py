@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Check that the board's Python environment can run the app. Changes nothing.
+
+Run it with the environment's own interpreter. setup/install_board.sh does
+this for you (`setup/install_board.sh --check`); by hand it is:
+
+    ~/aura-env/bin/python setup/check_board_env.py
+    ~/aura-env/bin/python setup/check_board_env.py --models \\
+        --llm-file <path> --whisper-model <name> --embedding-model <name>
+
+One line is printed per item:
+
+    ok       the item is in place
+    MISSING  a required item is not; the app cannot run without it
+    warn     an optional item is not; one feature is unavailable
+
+Exit code: 0 when every required item is in place, otherwise 1.
+"""
+
+import argparse
+import hashlib
+import importlib
+import importlib.metadata
+import os
+import re
+import sys
+from pathlib import Path
+
+# Every third-party module the code on the board imports, and where the
+# install script gets it from. A test compares this with the imports in the
+# code, so a new import has to be added here and to the install lists.
+REQUIRED_IMPORTS = {
+    "PyQt5.QtWidgets": "apt: python3-pyqt5",
+    "numpy": "pip: numpy",
+    "scipy": "pip: scipy",
+    "requests": "pip: requests",
+    "dotenv": "pip: python-dotenv",
+    "sounddevice": "pip: sounddevice",
+    "soundfile": "pip: soundfile",
+    "alsaaudio": "pip: pyalsaaudio",
+    "dbus_next": "pip: dbus-next",
+    "torch": "pytorch-cpu: torch",
+    "llama_cpp": "jetson: llama-cpp-python",
+    "onnxruntime": "jetson: onnxruntime-gpu",
+    "ctranslate2": "jetson: ctranslate2",
+    "faster_whisper": "no-deps: faster-whisper",
+    "piper": "no-deps: piper-tts",
+    "openwakeword": "no-deps: openwakeword",
+    "sentence_transformers": "pip: sentence-transformers",
+    "faiss": "pip: faiss-cpu",
+    "watchdog": "pip: watchdog",
+    "PyPDF2": "pip: PyPDF2",
+    "fitz": "pip: PyMuPDF",
+    "docx": "pip: python-docx",
+    "openpyxl": "pip: openpyxl",
+    "pandas": "pip: pandas",
+}
+
+# Imported inside a try/except by the app; one feature is lost without it.
+OPTIONAL_IMPORTS = {
+    "resemblyzer": "optional: resemblyzer",   # recognising who is speaking
+}
+
+SILERO_CACHE = Path.home() / ".cache" / "torch" / "hub" / "snakers4_silero-vad_master"
+
+
+class Report:
+    def __init__(self):
+        self.missing = 0
+
+    def ok(self, item, detail=""):
+        print(f"ok       {item}" + (f"  ({detail})" if detail else ""))
+
+    def fail(self, item, detail):
+        self.missing += 1
+        print(f"MISSING  {item}: {detail}")
+
+    def warn(self, item, detail):
+        print(f"warn     {item}: {detail}")
+
+
+def short(error):
+    text = f"{type(error).__name__}: {error}".strip()
+    return text.splitlines()[0][:200]
+
+
+def check_imports(report):
+    for name, source in REQUIRED_IMPORTS.items():
+        try:
+            importlib.import_module(name)
+            report.ok(f"import {name}")
+        except Exception as error:  # ImportError, or OSError from a missing system library
+            report.fail(f"import {name}", f"{short(error)}  [{source}]")
+    for name, source in OPTIONAL_IMPORTS.items():
+        try:
+            importlib.import_module(name)
+            report.ok(f"import {name}")
+        except Exception as error:
+            report.warn(f"import {name}", f"{short(error)}  [{source}]")
+
+
+def check_numpy_1(report):
+    try:
+        import numpy
+    except Exception:
+        return  # already reported by check_imports
+    if int(numpy.__version__.split(".")[0]) < 2:
+        report.ok("numpy is version 1", numpy.__version__)
+    else:
+        report.fail("numpy is version 1", f"found {numpy.__version__}; the Jetson onnxruntime-gpu needs NumPy 1")
+
+
+def check_torch_is_cpu_build(report):
+    """The app uses torch on the CPU only. A CUDA build is either PyPI's (several GB of
+    libraries the Jetson cannot use) or the Jetson one (needs libraries JetPack lacks)."""
+    try:
+        import torch
+    except Exception:
+        return  # already reported by check_imports
+    if torch.version.cuda is None:
+        report.ok("torch is the CPU build", torch.__version__)
+    else:
+        report.fail("torch is the CPU build",
+                    f"found {torch.__version__}, built for CUDA {torch.version.cuda}; "
+                    "it must come from PyTorch's CPU index")
+
+
+def check_single_onnxruntime(report):
+    """The CPU build from PyPI and the Jetson build install the same module; only one may be present."""
+    try:
+        importlib.metadata.distribution("onnxruntime")
+    except importlib.metadata.PackageNotFoundError:
+        report.ok("no CPU build of onnxruntime next to the Jetson one")
+    else:
+        report.fail("no CPU build of onnxruntime next to the Jetson one",
+                    "the 'onnxruntime' package is installed; remove it with: pip uninstall -y onnxruntime")
+
+
+def check_llm_gpu(report):
+    try:
+        import llama_cpp
+        supported = bool(llama_cpp.llama_supports_gpu_offload())
+    except Exception as error:
+        report.fail("LLM can use the GPU", short(error))
+        return
+    if supported:
+        report.ok("LLM can use the GPU", f"llama-cpp-python {llama_cpp.__version__}")
+    else:
+        report.fail("LLM can use the GPU", "llama-cpp-python was built without CUDA; it must come from the Jetson index")
+
+
+def check_whisper_gpu(report):
+    try:
+        import ctranslate2
+        devices = ctranslate2.get_cuda_device_count()
+        types = ctranslate2.get_supported_compute_types("cuda") if devices else set()
+    except Exception as error:
+        report.fail("Whisper can use the GPU", f"{short(error)}  [if libctranslate2.so is not found: --stage system]")
+        return
+    if devices and "int8" in types:
+        report.ok("Whisper can use the GPU", f"ctranslate2 {ctranslate2.__version__}, int8 on CUDA")
+    elif devices:
+        report.fail("Whisper can use the GPU", f"CUDA found but int8 is not supported (supported: {sorted(types)})")
+    else:
+        report.fail("Whisper can use the GPU", "ctranslate2 sees no CUDA device; it must come from the Jetson index")
+
+
+def check_piper_api(report):
+    """speaker.py needs piper.config.SynthesisConfig, which older piper-tts releases lack."""
+    try:
+        from piper import PiperVoice  # noqa: F401
+        from piper.config import SynthesisConfig  # noqa: F401
+        report.ok("Piper has the API speaker.py uses")
+    except Exception as error:
+        report.fail("Piper has the API speaker.py uses", f"{short(error)}  [needs piper-tts 1.3 or newer]")
+
+
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def check_llm_file(report, path, expected_sha256):
+    item = f"LLM model file {Path(path).name}"
+    if not os.path.isfile(path):
+        report.fail(item, f"not found at {path}")
+        return
+    size_gb = os.path.getsize(path) / 1e9
+    if not expected_sha256:
+        report.ok(item, f"{size_gb:.2f} GB, checksum not verified")
+        return
+    actual = sha256_of(path)
+    if actual == expected_sha256:
+        report.ok(item, f"{size_gb:.2f} GB, checksum matches")
+    else:
+        report.fail(item, f"checksum is {actual}, expected {expected_sha256}; the download is incomplete or a different file")
+
+
+def check_hub_model(report, item, repo_id):
+    """The app runs with HF_HUB_OFFLINE=1, so the model must already be in the local cache."""
+    try:
+        from huggingface_hub import snapshot_download
+        snapshot_download(repo_id, local_files_only=True)
+        report.ok(item, repo_id)
+    except Exception as error:
+        report.fail(item, f"{repo_id} is not in the local cache ({short(error)})")
+
+
+def check_silero(report):
+    if (SILERO_CACHE / "hubconf.py").is_file():
+        report.ok("speech detector (Silero VAD) is in the local cache")
+    else:
+        report.fail("speech detector (Silero VAD) is in the local cache", f"{SILERO_CACHE} not found")
+
+
+def check_voice(report, repo_root):
+    voices = sorted((repo_root / "voices").glob("*.onnx"))
+    if voices:
+        report.ok("Piper voice", voices[0].name)
+    else:
+        report.fail("Piper voice", f"no .onnx file in {repo_root / 'voices'}")
+
+
+def check_wake_word(report, repo_root):
+    """The trained wake word file is not in git. Without it the app listens for openWakeWord's stock phrases."""
+    source = (repo_root / "aura" / "voice" / "openwakeword_wake_word.py").read_text()
+    name = re.search(r'^DEFAULT_MODEL\s*=\s*"([^"]+)"', source, re.M).group(1)
+    folder = repo_root / "data" / "models" / "wake_words"
+    found = sorted(folder.glob(f"{name}*.onnx"))
+    if found:
+        report.ok("wake word model", found[0].name)
+    else:
+        report.warn("wake word model", f"no {name}*.onnx in {folder}; the app will fall back to "
+                                       "openWakeWord's stock phrases instead of its own wake word")
+
+
+def embedding_repo_id(name):
+    return name if "/" in name else f"sentence-transformers/{name}"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--models", action="store_true", help="also check the model files")
+    parser.add_argument("--llm-file", help="path of the LLM model file")
+    parser.add_argument("--llm-sha256", default="", help="expected SHA-256 of the LLM model file")
+    parser.add_argument("--whisper-model", help="Hugging Face name of the Whisper model")
+    parser.add_argument("--embedding-model", help="name of the sentence-transformers model")
+    args = parser.parse_args(argv)
+
+    report = Report()
+    print(f"-- Python {sys.version.split()[0]} at {sys.executable}")
+    check_imports(report)
+    check_numpy_1(report)
+    check_torch_is_cpu_build(report)
+    check_single_onnxruntime(report)
+    check_llm_gpu(report)
+    check_whisper_gpu(report)
+    check_piper_api(report)
+
+    if args.models:
+        if not (args.llm_file and args.whisper_model and args.embedding_model):
+            parser.error("--models needs --llm-file, --whisper-model and --embedding-model")
+        check_llm_file(report, args.llm_file, args.llm_sha256)
+        check_hub_model(report, "Whisper model", args.whisper_model)
+        check_hub_model(report, "embedding model", embedding_repo_id(args.embedding_model))
+        check_silero(report)
+        repo_root = Path(__file__).resolve().parents[1]
+        check_voice(report, repo_root)
+        check_wake_word(report, repo_root)
+
+    if report.missing:
+        print(f"-- {report.missing} required item(s) missing")
+        return 1
+    print("-- every required item is in place")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
