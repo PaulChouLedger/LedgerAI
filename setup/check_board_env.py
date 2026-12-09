@@ -6,7 +6,7 @@ this for you (`setup/install_board.sh --check`); by hand it is:
 
     ~/aura-env/bin/python setup/check_board_env.py
     ~/aura-env/bin/python setup/check_board_env.py --models \\
-        --llm-file <path> --whisper-model <name> --embedding-model <name>
+        --llm-file <path> --wake-word-file <path> --whisper-model <name> --embedding-model <name>
 
 One line is printed per item:
 
@@ -18,11 +18,12 @@ Exit code: 0 when every required item is in place, otherwise 1.
 """
 
 import argparse
+import contextlib
 import hashlib
 import importlib
 import importlib.metadata
+import io
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -42,7 +43,6 @@ REQUIRED_IMPORTS = {
     "ctranslate2": "jetson: ctranslate2",
     "faster_whisper": "no-deps: faster-whisper",
     "piper": "no-deps: piper-tts",
-    "openwakeword": "no-deps: openwakeword",
     "sentence_transformers": "pip: sentence-transformers",
     "faiss": "pip: faiss-cpu",
     "watchdog": "pip: watchdog",
@@ -180,20 +180,43 @@ def sha256_of(path):
     return digest.hexdigest()
 
 
-def check_llm_file(report, path, expected_sha256):
-    item = f"LLM model file {Path(path).name}"
+def check_model_file(report, kind, path, expected_sha256):
+    """kind is "LLM" or "wake word"."""
+    item = f"{kind} model file {Path(path).name}"
     if not os.path.isfile(path):
         report.fail(item, f"not found at {path}")
         return
-    size_gb = os.path.getsize(path) / 1e9
+    size = f"{os.path.getsize(path) / 1e6:,.0f} MB"
     if not expected_sha256:
-        report.ok(item, f"{size_gb:.2f} GB, checksum not verified")
+        report.ok(item, f"{size}, checksum not verified")
         return
     actual = sha256_of(path)
     if actual == expected_sha256:
-        report.ok(item, f"{size_gb:.2f} GB, checksum matches")
+        report.ok(item, f"{size}, checksum matches")
     else:
         report.fail(item, f"checksum is {actual}, expected {expected_sha256}; the download is incomplete or a different file")
+
+
+def check_wake_word_runs(report, path, repo_root):
+    """Loads the model the way the app does and gives it one second of silence."""
+    item = "wake word model runs"
+    if not os.path.isfile(path):
+        return  # already reported by check_model_file
+    sys.path.insert(0, str(repo_root / "aura"))
+    try:
+        import numpy
+        from voice.wake_word import WakeWord
+        with contextlib.redirect_stdout(io.StringIO()):
+            woke = WakeWord(path).heard(numpy.zeros(16000, numpy.float32))
+    except Exception as error:
+        report.fail(item, short(error))
+        return
+    finally:
+        sys.path.pop(0)
+    if woke:
+        report.fail(item, "it heard the wake phrase in silence")
+    else:
+        report.ok(item)
 
 
 def check_hub_model(report, item, repo_id):
@@ -221,20 +244,6 @@ def check_voice(report, repo_root):
         report.fail("Piper voice", f"no .onnx file in {repo_root / 'voices'}")
 
 
-def check_wake_word(report, repo_root):
-    """The trained wake word file is not in git. Without it the app loads openWakeWord's stock
-    models and listens for the first of them, which is "Alexa" in openWakeWord 0.6.0."""
-    source = (repo_root / "aura" / "voice" / "openwakeword_wake_word.py").read_text()
-    name = re.search(r'^DEFAULT_MODEL\s*=\s*"([^"]+)"', source, re.M).group(1)
-    folder = repo_root / "data" / "models" / "wake_words"
-    found = sorted(folder.glob(f"{name}*.onnx"))
-    if found:
-        report.ok("wake word model", found[0].name)
-    else:
-        report.warn("wake word model", f"no {name}*.onnx in {folder}; the app will fall back to "
-                                       "the first of openWakeWord's stock phrases (\"Alexa\") instead of its own wake word")
-
-
 def embedding_repo_id(name):
     return name if "/" in name else f"sentence-transformers/{name}"
 
@@ -244,6 +253,8 @@ def main(argv=None):
     parser.add_argument("--models", action="store_true", help="also check the model files")
     parser.add_argument("--llm-file", help="path of the LLM model file")
     parser.add_argument("--llm-sha256", default="", help="expected SHA-256 of the LLM model file")
+    parser.add_argument("--wake-word-file", help="path of the wake word model file")
+    parser.add_argument("--wake-word-sha256", default="", help="expected SHA-256 of the wake word model file")
     parser.add_argument("--whisper-model", help="Hugging Face name of the Whisper model")
     parser.add_argument("--embedding-model", help="name of the sentence-transformers model")
     args = parser.parse_args(argv)
@@ -259,15 +270,16 @@ def main(argv=None):
     check_piper_api(report)
 
     if args.models:
-        if not (args.llm_file and args.whisper_model and args.embedding_model):
-            parser.error("--models needs --llm-file, --whisper-model and --embedding-model")
-        check_llm_file(report, args.llm_file, args.llm_sha256)
+        if not (args.llm_file and args.wake_word_file and args.whisper_model and args.embedding_model):
+            parser.error("--models needs --llm-file, --wake-word-file, --whisper-model and --embedding-model")
+        repo_root = Path(__file__).resolve().parents[1]
+        check_model_file(report, "LLM", args.llm_file, args.llm_sha256)
+        check_model_file(report, "wake word", args.wake_word_file, args.wake_word_sha256)
+        check_wake_word_runs(report, args.wake_word_file, repo_root)
         check_hub_model(report, "Whisper model", args.whisper_model)
         check_hub_model(report, "embedding model", embedding_repo_id(args.embedding_model))
         check_silero(report)
-        repo_root = Path(__file__).resolve().parents[1]
         check_voice(report, repo_root)
-        check_wake_word(report, repo_root)
 
     if report.missing:
         print(f"-- {report.missing} required item(s) missing")

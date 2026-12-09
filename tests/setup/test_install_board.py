@@ -36,6 +36,7 @@ CHECK_ENV = REPO / "setup" / "check_board_env.py"
 JETSON_INDEX_HOST = "https://pypi.jetson-ai-lab.io/"
 TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 MODEL_BYTES = b"stand-in for the LLM model file\n"
+WAKE_WORD_BYTES = b"stand-in for the wake word model file\n"
 LIBRARY_BYTES = b"stand-in for libctranslate2.so\n"
 MIC_TOOL_FILES = ["xvf_host", "libcommand_map.so", "libdevice_usb.so"]
 
@@ -171,6 +172,7 @@ while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; url="$1"; shift; done
 case "$url" in
   *.tar.gz) cat "$FAKE_STATE/library_tarball" > "$out" ;;
   */host_control/jetson/*) cat "$FAKE_STATE/mic_tool/$(basename "$url")" > "$out" ;;
+  *.onnx) cat "$FAKE_STATE/wake_word_model" > "$out" ;;
   *) cat "$FAKE_STATE/download_content" > "$out" ;;
 esac
 """,
@@ -213,6 +215,7 @@ class Board:
         (self.state / "python_version").write_text("3.10\n")
         (self.state / "groups").write_text("audio\nvideo\nsystemd-journal\n")
         (self.state / "download_content").write_bytes(MODEL_BYTES)
+        (self.state / "wake_word_model").write_bytes(WAKE_WORD_BYTES)
         self.library_name = f"libctranslate2.so.{setting('CTRANSLATE2_VERSION')}"
         self.tarball = library_tarball(f"./lib/{self.library_name}")
         (self.state / "library_tarball").write_bytes(self.tarball)
@@ -233,6 +236,7 @@ class Board:
         self.lib_dir = self.etc / "lib"
         self.library = self.lib_dir / self.library_name
         self.model = self.repo / "models" / setting("LLM_MODEL_FILE")
+        self.wake_word_model = self.repo / "models" / setting("WAKE_WORD_MODEL_FILE")
         self.log = self.home / "aura-install.log"
 
     def flag(self, name: str, text: str = "") -> None:
@@ -256,6 +260,7 @@ class Board:
             CTRANSLATE2_LIB_SHA256="{hashlib.sha256(self.tarball).hexdigest()}"
             MIN_FREE_GB=0
             LLM_MODEL_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
+            WAKE_WORD_MODEL_SHA256="{hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}"
             main "$@"
         """
         env = {
@@ -327,7 +332,9 @@ def test_full_install_on_a_new_board(board):
     assert [path.name for path in board.lib_dir.iterdir()] == [board.library_name]
 
     assert board.model.read_bytes() == MODEL_BYTES
-    assert not board.model.with_name(board.model.name + ".part").exists()
+    assert board.wake_word_model.read_bytes() == WAKE_WORD_BYTES
+    assert sorted(path.name for path in board.model.parent.iterdir()) == \
+        sorted([board.model.name, board.wake_word_model.name])
     assert (board.venv / "installed-versions.txt").read_text() == "stand-in==1.0\n"
     assert "Stage system" in board.log.read_text()
 
@@ -358,9 +365,10 @@ def test_each_model_the_app_loads_by_name_is_downloaded_under_that_name(board):
     downloads = "\n".join(board.calls())
     assert f"WHISPER_MODEL={setting('WHISPER_MODEL')} " in downloads
     assert f"EMBEDDING_MODEL={setting('EMBEDDING_MODEL')}" in downloads
-    for module in ("faster_whisper", "sentence_transformers", "silero-vad", "openwakeword"):
+    for module in ("faster_whisper", "sentence_transformers", "silero-vad"):
         assert module in downloads
     assert setting("LLM_MODEL_URL") in downloads
+    assert setting("WAKE_WORD_MODEL_URL") in downloads
 
 
 def test_packages_with_a_wrong_build_on_pypi_never_come_from_pypi(board):
@@ -395,7 +403,8 @@ def test_packages_with_a_wrong_build_on_pypi_never_come_from_pypi(board):
 
 def test_packages_that_ask_for_cpu_onnxruntime_are_installed_without_dependencies(board):
     assert board.run().returncode == 0
-    for package in ("faster-whisper", "piper-tts", "openwakeword"):
+    assert setting("NO_DEPS_PACKAGES").split() == ["faster-whisper", "piper-tts"]
+    for package in ("faster-whisper", "piper-tts"):
         named = [call for call in board.pip_installs() if f" {package}" in call]
         assert named and all("--no-deps" in call for call in named), named
 
@@ -504,6 +513,22 @@ def test_a_download_with_the_wrong_checksum_is_not_used(board):
     assert "Stage models FAILED" in result.stdout
     assert not board.model.exists()
     assert not board.units_dir.exists()
+
+
+def test_a_wake_word_model_with_the_wrong_checksum_is_not_used(board):
+    board.flag("wake_word_model", "an error page, not the model\n")
+    result = board.run()
+    assert result.returncode == 1
+    assert "does not have the expected checksum" in result.stdout
+    assert "Stage models FAILED" in result.stdout
+    assert not board.wake_word_model.exists()
+    assert not board.units_dir.exists()
+
+    # With the right file on offer, repeating the stage puts it in place.
+    board.flag("wake_word_model", WAKE_WORD_BYTES.decode())
+    (board.wake_word_model.parent / (board.wake_word_model.name + ".part")).unlink()
+    assert board.run("--stage", "models").returncode == 0
+    assert board.wake_word_model.read_bytes() == WAKE_WORD_BYTES
 
 
 def test_a_library_tarball_with_the_wrong_checksum_is_not_installed(board):
@@ -721,6 +746,16 @@ def test_check_after_install_passes_and_notices_later_damage(board):
     assert board.run("--check").returncode == 0
 
 
+def test_check_is_told_which_model_files_to_verify(board):
+    assert board.run().returncode == 0
+    checks = [call for call in board.calls() if "check_board_env.py --models" in call]
+    assert checks
+    for call in checks:
+        assert f"--llm-file {board.model} --llm-sha256 {hashlib.sha256(MODEL_BYTES).hexdigest()}" in call
+        assert (f"--wake-word-file {board.wake_word_model} "
+                f"--wake-word-sha256 {hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}") in call
+
+
 def test_check_says_whether_the_microphone_is_plugged_in(board):
     assert board.run().returncode == 0
     result = board.run("--check")
@@ -913,7 +948,7 @@ def test_every_module_the_device_code_imports_is_checked_for():
         f"imported by the device code but not in setup/check_board_env.py: {unknown}. "
         "Add it there and to setup/requirements-board.txt (or the lists in setup/install_board.sh)."
     )
-    unused = known - set(imported) - {"onnxruntime", "ctranslate2"}   # needed by other packages, not imported directly
+    unused = known - set(imported) - {"ctranslate2"}   # needed by faster-whisper, not imported directly
     assert not unused, f"checked for but no longer imported by the device code: {unused}"
 
 
@@ -953,6 +988,10 @@ def test_model_names_are_the_ones_the_app_loads():
     assert setting("LLM_MODEL_URL").endswith("/" + setting("LLM_MODEL_FILE"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_SHA256"))
     assert constant("aura/voice/whisper_engine.py", r'^MODEL_NAME\s*=\s*"([^"]+)"') == {setting("WHISPER_MODEL")}
+    assert constant("aura/voice/wake_word.py", r'^MODEL_FILE\s*=\s*"([^"]+)"') == {setting("WAKE_WORD_MODEL_FILE")}
+    assert re.fullmatch(r"https://github\.com/livekit/livekit-wakeword/releases/download/v[0-9.]+/"
+                        + re.escape(setting("WAKE_WORD_MODEL_FILE")), setting("WAKE_WORD_MODEL_URL"))
+    assert re.fullmatch(r"[0-9a-f]{64}", setting("WAKE_WORD_MODEL_SHA256"))
     for path in ("rag/cpu_faiss_auto_ingest.py", "rag/rag_client.py"):
         assert constant(path, r'''SentenceTransformer\(\s*['"]([^'"]+)['"]|self\.model_name\s*=\s*['"]([^'"]+)['"]''') \
             <= {(setting("EMBEDDING_MODEL"), ""), ("", setting("EMBEDDING_MODEL"))}, path
@@ -973,6 +1012,7 @@ def test_environment_check_names_what_is_missing_and_fails(tmp_path):
     # -S -I: no site-packages, so every third-party import is missing whatever this machine has installed.
     result = subprocess.run(
         [sys.executable, "-S", "-I", str(CHECK_ENV), "--models", "--llm-file", str(tmp_path / "none.gguf"),
+         "--wake-word-file", str(tmp_path / "none.onnx"),
          "--whisper-model", "some/whisper", "--embedding-model", "some-embedder"],
         capture_output=True, text=True, timeout=60, env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
     assert result.returncode == 1
@@ -984,6 +1024,7 @@ def test_environment_check_names_what_is_missing_and_fails(tmp_path):
     assert "MISSING  LLM can use the GPU" in out
     assert "MISSING  Whisper can use the GPU" in out
     assert "MISSING  LLM model file none.gguf: not found" in out
+    assert "MISSING  wake word model file none.onnx: not found" in out
     assert "MISSING  Whisper model: some/whisper is not in the local cache" in out
     assert "MISSING  embedding model: sentence-transformers/some-embedder is not in the local cache" in out
     assert "MISSING  speech detector (Silero VAD)" in out
@@ -1001,8 +1042,8 @@ def test_environment_check_verifies_the_model_checksum(tmp_path):
     model.write_bytes(MODEL_BYTES)
 
     report = check_board_env.Report()
-    check_board_env.check_llm_file(report, str(model), hashlib.sha256(MODEL_BYTES).hexdigest())
+    check_board_env.check_model_file(report, "LLM", str(model), hashlib.sha256(MODEL_BYTES).hexdigest())
     assert report.missing == 0
 
-    check_board_env.check_llm_file(report, str(model), "0" * 64)
+    check_board_env.check_model_file(report, "LLM", str(model), "0" * 64)
     assert report.missing == 1

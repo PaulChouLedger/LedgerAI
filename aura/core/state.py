@@ -31,9 +31,6 @@ class _State:
         "llm_mode":                        "generic",
         "llm_model":                       "",
         "wake_word_enabled":               True,
-        "wake_word_sensitivity":           0.9,
-        "wake_word_engine":                "openwakeword",
-        "wake_word_model_path":            None,
         "tts_engine":                      "piper",
         "whisper_model":                   None,       # None → read from container
         "dock":                            None,       # None → use DEFAULT_DOCK
@@ -140,14 +137,6 @@ class _State:
     @wake_word_enabled.setter
     def wake_word_enabled(self, v: bool) -> None:
         self.set("wake_word_enabled", bool(v))
-
-    @property
-    def wake_word_sensitivity(self) -> float:
-        return float(self.get("wake_word_sensitivity", 0.9))
-
-    @wake_word_sensitivity.setter
-    def wake_word_sensitivity(self, v: float) -> None:
-        self.set("wake_word_sensitivity", max(0.0, min(1.0, float(v))))
 
     @property
     def whisper_model(self) -> Optional[str]:

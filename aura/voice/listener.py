@@ -34,7 +34,7 @@ from core.config import (
 )
 from core.state import state
 from services.memlog import memlog
-from voice.wake import heard_wake, should_respond, strip_wake
+from voice.wake_word import WakeWord
 
 # ---------------------------------------------------------------------------
 # Config
@@ -71,8 +71,6 @@ SPEECH_HIGH_FREQ_MAX  = 0.40
 SPEECH_RMS_MIN        = 0.0005
 SPEECH_RMS_MAX        = 0.90
 SPEECH_PEAK_MIN       = 0.0008
-
-CONTEXT_DEPTH = 6
 
 # Whisper confidence gating — reject low-confidence transcriptions
 WHISPER_MIN_LOG_PROB     = -1.0   # avg_log_prob below this → likely hallucination/confabulation
@@ -306,13 +304,8 @@ class Listener:
         self._stop = threading.Event()
         self._playing = False
         self._muted = False
-        self._prompt_history: list = []
-        self._last_active_ts: float = 0.0
         self._ambient_rms: float = 0.005   # start with quiet assumption
         self._ambient_last_emit: float = 0.0
-
-        # OpenWakeWord detector (lazy init)
-        self._wake_detector = None
 
         # Bus subscriptions
         bus.on("tts.started", self._on_tts_start)
@@ -372,16 +365,15 @@ class Listener:
         warmup_whisper()
         memlog.delta("listener: Whisper warmed up")
 
-        # Try to init wake word detector
+        # With the wake word on, nothing is recorded until it is heard, so
+        # without its model the app cannot listen at all.
         wake_enabled = state.wake_word_enabled
         if wake_enabled:
             try:
-                from voice._openwakeword import create_detector
-                self._wake_detector = create_detector()
-                print("[listener] OpenWakeWord detector ready")
+                wake_word = WakeWord()
             except Exception as e:
-                print(f"[listener] Wake word init failed (continuing without): {e}")
-                self._wake_detector = None
+                print(f"[listener] The wake word model did not load — cannot listen: {e}")
+                return
 
         # Open mic stream — use alsaaudio directly (PortAudio can't see ReSpeaker)
         mic_dev = _find_alsa_card("Array")
@@ -501,9 +493,9 @@ class Listener:
                 # Conversation mode bypass: after Aura speaks proactively,
                 # skip wake word so the user can respond naturally.
                 if wake_enabled and not listening_active:
-                    # Grace period: stay active after wake word so the
-                    # actual question gets captured even if "Aura" itself
-                    # was rejected as too short.
+                    # Grace period: stay active after the wake word so the
+                    # question is captured even if a first recording was
+                    # rejected as too short.
                     if time.time() < _wake_grace_until:
                         listening_active = True
                         # don't reset VAD — keep momentum
@@ -512,17 +504,11 @@ class Listener:
                         vad.reset_states()
                         bus.emit("listener.state", state="listening")
                         print("[listener] Conversation mode — wake word bypassed")
-                    elif self._wake_detector:
-                        try:
-                            detected, conf = self._wake_detector.process(mono)
-                            if detected:
-                                listening_active = True
-                                _wake_grace_until = time.time() + 8.0  # 8s window
-                                vad.reset_states()
-                                bus.emit("listener.state", state="listening")
-                                print("[listener] Wake word detected!")
-                        except Exception:
-                            pass
+                    elif wake_word.heard(mono):
+                        listening_active = True
+                        _wake_grace_until = time.time() + 8.0  # 8s window
+                        vad.reset_states()
+                        bus.emit("listener.state", state="listening")
                     if not listening_active:
                         continue
                     # fall through to VAD if listening became active
@@ -764,31 +750,21 @@ class Listener:
                     # Emit raw audio for speaker identification (household engagement)
                     bus.emit("audio.captured", audio=audio.copy(), sr=SAMPLE_RATE)
 
-                    # When wake word is disabled, respond to everything.
-                    # When OWW detected the wake word, always respond — the
-                    # transcript won't contain "Aura" since OWW consumed it.
-                    _oww_triggered = time.time() < _wake_grace_until
-                    if not wake_enabled or _oww_triggered or should_respond(text, self._last_active_ts):
-                        clean = strip_wake(text) if heard_wake(text) else text
-                        if clean:
-                            # Final mute check before emit. If the user
-                            # muted during the ~500-2000 ms Whisper took
-                            # to transcribe, we MUST drop this transcript
-                            # — the listener-level mute check at the top
-                            # of the loop runs BEFORE the read, so a
-                            # transcript already in flight could otherwise
-                            # leak past it.
-                            if self._muted:
-                                print(f"[listener] Discarding post-transcribe text — muted: '{clean[:60]}'")
-                            else:
-                                self._last_active_ts = time.time()
-                                _wake_grace_until = 0.0
-                                self._prompt_history.append(clean)
-                                if len(self._prompt_history) > CONTEXT_DEPTH:
-                                    self._prompt_history = self._prompt_history[-CONTEXT_DEPTH:]
-                                bus.emit("transcript.ready", text=clean)
+                    # Whatever was recorded is answered: recording only
+                    # starts after the wake word, in conversation mode, or
+                    # with the wake word switched off.
+                    #
+                    # Final mute check before emit. If the user muted during
+                    # the ~500-2000 ms Whisper took to transcribe, we MUST
+                    # drop this transcript — the listener-level mute check at
+                    # the top of the loop runs BEFORE the read, so a
+                    # transcript already in flight could otherwise leak past
+                    # it.
+                    if self._muted:
+                        print(f"[listener] Discarding post-transcribe text — muted: '{text[:60]}'")
                     else:
-                        print(f"[listener] Ignored (no wake/context): '{text[:60]}'")
+                        _wake_grace_until = 0.0
+                        bus.emit("transcript.ready", text=text)
 
                 bus.emit("listener.state", state="waiting")
                 if wake_enabled:
@@ -800,6 +776,4 @@ class Listener:
                 stream.close()
             except Exception:
                 pass
-            if self._wake_detector and hasattr(self._wake_detector, "cleanup"):
-                self._wake_detector.cleanup()
             print("[listener] Stopped")

@@ -25,9 +25,6 @@ MAY_SET = {
     ("aura/aura.py", "DISPLAY"),
     # Read by torch at import.
     ("aura/voice/speaker.py", "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"),
-    # Read by onnxruntime at import.
-    ("aura/voice/openwakeword_wake_word.py", "ORT_DISABLE_CPUINFO"),
-    ("aura/voice/openwakeword_wake_word.py", "ORT_LOG_LEVEL"),
 }
 
 

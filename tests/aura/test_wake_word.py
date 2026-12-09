@@ -1,0 +1,280 @@
+"""The wake word: how the app feeds its model, and that there is one engine and no way round it.
+
+aura/voice/wake_word.py is run here for real, with numpy, against a stand-in
+for onnxruntime whose "model" is simple enough to predict: the score of a
+frame is the frame's first sample, and its memory counts the frames it has
+seen. What the real model makes of real speech is not tested here; the board's
+`setup/install_board.sh --check` runs the real file.
+"""
+
+import ast
+import re
+import sys
+import types
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+LISTENER = REPO / "aura" / "voice" / "listener.py"
+LISTENER_FRAME = 512        # samples the listener reads from the microphone at a time
+
+
+class Entry:
+    def __init__(self, name, shape, type_):
+        self.name, self.shape, self.type = name, shape, type_
+
+
+class StandInSession:
+    """Has the interface of the real model: audio in "chunk", the rest is memory.
+    Its outputs are deliberately not in the order of its inputs."""
+
+    def __init__(self, path, providers):
+        if not Path(path).is_file():
+            raise RuntimeError(f"NO_SUCHFILE : Load model from {path} failed")
+        self.providers = providers
+        self.frames = []            # every frame of audio it was given
+        self.memory_seen = []       # the memory that came with each frame
+
+    def get_inputs(self):
+        return [Entry("chunk", [1, 1280], "tensor(float)"), Entry("ctx", [1, 3], "tensor(float)"),
+                Entry("step", [1], "tensor(int64)")]
+
+    def get_outputs(self):
+        return [Entry("score", [1], "tensor(float)"), Entry("step_out", [1], "tensor(int64)"),
+                Entry("ctx_out", [1, 3], "tensor(float)")]
+
+    def get_modelmeta(self):
+        return types.SimpleNamespace(custom_metadata_map={"wake_word": "hey stand-in"})
+
+    def run(self, output_names, inputs):
+        assert output_names is None and set(inputs) == {"chunk", "ctx", "step"}
+        chunk, ctx, step = inputs["chunk"], inputs["ctx"], inputs["step"]
+        assert chunk.shape == (1, 1280) and chunk.dtype == np.float32
+        assert ctx.shape == (1, 3) and ctx.dtype == np.float32
+        assert step.shape == (1,) and step.dtype == np.int64
+        self.frames.append(chunk[0].copy())
+        self.memory_seen.append((int(step[0]), ctx[0].tolist()))
+        score = chunk[0, :1]
+        # ctx remembers the scores of the last three frames.
+        return [score, step + 1, np.append(ctx[0, 1:], score).reshape(1, 3).astype(np.float32)]
+
+
+@pytest.fixture
+def wake_word(monkeypatch, tmp_path):
+    """The app's module, loaded with the stand-in for onnxruntime, and a model file that exists."""
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(InferenceSession=StandInSession))
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    monkeypatch.delitem(sys.modules, "voice.wake_word", raising=False)
+    from voice import wake_word as module
+    (tmp_path / "model.onnx").write_bytes(b"stand-in")
+    module.TEST_MODEL = tmp_path / "model.onnx"
+    yield module
+    sys.modules.pop("voice.wake_word", None)
+
+
+def feed(detector, audio, piece=LISTENER_FRAME):
+    """As the listener does. Returns the number of the piece on which each wake was reported."""
+    return [number for number, start in enumerate(range(0, len(audio), piece))
+            if detector.heard(audio[start:start + piece])]
+
+
+def audio_with_scores(*scores):
+    """Audio whose 80 ms frames get these scores from the stand-in, in order."""
+    audio = np.full(1280 * len(scores), 0.01, np.float32)
+    audio[::1280] = scores
+    return audio
+
+
+def test_a_new_model_first_hears_two_seconds_of_silence(wake_word):
+    detector = wake_word.WakeWord(wake_word.TEST_MODEL)
+    session = detector._session
+    assert session.providers == ["CPUExecutionProvider"]
+    assert len(session.frames) == 25 and not any(frame.any() for frame in session.frames)
+    # The memory starts at zero and is carried from each step to the next.
+    assert session.memory_seen[0] == (0, [0.0, 0.0, 0.0])
+    assert [step for step, _ctx in session.memory_seen] == list(range(25))
+
+
+def test_audio_reaches_the_model_in_whole_frames_with_nothing_lost(wake_word):
+    detector = wake_word.WakeWord(wake_word.TEST_MODEL)
+    session = detector._session
+    del session.frames[:]
+    # A ramp, so that every sample is different; small enough never to wake.
+    audio = (np.arange(1280 * 7 + 300, dtype=np.float32) / 1e6).astype(np.float32)
+    assert feed(detector, audio) == []
+    assert len(session.frames) == 7
+    assert np.array_equal(np.concatenate(session.frames), audio[:1280 * 7])
+    # The 300 samples short of a frame wait for the audio that follows.
+    assert feed(detector, np.zeros(980, np.float32)) == []
+    assert len(session.frames) == 8
+    assert np.array_equal(session.frames[7][:300], audio[1280 * 7:])
+
+
+@pytest.mark.parametrize("piece", [1, 512, 1280, 1281, 5000])
+def test_the_size_of_the_pieces_does_not_matter(wake_word, piece):
+    detector = wake_word.WakeWord(wake_word.TEST_MODEL)
+    session = detector._session
+    del session.frames[:]
+    audio = (np.arange(1280 * 3, dtype=np.float32) / 1e6).astype(np.float32)
+    feed(detector, audio, piece)
+    assert np.array_equal(np.concatenate(session.frames), audio)
+
+
+def test_each_step_gets_the_memory_the_last_step_left(wake_word):
+    detector = wake_word.WakeWord(wake_word.TEST_MODEL)
+    session = detector._session
+    del session.memory_seen[:]
+    feed(detector, audio_with_scores(0.125, 0.25, 0.375, 0.0625))
+    # Matched by name: the stand-in returns "step_out" before "ctx_out".
+    assert session.memory_seen == [
+        (25, [0.0, 0.0, 0.0]),
+        (26, [0.0, 0.0, 0.125]),
+        (27, [0.0, 0.125, 0.25]),
+        (28, [0.125, 0.25, 0.375]),
+    ]
+
+
+def test_it_wakes_at_the_threshold_and_not_below(wake_word, capsys):
+    assert wake_word.THRESHOLD == 0.5
+    detector = wake_word.WakeWord(wake_word.TEST_MODEL)
+    assert 'Listening for "hey stand-in" (model.onnx, threshold 0.5)' in capsys.readouterr().out
+
+    just_below = np.nextafter(np.float32(0.5), np.float32(0))
+    assert feed(detector, audio_with_scores(0.0, 0.3, just_below, 0.2), piece=1280) == []
+    assert "Heard" not in capsys.readouterr().out
+
+    assert feed(detector, audio_with_scores(0.0, 0.5, 0.0), piece=1280) == [1]
+    assert "Heard the wake phrase (score 0.50)" in capsys.readouterr().out
+
+
+def test_after_a_wake_the_model_starts_again_from_silence(wake_word):
+    """Otherwise the words that woke it are still in its memory when it listens next."""
+    detector = wake_word.WakeWord(wake_word.TEST_MODEL)
+    session = detector._session
+    # One piece holding a waking frame, a second waking frame and part of a third.
+    piece = np.concatenate([audio_with_scores(0.9, 0.9), np.full(700, 0.9, np.float32)])
+    assert detector.heard(piece) is True
+    frames_so_far = len(session.frames)
+    assert frames_so_far == 26                       # it stopped at the first waking frame
+
+    del session.memory_seen[:]
+    # The rest of that piece is gone: the next frame is the next audio, from its first sample.
+    assert detector.heard(audio_with_scores(0.25)) is False
+    assert session.frames[-1][0] == 0.25 and len(session.frames) == frames_so_far + 1
+    # And the memory is what it was after the opening silence, not what the waking frame left.
+    assert session.memory_seen == [(25, [0.0, 0.0, 0.0])]
+
+    # It can wake again.
+    assert detector.heard(audio_with_scores(0.7)) is True
+
+
+def test_a_missing_model_file_is_an_error(wake_word, tmp_path):
+    with pytest.raises(RuntimeError, match="NO_SUCHFILE"):
+        wake_word.WakeWord(tmp_path / "not-there.onnx")
+
+
+def test_the_model_is_read_from_the_models_folder_by_default(wake_word):
+    import inspect
+    from core.config import MODELS_DIR
+    default = inspect.signature(wake_word.WakeWord.__init__).parameters["model_path"].default
+    assert default == MODELS_DIR / wake_word.MODEL_FILE
+    assert MODELS_DIR == REPO / "models"
+
+
+# --- the board's check ---------------------------------------------------------------
+
+@pytest.fixture
+def board_check(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "setup"))
+    import check_board_env
+    return check_board_env
+
+
+def test_the_boards_check_runs_the_model_through_the_apps_own_code(wake_word, board_check, capsys):
+    report = board_check.Report()
+    board_check.check_wake_word_runs(report, str(wake_word.TEST_MODEL), REPO)
+    assert report.missing == 0
+    assert capsys.readouterr().out == "ok       wake word model runs\n"
+
+
+def test_the_boards_check_fails_for_a_model_the_app_cannot_run(wake_word, board_check, monkeypatch, capsys):
+    # A file onnxruntime refuses.
+    def refuse(path, providers):
+        raise RuntimeError("INVALID_PROTOBUF : Load model failed")
+    monkeypatch.setattr(sys.modules["onnxruntime"], "InferenceSession", refuse)
+    report = board_check.Report()
+    board_check.check_wake_word_runs(report, str(wake_word.TEST_MODEL), REPO)
+    assert report.missing == 1
+    assert "MISSING  wake word model runs: RuntimeError: INVALID_PROTOBUF" in capsys.readouterr().out
+
+    # A model without the memory the app expects (another format).
+    class OtherFormat(StandInSession):
+        def get_outputs(self):
+            return [Entry("score", [1], "tensor(float)")]
+    monkeypatch.setattr(sys.modules["onnxruntime"], "InferenceSession", OtherFormat)
+    board_check.check_wake_word_runs(report, str(wake_word.TEST_MODEL), REPO)
+    assert report.missing == 2
+
+    # A model that hears its phrase in silence.
+    class AlwaysHears(StandInSession):
+        def run(self, output_names, inputs):
+            outputs = super().run(output_names, inputs)
+            return [np.array([0.99], np.float32)] + outputs[1:]
+    monkeypatch.setattr(sys.modules["onnxruntime"], "InferenceSession", AlwaysHears)
+    board_check.check_wake_word_runs(report, str(wake_word.TEST_MODEL), REPO)
+    assert report.missing == 3
+    assert "it heard the wake phrase in silence" in capsys.readouterr().out
+
+
+# --- the listener ------------------------------------------------------------------
+
+def listener_tree():
+    return ast.parse(LISTENER.read_text())
+
+
+def test_without_its_model_the_listener_stops_and_says_why():
+    """Carrying on without the wake word would leave the app recording nothing, silently."""
+    creations = [node for node in ast.walk(listener_tree()) if isinstance(node, ast.Try)
+                 and any(isinstance(call, ast.Call) and getattr(call.func, "id", "") == "WakeWord"
+                         for statement in node.body for call in ast.walk(statement))]
+    assert len(creations) == 1
+    handler = creations[0].handlers[0]
+    assert isinstance(handler.body[-1], ast.Return), "the listener carries on after the model failed to load"
+    assert "cannot listen" in ast.unparse(handler)
+
+
+def test_the_listener_does_not_hide_an_error_from_the_wake_word():
+    tree = listener_tree()
+    calls = [node for node in ast.walk(tree)
+             if isinstance(node, ast.Call) and ast.unparse(node.func) == "wake_word.heard"]
+    assert len(calls) == 1
+    # The call is in the main loop's try/finally and in no try that catches.
+    around = [node for node in ast.walk(tree) if isinstance(node, ast.Try)
+              and any(calls[0] in ast.walk(statement) for statement in node.body)]
+    assert len(around) == 1 and not around[0].handlers and around[0].finalbody, \
+        [ast.unparse(node)[:120] for node in around]
+
+
+def test_the_wake_word_gets_the_microphone_channel_the_recorder_uses():
+    call = next(node for node in ast.walk(listener_tree())
+                if isinstance(node, ast.Call) and ast.unparse(node.func) == "wake_word.heard")
+    assert ast.unparse(call.args[0]) == "mono"
+    assert "mono = data[:, MIC_CHANNEL].astype(np.float32) / 32768.0" in LISTENER.read_text()
+
+
+# --- one engine ----------------------------------------------------------------------
+
+def test_openwakeword_is_gone_from_the_code_and_the_install():
+    for folder in ("aura", "rag", "boot", "setup", "ops", "tools"):
+        for path in (REPO / folder).rglob("*"):
+            if path.is_file() and path.suffix in (".py", ".sh", ".txt", ".in", ".conf"):
+                assert not re.search(r"openwakeword|hey_orah", path.read_text(), re.I), path.relative_to(REPO)
+
+
+def test_what_was_heard_is_not_matched_against_wake_words_as_text():
+    """The model is the only thing that decides the wake phrase was said."""
+    assert not (REPO / "aura" / "voice" / "wake.py").exists()
+    for path in (REPO / "aura").rglob("*.py"):
+        assert not re.search(r"WAKE_WORDS|heard_wake|strip_wake|should_respond", path.read_text()), path

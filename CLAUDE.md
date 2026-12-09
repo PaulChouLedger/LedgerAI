@@ -34,11 +34,11 @@ Run the local checks before committing or deploying. They need no Jetson:
 ops/check.sh
 ```
 
-The `ops/` scripts and the install script have their own tests (`tests/ops/`, `tests/setup/`), which run against a stand-in for the board. `tests/aura/` holds tests that read the app's source without importing it (the app needs PyQt5 and the Jetson audio stack). Run them after changing anything in `ops/`, `setup/` or `aura/`:
+The `ops/` scripts and the install script have their own tests (`tests/ops/`, `tests/setup/`), which run against a stand-in for the board. `tests/aura/` holds tests of the app. Most read its source without importing it (the app needs PyQt5 and the Jetson audio stack); the upload page and the wake word are run for real, the wake word with numpy and a stand-in for its model. Run them after changing anything in `ops/`, `setup/` or `aura/`:
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install pytest   # once per machine
-.venv/bin/python -m pytest                              # runs tests/ops, tests/aura and tests/setup (see pytest.ini)
+python3 -m venv .venv && .venv/bin/pip install pytest numpy   # once per machine
+.venv/bin/python -m pytest                                    # runs tests/ops, tests/aura and tests/setup (see pytest.ini)
 ```
 
 gstack's `/build-check` runs the check through this declaration:
@@ -61,7 +61,7 @@ ssh -t jetson LedgerAI/setup/install_board.sh --stage python   # repeat one stag
 
 It needs JetPack 6.1 or 6.2 with the JetPack components (CUDA 12.6) and refuses anything else. Besides the packages, models and units it installs Seeed's microphone tuning tool (`xvf_host`, from one fixed commit of Seeed's repository, each file checksum verified) with a udev rule that lets the account use it, and two permissions the app needs: a sudo rule for `systemctl poweroff` (shutdown by voice) and a polkit rule for NetworkManager (the Wi-Fi page). What it does not set up yet is listed in the `jetson-setup` skill under "Not covered by the install script". What it installs is listed in three places, and `tests/setup/` fails if they disagree with the code:
 
-- the settings at the top of `setup/install_board.sh`: apt packages; the packages that must not come from PyPI, at fixed versions (`llama-cpp-python`, `onnxruntime-gpu` and `ctranslate2` from NVIDIA's Jetson index because PyPI's builds are CPU-only; `torch` as the CPU build from PyTorch's index because the app uses it on the CPU only); Whisper's GPU library `libctranslate2.so`, which the Jetson `ctranslate2` package needs and does not contain; the model names and the LLM file's checksum;
+- the settings at the top of `setup/install_board.sh`: apt packages; the packages that must not come from PyPI, at fixed versions (`llama-cpp-python`, `onnxruntime-gpu` and `ctranslate2` from NVIDIA's Jetson index because PyPI's builds are CPU-only; `torch` as the CPU build from PyTorch's index because the app uses it on the CPU only); Whisper's GPU library `libctranslate2.so`, which the Jetson `ctranslate2` package needs and does not contain; the model names, and the address and checksum of the LLM file and of the wake word model;
 - `setup/requirements-board.txt`: everything that comes from PyPI;
 - `setup/check_board_env.py`: every third-party module the device code imports, checked after the install and by `--check`.
 
@@ -76,7 +76,7 @@ The board runs the code that `ops/deploy.sh` last copied to it. Nothing on the b
 ```
 aura/                   # Main application (entry point: aura.py)
   core/                 # bus, state, config
-  voice/                # listener, speaker, llm_client, wake, intents
+  voice/                # listener, wake_word, whisper_engine, llm_engine, llm_client, intents, speaker
   gui/                  # PyQt5 circular GUI, complications, renderer
   boot/                 # orchestrator, enrollment, voice capture
   services/             # health, system_monitor, upload, memlog, diaglog, ingest_watcher
@@ -112,7 +112,8 @@ tests/                  # ops/, aura/, setup/: tests that run on a development m
 
 The entry point is `aura/aura.py`. It orchestrates:
 
-- **`voice/listener.py`** — Continuous audio capture from XVF3800 through ALSA (`voice/alsa_mic.py`), Silero VAD, optional OpenWakeWord wake-word gating, and direct in-process call to Whisper for transcription.
+- **`voice/listener.py`** — Continuous audio capture from XVF3800 through ALSA (`voice/alsa_mic.py`), the wake word, Silero VAD, and direct in-process call to Whisper for transcription.
+- **`voice/wake_word.py`** — Hears the wake phrase: runs one LiveKit WakeWord model with onnxruntime on the CPU (see "Wake word" below).
 - **`voice/speaker.py`** — TTS playback using Piper; plays audio via `aplay` (ALSA).
 - **`voice/llm_client.py`** — Wrapper around the in-process LLM (streaming + non-streaming).
 - **`core/state.py`** — Global singleton for playback state, settings. Persists to `data/app_settings.json`.
@@ -140,14 +141,22 @@ Tunable values are constants at the top of the file that uses them (`aura/voice/
 
 ```
 XVF3800 USB mic → ALSA capture (alsa_mic.py, read by listener.py)
+  → Wake word (wake_word.py; nothing is recorded until it is heard)
   → Silero VAD (speech detection)
-  → [OpenWakeWord gate, if enabled]
   → Advanced spectral filters (ZCR, flatness, centroid, RMS)
   → WAV bytes → in-process Whisper (faster-whisper, GPU int8)
   → Transcript text → in-process LLM (Qwen2.5-7B, llama.cpp)
   → Streamed sentence tokens → speaker.py
   → Piper TTS → aplay (ALSA)
 ```
+
+### Wake word
+
+The app listens for one phrase with one model, `models/hey_jarvis.onnx`: LiveKit WakeWord's ready-made "Hey Jarvis" (Apache-2.0), standing in until a model for Aura's own phrase is trained. `aura/voice/wake_word.py` runs it with onnxruntime on the CPU; LiveKit's own Python package needs Python 3.11 and is not used. Nothing is fetched when the app runs. The install script downloads the file from one LiveKit release and checks its checksum; if the file is missing, the listener says so in the log and stops, and `--check` reports it.
+
+After the phrase, the next thing said within 8 seconds is recorded and answered, whatever it is; the transcript is not searched for wake words. Each question needs the phrase again. `wake_word_enabled: false` in `data/app_settings.json` switches the wake word off, and everything said is then answered.
+
+`MODEL_FILE` and `THRESHOLD` are at the top of `aura/voice/wake_word.py`. The threshold (0.5, the value the model was tuned for) has not been checked against a real voice and microphone. To change the phrase, train a model with LiveKit's tool (`livekit-wakeword`, on a machine with a CUDA GPU or an Apple-silicon Mac; training needs a LiveKit Cloud account, running the model does not), publish the `.onnx` file where the install script can fetch it, and set `MODEL_FILE` in the app and `WAKE_WORD_MODEL_FILE`, `_URL` and `_SHA256` in `setup/install_board.sh`.
 
 ### File-transfer / RAG ingest pipeline
 

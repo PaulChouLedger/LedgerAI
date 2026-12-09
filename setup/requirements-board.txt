@@ -7,9 +7,9 @@
 #     Jetson index. PyPI's builds of these run on the CPU only.
 #   - torch comes from PyTorch's CPU index. PyPI's build brings several GB of
 #     CUDA libraries the Jetson cannot use.
-#   - faster-whisper, piper-tts and openwakeword are installed without their
-#     dependencies, because each asks for the CPU build of onnxruntime, which
-#     must not sit next to the Jetson one. Their other dependencies are below.
+#   - faster-whisper and piper-tts are installed without their dependencies,
+#     because each asks for the CPU build of onnxruntime, which must not sit
+#     next to the Jetson one. Their other dependencies are below.
 #   - PyQt5 comes from apt (python3-pyqt5).
 #
 # Versions are left to pip, which picks the newest release that supports the
@@ -45,6 +45,3 @@ tqdm
 
 # Dependency of piper-tts (besides onnxruntime)
 pathvalidate
-
-# Dependencies of openwakeword (besides onnxruntime)
-scikit-learn

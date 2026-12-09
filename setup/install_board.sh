@@ -66,7 +66,7 @@ NUMPY_REQUIREMENT="numpy>=1.24,<2"
 # Installed without their dependencies: each asks for the CPU build of
 # onnxruntime, which must not sit next to the Jetson one. Their other
 # dependencies are in setup/requirements-board.txt.
-NO_DEPS_PACKAGES="faster-whisper piper-tts openwakeword"
+NO_DEPS_PACKAGES="faster-whisper piper-tts"
 
 # Installed if possible; the app runs without them (see setup/check_board_env.py).
 OPTIONAL_PACKAGES="resemblyzer"
@@ -77,6 +77,11 @@ LLM_MODEL_URL="https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve
 LLM_MODEL_SHA256="65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423"
 WHISPER_MODEL="distil-whisper/distil-large-v3.5-ct2"
 EMBEDDING_MODEL="all-distilroberta-v1"
+# The wake word model: LiveKit's ready-made "Hey Jarvis", from one release of
+# LiveKit WakeWord (Apache-2.0). The app runs it with onnxruntime.
+WAKE_WORD_MODEL_FILE="hey_jarvis.onnx"
+WAKE_WORD_MODEL_URL="https://github.com/livekit/livekit-wakeword/releases/download/v2.1.4/hey_jarvis.onnx"
+WAKE_WORD_MODEL_SHA256="8b554c50809888ac14f67fa21acc3bd85e58f5678ee4f2be5d0041f9a2e62843"
 
 # System packages (Ubuntu names).
 APT_PACKAGES="
@@ -522,10 +527,8 @@ SentenceTransformer(os.environ["EMBEDDING_MODEL"], device="cpu")'
 import torch
 torch.hub.load("snakers4/silero-vad", "silero_vad", onnx=False, trust_repo=True)'
 
-    note "Wake word base models"
-    "$VENV_PYTHON" -c '
-import openwakeword.utils
-openwakeword.utils.download_models()' || note "The wake word base models did not download; the wake word will not work until they do."
+    note "Wake word model: $WAKE_WORD_MODEL_FILE"
+    fetch_verified "$WAKE_WORD_MODEL_URL" "$WAKE_WORD_MODEL_SHA256" "$MODELS_DIR/$WAKE_WORD_MODEL_FILE"
 }
 
 # ----------------------------------------------------------------------------
@@ -622,6 +625,7 @@ run_check() {
     if [ -x "$VENV_PYTHON" ]; then
         "$VENV_PYTHON" "$AURA_REPO_DIR/setup/check_board_env.py" --models \
             --llm-file "$MODELS_DIR/$LLM_MODEL_FILE" --llm-sha256 "$LLM_MODEL_SHA256" \
+            --wake-word-file "$MODELS_DIR/$WAKE_WORD_MODEL_FILE" --wake-word-sha256 "$WAKE_WORD_MODEL_SHA256" \
             --whisper-model "$WHISPER_MODEL" --embedding-model "$EMBEDDING_MODEL" || missing=1
     else
         echo "MISSING  no Python environment at $AURA_VENV_DIR"

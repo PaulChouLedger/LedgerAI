@@ -1,2 +1,2 @@
 # voice — entire voice pipeline (no Qt imports allowed)
-# Submodules: listener, speaker, wake, router, llm_client
+# Submodules: listener, wake_word, whisper_engine, llm_engine, llm_client, router, intents, speaker
