@@ -18,7 +18,7 @@ ping -c 1 -W 3 8.8.8.8 > /dev/null 2>&1 && echo "  OK" || echo "  NO INTERNET"
 echo ""
 
 echo "--- SERVICES ---"
-for svc in aura4 aura-telegram ollama; do
+for svc in aura4 aura-ingest ollama; do
   status=$(systemctl is-active $svc 2>/dev/null || echo "not found")
   enabled=$(systemctl is-enabled $svc 2>/dev/null || echo "n/a")
   echo "  $svc: $status (enabled: $enabled)"
@@ -26,8 +26,6 @@ done
 echo ""
 
 echo "--- PROCESSES ---"
-echo "  Bot:"
-pgrep -af 'bot.py' 2>/dev/null || echo "    not running"
 echo "  Ollama:"
 pgrep -af 'ollama' 2>/dev/null || echo "    not running"
 echo "  Aura main:"
@@ -63,10 +61,6 @@ if [ -d /sys/class/thermal ]; then
 else
   echo "  No thermal zones found"
 fi
-echo ""
-
-echo "--- RECENT LOGS (last 20 lines of TG bot) ---"
-tail -20 /tmp/aura-telegram.log 2>/dev/null || echo "  No TG bot log found"
 echo ""
 
 echo "--- GIT STATUS ---"

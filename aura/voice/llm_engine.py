@@ -7,8 +7,8 @@ with sentence tagging — all in-process.
 
 Thread-safe via core.gpu.gpu_lock.
 
-NOTE: This is the VOICE FAST PATH only.  RAG, memory storage, CoT, and
-Telegram endpoints stay in the Flask container_rest.py service.
+NOTE: This is the VOICE FAST PATH only.  Memory storage and CoT stay in
+the Flask container_rest.py service, which the puck does not run.
 """
 
 from __future__ import annotations

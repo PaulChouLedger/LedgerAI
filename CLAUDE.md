@@ -153,7 +153,7 @@ Mac AuraConnect app
 
 ## Configuration Files
 
-- `.env` — API keys (`TELEGRAM_BOT_TOKEN`, `GITHUB_TOKEN`)
+- `.env` — API keys (`GITHUB_TOKEN`)
 - `data/app_settings.json` — Runtime settings (TTS engine, wake word on/off)
 
 ## Key Conventions

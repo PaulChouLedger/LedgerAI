@@ -1,1 +1,1 @@
-# services — external integrations (memory, RAG, health checks, telegram)
+# services — external integrations (memory, RAG, health checks)

@@ -98,15 +98,6 @@ show_all_settings() {
     echo "  GitHub:      https://github.com/dscripka/openWakeWord"
     echo ""
     
-    echo -e "${BOLD}💬 TELEGRAM BOT${NC}"
-    local tg_token=$(get_config_value 'TELEGRAM_BOT_TOKEN')
-    if [ -n "$tg_token" ] && [ "$tg_token" != "your_telegram_bot_token" ] && [ "$tg_token" != "" ]; then
-        echo -e "  ${GREEN}✅ Bot token configured${NC}"
-    else
-        echo -e "  ${YELLOW}○${NC} Not configured (optional)"
-    fi
-    echo ""
-    
     echo -e "${BOLD}🔄 GITHUB OTA UPDATES${NC}"
     local gh_token=$(get_config_value 'GITHUB_TOKEN')
     if [ -n "$gh_token" ] && [ "$gh_token" != "your_github_token_here" ] && [ "$gh_token" != "" ]; then
@@ -233,52 +224,6 @@ configure_wake_word() {
 configure_picovoice() {
     # Alias for configure_wake_word - Picovoice is the company, Porcupine is the product
     configure_wake_word
-}
-
-configure_telegram() {
-    print_header "TELEGRAM BOT CONFIGURATION"
-    
-    local tg_token=$(get_config_value 'TELEGRAM_BOT_TOKEN')
-    
-    echo "Current Settings:"
-    echo ""
-    if [ -n "$tg_token" ] && [ "$tg_token" != "your_telegram_bot_token" ] && [ "$tg_token" != "" ]; then
-        echo -e "  Bot Token: ${GREEN}✅ Configured${NC}"
-        echo "  Token:     ${tg_token:0:20}..."
-    else
-        echo -e "  Bot Token: ${RED}❌ Not set${NC}"
-    fi
-    echo ""
-    echo "1) Set Telegram bot token"
-    echo "2) Clear bot token"
-    echo "3) Back to main menu"
-    echo ""
-    read -p "Choice [1-3]: " choice
-    
-    case $choice in
-        1)
-            echo ""
-            echo "How to get a Telegram bot token:"
-            echo "  1. Open Telegram and search for @BotFather"
-            echo "  2. Send /newbot and follow instructions"
-            echo "  3. Copy the token you receive"
-            echo ""
-            read -p "Enter Telegram bot token: " tg_token
-            if [ -n "$tg_token" ]; then
-                set_config_value "TELEGRAM_BOT_TOKEN" "$tg_token"
-                echo ""
-                echo -e "${GREEN}✅ Telegram bot token saved${NC}"
-                echo ""
-                echo "Note: Restart is only needed if running Telegram bot service"
-            fi
-            ;;
-        2)
-            set_config_value "TELEGRAM_BOT_TOKEN" ""
-            echo ""
-            echo -e "${GREEN}✅ Telegram bot token cleared${NC}"
-            ;;
-        3) return ;;
-    esac
 }
 
 configure_github() {
@@ -429,15 +374,14 @@ main_menu() {
         echo ""
         echo "  1) Configure TTS (ElevenLabs)"
         echo "  2) Configure Wake Word (Porcupine/Picovoice)"
-        echo "  3) Configure Telegram bot"
-        echo "  4) Configure GitHub OTA updates"
-        echo "  5) Configure NHS/FHIR credentials"
+        echo "  3) Configure GitHub OTA updates"
+        echo "  4) Configure NHS/FHIR credentials"
         echo "  a) Edit .env file directly"
         echo "  0) Exit"
         echo ""
         echo -e "${CYAN}ℹ️  Note: LLM/RAG settings are managed via Settings Dialog in Aura GUI${NC}"
         echo ""
-        read -p "Enter choice [0-5a]: " choice
+        read -p "Enter choice [0-4a]: " choice
         
         case $choice in
             1)
@@ -449,14 +393,10 @@ main_menu() {
                 read -p "Press Enter to continue..."
                 ;;
             3)
-                configure_telegram
-                read -p "Press Enter to continue..."
-                ;;
-            4)
                 configure_github
                 read -p "Press Enter to continue..."
                 ;;
-            5)
+            4)
                 configure_nhs_fhir
                 read -p "Press Enter to continue..."
                 ;;
@@ -491,9 +431,6 @@ case "${1:-}" in
         ;;
     wake|porcupine|picovoice)
         configure_wake_word
-        ;;
-    telegram)
-        configure_telegram
         ;;
     github)
         configure_github

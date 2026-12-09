@@ -2,47 +2,37 @@
 services.presence -- Proactive voice initiation.
 
 Daemon thread that monitors ambient RMS for room presence, evaluates
-four trigger types, and makes Aura speak first without waiting for user
+two trigger types, and makes Aura speak first without waiting for user
 input.  Coordinates with perpetual.py through state — never speaks
 simultaneously, consumes pending briefings/questions when appropriate.
 
 Triggers (in priority order):
-    1. Morning briefing   — overnight Telegram summary (6am-11am)
-    2. Room presence greeting — short greeting after 30+ min silence
-    3. Idle commentary    — follow-up on earlier conversation
-    4. Telegram alert     — high-signal event notification
+    1. Room presence greeting — short greeting after 30+ min silence
+    2. Idle commentary    — follow-up on earlier conversation
 """
 
 from __future__ import annotations
 
 import collections
-import json
 import random
 import threading
 import time
-from datetime import datetime
 from typing import Optional
 
 import requests
 
 from core.bus import bus
 from core.config import (
-    DATA_DIR,
     LLM_URL,
-    MEMORY_URL,
     PRESENCE_RMS_QUIET,
     PRESENCE_RMS_ACTIVE,
     PRESENCE_WINDOW_SIZE,
     PRESENCE_MIN_SILENCE_S,
     PRESENCE_GREETING_COOLDOWN,
-    MORNING_BRIEFING_HOUR_MIN,
-    MORNING_BRIEFING_HOUR_MAX,
     IDLE_COMMENT_COOLDOWN_S,
     IDLE_COMMENT_MIN_SILENCE_S,
     IDLE_COMMENT_MAX_SILENCE_S,
     IDLE_SESSION_WINDOW_S,
-    TELEGRAM_ALERT_COOLDOWN_S,
-    TELEGRAM_ALERT_MAX_HOUR,
     PROACTIVE_DAILY_BUDGET,
 )
 from core.state import state
@@ -60,13 +50,6 @@ _GREETINGS = [
     "There you are.",
     "Welcome back.",
 ]
-
-# High-signal Telegram event types worth alerting on
-_ALERT_EVENT_TYPES = {
-    "advocate_intro",     # new advocate discovered
-    "dm_received",        # someone DMed asking about LedgerAI
-    "warmth_milestone",   # group warmth crossed a threshold
-}
 
 
 class Presence:
@@ -86,10 +69,7 @@ class Presence:
 
         # Cooldown / budget tracking
         self._last_greeting_ts = 0.0
-        self._last_morning_briefing_date: Optional[str] = None
         self._last_idle_comment_ts = 0.0
-        self._last_telegram_alert_ts = 0.0
-        self._telegram_alert_hour_ts: list[float] = []  # timestamps this hour
         self._daily_budget_remaining = PROACTIVE_DAILY_BUDGET
         self._budget_date: Optional[str] = None
 
@@ -99,9 +79,6 @@ class Presence:
 
         # Last transcript timestamp (set by bus subscriber)
         self._last_transcript_ts = 0.0
-
-        # Seen alert event timestamps (avoid re-alerting)
-        self._seen_alert_ts: set[float] = set()
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -162,13 +139,9 @@ class Presence:
             try:
                 self._reset_daily_budget()
                 # Evaluate triggers in priority order
-                if self._check_morning_briefing():
-                    pass
-                elif self._check_presence_greeting():
+                if self._check_presence_greeting():
                     pass
                 elif self._check_idle_commentary():
-                    pass
-                elif self._check_telegram_alert():
                     pass
             except Exception as e:
                 print(f"[presence] Error in main loop: {e}")
@@ -223,7 +196,6 @@ class Presence:
         if self._budget_date != today:
             self._budget_date = today
             self._daily_budget_remaining = PROACTIVE_DAILY_BUDGET
-            self._telegram_alert_hour_ts.clear()
 
     # ------------------------------------------------------------------
     # Presence detection (dual-threshold hysteresis)
@@ -318,60 +290,7 @@ class Presence:
         return True
 
     # ------------------------------------------------------------------
-    # Trigger 2: Morning briefing
-    # ------------------------------------------------------------------
-
-    def _check_morning_briefing(self) -> bool:
-        now = datetime.now()
-        today = now.strftime("%Y-%m-%d")
-
-        # Only between 6am-11am
-        if not (MORNING_BRIEFING_HOUR_MIN <= now.hour < MORNING_BRIEFING_HOUR_MAX):
-            return False
-
-        # Once per day
-        if self._last_morning_briefing_date == today:
-            return False
-
-        # Need presence transition (someone just arrived)
-        if not self._detect_presence_transition():
-            return False
-
-        if not self._can_speak():
-            return False
-
-        # Get overnight Telegram summary
-        summary = self._get_telegram_summary(hours=12)
-        if not summary:
-            # Nothing interesting overnight — skip
-            self._last_morning_briefing_date = today
-            return False
-
-        # Generate briefing via LLM
-        system = (
-            "You are Aura, a personal AI assistant. Generate a brief 2-3 sentence "
-            "morning summary of overnight Telegram activity. Be specific about "
-            "groups, people, and topics. Warm but concise. No greetings — the user "
-            "has already been greeted. No markdown."
-        )
-        prompt = f"Overnight Telegram activity (last 12 hours):\n{summary}"
-
-        response = self._llm_direct(system, prompt)
-        if not response:
-            return False
-
-        # Prepend a short greeting
-        greeting = "Morning."
-        full_text = f"{greeting} {response}"
-
-        print(f"[presence] Morning briefing: \"{full_text[:80]}...\"")
-        self._speaker.enqueue(full_text)
-        self._last_morning_briefing_date = today
-        self._spend_budget()
-        return True
-
-    # ------------------------------------------------------------------
-    # Trigger 3: Idle commentary
+    # Trigger 2: Idle commentary
     # ------------------------------------------------------------------
 
     def _check_idle_commentary(self) -> bool:
@@ -431,44 +350,6 @@ class Presence:
         return True
 
     # ------------------------------------------------------------------
-    # Trigger 4: Telegram alert
-    # ------------------------------------------------------------------
-
-    def _check_telegram_alert(self) -> bool:
-        now = time.time()
-
-        # Cooldown between alerts
-        if now - self._last_telegram_alert_ts < TELEGRAM_ALERT_COOLDOWN_S:
-            return False
-
-        # Max alerts per hour
-        cutoff = now - 3600
-        self._telegram_alert_hour_ts = [
-            t for t in self._telegram_alert_hour_ts if t > cutoff
-        ]
-        if len(self._telegram_alert_hour_ts) >= TELEGRAM_ALERT_MAX_HOUR:
-            return False
-
-        if not self._can_speak():
-            return False
-
-        event = self._get_high_signal_event()
-        if not event:
-            return False
-
-        # Format alert (no LLM — pre-formatted)
-        alert_text = self._format_alert(event)
-        if not alert_text:
-            return False
-
-        print(f"[presence] Telegram alert: \"{alert_text[:80]}\"")
-        self._speaker.enqueue(alert_text)
-        self._last_telegram_alert_ts = now
-        self._telegram_alert_hour_ts.append(now)
-        self._spend_budget()
-        return True
-
-    # ------------------------------------------------------------------
     # LLM helper
     # ------------------------------------------------------------------
 
@@ -498,52 +379,6 @@ class Presence:
     # Data helpers
     # ------------------------------------------------------------------
 
-    def _get_telegram_summary(self, hours: int = 12) -> Optional[str]:
-        """Read recent engagement events from analytics.json + memory."""
-        lines = []
-
-        # 1. Read analytics.json engagement events
-        analytics_path = DATA_DIR / "telegram" / "analytics.json"
-        try:
-            if analytics_path.exists():
-                data = json.loads(analytics_path.read_text())
-                events = data.get("engagement_events", [])
-                cutoff = time.time() - (hours * 3600)
-                recent = [e for e in events if e.get("ts", 0) > cutoff]
-                if recent:
-                    # Summarize event types
-                    type_counts: dict[str, int] = {}
-                    for e in recent:
-                        t = e.get("type", "unknown")
-                        type_counts[t] = type_counts.get(t, 0) + 1
-                    summary_parts = [
-                        f"{count} {etype.replace('_', ' ')} events"
-                        for etype, count in type_counts.items()
-                    ]
-                    lines.append(f"Engagement: {', '.join(summary_parts)}")
-
-                    # Include details from notable events
-                    for e in recent[-5:]:
-                        details = e.get("details", "")
-                        if details:
-                            lines.append(f"  - {e['type']}: {details}")
-        except Exception as e:
-            print(f"[presence] analytics read error: {e}")
-
-        # 2. Check memory service for recent conversations
-        try:
-            resp = requests.get(
-                f"{MEMORY_URL}/recent", params={"hours": hours}, timeout=5
-            )
-            if resp.status_code == 200:
-                memories = resp.json()
-                if isinstance(memories, list) and memories:
-                    lines.append(f"Memory: {len(memories)} recent entries")
-        except Exception:
-            pass  # memory service may not be running
-
-        return "\n".join(lines) if lines else None
-
     def _get_recent_context(self) -> Optional[str]:
         """Pull recent turn history from llm_client for idle commentary."""
         if not self._llm_client._turn_history:
@@ -556,51 +391,3 @@ class Presence:
             lines.append(f"User: {user_msg}")
             lines.append(f"Aura: {asst_msg[:200]}")
         return "\n".join(lines) if lines else None
-
-    def _get_high_signal_event(self) -> Optional[dict]:
-        """Scan analytics.json for a new high-signal event to alert on."""
-        analytics_path = DATA_DIR / "telegram" / "analytics.json"
-        try:
-            if not analytics_path.exists():
-                return None
-            data = json.loads(analytics_path.read_text())
-            events = data.get("engagement_events", [])
-
-            # Only look at events from the last 30 minutes
-            cutoff = time.time() - 1800
-            for event in reversed(events):
-                ts = event.get("ts", 0)
-                if ts < cutoff:
-                    break
-                if ts in self._seen_alert_ts:
-                    continue
-                if event.get("type") in _ALERT_EVENT_TYPES:
-                    self._seen_alert_ts.add(ts)
-                    # Cap the seen set to prevent unbounded growth
-                    if len(self._seen_alert_ts) > 200:
-                        oldest = sorted(self._seen_alert_ts)[:100]
-                        self._seen_alert_ts -= set(oldest)
-                    return event
-        except Exception as e:
-            print(f"[presence] analytics scan error: {e}")
-        return None
-
-    def _format_alert(self, event: dict) -> Optional[str]:
-        """Format a high-signal event into a short spoken alert."""
-        etype = event.get("type", "")
-        details = event.get("details", "")
-
-        if etype == "advocate_intro":
-            # Extract name from details like "name=John, topics=ai, crypto"
-            name = "someone new"
-            if "name=" in details:
-                name = details.split("name=")[1].split(",")[0].strip()
-            return f"Heads up — {name} just showed up as a new advocate in Telegram."
-
-        if etype == "dm_received":
-            return "Heads up — someone just sent a direct message on Telegram."
-
-        if etype == "warmth_milestone":
-            return f"Heads up — a Telegram group just hit a warmth milestone. {details}"
-
-        return None

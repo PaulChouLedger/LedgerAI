@@ -2,7 +2,7 @@
 gui.complications.domains.auranet -- AuraNet / Farsight Network complication.
 
 Real-time view of the Aura device mesh: connected pucks, RTX hub,
-Telegram community stats, and Farsight offload status.
+and Farsight offload status.
 
 Overlay renders as a grand complication with proper horology aesthetic:
 deep enamel backdrop, engine-turned guilloché, bezel rings, and a live
@@ -36,14 +36,12 @@ from gui.renderer import clamp
 # Node types in the constellation
 _TYPE_HUB = "hub"          # Farsight RTX server
 _TYPE_PUCK = "puck"        # Aura puck device
-_TYPE_TG = "telegram"      # Telegram community
 _TYPE_SELF = "self"        # This puck
 
 # Colors per node type
 _NODE_COLORS = {
     _TYPE_HUB:  QColor(180, 140, 255),    # violet (RTX)
     _TYPE_PUCK: QColor(80, 200, 255),     # cyan (pucks)
-    _TYPE_TG:   QColor(100, 220, 170),    # teal (telegram)
     _TYPE_SELF: QColor(255, 220, 100),    # gold (this device)
 }
 
@@ -52,13 +50,11 @@ _DEFAULT_NODES: List[Dict] = [
     {"id": "rtx",    "label": "FARSIGHT HUB",  "type": _TYPE_HUB,  "x":  0.00, "y": -0.52, "w": 1.00, "online": False},
     {"id": "self",   "label": "THIS PUCK",     "type": _TYPE_SELF, "x":  0.00, "y":  0.00, "w": 0.90, "online": True},
     {"id": "puck1",  "label": "PUCK 1",        "type": _TYPE_PUCK, "x": -0.58, "y":  0.10, "w": 0.60, "online": False},
-    {"id": "tg",     "label": "TELEGRAM",       "type": _TYPE_TG,  "x":  0.55, "y": -0.20, "w": 0.65, "online": False},
 ]
 
 _DEFAULT_EDGES = [
     ("self", "rtx"),
     ("puck1", "rtx"),
-    ("tg", "rtx"),
     ("self", "puck1"),
 ]
 
@@ -66,8 +62,6 @@ _DEFAULT_EDGES = [
 _DEFAULT_STATS = {
     "pucks_online": 1,
     "pucks_total": 2,
-    "tg_users": 12,
-    "tg_groups": 2,
     "farsight_model": "Qwen 72B",
     "farsight_online": False,
     "uptime_hours": 0.0,
@@ -102,8 +96,6 @@ class AuraNetComplication(BaseDomainComplication):
         for node in self._nodes:
             if node["id"] == "rtx":
                 node["online"] = services.get("farsight", False)
-            elif node["id"] == "tg":
-                node["online"] = True  # Telegram bot runs on RTX
             elif node["id"] == "self":
                 node["online"] = True
             elif node["id"] == "puck1":
@@ -442,7 +434,7 @@ class AuraNetComplication(BaseDomainComplication):
             p.drawLine(QPointF(cx - panel_w * 0.38, panel_top),
                        QPointF(cx + panel_w * 0.38, panel_top))
 
-            # Stats grid: 2 rows × 3 columns
+            # Stats grid: 2 rows × 2 columns
             stats_font = QFont("DejaVu Sans", max(6, int(mind * 0.011)))
             stats_font.setBold(True)
             val_font = QFont("DejaVu Sans", max(8, int(mind * 0.018)))
@@ -454,12 +446,6 @@ class AuraNetComplication(BaseDomainComplication):
                 (str(self._stats["pucks_online"]),
                  f"/{self._stats['pucks_total']} PUCKS",
                  QColor(80, 200, 255, A)),
-                (str(self._stats["tg_users"]),
-                 "TG USERS",
-                 QColor(100, 220, 170, A)),
-                (str(self._stats["tg_groups"]),
-                 "GROUPS",
-                 QColor(100, 220, 170, A)),
                 (f"{self._stats['uptime_hours']:.0f}h",
                  "UPTIME",
                  QColor(180, 200, 240, A)),
@@ -471,7 +457,7 @@ class AuraNetComplication(BaseDomainComplication):
                  QColor(80, 220, 160, A) if farsight_up else QColor(245, 180, 60, A)),
             ]
 
-            cols = 3
+            cols = 2
             rows = 2
             cell_w = panel_w / cols
             cell_h = R * 0.18
