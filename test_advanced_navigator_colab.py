@@ -36,6 +36,19 @@ from typing import List, Dict, Optional, Tuple
 import torch
 from pathlib import Path
 
+# ============================================================================
+# Output hygiene helpers
+# ============================================================================
+
+def strip_ansi_and_controls(text: str) -> str:
+    """Remove ANSI escape sequences + ASCII control chars (keeps newlines)."""
+    if not text:
+        return ""
+    text = text.replace("\u001b", "\x1b")
+    text = re.sub(r"\x1B\[[0-?]*[ -/]*[@-~]", "", text)
+    text = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", "", text)
+    return text
+
 # Try to import Unsloth (for HuggingFace format models)
 try:
     from unsloth import FastLanguageModel
@@ -143,24 +156,104 @@ def load_model():
     # Try GGUF format
     if LLAMA_CPP_AVAILABLE:
         try:
-            gguf_files = glob.glob("gguf_model/*.gguf")
+            def _env_int(*names: str, default: int) -> int:
+                for n in names:
+                    v = os.environ.get(n)
+                    if v is None or str(v).strip() == "":
+                        continue
+                    try:
+                        return int(str(v).strip())
+                    except Exception:
+                        continue
+                return default
+
+            # Support common Colab setups:
+            # - model uploaded/copied to /content/*.gguf
+            # - model kept in repo root as *.gguf
+            # - legacy folder gguf_model/*.gguf
+            env_candidates = [
+                os.environ.get("GGUF_MODEL_PATH"),
+                os.environ.get("MODEL_PATH"),
+                os.environ.get("LLAMA_MODEL_PATH"),
+            ]
+            glob_patterns = [
+                "*.gguf",
+                "gguf_model/*.gguf",
+                "models/*.gguf",
+                "model/*.gguf",
+                "outputs/*.gguf",
+                "/content/*.gguf",
+                "/content/gguf_model/*.gguf",
+                "/content/models/*.gguf",
+            ]
+
+            gguf_files = []
+            seen = set()
+            for p in env_candidates:
+                if p and p not in seen and os.path.exists(p):
+                    seen.add(p)
+                    gguf_files.append(p)
+            for pat in glob_patterns:
+                for p in glob.glob(pat):
+                    if p and p not in seen and os.path.exists(p):
+                        seen.add(p)
+                        gguf_files.append(p)
+
             if gguf_files:
-                print(f"📦 Loading GGUF model: {gguf_files[0]}...")
-                model = Llama(
-                    model_path=gguf_files[0],
-                    n_ctx=2048,
-                    n_threads=4,
-                    n_batch=256,
-                    chat_format="chatml",  # Required for Qwen models
-                    verbose=False,
+                # Prefer the largest GGUF file (often the actual model).
+                gguf_path = max(gguf_files, key=lambda p: os.path.getsize(p))
+
+                # Chat format: Qwen instruct GGUF commonly uses ChatML.
+                chat_format = os.environ.get("LLAMA_CPP_CHAT_FORMAT")
+                if not chat_format and "qwen" in os.path.basename(gguf_path).lower():
+                    chat_format = "chatml"
+
+                # Performance tuning knobs (override via env vars in Colab).
+                # Examples:
+                #   export N_GPU_LAYERS=999  (offload as many layers as possible)
+                #   export N_CTX=1024        (smaller context -> faster)
+                #   export N_BATCH=512       (bigger batch -> faster prefill)
+                # Note: if llama-cpp-python wasn't built with CUDA, GPU offload will be ineffective.
+                default_gpu_layers = 999 if torch.cuda.is_available() else 0
+                n_gpu_layers = _env_int("N_GPU_LAYERS", "LLAMA_N_GPU_LAYERS", default=default_gpu_layers)
+                n_ctx = _env_int("N_CTX", "LLAMA_N_CTX", default=2048)
+                n_batch = _env_int("N_BATCH", "LLAMA_N_BATCH", default=256)
+                n_threads = _env_int("N_THREADS", "LLAMA_N_THREADS", default=4)
+
+                print(f"📦 Loading GGUF model: {gguf_path}...")
+                llama_kwargs = dict(
+                    model_path=gguf_path,
+                    n_ctx=n_ctx,
+                    n_threads=n_threads,
+                    n_batch=n_batch,
+                    n_gpu_layers=n_gpu_layers,
+                    verbose=bool(_env_int("LLAMA_VERBOSE", default=0)),
                 )
+                if chat_format:
+                    llama_kwargs["chat_format"] = chat_format
+                try:
+                    model = Llama(**llama_kwargs)
+                except Exception as e:
+                    # If GPU offload was requested but this build doesn't support it, fall back to CPU.
+                    if n_gpu_layers and n_gpu_layers > 0:
+                        print(f"⚠️  GGUF load failed with GPU offload (n_gpu_layers={n_gpu_layers}): {e}")
+                        print("↪️  Retrying GGUF load with n_gpu_layers=0 (CPU only)...")
+                        llama_kwargs["n_gpu_layers"] = 0
+                        model = Llama(**llama_kwargs)
+                    else:
+                        raise
                 model_type = "gguf"
                 print("✅ Loaded GGUF model")
                 return model, None, model_type
         except Exception as e:
             print(f"⚠️  Could not load GGUF model: {e}")
     
-    raise RuntimeError("❌ Could not load any model format. Please ensure model files exist.")
+    raise RuntimeError(
+        "❌ Could not load any model format.\n"
+        "- If using HuggingFace/Unsloth: ensure an `outputs/` folder exists with a saved model/adapters.\n"
+        "- If using GGUF: place a `.gguf` in `/content/` (Colab) or current directory, OR set `GGUF_MODEL_PATH`, "
+        "and install llama-cpp: `!pip install llama-cpp-python`."
+    )
 
 # ============================================================================
 # Inference
@@ -168,6 +261,16 @@ def load_model():
 
 def generate_response(model, tokenizer, messages: List[Dict], model_type: str, max_tokens: int = 512, temperature: float = 0.7) -> str:
     """Generate response from model."""
+    # Optional runtime overrides (useful in Colab to reduce latency without editing code).
+    try:
+        max_tokens = int(os.environ.get("MAX_TOKENS", str(max_tokens)))
+    except Exception:
+        pass
+    try:
+        temperature = float(os.environ.get("TEMPERATURE", str(temperature)))
+    except Exception:
+        pass
+
     if model_type == "unsloth":
         inputs = tokenizer.apply_chat_template(
             messages,
@@ -175,17 +278,20 @@ def generate_response(model, tokenizer, messages: List[Dict], model_type: str, m
             add_generation_prompt=True,
             return_tensors="pt"
         ).to(model.device)
+        attention_mask = torch.ones_like(inputs)
         
         outputs = model.generate(
             inputs,
+            attention_mask=attention_mask,
             max_new_tokens=max_tokens,
             temperature=temperature,
             do_sample=temperature > 0,
-            pad_token_id=tokenizer.eos_token_id,
+            pad_token_id=(tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id),
+            eos_token_id=tokenizer.eos_token_id,
         )
         
         response = tokenizer.decode(outputs[0][inputs.shape[1]:], skip_special_tokens=True)
-        return response.strip()
+        return strip_ansi_and_controls(response.strip())
     
     elif model_type == "transformers":
         inputs = tokenizer.apply_chat_template(
@@ -194,17 +300,20 @@ def generate_response(model, tokenizer, messages: List[Dict], model_type: str, m
             add_generation_prompt=True,
             return_tensors="pt"
         ).to(model.device)
+        attention_mask = torch.ones_like(inputs)
         
         outputs = model.generate(
             inputs,
+            attention_mask=attention_mask,
             max_new_tokens=max_tokens,
             temperature=temperature,
             do_sample=temperature > 0,
-            pad_token_id=tokenizer.eos_token_id,
+            pad_token_id=(tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id),
+            eos_token_id=tokenizer.eos_token_id,
         )
         
         response = tokenizer.decode(outputs[0][inputs.shape[1]:], skip_special_tokens=True)
-        return response.strip()
+        return strip_ansi_and_controls(response.strip())
     
     elif model_type == "gguf":
         # Use create_chat_completion for proper chat format handling (matches RAG CoT test script)
@@ -214,7 +323,7 @@ def generate_response(model, tokenizer, messages: List[Dict], model_type: str, m
             temperature=temperature,
             stop=["<|im_end|>", "\n\n\n"]
         )
-        return response["choices"][0]["message"]["content"].strip()
+        return strip_ansi_and_controls(response["choices"][0]["message"]["content"].strip())
     
     return ""
 
@@ -341,6 +450,13 @@ class SimpleMedicalNavigator:
     def llm_chat(self, messages: List[Dict], max_tokens: int = 512, temperature: float = 0.0) -> str:
         """Wrapper for LLM chat function."""
         return generate_response(self.model, self.tokenizer, messages, self.model_type, max_tokens, temperature)
+
+    def _normalize_condition_key(self, name: str) -> str:
+        """Normalize condition names for de-duplication (conservative)."""
+        s = (name or "").strip().lower()
+        s = s.replace("pericardiitis", "pericarditis")
+        s = re.sub(r"[^a-z0-9]+", "", s)
+        return s
     
     def is_medical_complaint(self, user_input: str) -> bool:
         """Check if user input contains a medical complaint or is just casual conversation"""
@@ -1111,12 +1227,18 @@ class SimpleMedicalNavigator:
                         additional = parsed['additional_conditions']
                         if isinstance(additional, list) and additional:
                             # Add new conditions at baseline - trust LLM's medical knowledge
+                            existing_norm = {self._normalize_condition_key(c): c for c in self.condition_scores.keys()}
                             added_count = 0
                             for cond in additional:
-                                if cond not in self.condition_scores:
-                                    self.condition_scores[cond] = 0.5
+                                canonical = cond
+                                norm = self._normalize_condition_key(cond)
+                                if norm in existing_norm:
+                                    continue
+                                if canonical not in self.condition_scores:
+                                    self.condition_scores[canonical] = 0.5
+                                    existing_norm[self._normalize_condition_key(canonical)] = canonical
                                     added_count += 1
-                                    print(f"[Pool] 🆕 LLM suggested additional condition: {cond}")
+                                    print(f"[Pool] 🆕 LLM suggested additional condition: {canonical}")
                             if added_count > 0:
                                 print(f"[Pool] ✅ Added {added_count} new condition(s) to evaluation pool")
                                 self._update_rankings()
@@ -1309,32 +1431,38 @@ class SimpleMedicalNavigator:
                         
                         print(f"[Scoring] ✅ Successfully parsed JSON with {len(score_changes)} condition scores")
                         # Apply score changes to all conditions
+                        existing_norm = {self._normalize_condition_key(c): c for c in self.condition_scores.keys()}
                         updated_count = 0
                         significant_changes = []
                         
                         for condition, change in score_changes.items():
-                            if condition in self.condition_scores:
-                                current_score = self.condition_scores[condition]
+                            canonical = condition
+                            norm = self._normalize_condition_key(condition)
+                            if norm in existing_norm:
+                                canonical = existing_norm[norm]
+                            if canonical in self.condition_scores:
+                                current_score = self.condition_scores[canonical]
                                 # Clamp change to reasonable range
                                 change_value = max(-0.3, min(0.3, float(change)))
                                 new_score = max(0.0, min(1.0, current_score + change_value))
-                                self.condition_scores[condition] = new_score
+                                self.condition_scores[canonical] = new_score
                                 updated_count += 1
                                 
                                 # Log significant changes
                                 if abs(change_value) >= 0.1:
                                     significant_changes.append(
-                                        f"{condition}: {current_score:.3f} → {new_score:.3f} ({change_value:+.3f})"
+                                        f"{canonical}: {current_score:.3f} → {new_score:.3f} ({change_value:+.3f})"
                                     )
-                                    print(f"[Scoring]   📈 {condition}: {current_score:.3f} → {new_score:.3f} ({change_value:+.3f})")
+                                    print(f"[Scoring]   📈 {canonical}: {current_score:.3f} → {new_score:.3f} ({change_value:+.3f})")
                             else:
                                 # LLM suggested a new condition - trust LLM's medical knowledge
                                 # Add it at baseline and apply change
                                 change_value = max(-0.3, min(0.3, float(change)))
                                 new_score = max(0.0, min(1.0, 0.5 + change_value))
-                                self.condition_scores[condition] = new_score
+                                self.condition_scores[canonical] = new_score
+                                existing_norm[self._normalize_condition_key(canonical)] = canonical
                                 updated_count += 1
-                                print(f"[Scoring] 🆕 Added new condition: {condition} (initial score: {new_score:.3f})")
+                                print(f"[Scoring] 🆕 Added new condition: {canonical} (initial score: {new_score:.3f})")
                         
                         if updated_count > 0:
                             print(f"\n[Scoring] ✅ Updated {updated_count}/{len(self.condition_scores)} conditions based on {element} answer")
@@ -1492,12 +1620,21 @@ def generate_context_aware_question(navigator, element: str, symptom: str, top_c
         return questions.get(element, f"Can you tell me more about {symptom}?")
     
     # Use LLM to generate question with context-aware examples
+    extra_rules = ""
+    if element == "location":
+        extra_rules = (
+            "\n\nCRITICAL LOCATION RULES:\n"
+            "- Ask an OPEN-ENDED location question (start with 'Where' / 'What part' / 'Can you point to').\n"
+            "- Do NOT ask a yes/no question like 'Is it on the right side?'\n"
+            "- You may include examples (e.g., RUQ/RLQ/LUQ/LLQ/midline) but keep the question open-ended.\n"
+        )
     system_prompt = (
         "You are a medical professional. Generate an OLD CARTS question with 1-2 example answers "
         "based on the top 3 conditions in the differential diagnosis.\n\n"
         "The examples should guide the user toward answers that help differentiate between these conditions.\n\n"
         "Format: [Question text]? For example, [example1], [example2]?\n\n"
         "Return ONLY the question with examples. No explanations."
+        f"{extra_rules}"
     )
     
     user_prompt = (
@@ -1548,58 +1685,44 @@ def generate_final_summary(navigator, messages: List[Dict]):
     # Build context summary
     context_summary = navigator._build_conversation_context()
     
-    # Create prompt for final summary
-    conditions_text = "\n".join([f"  {i+1}. {cond}: {score*100:.1f}%" for i, (cond, score) in enumerate(top_conditions)])
-    
-    summary_prompt = f"""Based on the following medical history and condition rankings, provide a comprehensive clinical assessment:
+    # Create prompt for final summary.
+    # IMPORTANT: Keep this compact so it works with small `N_CTX` (e.g., 1024) in llama.cpp.
+    # Also do NOT pass the full conversation history, otherwise it can exceed the context window.
+    top3 = top_conditions[:3]
+    conditions_text = "\n".join([f"- {cond}: {score*100:.0f}%" for cond, score in top3])
 
-{context_summary}
+    summary_prompt = (
+        "Using the medical history below, provide a concise clinical summary, a short differential, and next steps.\n\n"
+        f"{context_summary}\n\n"
+        "Top conditions (scores):\n"
+        f"{conditions_text}\n\n"
+        "Return in this format:\n"
+        "SUMMARY: (2-4 sentences)\n"
+        "LIKELY CONDITIONS: (top 3 with 1-line reasoning each)\n"
+        "RED FLAGS / WHEN TO SEEK URGENT CARE: (bullets)\n"
+        "NEXT STEPS: (bullets)\n"
+        "Keep it clinically useful and avoid repeating questions."
+    )
 
-Top Likely Conditions (with probability scores):
-{conditions_text}
-
-CRITICAL INSTRUCTIONS:
-1. Analyze the SYMPTOM PATTERN, not just the probability scores
-2. Recognize when symptoms clearly point to one diagnosis over others
-3. Example: Burning pain + worse with eating + better with cold water/antacids + after eating = GERD/esophageal, NOT cardiac
-4. Example: Crushing pain + radiating to arm + worse with exertion = Cardiac, NOT GERD
-5. If symptoms clearly point to one diagnosis, explain why other high-scoring conditions are LESS likely despite their scores
-
-Please provide:
-1. A clinical summary analyzing the SYMPTOM PATTERN and what it suggests
-2. For each condition, classify urgency as one of:
-   - EMERGENT: Requires immediate emergency department evaluation (life-threatening)
-   - URGENT: Requires prompt medical attention within 24-48 hours (serious but not immediately life-threatening)
-   - SELF-LIMITED: Can be managed at home or with routine care (mild, resolving conditions)
-3. Specific next steps/recommendations based on the urgency level
-
-Format your response as:
-SUMMARY:
-[Clinical analysis of symptom pattern - what the symptoms suggest, not just listing conditions]
-
-LIKELY CONDITIONS (in order of clinical likelihood based on symptom pattern):
-1. [Most Likely Condition] ([urgency level])
-   - Reasoning: [Why this condition matches the symptom pattern - be specific about which symptoms support this]
-   - Why other conditions are less likely: [Explain why other high-scoring conditions don't fit the pattern]
-   - Next Steps: [Specific recommendations]
-
-2. [Second Most Likely Condition] ([urgency level])
-   - Reasoning: [Why this condition is possible but less likely than #1]
-   - Next Steps: [Specific recommendations]
-
-[Continue for top 3-5 conditions, but prioritize based on symptom pattern, not just scores]
-
-IMPORTANT: 
-- Analyze symptom patterns, not just probability scores
-- If symptoms clearly point to GERD (burning, worse with eating, better with antacids), GERD should be #1 even if cardiac scores are high
-- If symptoms clearly point to cardiac (crushing, radiating, worse with exertion), cardiac should be #1
-- Be specific about urgency levels. If ANY condition is EMERGENT, clearly state that immediate emergency care is needed."""
+    # Choose a safe generation budget that fits typical small contexts.
+    try:
+        n_ctx = int(os.environ.get("N_CTX", "2048"))
+    except Exception:
+        n_ctx = 2048
+    summary_max_tokens = 256 if n_ctx <= 1024 else 512
+    try:
+        summary_max_tokens = int(os.environ.get("SUMMARY_MAX_TOKENS", str(summary_max_tokens)))
+    except Exception:
+        pass
     
     try:
         summary_response = navigator.llm_chat(
-            messages + [{"role": "user", "content": summary_prompt}],
-            max_tokens=800,
-            temperature=0.3
+            [
+                {"role": "system", "content": "You are a careful medical assistant. Be concise and structured."},
+                {"role": "user", "content": summary_prompt},
+            ],
+            max_tokens=summary_max_tokens,
+            temperature=0.3,
         )
         
         print("\n" + "="*80)
@@ -1642,6 +1765,48 @@ def ask_intelligent_followups(navigator, messages: List[Dict]):
         print(f"   {i}. {cond}: {score:.1%}")
     print("=" * 80)
     
+    def is_bad_followup_question(q: str) -> bool:
+        ql = (q or "").lower()
+        banned = [
+            # Demographics / chronicity
+            "new issue", "new-onset", "new onset", "ongoing", "had before", "prior diagnosis",
+            "how old", "your age", "biological sex", "male or female",
+            # OLD CARTS repeats
+            "when did", "when exactly", "how long", "where exactly", "on a scale", "0 to 10", "1 to 10",
+            "what makes it worse", "what makes it better", "does it radiate", "does it spread",
+            # Avoid re-asking location in different words
+            "right upper", "right lower", "left upper", "left lower", "ruq", "rlq", "luq", "llq",
+            "quadrant", "umbilic", "belly button", "midline", "mid abdomen", "mid-abdomen",
+            "what part of your abdomen", "which part of your abdomen",
+        ]
+        if "radiat" in ql or "spread" in ql:
+            # Radiation is part of OLD CARTS and should not be repeated here.
+            return True
+        return any(b in ql for b in banned)
+
+    def fallback_followup(top_conditions: List[str]) -> str:
+        tl = [c.lower() for c in top_conditions]
+        cc = (chief_complaint or "").lower()
+        is_abd = ("abdominal" in cc or "abdomen" in cc or "belly" in cc or "stomach" in cc)
+        is_gi = any(k in " ".join(tl) for k in ["gastro", "appendic", "chole", "hepat", "ulcer", "colitis", "divert", "pancre"])
+        if is_abd or is_gi:
+            # Ask as separate questions (higher yield, less ambiguous).
+            return [
+                "Have you had any fever or chills?",
+                "Have you had nausea or vomiting?",
+                "Any diarrhea or constipation?",
+                "Any blood in your stool (bright red/hematochezia) or black tarry stools (melena)?",
+            ]
+        if any("pulmonary embolism" in c for c in tl):
+            return ["Have you had any new leg swelling or pain?","Have you had sudden shortness of breath or coughed up blood?"]
+        if any("pericard" in c for c in tl):
+            return ["Is the pain worse with deep breaths or when lying flat?","Is it better when sitting up or leaning forward?"]
+        if any("angina" in c for c in tl) or any("myocard" in c for c in tl):
+            return ["Are you having sweating, nausea, or shortness of breath?","Is it worse with exertion?"]
+        if any("gerd" in c for c in tl) or any("esoph" in c for c in tl):
+            return ["Do you have a sour taste in your mouth or regurgitation?","Any trouble swallowing?"]
+        return "Are you having any other symptoms along with this, like shortness of breath, nausea, fever, or cough?"
+
     # Ask the model to generate associated symptom questions based on top 3 conditions
     system_prompt = (
         "You are a medical professional. Based on the top 3 conditions in the differential diagnosis, "
@@ -1651,7 +1816,18 @@ def ask_intelligent_followups(navigator, messages: List[Dict]):
         "- For cardiac conditions: sweating, nausea, shortness of breath\n"
         "- For GERD: sour taste, regurgitation\n"
         "- For cholecystitis: nausea, vomiting, fever\n\n"
-        "Ask only the question(s), one at a time. Be natural and conversational."
+        "If the chief complaint is abdominal pain or GI symptoms, prioritize red-flag differentiators like:\n"
+        "- fever/chills\n"
+        "- nausea/vomiting\n"
+        "- diarrhea/constipation\n"
+        "- melena (black tarry stools) or hematochezia (bright red blood)\n"
+        "- urinary symptoms (burning, frequency) when relevant\n\n"
+        "CRITICAL:\n"
+        "- Ask ONE question at a time (do NOT bundle multiple symptom groups into one question).\n"
+        "- Do NOT ask about whether this is new vs old/ongoing.\n"
+        "- Do NOT ask age/sex/demographics.\n"
+        "- Do NOT repeat OLD CARTS questions (onset, location, duration, character, aggravating/relieving, radiation, timing, severity).\n"
+        "Return ONLY the question(s). No explanations."
     )
     
     user_prompt = (
@@ -1673,26 +1849,45 @@ def ask_intelligent_followups(navigator, messages: List[Dict]):
         
         if followup_response and followup_response.strip():
             # Split into individual questions if multiple
-            questions = [q.strip() for q in followup_response.split('?') if q.strip()]
-            if questions:
-                # Add question mark if missing
-                first_question = questions[0]
-                if not first_question.endswith('?'):
-                    first_question += '?'
-                
-                print(f"🤖 Assistant: {first_question}")
-                messages.append({"role": "assistant", "content": first_question})
-                
-                # Wait for user response
+            raw_parts = [q.strip() for q in re.split(r"\?\s*", followup_response) if q.strip()]
+            # Add back '?' to each candidate
+            candidates = [(q + "?") if not q.endswith("?") else q for q in raw_parts]
+            # Filter out low-value / repetitive questions
+            candidates = [q for q in candidates if not is_bad_followup_question(q)]
+            if not candidates:
+                fb = fallback_followup(top_3)
+                candidates = fb if isinstance(fb, list) else [fb]
+
+            # Ask follow-ups one-by-one (separate questions).
+            try:
+                max_q = int(os.environ.get("FOLLOWUP_QUESTIONS", "3"))
+            except Exception:
+                max_q = 3
+            max_q = max(1, min(5, max_q))
+
+            for q in candidates[:max_q]:
+                q = (q or "").strip()
+                if not q:
+                    continue
+                if not q.endswith("?"):
+                    q = q.rstrip(".") + "?"
+                if is_bad_followup_question(q):
+                    continue
+
+                print(f"🤖 Assistant: {q}")
+                messages.append({"role": "assistant", "content": q})
+
                 user_followup = input("👤 You: ").strip()
-                if user_followup and user_followup.lower() not in ['quit', 'reset', 'rankings']:
+                if not user_followup:
+                    continue
+                if user_followup.lower() in ['quit', 'reset', 'rankings']:
+                    # Let the outer loop handle these commands on the next prompt.
                     messages.append({"role": "user", "content": user_followup})
-                    print(f"\n[Associated Symptom] Received answer - considering impact on differential")
-                    # Update scores based on associated symptom answer
-                    navigator.update_condition_scores_from_answer("associated_symptom", user_followup)
-                    navigator._update_rankings()
-                    navigator._update_condition_pools()
-                    navigator._print_rankings()
+                    return
+
+                messages.append({"role": "user", "content": user_followup})
+                print(f"\n[Associated Symptom] Received answer - considering impact on differential")
+                navigator.update_condition_scores_from_answer("associated_symptom", user_followup)
     except Exception as e:
         print(f"[Associated Symptom] ⚠️  Error asking associated symptoms: {e}")
 
@@ -1738,6 +1933,16 @@ def run_interactive_test(model, tokenizer, model_type):
     # OLD CARTS elements in order
     oldcarts_elements = ['onset', 'location', 'duration', 'character', 'aggravating', 'relieving', 'radiation', 'timing', 'severity']
     
+    def _is_simple_greeting(text: str) -> bool:
+        t = (text or "").lower().strip()
+        if not t:
+            return False
+        greetings = [
+            "hello", "hi", "hey", "hey there", "good morning", "good afternoon",
+            "good evening", "greetings", "how are you", "what's up", "whats up",
+        ]
+        return (t in greetings or any(t == g or t.startswith(g + " ") or t.startswith(g + "!") or t.startswith(g + ".") for g in greetings))
+
     print("👤 Start by describing your symptoms (e.g., 'I have chest pain' or 'I have abdominal pain')")
     print("   Type 'quit' to exit, 'reset' to start over, 'rankings' to see current rankings\n")
     
@@ -1769,7 +1974,20 @@ def run_interactive_test(model, tokenizer, model_type):
         
         if not user_input:
             continue
-        
+
+        # If the user greets mid-flow (e.g., during OLD CARTS), do NOT treat it as a clinical answer
+        # and do NOT add it to the model context (prevents "hello, today" concatenations).
+        if stage != "chief_complaint" and _is_simple_greeting(user_input):
+            last_q = ""
+            for m in reversed(messages):
+                if m.get("role") == "assistant" and (m.get("content") or "").strip():
+                    last_q = m["content"].strip()
+                    break
+            nudge = "No problem — " + (last_q if last_q else "please answer the last question so I can help.")
+            print(f"🤖 Assistant: {nudge}")
+            messages.append({"role": "assistant", "content": nudge})
+            continue
+
         # Add user message
         messages.append({"role": "user", "content": user_input})
         
@@ -1790,6 +2008,12 @@ def run_interactive_test(model, tokenizer, model_type):
                 greeting_response = "Hi there! How can I help you today? If you're experiencing any symptoms or have a medical concern, please let me know."
                 print(f"🤖 Assistant: {greeting_response}")
                 messages.append({"role": "assistant", "content": greeting_response})
+                # Remove the greeting user message from context to avoid polluting later prompts
+                try:
+                    if messages and len(messages) >= 2 and messages[-2].get("role") == "user":
+                        messages.pop(-2)
+                except Exception:
+                    pass
                 # Stay in chief_complaint stage, wait for actual medical complaint
                 continue
             
@@ -1811,6 +2035,12 @@ def run_interactive_test(model, tokenizer, model_type):
                 )
                 print(f"🤖 Assistant: {greeting_response}")
                 messages.append({"role": "assistant", "content": greeting_response})
+                # Remove the non-medical user message from context to keep clinical prompts clean
+                try:
+                    if messages and len(messages) >= 2 and messages[-2].get("role") == "user":
+                        messages.pop(-2)
+                except Exception:
+                    pass
                 # Stay in chief_complaint stage, wait for actual medical complaint
                 continue
             
@@ -1953,40 +2183,42 @@ def run_interactive_test(model, tokenizer, model_type):
                         del hpi[element]  # Remove if it was incorrectly stored
                     # Keep last_question_element so we can re-ask
                 # Check if this is a clarification answer for any pending element
+                handled_via_pending = False
                 pending_key = f"pending_{element}_clarification"
                 if hasattr(navigator, pending_key) and getattr(navigator, pending_key):
-                    # This is the clarification answer - combine with original
+                    # This is the clarification answer - combine with original, score ONCE, then proceed
                     original_answer = getattr(navigator, pending_key)
                     combined_answer = f"{original_answer}, {user_input}"
                     print(f"[Info] Combined {element}: '{combined_answer}' (original: '{original_answer}' + clarification: '{user_input}')")
                     hpi[element] = combined_answer
                     setattr(navigator, pending_key, None)  # Clear pending
-                    # Score with combined answer
                     navigator.update_condition_scores_from_answer(element, combined_answer)
                     last_question_element = None
-                    # Don't continue here - fall through to generate next question immediately
+                    last_question_type = None
+                    handled_via_pending = True
                 
-                # Use LLM to determine if clarification is needed for any OLD CARTS element
-                chief_complaint = navigator.conversation_context['pre_hpi'].get('chief_complaint', '')
-                if navigator.needs_clarification(element, user_input, chief_complaint):
-                    # Answer is incomplete/ambiguous - ask for clarification
-                    print(f"[Info] {element} answer is incomplete/ambiguous, asking for clarification")
-                    # Store original answer temporarily
-                    setattr(navigator, pending_key, user_input)
-                    # Ask clarifying question using LLM
-                    clarification = navigator.ask_clarification(element, user_input, chief_complaint, messages)
-                    print(f"🤖 Assistant: {clarification}")
-                    messages.append({"role": "assistant", "content": clarification})
-                    # Don't reset last_question_element - we'll use it when we get the clarified answer
-                    continue  # Skip to next iteration to wait for clarified answer
-                else:
-                    # Answer is specific enough, store it and score
-                    hpi[element] = user_input
-                    navigator.update_condition_scores_from_answer(element, user_input)
-                    last_question_element = None
-                    last_question_type = None  # Reset so question generation runs
-                    print(f"[Debug] Processed {element} answer, falling through to generate next question")
-                    # Don't continue here - fall through to generate next question immediately
+                if not handled_via_pending:
+                    # Use LLM to determine if clarification is needed for any OLD CARTS element
+                    chief_complaint = navigator.conversation_context['pre_hpi'].get('chief_complaint', '')
+                    if navigator.needs_clarification(element, user_input, chief_complaint):
+                        # Answer is incomplete/ambiguous - ask for clarification
+                        print(f"[Info] {element} answer is incomplete/ambiguous, asking for clarification")
+                        # Store original answer temporarily
+                        setattr(navigator, pending_key, user_input)
+                        # Ask clarifying question using LLM
+                        clarification = navigator.ask_clarification(element, user_input, chief_complaint, messages)
+                        print(f"🤖 Assistant: {clarification}")
+                        messages.append({"role": "assistant", "content": clarification})
+                        # Don't reset last_question_element - we'll use it when we get the clarified answer
+                        continue  # Wait for clarified answer
+                    else:
+                        # Answer is specific enough, store it and score
+                        hpi[element] = user_input
+                        navigator.update_condition_scores_from_answer(element, user_input)
+                        last_question_element = None
+                        last_question_type = None  # Reset so question generation runs
+                        print(f"[Debug] Processed {element} answer, falling through to generate next question")
+                        # fall through to generate next question immediately
             else:
                 # If we couldn't detect the element, but we asked a question, try to use tracked element
                 if last_question_element and last_question_element not in hpi:
@@ -2063,6 +2295,25 @@ def run_interactive_test(model, tokenizer, model_type):
             base_question = generate_context_aware_question(
                 navigator, next_element, chief_complaint, top_3_conditions, raw_cc
             )
+
+            # For some elements, prefer the base question directly to avoid the LLM:
+            # - turning it into a leading question (location/radiation)
+            # - accidentally repeating onset when we want timing
+            if next_element in ("location", "radiation", "timing"):
+                response = (base_question or "").strip()
+                if not response:
+                    if next_element == "location":
+                        response = f"Where exactly is {chief_complaint} located? For example, right lower, right upper, left lower, left upper, or mid abdomen?"
+                    elif next_element == "radiation":
+                        response = f"Does {chief_complaint} spread anywhere else? For example, to your back, shoulder, or groin?"
+                    else:  # timing
+                        response = f"Is {chief_complaint} constant or does it come and go? For example, constant or intermittent?"
+                if "?" not in response:
+                    response = response.rstrip(".") + "?"
+                last_question_type = "hpi"
+                print(f"🤖 Assistant: {response}")
+                messages.append({"role": "assistant", "content": response})
+                continue
             
             # Generate question using LLM
             hpi_prompt = (
@@ -2081,12 +2332,23 @@ def run_interactive_test(model, tokenizer, model_type):
             
             # Clean up response
             response = response.strip()
-            if 'age' in response.lower() and 'old' in response.lower() and next_element != 'age':
+            rl = response.lower()
+            # Guardrails: enforce "ask a question" and avoid demographic repeats / patient-role statements.
+            if ("?" not in response) or rl.startswith(("i'm ", "im ", "i am ")):
                 response = base_question
-            elif next_element == 'character' and ('character of' in response.lower() or 'the character' in response.lower()):
+            elif (("age" in rl) or ("years old" in rl) or ("how old" in rl)) and next_element != "age":
+                response = base_question
+            elif ("male" in rl and "female" in rl) and next_element not in ("sex", "gender"):
+                response = base_question
+            elif next_element == 'character' and ('character of' in rl or 'the character' in rl):
+                response = base_question
+            # Prevent "timing" from being asked like "onset"
+            elif next_element == "timing" and any(x in rl for x in ("when did", "when was", "start", "started", "began", "onset")):
                 response = base_question
             elif not response or len(response) < 10:
                 response = base_question
+            if response and "?" not in response:
+                response = response.rstrip(".") + "?"
             
             last_question_type = "hpi"
             print(f"🤖 Assistant: {response}")

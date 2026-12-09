@@ -171,6 +171,9 @@ class AdvancedMedicalNavigator:
         oldcarts_remaining: List[str] = field(default_factory=list)
         completed: bool = False
         last_field: Optional[str] = None
+        safety_questions_remaining: List[str] = field(default_factory=list)
+        safety_completed: bool = False
+        differential_followup_completed: bool = False
 
     # ----------- Lifecycle ----------------------------------------------------
 
@@ -257,6 +260,33 @@ class AdvancedMedicalNavigator:
 
         next_prompt = self._determine_next_question(session)
         if next_prompt:
+            # If next_prompt provides a concrete prompt, bypass the LLM.
+            # This is used for deterministic safety-screen questions and other non-LLM prompts.
+            if next_prompt.get("prompt"):
+                prompt_text = next_prompt["prompt"].strip()
+                if stream:
+                    def token_stream():
+                        words = prompt_text.split()
+                        for word in words:
+                            yield word + " "
+                        yield ""
+                    session.pending = next_prompt
+                    session.pending["prompt"] = prompt_text
+                    session.messages.append({"role": "assistant", "content": prompt_text})
+                    response_dict = self._wrap_response(session, "", metadata={
+                        'section': session.stage,
+                        'field': next_prompt.get('field'),
+                    })
+                    return response_dict, token_stream()
+                else:
+                    session.pending = next_prompt
+                    session.pending["prompt"] = prompt_text
+                    session.messages.append({"role": "assistant", "content": prompt_text})
+                    return self._wrap_response(session, prompt_text, metadata={
+                        'section': session.stage,
+                        'field': next_prompt.get('field'),
+                    })
+
             # STREAMING: For the final question, stream it token-by-token
             if stream:
                 # Generate question with streaming - returns a generator
@@ -394,10 +424,51 @@ class AdvancedMedicalNavigator:
     # ----------- Question selection ------------------------------------------
 
     def _determine_next_question(self, session: "MedicalSession") -> Optional[Dict[str, str]]:
+        # Safety screen (red flags) always takes priority once triggered.
+        if session.stage == "safety_screen":
+            if not session.safety_questions_remaining:
+                # Safety screen complete - proceed to HPI
+                session.safety_completed = True
+                session.stage = "hpi"
+            else:
+                q = session.safety_questions_remaining.pop(0)
+                return {
+                    "section": "pmh",
+                    "field": "red_flags",
+                    "prompt": q,
+                }
+
+        # Optional: one high-yield differentiator if the differential is still close.
+        if session.stage == "differential_followup":
+            if not session.differential_followup_completed and self._needs_differential_followup(session):
+                q = self._generate_differential_followup_question(session)
+                session.differential_followup_completed = True
+                return {
+                    "section": "pmh",
+                    "field": "differential_followup",
+                    "prompt": q,
+                }
+            # Done (or not needed) → allow summary generation
+            return None
+
         if session.stage in {"awaiting_sex", "pre_hpi"} and session.context['pre_hpi'].get('sex'):
             session.stage = "hpi"
             if not session.oldcarts_remaining:
                 session.oldcarts_remaining = self._ordered_oldcarts_elements(session)
+
+        # Trigger safety screen immediately after demographics, before OLD CARTS.
+        if session.stage == "hpi" and not session.safety_completed:
+            safety_questions = self._get_safety_questions(session)
+            if safety_questions:
+                if not session.safety_questions_remaining:
+                    session.safety_questions_remaining = safety_questions.copy()
+                session.stage = "safety_screen"
+                q = session.safety_questions_remaining.pop(0)
+                return {
+                    "section": "pmh",
+                    "field": "red_flags",
+                    "prompt": q,
+                }
 
         if session.stage == "awaiting_chronicity":
             if not session.context['pre_hpi'].get('chronicity'):
@@ -447,6 +518,118 @@ class AdvancedMedicalNavigator:
 
             return None
 
+    def _get_safety_questions(self, session: "MedicalSession") -> List[str]:
+        """
+        Deterministic red-flag safety screen questions for can't-miss conditions.
+        Keep this short and focused (1–2 questions) and avoid demographics/chronicity.
+        """
+        cc = (session.context.get("pre_hpi", {}).get("chief_complaint") or "").lower()
+        cats = session.context.get("matched_categories") or session.context.get("matched_categories", [])  # compat
+        if not isinstance(cats, list):
+            cats = []
+
+        questions: List[str] = []
+
+        is_chest_pain = ("chest" in cc and "pain" in cc) or ("cardiovascular" in cats) or ("respiratory" in cats)
+        is_sob = ("shortness of breath" in cc) or ("trouble breathing" in cc) or ("can't breathe" in cc) or ("respiratory" in cats)
+        is_abdominal_pain = ("abdominal" in cc and "pain" in cc) or ("stomach" in cc and "pain" in cc) or ("gastrointestinal" in cats)
+        is_headache = ("headache" in cc) or ("worst headache" in cc) or ("neurological" in cats)
+
+        if is_chest_pain:
+            questions.append(
+                "Are you having any trouble breathing, sweating, nausea/vomiting, or feeling like you might pass out?"
+            )
+            questions.append(
+                "Any coughing up blood, new leg swelling/pain, sudden severe tearing pain to your back, or new weakness/numbness or trouble speaking?"
+            )
+            return questions
+
+        if is_sob:
+            questions.append(
+                "Are you having severe trouble breathing at rest, chest pain, fainting, blue lips, or coughing up blood?"
+            )
+            return questions
+
+        if is_headache:
+            questions.append(
+                "Do you have a sudden worst headache of your life, new weakness/numbness, trouble speaking, confusion, or fainting?"
+            )
+            return questions
+
+        if is_abdominal_pain:
+            questions.append(
+                "Any vomiting blood, black or bloody stools, fainting, or severe worsening abdominal pain?"
+            )
+            questions.append(
+                "If applicable: is there any chance you could be pregnant, or are you having severe lower abdominal pain with dizziness/lightheadedness?"
+            )
+            return questions
+
+        return []
+
+    def _needs_differential_followup(self, session: "MedicalSession") -> bool:
+        rankings = session.condition_rankings or []
+        if len(rankings) < 2:
+            return False
+        leader_score = float(rankings[0][1])
+        runner_up = float(rankings[1][1])
+        return (leader_score - runner_up) < self.CLEAR_LEAD_MARGIN
+
+    def _generate_differential_followup_question(self, session: "MedicalSession") -> str:
+        """
+        Ask 1 high-yield differentiating question based on the current top diagnoses.
+        Must NOT repeat demographics/chronicity/OLD CARTS fields.
+        """
+        rankings = session.condition_rankings or []
+        top_3 = [name for name, _ in rankings[:3]]
+        cc = session.context.get("pre_hpi", {}).get("chief_complaint", "") or ""
+        context_summary = self._build_conversation_context(session)
+
+        # Deterministic fallback (if LLM unavailable or generates a bad question)
+        fallback = "Do you have a sour taste in your mouth, regurgitation, or trouble swallowing?"
+        if any("pulmonary embolism" in (c or "").lower() for c in top_3):
+            fallback = "Have you had any new leg swelling/pain, coughing up blood, or sudden shortness of breath?"
+        elif any("pericard" in (c or "").lower() for c in top_3):
+            fallback = "Is the pain worse with deep breaths or when lying flat, and better when sitting up or leaning forward?"
+        elif any("angina" in (c or "").lower() for c in top_3) or any("myocard" in (c or "").lower() for c in top_3):
+            fallback = "Is the pain worse with exertion and better with rest, and do you have sweating or nausea?"
+
+        if not self.llm_chat_fn:
+            return fallback
+
+        system_prompt = (
+            "You are a medical assistant. Ask ONE concise follow-up question that helps differentiate the top diagnoses.\n"
+            "CRITICAL:\n"
+            "- Do NOT ask about whether it is new vs old/ongoing.\n"
+            "- Do NOT ask age/sex/demographics.\n"
+            "- Do NOT repeat onset/location/duration/character/aggravating/relieving/radiation/timing/severity if already answered.\n"
+            "- Ask only one question. Output ONLY the question.\n"
+        )
+        user_prompt = (
+            f"Context:\n{context_summary}\n\n"
+            f"Chief complaint: {cc}\n"
+            f"Top diagnoses: {', '.join(top_3)}\n\n"
+            "Ask one differentiating follow-up question focused on associated symptoms or specific triggers/signs."
+        )
+
+        try:
+            resp = self.llm_chat_fn(
+                [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+                max_tokens=80,
+                temperature=0.2,
+            )
+            q = self._clean_llm_response(resp, fallback=fallback)
+            q_lower = q.lower()
+            # Filter out low-value / repetitive question types
+            banned = [
+                "new-onset", "new onset", "ongoing", "had before", "prior diagnosis",
+                "how old", "your age", "biological sex", "male or female",
+            ]
+            if any(b in q_lower for b in banned):
+                return fallback
+            return q
+        except Exception:
+            return fallback
     def _is_redundant_question(self, session: "MedicalSession", element: str) -> bool:
         """Check if asking about this element would be redundant - LLM handles this."""
         hpi = session.context.get('hpi', {})
@@ -474,7 +657,7 @@ class AdvancedMedicalNavigator:
         session.oldcarts_remaining = self._ordered_oldcarts_elements(session)
         
         if not session.oldcarts_remaining:
-            session.stage = "pmh"
+            session.stage = "differential_followup"
             return None
 
         element = None
@@ -507,7 +690,7 @@ class AdvancedMedicalNavigator:
             break
         
         if element is None:
-            session.stage = "pmh"
+            session.stage = "differential_followup"
             return None
         
         cc_subject = self._normalize_subject_for_questions(session.context['pre_hpi'].get('chief_complaint'))
@@ -626,21 +809,11 @@ class AdvancedMedicalNavigator:
                         metadata={'field': field, 'section': section, 'validation_error': True},
                     )
                 session.context['pre_hpi'][field] = normalized_value
+                # Defer next-question selection to _determine_next_question so we can
+                # run a red-flag safety screen (when applicable) before OLD CARTS.
                 session.stage = "hpi"
                 session.oldcarts_remaining = self._ordered_oldcarts_elements(session)
                 session.pending = None
-                next_prompt = self._next_oldcarts_question(session)
-                if next_prompt:
-                    session.pending = next_prompt
-                    session.messages.append({"role": "assistant", "content": next_prompt['prompt']})
-                    return self._wrap_response(
-                        session,
-                        next_prompt['prompt'],
-                        metadata={
-                            'section': next_prompt['section'],
-                            'field': next_prompt['field'],
-                        },
-                    )
                 return None
             else:
                 # For other pre_hpi fields (e.g., chronicity), store raw text and adjust stage
@@ -745,6 +918,28 @@ class AdvancedMedicalNavigator:
                 )
         
             return None
+
+        if section == 'pmh':
+            # Store safety-screen or follow-up answers. These can still inform scoring.
+            session.context.setdefault('pmh', {})
+            session.context['pmh'][field] = text
+            self._capture_debug(f"[PMH] ✅ Stored answer for {field}: {text}")
+            # Let LLM scoring incorporate these answers as additional context.
+            self._update_condition_scores_from_answer(session, field, text)
+            session.pending = None
+            return None
+
+    def _normalize_condition_key(self, name: str) -> str:
+        """
+        Normalize condition names for de-duplication.
+        This is intentionally conservative (a few known typos + punctuation/whitespace).
+        """
+        s = (name or "").strip().lower()
+        # Known common misspellings / variants
+        s = s.replace("pericardiitis", "pericarditis")
+        # Compact to alphanumerics for stable matching
+        s = re.sub(r"[^a-z0-9]+", "", s)
+        return s
 
     def _update_condition_scores_from_answer(self, session: "MedicalSession", element: str, answer: str) -> None:
         """Update condition scores based on answer - LLM evaluates ALL conditions and can add new ones."""
@@ -869,31 +1064,39 @@ class AdvancedMedicalNavigator:
                     if isinstance(score_changes, dict):
                         self._capture_debug(f"[Scoring] ✅ Successfully parsed JSON with {len(score_changes)} condition scores")
                         # Apply score changes to all conditions
+                        existing_norm = {
+                            self._normalize_condition_key(c): c for c in session.condition_scores.keys()
+                        }
                         updated_count = 0
                         significant_changes = []
                         for condition, change in score_changes.items():
-                            if condition in session.condition_scores:
-                                current_score = session.condition_scores[condition]
+                            canonical = condition
+                            norm = self._normalize_condition_key(condition)
+                            if norm in existing_norm:
+                                canonical = existing_norm[norm]
+                            if canonical in session.condition_scores:
+                                current_score = session.condition_scores[canonical]
                                 # Clamp change to reasonable range
                                 change_value = max(-0.3, min(0.3, float(change)))
                                 new_score = max(0.0, min(1.0, current_score + change_value))
-                                session.condition_scores[condition] = new_score
+                                session.condition_scores[canonical] = new_score
                                 updated_count += 1
                                 # Log significant changes
                                 if abs(change_value) >= 0.1:
                                     significant_changes.append(
-                                        f"{condition}: {current_score:.3f} → {new_score:.3f} ({change_value:+.3f})"
+                                        f"{canonical}: {current_score:.3f} → {new_score:.3f} ({change_value:+.3f})"
                                     )
                                     self._capture_debug(
-                                        f"[Scoring]   📈 {condition}: {current_score:.3f} → {new_score:.3f} ({change_value:+.3f})"
+                                        f"[Scoring]   📈 {canonical}: {current_score:.3f} → {new_score:.3f} ({change_value:+.3f})"
                                     )
                             else:
                                 # LLM suggested a new condition - add it at baseline and apply change
                                 change_value = max(-0.3, min(0.3, float(change)))
                                 new_score = max(0.0, min(1.0, 0.5 + change_value))
-                                session.condition_scores[condition] = new_score
+                                session.condition_scores[canonical] = new_score
+                                existing_norm[self._normalize_condition_key(canonical)] = canonical
                                 updated_count += 1
-                                self._capture_debug(f"[Scoring] 🆕 Added new condition: {condition} (initial score: {new_score:.3f})")
+                                self._capture_debug(f"[Scoring] 🆕 Added new condition: {canonical} (initial score: {new_score:.3f})")
                         
                         if updated_count > 0:
                             self._capture_debug(f"[Scoring] ✅ Updated {updated_count}/{len(session.condition_scores)} conditions based on {element} answer")
@@ -949,6 +1152,15 @@ class AdvancedMedicalNavigator:
             value = hpi.get(key)
             if value and value.strip():
                 parts.append(f"{label}: {value}")
+
+        # Include safety screen / follow-up answers (stored under pmh)
+        pmh = session.context.get('pmh', {}) or {}
+        red_flags = pmh.get('red_flags')
+        if red_flags and str(red_flags).strip():
+            parts.append(f"Red flags screen: {str(red_flags).strip()}")
+        diff_followup = pmh.get('differential_followup')
+        if diff_followup and str(diff_followup).strip():
+            parts.append(f"Differential follow-up: {str(diff_followup).strip()}")
         
         if not parts:
             return "No information collected yet."
@@ -1639,6 +1851,13 @@ Ask only one question about {field}."""
                     hpi_items.append(f"Associated symptoms: {value}")
         
         hpi_summary = ", ".join(hpi_items) if hpi_items else "Not collected"
+
+        # Include safety screen / follow-up answers if present
+        pmh = session.context.get('pmh', {}) or {}
+        red_flags = pmh.get('red_flags')
+        red_flags_summary = str(red_flags).strip() if red_flags and str(red_flags).strip() else ""
+        diff_followup = pmh.get('differential_followup')
+        diff_followup_summary = str(diff_followup).strip() if diff_followup and str(diff_followup).strip() else ""
         
         user_prompt = (
             f"Create a clinical summary with the following information:\n\n"
@@ -1647,6 +1866,8 @@ Ask only one question about {field}."""
             f"Age: {pre.get('age', 'Unknown')}\n"
             f"Biological sex: {pre.get('sex', 'Unknown')}\n"
             f"History of present illness (OLD CARTS findings): {hpi_summary}\n"
+            f"Red flags screen: {red_flags_summary}\n"
+            f"Differential follow-up: {diff_followup_summary}\n"
             f"Top differential diagnoses: {ranking_text}\n\n"
             f"Format as clear bullet points following the required format. "
             f"Group OLD CARTS findings under 'History of present illness' - do NOT list each finding as a separate bullet starting with 'OLD CARTS:'."
@@ -1669,6 +1890,13 @@ Ask only one question about {field}."""
         if not text:
             return fallback
         cleaned = text.strip()
+
+        # Strip ANSI escape sequences / control characters (prevents garbled output like "i[")
+        # - CSI sequences: ESC [ ... command
+        cleaned = cleaned.replace("\u001b", "\x1b")
+        cleaned = re.sub(r"\x1B\[[0-?]*[ -/]*[@-~]", "", cleaned)
+        # - Other ASCII control chars (keep \n for later processing)
+        cleaned = re.sub(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", "", cleaned)
         
         # Remove markdown code blocks
         if cleaned.startswith('```'):
@@ -2219,10 +2447,18 @@ If not appropriate, provide a brief reason."""
                         additional = parsed['additional_conditions']
                         if isinstance(additional, list) and additional:
                             # Add new conditions at baseline
+                            existing_norm = {
+                                self._normalize_condition_key(c): c for c in session.condition_scores.keys()
+                            }
                             added_count = 0
                             for cond in additional:
-                                if cond not in session.condition_scores:
+                                canonical = cond
+                                norm = self._normalize_condition_key(cond)
+                                if norm in existing_norm:
+                                    continue
+                                if canonical not in session.condition_scores:
                                     session.condition_scores[cond] = 0.5
+                                    existing_norm[self._normalize_condition_key(canonical)] = canonical
                                     added_count += 1
                                     self._capture_debug(f"[Pool] 🆕 LLM suggested additional condition: {cond}")
                             if added_count > 0:

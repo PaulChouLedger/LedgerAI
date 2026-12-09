@@ -73,7 +73,7 @@ from transformers import TrainingArguments
 #
 # Note: This script uses Unsloth 4-bit loading + LoRA (QLoRA-style).
 # If you switch to a different base model, prefer an Unsloth *-bnb-4bit* checkpoint.
-MODEL_NAME = "unsloth/Qwen2.5-14B-Instruct-bnb-4bit"
+MODEL_NAME = "unsloth/Qwen2.5-7B-Instruct-bnb-4bit"
 
 # Dataset Priority (highest to lowest):
 # 1. medical_sft_dataset_complex.json - LATEST & MOST ADVANCED
@@ -537,7 +537,6 @@ training_args = TrainingArguments(
     report_to="none",  # Disable Weights & Biases logging
     # Medical-specific optimizations
     max_steps=-1,  # Use epochs instead
-    save_safetensors=True,
 )
 
 trainer = SFTTrainer(
