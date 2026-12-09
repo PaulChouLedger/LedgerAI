@@ -952,8 +952,7 @@ def test_model_names_are_the_ones_the_app_loads():
     assert constant("aura/voice/llm_engine.py", r'^LLM_MODEL_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_FILE")}
     assert setting("LLM_MODEL_URL").endswith("/" + setting("LLM_MODEL_FILE"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_SHA256"))
-    assert constant("aura/voice/whisper_engine.py",
-                    r'^MODEL_NAME\s*=\s*os\.environ\.get\(\s*"WHISPER_MODEL",\s*"([^"]+)"') == {setting("WHISPER_MODEL")}
+    assert constant("aura/voice/whisper_engine.py", r'^MODEL_NAME\s*=\s*"([^"]+)"') == {setting("WHISPER_MODEL")}
     for path in ("rag/cpu_faiss_auto_ingest.py", "rag/rag_client.py"):
         assert constant(path, r'''SentenceTransformer\(\s*['"]([^'"]+)['"]|self\.model_name\s*=\s*['"]([^'"]+)['"]''') \
             <= {(setting("EMBEDDING_MODEL"), ""), ("", setting("EMBEDDING_MODEL"))}, path

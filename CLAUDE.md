@@ -130,10 +130,9 @@ The entry point is `aura/aura.py`. It orchestrates:
 ### Settings Priority
 
 1. `data/app_settings.json` (GUI selections, persisted by `state.py`)
-2. Environment variables, including a `.env` file in the repo root if there is one (loaded by `voice/speaker.py`)
-3. Constants at the top of the module that uses them, and the defaults in `core/state.py`
+2. Constants at the top of the module that uses them, and the defaults in `core/state.py`
 
-Tunable values are constants at the top of the file that uses them (`aura/voice/llm_engine.py` for the LLM, `aura/voice/whisper_engine.py` for Whisper, `aura/core/config.py` for the rest). Environment variables are for API keys only.
+Tunable values are constants at the top of the file that uses them (`aura/voice/llm_engine.py` for the LLM, `aura/voice/whisper_engine.py` for Whisper, `aura/core/config.py` for the rest). **No setting is read from an environment variable.** Environment variables are for API keys only, and the app reads none at present; `tests/aura/test_no_env_settings.py` fails if device code reads one that is not listed there. The systemd units and the boot script export only what the system and libraries need (display, paths, thread counts).
 
 ### Audio Pipeline
 
@@ -162,7 +161,7 @@ Mac AuraConnect app
 
 ## Configuration Files
 
-- `.env` — for API keys only. The app reads none at present, so the file is not needed.
+- `.env` — for API keys only. The app reads none at present and nothing loads the file, so it is not needed.
 - `data/app_settings.json` — Runtime settings (TTS engine, wake word on/off)
 
 ## Key Conventions

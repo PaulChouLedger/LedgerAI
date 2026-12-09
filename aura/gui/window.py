@@ -20,7 +20,7 @@ from PyQt5.QtCore import Qt, QTimer, QPointF
 from PyQt5.QtGui import QBrush, QColor, QFont, QPainter, QRadialGradient
 
 from core.bus import bus
-from core.config import SCREEN_W, SCREEN_H, FIXED_ROTATION_DEG
+from core.config import SCREEN_W, SCREEN_H, FIXED_ROTATION_DEG, DISPLAY_DIAM_MM
 from gui.animations import LoopParams
 from gui.complications import registry
 from gui.complications.domains.base_domain import BaseDomainComplication
@@ -63,7 +63,6 @@ class AuraWindow(QWidget):
 
     # Tuning
     PERIM_MARGIN_FRAC = 0.075
-    DISPLAY_DIAM_MM = 70.0
 
     def __init__(self, parent=None, boot_mode: bool = False):
         super().__init__(parent)
@@ -843,7 +842,7 @@ class AuraWindow(QWidget):
         outer_margin = perim_margin * 0.35
         max_radius = comp_size * 0.5
         rim_r = (mind * 0.5) - perim_margin - outer_margin - max_radius
-        px_per_mm = mind / max(1.0, self.DISPLAY_DIAM_MM)
+        px_per_mm = mind / DISPLAY_DIAM_MM
         rim_r += 3.0 * px_per_mm
         # Push 30% closer to perimeter edge
         gap_to_edge = (mind * 0.5) - rim_r

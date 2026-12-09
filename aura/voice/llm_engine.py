@@ -429,10 +429,7 @@ class LLMEngine:
         try:
             from llama_cpp import Llama
 
-            # Resolve model path
-            model_path = os.environ.get("SIMPLE_MODEL_PATH", "")
-            if not model_path or not os.path.isfile(model_path):
-                model_path = str(MODELS_DIR / LLM_MODEL_FILE)
+            model_path = str(MODELS_DIR / LLM_MODEL_FILE)
             # Check app_settings for override
             try:
                 import json

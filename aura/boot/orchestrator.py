@@ -200,9 +200,6 @@ class BootOrchestrator:
     # Music
     # ------------------------------------------------------------------
 
-    # Music tempo (1.0 = normal speed; set via env var if needed)
-    MUSIC_TEMPO = float(os.environ.get("AURA_BOOT_MUSIC_TEMPO", "1.0"))
-
     def _start_music(self) -> None:
         from core.config import ALSA_PLAYBACK_DEVICE
         path = str(BOOT_MUSIC_PATH)
@@ -212,12 +209,9 @@ class BootOrchestrator:
         try:
             if shutil.which("ffmpeg") and shutil.which("aplay"):
                 # Decode MP3 with ffmpeg, pipe raw PCM to aplay on the ALSA device
-                tempo = self.MUSIC_TEMPO
-                ff_cmd = ["ffmpeg", "-i", path, "-loglevel", "quiet"]
-                if tempo != 1.0:
-                    ff_cmd += ["-af", f"atempo={tempo}"]
-                ff_cmd += ["-f", "s16le", "-acodec", "pcm_s16le",
-                           "-ac", "2", "-ar", "48000", "-"]
+                ff_cmd = ["ffmpeg", "-i", path, "-loglevel", "quiet",
+                          "-f", "s16le", "-acodec", "pcm_s16le",
+                          "-ac", "2", "-ar", "48000", "-"]
                 aplay_cmd = ["aplay", "-D", ALSA_PLAYBACK_DEVICE,
                              "-f", "S16_LE", "-c", "2", "-r", "48000", "-q"]
                 ff_proc = subprocess.Popen(
@@ -229,8 +223,7 @@ class BootOrchestrator:
                 )
                 ff_proc.stdout.close()  # allow SIGPIPE
                 self._music_ff_proc = ff_proc
-                tempo_info = f" (tempo={self.MUSIC_TEMPO}x)" if tempo != 1.0 else ""
-                print(f"[boot] Music started: ffmpeg|aplay{tempo_info} → {ALSA_PLAYBACK_DEVICE}")
+                print(f"[boot] Music started: ffmpeg|aplay → {ALSA_PLAYBACK_DEVICE}")
                 return
             elif shutil.which("aplay"):
                 cmd = ["aplay", "-D", ALSA_PLAYBACK_DEVICE, path]
@@ -240,8 +233,7 @@ class BootOrchestrator:
             self._music_proc = subprocess.Popen(
                 cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
-            tempo_info = f" (tempo={self.MUSIC_TEMPO}x)" if shutil.which("ffplay") else ""
-            print(f"[boot] Music started: {cmd[0]}{tempo_info} {path}")
+            print(f"[boot] Music started: {cmd[0]} {path}")
             # Give PulseAudio a moment to register the stream, then cache sink-input
             time.sleep(0.5)
             self._music_sink_input = self._find_music_sink_input()

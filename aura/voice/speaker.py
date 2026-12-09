@@ -16,8 +16,8 @@ from __future__ import annotations
 import glob as _glob
 import os
 
-# Must be set before any coqui/TTS imports to avoid interactive prompts
-os.environ["COQUI_TOS_AGREED"] = "1"
+# Read by torch when it is imported: torch.load then accepts checkpoints
+# that are full pickles.
 os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 
 import queue

@@ -34,9 +34,6 @@ Environment="XDG_RUNTIME_DIR=/run/user/@AURA_UID@"
 Environment="XAUTHORITY=/run/user/@AURA_UID@/.Xauthority"
 Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@AURA_UID@/bus"
 
-# Watch face color scheme (ferrari = red, rafael = blue)
-Environment="AURA_COLOR_SCHEME=ferrari"
-
 ExecStart=@AURA_REPO_DIR@/boot/start_aura.sh
 
 # Kill entire process group — catches backgrounded LLM + unclutter.

@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
+from core.config import DISPLAY_DIAM_MM
 from gui.renderer import clamp
 
 
@@ -278,7 +279,7 @@ def hit_complication(
     outer_margin = perim_margin * 0.35
     max_radius = comp_size * 0.5
     rim_r = (mind * 0.5) - perim_margin - outer_margin - max_radius
-    px_per_mm = mind / max(1.0, 70.0)
+    px_per_mm = mind / DISPLAY_DIAM_MM
     rim_r += 3.0 * px_per_mm
     # Push 30% closer to perimeter edge (must match window._perimeter_geometry)
     gap_to_edge = (mind * 0.5) - rim_r
@@ -324,7 +325,7 @@ def hit_domain_glyph(
     outer_margin = perim_margin * 0.35
     max_radius = comp_size * 0.5
     rim_r = (mind * 0.5) - perim_margin - outer_margin - max_radius
-    px_per_mm = mind / max(1.0, 70.0)
+    px_per_mm = mind / DISPLAY_DIAM_MM
     rim_r += 3.0 * px_per_mm
     # Push 30% closer to perimeter edge (must match window._perimeter_geometry)
     gap_to_edge = (mind * 0.5) - rim_r

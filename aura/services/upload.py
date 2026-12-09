@@ -18,7 +18,7 @@ from pathlib import Path
 from core.config import WORKSPACE_ROOT
 
 INPUT_DIR = WORKSPACE_ROOT / "data" / "input"
-PORT = int(os.environ.get("AURA_UPLOAD_PORT", "8080"))
+PORT = 8080
 
 _UPLOAD_HTML = """\
 <!DOCTYPE html>

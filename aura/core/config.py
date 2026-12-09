@@ -9,7 +9,6 @@ speech thresholds in voice/listener.py).
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -26,31 +25,29 @@ SETTINGS_FILE  = DATA_DIR / "app_settings.json"
 # ---------------------------------------------------------------------------
 SCREEN_W = 1080
 SCREEN_H = 1080
-DISPLAY_DIAM_MM = float(os.environ.get("AURA_DISPLAY_DIAM_MM", "70.0"))
+DISPLAY_DIAM_MM = 70.0     # diameter of the round panel
 
 # ---------------------------------------------------------------------------
 # Audio / microphone
 # ---------------------------------------------------------------------------
 # ALSA output device — bypass PipeWire/PulseAudio, play directly to hardware.
 # "plughw:" handles sample-rate and channel conversion automatically.
-ALSA_PLAYBACK_DEVICE = os.environ.get(
-    "AURA_ALSA_DEVICE", "plughw:CARD=UACDemoV10,DEV=0"
-)
+ALSA_PLAYBACK_DEVICE = "plughw:CARD=UACDemoV10,DEV=0"
 SAMPLE_RATE      = 16000
-MIC_GAIN         = float(os.environ.get("AURA_MIC_GAIN", "3.0"))  # digital gain on captured audio (XVF3800 AGC handles most amplification)
+MIC_GAIN         = 3.0    # digital gain on captured audio (XVF3800 AGC handles most amplification)
 
 # ---------------------------------------------------------------------------
 # TTS
 # ---------------------------------------------------------------------------
-TTS_VOLUME   = float(os.environ.get("TTS_VOLUME", "0.75"))   # ALSA volume (0.75 = 75%)
-TTS_GAIN     = float(os.environ.get("TTS_GAIN", "4.7"))     # digital gain applied to audio before playback
+TTS_VOLUME   = 0.75   # ALSA volume (0.75 = 75%)
+TTS_GAIN     = 4.7    # digital gain applied to audio before playback
 
 # Piper TTS (VITS-based, ~63MB ONNX, <1s synthesis on CPU)
 PIPER_MODEL_PATH   = WORKSPACE_ROOT / "voices" / "aura_olga_29999.onnx"
 PIPER_SAMPLE_RATE  = 22050
-PIPER_LENGTH_SCALE = float(os.environ.get("AURA_PIPER_LENGTH_SCALE", "1.20"))
-PIPER_NOISE_SCALE  = float(os.environ.get("AURA_PIPER_NOISE_SCALE", "0.85"))
-PIPER_NOISE_W      = float(os.environ.get("AURA_PIPER_NOISE_W", "0.9"))
+PIPER_LENGTH_SCALE = 1.20
+PIPER_NOISE_SCALE  = 0.85
+PIPER_NOISE_W      = 0.9
 
 # ---------------------------------------------------------------------------
 # Wake word
@@ -199,7 +196,8 @@ COLOR_SCHEMES = {
     },
 }
 
-DEFAULT_COLOR_SCHEME = os.environ.get("AURA_COLOR_SCHEME", "rafael")
+# Used until a scheme is chosen on the device (saved in app_settings.json).
+DEFAULT_COLOR_SCHEME = "ferrari"
 
 # ---------------------------------------------------------------------------
 # Dock defaults  (Topics Center is always available; these are the initial
@@ -211,15 +209,15 @@ MAX_DOCK_SLOTS = 3      # 3 complications + 3 domain glyphs interspersed
 # ---------------------------------------------------------------------------
 # Boot / Falcon animation
 # ---------------------------------------------------------------------------
-FIXED_ROTATION_DEG = float(os.environ.get("AURA_ROTATION_DEG", "-130.0"))
+FIXED_ROTATION_DEG = -130.0    # how far the panel is turned in its housing
 BOOT_MUSIC_PATH    = ASSETS_DIR / "AuraIntro.mp3"
 BOOT_PROMPTS_DIR   = ASSETS_DIR / "boot_prompts"
 VOICE_PROFILES_DIR = DATA_DIR / "voice_profiles"
 
 # Timing
-BOOT_TOTAL_S       = float(os.environ.get("AURA_BOOT_TOTAL_S", "120.0"))
-BOOT_SERVICE_TIMEOUT_S = float(os.environ.get("AURA_BOOT_SVC_TIMEOUT", "60.0"))
-BOOT_MIC_TIMEOUT_S = float(os.environ.get("AURA_BOOT_MIC_TIMEOUT", "45.0"))
+BOOT_TOTAL_S       = 120.0
+BOOT_SERVICE_TIMEOUT_S = 60.0
+BOOT_MIC_TIMEOUT_S = 45.0
 
 # Capture
 BOOT_CAPTURE_MAX_S      = 5.0      # max seconds for a single voice capture

@@ -19,9 +19,7 @@ from core.gpu import gpu_lock
 
 # ── Config ──
 
-MODEL_NAME = os.environ.get(
-    "WHISPER_MODEL", "distil-whisper/distil-large-v3.5-ct2"
-)
+MODEL_NAME = "distil-whisper/distil-large-v3.5-ct2"
 BEAM_SIZE = 1           # greedy — fastest for short conversational utterances
 TEMPERATURE = 0.0
 PATIENCE = 1.0

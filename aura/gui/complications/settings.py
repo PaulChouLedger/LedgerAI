@@ -9,7 +9,6 @@ and a MODE aperture window.
 from __future__ import annotations
 
 import math
-import os
 import time
 from typing import TYPE_CHECKING
 
@@ -28,6 +27,10 @@ from gui.complications.base import BaseComplication
 from gui.renderer import clamp
 from gui.auraconnect_page import draw_auraconnect_page, handle_auraconnect_tap
 from gui.wifi_page import WifiPageState, draw_wifi_page, handle_wifi_tap
+
+# Shown on the Profile page. Placeholders: nothing on the device sets them yet.
+OWNER_NAME = "Paul"
+OWNER_PHONE = "+1 917 555 0137"
 
 # The Settings menu: (label on the ring, page it opens). The labels are spaced
 # evenly around the ring, the first one at MENU_START_DEG. draw_overlay draws
@@ -55,8 +58,8 @@ class SettingsComplication(BaseComplication):
 
     def __init__(self, bus):
         super().__init__(bus)
-        self.owner_name = os.environ.get("AURA_OWNER_NAME", "Paul")
-        self.owner_phone = os.environ.get("AURA_OWNER_PHONE", "+1 917 555 0137")
+        self.owner_name = OWNER_NAME
+        self.owner_phone = OWNER_PHONE
         self.emergency_enabled = True
         self._cfg_heat = 0.35
         self._net_flux = 0.25
