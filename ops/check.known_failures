@@ -3,10 +3,6 @@
 # without failing, and fails if a listed file starts passing so this list
 # cannot go stale. Fix or delete a file, then remove its line.
 
-# Broken duplicates of shared/rag/. The LLM server imports shared/rag/ instead.
-containers/llm/rag/cpu_faiss_auto_ingest.py
-containers/llm/rag/rag_client.py
-
 # A Colab notebook cell saved as .py; not valid Python outside a notebook.
 data/wake_word_training/TTS_SAMPLE_UPLOAD_CELL.py
 
