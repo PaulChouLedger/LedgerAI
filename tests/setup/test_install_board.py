@@ -86,7 +86,9 @@ case "$*" in
 esac
 exit 0
 """,
+    # `sudo -n -l` lists the account's rules; it changes nothing, so it is not logged.
     "sudo": """
+if [ "$*" = "-n -l" ]; then cat "$FAKE_SUDOERS" 2>/dev/null; exit 0; fi
 echo "sudo $*" >> "$FAKE_STATE/calls.log"
 if [ -e "$FAKE_STATE/sudo_refuses" ]; then echo "sudo: 3 incorrect password attempts" >&2; exit 1; fi
 while [[ "${1:-}" == *=* ]]; do export "$1"; shift; done
@@ -111,6 +113,10 @@ printf 'install ok installed'
 """,
     "usermod": """
 echo "usermod $*" >> "$FAKE_STATE/calls.log"
+""",
+    # polkit says yes once the rule file is there.
+    "pkcheck": """
+[ -e "$FAKE_POLKIT_FILE" ]
 """,
     # Checks the rule for real when the machine has visudo.
     "visudo": """
@@ -190,6 +196,8 @@ class Board:
         self.venv = self.home / "aura-env"
         self.units_dir = self.etc / "systemd"
         self.sudoers = self.etc / "sudoers.d" / "ledgerai-ops"
+        self.polkit = self.etc / "polkit-1" / "localauthority" / "50-local.d" / "50-ledgerai-network.pkla"
+        self.gdm = self.etc / "gdm3" / "custom.conf"
         self.lib_dir = self.etc / "lib"
         self.library = self.lib_dir / self.library_name
         self.model = self.repo / "containers" / "llm" / "models" / setting("LLM_MODEL_FILE")
@@ -207,6 +215,8 @@ class Board:
             CUDA_DIR="{self.etc}/cuda"
             SYSTEMD_DIR="{self.units_dir}"
             SUDOERS_FILE="{self.sudoers}"
+            POLKIT_FILE="{self.polkit}"
+            GDM_CONFIG="{self.gdm}"
             NATIVE_LIB_DIR="{self.lib_dir}"
             CTRANSLATE2_LIB_SHA256="{hashlib.sha256(self.tarball).hexdigest()}"
             MIN_FREE_GB=0
@@ -218,6 +228,8 @@ class Board:
             "HOME": str(self.home),
             "FAKE_STATE": str(self.state),
             "FAKE_BIN": str(self.bin),
+            "FAKE_SUDOERS": str(self.sudoers),
+            "FAKE_POLKIT_FILE": str(self.polkit),
         }
         return subprocess.run(["bash", "-c", program, "install_board.sh", *args],
                               env=env, capture_output=True, text=True, timeout=120)
@@ -492,26 +504,92 @@ def test_bad_arguments_exit_64_and_change_nothing(board, args):
 
 # --- The sudo rule ---------------------------------------------------------------
 
-def test_sudo_rule_allows_exactly_what_deploy_runs(board):
+def granted_commands(rule: str) -> list[str]:
+    """Every command the sudo rule file lets the account run without a password."""
+    commands = []
+    for line in rule.splitlines():
+        if line.startswith("#") or not line.strip():
+            continue
+        account, granted = line.split(" ALL=(root) NOPASSWD: ")
+        assert account == getpass.getuser()
+        commands += granted.split(", ")
+    return commands
+
+
+def test_sudo_rule_allows_exactly_what_deploy_and_the_app_run(board):
     assert board.run("--stage", "system").returncode == 0
     rule = board.sudoers.read_text()
     systemctl = board.bin / "systemctl"       # where `command -v systemctl` points on the stand-in
-    assert f"{getpass.getuser()} ALL=(root) NOPASSWD: " in rule
     # ops/deploy.sh --restart runs `sudo -n systemctl restart <unit>` for each unit in ops/jetson.conf.
     conf = (REPO / "ops" / "jetson.conf").read_text()
     units = re.search(r'^JETSON_UNITS="([^"]+)"', conf, re.M).group(1).split()
     assert "sudo -n systemctl restart '$unit'" in (REPO / "ops" / "deploy.sh").read_text()
-    for unit in units:
-        assert f"{systemctl} restart {unit}" in rule
-    # Nothing wider than start, stop and restart of those units.
-    commands = rule.split("NOPASSWD: ")[1].strip().split(", ")
-    assert sorted(commands) == sorted(f"{systemctl} {action} {unit}"
-                                      for unit in units for action in ("restart", "stop", "start"))
-    assert "ALL" not in rule.split("NOPASSWD: ")[1]
+    # Nothing wider than start, stop and restart of those units, and what the app runs itself.
+    expected = [f"{systemctl} {action} {unit}" for unit in units for action in ("restart", "stop", "start")]
+    expected += [f"{systemctl} {arguments}" for arguments in app_sudo_commands()["systemctl"]]
+    assert sorted(granted_commands(rule)) == sorted(expected)
+    assert f"{systemctl} poweroff" in granted_commands(rule)
+    assert not any(command == "ALL" or command.endswith(" *") for command in granted_commands(rule))
 
     if Path("/usr/sbin/visudo").exists():
         checked = subprocess.run(["/usr/sbin/visudo", "-cf", str(board.sudoers)], capture_output=True, text=True)
         assert checked.returncode == 0, checked.stdout + checked.stderr
+
+
+# Commands the app runs through sudo that the install script does not grant
+# yet, with the reason. An entry the app stops running fails the test below.
+SUDO_NOT_GRANTED = {
+    # Bluetooth file transfer; waits for the USB adapter's driver to be sorted out on the board.
+    "btmgmt": "aura/ble_server.py",
+    # Only reached from the update checker, which is switched off (OTA_UPDATER_ENABLED).
+    "systemctl restart tailscaled": "aura/core/updater.py",
+}
+
+
+def sudo_calls_in_the_app() -> dict[str, set[str]]:
+    """Every `["sudo", ...]` command line in the app, with the files that run it."""
+    found: dict[str, set[str]] = {}
+    for path in sorted((REPO / "aura").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.List) or not node.elts:
+                continue
+            first = node.elts[0]
+            if isinstance(first, ast.Constant) and first.value == "sudo":
+                words = [e.value for e in node.elts[1:] if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+                found.setdefault(" ".join(words), set()).add(str(path.relative_to(REPO)))
+    return found
+
+
+def app_sudo_commands() -> dict[str, list[str]]:
+    """What the install script grants the app, by program."""
+    return {"systemctl": setting("APP_SYSTEMCTL_COMMANDS").split()}
+
+
+def test_every_command_the_app_runs_through_sudo_is_granted_or_listed():
+    granted = {f"systemctl {arguments}" for arguments in app_sudo_commands()["systemctl"]}
+    calls = sudo_calls_in_the_app()
+    assert "systemctl poweroff" in calls, "aura.py no longer powers off through sudo; update this test"
+    unexplained = [command for command in calls
+                   if command not in granted
+                   and not any(command == known or command.startswith(known + " ") for known in SUDO_NOT_GRANTED)]
+    assert unexplained == []
+    # Nothing is granted that the app does not run, and no listed exception has gone away.
+    assert granted <= set(calls)
+    for known in SUDO_NOT_GRANTED:
+        assert any(command == known or command.startswith(known + " ") for command in calls), known
+
+
+def test_polkit_rule_lets_this_account_change_network_settings(board):
+    assert board.run("--stage", "system").returncode == 0
+    rule = board.polkit.read_text()
+    assert f"Identity=unix-user:{getpass.getuser()}\n" in rule
+    assert "Action=org.freedesktop.NetworkManager.*\n" in rule
+    # The app runs as a systemd unit, which polkit counts as neither active nor local.
+    assert "ResultAny=yes\n" in rule
+    # The action the check asks polkit about is one the rule covers.
+    assert setting("POLKIT_CHECK_ACTION").startswith(setting("POLKIT_ACTIONS").rstrip("*"))
+    # The Wi-Fi page uses nmcli and nothing that needs more than NetworkManager.
+    assert '["nmcli"' in (REPO / "aura" / "gui" / "wifi_page.py").read_text()
 
 
 def test_account_is_added_only_to_groups_that_exist(board):
@@ -529,7 +607,9 @@ def test_check_on_a_new_board_lists_what_is_missing_and_changes_nothing(board):
     assert result.returncode == 1
     for line in ("MISSING  python3-pyqt5", f"MISSING  {board.library} (Whisper's GPU library)",
                  "MISSING  no Python environment",
-                 "MISSING  aura4.service is not installed", "MISSING  aura-ingest.service is not installed"):
+                 "MISSING  aura4.service is not installed", "MISSING  aura-ingest.service is not installed",
+                 "MISSING  systemctl poweroff without a password",
+                 "MISSING  changing network settings (the Wi-Fi page)"):
         assert line in result.stdout
     assert "Something is missing" in result.stdout
     assert board.changes() == []
@@ -558,6 +638,33 @@ def test_check_after_install_passes_and_notices_later_damage(board):
 
     assert board.run("--stage", "units").returncode == 0
     assert board.run("--check").returncode == 0
+
+    # The polkit rule is removed, or the sudo rule is one written before the app's own commands were added.
+    board.polkit.unlink()
+    result = board.run("--check")
+    assert result.returncode == 1 and "MISSING  changing network settings (the Wi-Fi page)" in result.stdout
+    board.sudoers.write_text("\n".join(line for line in board.sudoers.read_text().splitlines()
+                                        if "poweroff" not in line) + "\n")
+    result = board.run("--check")
+    assert result.returncode == 1 and "MISSING  systemctl poweroff without a password" in result.stdout
+
+    assert board.run("--stage", "system").returncode == 0
+    assert board.run("--check").returncode == 0
+
+
+def test_check_warns_until_the_account_is_logged_in_at_boot(board):
+    assert board.run().returncode == 0
+    warning = f"warn     {board.gdm} does not log {getpass.getuser()} in at boot"
+    assert warning in board.run("--check").stdout
+
+    board.gdm.parent.mkdir(parents=True)
+    board.gdm.write_text("[daemon]\nAutomaticLoginEnable = true\nAutomaticLogin = someone-else\n")
+    assert warning in board.run("--check").stdout
+
+    board.gdm.write_text(f"[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin={getpass.getuser()}\n")
+    result = board.run("--check")
+    assert result.returncode == 0 and warning not in result.stdout
+    assert f"ok       {getpass.getuser()} is logged in to the desktop at boot" in result.stdout
 
 
 # --- Unit files --------------------------------------------------------------------

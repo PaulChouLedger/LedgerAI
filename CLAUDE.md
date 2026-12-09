@@ -57,7 +57,7 @@ ssh -t jetson LedgerAI/setup/install_board.sh --check    # change nothing; repor
 ssh -t jetson LedgerAI/setup/install_board.sh --stage python   # repeat one stage: system, python, models or units
 ```
 
-It needs JetPack 6.1 or 6.2 with the JetPack components (CUDA 12.6) and refuses anything else. What it installs is listed in three places, and `tests/setup/` fails if they disagree with the code:
+It needs JetPack 6.1 or 6.2 with the JetPack components (CUDA 12.6) and refuses anything else. Besides the packages, models and units it installs two permissions the app needs: a sudo rule for `systemctl poweroff` (shutdown by voice) and a polkit rule for NetworkManager (the Wi-Fi page). What it does not set up yet is listed in the `jetson-setup` skill under "Not covered by the install script". What it installs is listed in three places, and `tests/setup/` fails if they disagree with the code:
 
 - the settings at the top of `setup/install_board.sh`: apt packages; the packages that must not come from PyPI, at fixed versions (`llama-cpp-python`, `onnxruntime-gpu` and `ctranslate2` from NVIDIA's Jetson index because PyPI's builds are CPU-only; `torch` as the CPU build from PyTorch's index because the app uses it on the CPU only); Whisper's GPU library `libctranslate2.so`, which the Jetson `ctranslate2` package needs and does not contain; the model names and the LLM file's checksum;
 - `setup/requirements-board.txt`: everything that comes from PyPI;

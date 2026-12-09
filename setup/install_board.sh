@@ -83,7 +83,7 @@ APT_PACKAGES="
     python3-venv python3-pip python3-dev build-essential cmake pkg-config git curl
     python3-pyqt5
     libsndfile1 libasound2-dev alsa-utils pulseaudio-utils ffmpeg
-    bluez network-manager
+    bluez network-manager policykit-1
     unclutter xdotool x11-xserver-utils psmisc libglib2.0-bin
 "
 
@@ -94,6 +94,22 @@ ACCOUNT_GROUPS="audio video render systemd-journal"
 SYSTEMD_DIR="/etc/systemd/system"
 SUDOERS_FILE="/etc/sudoers.d/ledgerai-ops"
 UNITS="aura4.service:aura/services/aura4.service.in aura-ingest.service:aura/services/aura-ingest.service.in"
+
+# What the app itself runs through sudo, as arguments to systemctl. Powering
+# the board off is the voice command "shut down" (aura/aura.py).
+APP_SYSTEMCTL_COMMANDS="poweroff"
+
+# The Wi-Fi page (aura/gui/wifi_page.py) scans and joins networks with nmcli.
+# The app runs as a systemd unit, which polkit does not treat as someone
+# sitting at the board, so NetworkManager refuses it unless this rule says
+# otherwise. JetPack 6 is Ubuntu 22.04, whose polkit reads .pkla files.
+POLKIT_FILE="/etc/polkit-1/localauthority/50-local.d/50-ledgerai-network.pkla"
+POLKIT_ACTIONS="org.freedesktop.NetworkManager.*"
+POLKIT_CHECK_ACTION="org.freedesktop.NetworkManager.settings.modify.system"
+
+# The display manager's settings. The app's window needs the account logged in
+# to the desktop at boot. The script reports on this and never changes it.
+GDM_CONFIG="/etc/gdm3/custom.conf"
 
 # Free space needed in the home folder before installing (packages plus models).
 MIN_FREE_GB=20
@@ -179,7 +195,8 @@ render_units_into() {
     done
 }
 
-# The sudo rule that lets ops/deploy.sh --restart restart the units without a password.
+# The sudo rules: ops/deploy.sh --restart restarts the units without a password,
+# and the app runs the commands in APP_SYSTEMCTL_COMMANDS.
 sudoers_rule() {
     local systemctl commands="" name action
     systemctl="$(command -v systemctl || echo /usr/bin/systemctl)"
@@ -190,6 +207,37 @@ sudoers_rule() {
     done
     echo "# Written by setup/install_board.sh. Lets ops/deploy.sh --restart work over SSH."
     echo "$(id -un) ALL=(root) NOPASSWD: $commands"
+    commands=""
+    for action in $APP_SYSTEMCTL_COMMANDS; do
+        commands="$commands${commands:+, }$systemctl $action"
+    done
+    echo "# Lets the app run these itself (see APP_SYSTEMCTL_COMMANDS in setup/install_board.sh)."
+    echo "$(id -un) ALL=(root) NOPASSWD: $commands"
+}
+
+# The polkit rule that lets the app's Wi-Fi page change network settings.
+polkit_rule() {
+    echo "# Written by setup/install_board.sh. Lets the app's Wi-Fi page scan and join networks."
+    echo "[LedgerAI Wi-Fi page]"
+    echo "Identity=unix-user:$(id -un)"
+    echo "Action=$POLKIT_ACTIONS"
+    echo "ResultAny=yes"
+    echo "ResultInactive=yes"
+    echo "ResultActive=yes"
+}
+
+# True if sudo lets this account run `systemctl <action>` without a password.
+# `sudo -n -l` lists the account's rules and never asks for anything.
+sudo_allows_systemctl() {
+    local rules
+    rules="$(sudo -n -l 2>/dev/null || true)"
+    grep -Eq "NOPASSWD:.*systemctl $1(,|[[:space:]]|\$)" <<< "$rules"
+}
+
+# True if the display manager logs this account in at boot.
+automatic_login_is_on() {
+    grep -Eqi '^[[:space:]]*AutomaticLoginEnable[[:space:]]*=[[:space:]]*true' "$GDM_CONFIG" 2>/dev/null \
+        && grep -Eq "^[[:space:]]*AutomaticLogin[[:space:]]*=[[:space:]]*$(id -un)[[:space:]]*\$" "$GDM_CONFIG" 2>/dev/null
 }
 
 # ----------------------------------------------------------------------------
@@ -266,7 +314,7 @@ install_whisper_library() {
 }
 
 stage_system() {
-    say "Stage system: packages, Whisper's GPU library, groups and the sudo rule (asks for the sudo password)"
+    say "Stage system: packages, Whisper's GPU library, groups, and the sudo and polkit rules (asks for the sudo password)"
     sudo apt-get update
     # shellcheck disable=SC2086
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_PACKAGES
@@ -293,6 +341,12 @@ stage_system() {
     rm -f "$rule"
     note "Installed $SUDOERS_FILE:"
     sudo cat "$SUDOERS_FILE" | sed 's/^/     /'
+
+    rule="$(mktemp)"
+    polkit_rule > "$rule"
+    sudo install -D -m 644 -o root -g root "$rule" "$POLKIT_FILE"
+    rm -f "$rule"
+    note "Installed $POLKIT_FILE (the Wi-Fi page may change network settings)"
 }
 
 # ----------------------------------------------------------------------------
@@ -483,6 +537,32 @@ run_check() {
     else
         echo "MISSING  $SUDOERS_FILE (restart without a password, for ops/deploy.sh)"
         missing=1
+    fi
+
+    say "Check: what the app is allowed to do"
+    local action
+    for action in $APP_SYSTEMCTL_COMMANDS; do
+        if sudo_allows_systemctl "$action"; then
+            echo "ok       systemctl $action without a password"
+        else
+            echo "MISSING  systemctl $action without a password; run --stage system"
+            missing=1
+        fi
+    done
+    # Run from the board's own desktop this passes without the rule, because
+    # polkit trusts someone sitting at the board. Over SSH it needs the rule,
+    # as the app does.
+    if pkcheck --action-id "$POLKIT_CHECK_ACTION" --process $$ >/dev/null 2>&1; then
+        echo "ok       changing network settings (the Wi-Fi page)"
+    else
+        echo "MISSING  changing network settings (the Wi-Fi page); run --stage system"
+        missing=1
+    fi
+    if automatic_login_is_on; then
+        echo "ok       $(id -un) is logged in to the desktop at boot"
+    else
+        echo "warn     $GDM_CONFIG does not log $(id -un) in at boot; the app's window needs that"
+        echo "         (on the board: Settings > Users > Automatic Login)"
     fi
 
     echo
