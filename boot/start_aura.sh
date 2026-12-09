@@ -9,6 +9,9 @@ set -e
 # origin/<branch>.
 BOOT_SYNC_BRANCH=""
 
+# AURA_REPO_DIR and AURA_VENV_DIR
+source "$(dirname "${BASH_SOURCE[0]}")/paths.sh"
+
 # Detect X display
 for i in $(seq 1 30); do
     SOCK=$(ls /tmp/.X11-unix/ 2>/dev/null | grep "^X" | head -1)
@@ -43,7 +46,7 @@ else
 fi
 
 # Activate virtualenv
-source /home/ledger/aura-env/bin/activate
+source "$AURA_VENV_DIR/bin/activate"
 
 # Prevent HuggingFace from checking for model updates (no internet)
 export HF_HUB_OFFLINE=1
@@ -95,7 +98,7 @@ for i in $(seq 1 10); do
 done
 
 # ── Optional force-sync to a remote branch (see BOOT_SYNC_BRANCH above) ──
-cd /home/ledger/Aura4
+cd "$AURA_REPO_DIR"
 if [ -n "$BOOT_SYNC_BRANCH" ]; then
     echo "[start_aura] Syncing to latest origin/$BOOT_SYNC_BRANCH..."
     git fetch origin --timeout=15 2>/dev/null || true
@@ -109,8 +112,8 @@ fi
 sudo systemctl restart tailscaled 2>/dev/null || true
 
 # Ensure data dir is writable (sudo git reset can make files root-owned)
-chown -R ledger:ledger /home/ledger/Aura4/data 2>/dev/null || true
+chown -R "$(id -un):$(id -gn)" "$AURA_REPO_DIR/data" 2>/dev/null || true
 
 # Launch Aura
-cd /home/ledger/Aura4/aura
+cd "$AURA_REPO_DIR/aura"
 exec python3 -u aura.py

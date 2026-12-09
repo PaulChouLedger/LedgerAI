@@ -20,11 +20,14 @@ import time
 from collections import Counter
 from typing import Iterator, Optional
 
-from core.config import DATA_DIR, SETTINGS_FILE
+from core.config import DATA_DIR, MODELS_DIR, SETTINGS_FILE
 from core.gpu import gpu_lock
 
 # ── Constants (from container_rest.py) ──
 
+# Model file loaded from core.config.MODELS_DIR. setup/install_board.sh
+# downloads the file of the same name; a test keeps the two in step.
+LLM_MODEL_FILE = "Qwen2.5-7B-Instruct-Q4_K_M.gguf"
 MAX_TOKENS = 60
 WORD_BOUNDARY_CHARS = [" ", ".", ",", "!", "?", ":", ";", "-", "(", ")", "[", "]"]
 SENTENCE_ENDINGS = (".", "!", "?")
@@ -434,7 +437,7 @@ class LLMEngine:
             # Resolve model path (same logic as container_rest.py)
             model_path = os.environ.get("SIMPLE_MODEL_PATH", "")
             if not model_path or not os.path.isfile(model_path):
-                model_path = "/models/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+                model_path = str(MODELS_DIR / LLM_MODEL_FILE)
             # Check app_settings for override
             try:
                 import json
@@ -443,7 +446,7 @@ class LLMEngine:
                     data = json.load(open(settings))
                     name = (data.get("llm_model") or "").strip()
                     if name:
-                        candidate = f"/models/{name}" if not name.startswith("/") else name
+                        candidate = str(MODELS_DIR / name) if not name.startswith("/") else name
                         if os.path.isfile(candidate):
                             model_path = candidate
             except Exception:

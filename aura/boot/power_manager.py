@@ -24,7 +24,6 @@ Usage:
 """
 
 import logging
-import os
 import subprocess
 import sys
 import time
@@ -138,9 +137,9 @@ def _gpu_stress_probe(duration: float) -> list[PowerReading]:
     readings = []
     interval = duration / PROBE_SAMPLES
 
-    # Use the aura venv python which has torch+CUDA
-    VENV_PYTHON = "/home/ledger/aura-env/bin/python3"
-    _python = VENV_PYTHON if os.path.exists(VENV_PYTHON) else sys.executable
+    # The interpreter running this file; its unit starts it with the app's
+    # Python environment, which has torch.
+    _python = sys.executable
 
     # Heavy GPU stress — large matmuls that actually push power draw
     gpu_proc = subprocess.Popen(

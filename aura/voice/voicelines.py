@@ -64,10 +64,8 @@ def _load_if_stale() -> None:
 
 
 def _resolve_wav(rel_or_abs: str) -> str:
-    """Manifest stores paths relative to DATA_DIR's parent (the repo root).
-    But on the puck the repo lives at ~/Aura4/, so relative resolution
-    via DATA_DIR.parent is correct in both dev and prod.
-    """
+    """Manifest stores paths relative to the repo root, which is DATA_DIR's
+    parent wherever the repo lives."""
     p = Path(rel_or_abs)
     if p.is_absolute():
         return str(p)

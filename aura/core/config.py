@@ -19,6 +19,7 @@ AURA_ROOT      = Path(__file__).resolve().parents[1]      # aura/
 DATA_DIR       = WORKSPACE_ROOT / "data"
 ASSETS_DIR     = WORKSPACE_ROOT / "assets"
 VOICES_DIR     = WORKSPACE_ROOT / "voices"
+MODELS_DIR     = WORKSPACE_ROOT / "containers" / "llm" / "models"   # GGUF files; never in git
 SETTINGS_FILE  = DATA_DIR / "app_settings.json"
 TOKEN_USAGE_FILE = DATA_DIR / "token_usage.json"
 
@@ -290,7 +291,7 @@ PERPETUAL_BRIEFING_COOLDOWN_S = 86400   # 24 hours between briefings
 PERPETUAL_QUESTION_COOLDOWN_S = 3600   # 1 hour between proactive questions
 PERPETUAL_7B_MODEL_PATH    = os.environ.get(
     "AURA_PERPETUAL_7B_MODEL",
-    "/models/extra/Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+    str(MODELS_DIR / "extra" / "Qwen2.5-7B-Instruct-Q4_K_M.gguf"),
 )
 
 # Farsight: remote GPU server for deep thinking (enterprise mode)

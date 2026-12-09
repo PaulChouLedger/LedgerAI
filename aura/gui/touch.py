@@ -389,7 +389,6 @@ def vol_xy_to_value(x: float, y: float, cx: float, cy: float) -> int:
 # Click sound helper
 # ---------------------------------------------------------------------------
 
-_CLICK_WAV = "/home/ledger/LedgerAI/assets/click.wav"
 _last_click_ts = 0.0
 
 
@@ -400,9 +399,9 @@ def play_click() -> None:
         return
     _last_click_ts = now
     try:
-        from core.config import ALSA_PLAYBACK_DEVICE
+        from core.config import ALSA_PLAYBACK_DEVICE, ASSETS_DIR
         subprocess.Popen(
-            ["aplay", "-D", ALSA_PLAYBACK_DEVICE, "-q", _CLICK_WAV],
+            ["aplay", "-D", ALSA_PLAYBACK_DEVICE, "-q", str(ASSETS_DIR / "click.wav")],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )

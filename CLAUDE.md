@@ -89,7 +89,7 @@ tests/                  # QA and benchmark scripts
 | RAG auto-ingest watcher | `aura-ingest.service` (systemd, independent) | — | Watches `data/input/`, embeds new files into `data/embeddings/faiss_index.bin` |
 | BLE GATT server (`ble_server.py`) | On-demand subprocess from watchface AuraConnect page | — | Receives files from Mac AuraConnect app, drops them in `data/input/` for ingest |
 
-`aura.py` shares the CUDA context across LLM + Whisper (unified memory on Jetson). The model file is read from `/models`, a symlink to `containers/llm/models`. Nothing in the boot path creates that symlink (`run_llm_native.sh` used to), so a new board needs it made once. The RAG index and the settings file are read from the repo's `data/` folder directly; `aura.py` does not use `/app` or `/shared`.
+`aura.py` shares the CUDA context across LLM + Whisper (unified memory on Jetson). Nothing on the boot path names an account or a fixed folder. The model file is read from `containers/llm/models/` (`MODELS_DIR` in `core/config.py`), the RAG index and the settings file from the repo's `data/` folder, and `boot/paths.sh` works out the repo folder and the Python environment for the boot script. `aura.py` does not use `/app`, `/models` or `/shared`.
 
 > **Heads-up for older docs:** earlier revisions of this file described the LLM and Whisper as separate REST services (`run_llm_native.sh` on :11434, `run_whisper_native.sh` on :5000). That architecture was retired; both are now in-process. The boot log line `[health] Whisper+LLM run in-process; no external services to start` is the canonical confirmation.
 
