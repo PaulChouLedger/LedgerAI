@@ -47,7 +47,7 @@ gstack's `/build-check` runs the check through this declaration:
 
 gstack:verify: ops/check.sh
 
-It also runs the tests for changed files. That needs a gstack policy file, which is kept outside the repo at `~/.gstack/projects/PaulChouLedger-LedgerAI/pregate.json` on each developer's machine: runner `.venv/bin/python -m pytest {files}`, `ops/**` mapped to `tests/ops/test_ops_scripts.py`, and `tests/colab/**` (scripts that run in Google Colab) declared as needing no local test.
+It also runs the tests for changed files. That needs a gstack policy file, which is kept outside the repo at `~/.gstack/projects/PaulChouLedger-LedgerAI/pregate.json` on each developer's machine: runner `.venv/bin/python -m pytest {files}`, and `ops/**` mapped to `tests/ops/test_ops_scripts.py`.
 
 The Jetson is controlled from the Mac over SSH with the scripts in `ops/` (`status.sh`, `deploy.sh`, `logs.sh`, `run_remote.sh`; settings in `ops/jetson.conf`). The step-by-step workflows are the project skills in `.cursor/skills/`: `jetson-setup`, `jetson-status`, `jetson-deploy` and `bug-loop`.
 
