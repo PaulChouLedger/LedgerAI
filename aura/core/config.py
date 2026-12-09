@@ -311,6 +311,11 @@ PERPETUAL_SERVICE_ENABLED = False   # services/perpetual.py — background rumin
 HOUSEHOLD_SERVICE_ENABLED = False   # services/household.py — speaker ID greetings, new-voice enrollment
 PRESENCE_SERVICE_ENABLED  = False   # services/presence.py — unprompted speech on room presence
 
+# The update checker polls git and puts an "update" button in Settings that
+# resets the code to the branch named in core/updater.py (puck-native). Off,
+# because the code on the board is whatever ops/deploy.sh last copied to it.
+OTA_UPDATER_ENABLED = False         # core/updater.py
+
 # ---------------------------------------------------------------------------
 # Presence (proactive voice initiation)
 # ---------------------------------------------------------------------------

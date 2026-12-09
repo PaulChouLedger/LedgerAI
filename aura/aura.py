@@ -334,12 +334,15 @@ def main() -> int:
         print("[aura] voice pipeline started")
         memlog.delta("voice pipeline started")
 
-        # Start OTA update checker
-        try:
-            from core.updater import updater
-            updater.start()
-        except Exception as exc:
-            print(f"[aura] updater failed to start: {exc}", flush=True)
+        # Start OTA update checker (switched in core/config.py)
+        if config.OTA_UPDATER_ENABLED:
+            try:
+                from core.updater import updater
+                updater.start()
+            except Exception as exc:
+                print(f"[aura] updater failed to start: {exc}", flush=True)
+        else:
+            print("[aura] update checker: off", flush=True)
 
         # The three background services below are switched on and off in
         # core/config.py. Each stores its reference only when started, so

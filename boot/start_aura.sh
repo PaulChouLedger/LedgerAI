@@ -3,6 +3,12 @@
 # Waits for X display, starts all services natively, launches aura.py
 set -e
 
+# Branch to force-sync the code to on every boot. Empty means no sync: the
+# board runs whatever ops/deploy.sh last copied to it. Setting a branch name
+# here makes every boot discard local changes and deployed code in favour of
+# origin/<branch>.
+BOOT_SYNC_BRANCH=""
+
 # Detect X display
 for i in $(seq 1 30); do
     SOCK=$(ls /tmp/.X11-unix/ 2>/dev/null | grep "^X" | head -1)
@@ -88,13 +94,16 @@ for i in $(seq 1 10); do
     sleep 1
 done
 
-# ── OTA self-heal: force-sync to latest remote on every boot ─────
-# Ensures puck always boots with latest code even if prior pull failed
+# ── Optional force-sync to a remote branch (see BOOT_SYNC_BRANCH above) ──
 cd /home/ledger/Aura4
-echo "[start_aura] Syncing to latest origin/puck-native..."
-git fetch origin --timeout=15 2>/dev/null || true
-git stash --include-untracked 2>/dev/null || true
-git reset --hard origin/puck-native 2>/dev/null || true
+if [ -n "$BOOT_SYNC_BRANCH" ]; then
+    echo "[start_aura] Syncing to latest origin/$BOOT_SYNC_BRANCH..."
+    git fetch origin --timeout=15 2>/dev/null || true
+    git stash --include-untracked 2>/dev/null || true
+    git reset --hard "origin/$BOOT_SYNC_BRANCH" 2>/dev/null || true
+else
+    echo "[start_aura] Boot sync is off; running the code already on the board"
+fi
 
 # Ensure Tailscale is running (may stop after reboot)
 sudo systemctl restart tailscaled 2>/dev/null || true
