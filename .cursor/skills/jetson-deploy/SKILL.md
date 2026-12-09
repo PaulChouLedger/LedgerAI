@@ -29,6 +29,6 @@ description: Deploy this repo to the Jetson over SSH - copy code, restart the ap
 - A unit being `active` is not proof the app works. Say which of steps 5 and 6 were done.
 - `--delete` removes files on the board that no longer exist in the repo. Run it with `--dry-run` first and show the user the `*deleting` lines before running it for real.
 - Never copied or deleted: `.env` files, model weights, `.git` (`ops/deploy.exclude`). `data/` only gains files the board lacks; the board's runtime state is never overwritten.
-- The board keeps what was deployed. `BOOT_SYNC_BRANCH` in `boot/start_aura.sh` and `OTA_UPDATER_ENABLED` in `aura/core/config.py` are both off; turning either on lets the board replace deployed code with a git branch.
+- The board keeps what was deployed. The boot script never fetches code, and `OTA_UPDATER_ENABLED` in `aura/core/config.py` is off; turning it on lets the board replace deployed code with a git branch.
 - A unit template changed in the repo (`aura/services/*.service.in`) does not take effect on the board until it is installed again: `ssh -t jetson LedgerAI/setup/install_board.sh --stage units`. The same goes for a new package in `setup/requirements-board.txt`: `--stage python`.
 - Results measured on a deploy with uncommitted changes are not reproducible from git. Commit, redeploy and re-run before recording a result as final.

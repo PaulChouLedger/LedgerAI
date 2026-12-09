@@ -99,7 +99,7 @@ The app starts without these, but each one leaves a feature not working. Tell th
 - **Shutdown by voice.** The app runs `sudo systemctl poweroff`, which needs a sudo rule that nothing installs.
 - **Wi-Fi page.** It uses `nmcli`. The old setup added a polkit rule letting the account use every `org.freedesktop.NetworkManager.*` action without a password.
 - **Bluetooth file transfer.** `aura/ble_server.py` runs `sudo btmgmt ...`. The old setup added a sudo rule for `/usr/bin/btmgmt` and started `bluetoothd` with `--experimental`. The USB Bluetooth adapter's driver comes first.
-- **Power mode.** The old setup switched the board to its highest power mode (`nvpmodel -m 0`) and ran `jetson_clocks` at boot.
+- **Power mode.** The old setup switched the board to its highest power mode (`nvpmodel -m 0`) and ran `jetson_clocks` at boot. A separate daemon for battery-powered pucks, which dropped to the 25 W mode when the supply voltage sagged, was never installed by anything and was removed; it is in git history as `aura/boot/power_manager.py`.
 - **Screen.** Automatic login to the desktop, which the app's window needs.
 
 ## After a change to a unit template

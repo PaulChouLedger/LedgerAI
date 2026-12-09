@@ -1,13 +1,9 @@
 #!/bin/bash
-# start_aura.sh — Boot script for Aura v9 (fully native, no containers)
-# Waits for X display, starts all services natively, launches aura.py
+# start_aura.sh — Boot script for Aura (fully native, no containers)
+# Waits for the X display, prepares the screen and audio, launches aura.py.
+# It runs the code already on the board (whatever ops/deploy.sh last copied
+# there) and never fetches code itself.
 set -e
-
-# Branch to force-sync the code to on every boot. Empty means no sync: the
-# board runs whatever ops/deploy.sh last copied to it. Setting a branch name
-# here makes every boot discard local changes and deployed code in favour of
-# origin/<branch>.
-BOOT_SYNC_BRANCH=""
 
 # AURA_REPO_DIR and AURA_VENV_DIR
 source "$(dirname "${BASH_SOURCE[0]}")/paths.sh"
@@ -76,20 +72,6 @@ for dev in /dev/snd/pcmC*c /dev/snd/pcmC*p; do
     [ -e "$dev" ] && fuser -k "$dev" 2>/dev/null || true
 done
 sleep 2
-
-# ── Optional force-sync to a remote branch (see BOOT_SYNC_BRANCH above) ──
-cd "$AURA_REPO_DIR"
-if [ -n "$BOOT_SYNC_BRANCH" ]; then
-    echo "[start_aura] Syncing to latest origin/$BOOT_SYNC_BRANCH..."
-    git fetch origin --timeout=15 2>/dev/null || true
-    git stash --include-untracked 2>/dev/null || true
-    git reset --hard "origin/$BOOT_SYNC_BRANCH" 2>/dev/null || true
-else
-    echo "[start_aura] Boot sync is off; running the code already on the board"
-fi
-
-# Ensure data dir is writable (sudo git reset can make files root-owned)
-chown -R "$(id -un):$(id -gn)" "$AURA_REPO_DIR/data" 2>/dev/null || true
 
 # Launch Aura
 cd "$AURA_REPO_DIR/aura"

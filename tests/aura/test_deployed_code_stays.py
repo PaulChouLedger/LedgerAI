@@ -2,89 +2,28 @@
 
 Two things on the board could replace that code with origin/puck-native: the
 boot script, which used to reset to it on every boot, and the update button in
-Settings. Both are behind a switch that is off. These tests fail if a merge
-from upstream brings either back unconditionally.
-
-The boot script cannot be run whole on a development machine (it kills audio
-processes and starts the app), so the sync block is cut out of it and run on
-its own against a throwaway git repo.
+Settings. The boot script no longer touches git at all, and the update checker
+is behind a switch that is off. These tests fail if a merge from upstream
+brings either back.
 """
 
 import ast
 import re
-import subprocess
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 BOOT_SCRIPT = REPO / "boot" / "start_aura.sh"
 
 
-def boot_script_lines() -> list[str]:
-    return BOOT_SCRIPT.read_text().splitlines()
-
-
-def sync_block() -> str:
-    """The `if [ -n "$BOOT_SYNC_BRANCH" ] ... fi` block of the boot script."""
-    lines = boot_script_lines()
-    start = next(i for i, line in enumerate(lines) if line.startswith('if [ -n "$BOOT_SYNC_BRANCH" ]'))
-    end = next(i for i in range(start, len(lines)) if lines[i] == "fi")
-    return "\n".join(lines[start:end + 1])
-
-
-def git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
-         "-c", "commit.gpgsign=false", *args],
-        cwd=cwd, check=True, capture_output=True, text=True,
-    ).stdout.strip()
-
-
-def board_with_deployed_change(tmp_path: Path) -> Path:
-    """A clone that tracks origin/main and holds one change not on origin."""
-    origin = tmp_path / "origin"
-    origin.mkdir()
-    git(origin, "init", "-q", "-b", "main")
-    (origin / "app.py").write_text("from origin\n")
-    git(origin, "add", "-A")
-    git(origin, "commit", "-q", "-m", "initial")
-    board = tmp_path / "board"
-    git(tmp_path, "clone", "-q", str(origin), str(board))
-    (board / "app.py").write_text("deployed from the Mac\n")
-    return board
-
-
-def run_sync_block(board: Path, branch: str) -> str:
-    script = f'BOOT_SYNC_BRANCH="{branch}"\n{sync_block()}\n'
-    result = subprocess.run(["bash", "-c", script], cwd=board, capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stderr
-    return result.stdout
-
-
-def test_boot_sync_is_off_in_the_boot_script():
-    assignments = [line for line in boot_script_lines() if re.match(r"\s*BOOT_SYNC_BRANCH=", line)]
-    assert assignments == ['BOOT_SYNC_BRANCH=""']
-
-
-def test_boot_script_only_touches_git_inside_the_sync_block():
-    outside = BOOT_SCRIPT.read_text().replace(sync_block(), "")
-    commands = [line for line in outside.splitlines()
-                if re.match(r"\s*(sudo\s+)?git\s", line)]
+def test_boot_script_never_runs_git():
+    commands = [line for line in BOOT_SCRIPT.read_text().splitlines()
+                if re.match(r"\s*(sudo\s+)?git\s", line) or "BOOT_SYNC" in line]
     assert commands == []
 
 
-def test_with_sync_off_the_deployed_change_survives_a_boot(tmp_path):
-    board = board_with_deployed_change(tmp_path)
-    output = run_sync_block(board, "")
-    assert "Boot sync is off" in output
-    assert (board / "app.py").read_text() == "deployed from the Mac\n"
-    assert git(board, "stash", "list") == ""
-
-
-def test_with_a_branch_set_the_sync_block_does_reset_the_code(tmp_path):
-    """Shows the test above passes because of the switch, not because the block is inert."""
-    board = board_with_deployed_change(tmp_path)
-    run_sync_block(board, "main")
-    assert (board / "app.py").read_text() == "from origin\n"
+def test_git_detection_sees_a_git_command():
+    assert re.match(r"\s*(sudo\s+)?git\s", '    git reset --hard "origin/main"')
+    assert re.match(r"\s*(sudo\s+)?git\s", "sudo git fetch origin")
 
 
 def updater_start_guards() -> list[list[str]]:
