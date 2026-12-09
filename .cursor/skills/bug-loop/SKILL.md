@@ -28,10 +28,10 @@ Save the failing output. If the bug cannot be reproduced, say so and stop; do no
 
 ## 3. Fix
 
-Change the cause, not the symptom. Before deploying, check locally what can be checked:
+Change the cause, not the symptom. Before deploying, run the local checks; they must exit 0:
 
 ```bash
-python3 -m py_compile <changed files>
+ops/check.sh
 ```
 
 Tunable values go in constants at the top of the relevant file. Environment variables are for API keys only.

@@ -25,6 +25,20 @@ cd setup && docker-compose build <service-name>
 docker-compose restart <service-name>
 ```
 
+## Checks and Jetson Operations
+
+Run the local checks before committing or deploying. They need no Jetson:
+
+```bash
+ops/check.sh
+```
+
+gstack's `/build-check` runs the same command through this declaration:
+
+gstack:verify: ops/check.sh
+
+The Jetson is controlled from the Mac over SSH with the scripts in `ops/` (`status.sh`, `deploy.sh`, `logs.sh`, `run_remote.sh`; settings in `ops/jetson.conf`). The step-by-step workflows are the project skills in `.cursor/skills/`: `jetson-setup`, `jetson-status`, `jetson-deploy` and `bug-loop`.
+
 ## Directory Structure
 
 ```

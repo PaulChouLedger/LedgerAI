@@ -9,9 +9,10 @@ description: Deploy this repo to the Jetson over SSH - copy code, rebuild Docker
 
 ## Workflow
 
-1. **Check the board**: `ops/status.sh`. Stop if it exits 2.
-2. **Preview**: `ops/deploy.sh --dry-run`. Read the list; it should contain only files you expect.
-3. **Deploy** with the smallest option that makes the change take effect:
+1. **Check the code**: `ops/check.sh`. Stop if it exits 1; do not deploy code that fails it.
+2. **Check the board**: `ops/status.sh`. Stop if it exits 2.
+3. **Preview**: `ops/deploy.sh --dry-run`. Read the list; it should contain only files you expect.
+4. **Deploy** with the smallest option that makes the change take effect:
 
    | Change | Command |
    | --- | --- |
@@ -19,8 +20,8 @@ description: Deploy this repo to the Jetson over SSH - copy code, rebuild Docker
    | The main app or natively run code | `ops/deploy.sh --restart` |
    | Files only, nothing running needs them yet | `ops/deploy.sh` |
 
-4. **Verify**: with `--build` or `--restart` the script waits for every health check and exits 1 if any stays DOWN. On failure, fetch logs with `ops/logs.sh` before changing anything.
-5. **Report** the deployed commit, whether it had uncommitted changes, and the health result.
+5. **Verify**: with `--build` or `--restart` the script waits for every health check and exits 1 if any stays DOWN. On failure, fetch logs with `ops/logs.sh` before changing anything.
+6. **Report** the deployed commit, whether it had uncommitted changes, and the health result.
 
 ## Rules
 
