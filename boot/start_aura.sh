@@ -59,9 +59,6 @@ export OMP_NUM_THREADS=2
 export MKL_NUM_THREADS=2
 export GOTO_NUM_THREADS=2
 
-# Farsight: remote GPU server for Perpetual deep thinking (via Tailscale)
-export AURA_FARSIGHT_URL="http://100.76.191.92:11435"
-
 # ── Maximize XVF3800 mic capture volume ────────────────────────
 # The ALSA default is 52/60 (-8dB). Max it to 60/60 (0dB) for best SNR.
 amixer -c 1 cset numid=10 60,60 2>/dev/null || true
@@ -90,9 +87,6 @@ if [ -n "$BOOT_SYNC_BRANCH" ]; then
 else
     echo "[start_aura] Boot sync is off; running the code already on the board"
 fi
-
-# Ensure Tailscale is running (may stop after reboot)
-sudo systemctl restart tailscaled 2>/dev/null || true
 
 # Ensure data dir is writable (sudo git reset can make files root-owned)
 chown -R "$(id -un):$(id -gn)" "$AURA_REPO_DIR/data" 2>/dev/null || true

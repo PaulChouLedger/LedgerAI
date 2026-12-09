@@ -36,8 +36,6 @@ _SERVICES = {
     "llm":     "http://localhost:11434/health",
 }
 
-_FARSIGHT_URL = "http://100.76.191.92:11435/health"
-
 # ── Intervals ────────────────────────────────────────────────
 _SENSOR_INTERVAL = 10.0    # sensor reads every 10s (lightweight)
 _HEALTH_INTERVAL = 30.0    # HTTP health checks every 30s (expensive)
@@ -52,7 +50,6 @@ class SystemMonitor:
         self._thermal_paths = {}  # cached: {"GPU-therm": "/sys/.../temp", ...}
         # Cached health state (updated on slower cadence)
         self._services = {"whisper": False, "llm": False}
-        self._farsight_ok = False
         self._last_health_check = 0.0
 
     def start(self):
@@ -167,10 +164,6 @@ class SystemMonitor:
                 return
             self._services[name] = self._check_service(url, timeout=1.0)
 
-        # Farsight — remote, use 1.5s timeout, skip if stop requested
-        if not self._stop.is_set():
-            self._farsight_ok = self._check_service(_FARSIGHT_URL, timeout=1.5)
-
     # ── Main loop ────────────────────────────────────────────
     def _poll_loop(self):
         # Initial delay — let boot complete before hammering sensors
@@ -200,7 +193,7 @@ class SystemMonitor:
                  gpu_pct=gpu_pct, gpu_temp=gpu_temp, cpu_temp=cpu_temp,
                  ram_pct=ram_pct, ram_used_gb=ram_used, ram_total_gb=ram_total,
                  power_w=power_w, uptime_str=uptime_str,
-                 services=dict(self._services), farsight_ok=self._farsight_ok)
+                 services=dict(self._services))
 
         # Build alerts
         alerts = []
@@ -220,13 +213,6 @@ class SystemMonitor:
             if not ok:
                 alerts.append({"msg": f"{name.capitalize()} service unreachable",
                                "sev": _SEV_WARN, "ago": "now"})
-
-        if self._farsight_ok:
-            alerts.append({"msg": "Farsight uplink active",
-                           "sev": _SEV_INFO, "ago": "now"})
-        else:
-            alerts.append({"msg": "Farsight uplink offline",
-                           "sev": _SEV_INFO, "ago": "now"})
 
         # Nominal status
         if not any(a["sev"] >= _SEV_WARN for a in alerts):

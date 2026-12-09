@@ -281,14 +281,6 @@ EMBEDDING_DIM             = 256
 EMBEDDING_MATCH_THRESHOLD = 0.45
 
 # ---------------------------------------------------------------------------
-# Remote server
-# ---------------------------------------------------------------------------
-# Farsight: remote GPU server for deep thinking (enterprise mode)
-# If set, Perpetual farms out LLM calls to this endpoint instead of local model swap.
-# If unset or empty, falls back to local Puck inference (swap to 7B on CPU).
-FARSIGHT_URL = os.environ.get("AURA_FARSIGHT_URL", "http://100.76.191.92:11435")  # Farsight RTX PRO 6000 Blackwell (72B Qwen)
-
-# ---------------------------------------------------------------------------
 # Switches
 # ---------------------------------------------------------------------------
 # Household engagement is off for the MVP, which only speaks when spoken to

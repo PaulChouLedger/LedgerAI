@@ -18,7 +18,7 @@ from typing import Optional
 import requests
 
 from core.bus import bus
-from core.config import LLM_URL, FARSIGHT_URL
+from core.config import LLM_URL
 from core.state import state
 from voice.router import choose_style
 
@@ -72,26 +72,12 @@ def _is_empty(text: str) -> bool:
 # ---------------------------------------------------------------------------
 
 class LLMClient:
-    """Streams /chat-tts from the LLM container, emits bus sentences.
-
-    Smart routing: simple/short queries go to local 3B Qwen (streaming,
-    snappy), complex/long queries go to Farsight 72B RTX (deeper reasoning).
-    Falls back to local if Farsight is unavailable.
-    """
-
-    # Keywords that signal a complex query needing deeper reasoning (72B)
-    _COMPLEX_KEYWORDS = re.compile(
-        r'\b(why|explain|analyze|compare|difference|how does|how do|'
-        r'what happens|describe|elaborate|pros? and cons?|trade.?off|'
-        r'opinion|recommend|suggest|help me understand|walk me through|'
-        r'break down|in depth|detail|history of|origin of)\b', re.I
-    )
+    """Streams /chat-tts from the LLM container, emits bus sentences."""
 
     _MAX_TURNS = 4  # sliding window — 4 turns for conversational continuity
 
     def __init__(self) -> None:
         self.base_url = LLM_URL
-        self._farsight_ok: Optional[bool] = None   # cached reachability
         self._turn_history: list = []               # [(user_text, assistant_text), ...]
         self._abort = threading.Event()             # signal to cancel in-flight request
         self._active_resp: Optional[requests.Response] = None  # current streaming response
@@ -107,108 +93,6 @@ class LLMClient:
         if muted:
             print("[llm_client] Mute on — aborting any in-flight generation")
             self.abort()
-
-    # ------------------------------------------------------------------
-    # Farsight availability (cached, re-checked on failure)
-    # ------------------------------------------------------------------
-
-    def _check_farsight(self) -> bool:
-        if not FARSIGHT_URL:
-            return False
-        if self._farsight_ok is not None:
-            return self._farsight_ok
-        try:
-            r = requests.get(f"{FARSIGHT_URL}/health", timeout=2)
-            self._farsight_ok = r.status_code == 200
-        except Exception:
-            self._farsight_ok = False
-        tag = "available" if self._farsight_ok else "not reachable"
-        print(f"[llm_client] Farsight RTX LLM {tag}")
-        return self._farsight_ok
-
-    # ------------------------------------------------------------------
-    # Complexity classifier — decides local 3B vs Farsight 72B
-    # ------------------------------------------------------------------
-
-    def _needs_farsight(self, text: str) -> bool:
-        """Return True if the query is complex enough to warrant Farsight 72B.
-
-        Heuristics:
-        - Long queries (>80 chars) often need deeper reasoning
-        - Queries with complexity keywords (why, explain, compare, etc.)
-        - Short factual questions → local 3B is fine
-        """
-        # Short queries almost always fine for local
-        if len(text) < 40:
-            return False
-        # Complexity keywords present
-        if self._COMPLEX_KEYWORDS.search(text):
-            return True
-        # Long queries (multi-sentence or detailed)
-        if len(text) > 80:
-            return True
-        return False
-
-    # ------------------------------------------------------------------
-    # Farsight non-streaming path
-    # ------------------------------------------------------------------
-
-    _SENTENCE_SPLIT = re.compile(r'(?<=[.!?…])\s+')
-
-    def _farsight_chat(self, text: str, context: str) -> bool:
-        """Try Farsight /perpetual/chat.  Returns True if successful."""
-        if not self._check_farsight():
-            return False
-        url = f"{FARSIGHT_URL}/perpetual/chat"
-        try:
-            resp = requests.post(
-                url,
-                json={
-                    "prompt": text,
-                    "system_prompt": (
-                        "You are Aura. You speak like a real person — casual, warm, opinionated. "
-                        "Reply in 1-3 short spoken sentences. "
-                        "No markdown, no lists, no bullet points. This is a voice conversation."
-                    ),
-                    "context": context,
-                    "max_tokens": 120,
-                },
-                timeout=15,
-            )
-            if resp.status_code != 200:
-                print(f"[llm_client] Farsight HTTP {resp.status_code}")
-                self._farsight_ok = False
-                return False
-
-            answer = resp.json().get("response", "").strip()
-            if not answer:
-                return False
-
-            print(f"[llm_client] Farsight response ({len(answer)} chars): {answer[:80]}...")
-
-            # Split into sentences and emit each
-            sentences = self._SENTENCE_SPLIT.split(answer)
-            first = True
-            for sent in sentences:
-                sent = _clean(sent)
-                if _is_empty(sent):
-                    continue
-                style = ""
-                if first:
-                    style = choose_style(text, sent, "qwen")
-                    print(f"[llm_client] first chunk to TTS ({len(sent)} chars, style={style})")
-                    first = False
-                bus.emit("llm.sentence", text=sent, style=style)
-            return True
-
-        except requests.ConnectionError:
-            print("[llm_client] Farsight unreachable, falling back to local")
-            self._farsight_ok = False
-            return False
-        except Exception as e:
-            print(f"[llm_client] Farsight error: {e}, falling back to local")
-            self._farsight_ok = False
-            return False
 
     # ------------------------------------------------------------------
     # Main entry point

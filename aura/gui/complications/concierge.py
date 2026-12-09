@@ -78,12 +78,11 @@ class ConciergeComplication(BaseComplication):
         }
         bus.on("system.metrics", self._on_metrics)
 
-    def _on_metrics(self, services=None, farsight_ok=False, **_kw):
+    def _on_metrics(self, services=None, **_kw):
         if services:
             self._svc_active["VOICE"] = services.get("whisper", False)
             self._svc_active["BRAIN"] = services.get("llm", False)
-            self._svc_active["FARSIGHT"] = farsight_ok
-        # SPEAK always True (local Piper), SCHEDULE/CHAT stay False (planned)
+        # SPEAK always True (local Piper); SCHEDULE, CHAT and FARSIGHT stay False
 
     # ------------------------------------------------------------------
     def draw_content(self, p: "QPainter", inner: float, t: float, accent: QColor) -> None:

@@ -554,14 +554,9 @@ def draw_listening_glow(
 def draw_center_ring(
     p: QPainter, cx: float, cy: float, mind: float, t: float,
     alpha: float = 1.0,
-    farsight_active: bool = False,
     scheme: Optional[dict] = None,
 ) -> None:
-    """Draw the iris ring around the center loops.
-
-    When farsight_active is True, the ring shifts toward gold/amber
-    to indicate remote GPU processing.
-    """
+    """Draw the iris ring around the center loops."""
     alpha = clamp(alpha, 0.0, 1.0)
     if alpha <= 0.0:
         return
@@ -581,15 +576,7 @@ def draw_center_ring(
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(QPointF(cx, cy), r, r)
 
-        if farsight_active:
-            # Gold/amber ring when offloading to RTX
-            fs_pulse = 0.6 + 0.4 * math.sin(t * 2.5)
-            col_main = QColor(
-                int(180 + 20 * fs_pulse), int(155 + 20 * fs_pulse), int(70 + 20 * fs_pulse),
-                int((140 + 60 * breathe) * alpha),
-            )
-        else:
-            col_main = QColor(*ring_main, int((120 + 55 * breathe) * alpha))
+        col_main = QColor(*ring_main, int((120 + 55 * breathe) * alpha))
 
         pen = QPen(col_main)
         pen.setWidthF(max(0.8, mind * 0.0027))

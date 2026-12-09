@@ -35,7 +35,7 @@ from dotenv import load_dotenv
 
 from core.bus import bus
 from core.config import (
-    WORKSPACE_ROOT, TTS_VOLUME, TTS_GAIN, VOICES_DIR, FARSIGHT_URL,
+    WORKSPACE_ROOT, TTS_VOLUME, TTS_GAIN, VOICES_DIR,
     PIPER_MODEL_PATH, PIPER_SAMPLE_RATE, PIPER_LENGTH_SCALE,
     PIPER_NOISE_SCALE, PIPER_NOISE_W,
 )
@@ -302,61 +302,6 @@ def _get_cached_opener(clause: str) -> Optional[np.ndarray]:
         return None
     clean = clause.strip().lower().rstrip(".,!?")
     return _opener_cache.get(clean)
-
-
-# ---------------------------------------------------------------------------
-# Farsight RTX TTS fallback — used while local models load
-# ---------------------------------------------------------------------------
-
-def _farsight_available() -> bool:
-    """Quick check: can we reach the Farsight RTX TTS endpoint?"""
-    if not FARSIGHT_URL:
-        return False
-    try:
-        import requests
-        resp = requests.get(f"{FARSIGHT_URL}/health", timeout=2)
-        return resp.status_code == 200
-    except Exception:
-        return False
-
-
-_farsight_ok: Optional[bool] = None  # cached after first check
-
-
-def _check_farsight_once() -> bool:
-    """Check Farsight availability once and cache the result."""
-    global _farsight_ok
-    if _farsight_ok is not None:
-        return _farsight_ok
-    _farsight_ok = _farsight_available()
-    if _farsight_ok:
-        print("[speaker] Farsight RTX TTS available — will use as fallback during warmup")
-    else:
-        print("[speaker] Farsight RTX not reachable — local TTS only")
-    return _farsight_ok
-
-
-def _farsight_synth_to_file(text: str, out_path: str) -> bool:
-    """Synthesize text on the remote Farsight RTX and save as WAV.
-
-    Returns True on success.  The RTX is always warm (never restarted),
-    so this is fast (~200-500ms for a sentence over local network).
-    """
-    import requests
-    try:
-        resp = requests.post(
-            f"{FARSIGHT_URL}/perpetual/synthesize",
-            json={"text": text, "steps": 50},  # lower steps for speed
-            timeout=15,
-        )
-        if resp.status_code != 200:
-            return False
-        with open(out_path, "wb") as f:
-            f.write(resp.content)
-        return True
-    except Exception as e:
-        print(f"[speaker] Farsight TTS error: {e}")
-        return False
 
 
 # ---------------------------------------------------------------------------
@@ -911,18 +856,10 @@ class Speaker:
         Phase C: Opens a single aplay process with piped stdin. Synthesizes
         each clause via Piper and writes raw PCM directly to the pipe.
         First audio byte reaches the DAC ~100ms faster than the WAV file path.
-
-        If local Piper isn't loaded yet and Farsight RTX is reachable, uses
-        Farsight for synthesis (RTX is always warm -- never restarted).
         """
         clean = re.sub(r"<[^>]+>", "", text).strip()
         clean = clean.replace("\u00b0C", "degrees Celsius").replace("\u00b0F", "degrees Fahrenheit")
         if not clean:
-            return
-
-        # If local TTS not ready, try Farsight RTX as fallback
-        if not _local_tts_ready.is_set() and _check_farsight_once():
-            self._stream_synth_farsight(clean, alsa_device)
             return
 
         clauses = self._split_clauses(clean)
@@ -1034,62 +971,6 @@ class Speaker:
               f"first={synth_stats['first_ms']:.0f}ms, {synth_stats['clauses']} clauses"
               f" -> \"{preview}\"{pipeline_info}")
         _diag_said(preview, synth_stats['first_ms'])
-
-    # ----- Farsight RTX fallback path -----
-
-    def _stream_synth_farsight(self, text: str, alsa_device: str):
-        """Synthesize via Farsight RTX when local Piper isn't loaded yet.
-
-        The RTX is always warm (enterprise GPU, never restarted), so latency
-        is just network round-trip + synthesis time (~200-500ms per clause).
-        Local Piper loads quietly in the background and takes over once ready.
-        """
-        t0 = time.perf_counter()
-        preview = text[:70] + ("..." if len(text) > 70 else "")
-        print(f"[speaker] Using Farsight RTX TTS (local warming up): \"{preview}\"")
-
-        bus.emit("tts.started")
-        bus.emit("speaker.state", state="playing")
-        state.playing = True
-        self._interrupted.clear()
-
-        clauses = self._split_clauses(text)
-        try:
-            for i, clause in enumerate(clauses):
-                if self._interrupted.is_set():
-                    break
-                clause = clause.strip()
-                if not clause:
-                    continue
-                out_path = self._CLAUSE_WAV_SLOTS[i % len(self._CLAUSE_WAV_SLOTS)]
-                ok = _farsight_synth_to_file(clause, out_path)
-                if not ok:
-                    print(f"[speaker] Farsight clause failed, waiting for local TTS...")
-                    _local_tts_ready.wait(timeout=60)
-                    _synth_to_file(clause, "neutral", out_path)
-                if self._interrupted.is_set():
-                    break
-                # Play the clause
-                try:
-                    proc = subprocess.Popen(
-                        ["aplay", "-D", alsa_device, out_path],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    self._current_aplay = proc
-                    proc.wait()
-                    self._current_aplay = None
-                except Exception as e:
-                    print(f"[speaker] Farsight clause play error: {e}")
-        finally:
-            self._current_aplay = None
-            state.playing = False
-            if not self._interrupted.is_set():
-                bus.emit("tts.finished")
-                bus.emit("speaker.state", state="idle")
-
-        total_ms = (time.perf_counter() - t0) * 1000
-        print(f"[speaker] Farsight TTS: {total_ms:.0f}ms total, {len(clauses)} clauses")
 
     # ----- Warmup -----
 
