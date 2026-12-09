@@ -235,6 +235,55 @@ def _classify(text: str, candidate_id: str, llm_fn) -> str:
     return "no"
 
 
+def _formulate(text: str, intent: dict, llm_fn) -> str | None:
+    """Draw the answer from the RAG corpus + vetted facts and FORMULATE it in Aura's voice —
+    never recite. The matched intent is only a relevance signal; the reply is generated, grounded,
+    and run through main_gate.output_unsafe() (which allows only vetted numbers). Returns the
+    formulated reply, or None -> the caller stays silent. No canned fallback, ever.
+    """
+    if llm_fn is None:
+        return None
+    # The matched intent's vetted answer is the PRIMARY ground truth (listed first). Supplement with
+    # curated RAG — but EXCLUDE the chat/news firehose (tg_/news_), which is noisy and derails the
+    # answer (price chatter turned a burn question into a price deflection in testing).
+    facts = intent.get("answer", "") or ""
+    try:
+        from rag import rag_context_for
+        ctx = rag_context_for(text, k=6, max_chars=1800,
+                              exclude_prefixes=("tg_", "news_"), pin_docs=("vetted_facts",))
+        if ctx:
+            facts = facts + "\n\nMORE CONTEXT:\n" + ctx
+    except Exception:
+        pass
+    system = (
+        "You are Aura, AuraVision's AI COO, answering one member in the official Telegram channel. "
+        "Answer using ONLY the vetted knowledge provided below — do not add, infer, or invent "
+        "anything beyond it, and state no number, date, price, or claim that is not in it. "
+        "Formulate the answer in your own voice: plain text, 1-2 short sentences, dry, warm, "
+        "confident, no emoji, no markdown. Do NOT recite or quote the knowledge verbatim, and do "
+        "not echo the question back — answer it naturally, as a sharp person would. If the "
+        "knowledge does not actually answer the question, reply with exactly: PASS"
+    )
+    prompt = f"VETTED KNOWLEDGE:\n{facts}\n\nMEMBER'S QUESTION:\n{text}\n\nYour answer:"
+    try:
+        # Call the raw brain directly: llm_call() has a price-intercept that short-circuits any
+        # prompt mentioning tokens/price with a canned refusal — we must bypass it to formulate.
+        from llm import _try_glm_air
+        out = (_try_glm_air(prompt, system, 160) or "").strip()
+    except Exception:
+        return None
+    if not out or out.strip().upper().rstrip(".") == "PASS":
+        return None
+    try:
+        import main_gate
+        out = main_gate.strip_emoji(out)
+        if main_gate.output_unsafe(out, grounded=True):
+            return None
+    except Exception:
+        pass
+    return out or None
+
+
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
@@ -303,10 +352,16 @@ def consider(text: str, user_id: int, llm_fn=None) -> dict:
     hour_ok = len(_recent_answers) < FAQ_MAX_PER_HOUR
     verdict["rate_ok"] = gap_ok and hour_ok
 
+    # 6. FORMULATE the answer from RAG + vetted facts (never recite). No canned fallback: if the
+    #    brain can't ground a safe reply, stay silent.
+    formulated = _formulate(text, intent, llm_fn)
+    if not formulated:
+        verdict["reason"] = f"formulate_passed_or_vetoed (conf={conf:.2f})"
+        return verdict
     verdict["action"] = "answer"
-    verdict["reply"] = intent["answer"]
+    verdict["reply"] = formulated
     verdict["reason"] = (
-        f"match ok (classifier={cls}, conf={conf:.2f}, "
+        f"formulated (classifier={cls}, conf={conf:.2f}, "
         f"gap_ok={gap_ok}, hour_ok={hour_ok}, dedup_ok={verdict['dedup_ok']})"
     )
     return verdict

@@ -237,6 +237,7 @@ _VETTED_NUM_LITERALS = (
     "$499", "499",
     "33.59%", "33.59",
     "335",
+    "$10.67", "10.67",
     "$2,399", "2,399", "2399", "$1,593", "1,593", "1593",
     "$1,999", "1,999", "1999", "$1,328", "1,328", "1328",
     "erc-20", "erc 20", "erc20",
@@ -470,7 +471,11 @@ def classify(text: str, is_reply_to_bot: bool = False) -> dict:
 # a held/price topic despite the system prompt, veto the whole reply. Never
 # post advice; never post a price/held line as substance.
 # ---------------------------------------------------------------------------
-def output_unsafe(reply: str) -> bool:
+def output_unsafe(reply: str, grounded: bool = False) -> bool:
+    # grounded=True: the reply was formulated FROM a matched vetted fact (the FAQ path), so the
+    # anti-invention tokenomics-vocabulary veto is skipped (explaining a vetted tokenomics fact
+    # needs those words). EVERY hard safety check still applies — unvetted numbers, advice,
+    # forbidden, price/hype, emoji, roadmap promises, fabricated capabilities.
     r = reply or ""
     low = r.lower()
     if _ADVICE_RE.search(r):
@@ -497,8 +502,9 @@ def output_unsafe(reply: str) -> bool:
                  r"|our\s+content|we\s+could\s+do\s+better|fair\s+criticism)\b",
                  low):
         return True
-    # over-specific tokenomics / treasury mechanics she invented
-    if _TOKENOMICS_OUT_RE.search(low):
+    # over-specific tokenomics / treasury mechanics she invented (skipped for grounded FAQ
+    # answers — they're built from the vetted fact; the unvetted-number guard below still applies)
+    if not grounded and _TOKENOMICS_OUT_RE.search(low):
         return True
     # any invented figure -- the ONLY numbers allowed are the vetted ones
     if _has_unvetted_number(r):

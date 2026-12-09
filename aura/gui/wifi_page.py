@@ -83,8 +83,15 @@ def scan_networks() -> List[WifiNetwork]:
 
 
 def connect_network(ssid: str, password: str = "") -> tuple[bool, str]:
-    """Connect to a WiFi network. Returns (success, message)."""
+    """Connect to a WiFi network. Returns (success, message).
+
+    If a password is supplied, FORGET any existing saved profile for this SSID first —
+    otherwise NetworkManager reuses the OLD stored secret and a changed password never
+    takes. This is the exact failure when the wireless credentials rotate."""
     try:
+        if password:
+            subprocess.run(["nmcli", "connection", "delete", ssid],
+                           capture_output=True, timeout=10)  # ignore errors if it doesn't exist
         cmd = ["nmcli", "device", "wifi", "connect", ssid]
         if password:
             cmd += ["password", password]
@@ -779,12 +786,17 @@ def _handle_list_tap(x, y, cx, cy, mind, R, state: WifiPageState) -> Optional[st
         if row_rect.contains(QPointF(x, y)):
             net = state.networks[idx]
             state.selected_ssid = net.ssid
-            if net.connected:
-                state.status_msg = f"Already connected to {net.ssid}"
-                state.status_time = time.time()
-            elif net.security:
+            if net.security:
+                # ALWAYS open the keyboard for a secured network — even if NM reports it
+                # "connected". After a credential rotation the old profile still reads
+                # ACTIVE, and refusing the keyboard there is exactly what blocked fixing
+                # the password. Let the owner (re-)type it; connect_network forgets the
+                # stale profile first so the new secret actually applies.
                 state.show_keyboard = True
                 state.password = ""
+            elif net.connected:
+                state.status_msg = f"Already connected to {net.ssid}"
+                state.status_time = time.time()
             else:
                 state.trigger_connect()
             return None

@@ -2107,7 +2107,7 @@ async def _handle_dm(msg, chat_id, user_id, display_name, text) -> None:
     # 'therapists get weekly...' / 'approval rate 11.1%' retrieved for a
     # weather question. Off-topic => no RAG; ground in the vetted facts instead.
     if main_gate.is_on_topic(text):
-        rag_ctx = rag_context_for(text, k=12, exclude_prefixes=("news_", "tg_"))
+        rag_ctx = rag_context_for(text, k=12, exclude_prefixes=("news_", "tg_"), pin_docs=("vetted_facts",))
         if rag_ctx:
             system = system + "\n\n" + rag_ctx
     # Knowledge-edge handling: fresh lookup for named entities, or the
@@ -3170,7 +3170,7 @@ async def _handle_group(msg, chat_id, user_id, display_name, text, chat_type) ->
         rag_ctx = rag_context_for(text + " (about the ledgerai aura project)",
                                   k=12, max_chars=10000, threshold=0.5,
                                   exclude_prefixes=("tg_", "news_"),
-                                  pin_docs=("owner_briefing",))
+                                  pin_docs=("vetted_facts", "owner_briefing"))
         if rag_ctx:
             system = system + "\n\n" + rag_ctx
     elif _rag_keywords.search(text):
@@ -3178,7 +3178,7 @@ async def _handle_group(msg, chat_id, user_id, display_name, text, chat_type) ->
         # project branch does. Without this, world-news chunks (and a fuzzy
         # name match like miko->"Milky Way") leaked into casual replies and
         # confused the room — Area31, 2026-09-09.
-        rag_ctx = rag_context_for(text, k=12, exclude_prefixes=("news_", "tg_"))
+        rag_ctx = rag_context_for(text, k=12, exclude_prefixes=("news_", "tg_"), pin_docs=("vetted_facts",))
         if rag_ctx:
             system = system + "\n\n" + rag_ctx
     # Knowledge-edge handling for everything else: entity-triggered
