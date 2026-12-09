@@ -1,9 +1,10 @@
 """
-core.config -- Constants, paths, palette, hardware config.
+core.config -- Paths, hardware settings, colour schemes and switches.
 
-Single source of truth for anything that was previously scattered across
-module-level globals in carbon_demo.py, listener.py, speaker.py, etc.
-Edit here; everything else reads from this module.
+Settings shared by more than one module live here. A setting used by one
+module only is a constant at the top of that module (the LLM's in
+voice/llm_engine.py, Whisper's in voice/whisper_engine.py, the listener's
+speech thresholds in voice/listener.py).
 """
 
 from __future__ import annotations
@@ -15,18 +16,14 @@ from pathlib import Path
 # Paths
 # ---------------------------------------------------------------------------
 WORKSPACE_ROOT = Path(__file__).resolve().parents[2]      # repo root
-AURA_ROOT      = Path(__file__).resolve().parents[1]      # aura/
 DATA_DIR       = WORKSPACE_ROOT / "data"
 ASSETS_DIR     = WORKSPACE_ROOT / "assets"
-VOICES_DIR     = WORKSPACE_ROOT / "voices"
 MODELS_DIR     = WORKSPACE_ROOT / "containers" / "llm" / "models"   # GGUF files; never in git
 SETTINGS_FILE  = DATA_DIR / "app_settings.json"
-TOKEN_USAGE_FILE = DATA_DIR / "token_usage.json"
 
 # ---------------------------------------------------------------------------
 # Display
 # ---------------------------------------------------------------------------
-DISPLAY = os.environ.get("DISPLAY", ":0")
 SCREEN_W = 1080
 SCREEN_H = 1080
 DISPLAY_DIAM_MM = float(os.environ.get("AURA_DISPLAY_DIAM_MM", "70.0"))
@@ -34,47 +31,19 @@ DISPLAY_DIAM_MM = float(os.environ.get("AURA_DISPLAY_DIAM_MM", "70.0"))
 # ---------------------------------------------------------------------------
 # Audio / microphone
 # ---------------------------------------------------------------------------
-PULSE_SOURCE = os.environ.get(
-    "AURA_PULSE_SOURCE",
-    "alsa_input.usb-Seeed_Studio_reSpeaker_XVF3800_4-Mic_Array_"
-    "101991441253700168-00.analog-stereo",
-)
 # ALSA output device — bypass PipeWire/PulseAudio, play directly to hardware.
 # "plughw:" handles sample-rate and channel conversion automatically.
 ALSA_PLAYBACK_DEVICE = os.environ.get(
     "AURA_ALSA_DEVICE", "plughw:CARD=UACDemoV10,DEV=0"
 )
 SAMPLE_RATE      = 16000
-FRAME_MS         = 30
-SAMPLE_WIDTH      = 2       # bytes (s16le)
-VAD_MODE         = 2
-MAX_RECORD_S     = 10
-END_SILENCE_MS   = 400
-MAX_SILENCE_MS   = 600
-IDLE_BACKOFF_S   = 0.01     # prevents busy-loop when audio stalls
 MIC_GAIN         = float(os.environ.get("AURA_MIC_GAIN", "3.0"))  # digital gain on captured audio (XVF3800 AGC handles most amplification)
-
-# Derived
-BYTES_PER_FRAME  = int(SAMPLE_RATE * (FRAME_MS / 1000.0) * SAMPLE_WIDTH)
-MAX_FRAMES       = int((MAX_RECORD_S * 1000) / FRAME_MS)
-
-# ---------------------------------------------------------------------------
-# Whisper
-# ---------------------------------------------------------------------------
-WHISPER_MODEL_SIZE = os.environ.get("AURA_WHISPER_MODEL", "base")
-WHISPER_DEVICE     = os.environ.get("AURA_WHISPER_DEVICE", "cuda").strip().lower()
-WHISPER_COMPUTE    = os.environ.get("AURA_WHISPER_COMPUTE", "float16").strip().lower()
-WHISPER_BEAM       = int(os.environ.get("AURA_WHISPER_BEAM", "2"))
-WHISPER_BEST_OF    = int(os.environ.get("AURA_WHISPER_BEST_OF", "2"))
 
 # ---------------------------------------------------------------------------
 # TTS
 # ---------------------------------------------------------------------------
-TTS_DEVICE   = os.environ.get("AURA_TTS_DEVICE", "cuda")
-TTS_OUT_WAV  = Path("/tmp/aura_tts.wav")
 TTS_VOLUME   = float(os.environ.get("TTS_VOLUME", "0.75"))   # ALSA volume (0.75 = 75%)
 TTS_GAIN     = float(os.environ.get("TTS_GAIN", "4.7"))     # digital gain applied to audio before playback
-TTS_STEPS    = int(os.environ.get("AURA_TTS_STEPS", "50"))    # 50 ≈ 25s on Jetson
 
 # Piper TTS (VITS-based, ~63MB ONNX, <1s synthesis on CPU)
 PIPER_MODEL_PATH   = WORKSPACE_ROOT / "voices" / "aura_olga_29999.onnx"
@@ -90,16 +59,6 @@ WAKE_WORDS = [
     "aura", "ora", "or a", "oura", "laura",
     "all right", "alright", "we're", "were",
 ]
-
-# ---------------------------------------------------------------------------
-# Palette  (Qt-free: stored as (R, G, B, A) tuples)
-# GUI code converts these to QColor at import time.
-# ---------------------------------------------------------------------------
-PAL_BLUE       = (35, 165, 255, 255)
-PAL_GOLD       = (208, 178, 112, 255)
-PAL_GRAPHITE   = (22, 22, 24, 255)
-PAL_MUTE_GREEN = (90, 200, 130, 255)
-PAL_MUTE_RED   = (220, 75, 65, 255)
 
 # ---------------------------------------------------------------------------
 # Color schemes  (runtime-switchable watch face themes)
@@ -259,8 +218,6 @@ VOICE_PROFILES_DIR = DATA_DIR / "voice_profiles"
 
 # Timing
 BOOT_TOTAL_S       = float(os.environ.get("AURA_BOOT_TOTAL_S", "120.0"))
-BOOT_HOLD_S        = float(os.environ.get("AURA_BOOT_HOLD_S", "2.5"))
-BOOT_FADE_S        = float(os.environ.get("AURA_BOOT_FADE_S", "3.0"))
 BOOT_SERVICE_TIMEOUT_S = float(os.environ.get("AURA_BOOT_SVC_TIMEOUT", "60.0"))
 BOOT_MIC_TIMEOUT_S = float(os.environ.get("AURA_BOOT_MIC_TIMEOUT", "45.0"))
 
@@ -269,8 +226,7 @@ BOOT_CAPTURE_MAX_S      = 5.0      # max seconds for a single voice capture
 BOOT_CAPTURE_SILENCE_S  = 1.5      # silence before ending capture
 BOOT_CAPTURE_TIMEOUT_S  = 8.0      # give up waiting for speech
 
-# Speaker embedding (resemblyzer)
-EMBEDDING_DIM             = 256
+# Speaker embedding (resemblyzer): similarity needed to recognise a voice
 EMBEDDING_MATCH_THRESHOLD = 0.45
 
 # ---------------------------------------------------------------------------

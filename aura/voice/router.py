@@ -1,38 +1,8 @@
 """
-voice.router -- Intent routing and LLM model selection.
-
-Decides fast-path (phi3:mini) vs deep-path (qwen2.5) and picks
-the emotional style for TTS.
-
-Extracted from carbon_demo.py's phi_then_qwen_ollama + choose_style.
+voice.router -- Picks the emotional style TTS uses for a reply.
 """
 
 from __future__ import annotations
-
-ESCALATE_PHRASES = [
-    "i'm not sure", "i am not sure", "i don't know", "i do not know",
-    "cannot", "can't", "unable", "as an ai", "i can't help",
-    "it depends", "need more information", "not enough information",
-    "too complex", "complex", "beyond", "no context",
-]
-
-
-def needs_escalation(user_text: str, fast_reply: str) -> bool:
-    u = (user_text or "").lower().strip()
-    r = (fast_reply or "").lower().strip()
-
-    if len(r) < 25:
-        return True
-    if any(p in r for p in ESCALATE_PHRASES):
-        return True
-    if any(k in u for k in [
-        "why", "how", "explain", "analyze", "analysis",
-        "plan", "strategy", "compare", "tradeoff", "design", "architecture",
-    ]) and len(r) < 140:
-        return True
-    if "user:" in r or "aura:" in r:
-        return True
-    return False
 
 
 def choose_style(user_text: str, reply_text: str, model: str) -> str:

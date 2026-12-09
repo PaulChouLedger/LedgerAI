@@ -31,25 +31,16 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
-from dotenv import load_dotenv
 
 from core.bus import bus
 from core.config import (
-    WORKSPACE_ROOT, TTS_VOLUME, TTS_GAIN, VOICES_DIR,
+    WORKSPACE_ROOT, TTS_VOLUME, TTS_GAIN,
     PIPER_MODEL_PATH, PIPER_SAMPLE_RATE, PIPER_LENGTH_SCALE,
     PIPER_NOISE_SCALE, PIPER_NOISE_W,
 )
 from core.state import state
 from services.diaglog import said as _diag_said
 from services.memlog import memlog
-
-# ---------------------------------------------------------------------------
-# .env (API keys live here)
-# ---------------------------------------------------------------------------
-
-_dotenv = WORKSPACE_ROOT / ".env"
-if _dotenv.exists():
-    load_dotenv(str(_dotenv))
 
 # ---------------------------------------------------------------------------
 # Piper TTS (VITS-based ONNX, replaces XTTS v2)
@@ -208,11 +199,6 @@ def _piper_synthesize(text: str) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 _local_tts_ready = threading.Event()
-
-
-def is_local_tts_ready() -> bool:
-    """Check if the local TTS pipeline (Piper) is loaded."""
-    return _local_tts_ready.is_set()
 
 
 def warm_local_tts_background():
@@ -603,28 +589,6 @@ class Speaker:
         if len(words) >= 10 or self._COMPLEX_SIGNALS.search(query):
             return "complex"
         return "quick"
-
-    def play_thinking_filler(self, query: str = ""):
-        """Queue a filler sound while LLM generates.
-
-        Short/simple queries get a breath intake (~1.5s).
-        Complex queries get a longer verbal filler (~3-4s) to buy more time.
-        """
-        if self._muted:
-            return
-        complexity = self._estimate_complexity(query) if query else "quick"
-        if complexity == "quick" and self._breath_wavs:
-            wav = random.choice(self._breath_wavs)
-        elif self._thinking_wavs:
-            good = [w for w in self._thinking_wavs
-                    if os.path.getsize(w) >= self._MIN_FILLER_BYTES]
-            wav = random.choice(good or self._thinking_wavs)
-        elif self._breath_wavs:
-            wav = random.choice(self._breath_wavs)
-        else:
-            return
-        print(f"[speaker] Thinking filler ({complexity}): {os.path.basename(wav)}")
-        self._work_q.put((_SENTINEL_WAV, wav))
 
     def play_breath_backchannel(self, query: str = ""):
         """Play breath + verbal acknowledgment combo, like a human gathering thoughts.

@@ -23,4 +23,3 @@ def check_service(name: str) -> bool:
         except Exception:
             return False
     return False
-

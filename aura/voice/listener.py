@@ -21,7 +21,6 @@ import subprocess
 from typing import Optional
 
 import numpy as np
-import sounddevice as sd
 import soundfile as sf
 import torch
 from scipy.fft import rfft, rfftfreq
@@ -49,7 +48,6 @@ MIN_AUDIO_SAMPLES   = 2000                          # ~125ms
 MIN_RMS_TO_RECORD   = 0.001                         # very low for cross-device audio
 MIN_RECORD_DURATION = 0.8                           # seconds — sub-800ms is almost never real speech (catches dish clinks)
 
-DEVICE_NAME         = "reSpeaker"
 MIC_CHANNEL         = 0                             # XVF3800 channel 0 (AEC-processed: beamformed + echo cancellation)
 
 # Advanced filter thresholds (calibrated for XVF3800 + beamforming)
@@ -203,23 +201,6 @@ def is_likely_speech(features: dict, duration: Optional[float] = None) -> tuple:
 # ---------------------------------------------------------------------------
 # Device detection
 # ---------------------------------------------------------------------------
-
-def find_device_index(max_retries: int = 10) -> Optional[int]:
-    """Find XVF3800 microphone index with retry logic."""
-    for attempt in range(max_retries):
-        try:
-            devices = sd.query_devices()
-            for idx, dev in enumerate(devices):
-                if DEVICE_NAME in (dev.get("name") or ""):
-                    print(f"[listener] Found {DEVICE_NAME} at index {idx}")
-                    return idx
-        except Exception as e:
-            print(f"[listener] Device query error (attempt {attempt+1}): {e}")
-        delay = min(1.0 * (2 ** attempt), 5.0)
-        time.sleep(delay)
-    print(f"[listener] {DEVICE_NAME} not found after {max_retries} retries")
-    return None
-
 
 def _find_alsa_card(name_fragment: str = "Array", max_retries: int = 10) -> Optional[str]:
     """Discover the ALSA hw: device for the reSpeaker by scanning /proc/asound/cards.

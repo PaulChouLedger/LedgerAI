@@ -1,12 +1,11 @@
 """
 boot.voice_capture -- Lightweight mic capture for the boot phase.
 
-Opens sounddevice InputStream on the XVF3800 (hw:1,0, 2ch, 16kHz, int16).
+Reads the XVF3800 through ALSA (voice/alsa_mic.py; 2ch, 16kHz, int16).
 Uses Silero VAD to detect speech boundaries. Returns raw numpy arrays --
 does NOT call Whisper.
 
-Reuses voice.listener.find_device_index() and voice.listener._get_vad()
-(same lazy-init singleton).
+Reuses voice.listener._get_vad() (same lazy-init singleton).
 """
 
 from __future__ import annotations

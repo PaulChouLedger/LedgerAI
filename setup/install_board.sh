@@ -82,7 +82,7 @@ EMBEDDING_MODEL="all-distilroberta-v1"
 APT_PACKAGES="
     python3-venv python3-pip python3-dev build-essential cmake pkg-config git curl
     python3-pyqt5
-    libportaudio2 libsndfile1 libasound2-dev alsa-utils pulseaudio-utils ffmpeg
+    libsndfile1 libasound2-dev alsa-utils pulseaudio-utils ffmpeg
     bluez network-manager
     unclutter xdotool x11-xserver-utils psmisc libglib2.0-bin
 "

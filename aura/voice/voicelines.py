@@ -104,9 +104,3 @@ def category_size(category: str) -> int:
     _load_if_stale()
     with _lock:
         return len(_pool.get(category, []))
-
-
-def all_sizes() -> dict[str, int]:
-    _load_if_stale()
-    with _lock:
-        return {k: len(v) for k, v in _pool.items()}

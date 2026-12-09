@@ -21,7 +21,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from core.config import VOICE_PROFILES_DIR, EMBEDDING_DIM, EMBEDDING_MATCH_THRESHOLD
+from core.config import VOICE_PROFILES_DIR, EMBEDDING_MATCH_THRESHOLD
 
 
 class VoiceEnrollment:

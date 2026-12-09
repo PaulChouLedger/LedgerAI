@@ -112,7 +112,7 @@ tests/                  # ops/, aura/, setup/: tests that run on a development m
 
 The entry point is `aura/aura.py`. It orchestrates:
 
-- **`voice/listener.py`** — Continuous audio capture from XVF3800 via sounddevice, Silero VAD, optional OpenWakeWord wake-word gating, and direct in-process call to Whisper for transcription.
+- **`voice/listener.py`** — Continuous audio capture from XVF3800 through ALSA (`voice/alsa_mic.py`), Silero VAD, optional OpenWakeWord wake-word gating, and direct in-process call to Whisper for transcription.
 - **`voice/speaker.py`** — TTS playback using Piper; plays audio via `aplay` (ALSA).
 - **`voice/llm_client.py`** — Wrapper around the in-process LLM (streaming + non-streaming).
 - **`core/state.py`** — Global singleton for playback state, settings. Persists to `data/app_settings.json`.
@@ -139,7 +139,7 @@ Tunable values are constants at the top of the file that uses them (`aura/voice/
 ### Audio Pipeline
 
 ```
-XVF3800 USB mic → sounddevice (listener.py)
+XVF3800 USB mic → ALSA capture (alsa_mic.py, read by listener.py)
   → Silero VAD (speech detection)
   → [OpenWakeWord gate, if enabled]
   → Advanced spectral filters (ZCR, flatness, centroid, RMS)

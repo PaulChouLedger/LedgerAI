@@ -45,7 +45,6 @@ from core.config import (
 )
 from core.state import state
 from boot.prompts import (
-    FIRST_BOOT_SCRIPT,
     RETURNING_USER_SCRIPT,
     ResponseType,
     BootPrompt,
@@ -297,23 +296,6 @@ class BootOrchestrator:
         except Exception as e:
             print(f"[boot] Error querying sink-inputs: {e}")
         return None
-
-    def _fade_sink_input(self, sink_input: int, from_pct: int, to_pct: int,
-                         steps: int = 8, duration: float = 0.5) -> bool:
-        """Gradually change a sink-input's volume. Returns True on success."""
-        step_delay = duration / max(steps, 1)
-        try:
-            for i in range(1, steps + 1):
-                pct = from_pct + (to_pct - from_pct) * i / steps
-                subprocess.run(
-                    ["pactl", "set-sink-input-volume", str(sink_input), f"{int(pct)}%"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    timeout=1,
-                )
-                time.sleep(step_delay)
-            return True
-        except Exception:
-            return False
 
     def _alsa_set_vol(self, pct: int) -> None:
         """Set USB DAC PCM volume via amixer (hardware mixer, no device lock)."""
@@ -615,27 +597,6 @@ class BootOrchestrator:
                     print(f"[boot] Service UP: {name}")
                     bus.emit("boot.service_up", name=name)
         return all(self._services_up.values())
-
-    def _wait_for_services(self, timeout: float = BOOT_SERVICE_TIMEOUT_S) -> bool:
-        """Poll until all services are up or timeout."""
-        deadline = time.time() + timeout
-        start = time.time()
-        while time.time() < deadline:
-            if self._skip.is_set():
-                print("[boot] Service wait skipped")
-                return False
-            if self._poll_services_once():
-                self._set_phase(Phase.WAITING_SERVICES, 1.0, "All systems ready")
-                return True
-            # Progress: blend service-based + time-based so dial always moves
-            svc_prog = self._services_progress()
-            elapsed_frac = min(1.0, (time.time() - start) / max(1.0, timeout))
-            time_prog = 0.7 + 0.29 * elapsed_frac   # 0.7 → 0.99 over timeout
-            prog = max(svc_prog, time_prog)
-            self._set_phase(Phase.WAITING_SERVICES, prog, "Loading AI models")
-            time.sleep(2.0)
-        print("[boot] Service timeout — proceeding anyway")
-        return False
 
     def _wait_for_services_with_chat(self) -> bool:
         """Wait for services while keeping the user company with conversation."""

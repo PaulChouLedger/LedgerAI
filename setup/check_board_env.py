@@ -34,8 +34,6 @@ REQUIRED_IMPORTS = {
     "numpy": "pip: numpy",
     "scipy": "pip: scipy",
     "requests": "pip: requests",
-    "dotenv": "pip: python-dotenv",
-    "sounddevice": "pip: sounddevice",
     "soundfile": "pip: soundfile",
     "alsaaudio": "pip: pyalsaaudio",
     "dbus_next": "pip: dbus-next",

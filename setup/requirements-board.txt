@@ -20,14 +20,12 @@
 numpy>=1.24,<2
 
 # Audio in and out
-sounddevice
 soundfile
 pyalsaaudio
 scipy
 
 # App
 requests
-python-dotenv
 dbus-next
 
 # Document intake and search

@@ -1,35 +1,20 @@
 """
 services.diaglog -- Simple diagnostic text log of what Aura hears and says.
 
-Appends timestamped entries to /tmp/aura_diag.log.
-Rotates daily (one file per day, keeps 7 days).
+Appends timestamped entries to /tmp/aura_diag_<date>.log, one file per day.
+/tmp is cleared at reboot; nothing else removes old files.
 """
 
 from __future__ import annotations
 
 import os
-import time
 from datetime import datetime
 
 _LOG_DIR = "/tmp"
-_MAX_DAYS = 7
 
 
 def _log_path() -> str:
     return os.path.join(_LOG_DIR, f"aura_diag_{datetime.now():%Y-%m-%d}.log")
-
-
-def _cleanup_old():
-    """Remove diag logs older than _MAX_DAYS."""
-    now = time.time()
-    for f in os.listdir(_LOG_DIR):
-        if f.startswith("aura_diag_") and f.endswith(".log"):
-            path = os.path.join(_LOG_DIR, f)
-            if now - os.path.getmtime(path) > _MAX_DAYS * 86400:
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
 
 
 def heard(text: str) -> None:
