@@ -1,55 +1,64 @@
 #!/usr/bin/env python3
 """
-XVF3800 4 Mic Array Tuner
+Send the XVF3800 microphone array its settings.
 
-Configures the hardware DSP on the XVF3800 for optimal
-speech recognition (ASR).
+The microphone forgets its settings when it loses power, so
+xvf3800-tuning.service runs this once at every boot, before the app starts.
+It restarts the microphone, unmutes it, switches on its high-pass filter,
+automatic gain control and echo cancellation, and turns its LEDs off. The
+app's speech thresholds were set with these on.
 
-Automatically reboots device, configures GPIO/DSP, and disables LEDs.
+The settings are sent with Seeed's xvf_host tool, which
+setup/install_board.sh installs (stage system) together with the udev rule
+that lets this run without root.
 
 Usage:
     python3 tune_xvf3800.py [preset]
-    
+
 PRESETS:
-    - agc_20_ec            : AGC 20% + Echo Cancellation ON (PP_ECHOONOFF=1) - DEFAULT ⭐ RECOMMENDED
-    - reset                : Factory defaults (reboot to factory state)
+    - agc_20_ec  : automatic gain control and echo cancellation on (the default)
+    - reset      : filter, gain control and echo cancellation off
+    - show       : print the microphone's current settings; changes nothing
 """
 
 import sys
 import os
-import json
 import subprocess
 import time
-from pathlib import Path
 
-# Detect target user's home directory dynamically (works even when run via sudo or systemd)
-# Method 1: Check SUDO_USER environment variable (when run via sudo)
-_sudo_user = os.environ.get("SUDO_USER")
-if _sudo_user:
-    USER_HOME = os.path.expanduser(f"~{_sudo_user}")
-else:
-    # Method 2: Detect from LedgerAI directory ownership (for systemd services)
-    # Find LedgerAI directory by locating this script
-    SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-    LEDGERAI_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, '..', '..'))
-    
-    # Get owner of LedgerAI directory
-    try:
-        import pwd
-        import stat
-        dir_stat = os.stat(LEDGERAI_DIR)
-        owner_uid = dir_stat.st_uid
-        owner_info = pwd.getpwuid(owner_uid)
-        USER_HOME = owner_info.pw_dir
-    except (ImportError, OSError, KeyError):
-        # Fallback: use current user's home
-        USER_HOME = os.path.expanduser("~")
+# Where setup/install_board.sh puts Seeed's tool (XVF_HOST_DIR there; a test compares the two).
+XVF_HOST_PATH = "/opt/xvf_host/xvf_host"
 
-# State file for listener to read - use target user's home directory  
-CONFIG_STATE_FILE = os.path.join(USER_HOME, 'LedgerAI', 'data', 'xvf3800_config.json')
+# The microphone's USB vendor number (Seeed), as lsusb prints it.
+USB_VENDOR = "2886"
 
-# Path to xvf_host binary - use target user's home directory
-XVF_HOST_PATH = os.path.join(USER_HOME, 'reSpeaker_XVF3800_USB_4MIC_ARRAY', 'host_control', 'jetson', 'xvf_host')
+# How long to wait at boot for the microphone to appear on USB, and then for
+# the sound system to list it.
+USB_WAIT_S = 30
+SOUND_WAIT_S = 10
+
+
+def wait_for_microphone():
+    """Wait until the microphone is on USB and listed as a sound card.
+
+    Returns False if it never appears on USB.
+    """
+    for _ in range(USB_WAIT_S):
+        found = subprocess.run(["lsusb", "-d", f"{USB_VENDOR}:"], capture_output=True)
+        if found.returncode == 0:
+            break
+        time.sleep(1)
+    else:
+        return False
+
+    time.sleep(2)
+    for _ in range(SOUND_WAIT_S):
+        cards = subprocess.run(["arecord", "-l"], capture_output=True, text=True).stdout.lower()
+        if "xvf3800" in cards or "respeaker" in cards:
+            break
+        time.sleep(1)
+    return True
+
 
 def run_xvf_command(cmd, *args):
     """Run xvf_host command and return result
@@ -229,23 +238,6 @@ def initialize_gpio_pins():
     
     return success_count >= 2
 
-def save_config_state(preset, config_dict):
-    """Save current configuration to a file for listener to read"""
-    try:
-        state = {
-            'preset': preset,
-            'timestamp': time.time(),
-            'config': config_dict
-        }
-        os.makedirs(os.path.dirname(CONFIG_STATE_FILE), exist_ok=True)
-        with open(CONFIG_STATE_FILE, 'w') as f:
-            json.dump(state, f, indent=2)
-        print(f"\n  📄 Configuration saved to: {CONFIG_STATE_FILE}")
-    except Exception as e:
-        print(f"\n  ⚠️  Could not save config state: {e}")
-
-# Removed unused presets - keeping only agc_20_ec and reset
-
 def configure_agc_20_ec():
     """Simplified: Reboot, configure DSP, disable LEDs"""
     print("\n" + "="*80)
@@ -264,7 +256,7 @@ def configure_agc_20_ec():
     
     # Step 2: Initialize GPIO pins (critical for audio capture)
     print("[2/3] Configuring GPIO pins for audio capture...")
-    initialize_gpio_pins()
+    reached = initialize_gpio_pins()
     print()
     
     # Step 3: Configure DSP settings
@@ -288,17 +280,15 @@ def configure_agc_20_ec():
     disable_all_leds()
     print()
     
+    if not reached:
+        # Usually no permission to open the USB device: see the udev rule
+        # setup/install_board.sh installs.
+        print("\n  ❌ The microphone did not accept its settings\n")
+        return False
+
     print("\n  ✅ Configuration Complete")
     print("  🎯 Device rebooted, DSP configured, LEDs disabled\n")
-    
-    save_config_state('agc_20_ec', {
-        'AEC_HPFONOFF': 1,
-        'PP_AGCONOFF': 1,
-        'PP_AGCDESIREDLEVEL': 0.22,
-        'PP_AGCMAXGAIN': 6.0,  # Linear gain factor (6.0x = ~15.6 dB)
-        'PP_AGCTIME': 0.1,  # Faster response (0.1s) for hardware-only clipping prevention
-        'PP_ECHOONOFF': 1
-    })
+
     return True
 
 def reset_defaults():
@@ -322,11 +312,6 @@ def reset_defaults():
     
     print("\n  ✅ Factory defaults restored\n")
     
-    save_config_state('reset', {
-        'AEC_HPFONOFF': 0,
-        'PP_AGCONOFF': 0,
-        'PP_ECHOONOFF': 0
-    })
     return True
 
 def show_current_settings():
@@ -362,10 +347,18 @@ def main():
         print("  ❌ ERROR: xvf_host not found")
         print("="*80)
         print(f"\n  Expected at: {XVF_HOST_PATH}")
-        print("\n  Please ensure XVF3800 SDK is installed and path is correct.\n")
+        print("\n  Install it with: setup/install_board.sh --stage system\n")
         return 1
-    
+
     preset = sys.argv[1] if len(sys.argv) > 1 else "agc_20_ec"
+    if preset not in ("agc_20_ec", "reset", "show"):
+        print(f"\n  ❌ Unknown preset: {preset}")
+        print("\n  Available presets: agc_20_ec (the default), reset, show")
+        return 1
+
+    if not wait_for_microphone():
+        print(f"\n  ❌ No microphone on USB (vendor {USB_VENDOR}) after {USB_WAIT_S} s; nothing was sent\n")
+        return 1
     
     print("\n" + "="*80)
     print("  🎙️  XVF3800 4 MIC ARRAY TUNER")
@@ -381,11 +374,7 @@ def main():
         elif preset == "reset":
             success = reset_defaults()
         else:
-            print(f"\n  ❌ Unknown preset: {preset}")
-            print("\n  Available presets:")
-            print("    - agc_20_ec            : AGC 20% + Echo Cancellation ON (DEFAULT ⭐ RECOMMENDED)")
-            print("    - reset                : Factory defaults")
-            return 1
+            success = show_current_settings()
         
         if success:
             return 0

@@ -37,6 +37,16 @@ JETSON_INDEX_HOST = "https://pypi.jetson-ai-lab.io/"
 TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 MODEL_BYTES = b"stand-in for the LLM model file\n"
 LIBRARY_BYTES = b"stand-in for libctranslate2.so\n"
+MIC_TOOL_FILES = ["xvf_host", "libcommand_map.so", "libdevice_usb.so"]
+
+
+def mic_tool_bytes(name: str) -> bytes:
+    return f"stand-in for {name}\n".encode()
+
+
+def mic_tool_setting() -> str:
+    """XVF_HOST_FILES for the stand-in: the real names, with the checksums of the stand-in files."""
+    return " ".join(f"{name}:{hashlib.sha256(mic_tool_bytes(name)).hexdigest()}" for name in MIC_TOOL_FILES)
 
 
 def library_tarball(member: str) -> bytes:
@@ -111,8 +121,24 @@ printf 'install ok installed'
     "getent": """
 [ "$1" = group ] && grep -qx -- "$2" "$FAKE_STATE/groups"
 """,
+    # usermod -aG GROUP ACCOUNT; `id -nG ACCOUNT` then lists the group, as on a real machine.
     "usermod": """
 echo "usermod $*" >> "$FAKE_STATE/calls.log"
+echo "$2" >> "$FAKE_STATE/added_groups"
+""",
+    "id": """
+if [ "$1" = "-nG" ] && [ $# -eq 2 ]; then
+  echo "$(/usr/bin/id -nG "$2") $(tr '\\n' ' ' < "$FAKE_STATE/added_groups" 2>/dev/null)"
+else
+  exec /usr/bin/id "$@"
+fi
+""",
+    "udevadm": """
+echo "udevadm $*" >> "$FAKE_STATE/calls.log"
+""",
+    # The microphone is on USB when the test says so.
+    "lsusb": """
+[ -e "$FAKE_STATE/microphone_plugged_in" ]
 """,
     # polkit says yes once the rule file is there.
     "pkcheck": """
@@ -144,6 +170,7 @@ if [ -e "$FAKE_STATE/offline" ]; then echo "curl: (6) Could not resolve host" >&
 while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; url="$1"; shift; done
 case "$url" in
   *.tar.gz) cat "$FAKE_STATE/library_tarball" > "$out" ;;
+  */host_control/jetson/*) cat "$FAKE_STATE/mic_tool/$(basename "$url")" > "$out" ;;
   *) cat "$FAKE_STATE/download_content" > "$out" ;;
 esac
 """,
@@ -189,6 +216,9 @@ class Board:
         self.library_name = f"libctranslate2.so.{setting('CTRANSLATE2_VERSION')}"
         self.tarball = library_tarball(f"./lib/{self.library_name}")
         (self.state / "library_tarball").write_bytes(self.tarball)
+        (self.state / "mic_tool").mkdir()
+        for name in MIC_TOOL_FILES:
+            (self.state / "mic_tool" / name).write_bytes(mic_tool_bytes(name))
         (self.etc / "nv_tegra_release").write_text(
             "# R36 (release), REVISION: 4.3, GCID: 38968081, BOARD: generic, EABI: aarch64, DATE: Wed Jan  8 01:49:37 UTC 2025\n"
         )
@@ -198,6 +228,8 @@ class Board:
         self.sudoers = self.etc / "sudoers.d" / "ledgerai-ops"
         self.polkit = self.etc / "polkit-1" / "localauthority" / "50-local.d" / "50-ledgerai-network.pkla"
         self.gdm = self.etc / "gdm3" / "custom.conf"
+        self.mic_tool_dir = self.etc / "opt" / "xvf_host"
+        self.udev = self.etc / "udev" / "rules.d" / "70-ledgerai-xvf3800.rules"
         self.lib_dir = self.etc / "lib"
         self.library = self.lib_dir / self.library_name
         self.model = self.repo / "containers" / "llm" / "models" / setting("LLM_MODEL_FILE")
@@ -217,6 +249,9 @@ class Board:
             SUDOERS_FILE="{self.sudoers}"
             POLKIT_FILE="{self.polkit}"
             GDM_CONFIG="{self.gdm}"
+            XVF_HOST_DIR="{self.mic_tool_dir}"
+            XVF_HOST_FILES="{mic_tool_setting()}"
+            MIC_UDEV_FILE="{self.udev}"
             NATIVE_LIB_DIR="{self.lib_dir}"
             CTRANSLATE2_LIB_SHA256="{hashlib.sha256(self.tarball).hexdigest()}"
             MIN_FREE_GB=0
@@ -240,7 +275,7 @@ class Board:
 
     def changes(self) -> list[str]:
         """Calls that change the machine (reading its state does not count)."""
-        changing = ("sudo ", "apt-get ", "usermod ", "install ", "curl ", "ldconfig", "python3 -m venv",
+        changing = ("sudo ", "apt-get ", "usermod ", "install ", "curl ", "ldconfig", "udevadm ", "python3 -m venv",
                     "venv-python -m pip install", "venv-python -m pip uninstall", "venv-python -c",
                     "systemctl enable", "systemctl daemon-reload")
         return [call for call in self.calls() if call.startswith(changing)]
@@ -296,12 +331,22 @@ def test_full_install_on_a_new_board(board):
     assert (board.venv / "installed-versions.txt").read_text() == "stand-in==1.0\n"
     assert "Stage system" in board.log.read_text()
 
-    for unit in ("aura4.service", "aura-ingest.service"):
+    # Seeed's tuning tool: the three files, each as downloaded, before the unit that runs it.
+    assert sorted(path.name for path in board.mic_tool_dir.iterdir()) == sorted(MIC_TOOL_FILES)
+    for name in MIC_TOOL_FILES:
+        assert (board.mic_tool_dir / name).read_bytes() == mic_tool_bytes(name)
+    assert index_of(calls, "install -D -m 755 -o root -g root") < index_of(calls, "systemctl daemon-reload")
+    assert index_of(calls, "install -D -m 644 -o root -g root") < index_of(calls, "udevadm control --reload-rules")
+    assert "udevadm trigger --subsystem-match=usb --attr-match=idVendor=2886" in calls
+    assert "systemctl enable aura4.service aura-ingest.service xvf3800-tuning.service" in calls
+
+    for unit in ("aura4.service", "aura-ingest.service", "xvf3800-tuning.service"):
         installed = (board.units_dir / unit).read_text()
         assert "@AURA_" not in installed
         assert f"User={getpass.getuser()}" in installed
         assert str(board.repo) in installed
-        assert str(board.venv) in installed
+        # The tuning script needs nothing from the environment; it runs on the system's Python.
+        assert (str(board.venv) in installed) == (unit != "xvf3800-tuning.service")
     assert f"ExecStart={board.repo}/boot/start_aura.sh" in (board.units_dir / "aura4.service").read_text()
 
     # The script never starts the app; that is ops/deploy.sh --restart.
@@ -378,6 +423,8 @@ def test_running_it_again_downloads_and_creates_nothing_twice(board):
     assert not any("-m venv" in call for call in second)
     assert "LLM model already in place" in result.stdout
     assert "Whisper's GPU library already in place" in result.stdout
+    assert "microphone tuning tool" in board.log.read_text().split("#### install_board.sh")[1]
+    assert "microphone tuning tool" not in result.stdout
 
 
 # --- Refusing and failing --------------------------------------------------------
@@ -467,6 +514,18 @@ def test_a_library_tarball_with_the_wrong_checksum_is_not_installed(board):
     assert "Stage system FAILED" in result.stdout
     assert not board.lib_dir.exists()
     assert not any(call.startswith("ldconfig") for call in board.calls())
+
+
+def test_a_tuning_tool_file_with_the_wrong_checksum_is_not_installed(board):
+    (board.state / "mic_tool" / "libdevice_usb.so").write_text("an error page, not the library\n")
+    result = board.run()
+    assert result.returncode == 1
+    assert "does not have the expected checksum" in result.stdout
+    assert "Stage system FAILED" in result.stdout
+    assert not (board.mic_tool_dir / "libdevice_usb.so").exists()
+    # The rule that opens the microphone to the account is not installed for a tool that is not there.
+    assert not board.udev.exists()
+    assert not any(call.startswith("udevadm") for call in board.calls())
 
 
 def test_a_library_tarball_without_the_library_is_refused(board):
@@ -608,6 +667,9 @@ def test_check_on_a_new_board_lists_what_is_missing_and_changes_nothing(board):
     for line in ("MISSING  python3-pyqt5", f"MISSING  {board.library} (Whisper's GPU library)",
                  "MISSING  no Python environment",
                  "MISSING  aura4.service is not installed", "MISSING  aura-ingest.service is not installed",
+                 "MISSING  xvf3800-tuning.service is not installed",
+                 f"MISSING  {board.mic_tool_dir}/xvf_host (Seeed's tuning tool)",
+                 f"MISSING  {board.udev} (the tuning runs without root)",
                  "MISSING  systemctl poweroff without a password",
                  "MISSING  changing network settings (the Wi-Fi page)"):
         assert line in result.stdout
@@ -648,8 +710,41 @@ def test_check_after_install_passes_and_notices_later_damage(board):
     result = board.run("--check")
     assert result.returncode == 1 and "MISSING  systemctl poweroff without a password" in result.stdout
 
+    # One of the tuning tool's files is replaced, and the udev rule is edited by hand.
+    (board.mic_tool_dir / "libcommand_map.so").write_text("something else\n")
+    board.udev.write_text(board.udev.read_text().replace('GROUP="audio"', 'GROUP="plugdev"'))
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert f"MISSING  {board.mic_tool_dir}/libcommand_map.so (Seeed's tuning tool)" in result.stdout
+    assert f"ok       {board.mic_tool_dir}/xvf_host" in result.stdout
+    assert f"MISSING  {board.udev} (the tuning runs without root)" in result.stdout
+
     assert board.run("--stage", "system").returncode == 0
     assert board.run("--check").returncode == 0
+
+
+def test_check_says_whether_the_microphone_is_plugged_in(board):
+    assert board.run().returncode == 0
+    result = board.run("--check")
+    assert result.returncode == 0
+    assert "warn     no Seeed microphone on USB (vendor 2886)" in result.stdout
+    board.flag("microphone_plugged_in")
+    result = board.run("--check")
+    assert result.returncode == 0
+    assert "ok       a Seeed microphone is on USB" in result.stdout
+
+
+def test_check_notices_an_account_that_cannot_open_the_microphone(board):
+    assert board.run().returncode == 0
+    account = getpass.getuser()
+    assert f"ok       {account} is in the audio group" in board.run("--check").stdout
+    mine = subprocess.run(["id", "-nG"], capture_output=True, text=True).stdout.split()
+    if "audio" in mine:
+        pytest.skip("this machine's account is in an audio group of its own")
+    (board.state / "added_groups").unlink()
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert f"MISSING  {account} is not in the audio group" in result.stdout
 
 
 def test_check_warns_until_the_account_is_logged_in_at_boot(board):
@@ -673,7 +768,8 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
     out = tmp_path / "rendered"
     result = board.run("--render-units", str(out))
     assert result.returncode == 0, result.stderr
-    assert sorted(path.name for path in out.iterdir()) == ["aura-ingest.service", "aura4.service"]
+    assert sorted(path.name for path in out.iterdir()) == \
+        ["aura-ingest.service", "aura4.service", "xvf3800-tuning.service"]
     uid = os.getuid()
     main_unit = (out / "aura4.service").read_text()
     for line in (f"User={getpass.getuser()}", f"WorkingDirectory={board.repo}",
@@ -682,7 +778,12 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
         assert line in main_unit.splitlines()
     ingest = (out / "aura-ingest.service").read_text()
     assert f"ExecStart={board.venv}/bin/python3 -u {board.repo}/aura/services/ingest_watcher.py" in ingest.splitlines()
-    for text in (main_unit, ingest):
+    tuning = (out / "xvf3800-tuning.service").read_text()
+    # The tuning runs as the account, not root, and before the app.
+    for line in (f"User={getpass.getuser()}", "Before=aura4.service",
+                 f"ExecStart=/usr/bin/python3 -B {board.repo}/boot/tune_xvf3800.py agc_20_ec"):
+        assert line in tuning.splitlines()
+    for text in (main_unit, ingest, tuning):
         assert "@AURA_" not in text
         assert "/home/ledger" not in text and "Aura4" not in text
     assert board.changes() == []
@@ -704,9 +805,64 @@ def test_units_the_script_installs_are_the_ones_ops_controls():
     assert [name for name, _ in pairs] == ops_units
     for _, template in pairs:
         assert (REPO / template).is_file()
-    # No other unit file for these two is left in the repo to be installed by hand.
-    assert sorted(path.name for path in (REPO / "aura" / "services").glob("aura*.service*")) == \
-        sorted(Path(template).name for _, template in pairs)
+    # Units that run once at boot are installed too, but ops does not restart or watch them.
+    boot_pairs = [pair.split(":") for pair in setting("BOOT_UNITS").split()]
+    assert not {name for name, _ in boot_pairs} & set(ops_units)
+    for _, template in boot_pairs:
+        assert (REPO / template).is_file()
+        assert "Type=oneshot" in (REPO / template).read_text()
+    # No other unit file is left next to them to be installed by hand.
+    assert sorted(str(path.relative_to(REPO)) for path in (REPO / "aura" / "services").glob("*.service*")) == \
+        sorted(template for _, template in pairs + boot_pairs)
+
+
+def test_every_unit_the_app_unit_waits_for_is_installed():
+    """aura4.service names other units in After= and Wants=; one that is never installed is silently skipped."""
+    installed = {pair.split(":")[0] for pair in (setting("UNITS") + " " + setting("BOOT_UNITS")).split()}
+    template = (REPO / "aura" / "services" / "aura4.service.in").read_text()
+    named = set()
+    for line in re.findall(r"^(?:After|Wants|Requires)=(.*)$", template, re.M):
+        named |= set(line.split())
+    from_the_system = {"network.target", "display-manager.service"}
+    assert named - from_the_system <= installed
+    assert "xvf3800-tuning.service" in named
+
+
+# --- Microphone tuning ---------------------------------------------------------------
+
+def tuning_constant(name: str) -> str:
+    """A constant at the top of boot/tune_xvf3800.py."""
+    tree = ast.parse((REPO / "boot" / "tune_xvf3800.py").read_text())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and node.targets[0].id == name:
+            return node.value.value
+    raise AssertionError(f"boot/tune_xvf3800.py has no {name}")
+
+
+def test_tuning_script_and_install_script_agree():
+    assert tuning_constant("XVF_HOST_PATH") == setting("XVF_HOST_DIR") + "/xvf_host"
+    assert tuning_constant("USB_VENDOR") == setting("MIC_USB_VENDOR")
+    names = [pair.split(":")[0] for pair in setting("XVF_HOST_FILES").split()]
+    # The program, the command table it loads, and the USB half; it is told to use nothing else.
+    assert names == MIC_TOOL_FILES
+    # The account is put in the group the udev rule gives the microphone to.
+    assert setting("MIC_GROUP") in setting("ACCOUNT_GROUPS").split()
+    # xvf_host's USB library needs libusb, and the tuning script waits with lsusb.
+    assert {"libusb-1.0-0", "usbutils"} <= set(setting("APT_PACKAGES").split())
+
+
+def test_tuning_tool_comes_from_one_fixed_commit_with_checksums():
+    assert re.fullmatch(r"[0-9a-f]{40}", setting("XVF_HOST_COMMIT"))
+    assert f"/{setting('XVF_HOST_COMMIT')}/" in setting("XVF_HOST_URL")
+    assert not re.search(r"/(master|main|HEAD)/", setting("XVF_HOST_URL"))
+    for pair in setting("XVF_HOST_FILES").split():
+        assert re.fullmatch(r"[0-9a-f]{64}", pair.split(":")[1]), pair
+
+
+def test_udev_rule_gives_the_microphone_to_the_accounts_group(board):
+    assert board.run("--stage", "system").returncode == 0
+    rules = [line for line in board.udev.read_text().splitlines() if not line.startswith("#")]
+    assert rules == ['SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2886", GROUP="audio", MODE="0664"']
 
 
 # --- The lists agree with the code ---------------------------------------------------

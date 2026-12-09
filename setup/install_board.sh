@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Set up a new Jetson so the app can run: system packages, the Python
-# environment, the models and the systemd units.
+# environment, the models, the microphone's tuning tool and the systemd units.
 #
 # Run it on the board, in a terminal, after ops/deploy.sh has copied the repo.
 # From the Mac that is:
@@ -84,6 +84,7 @@ APT_PACKAGES="
     python3-pyqt5
     libsndfile1 libasound2-dev alsa-utils pulseaudio-utils ffmpeg
     bluez network-manager policykit-1
+    libusb-1.0-0 usbutils
     unclutter xdotool x11-xserver-utils psmisc libglib2.0-bin
 "
 
@@ -91,9 +92,35 @@ APT_PACKAGES="
 ACCOUNT_GROUPS="audio video render systemd-journal"
 
 # The systemd units, as "installed-name:template" pairs, and where they go.
+# UNITS are the app: ops/deploy.sh restarts them, and the board counts as up
+# when they are active (JETSON_UNITS in ops/jetson.conf).
 SYSTEMD_DIR="/etc/systemd/system"
 SUDOERS_FILE="/etc/sudoers.d/ledgerai-ops"
 UNITS="aura4.service:aura/services/aura4.service.in aura-ingest.service:aura/services/aura-ingest.service.in"
+# BOOT_UNITS run once at boot and exit. They are installed and enabled the
+# same way, but nothing restarts them.
+BOOT_UNITS="xvf3800-tuning.service:aura/services/xvf3800-tuning.service.in"
+
+# Microphone tuning. The XVF3800 forgets its settings when it loses power, so
+# xvf3800-tuning.service sends them at every boot (boot/tune_xvf3800.py), using
+# Seeed's xvf_host tool. Seeed publishes the tool for the Jetson as files in a
+# git repository, not as a package, so they are taken from one fixed commit
+# and each is checked. xvf_host looks for its two libraries in its own folder.
+XVF_HOST_COMMIT="55ce3cdb0d3dd962ddf0c3d4ae9d79231740dc14"
+XVF_HOST_URL="https://raw.githubusercontent.com/respeaker/reSpeaker_XVF3800_USB_4MIC_ARRAY/$XVF_HOST_COMMIT/host_control/jetson"
+XVF_HOST_FILES="
+    xvf_host:560526ba6495e6be22ea2fe43d8e2fd1cb6a91500238154fad609236ff9fd4e6
+    libcommand_map.so:be99d237aae80d1247f3b26a39c2696eb8c6789862f17de833753b2499a875d9
+    libdevice_usb.so:da7ab740c8c4435896456e1a903413304231eeee611453069af0712d4be75fe3
+"
+XVF_HOST_DIR="/opt/xvf_host"
+# Sending settings means opening the microphone's USB device, which only root
+# may do unless a udev rule says otherwise. The rule gives the device to a
+# group the account is in, so the tuning does not run as root. 2886 is Seeed's
+# USB vendor number.
+MIC_USB_VENDOR="2886"
+MIC_GROUP="audio"
+MIC_UDEV_FILE="/etc/udev/rules.d/70-ledgerai-xvf3800.rules"
 
 # What the app itself runs through sudo, as arguments to systemctl. Powering
 # the board off is the voice command "shut down" (aura/aura.py).
@@ -134,7 +161,14 @@ usage() {
     exit "${1:-64}"
 }
 
+# Every unit the script installs.
 unit_names() {
+    local pair
+    for pair in $UNITS $BOOT_UNITS; do echo "${pair%%:*}"; done
+}
+
+# The units ops/deploy.sh restarts.
+app_unit_names() {
     local pair
     for pair in $UNITS; do echo "${pair%%:*}"; done
 }
@@ -186,7 +220,7 @@ render_unit() {
 render_units_into() {
     local out="$1" pair name
     mkdir -p "$out"
-    for pair in $UNITS; do
+    for pair in $UNITS $BOOT_UNITS; do
         name="${pair%%:*}"
         render_unit "${pair#*:}" > "$out/$name"
         if grep -q '@AURA_[A-Z_]*@' "$out/$name"; then
@@ -200,7 +234,7 @@ render_units_into() {
 sudoers_rule() {
     local systemctl commands="" name action
     systemctl="$(command -v systemctl || echo /usr/bin/systemctl)"
-    for name in $(unit_names); do
+    for name in $(app_unit_names); do
         for action in restart stop start; do
             commands="$commands${commands:+, }$systemctl $action $name"
         done
@@ -224,6 +258,13 @@ polkit_rule() {
     echo "ResultAny=yes"
     echo "ResultInactive=yes"
     echo "ResultActive=yes"
+}
+
+# The udev rule that lets the tuning unit open the microphone's USB device.
+mic_udev_rule() {
+    echo "# Written by setup/install_board.sh. Lets the $MIC_GROUP group send settings to the XVF3800"
+    echo "# microphone array, so xvf3800-tuning.service does not have to run as root."
+    echo "SUBSYSTEM==\"usb\", ENV{DEVTYPE}==\"usb_device\", ATTR{idVendor}==\"$MIC_USB_VENDOR\", GROUP=\"$MIC_GROUP\", MODE=\"0664\""
 }
 
 # True if sudo lets this account run `systemctl <action>` without a password.
@@ -313,13 +354,44 @@ install_whisper_library() {
     note "Installed $library"
 }
 
+# Put Seeed's xvf_host and its libraries in XVF_HOST_DIR, and install the udev
+# rule that lets the account use it.
+install_mic_tool() {
+    local pair name sha256 mode work rule
+    work="$(mktemp -d)"
+    for pair in $XVF_HOST_FILES; do
+        name="${pair%%:*}"
+        sha256="${pair#*:}"
+        if [ -f "$XVF_HOST_DIR/$name" ] && sha256_matches "$XVF_HOST_DIR/$name" "$sha256"; then
+            continue
+        fi
+        note "Downloading $name (microphone tuning tool)"
+        fetch_verified "$XVF_HOST_URL/$name" "$sha256" "$work/$name"
+        mode=644
+        if [ "$name" = xvf_host ]; then mode=755; fi
+        sudo install -D -m "$mode" -o root -g root "$work/$name" "$XVF_HOST_DIR/$name"
+        note "Installed $XVF_HOST_DIR/$name"
+    done
+    rm -rf "$work"
+
+    rule="$(mktemp)"
+    mic_udev_rule > "$rule"
+    sudo install -D -m 644 -o root -g root "$rule" "$MIC_UDEV_FILE"
+    rm -f "$rule"
+    # Apply the rule to a microphone that is already plugged in.
+    sudo udevadm control --reload-rules
+    sudo udevadm trigger --subsystem-match=usb --attr-match="idVendor=$MIC_USB_VENDOR"
+    note "Installed $MIC_UDEV_FILE (the $MIC_GROUP group may send settings to the microphone)"
+}
+
 stage_system() {
-    say "Stage system: packages, Whisper's GPU library, groups, and the sudo and polkit rules (asks for the sudo password)"
+    say "Stage system: packages, Whisper's GPU library, the microphone's tuning tool, groups, and the sudo, polkit and udev rules (asks for the sudo password)"
     sudo apt-get update
     # shellcheck disable=SC2086
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_PACKAGES
 
     install_whisper_library
+    install_mic_tool
 
     local group added=""
     for group in $ACCOUNT_GROUPS; do
@@ -502,6 +574,37 @@ run_check() {
     else
         echo "MISSING  $(whisper_library) (Whisper's GPU library); run --stage system"
         missing=1
+    fi
+
+    say "Check: microphone tuning"
+    local pair
+    for pair in $XVF_HOST_FILES; do
+        name="${pair%%:*}"
+        if [ -f "$XVF_HOST_DIR/$name" ] && sha256_matches "$XVF_HOST_DIR/$name" "${pair#*:}"; then
+            echo "ok       $XVF_HOST_DIR/$name"
+        else
+            echo "MISSING  $XVF_HOST_DIR/$name (Seeed's tuning tool); run --stage system"
+            missing=1
+        fi
+    done
+    if [ -f "$MIC_UDEV_FILE" ] && [ "$(cat "$MIC_UDEV_FILE")" = "$(mic_udev_rule)" ]; then
+        echo "ok       $MIC_UDEV_FILE (the tuning runs without root)"
+    else
+        echo "MISSING  $MIC_UDEV_FILE (the tuning runs without root); run --stage system"
+        missing=1
+    fi
+    # Asked by name, id answers from the account database, so this is right
+    # even before the login that makes a new group take effect.
+    if id -nG "$(id -un)" | tr ' ' '\n' | grep -qx "$MIC_GROUP"; then
+        echo "ok       $(id -un) is in the $MIC_GROUP group"
+    else
+        echo "MISSING  $(id -un) is not in the $MIC_GROUP group; run --stage system"
+        missing=1
+    fi
+    if lsusb -d "$MIC_USB_VENDOR:" >/dev/null 2>&1; then
+        echo "ok       a Seeed microphone is on USB"
+    else
+        echo "warn     no Seeed microphone on USB (vendor $MIC_USB_VENDOR); the app hears nothing without it"
     fi
 
     say "Check: Python environment and models"

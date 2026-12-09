@@ -18,11 +18,13 @@ cd aura && python3 -u aura.py
 sudo systemctl status aura-ingest.service
 ```
 
-All services run natively via Python virtualenv (`~/aura-env`). No containers. On a new board that environment, the system packages, the models and the two systemd units are set up by `setup/install_board.sh` (see "New board" below).
+All services run natively via Python virtualenv (`~/aura-env`). No containers. On a new board that environment, the system packages, the models, the microphone's tuning tool and the systemd units are set up by `setup/install_board.sh` (see "New board" below).
 
 **Persistent systemd units on each puck:**
 - `aura4.service` — runs `boot/start_aura.sh` → `aura.py` (Whisper + LLM in-process)
 - `aura-ingest.service` — standalone RAG auto-ingest watcher (decoupled from aura.py so the FAISS index stays in sync even if aura.py is down)
+
+A third unit, `xvf3800-tuning.service`, runs once at each boot before `aura4.service` and exits: `boot/tune_xvf3800.py` sends the XVF3800 its settings (automatic gain control, echo cancellation, LEDs off), which the microphone forgets when it loses power. It uses Seeed's `xvf_host` tool in `/opt/xvf_host` and runs as the app's account, not root.
 
 ## Checks and Jetson Operations
 
@@ -57,7 +59,7 @@ ssh -t jetson LedgerAI/setup/install_board.sh --check    # change nothing; repor
 ssh -t jetson LedgerAI/setup/install_board.sh --stage python   # repeat one stage: system, python, models or units
 ```
 
-It needs JetPack 6.1 or 6.2 with the JetPack components (CUDA 12.6) and refuses anything else. Besides the packages, models and units it installs two permissions the app needs: a sudo rule for `systemctl poweroff` (shutdown by voice) and a polkit rule for NetworkManager (the Wi-Fi page). What it does not set up yet is listed in the `jetson-setup` skill under "Not covered by the install script". What it installs is listed in three places, and `tests/setup/` fails if they disagree with the code:
+It needs JetPack 6.1 or 6.2 with the JetPack components (CUDA 12.6) and refuses anything else. Besides the packages, models and units it installs Seeed's microphone tuning tool (`xvf_host`, from one fixed commit of Seeed's repository, each file checksum verified) with a udev rule that lets the account use it, and two permissions the app needs: a sudo rule for `systemctl poweroff` (shutdown by voice) and a polkit rule for NetworkManager (the Wi-Fi page). What it does not set up yet is listed in the `jetson-setup` skill under "Not covered by the install script". What it installs is listed in three places, and `tests/setup/` fails if they disagree with the code:
 
 - the settings at the top of `setup/install_board.sh`: apt packages; the packages that must not come from PyPI, at fixed versions (`llama-cpp-python`, `onnxruntime-gpu` and `ctranslate2` from NVIDIA's Jetson index because PyPI's builds are CPU-only; `torch` as the CPU build from PyTorch's index because the app uses it on the CPU only); Whisper's GPU library `libctranslate2.so`, which the Jetson `ctranslate2` package needs and does not contain; the model names and the LLM file's checksum;
 - `setup/requirements-board.txt`: everything that comes from PyPI;
@@ -65,7 +67,7 @@ It needs JetPack 6.1 or 6.2 with the JetPack components (CUDA 12.6) and refuses 
 
 **A new third-party import in `aura/` or `containers/llm/rag/` has to be added to `check_board_env.py` and to one of the install lists.** The unit files in `aura/services/` are templates (`*.service.in`); the script fills in the account and folders and installs them. As of this writing the script has only been run against the stand-in, never on a real board.
 
-The board counts as up when both systemd units in `JETSON_UNITS` are active. That shows the processes are running, not that the models loaded; the log lines `[whisper_engine] Model loaded` and `[llm_engine] Model loaded` show that.
+The board counts as up when both systemd units in `JETSON_UNITS` are active (the tuning unit is not one of them). That shows the processes are running, not that the models loaded; the log lines `[whisper_engine] Model loaded` and `[llm_engine] Model loaded` show that.
 
 The board runs the code that `ops/deploy.sh` last copied to it. The boot script never fetches code, and the in-app update checker is off (`OTA_UPDATER_ENABLED` in `aura/core/config.py`).
 
@@ -87,9 +89,9 @@ containers/llm/
 data/                   # Runtime state, settings, voice profiles, briefings
 assets/                 # Media: boot prompts, voice samples, thinking fillers, logos
 voices/                 # Voice model files (Piper ONNX)
-setup/                  # install_board.sh (new-board install); scripts/ holds the XVF3800 microphone tuning, not yet part of the install
+setup/                  # install_board.sh (new-board install) and the lists it installs from
 tools/                  # Generators for the audio in assets/ and data/voicelines/; clone_factory/ copies a finished puck's disk
-boot/                   # start_aura.sh (systemd entry point)
+boot/                   # start_aura.sh (systemd entry point), tune_xvf3800.py (microphone settings, once per boot)
 tests/                  # ops/, aura/, setup/: tests that run on a development machine
 ```
 

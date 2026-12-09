@@ -1,0 +1,36 @@
+# Microphone tuning (template for xvf3800-tuning.service)
+#
+# Runs once at every boot, before the app: boot/tune_xvf3800.py waits for the
+# XVF3800 to appear on USB and sends it its settings (the microphone forgets
+# them when it loses power). aura4.service asks for this unit and starts after
+# it, whether or not it succeeded.
+#
+# It runs as the app's account, not root. That works because of the udev rule
+# setup/install_board.sh installs, which lets the audio group open the
+# microphone's USB device.
+#
+# This file is a template. setup/install_board.sh replaces each @NAME@ and
+# installs the result as /etc/systemd/system/xvf3800-tuning.service. Run it
+# again after changing this file.
+#
+# What it did at the last boot:
+#   journalctl -u xvf3800-tuning -b
+# Send the settings again (the app must be stopped; this restarts the microphone):
+#   sudo systemctl restart xvf3800-tuning
+
+[Unit]
+Description=XVF3800 microphone tuning
+After=sound.target
+Before=aura4.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=@AURA_USER@
+Group=@AURA_GROUP@
+ExecStart=/usr/bin/python3 -B @AURA_REPO_DIR@/boot/tune_xvf3800.py agc_20_ec
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

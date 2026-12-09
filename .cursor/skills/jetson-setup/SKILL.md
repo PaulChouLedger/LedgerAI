@@ -57,10 +57,10 @@ It runs four stages and then a check:
 
 | Stage | What it does |
 |---|---|
-| `system` | apt packages; Whisper's GPU library (`libctranslate2.so`, checksum verified) into `/usr/local/lib`; adds the account to the sound, GPU and journal groups; installs a sudo rule limited to start/stop/restart of the two units and `systemctl poweroff` for shutdown by voice (checked with `visudo` before it is installed); installs a polkit rule letting the account change NetworkManager settings, for the Wi-Fi page |
+| `system` | apt packages; Whisper's GPU library (`libctranslate2.so`, checksum verified) into `/usr/local/lib`; Seeed's microphone tuning tool (`xvf_host` and two libraries, from one fixed commit, each checksum verified) into `/opt/xvf_host`, and a udev rule that lets the sound group open the microphone's USB device; adds the account to the sound, GPU and journal groups; installs a sudo rule limited to start/stop/restart of the two units and `systemctl poweroff` for shutdown by voice (checked with `visudo` before it is installed); installs a polkit rule letting the account change NetworkManager settings, for the Wi-Fi page |
 | `python` | builds `~/aura-env`; `llama-cpp-python`, `onnxruntime-gpu` and `ctranslate2` from NVIDIA's Jetson index and `torch` (CPU build) from PyTorch's index, all at fixed versions; the rest from PyPI; then checks every import and that the LLM and Whisper can use the GPU |
 | `models` | downloads the LLM file (4.7 GB, checksum verified) and the Whisper, embedding and speech-detector models |
-| `units` | fills in the unit templates for this account and folder, installs and enables them; does not start them |
+| `units` | fills in the unit templates for this account and folder, installs and enables them; does not start them. Three units: the two the app runs as, and `xvf3800-tuning.service`, which sends the microphone its settings once at each boot |
 
 How long it takes on a real board is not yet known; the downloads are several gigabytes. Everything is also written to `~/aura-install.log` on the board.
 
@@ -88,16 +88,24 @@ ops/logs.sh unit aura4.service 200
 
 Units being active does not show that the models loaded. Look in the log for `[whisper_engine] Model loaded` and `[llm_engine] Model loaded`.
 
+Check that the microphone took its settings. This has never been run against a real microphone, so read the output rather than trusting the exit code alone:
+
+```bash
+ops/logs.sh unit xvf3800-tuning.service 80                    # what the tuning did at boot; it should end with "Configuration Complete"
+ops/run_remote.sh 'python3 boot/tune_xvf3800.py show'         # reads the settings back: gain control and echo cancellation should be 1
+```
+
+If the log says the microphone did not accept its settings, the usual cause is the udev rule: `ls -l /dev/bus/usb/*/*` on the board should show the microphone's device in the `audio` group. `--check` reports whether the rule, the tool and the group membership are in place, and prints a `warn` line when no Seeed device is on USB.
+
 ## Not covered by the install script
 
 The app starts without these, but each one leaves a feature not working. Tell the user about them rather than guessing at commands. The scripts that used to do this were written for the Docker-era install and one fixed account, and have been removed; what each did is recorded here.
 
 - **Wake word.** The trained wake word file was lost and has to be remade or replaced. Without a `hey_orah*.onnx` in `data/models/wake_words/` the app falls back to openWakeWord's stock phrases; `--check` prints a `warn` line.
-- **Microphone tuning (XVF3800).** `setup/scripts/tune_xvf3800.py`, run at boot by `setup/scripts/xvf3800-tuning.service`, switches on the microphone's automatic gain and echo cancellation; the app's speech thresholds were set with those on. Neither file is installed by the install script, and both need Seeed's `xvf_host` tool built on the board, which nothing installs either.
 - **Microphone capture level.** `boot/start_aura.sh` raises it with `amixer -c 1`, which assumes the microphone is sound card 1.
 - **Speaker.** The app plays to the sound card named `UACDemoV10` (`ALSA_PLAYBACK_DEVICE` in `aura/core/config.py`). Check the name on the board with `aplay -l`.
-- **Bluetooth file transfer.** `aura/ble_server.py` runs `sudo btmgmt ...`. The old setup added a sudo rule for `/usr/bin/btmgmt` and started `bluetoothd` with `--experimental`. The USB Bluetooth adapter's driver comes first.
-- **Power mode.** The old setup switched the board to its highest power mode (`nvpmodel -m 0`) and ran `jetson_clocks` at boot. A separate daemon for battery-powered pucks, which dropped to the 25 W mode when the supply voltage sagged, was never installed by anything and was removed; it is in git history as `aura/boot/power_manager.py`.
+- **Bluetooth file transfer.** `aura/ble_server.py` runs `sudo btmgmt ...`. The old setup added a sudo rule for `/usr/bin/btmgmt` and started `bluetoothd` with `--experimental`. The USB adapter (TP-Link AX900 Nano) needs a driver first, and which one is not known until it is plugged into the board (`lsusb` gives its chipset).
+- **Power mode.** The old setup switched the board to its highest power mode (`nvpmodel -m 0`) and ran `jetson_clocks` at boot. The mode numbers are not the same on every JetPack release, so this waits for the board: `sudo nvpmodel -q` shows the current mode, and `/etc/nvpmodel.conf` lists the ones that board has. A separate daemon for battery-powered pucks, which dropped to the 25 W mode when the supply voltage sagged, was never installed by anything and was removed; it is in git history as `aura/boot/power_manager.py`.
 - **Screen.** The app's window needs the account logged in to the desktop at boot. The install script does not change this; `--check` prints a `warn` line until `/etc/gdm3/custom.conf` logs the account in automatically (on the board: Settings > Users > Automatic Login).
 - **Boot screens.** Not needed for the app to work. Hiding the kernel's boot text is done by adding `quiet loglevel=0` to the `APPEND` line in `/boot/extlinux/extlinux.conf` and setting `mminit_loglevel=0` there. Hiding the NVIDIA logo needs UEFI firmware rebuilt from NVIDIA's source with the logo switched off, then flashed. The six guides written for this were removed with `docs/` (they told the reader to run scripts that no longer exist); they are in git history under `docs/` before the commit that removed the folder, and were never checked on JetPack 6.
 
