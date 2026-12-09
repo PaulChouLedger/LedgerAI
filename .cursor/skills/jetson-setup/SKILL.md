@@ -101,7 +101,7 @@ If the log says the microphone did not accept its settings, the usual cause is t
 
 The app starts without these, but each one leaves a feature not working. Tell the user about them rather than guessing at commands. The scripts that used to do this were written for the Docker-era install and one fixed account, and have been removed; what each did is recorded here.
 
-- **Wake word.** The trained wake word file was lost and has to be remade or replaced. Without a `hey_orah*.onnx` in `data/models/wake_words/` the app falls back to openWakeWord's stock phrases; `--check` prints a `warn` line.
+- **Wake word.** The trained wake word file was lost and has to be remade or replaced. Without a `hey_orah*.onnx` in `data/models/wake_words/` the app loads openWakeWord's stock models and listens for the first one, which is "Alexa" in openWakeWord 0.6.0 (measured on a Mac with synthetic voices: "Alexa" woke it, "Hey Aura" did not). `--check` prints a `warn` line.
 - **Microphone capture level.** `boot/start_aura.sh` raises it with `amixer -c 1`, which assumes the microphone is sound card 1.
 - **Speaker.** The app plays to the sound card named `UACDemoV10` (`ALSA_PLAYBACK_DEVICE` in `aura/core/config.py`). Check the name on the board with `aplay -l`.
 - **Bluetooth file transfer.** `aura/ble_server.py` runs `sudo btmgmt ...`. The old setup added a sudo rule for `/usr/bin/btmgmt` and started `bluetoothd` with `--experimental`. The USB adapter (TP-Link AX900 Nano) needs a driver first, and which one is not known until it is plugged into the board (`lsusb` gives its chipset).

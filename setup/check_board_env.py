@@ -223,7 +223,8 @@ def check_voice(report, repo_root):
 
 
 def check_wake_word(report, repo_root):
-    """The trained wake word file is not in git. Without it the app listens for openWakeWord's stock phrases."""
+    """The trained wake word file is not in git. Without it the app loads openWakeWord's stock
+    models and listens for the first of them, which is "Alexa" in openWakeWord 0.6.0."""
     source = (repo_root / "aura" / "voice" / "openwakeword_wake_word.py").read_text()
     name = re.search(r'^DEFAULT_MODEL\s*=\s*"([^"]+)"', source, re.M).group(1)
     folder = repo_root / "data" / "models" / "wake_words"
@@ -232,7 +233,7 @@ def check_wake_word(report, repo_root):
         report.ok("wake word model", found[0].name)
     else:
         report.warn("wake word model", f"no {name}*.onnx in {folder}; the app will fall back to "
-                                       "openWakeWord's stock phrases instead of its own wake word")
+                                       "the first of openWakeWord's stock phrases (\"Alexa\") instead of its own wake word")
 
 
 def embedding_repo_id(name):
