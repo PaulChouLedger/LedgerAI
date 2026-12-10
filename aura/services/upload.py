@@ -1,7 +1,7 @@
 """
 services.upload -- password-protected page for sending documents to the puck.
 
-A browser on the same network opens http://<puck>:8080, gives the device's
+A browser on the same network opens https://<puck>:8080, gives the device's
 password and drops files. Each file is saved to data/input/, where the ingest
 service (aura-ingest) picks it up.
 
@@ -14,18 +14,33 @@ is never in git and never printed in the log. To read it from the Mac:
 To choose your own, write it to that file and restart the app. The browser
 also asks for a user name; any name is accepted.
 
-The page is plain HTTP, so the password and the files cross the local network
-unencrypted. Standard library only. Runs in a daemon thread.
+The page is HTTPS only, so the password and the files are encrypted on the
+network; the port does not answer plain HTTP. The certificate also belongs to
+the device: it is made the first time the app starts (data/upload_cert.pem,
+with its key in data/upload_key.pem, readable by the app's account only).
+No authority signed it, so a browser warns on the first visit. To be sure the
+browser reached this device and not another one, compare the SHA-256
+fingerprint the browser shows for the certificate with the one in the log:
+
+    ops/logs.sh unit aura4.service 200 | grep fingerprint
+
+Standard library, and the openssl program to make the certificate. Runs in a
+daemon thread.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import hmac
 import json
 import os
 import secrets
+import socket
 import socketserver
+import ssl
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -38,6 +53,9 @@ from core.config import DATA_DIR
 PORT = 8080
 INPUT_DIR = DATA_DIR / "input"
 PASSWORD_FILE = DATA_DIR / "upload_password.txt"
+CERT_FILE = DATA_DIR / "upload_cert.pem"
+KEY_FILE = DATA_DIR / "upload_key.pem"
+CERT_DAYS = 3650                # how long a new certificate is valid
 
 # The file types the ingest service reads (rag/cpu_faiss_auto_ingest.py).
 # The page shows this list and the size limit below.
@@ -165,6 +183,40 @@ def load_or_create_password(path: Path) -> str:
     return password
 
 
+def _openssl(*arguments: str) -> None:
+    done = subprocess.run(["openssl", *arguments], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if done.returncode != 0:
+        raise RuntimeError(f"openssl {arguments[0]} failed: {done.stderr.strip()}")
+
+
+def create_certificate(cert_path: Path, key_path: Path) -> None:
+    """Make this device's key and a certificate for its name, with and without ".local"."""
+    cert_path.parent.mkdir(parents=True, exist_ok=True)
+    name = socket.gethostname().removesuffix(".local")
+    key_path.unlink(missing_ok=True)        # a key whose certificate was never finished
+    os.close(os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    _openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-out", str(key_path))
+    unfinished = cert_path.with_name(cert_path.name + ".new")
+    _openssl("req", "-x509", "-new", "-key", str(key_path), "-out", str(unfinished), "-days", str(CERT_DAYS),
+             "-subj", f"/CN={name}", "-addext", f"subjectAltName=DNS:{name},DNS:{name}.local")
+    os.replace(unfinished, cert_path)       # the certificate appears last, so it never exists without its key
+
+
+def tls_settings(cert_path: Path, key_path: Path) -> ssl.SSLContext:
+    """TLS with the device's certificate, which is made the first time."""
+    if not cert_path.exists():
+        create_certificate(cert_path, key_path)
+    settings = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)      # TLS 1.2 and 1.3
+    settings.load_cert_chain(cert_path, key_path)
+    return settings
+
+
+def certificate_fingerprint(cert_path: Path) -> str:
+    """SHA-256 of the certificate, written the way browsers show it."""
+    digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert_path.read_text().strip())).hexdigest().upper()
+    return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
+
+
 def name_problem(name: str) -> str | None:
     """Why a file name is refused, or None if it is acceptable."""
     if not name or len(name.encode()) > MAX_NAME_BYTES:
@@ -189,11 +241,28 @@ class UploadServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, address: tuple[str, int], password: str, input_dir: Path, temp_dir: Path):
+    def __init__(self, address: tuple[str, int], password: str, input_dir: Path, temp_dir: Path,
+                 tls: ssl.SSLContext):
         super().__init__(address, _Handler)
         self.password = password
         self.input_dir = input_dir
         self.temp_dir = temp_dir
+        self.tls = tls
+
+    def get_request(self):
+        # The TLS handshake is left to the connection's own thread
+        # (_Handler.setup), so a client that connects and then says nothing
+        # does not hold up the others.
+        connection, address = super().get_request()
+        return self.tls.wrap_socket(connection, server_side=True, do_handshake_on_connect=False), address
+
+    def handle_error(self, request, client_address):
+        """One line for a connection that failed; the full report for a fault in this code."""
+        error = sys.exc_info()[1]
+        if isinstance(error, OSError):      # includes TLS errors and timeouts
+            print(f"[upload] connection from {client_address[0]} ended: {error}")
+        else:
+            super().handle_error(request, client_address)
 
 
 def page_html() -> str:
@@ -206,6 +275,11 @@ def page_html() -> str:
 
 class _Handler(BaseHTTPRequestHandler):
     timeout = REQUEST_TIMEOUT_S
+
+    def setup(self):
+        self.request.settimeout(self.timeout)
+        self.request.do_handshake()         # anything that is not TLS ends here
+        super().setup()
 
     def do_GET(self):
         if not self._authorized():
@@ -302,6 +376,7 @@ def start() -> None:
     # Parts of uploads that a restart cut short.
     for leftover in DATA_DIR.glob(TEMP_PREFIX + "*"):
         leftover.unlink()
-    server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR)
-    threading.Thread(target=server.serve_forever, daemon=True, name="upload-http").start()
-    print(f"[upload] Listening on port {PORT}; the password is in {PASSWORD_FILE}")
+    server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR, tls_settings(CERT_FILE, KEY_FILE))
+    threading.Thread(target=server.serve_forever, daemon=True, name="upload-https").start()
+    print(f"[upload] Listening on port {PORT} (HTTPS); the password is in {PASSWORD_FILE}")
+    print(f"[upload] Certificate fingerprint (SHA-256): {certificate_fingerprint(CERT_FILE)}")

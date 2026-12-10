@@ -1,7 +1,10 @@
-"""The upload page needs the device's password, and saves only whole documents.
+"""The upload page is encrypted, needs the device's password, and saves only whole documents.
 
 These tests run the real server (aura/services/upload.py) on this machine, on
-a free port and in a temporary folder, and talk to it over HTTP.
+a free port and in a temporary folder, and talk to it over HTTPS. The client
+trusts one certificate only, the device's, so every request also checks that
+the server presents it. The certificates are made by the server's own code,
+which needs the openssl program.
 """
 
 import ast
@@ -11,8 +14,10 @@ import json
 import os
 import re
 import socket
+import ssl
 import stat
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -40,9 +45,33 @@ def data(tmp_path):
     return tmp_path / "data"
 
 
+def new_certificate(folder: Path) -> Path:
+    """A certificate and key made by the app's code; returns the certificate's path."""
+    sys.path.insert(0, str(REPO / "aura"))
+    try:
+        from services import upload as module
+        module.create_certificate(folder / "upload_cert.pem", folder / "upload_key.pem")
+    finally:
+        sys.path.remove(str(REPO / "aura"))
+    return folder / "upload_cert.pem"
+
+
+@pytest.fixture(scope="module")
+def certificate(tmp_path_factory):
+    """The device's certificate, kept outside the folders the tests look into."""
+    return new_certificate(tmp_path_factory.mktemp("device"))
+
+
+@pytest.fixture(scope="module")
+def another_devices_certificate(tmp_path_factory):
+    return new_certificate(tmp_path_factory.mktemp("other-device"))
+
+
 @pytest.fixture
-def server(upload, data):
-    running = upload.UploadServer(("127.0.0.1", 0), PASSWORD, data / "input", data)
+def server(upload, data, certificate):
+    tls = upload.tls_settings(certificate, certificate.with_name("upload_key.pem"))
+    running = upload.UploadServer(("127.0.0.1", 0), PASSWORD, data / "input", data, tls)
+    running.certificate = certificate
     thread = threading.Thread(target=running.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     yield running
@@ -51,15 +80,41 @@ def server(upload, data):
     thread.join(timeout=5)
 
 
+def encrypted(server, trusted: Path | None = None) -> ssl.SSLSocket:
+    """A TLS connection to the server that accepts one certificate only (by default the device's)."""
+    rules = ssl.create_default_context(cafile=trusted or server.certificate)
+    rules.check_hostname = False                        # the tests connect by address; the certificate names the machine
+    rules.options |= ssl.OP_IGNORE_UNEXPECTED_EOF       # the server ends a connection by closing it
+    plain = socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10)
+    try:
+        return rules.wrap_socket(plain)
+    except BaseException:
+        plain.close()
+        raise
+
+
+def everything_from(connection) -> bytes:
+    answer = b""
+    while chunk := connection.recv(65536):
+        answer += chunk
+    return answer
+
+
 def raw_request(server, text: bytes) -> bytes:
-    """Send bytes as they are and return whatever the server answers."""
+    """Send bytes as they are, inside TLS, and return whatever the server answers."""
+    with encrypted(server) as connection:
+        connection.sendall(text)
+        return everything_from(connection)
+
+
+def unencrypted_request(server, text: bytes) -> bytes:
+    """Send bytes with no TLS, as http:// would, and return whatever comes back."""
     with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10) as connection:
         connection.sendall(text)
-        connection.shutdown(socket.SHUT_WR)
-        answer = b""
-        while chunk := connection.recv(65536):
-            answer += chunk
-        return answer
+        try:
+            return everything_from(connection)
+        except ConnectionResetError:
+            return b""
 
 
 LOGIN = "Authorization: Basic " + base64.b64encode(f"anyone:{PASSWORD}".encode()).decode()
@@ -70,7 +125,9 @@ def request(server, method, path, body=None, password=PASSWORD, headers=None):
     headers = dict(headers or {})
     if password is not None:
         headers["Authorization"] = "Basic " + base64.b64encode(f"anyone:{password}".encode()).decode()
-    connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+    rules = ssl.create_default_context(cafile=server.certificate)
+    rules.check_hostname = False
+    connection = http.client.HTTPSConnection("127.0.0.1", server.server_address[1], timeout=10, context=rules)
     try:
         connection.request(method, path, body=body, headers=headers)
         response = connection.getresponse()
@@ -81,6 +138,181 @@ def request(server, method, path, body=None, password=PASSWORD, headers=None):
 
 def files_under(folder: Path) -> list[str]:
     return sorted(str(path.relative_to(folder)) for path in folder.rglob("*") if path.is_file())
+
+
+# --- encryption -------------------------------------------------------------------
+
+def test_the_port_does_not_answer_plain_http(server, tmp_path, capfd):
+    page = unencrypted_request(server, f"GET / HTTP/1.1\r\nHost: puck\r\n{LOGIN}\r\n\r\n".encode())
+    assert b"HTTP/1." not in page and b"Drop files" not in page
+    sent = unencrypted_request(server, (f"POST /upload?name=notes.txt HTTP/1.1\r\nHost: puck\r\n{LOGIN}\r\n"
+                                        f"Content-Length: 5\r\n\r\nhello").encode())
+    assert b"HTTP/1." not in sent
+    assert files_under(tmp_path) == []
+    # Still running, and each refused connection is one line in the log, not a traceback.
+    assert request(server, "GET", "/")[0] == 200
+    log = capfd.readouterr()
+    assert log.out.count("[upload] connection from 127.0.0.1 ended: ") == 2
+    assert "Traceback" not in log.out + log.err
+
+
+def test_what_crosses_the_network_is_encrypted(server, certificate):
+    """A go-between that passes the bytes along sees neither the password nor the document."""
+    seen = bytearray()
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def pass_along(source, destination):
+        try:
+            while chunk := source.recv(65536):
+                seen.extend(chunk)
+                destination.sendall(chunk)
+            destination.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    def relay():
+        client, _address = listener.accept()
+        upstream = socket.create_connection(("127.0.0.1", server.server_address[1]))
+        back = threading.Thread(target=pass_along, args=(upstream, client), daemon=True)
+        back.start()
+        pass_along(client, upstream)
+        back.join(timeout=5)
+        client.close()
+        upstream.close()
+
+    thread = threading.Thread(target=relay, daemon=True)
+    thread.start()
+    through_relay = type("Relay", (), {"server_address": listener.getsockname(), "certificate": certificate})
+    document = b"The lease ends on the first of March. " * 50
+    assert request(through_relay, "POST", "/upload?name=lease.txt", body=document)[0] == 200
+    thread.join(timeout=5)
+    listener.close()
+    assert len(seen) > len(document)
+    assert b"The lease ends" not in seen
+    assert PASSWORD.encode() not in seen and LOGIN.split()[-1].encode() not in seen
+    assert b"lease.txt" not in seen and b"Authorization" not in seen
+
+
+def test_the_server_proves_it_is_this_device(server, another_devices_certificate):
+    """A browser that trusts the device's certificate does not accept another machine in its place."""
+    with encrypted(server) as connection:
+        assert connection.version() in ("TLSv1.2", "TLSv1.3")
+    with pytest.raises(ssl.SSLCertVerificationError):
+        encrypted(server, trusted=another_devices_certificate)
+
+
+def test_the_certificate_is_made_once_names_the_device_and_keeps_its_key_private(upload, server, tmp_path):
+    folder = tmp_path / "data"
+    cert, key = folder / "upload_cert.pem", folder / "upload_key.pem"
+    upload.tls_settings(cert, key)
+    assert sorted(path.name for path in folder.iterdir()) == ["input", "upload_cert.pem", "upload_key.pem"]
+    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    assert "PRIVATE KEY" in key.read_text() and "PRIVATE KEY" not in cert.read_text()
+    made = cert.read_bytes(), key.read_bytes()
+    upload.tls_settings(cert, key)
+    assert (cert.read_bytes(), key.read_bytes()) == made, "a second start made a new certificate"
+    # What a client is shown.
+    with encrypted(server) as connection:
+        shown = connection.getpeercert()
+    lifetime = ssl.cert_time_to_seconds(shown["notAfter"]) - ssl.cert_time_to_seconds(shown["notBefore"])
+    assert lifetime == upload.CERT_DAYS * 24 * 3600
+
+
+@pytest.mark.parametrize("machine_name", ["puck-a1b2c3", "puck-a1b2c3.local"])
+def test_the_certificate_is_for_the_devices_name_with_and_without_local(upload, tmp_path, monkeypatch, machine_name):
+    """Browsers reach the puck as puck-a1b2c3 or puck-a1b2c3.local, whichever way the machine reports its name."""
+    monkeypatch.setattr(socket, "gethostname", lambda: machine_name)
+    upload.tls_settings(tmp_path / "upload_cert.pem", tmp_path / "upload_key.pem")
+    text = subprocess.run(["openssl", "x509", "-noout", "-text", "-in", str(tmp_path / "upload_cert.pem")],
+                          capture_output=True, text=True, check=True).stdout
+    assert re.findall(r"DNS:([^,\s]+)", text) == ["puck-a1b2c3", "puck-a1b2c3.local"]
+    assert re.search(r"Subject: CN ?= ?puck-a1b2c3\n", text)
+
+
+def test_each_device_gets_its_own_key(certificate, another_devices_certificate):
+    assert certificate.read_bytes() != another_devices_certificate.read_bytes()
+    assert (certificate.with_name("upload_key.pem").read_bytes()
+            != another_devices_certificate.with_name("upload_key.pem").read_bytes())
+
+
+def test_the_fingerprint_in_the_log_is_the_one_a_browser_shows(upload, server, certificate):
+    with encrypted(server) as connection:
+        presented = connection.getpeercert(binary_form=True)
+    import hashlib
+    digest = hashlib.sha256(presented).hexdigest().upper()
+    assert upload.certificate_fingerprint(certificate) == ":".join(digest[i:i + 2] for i in range(0, 64, 2))
+    told = subprocess.run(["openssl", "x509", "-noout", "-fingerprint", "-sha256", "-in", str(certificate)],
+                          capture_output=True, text=True, check=True).stdout
+    assert told.strip().split("=")[1] == upload.certificate_fingerprint(certificate)
+
+
+def test_a_key_left_without_its_certificate_is_replaced(upload, tmp_path):
+    """The app was stopped between making the key and the certificate."""
+    cert, key = tmp_path / "upload_cert.pem", tmp_path / "upload_key.pem"
+    key.write_text("left over from a start that did not finish\n")
+    key.chmod(0o644)
+    upload.tls_settings(cert, key)
+    assert "PRIVATE KEY" in key.read_text()
+    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+
+
+def test_a_certificate_without_its_key_is_an_error(upload, tmp_path, certificate):
+    cert, key = tmp_path / "upload_cert.pem", tmp_path / "upload_key.pem"
+    cert.write_bytes(certificate.read_bytes())
+    with pytest.raises(OSError):
+        upload.tls_settings(cert, key)
+    assert not key.exists() and cert.read_bytes() == certificate.read_bytes()
+
+
+def test_a_certificate_with_another_devices_key_is_an_error(upload, tmp_path, certificate, another_devices_certificate):
+    cert, key = tmp_path / "upload_cert.pem", tmp_path / "upload_key.pem"
+    cert.write_bytes(certificate.read_bytes())
+    key.write_bytes(another_devices_certificate.with_name("upload_key.pem").read_bytes())
+    with pytest.raises(ssl.SSLError):
+        upload.tls_settings(cert, key)
+
+
+def fake_openssl(folder: Path, script: str) -> str:
+    folder.mkdir()
+    (folder / "openssl").write_text("#!/bin/sh\n" + script)
+    (folder / "openssl").chmod(0o755)
+    return str(folder)
+
+
+def test_when_openssl_fails_there_is_no_certificate_and_the_reason_is_given(upload, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", fake_openssl(tmp_path / "bin", 'echo "no entropy today" >&2\nexit 1\n'))
+    cert, key = tmp_path / "upload_cert.pem", tmp_path / "upload_key.pem"
+    with pytest.raises(RuntimeError, match="openssl genpkey failed: no entropy today"):
+        upload.tls_settings(cert, key)
+    assert not cert.exists()
+
+
+def test_a_certificate_is_never_left_half_made(upload, tmp_path, monkeypatch):
+    """The key is made, then making the certificate fails: the next start begins again."""
+    real = subprocess.run(["sh", "-c", "command -v openssl"], capture_output=True, text=True).stdout.strip()
+    monkeypatch.setenv("PATH", fake_openssl(
+        tmp_path / "bin", f'if [ "$1" = req ]; then echo "disk full" >&2; exit 1; fi\nexec {real} "$@"\n'))
+    cert, key = tmp_path / "upload_cert.pem", tmp_path / "upload_key.pem"
+    with pytest.raises(RuntimeError, match="openssl req failed: disk full"):
+        upload.tls_settings(cert, key)
+    assert not cert.exists()
+    monkeypatch.setenv("PATH", str(Path(real).parent))
+    upload.tls_settings(cert, key)
+    assert cert.exists()
+
+
+def test_without_openssl_the_page_does_not_start(upload, tmp_path, monkeypatch):
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    with pytest.raises(FileNotFoundError):
+        upload.tls_settings(tmp_path / "upload_cert.pem", tmp_path / "upload_key.pem")
+    assert not (tmp_path / "upload_cert.pem").exists()
+
+
+def test_the_board_install_includes_openssl():
+    script = (REPO / "setup" / "install_board.sh").read_text()
+    packages = re.search(r'^APT_PACKAGES="(.*?)"', script, re.M | re.S).group(1).split()
+    assert "openssl" in packages
 
 
 # --- the password ---------------------------------------------------------------
@@ -202,19 +434,38 @@ def test_an_empty_file_is_refused(server, tmp_path):
     assert files_under(tmp_path) == []
 
 
-def test_an_upload_that_stops_half_way_leaves_nothing_behind(server, tmp_path, capfd):
-    answer = raw_request(server, (f"POST /upload?name=half.pdf HTTP/1.1\r\nHost: puck\r\n{LOGIN}\r\n"
-                                  f"Content-Length: 100000\r\n\r\n").encode() + b"only the first part")
-    assert answer == b""
+@pytest.mark.parametrize("goodbye", [True, False])
+def test_an_upload_that_stops_half_way_leaves_nothing_behind(server, data, tmp_path, capfd, goodbye):
+    """The browser ends the connection, with or without TLS's closing message."""
+    connection = encrypted(server)
+    connection.sendall((f"POST /upload?name=half.pdf HTTP/1.1\r\nHost: puck\r\n{LOGIN}\r\n"
+                        f"Content-Length: 100000\r\n\r\n").encode() + b"only the first part")
+    deadline = time.monotonic() + 5
+    while not files_under(data) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert [name[:8] for name in files_under(data)] == [".upload-"]
+    if goodbye:
+        try:
+            connection.unwrap()
+        except OSError:
+            pass                    # the server closed without answering the closing message
+    connection.close()
+    deadline = time.monotonic() + 5
+    while files_under(tmp_path) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert files_under(tmp_path) == []
     # The server is still running and answers the next request.
     assert request(server, "GET", "/")[0] == 200
-    assert files_under(tmp_path) == []
-    assert "the upload stopped before the end of the file" in capfd.readouterr().err
+    log = capfd.readouterr()
+    assert "[upload] connection from 127.0.0.1 ended: " in log.out
+    if goodbye:
+        assert "the upload stopped before the end of the file" in log.out
+    assert "Traceback" not in log.out + log.err
 
 
 def test_the_ingest_folder_never_holds_part_of_a_document(server, data):
     """The ingest service reads whatever appears in data/input/, at once."""
-    with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10) as connection:
+    with encrypted(server) as connection:
         connection.sendall((f"POST /upload?name=slow.pdf HTTP/1.1\r\nHost: puck\r\n{LOGIN}\r\n"
                             f"Content-Length: 10\r\n\r\n").encode() + b"first")
         deadline = time.monotonic() + 5
@@ -229,19 +480,31 @@ def test_the_ingest_folder_never_holds_part_of_a_document(server, data):
 
 
 def test_an_idle_connection_does_not_hold_up_an_upload(server, data):
-    """Browsers open connections ahead of use and leave them idle."""
-    with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10):
+    """Browsers open connections ahead of use and leave them idle, before or after the TLS handshake."""
+    with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10), encrypted(server):
+        started = time.monotonic()
         assert request(server, "POST", "/upload?name=notes.txt", body=b"hello")[0] == 200
+        assert time.monotonic() - started < 2
     assert (data / "input" / "notes.txt").read_bytes() == b"hello"
 
 
-def test_the_server_starts_without_looking_up_the_machines_name(upload, data, monkeypatch):
+def test_a_connection_that_never_speaks_is_dropped(server, upload, monkeypatch, capfd):
+    monkeypatch.setattr(upload._Handler, "timeout", 0.3)
+    with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10) as connection:
+        started = time.monotonic()
+        assert connection.recv(65536) == b""
+        assert 0.25 < time.monotonic() - started < 3
+    assert "Traceback" not in "".join(capfd.readouterr())
+
+
+def test_the_server_starts_without_looking_up_the_machines_name(upload, data, tmp_path, monkeypatch):
     """A name lookup can take half a minute on a device with no name server."""
     def no_lookups(*args, **kwargs):
         raise AssertionError("name lookup while starting the upload server")
     for function in ("getfqdn", "gethostbyaddr", "gethostbyname", "getaddrinfo"):
         monkeypatch.setattr(socket, function, no_lookups)
-    upload.UploadServer(("0.0.0.0", 0), PASSWORD, data / "input", data).server_close()
+    tls = upload.tls_settings(tmp_path / "upload_cert.pem", tmp_path / "upload_key.pem")     # makes a certificate
+    upload.UploadServer(("0.0.0.0", 0), PASSWORD, data / "input", data, tls).server_close()
 
 
 def test_other_addresses_are_not_found(server, tmp_path):
@@ -289,6 +552,8 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
     monkeypatch.setattr(upload, "DATA_DIR", data)
     monkeypatch.setattr(upload, "INPUT_DIR", data / "input")
     monkeypatch.setattr(upload, "PASSWORD_FILE", data / "upload_password.txt")
+    monkeypatch.setattr(upload, "CERT_FILE", data / "upload_cert.pem")
+    monkeypatch.setattr(upload, "KEY_FILE", data / "upload_key.pem")
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -299,12 +564,16 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
 
     upload.start()
     try:
+        made[0].certificate = data / "upload_cert.pem"
         password = (data / "upload_password.txt").read_text().strip()
         assert request(made[0], "GET", "/", password=None)[0] == 401
         assert request(made[0], "POST", "/upload?name=notes.txt", body=b"hello", password=password)[0] == 200
-        assert files_under(data) == ["input/notes.txt", "upload_password.txt"]
+        assert files_under(data) == ["input/notes.txt", "upload_cert.pem", "upload_key.pem", "upload_password.txt"]
         log = capsys.readouterr().out
         assert "upload_password.txt" in log and password not in log
+        assert f"Certificate fingerprint (SHA-256): {upload.certificate_fingerprint(data / 'upload_cert.pem')}" in log
+        key_lines = (data / "upload_key.pem").read_text().splitlines()[1:-1]
+        assert key_lines and not any(line in log for line in key_lines)
     finally:
         made[0].shutdown()
         made[0].server_close()
@@ -327,11 +596,12 @@ def test_the_page_the_server_and_the_ingest_agree_on_file_types(upload):
     assert "__" not in page
 
 
-def test_the_password_file_can_never_be_committed():
+def test_the_password_and_the_key_can_never_be_committed():
     if not (REPO / ".git").exists():
         pytest.skip("not a git checkout")
-    ignored = subprocess.run(["git", "check-ignore", "-q", "data/upload_password.txt"], cwd=REPO)
-    assert ignored.returncode == 0
+    for name in ("upload_password.txt", "upload_key.pem", "upload_cert.pem"):
+        ignored = subprocess.run(["git", "check-ignore", "-q", "data/" + name], cwd=REPO)
+        assert ignored.returncode == 0, name
     tracked = subprocess.run(["git", "ls-files", "data"], cwd=REPO, capture_output=True, text=True)
     assert tracked.stdout == ""
 

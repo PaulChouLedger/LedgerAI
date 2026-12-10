@@ -100,11 +100,11 @@ If the log says the microphone did not accept its settings, the usual cause is t
 Check the upload page. The app makes the page's password the first time it starts:
 
 ```bash
-ops/logs.sh unit aura4.service 200 | grep '\[upload\]'      # "Listening on port 8080", or "upload page NOT started" with the reason
+ops/logs.sh unit aura4.service 200 | grep '\[upload\]'      # "Listening on port 8080 (HTTPS)" and the certificate's fingerprint, or "upload page NOT started" with the reason
 ops/run_remote.sh 'cat data/upload_password.txt'             # the password; give it to the user, do not paste it into files or commits
 ```
 
-Then the user opens `http://<board's address>:8080` in a browser on the same network, enters any user name and that password, and drops a document. `ops/logs.sh unit aura-ingest.service 50` shows the ingest picking it up. The page is plain HTTP, so it is for a trusted local network only.
+Then the user opens `https://<board's address>:8080` in a browser on the same network (`http://` gets no answer). The browser warns that the certificate is not trusted, because the puck made it itself; the user chooses to continue (Chrome: Advanced, then Proceed; Safari: Show Details, then visit this website), enters any user name and that password, and drops a document. `ops/logs.sh unit aura-ingest.service 50` shows the ingest picking it up. To be sure the browser reached the puck, compare the SHA-256 fingerprint in the browser's certificate details with the one in the `[upload]` log lines.
 
 ## Not covered by the install script
 

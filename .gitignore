@@ -44,6 +44,9 @@ data/app_settings.json
 
 # Each device's password for the upload page (aura/services/upload.py).
 data/upload_password.txt
+# Each device's certificate and private key for the upload page.
+data/upload_cert.pem
+data/upload_key.pem
 
 # RAG corpus + index. These are runtime/user data, not source.
 # Listing them here makes start_aura.sh's `git stash --include-untracked`
