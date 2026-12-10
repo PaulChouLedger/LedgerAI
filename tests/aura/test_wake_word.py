@@ -7,7 +7,6 @@ seen. What the real model makes of real speech is not tested here; the board's
 `setup/install_board.sh --check` runs the real file.
 """
 
-import ast
 import importlib
 import re
 import sys
@@ -18,7 +17,6 @@ import numpy as np
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-LISTENER = REPO / "aura" / "speech" / "listener.py"
 LISTENER_FRAME = 512        # samples the listener reads from the microphone at a time
 
 
@@ -276,42 +274,6 @@ def test_the_boards_check_fails_for_a_model_the_app_cannot_run(wake_word, board_
     board_check.check_wake_word_runs(report, str(wake_word.TEST_MODEL), REPO)
     assert report.missing == 3
     assert "it heard the wake phrase in silence" in capsys.readouterr().out
-
-
-# --- the listener ------------------------------------------------------------------
-
-def listener_tree():
-    return ast.parse(LISTENER.read_text())
-
-
-def test_without_its_model_the_listener_stops_and_says_why():
-    """Carrying on without the wake word would leave the app recording nothing, silently."""
-    creations = [node for node in ast.walk(listener_tree()) if isinstance(node, ast.Try)
-                 and any(isinstance(call, ast.Call) and getattr(call.func, "id", "") == "WakeWord"
-                         for statement in node.body for call in ast.walk(statement))]
-    assert len(creations) == 1
-    handler = creations[0].handlers[0]
-    assert isinstance(handler.body[-1], ast.Return), "the listener carries on after the model failed to load"
-    assert "cannot listen" in ast.unparse(handler)
-
-
-def test_the_listener_does_not_hide_an_error_from_the_wake_word():
-    tree = listener_tree()
-    calls = [node for node in ast.walk(tree)
-             if isinstance(node, ast.Call) and ast.unparse(node.func) == "wake_word.heard"]
-    assert len(calls) == 1
-    # The call is in the main loop's try/finally and in no try that catches.
-    around = [node for node in ast.walk(tree) if isinstance(node, ast.Try)
-              and any(calls[0] in ast.walk(statement) for statement in node.body)]
-    assert len(around) == 1 and not around[0].handlers and around[0].finalbody, \
-        [ast.unparse(node)[:120] for node in around]
-
-
-def test_the_wake_word_gets_the_microphone_channel_the_recorder_uses():
-    call = next(node for node in ast.walk(listener_tree())
-                if isinstance(node, ast.Call) and ast.unparse(node.func) == "wake_word.heard")
-    assert ast.unparse(call.args[0]) == "mono"
-    assert "mono = data[:, MIC_CHANNEL].astype(np.float32) / 32768.0" in LISTENER.read_text()
 
 
 # --- one engine ----------------------------------------------------------------------

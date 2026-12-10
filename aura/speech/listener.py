@@ -1,28 +1,33 @@
 """
-speech.listener -- Mic capture → VAD → Whisper transcription.
+speech.listener -- The microphone, from waiting for the wake phrase to a transcript.
 
-Runs on a daemon thread.  Communicates via bus events:
-    emits:  "transcript.ready"  text=str
-            "listener.vad"      active=bool
-            "listener.state"    state=str  ("waiting"|"listening"|"transcribing")
-    reads:  "tts.playing"       (echo gate — skip while Aura is speaking)
-            "mute.toggled"      (skip while muted)
+One thread reads the microphone. It waits for the wake phrase, records what
+is said next until the speaker falls silent, has Whisper write it down, and
+passes on what is to be answered. While Aura speaks it listens only for the
+user speaking over her. No Qt.
 
-Extracted from core/listener.py.  Zero Qt imports.
+Bus events:
+    emits:  "transcript.ready"  text         what was said, to be answered
+            "transcript.heard"  text, ...    the same, for the screen
+            "audio.captured"    audio, sr    the recording behind that transcript
+            "listener.state"    state        "waiting" | "listening" | "transcribing"
+            "listener.vad"      active       a recording began / ended
+            "mic.level"         rms          each frame heard while listening
+            "ambient.level"     rms          how loud the room is when nobody speaks
+            "bargein"                        the user spoke over Aura
+    hears:  "tts.started", "tts.finished"    Aura is speaking
+            "mute.toggled"                   the microphone is muted
 """
 
 from __future__ import annotations
 
 import collections
-import os
 import re
 import time
 import threading
-import subprocess
 from typing import Optional
 
 import numpy as np
-import soundfile as sf
 import torch
 from scipy.fft import rfft, rfftfreq
 from scipy.signal import butter, sosfilt
@@ -36,31 +41,39 @@ from core.config import (
 from core.state import state
 from core.memlog import memlog
 from speech.wake_word import WakeWord
+from speech.whisper_engine import whisper_engine
 
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
 
 FRAME_SIZE          = int(SAMPLE_RATE * 0.032)      # ~512 samples, 32ms
-SILENCE_TIMEOUT     = 0.5                            # seconds — aggressive for fast turn-taking
-VAD_START_THRESH    = 0.45                          # raised: 0.30 triggered on dishes/clanks, real speech at 4ft scores 0.6+
-VAD_SILENCE_THRESH  = 0.10
-MIN_AUDIO_SAMPLES   = 2000                          # ~125ms
-MIN_RMS_TO_RECORD   = 0.001                         # very low for cross-device audio
-# A recording runs from the moment the speech detector is sure to the end of
-# the silence that closes it (SILENCE_TIMEOUT). One shorter than this held
-# less than a sixth of a second of sound, start to end, and is not sent to
-# Whisper. It was 0.8, and "Stop." makes a recording of 0.7 s.
-MIN_RECORD_DURATION = 0.6
-# A recording starts this long before the speech detector is sure, so the
-# first word is whole. The detector needs about 100 ms of speech to be sure.
-PRE_ROLL_FRAMES     = 15                            # ~0.5 s
+MIC_CHANNEL         = 0                             # XVF3800 channel 0 (AEC-processed: beamformed + echo cancellation)
+
+# After the wake phrase, what is said within this many seconds is recorded.
+WAKE_WINDOW_S       = 8.0
 # The wake word reports the phrase up to a quarter second after it ends. A
 # command said in the same breath has begun by then, so a recording may reach
 # this far back before the report. More, and the end of the phrase is in it.
 WAKE_LEAD_FRAMES    = 8                             # ~0.26 s
 
-MIC_CHANNEL         = 0                             # XVF3800 channel 0 (AEC-processed: beamformed + echo cancellation)
+# A recording starts when the speech detector has scored this many frames in
+# a row at VAD_START_THRESH or more (single loud frames are doors and dishes),
+# and ends after SILENCE_TIMEOUT seconds under VAD_SILENCE_THRESH.
+VAD_START_THRESH    = 0.45                          # raised: 0.30 triggered on dishes/clanks, real speech at 4ft scores 0.6+
+VAD_CONFIRM_FRAMES  = 3                             # ~96 ms
+VAD_SILENCE_THRESH  = 0.10
+SILENCE_TIMEOUT     = 0.5                            # seconds — aggressive for fast turn-taking
+MAX_RECORD_S        = 15.0                          # a recording is cut off here
+# A recording starts this long before the speech detector is sure, so the
+# first word is whole. The detector needs about 100 ms of speech to be sure.
+PRE_ROLL_FRAMES     = 15                            # ~0.5 s
+# A recording runs from the moment the speech detector is sure to the end of
+# the silence that closes it (SILENCE_TIMEOUT). One shorter than this held
+# less than a sixth of a second of sound, start to end, and is not sent to
+# Whisper. It was 0.8, and "Stop." makes a recording of 0.7 s.
+MIN_RECORD_DURATION = 0.6
+MIN_RMS_TO_RECORD   = 0.001                         # very low for cross-device audio
 
 # Logged when the card threw away audio the app had not read yet (see
 # BUFFER_S in alsa_mic.py). Whisper runs on this thread, so a transcription
@@ -74,6 +87,11 @@ SPEECH_FLATNESS_MAX   = 0.55                        # tightened: dish/metal clin
 SPEECH_CENTROID_MIN   = 200.0
 SPEECH_CENTROID_MAX   = 5000.0
 SPEECH_BAND_MIN       = 0.03
+SPEECH_DURATION_MIN   = 0.2
+SPEECH_HIGH_FREQ_MAX  = 0.40
+SPEECH_RMS_MIN        = 0.0005
+SPEECH_RMS_MAX        = 0.90
+SPEECH_PEAK_MIN       = 0.0008
 
 # Barge-in: interrupt Aura when user speaks over her
 # Strategy: compare ch0 (AEC) vs ch1 (raw). During speaker-only playback,
@@ -84,17 +102,22 @@ BARGEIN_FRAMES        = 6             # consecutive frames (~192ms)
 BARGEIN_RATIO_MIN     = 1.2            # ch0 must be louder than ch1 — proves it's the user, not echo
 BARGEIN_RMS_MIN       = 0.10          # minimum ch0 RMS
 BARGEIN_AEC_WARMUP    = 1.0           # seconds after TTS starts before enabling barge-in
-SPEECH_DURATION_MIN   = 0.2
-SPEECH_HIGH_FREQ_MAX  = 0.40
-SPEECH_RMS_MIN        = 0.0005
-SPEECH_RMS_MAX        = 0.90
-SPEECH_PEAK_MIN       = 0.0008
+# After Aura stops speaking the microphone stays shut this long, so the
+# room's echo of her voice does not start a recording.
+ECHO_HOLDOFF_S        = 1.0
 
-# A transcript Whisper itself is this unsure of is not passed on. In the
-# simulation neither limit was reached: speech scored -0.10 to -0.89, and
-# the no-speech score was at most 0.05 for a voice and 0.07 to 0.23 for
-# other sounds. To be set from the board's log (`[whisper_engine] '...'
-# (..., conf=, nsp=)`) once there is audio from the real microphone.
+# How loud the room is when nobody speaks, for the speaker's volume: a
+# running average over about ten seconds of frames, sent every few seconds.
+AMBIENT_EMA_ALPHA     = 0.003
+AMBIENT_EMIT_INTERVAL = 5.0
+
+# A transcript Whisper itself is this unsure of is not passed on. The
+# simulation says little about where these belong. Words scored -0.07 to
+# -0.89, and once -1.14 (a correct "cancel", rejected); the "you" Whisper
+# writes for a noise scored -0.15 to -0.88, no worse than words. The
+# no-speech score was at most 0.05 for a voice and 0.07 to 0.23 for other
+# sounds, far from the limit. To be set from the board's log
+# (`[whisper_engine] '...' (..., conf=, nsp=)`) with the real microphone.
 WHISPER_MIN_LOG_PROB     = -1.0
 WHISPER_MAX_NO_SPEECH    = 0.70
 
@@ -142,8 +165,6 @@ def _get_vad():
 def calculate_audio_features(chunk: np.ndarray, sr: int = SAMPLE_RATE) -> dict:
     """Compute spectral features for speech/noise discrimination."""
     audio = chunk.astype(np.float32)
-    if audio.max() > 1.5:
-        audio = audio / 32768.0
 
     rms = float(np.sqrt(np.mean(audio ** 2)))
     peak = float(np.max(np.abs(audio)))
@@ -241,53 +262,38 @@ def _find_alsa_card(name_fragment: str = "Array", max_retries: int = 10) -> Opti
 
 
 # ---------------------------------------------------------------------------
-# Whisper — in-process (speech/whisper_engine.py)
+# From a recording to what is answered
 # ---------------------------------------------------------------------------
 
-def _get_whisper_engine():
-    """Lazy import to avoid circular deps during boot."""
-    try:
-        from speech.whisper_engine import whisper_engine
-        return whisper_engine
-    except Exception:
-        return None
+def _channel(frames: np.ndarray) -> np.ndarray:
+    """The microphone's speech channel as float samples."""
+    return frames[:, MIC_CHANNEL].astype(np.float32) / 32768.0
+
+
+def _voice(frames: np.ndarray) -> np.ndarray:
+    """The speech channel with the app's gain: what the wake word, the speech detector and Whisper hear."""
+    return np.clip(_channel(frames) * MIC_GAIN, -1.0, 1.0)
+
+
+def _rms(samples: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(samples ** 2)))
 
 
 def transcribe(audio: np.ndarray, sr: int = SAMPLE_RATE) -> tuple[str, float, float]:
-    """Transcribe audio with the in-process Whisper engine."""
-    # Final speech filter
-    feats = calculate_audio_features(audio, sr)
-    dur = len(audio) / sr
-    ok, reason = is_likely_speech(feats, dur)
+    """What Whisper makes of a recording: (text, avg_log_prob, no_speech_prob).
+    A recording that does not sound like speech is not given to Whisper."""
+    ok, reason = is_likely_speech(calculate_audio_features(audio, sr), len(audio) / sr)
     if not ok:
-        print(f"[listener] Rejected (post-filter): {reason}")
+        print(f"[listener] Rejected: {reason}")
+        _diag_rejected("(audio)", reason)
         return "", -1.0, 1.0
 
-    # Apply bandpass filter to clean audio before Whisper
+    # Whisper gets the speech band at one level, however near the speaker was.
     filtered = sosfilt(_BANDPASS_SOS, audio).astype(np.float32)
-
-    # RMS-normalize: target 0.1, cap gain at 15x
-    rms_raw = float(np.sqrt(np.mean(filtered ** 2)))
-    if rms_raw > 0.001:
-        gain = min(0.1 / rms_raw, 15.0)
-        filtered = np.clip(filtered * gain, -1.0, 1.0)
-
-    # Save diagnostic WAV (last 3 recordings)
-    try:
-        _diag_idx = getattr(transcribe, "_diag_idx", 0)
-        _diag_path = f"/tmp/aura_whisper_diag_{_diag_idx % 3}.wav"
-        sf.write(_diag_path, filtered, sr, format="WAV", subtype="PCM_16")
-        transcribe._diag_idx = _diag_idx + 1
-        rms_filtered = float(np.sqrt(np.mean(filtered ** 2)))
-        print(f"[listener] Diag WAV saved: {_diag_path} (rms={rms_filtered:.4f}, dur={dur:.1f}s)")
-    except Exception:
-        pass
-
-    engine = _get_whisper_engine()
-    if engine is None or not engine.loaded:
-        print("[listener] Whisper is not loaded; nothing transcribed")
-        return "", -1.0, 1.0
-    return engine.transcribe(filtered, sr)
+    level = _rms(filtered)
+    if level > 0.001:
+        filtered = np.clip(filtered * min(0.1 / level, 15.0), -1.0, 1.0)
+    return whisper_engine.transcribe(filtered, sr)
 
 
 def why_not_answered(text: str, avg_log_prob: float, no_speech_prob: float) -> Optional[str]:
@@ -304,54 +310,40 @@ def why_not_answered(text: str, avg_log_prob: float, no_speech_prob: float) -> O
     return None
 
 
-def warmup_whisper():
-    """Prime Whisper with 1s of silence, once the engine has loaded."""
-    engine = _get_whisper_engine()
-    if engine is not None and engine.loaded:
-        engine.warmup()
-
-
 # ---------------------------------------------------------------------------
 # Listener class
 # ---------------------------------------------------------------------------
 
 class Listener:
-    """Daemon-thread listener: mic → VAD → Whisper → bus events."""
-
-    # Adaptive volume: measure ambient noise and adjust output volume.
-    # EMA smoothing over ~10s worth of 32ms frames (α ≈ 0.003).
-    _AMBIENT_EMA_ALPHA = 0.003
-    _AMBIENT_EMIT_INTERVAL = 5.0   # emit bus event every 5s
+    """Daemon-thread listener: mic → wake word → VAD → Whisper → bus events."""
 
     def __init__(self) -> None:
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
-        self._playing = False
+        self._playing = False                  # Aura is speaking, or stopped less than ECHO_HOLDOFF_S ago
         self._muted = False
-        self._ambient_rms: float = 0.005   # start with quiet assumption
-        self._ambient_last_emit: float = 0.0
+        self._tts_started = 0.0
+        self._bargein_frames = 0               # frames in a row that sounded like the user over Aura
+        self._echo_gate_logged = 0.0
+        self._ambient_rms = 0.005              # start with quiet assumption
+        self._ambient_emitted = 0.0
 
-        # Bus subscriptions
         bus.on("tts.started", self._on_tts_start)
         bus.on("tts.finished", self._on_tts_end)
         bus.on("mute.toggled", self._on_mute)
 
     # ----- Bus callbacks -----
 
-    # Echo gate holdoff: keep mic suppressed for this many seconds after
-    # TTS finishes, so the room reverb / speaker tail doesn't trigger VAD.
-    _ECHO_HOLDOFF_S = 1.0
-
     def _on_tts_start(self, **_kw):
-        print(f"[listener] tts.started → echo gate ON")
+        print("[listener] tts.started → echo gate ON")
         self._playing = True
-        self._tts_start_ts = time.time()
+        self._tts_started = time.time()
 
     def _on_tts_end(self, **_kw):
-        print(f"[listener] tts.finished → holdoff {self._ECHO_HOLDOFF_S}s")
-        # Delay un-muting so residual room audio doesn't trigger VAD
+        print(f"[listener] tts.finished → holdoff {ECHO_HOLDOFF_S}s")
+
         def _delayed_release():
-            time.sleep(self._ECHO_HOLDOFF_S)
+            time.sleep(ECHO_HOLDOFF_S)
             # Only release if no new TTS started during the holdoff
             if not state.playing:
                 self._playing = False
@@ -363,10 +355,7 @@ class Listener:
 
     def _on_mute(self, muted: bool = False, **_kw):
         self._muted = muted
-        if muted:
-            print("[listener] MUTED — mic stream paused")
-        else:
-            print("[listener] UNMUTED — mic stream resumed")
+        print("[listener] MUTED" if muted else "[listener] UNMUTED")
 
     # ----- Control -----
 
@@ -380,393 +369,284 @@ class Listener:
     def stop(self):
         self._stop.set()
 
-    # ----- Main loop -----
+    # ----- The listener's thread -----
 
     def _run(self):
         memlog.delta("listener: before VAD load")
         vad = _get_vad()
         memlog.delta("listener: VAD loaded")
-        warmup_whisper()
+        whisper_engine.warmup()
         memlog.delta("listener: Whisper warmed up")
 
         # With the wake word on, nothing is recorded until it is heard, so
         # without its model the app cannot listen at all.
-        wake_enabled = state.wake_word_enabled
-        if wake_enabled:
+        wake_word = None
+        if state.wake_word_enabled:
             try:
                 wake_word = WakeWord()
             except Exception as e:
                 print(f"[listener] The wake word model did not load — cannot listen: {e}")
                 return
 
-        # Open mic stream — use alsaaudio directly (PortAudio can't see ReSpeaker)
+        stream = self._open_microphone()
+        if stream is None:
+            return
+        print("[listener] Listening...")
+        bus.emit("listener.state", state="waiting")
+        try:
+            self._listen(stream, vad, wake_word)
+        finally:
+            stream.close()
+            print("[listener] Stopped")
+
+    def _open_microphone(self):
+        """The microphone, opened; None, with the reason in the log, if it cannot be."""
+        # alsaaudio directly: PortAudio cannot see the ReSpeaker
         mic_dev = _find_alsa_card("Array")
         if mic_dev is None:
             print("[listener] No reSpeaker mic found — cannot listen")
-            return
+            return None
         from speech.alsa_mic import AlsaMic
-        stream = None
-        for _attempt in range(15):
+        for attempt in range(15):
             try:
-                stream = AlsaMic(
-                    device=mic_dev,
-                    rate=SAMPLE_RATE,
-                    period_size=FRAME_SIZE,
-                )
-                break
+                return AlsaMic(device=mic_dev, rate=SAMPLE_RATE, period_size=FRAME_SIZE)
             except Exception as e:
                 print(f"[listener] Cannot open mic stream ({mic_dev}): {e}")
-                if _attempt < 14:
+                if attempt < 14:
                     time.sleep(3.0)
-        if stream is None:
-            print("[listener] Mic unavailable after 15 attempts — cannot listen")
-            return
+        print("[listener] Mic unavailable after 15 attempts — cannot listen")
+        return None
 
-        print("[listener] Listening...")
-        bus.emit("listener.state", state="waiting")
-        listening_active = not wake_enabled
-        _wake_grace_until = 0.0  # keep listening after wake word for this long
+    def _listen(self, stream, vad, wake_word: Optional[WakeWord]):
+        """Read the microphone frame by frame until stopped. `wake_word` is None with the wake word switched off."""
+        wake_enabled = wake_word is not None
+        listening = not wake_enabled       # False while waiting for the wake phrase
+        window_ends = 0.0                  # the wake phrase was heard, and what is said until then is recorded
         # The last frames heard; a recording starts with them. While the app
         # waits for the wake phrase it holds WAKE_LEAD_FRAMES at most, so a
         # recording reaches no further back than that before the phrase was
         # reported. Emptied while Aura speaks and on mute.
         recent = collections.deque(maxlen=PRE_ROLL_FRAMES)
-        _bargein_count = 0
+        speech_frames = 0                  # frames in a row the speech detector called speech
+        unreadable = False
+        heartbeat = time.time()
 
-        _heartbeat_ts = time.time()
-        try:
-            while not self._stop.is_set():
-                # Heartbeat: log every 30s so we know the thread is alive
-                _hb_now = time.time()
-                if (_hb_now - _heartbeat_ts) >= 30.0:
-                    _heartbeat_ts = _hb_now
-                    print(f"[listener] heartbeat (playing={self._playing}, "
-                          f"state.playing={state.playing}, muted={self._muted})")
+        while not self._stop.is_set():
+            if time.time() - heartbeat >= 30.0:
+                heartbeat = time.time()
+                print(f"[listener] heartbeat (playing={self._playing}, "
+                      f"state.playing={state.playing}, muted={self._muted})")
 
-                # Read a frame
-                try:
-                    data, lost_audio = stream.read(FRAME_SIZE)
-                except Exception:
-                    time.sleep(0.01)
-                    continue
-                if lost_audio:
-                    print(LOST_AUDIO)
+            try:
+                data, lost_audio = stream.read(FRAME_SIZE)
+            except Exception as e:
+                if not unreadable:
+                    print(f"[listener] The microphone cannot be read: {e}")
+                unreadable = True
+                time.sleep(0.01)
+                continue
+            unreadable = False
+            if lost_audio:
+                print(LOST_AUDIO)
 
-                if self._muted:
-                    # Muted: what the microphone hears is read and thrown away.
-                    recent.clear()
-                    continue
-
-                # Barge-in detection: while Aura is speaking, monitor ch0
-                # (AEC-processed) for real human speech. The XVF3800 DSP
-                # cancels the speaker output on ch0, so any signal above
-                # threshold is the user trying to interrupt.
-                if self._playing or state.playing:
-                    recent.clear()
-                    # Wait for AEC to converge before checking for barge-in
-                    _tts_elapsed = time.time() - getattr(self, '_tts_start_ts', 0)
-                    if _tts_elapsed < BARGEIN_AEC_WARMUP:
-                        _bargein_count = 0
-                        continue
-
-                    # Extract both channels for ratio comparison
-                    if data.ndim > 1:
-                        _bi_ch0 = data[:, 0].astype(np.float32) / 32768.0
-                        _bi_ch1 = data[:, 1].astype(np.float32) / 32768.0
-                    else:
-                        _bi_ch0 = data.astype(np.float32) / 32768.0
-                        _bi_ch1 = _bi_ch0
-                    _bi_rms0 = float(np.sqrt(np.mean(_bi_ch0 ** 2)))
-                    _bi_rms1 = float(np.sqrt(np.mean(_bi_ch1 ** 2)))
-                    _bi_ratio = _bi_rms0 / max(_bi_rms1, 0.0001)
-                    _bi_tensor = torch.from_numpy(_bi_ch0)
-                    _bi_vad = float(vad(_bi_tensor, SAMPLE_RATE).detach())
-
-                    # Human speech: high VAD + high RMS on AEC channel
-                    # Speaker-only: VAD may fire but RMS stays low on ch0 (AEC suppresses)
-                    if (_bi_vad >= BARGEIN_VAD_THRESH
-                            and _bi_rms0 >= BARGEIN_RMS_MIN
-                            and _bi_ratio >= BARGEIN_RATIO_MIN):
-                        _bargein_count += 1
-                    else:
-                        _bargein_count = max(0, _bargein_count - 1)
-
-                    if _bargein_count >= BARGEIN_FRAMES:
-                        print(f"[listener] 🔊 BARGE-IN detected (vad={_bi_vad:.2f}, "
-                              f"ch0={_bi_rms0:.4f}, ratio={_bi_ratio:.2f}, frames={_bargein_count})")
-                        bus.emit("bargein")
-                        _bargein_count = 0
-                        # Brief pause for speaker to stop, then resume normal listening
-                        time.sleep(0.15)
-                        vad.reset_states()
-                        continue
-
-                    # Still playing, no barge-in — suppress normal processing
-                    _now = time.time()
-                    if not hasattr(self, '_echo_gate_log_ts') or (_now - self._echo_gate_log_ts) > 2.0:
-                        self._echo_gate_log_ts = _now
-                        print(f"[listener] Echo gate (vad={_bi_vad:.2f}, rms0={_bi_rms0:.4f}, "
-                              f"ratio={_bi_ratio:.2f}, cnt={_bargein_count})")
-                    continue
-
-                # Extract mono channel + apply digital mic gain
-                if data.ndim > 1:
-                    mono = data[:, MIC_CHANNEL].astype(np.float32) / 32768.0
-                else:
-                    mono = data.astype(np.float32) / 32768.0
-                if MIC_GAIN != 1.0:
-                    mono = np.clip(mono * MIC_GAIN, -1.0, 1.0)
-
-                # Stage 1: Wake word gate
-                # Conversation mode bypass: after Aura speaks proactively,
-                # skip wake word so the user can respond naturally.
-                if wake_enabled and not listening_active:
-                    # Grace period: stay active after the wake word so the
-                    # question is captured even if a first recording was
-                    # rejected as too short.
-                    if time.time() < _wake_grace_until:
-                        listening_active = True
-                        # don't reset VAD — keep momentum
-                    elif time.time() < state.conversation_mode_until:
-                        listening_active = True
-                        vad.reset_states()
-                        bus.emit("listener.state", state="listening")
-                        print("[listener] Conversation mode — wake word bypassed")
-                    elif wake_word.heard(mono):
-                        listening_active = True
-                        _wake_grace_until = time.time() + 8.0  # 8s window
-                        vad.reset_states()
-                        bus.emit("listener.state", state="listening")
-                    if not listening_active:
-                        recent.append(data)
-                        while len(recent) > WAKE_LEAD_FRAMES:
-                            recent.popleft()
-                        continue
-                    # fall through to VAD if listening became active
-
-                # Wake word timeout: if grace period expired without any speech,
-                # reset back to wake word detection mode
-                if wake_enabled and listening_active and _wake_grace_until > 0:
-                    if time.time() >= _wake_grace_until and time.time() >= state.conversation_mode_until:
-                        listening_active = False
-                        _wake_grace_until = 0.0
-                        self._vad_confirm_count = 0
-                        recent.clear()
-                        vad.reset_states()
-                        bus.emit("listener.state", state="waiting")
-                        print("[listener] Wake grace expired — no speech detected, returning to wake word mode")
-                        continue
-
-                recent.append(data)
-
-                # Emit mic level for VU meter (cheap RMS, every frame)
-                _rms = float(np.sqrt(np.mean(mono ** 2)))
-                bus.emit("mic.level", rms=_rms)
-
-                # Stage 2: VAD with confirmation (reject single-frame spikes from clinks/clanks)
-                tensor = torch.from_numpy(mono)
-                vad_prob = float(vad(tensor, SAMPLE_RATE).detach())
-
-                if vad_prob < VAD_START_THRESH:
-                    self._vad_confirm_count = 0
-                    # Ambient noise measurement (silence frames only)
-                    a = self._AMBIENT_EMA_ALPHA
-                    self._ambient_rms = (1 - a) * self._ambient_rms + a * _rms
-                    now = time.time()
-                    if now - self._ambient_last_emit >= self._AMBIENT_EMIT_INTERVAL:
-                        self._ambient_last_emit = now
-                        bus.emit("ambient.level", rms=self._ambient_rms)
-                    continue
-
-                # Require 3 consecutive frames above threshold (~96ms) before recording.
-                # Single-frame spikes from dishes/doors/clinks won't pass this.
-                self._vad_confirm_count = getattr(self, '_vad_confirm_count', 0) + 1
-                if self._vad_confirm_count < 3:
-                    continue
-
-                # Speech confirmed — the recording starts with the frames
-                # just heard (this one is the last of them).
-                bus.emit("listener.state", state="listening")
-                bus.emit("listener.vad", active=True)
-                self._mid_rec_bargein_sent = False
-                buffer = list(recent)
+            if self._muted:
+                # Muted: what the microphone hears is read and thrown away.
                 recent.clear()
-                silence_start: Optional[float] = None
-                _rec_start = time.time()
-                _MAX_RECORD_S = 15.0  # hard cap — no utterance > 15s
-                print(f"[listener] Recording started (vad={vad_prob:.3f}, rms={_rms:.4f})")
+                continue
 
-                # Record until silence
-                while not self._stop.is_set():
-                    # Mute pressed mid-recording — discard everything
-                    if self._muted:
-                        print("[listener] Mute during recording — discarding buffer")
-                        buffer.clear()
-                        break
+            if self._playing or state.playing:
+                recent.clear()
+                self._while_aura_speaks(data, vad)
+                continue
 
-                    # Mid-recording: if TTS started playing, this is a barge-in
-                    # in progress. Keep recording — ch0 AEC removes speaker output.
-                    # Emit bargein to stop TTS so we capture clean audio.
-                    if self._playing or state.playing:
-                        if not hasattr(self, '_mid_rec_bargein_sent') or not self._mid_rec_bargein_sent:
-                            print("[listener] TTS playing mid-recording — barge-in, stopping TTS")
-                            bus.emit("bargein")
-                            self._mid_rec_bargein_sent = True
-                        # Continue recording (ch0 AEC handles echo)
+            mono = _voice(data)
 
-                    try:
-                        data2, lost_audio = stream.read(FRAME_SIZE)
-                    except Exception:
-                        break
-                    if lost_audio:
-                        print(LOST_AUDIO)
-
-                    buffer.append(data2)
-
-                    if data2.ndim > 1:
-                        mono2 = data2[:, MIC_CHANNEL].astype(np.float32) / 32768.0
-                    else:
-                        mono2 = data2.astype(np.float32) / 32768.0
-                    if MIC_GAIN != 1.0:
-                        mono2 = np.clip(mono2 * MIC_GAIN, -1.0, 1.0)
-
-                    tensor2 = torch.from_numpy(mono2)
-                    vp = float(vad(tensor2, SAMPLE_RATE).detach())
-
-                    # Hard cap on recording duration
-                    if (time.time() - _rec_start) >= _MAX_RECORD_S:
-                        print(f"[listener] Recording hit {_MAX_RECORD_S}s cap — stopping")
-                        break
-
-                    if vp < VAD_SILENCE_THRESH:
-                        if silence_start is None:
-                            silence_start = time.time()
-                        elif (time.time() - silence_start) >= SILENCE_TIMEOUT:
-                            break
-                    else:
-                        silence_start = None
-
-                # Process recorded audio
-                _rec_dur = time.time() - _rec_start
-                print(f"[listener] Recording ended: {_rec_dur:.1f}s, "
-                      f"{len(buffer)} frames, buffer_cleared={len(buffer)==0}")
-                bus.emit("listener.vad", active=False)
-
-                # If buffer was cleared (mute during recording), skip
-                if not buffer:
-                    bus.emit("listener.state", state="waiting")
+            # Waiting for the wake phrase: only the wake word hears the frame.
+            if wake_enabled and not listening:
+                if time.time() < window_ends:
+                    # The window is still running: what was recorded first
+                    # in it was not answered (a noise, a word cut short).
+                    listening = True
+                elif time.time() < state.conversation_mode_until:
+                    # Aura asked something; the answer needs no wake phrase.
+                    listening = True
                     vad.reset_states()
-                    if wake_enabled:
-                        listening_active = False
-                    continue
-
-                # Too-short recordings are never real speech — skip Whisper
-                if _rec_dur < MIN_RECORD_DURATION:
-                    print(f"[listener] Rejected (too short): {_rec_dur:.1f}s < {MIN_RECORD_DURATION}s")
-                    bus.emit("listener.state", state="waiting")
+                    bus.emit("listener.state", state="listening")
+                    print("[listener] Conversation mode — wake word bypassed")
+                elif wake_word.heard(mono):
+                    listening = True
+                    window_ends = time.time() + WAKE_WINDOW_S
                     vad.reset_states()
-                    if wake_enabled:
-                        listening_active = False
-                    continue
-
-                # Check RMS of full recording — very quiet = ambient noise, not speech
-                _full_tmp = np.concatenate(buffer)
-                if _full_tmp.ndim > 1:
-                    _full_mono = _full_tmp[:, MIC_CHANNEL].astype(np.float32) / 32768.0
+                    bus.emit("listener.state", state="listening")
                 else:
-                    _full_mono = _full_tmp.astype(np.float32) / 32768.0
-                _full_rms = float(np.sqrt(np.mean(_full_mono ** 2)))
-                if _full_rms < MIN_RMS_TO_RECORD:
-                    print(f"[listener] Rejected (too quiet): rms={_full_rms:.4f} < {MIN_RMS_TO_RECORD}")
-                    bus.emit("listener.state", state="waiting")
-                    vad.reset_states()
-                    if wake_enabled:
-                        listening_active = False
+                    recent.append(data)
+                    while len(recent) > WAKE_LEAD_FRAMES:
+                        recent.popleft()
                     continue
 
-                # Final echo gate check: if TTS kicked in right at end of
-                # recording, discard before spending time on transcription.
-                if self._playing or state.playing:
-                    print("[listener] TTS active after recording — discarding")
-                    bus.emit("listener.state", state="waiting")
-                    vad.reset_states()
-                    if wake_enabled:
-                        listening_active = False
-                    continue
-
-                bus.emit("listener.state", state="transcribing")
-
-                full = np.concatenate(buffer)
-                if full.ndim > 1:
-                    audio = full[:, MIC_CHANNEL].astype(np.float32) / 32768.0
-                else:
-                    audio = full.astype(np.float32) / 32768.0
-                if MIC_GAIN != 1.0:
-                    audio = np.clip(audio * MIC_GAIN, -1.0, 1.0)
-
-                if len(audio) < MIN_AUDIO_SAMPLES:
-                    bus.emit("listener.state", state="waiting")
-                    vad.reset_states()
-                    if wake_enabled:
-                        listening_active = False
-                    continue
-
-                # Advanced speech filter
-                feats = calculate_audio_features(audio)
-                dur = len(audio) / SAMPLE_RATE
-                ok, reason = is_likely_speech(feats, dur)
-                if not ok:
-                    print(f"[listener] Rejected: {reason}")
-                    _diag_rejected("(audio)", reason)
-                    bus.emit("listener.state", state="waiting")
-                    vad.reset_states()
-                    if wake_enabled:
-                        listening_active = False
-                    continue
-
-                # Transcribe
-                text, avg_log_prob, no_speech_prob = transcribe(audio)
+            # Nothing was said in the time allowed (after the wake phrase, or
+            # after a question from Aura): back to the wake phrase.
+            if wake_enabled and time.time() >= max(window_ends, state.conversation_mode_until):
+                listening = False
+                window_ends = 0.0
+                speech_frames = 0
+                recent.clear()
                 vad.reset_states()
-
-                if text:
-                    why_not = why_not_answered(text, avg_log_prob, no_speech_prob)
-                    if why_not:
-                        print(f"[listener] Rejected ({why_not}): '{text}'")
-                        _diag_rejected(text, why_not)
-                        bus.emit("listener.state", state="waiting")
-                        if wake_enabled:
-                            listening_active = False
-                        continue
-                    # The words on the screen
-                    bus.emit("transcript.heard", text=text,
-                             avg_log_prob=float(avg_log_prob),
-                             no_speech_prob=float(no_speech_prob))
-                    print(f"[mic] \"{text}\" (conf={avg_log_prob:.2f}, nsp={no_speech_prob:.2f})")
-                    _diag_heard(text)
-
-                    # Emit raw audio for speaker identification (household engagement)
-                    bus.emit("audio.captured", audio=audio.copy(), sr=SAMPLE_RATE)
-
-                    # Whatever was recorded is answered: recording only
-                    # starts after the wake word, in conversation mode, or
-                    # with the wake word switched off.
-                    #
-                    # Final mute check before emit. If the user muted during
-                    # the ~500-2000 ms Whisper took to transcribe, we MUST
-                    # drop this transcript — the listener-level mute check at
-                    # the top of the loop runs BEFORE the read, so a
-                    # transcript already in flight could otherwise leak past
-                    # it.
-                    if self._muted:
-                        print(f"[listener] Discarding post-transcribe text — muted: '{text[:60]}'")
-                    else:
-                        _wake_grace_until = 0.0
-                        bus.emit("transcript.ready", text=text)
-
                 bus.emit("listener.state", state="waiting")
-                if wake_enabled:
-                    listening_active = False
+                print("[listener] Nothing was said in the time allowed — waiting for the wake phrase")
+                continue
 
-        finally:
-            stream.close()
-            print("[listener] Stopped")
+            recent.append(data)
+            level = _rms(mono)
+            bus.emit("mic.level", rms=level)
+
+            speech = float(vad(torch.from_numpy(mono), SAMPLE_RATE).detach())
+            if speech < VAD_START_THRESH:
+                speech_frames = 0
+                self._note_room_level(level)
+                continue
+            speech_frames += 1
+            if speech_frames < VAD_CONFIRM_FRAMES:
+                continue
+            speech_frames = 0
+
+            # Someone is speaking. The recording starts with the frames just
+            # heard (this one is the last of them).
+            bus.emit("listener.state", state="listening")
+            bus.emit("listener.vad", active=True)
+            print(f"[listener] Recording started (vad={speech:.3f}, rms={level:.4f})")
+            frames, seconds = self._record(stream, vad, list(recent))
+            recent.clear()
+            bus.emit("listener.vad", active=False)
+
+            text = self._transcript(frames, seconds)
+            vad.reset_states()
+            if text and self._muted:
+                # Muted while Whisper ran
+                print(f"[listener] Discarding post-transcribe text — muted: '{text[:60]}'")
+            elif text:
+                window_ends = 0.0
+                bus.emit("transcript.ready", text=text)
+            # A recording that was not answered leaves the wake window
+            # running: the question may still come.
+            bus.emit("listener.state", state="waiting")
+            listening = not wake_enabled
+
+    def _while_aura_speaks(self, data: np.ndarray, vad) -> None:
+        """One frame heard while Aura speaks: nothing is recorded, and the
+        user speaking over her stops her (the "bargein" event). The
+        microphone cancels her voice on the speech channel and not on the
+        other, so a voice that is louder on the speech channel is the user's."""
+        # The microphone needs a moment to start cancelling
+        if time.time() - self._tts_started < BARGEIN_AEC_WARMUP:
+            self._bargein_frames = 0
+            return
+
+        cancelled = _channel(data)
+        level = _rms(cancelled)
+        ratio = level / max(_rms(data[:, 1 - MIC_CHANNEL].astype(np.float32) / 32768.0), 0.0001)
+        speech = float(vad(torch.from_numpy(cancelled), SAMPLE_RATE).detach())
+        if speech >= BARGEIN_VAD_THRESH and level >= BARGEIN_RMS_MIN and ratio >= BARGEIN_RATIO_MIN:
+            self._bargein_frames += 1
+        else:
+            self._bargein_frames = max(0, self._bargein_frames - 1)
+
+        if self._bargein_frames >= BARGEIN_FRAMES:
+            print(f"[listener] BARGE-IN detected (vad={speech:.2f}, "
+                  f"ch0={level:.4f}, ratio={ratio:.2f}, frames={self._bargein_frames})")
+            bus.emit("bargein")
+            self._bargein_frames = 0
+            time.sleep(0.15)                # for the speaker to stop
+            vad.reset_states()
+        elif time.time() - self._echo_gate_logged > 2.0:
+            self._echo_gate_logged = time.time()
+            print(f"[listener] Echo gate (vad={speech:.2f}, rms0={level:.4f}, "
+                  f"ratio={ratio:.2f}, cnt={self._bargein_frames})")
+
+    def _note_room_level(self, level: float) -> None:
+        """Keep the running level of the room from a frame without speech, and send it now and then."""
+        self._ambient_rms = (1 - AMBIENT_EMA_ALPHA) * self._ambient_rms + AMBIENT_EMA_ALPHA * level
+        if time.time() - self._ambient_emitted >= AMBIENT_EMIT_INTERVAL:
+            self._ambient_emitted = time.time()
+            bus.emit("ambient.level", rms=self._ambient_rms)
+
+    def _record(self, stream, vad, frames: list) -> tuple[list, float]:
+        """Add what the microphone hears to `frames` until the speaker has
+        been silent for SILENCE_TIMEOUT. Returns the frames (none if the
+        microphone was muted meanwhile) and how long it took, in seconds."""
+        started = time.time()
+        silent_since: Optional[float] = None
+        aura_stopped = False
+        while not self._stop.is_set():
+            if self._muted:
+                print("[listener] Mute during recording — discarding buffer")
+                frames = []
+                break
+
+            # Aura began to speak while the user is speaking: she stops, and
+            # the recording goes on (the microphone cancels her voice).
+            if (self._playing or state.playing) and not aura_stopped:
+                print("[listener] TTS playing mid-recording — barge-in, stopping TTS")
+                bus.emit("bargein")
+                aura_stopped = True
+
+            try:
+                data, lost_audio = stream.read(FRAME_SIZE)
+            except Exception as e:
+                print(f"[listener] The microphone cannot be read: {e}")
+                break
+            if lost_audio:
+                print(LOST_AUDIO)
+            frames.append(data)
+
+            speech = float(vad(torch.from_numpy(_voice(data)), SAMPLE_RATE).detach())
+            if time.time() - started >= MAX_RECORD_S:
+                print(f"[listener] Recording hit {MAX_RECORD_S}s cap — stopping")
+                break
+            if speech >= VAD_SILENCE_THRESH:
+                silent_since = None
+            elif silent_since is None:
+                silent_since = time.time()
+            elif time.time() - silent_since >= SILENCE_TIMEOUT:
+                break
+
+        seconds = time.time() - started
+        print(f"[listener] Recording ended: {seconds:.1f}s, {len(frames)} frames")
+        return frames, seconds
+
+    def _transcript(self, frames: list, seconds: float) -> Optional[str]:
+        """What was said in a recording, if it is to be answered. If not, the log says why."""
+        if not frames:
+            return None
+        if seconds < MIN_RECORD_DURATION:
+            print(f"[listener] Rejected (too short): {seconds:.1f}s < {MIN_RECORD_DURATION}s")
+            return None
+        recording = np.concatenate(frames)
+        level = _rms(_channel(recording))
+        if level < MIN_RMS_TO_RECORD:
+            print(f"[listener] Rejected (too quiet): rms={level:.4f} < {MIN_RMS_TO_RECORD}")
+            return None
+        if self._playing or state.playing:
+            print("[listener] TTS active after recording — discarding")
+            return None
+
+        bus.emit("listener.state", state="transcribing")
+        audio = _voice(recording)
+        text, avg_log_prob, no_speech_prob = transcribe(audio)
+        if not text:
+            return None
+        why_not = why_not_answered(text, avg_log_prob, no_speech_prob)
+        if why_not:
+            print(f"[listener] Rejected ({why_not}): '{text}'")
+            _diag_rejected(text, why_not)
+            return None
+
+        # The words on the screen
+        bus.emit("transcript.heard", text=text,
+                 avg_log_prob=float(avg_log_prob),
+                 no_speech_prob=float(no_speech_prob))
+        print(f"[mic] \"{text}\" (conf={avg_log_prob:.2f}, nsp={no_speech_prob:.2f})")
+        _diag_heard(text)
+        # The recording itself, for telling who spoke (household)
+        bus.emit("audio.captured", audio=audio.copy(), sr=SAMPLE_RATE)
+        return text

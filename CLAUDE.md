@@ -201,7 +201,7 @@ ops/logs.sh unit aura4.service 500 | grep -e alsa_mic -e 'lost audio'
 # [listener] The microphone lost audio: the app did not read it in time
 ```
 
-The second line is expected only right after a transcription that took longer than the card keeps (in the simulation, every one). Anywhere else, something held the app up for over a second. Neither has been seen on a board yet.
+The second line is expected only right after a transcription that took longer than the card keeps (in the simulation, every one). Anywhere else, something held the app up for over a second. Neither has been seen on a board yet. If the microphone stops answering (unplugged, say), the log says `[listener] The microphone cannot be read: ...` once, and the listener keeps trying.
 
 After the wake phrase, whatever Whisper is sure was said is answered, a single word included ("Yes.", "Stop.", "Thank you."). Whisper is given no prompt. What is not passed on (`why_not_answered` and the constants at the top of `aura/speech/listener.py`):
 
