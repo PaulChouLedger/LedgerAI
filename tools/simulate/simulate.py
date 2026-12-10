@@ -26,13 +26,19 @@ data/ is not touched.
 The times are this machine's, not the board's. They show which stage the time
 goes to and whether a change made one faster or slower.
 
-questions.json is a list. Each entry has the question as text ("ask") or as a
-recording of the wake phrase and the question ("wav": a 16 kHz WAV file in the
-scenario folder), and optionally what must come out:
+questions.json is a list. Each entry is one thing the microphone hears:
 
-    {"ask": "What day is the rubbish collected?",
-     "expect": ["Tuesday"],                 every one of these is in the answer
-     "source": "household_notes.txt"}       a passage from this file was found
+    "ask": "What day is it?"        the wake phrase, a pause, and these words
+    "say": "Hey Jarvis, what ..."   exactly these words: the phrase in one breath with the question, or no phrase
+    "then": "sounds/chords.wav"     with "say": a sound that follows the words (a 16 kHz mono WAV file in the scenario)
+    "wav": "kitchen.wav"            a recording of the wake phrase and the question (16 kHz, in the scenario folder)
+
+and optionally what must come of it:
+
+    "hears": "What day is it?"      the transcript, compared without case and punctuation
+    "expect": ["Tuesday"]           every one of these is in the answer
+    "source": "household_notes.txt" a passage from this file was found
+    "unanswered": true              nothing is passed on to be answered
 
 The questions are one conversation: the app remembers the last few turns.
 
@@ -50,6 +56,7 @@ import argparse
 import functools
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -201,7 +208,9 @@ def measure(question: dict, utterance: user.Utterance, said_at: float, until: fl
     `said_at` and `until`. Times in the result are in seconds."""
     events = [event for event in probes.events if said_at <= event[0] < until]
     ended_at = said_at + utterance.ends_s
-    result: dict = {"asked": question.get("ask") or question["wav"]}
+    result: dict = {"asked": question.get("ask") or question.get("wav")
+                             or question["say"] + (f' [then {question["then"]}]' if "then" in question else ""),
+                    "to_be_answered": not question.get("unanswered", False)}
 
     def when(name: str, **having) -> float | None:
         return next((at for at, event, values in events if event == name
@@ -272,21 +281,34 @@ def measure(question: dict, utterance: user.Utterance, said_at: float, until: fl
     return result
 
 
+def words(text: str) -> list[str]:
+    """The words of `text` without case and punctuation, for comparing transcripts."""
+    return re.sub(r"[^\w\s']", " ", text.lower()).split()
+
+
 def checks(question: dict, result: dict) -> list[dict]:
     """Whether the question came out as the scenario expects."""
     answer = result["answer"]["text"].lower()
     files = [passage["file"] for passage in (result["passages"] or {}).get("found", [])]
-    outcome = [{"what": f'the answer says "{expected}"', "ok": expected.lower() in answer}
-               for expected in question.get("expect", [])]
+    outcome = []
+    if "hears" in question:
+        heard = (result["transcript"] or {}).get("text", "")
+        outcome.append({"what": f'it was heard as "{question["hears"]}"', "ok": words(heard) == words(question["hears"])})
+    outcome += [{"what": f'the answer says "{expected}"', "ok": expected.lower() in answer}
+                for expected in question.get("expect", [])]
     if "source" in question:
         outcome.append({"what": f"a passage from {question['source']} was found", "ok": question["source"] in files})
+    if question.get("unanswered"):
+        outcome.append({"what": "nothing was passed on to be answered", "ok": result["transcript"] is None})
     return outcome
 
 
 def failed(results: list[dict]) -> list[int]:
-    """The numbers of the questions that were not answered or not as expected."""
+    """The numbers of the questions that did not come out as expected. One
+    that was not answered counts, unless the scenario says it should not be."""
     return [number for number, result in enumerate(results, 1)
-            if result["transcript"] is None or not all(check["ok"] for check in result["checks"])]
+            if (result["transcript"] is None and result["to_be_answered"])
+            or not all(check["ok"] for check in result["checks"])]
 
 
 def describe(number: int, result: dict) -> str:
@@ -306,11 +328,16 @@ def describe(number: int, result: dict) -> str:
     else:
         line("wake word", f"heard (score {wake['score']:.2f})")
 
+    def with_checks() -> str:
+        for check in result["checks"]:
+            line("check", f"{'ok' if check['ok'] else 'FAILED'}: {check['what']}")
+        return "\n".join(lines)
+
     transcript = result["transcript"]
     if transcript is None:
         line("recording", f"{result['recordings']} made, none answered"
                           + "".join(f'; Whisper heard "{text}"' for text in result["rejected"]))
-        return "\n".join(lines)
+        return with_checks()
     recording = result["recording"]
     began = (f"from {seconds(recording['began_before_question_s'])} before the question "
              if "began_before_question_s" in recording else "")
@@ -335,9 +362,7 @@ def describe(number: int, result: dict) -> str:
          + f"first sound {seconds(speech['first_sound_s'])}, "
          + (f"passages {seconds(passages['found_s'])}, " if passages else "")
          + f"first sentence {seconds(answer['first_sentence_s'])}, first words {seconds(speech['first_words_s'])}")
-    for check in result["checks"]:
-        line("check", f"{'ok' if check['ok'] else 'FAILED'}: {check['what']}")
-    return "\n".join(lines)
+    return with_checks()
 
 
 def write_wav(path: Path, samples: bytes, rate: int, channels: int = 1) -> None:
@@ -350,6 +375,15 @@ def write_wav(path: Path, samples: bytes, rate: int, channels: int = 1) -> None:
 
 def as_int16(sound: np.ndarray) -> bytes:
     return np.clip(sound * 32767.0, -32768, 32767).astype(np.int16).tobytes()
+
+
+def heard_by_the_microphone(question: dict, phrase: str, scenario: Path) -> user.Utterance:
+    """The audio of one entry of questions.json."""
+    if "ask" in question:
+        return user.asking(phrase, question["ask"])
+    if "say" in question:
+        return user.saying(question["say"], user.read_wav(scenario / question["then"]) if "then" in question else None)
+    return user.recorded(scenario / question["wav"])
 
 
 def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, tell) -> dict:
@@ -412,8 +446,7 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, tell) -> 
     phrase = wake_phrase()
     tell(f'The app is listening for "{phrase}".\n')
     for number, question in enumerate(questions, 1):
-        utterance = (user.asking(phrase, question["ask"]) if "ask" in question
-                     else user.recorded(scenario / question["wav"]))
+        utterance = heard_by_the_microphone(question, phrase, scenario)
         said_at = room.say(utterance.sound)
         wait_until_answered(probes, said_at, said_at + utterance.ends_s)
         result = measure(question, utterance, said_at, time.time(), probes, sounds_played(played), THRESHOLD)

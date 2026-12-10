@@ -1,0 +1,14 @@
+[
+  {"say": "Hey Jarvis, what day is the rubbish collected?",
+   "hears": "What day is the rubbish collected?", "expect": ["Tuesday"]},
+  {"ask": "Yes.", "hears": "Yes."},
+  {"ask": "No.", "hears": "No."},
+  {"ask": "Thank you.", "hears": "Thank you."},
+  {"ask": "I am trying to remember what was done to the house last year, so can you tell me in which month the boiler was serviced?",
+   "hears": "I am trying to remember what was done to the house last year, so can you tell me in which month the boiler was serviced?",
+   "expect": ["October"]},
+  {"ask": "Be quiet.", "hears": "Be quiet."},
+  {"say": "What day is the rubbish collected?", "unanswered": true},
+  {"say": "Hey Jarvis.", "then": "sounds/hum.wav", "unanswered": true},
+  {"say": "Hey Jarvis.", "then": "sounds/chords.wav", "unanswered": true}
+]

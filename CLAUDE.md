@@ -57,21 +57,24 @@ The Jetson is controlled from the Mac over SSH with the scripts in `ops/` (`stat
 tools/simulate/setup.sh /path/to/python3.10                    # once: environment in .venv-sim, the models in models/ (about 6 GB)
 .venv-sim/bin/python tools/simulate/simulate.py tools/simulate/example
 .venv-sim/bin/python tools/simulate/simulate.py tools/simulate/example --ask "Who is the electrician?"
+.venv-sim/bin/python tools/simulate/simulate.py tools/simulate/hearing    # what is heard, and what is not answered
 ```
 
-A scenario is a folder with `documents/` (files as a user would upload them) and `questions.json` (each question, the facts its answer must contain, and the file a passage must come from). The simulation indexes the documents with the app's ingest, loads the models as the boot does, starts the app's listener, conversation, LLM client and speaker, and says each question to the microphone, wake phrase first. Per question it reports the wake word, the recording, the transcript, the passages found, the answer and the speech, with a timeline, and checks the answer. It exits 1 if a question was not answered as expected. Everything is kept in `scratch/simulate/<time>/`: `report.json`, `app.log` (what the app printed, with times) and the audio of each question, recording and answer.
+A scenario is a folder with `documents/` (files as a user would upload them) and `questions.json` (each question, the facts its answer must contain, and the file a passage must come from). There are two: `example` asks about its documents, and `hearing` says things the ways people say them (a question in one breath with the wake phrase, single words, a long question, a question without the phrase, a hum and music after the phrase) and checks the transcript of each, or that nothing was answered. The simulation indexes the documents with the app's ingest, loads the models as the boot does, starts the app's listener, conversation, LLM client and speaker, and says each question to the microphone, wake phrase first. Per question it reports the wake word, the recording, the transcript, the passages found, the answer and the speech, with a timeline, and checks the answer. It exits 1 if a question was not answered as expected. Everything is kept in `scratch/simulate/<time>/`: `report.json`, `app.log` (what the app printed, with times) and the audio of each question, recording and answer.
 
 - **Real:** every model (wake word, speech detector, Whisper, embedding model, LLM, Piper) and all the app's code from reading the microphone to running `aplay`. `setup.sh` reads the engine versions, model names, addresses and checksums from `setup/install_board.sh` and the other packages from `setup/requirements-board.txt`, so the simulation runs what the board runs.
 - **Stood in for:** the microphone (`room.py`, in place of the `alsaaudio` module), the loudspeaker and its volume control (`bin/aplay` and `bin/amixer`, first on PATH), and the user's voice (`user.py`: macOS `say`, voice Daniel, the one the stand-in "Hey Jarvis" model hears reliably). No screen and no boot sequence. Whisper runs on the CPU. The app's data folder is a new one in the output folder; the repo's `data/` is not touched.
 - **Times are the development machine's, not the board's.** They show where the time goes and whether a change made a stage faster or slower. On a Mac, Whisper on the CPU takes about six seconds a question; on the board it runs on the GPU.
 
-A question can also be a recording (`"wav"` in `questions.json`: 16 kHz, one or two channels, wake phrase included), so audio captured from the real microphone on the board can be played back through the app here. On the board, with `aura4.service` stopped (the app holds the microphone), something like this should capture eight seconds; it has not been tried on a board yet:
+An entry of `questions.json` is `"ask"` (the wake phrase, a pause, the words), `"say"` (exactly the words, with `"then"` for a sound file that follows them) or `"wav"`, and may say what must come of it: `"hears"` (the transcript), `"expect"`, `"source"`, or `"unanswered": true`. The top of `simulate.py` describes each.
+
+A `"wav"` entry is a recording (16 kHz, one or two channels, wake phrase included), so audio captured from the real microphone on the board can be played back through the app here. On the board, with `aura4.service` stopped (the app holds the microphone), something like this should capture eight seconds; it has not been tried on a board yet:
 
 ```bash
 arecord -D plughw:CARD=Array,DEV=0 -f S16_LE -r 16000 -c 2 -d 8 question.wav
 ```
 
-`tests/simulate/` runs the stand-ins, the report and `setup.sh` without the models, and fails if the app loses a name the simulation replaces or listens to. It cannot show that the simulation still runs end to end; after changing `aura/speech/`, `aura/llm/`, `aura/dialog/` or `aura/rag/`, run the example.
+`tests/simulate/` runs the stand-ins, the report and `setup.sh` without the models, and fails if the app loses a name the simulation replaces or listens to. It cannot show that the simulation still runs end to end; after changing `aura/speech/`, `aura/llm/`, `aura/dialog/` or `aura/rag/`, run the example, and after changing `aura/speech/` the hearing scenario too (about three minutes each on a Mac).
 
 ### New board
 

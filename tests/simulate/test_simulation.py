@@ -273,6 +273,37 @@ def test_a_question_is_the_wake_phrase_a_pause_and_the_question(sim, monkeypatch
     assert len(quiet) and not quiet.any()
 
 
+def test_words_said_as_written_get_no_wake_phrase_and_a_sound_may_follow(sim, monkeypatch):
+    user = sim.user
+    spoken = []
+    monkeypatch.setattr(user, "speak", lambda text: spoken.append(text) or tone(2.0))
+    utterance = user.saying("Hey Jarvis, what day is it?")
+    assert spoken == ["Hey Jarvis, what day is it?"]
+    assert utterance.ends_s == pytest.approx(user.QUIET_BEFORE_S + 2.0) == len(utterance.sound) / 16000
+    assert utterance.wake_ends_s is None and utterance.question_starts_s is None
+
+    door = tone(0.5, level=0.6)
+    utterance = user.saying("Hey Jarvis.", then=door)
+    assert utterance.ends_s == pytest.approx(user.QUIET_BEFORE_S + 2.0 + user.PAUSE_BEFORE_SOUND_S + 0.5)
+    assert np.array_equal(utterance.sound[-len(door):], door), "the sound is heard as it is in its file"
+    pause = utterance.sound[int((user.QUIET_BEFORE_S + 2.0) * 16000):-len(door)]
+    assert len(pause) == int(user.PAUSE_BEFORE_SOUND_S * 16000) and not pause.any()
+
+
+def test_each_kind_of_entry_becomes_the_audio_it_describes(sim, monkeypatch, tmp_path):
+    simulate, user = sim.simulate, sim.user
+    monkeypatch.setattr(user, "speak", lambda text: tone(1.0 if "Jarvis" in text else 2.0))
+    write_wav(tmp_path / "door.wav", tone(0.5))
+    write_wav(tmp_path / "kitchen.wav", np.concatenate([tone(1.0), np.zeros(16000, np.float32)]))
+    made = lambda question: simulate.heard_by_the_microphone(question, "hey jarvis", tmp_path)
+
+    assert made({"ask": "What day is it?"}).wake_ends_s == pytest.approx(user.QUIET_BEFORE_S + 1.0)
+    assert made({"say": "What day is it?"}).ends_s == pytest.approx(user.QUIET_BEFORE_S + 2.0)
+    assert made({"say": "Hey Jarvis.", "then": "door.wav"}).ends_s == pytest.approx(
+        user.QUIET_BEFORE_S + 1.0 + user.PAUSE_BEFORE_SOUND_S + 0.5)
+    assert made({"wav": "kitchen.wav"}).ends_s == pytest.approx(1.0, abs=0.01)
+
+
 def write_wav(path: Path, sound: np.ndarray, rate: int = 16000) -> Path:
     with wave.open(str(path), "wb") as file:
         file.setnchannels(1 if sound.ndim == 1 else sound.shape[1])
@@ -337,7 +368,7 @@ def one_question(sim, **changes):
         if name in ("events", "wake_scores", "transcriptions", "searches"):
             setattr(probes, name, value(getattr(probes, name)))
         elif name == "question":
-            question = value if "ask" in value else {**question, **value}
+            question = value if "ask" in value or "say" in value else {**question, **value}
     utterance = sim.user.Utterance(np.zeros(64000, np.float32), 1.3, 1.6, 4.0)
     return sim.simulate.measure(question, utterance, SAID_AT, 1050.0, probes, sounds, wake_threshold=0.5)
 
@@ -396,6 +427,41 @@ def test_a_question_the_wake_word_missed_is_reported_as_not_answered(sim):
     assert sim.simulate.failed([nothing_expected]) == [1], "a question nobody answered is never as expected"
 
 
+NOT_HEARD = dict(events=lambda events: [], transcriptions=lambda runs: [], searches=lambda found: [])
+
+
+def test_the_transcript_is_compared_with_what_was_said_without_case_and_punctuation(sim):
+    result = one_question(sim, question={"hears": "what day is the rubbish collected"})
+    assert result["checks"][0] == {"what": 'it was heard as "what day is the rubbish collected"', "ok": True}
+    assert sim.simulate.failed([result]) == []
+
+    result = one_question(sim, question={"hears": "What day is the rubbish corrected?"})
+    assert result["checks"][0]["ok"] is False and sim.simulate.failed([result]) == [1]
+    assert 'FAILED: it was heard as "What day is the rubbish corrected?"' in sim.simulate.describe(1, result)
+
+    assert one_question(sim, question={"hears": "What day is the rubbish"})["checks"][0]["ok"] is False
+    assert one_question(sim, question={"hears": "What day is the rubbish collected?"}, **NOT_HEARD)["checks"][0]["ok"] is False
+
+
+def test_something_that_is_not_to_be_answered_passes_only_if_nothing_was_passed_on(sim):
+    noise = {"say": "Hey Jarvis.", "then": "sounds/door.wav", "unanswered": True}
+    result = one_question(sim, question=noise, **NOT_HEARD)
+    assert result["asked"] == "Hey Jarvis. [then sounds/door.wav]"
+    assert result["checks"] == [{"what": "nothing was passed on to be answered", "ok": True}]
+    assert sim.simulate.failed([result]) == []
+    assert "ok: nothing was passed on to be answered" in sim.simulate.describe(1, result)
+
+    # Whisper wrote something and the listener threw it away: still not answered.
+    rejected = one_question(sim, question=noise, searches=lambda found: [],
+                            events=lambda events: [event for event in events if event[1] == "listener.vad"],
+                            transcriptions=lambda runs: [(1004.62, 1005.42, ("you", -0.3, 0.16))])
+    assert sim.simulate.failed([rejected]) == [] and 'Whisper heard "you"' in sim.simulate.describe(1, rejected)
+
+    answered = one_question(sim, question=noise)
+    assert answered["checks"][0]["ok"] is False and sim.simulate.failed([answered]) == [1]
+    assert "FAILED: nothing was passed on to be answered" in sim.simulate.describe(1, answered)
+
+
 def test_a_recording_whisper_made_nothing_usable_of_is_reported_with_what_it_heard(sim):
     result = one_question(sim, events=lambda events: [event for event in events if event[1] == "listener.vad"],
                           transcriptions=lambda runs: [(1004.62, 1005.42, ("Thank you.", -0.9, 0.2))],
@@ -435,6 +501,24 @@ def test_the_example_scenario_asks_for_files_it_has(sim):
             text = (example / "documents" / question["source"]).read_text()
             assert all(fact in text for fact in question["expect"]), "the document holds the expected fact"
     assert {question.get("source") for question in questions} >= documents, "every document is asked about"
+
+
+def test_the_hearing_scenario_has_its_sounds_and_says_what_must_come_of_each_entry(sim):
+    hearing = SIMULATE / "hearing"
+    questions = json.loads((hearing / "questions.json").read_text())
+    notes = " ".join(path.read_text() for path in (hearing / "documents").iterdir())
+    for question in questions:
+        assert ("ask" in question) != ("say" in question)
+        assert "hears" in question or question.get("unanswered") is True, question
+        assert not ("hears" in question and "unanswered" in question)
+        assert all(fact in notes for fact in question.get("expect", []))
+        if "then" in question:
+            sound = sim.user.read_wav(hearing / question["then"])
+            assert sound.ndim == 1 and 1.0 < len(sound) / 16000 < 5.0
+    assert sum("then" in question for question in questions) >= 2
+    assert any(question.get("say", "").lower().startswith("hey ") and "hears" in question for question in questions), \
+        "a question in one breath with the wake phrase"
+    assert any("unanswered" in question and "then" not in question for question in questions), "one without the wake phrase"
 
 
 # --- What the simulation relies on in the app ---------------------------------------

@@ -1,8 +1,9 @@
 """The simulation's user: the audio of someone saying the wake phrase and a question.
 
-A question written as text is spoken by one of macOS's voices (`say`). A
-question given as a WAV file is used as it is, so a recording made with the
-real microphone on the board can be played back through the app here.
+A question written as text is spoken by one of macOS's voices (`say`), after
+the wake phrase or exactly as written. A question given as a WAV file is
+used as it is, so a recording made with the real microphone on the board can
+be played back through the app here.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from room import RATE
 VOICE = "Daniel"
 SPOKEN_PEAK = 0.25          # loudest sample of the voice at the microphone (full scale is 1), before the app's MIC_GAIN
 PAUSE_AFTER_WAKE_S = 0.3    # between the wake phrase and the question
+PAUSE_BEFORE_SOUND_S = 1.0  # between what is said and a sound that follows it
 QUIET_BEFORE_S = 0.5        # room noise before the wake phrase
 SILENCE = 0.02              # a spoken clip begins and ends where it passes this share of its peak
 
@@ -71,6 +73,16 @@ def asking(wake_phrase: str, question: str) -> Utterance:
     sound = np.concatenate([np.zeros(quiet, np.float32), wake, np.zeros(pause, np.float32), asked])
     wake_ends = quiet + len(wake)
     return Utterance(sound, wake_ends / RATE, (wake_ends + pause) / RATE, len(sound) / RATE)
+
+
+def saying(words: str, then: np.ndarray | None = None) -> Utterance:
+    """The user says exactly `words`: no wake phrase unless it is among them.
+    `then` is a sound heard a moment later that is not the user speaking."""
+    parts = [np.zeros(int(QUIET_BEFORE_S * RATE), np.float32), speak(words)]
+    if then is not None:
+        parts += [np.zeros(int(PAUSE_BEFORE_SOUND_S * RATE), np.float32), then]
+    sound = np.concatenate(parts)
+    return Utterance(sound, None, None, len(sound) / RATE)
 
 
 def recorded(path: Path) -> Utterance:
