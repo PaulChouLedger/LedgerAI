@@ -57,9 +57,9 @@ CERT_FILE = DATA_DIR / "upload_cert.pem"
 KEY_FILE = DATA_DIR / "upload_key.pem"
 CERT_DAYS = 3650                # how long a new certificate is valid
 
-# The file types the ingest service reads (rag/cpu_faiss_auto_ingest.py, run by aura-ingest.service).
+# The file types the ingest reads (FILE_TYPES in rag/documents.py; a test keeps the two in step).
 # The page shows this list and the size limit below.
-ALLOWED_SUFFIXES = {".pdf", ".txt", ".md", ".docx", ".xlsx", ".xls"}
+ALLOWED_SUFFIXES = {".pdf", ".txt", ".md", ".docx", ".xlsx"}
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 MAX_NAME_BYTES = 255            # the file system's limit
 MIN_PASSWORD_LENGTH = 8

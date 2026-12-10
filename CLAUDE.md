@@ -22,7 +22,7 @@ All services run natively via Python virtualenv (`~/aura-env`). No containers. O
 
 **Persistent systemd units on each puck:**
 - `aura4.service` — runs `boot/start_aura.sh` → `aura.py` (Whisper + LLM in-process)
-- `aura-ingest.service` — standalone RAG auto-ingest watcher (decoupled from aura.py so the FAISS index stays in sync even if aura.py is down)
+- `aura-ingest.service` — runs `aura/rag/ingest.py`, which keeps the index of the user's documents in step with `data/input/`, whether or not `aura.py` is running
 
 A third unit, `xvf3800-tuning.service`, runs once at each boot before `aura4.service` and exits: `boot/tune_xvf3800.py` sends the XVF3800 its settings (automatic gain control, echo cancellation, LEDs off), which the microphone forgets when it loses power. It uses Seeed's `xvf_host` tool in `/opt/xvf_host` and runs as the app's account, not root.
 
@@ -34,12 +34,14 @@ Run the local checks before committing or deploying. They need no Jetson:
 ops/check.sh
 ```
 
-The `ops/` scripts and the install script have their own tests (`tests/ops/`, `tests/setup/`), which run against a stand-in for the board. `tests/aura/` holds tests of the app. Most read its source without importing it (the app needs PyQt5 and the Jetson audio stack); the upload page, the wake word, the Whisper engine and the listener's loop are run for real: the upload page over HTTPS with certificates made by the `openssl` program, the others with numpy and stand-ins for the models and the microphone. `tests/simulate/` tests the simulation (below). Run them after changing anything in `ops/`, `setup/`, `aura/` or `tools/simulate/`:
+The `ops/` scripts and the install script have their own tests (`tests/ops/`, `tests/setup/`), which run against a stand-in for the board. `tests/aura/` holds tests of the app. Most read its source without importing it (the app needs PyQt5 and the Jetson audio stack); the upload page, the wake word, the Whisper engine and the listener's loop are run for real: the upload page over HTTPS with certificates made by the `openssl` program, the others with numpy and stand-ins for the models and the microphone. The reading of documents and the index (`aura/rag/`) run for real too, on files of every type the device takes (the tests make the PDF, Word and Excel ones with the libraries that read them) and with a stand-in for the embedding model. `tests/simulate/` tests the simulation (below). Run them after changing anything in `ops/`, `setup/`, `aura/` or `tools/simulate/`:
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install pytest numpy   # once per machine
-.venv/bin/python -m pytest                                    # runs tests/ops, tests/aura, tests/setup and tests/simulate (see pytest.ini)
+python3 -m venv .venv && .venv/bin/pip install pytest numpy "pymupdf==1.28.2" python-docx openpyxl   # once per machine
+.venv/bin/python -m pytest       # runs tests/ops, tests/aura, tests/setup and tests/simulate (see pytest.ini)
 ```
+
+PyMuPDF is named at the version the board's Python gets. On a newer Python, pip would pick a newer PyMuPDF that brings a dozen packages the tests have no use for.
 
 gstack's `/build-check` runs the check through this declaration:
 
@@ -58,15 +60,27 @@ tools/simulate/setup.sh /path/to/python3.10                    # once: environme
 .venv-sim/bin/python tools/simulate/simulate.py tools/simulate/example
 .venv-sim/bin/python tools/simulate/simulate.py tools/simulate/example --ask "Who is the electrician?"
 .venv-sim/bin/python tools/simulate/simulate.py tools/simulate/hearing    # what is heard, and what is not answered
+.venv-sim/bin/python tools/simulate/ask.py tools/simulate/household       # 183 questions about 18 documents, asked in text (ten minutes)
+.venv-sim/bin/python tools/simulate/ask.py tools/simulate/household --search   # the search alone (seconds)
 ```
 
-A scenario is a folder with `documents/` (files as a user would upload them) and `questions.json` (each question, the facts its answer must contain, and the file a passage must come from). There are two: `example` asks about its documents, and `hearing` says things the ways people say them (a question in one breath with the wake phrase, single words, a long question, a question with a pause in it, a question without the phrase, a hum and music after the phrase) and checks the transcript of each, or that nothing was answered. The simulation indexes the documents with the app's ingest, loads the models as the boot does, starts the app's listener, conversation, LLM client and speaker, and says each question to the microphone, wake phrase first. Per question it reports the wake word, the recording, the transcript, the passages found, the answer and the speech, with a timeline, and checks the answer. It exits 1 if a question was not answered as expected. Everything is kept in `scratch/simulate/<time>/`: `report.json`, `app.log` (what the app printed, with times) and the audio of each question, recording and answer.
+A scenario is a folder with `documents/` (files as a user would upload them) and `questions.json` (each question, the facts its answer must contain, and the file a passage must come from). Two are spoken: `example` asks about its documents, and `hearing` says things the ways people say them (a question in one breath with the wake phrase, single words, a long question, a question with a pause in it, a question without the phrase, a hum and music after the phrase) and checks the transcript of each, or that nothing was answered. The simulation indexes the documents with the app's ingest, loads the models as the boot does, starts the app's listener, conversation, LLM client and speaker, and says each question to the microphone, wake phrase first. Per question it reports the wake word, the recording, the transcript, the passages found, the answer and the speech, with a timeline, and checks the answer. It exits 1 if a question was not answered as expected. Everything is kept in `scratch/simulate/<time>/`: `report.json`, `app.log` (what the app printed, with times) and the audio of each question, recording and answer.
 
 - **Real:** every model (wake word, speech detector, Whisper, embedding model, LLM, Piper) and all the app's code from reading the microphone to running `aplay`. `setup.sh` reads the engine versions, model names, addresses and checksums from `setup/install_board.sh` and the other packages from `setup/requirements-board.txt`, so the simulation runs what the board runs.
 - **Stood in for:** the microphone (`room.py`, in place of the `alsaaudio` module), the loudspeaker and its volume control (`bin/aplay` and `bin/amixer`, first on PATH), and the user's voice (`user.py`: macOS `say`, voice Daniel, the one the stand-in "Hey Jarvis" model hears reliably). No screen and no boot sequence. Whisper runs on the CPU. The app's data folder is a new one in the output folder; the repo's `data/` is not touched.
 - **Times are the development machine's, not the board's.** They show where the time goes and whether a change made a stage faster or slower. On a Mac, Whisper on the CPU takes about six seconds a question; on the board it runs on the GPU.
 
-An entry of `questions.json` is `"ask"` (the wake phrase, a pause, the words), `"say"` (exactly the words, with `"then"` for a sound file that follows them) or `"wav"`, and may say what must come of it: `"hears"` (the transcript), `"expect"`, `"source"`, or `"unanswered": true`. The top of `simulate.py` describes each.
+An entry of `questions.json` is `"ask"` (the wake phrase, a pause, the words), `"say"` (exactly the words, with `"then"` for a sound file that follows them) or `"wav"`, and may say what must come of it: `"hears"` (the transcript), `"expect"` (facts in the answer), `"never"` (what the answer must not say), `"not_found": true` (the answer says it is not in the documents), `"source"` and `"passage"` (the file and the words of a passage the search must find), or `"unanswered": true`. An entry that is a list is a conversation. The top of `simulate.py` describes each.
+
+The third scenario, `household`, is for `ask.py`, which asks in text: the documents go through the app's ingest, and each question goes to the app's LLM client, which searches the documents and has the model answer. No microphone, no Whisper and no speaker, so a question takes about three seconds, and a set large enough to measure the search and the answers with can be run. `household` is that set: 18 documents of one made-up household in every file type the device takes (`make_documents.py` writes the PDF, Word and Excel ones), and 183 questions, 152 asked on their own and 10 conversations of follow-up questions. Most name the passage the search must find and the facts the answer must have; ten ask for something the documents do not have, which the answer must say; a few are general knowledge and small talk. Run it after changing `aura/rag/`, or the passage settings or the instructions in `aura/llm/engine.py`, and compare with the numbers under "Documents and search". Its options:
+
+```bash
+ask.py tools/simulate/household --only 14,150                       # some entries
+ask.py tools/simulate/household --ask "Who is the plumber?" --ask "What is his number?"    # questions of your own, as one conversation
+ask.py tools/simulate/household --set llm.engine.PASSAGES=4         # another value of a constant of the app, for this run
+```
+
+Everything is kept in `scratch/ask/<time>/`: `report.json` and `app.log`. The answers differ a little from one run to the next (the model is not run at temperature 0), so a difference of two or three answers between two runs is not a finding.
 
 A `"wav"` entry is a recording (16 kHz, one or two channels, wake phrase included), so audio captured from the real microphone on the board can be played back through the app here. On the board, with `aura4.service` stopped (the app holds the microphone), something like this should capture eight seconds; it has not been tried on a board yet:
 
@@ -105,7 +119,7 @@ aura/                   # The application (entry point: aura.py, which starts th
   core/                 # bus, state, config, the GPU lock, memlog and diaglog (the two log helpers)
   speech/               # in: listener, alsa_mic, wake_word, whisper_engine; out: speaker, voicelines
   llm/                  # engine (model, prompt, the reply in sentences), client (one reply at a time, the conversation so far)
-  rag/                  # rag_client (search), cpu_faiss_auto_ingest (ingest), ingest_watcher (run by aura-ingest.service)
+  rag/                  # documents (reads a file, cuts it into passages), index (the index file, the embedding model), ingest (run by aura-ingest.service), search
   dialog/               # conversation (what happens to each transcript), intents (voice commands), household
   gui/                  # PyQt5 circular GUI, complications, renderer
   boot/                 # orchestrator, enrollment, voice capture
@@ -117,7 +131,7 @@ data/                   # Runtime state, settings, voice profiles; almost all of
 assets/                 # Media: boot prompts, voice samples, thinking fillers, logos
 voices/                 # Voice model files (Piper ONNX)
 setup/                  # install_board.sh (new-board install), the lists it installs from, and units/ (the systemd unit templates)
-tools/                  # simulate/ runs the voice pipeline on a development machine; generators for the audio in assets/ and data/voicelines/; clone_factory/ copies a finished puck's disk
+tools/                  # simulate/ runs the voice pipeline on a development machine, and asks question sets in text; generators for the audio in assets/ and data/voicelines/; clone_factory/ copies a finished puck's disk
 boot/                   # start_aura.sh (systemd entry point), tune_xvf3800.py (microphone settings, once per boot)
 tests/                  # ops/, aura/, setup/, simulate/: tests that run on a development machine
 ```
@@ -130,7 +144,7 @@ tests/                  # ops/, aura/, setup/, simulate/: tests that run on a de
 |---|---|---|---|
 | LLM (Qwen2.5-7B on the NX; 1.5B if chosen at install) | **In-process** inside `aura.py` via llama.cpp | — | No HTTP endpoint; called directly from Python |
 | Whisper STT (faster-whisper) | **In-process** inside `aura.py` (GPU, int8) | — | No HTTP endpoint |
-| RAG auto-ingest watcher | `aura-ingest.service` (systemd, independent) | — | Watches `data/input/`, embeds new files into `data/embeddings/faiss_index.bin` |
+| Document ingest (`rag/ingest.py`) | `aura-ingest.service` (systemd, independent) | — | Looks at `data/input/` every two seconds and keeps the index, `data/embeddings/index.npz`, in step with it |
 | BLE GATT server (`device/ble_server.py`) | On-demand subprocess from watchface AuraConnect page | — | Receives files from Mac AuraConnect app, drops them in `data/input/` for ingest |
 | Upload page (`device/upload.py`) | Thread inside `aura.py` | 8080 (HTTPS) | Web page for sending documents from a browser on the same network; encrypted, needs the device's password; saves to `data/input/` for ingest |
 
@@ -166,21 +180,19 @@ The entry point is `aura/aura.py`. It orchestrates:
 - **`gui/window.py`** — PyQt5 circular GUI with animated states.
 - **`boot/orchestrator.py`** — The boot: loads Whisper and the LLM behind the boot screen, speaks an intro line, and tells `aura.py` when to start listening (`boot.complete`). It can also hold a conversation at boot to recognise a returning user by voice or enroll a new one (with a tour after a first enrollment); that is switched off by `VOICE_ENROLLMENT_ENABLED` in `core/config.py`. With it off the microphone is not opened during the boot, and the boot screen stays until the LLM has loaded (60 seconds at most).
 - **`dialog/household.py`** — Speaker-ID greetings and enrolling new voices mid-conversation. Switched off for the MVP by `HOUSEHOLD_SERVICE_ENABLED` in `core/config.py`. The MVP only speaks when spoken to.
-- **`rag/ingest_watcher.py`** — Standalone RAG auto-ingest daemon (run by `aura-ingest.service`, not by `aura.py`).
+- **`rag/ingest.py`** — Keeps the index of the user's documents in step with `data/input/` (run by `aura-ingest.service`, not by `aura.py`; see "Documents and search").
 - **`device/upload.py`** — The upload page on port 8080, HTTPS only (see "File-transfer" below). Standard library, and the `openssl` program to make the device's certificate.
 - **`device/ble_server.py`** — Standalone BLE GATT server, launched on-demand by the AuraConnect watchface page.
 
 ### LLM and RAG
 
-`aura/llm/engine.py` loads the model with llama-cpp-python, builds the prompt for each question and gives the reply back one whole sentence at a time, all inside `aura.py`. The install asks which file to download: Qwen2.5-7B-Instruct-Q4_K_M (about 4.7 GB, the Orin NX 16 GB model, and the one installed when nobody answers) or Qwen2.5-1.5B-Instruct-Q4_K_M (about 1 GB, for an 8 GB Orin Nano Super). The choice is `models/llm_model`; with that file absent the app loads the 7B. Everything that can be tuned is at the top of that file: how the model is loaded (`N_GPU_LAYERS`, `N_CTX`), how it answers (`MAX_TOKENS`, `TEMPERATURE`, `TOP_P`), how many passages it is given (`PASSAGES`, `PASSAGE_MIN_SCORE`), and the instructions (`INSTRUCTIONS`, one text for every question).
-
-`aura/rag/` is the RAG package: `rag_client.py` searches the FAISS index for the LLM, `cpu_faiss_auto_ingest.py` turns files in `data/input/` into that index.
+`aura/llm/engine.py` loads the model with llama-cpp-python, builds the prompt for each question and gives the reply back one whole sentence at a time, all inside `aura.py`. The install asks which file to download: Qwen2.5-7B-Instruct-Q4_K_M (about 4.7 GB, the Orin NX 16 GB model, and the one installed when nobody answers) or Qwen2.5-1.5B-Instruct-Q4_K_M (about 1 GB, for an 8 GB Orin Nano Super). The choice is `models/llm_model`; with that file absent the app loads the 7B. Everything that can be tuned is at the top of that file: how the model is loaded (`N_GPU_LAYERS`, `N_CTX`), how it answers (`MAX_TOKENS`, `TEMPERATURE`, `TOP_P`), which passages it is given (`PASSAGES`, `PASSAGES_ALWAYS`, `PASSAGE_SCORE_SPAN`, `PASSAGE_MIN_SCORE`, `PASSAGES_FOR_FOLLOW_UP`), and the instructions (`INSTRUCTIONS`, one text for every question).
 
 What the model is given for a question (`_build_messages`), in this order:
 
 1. One system message: the instructions, then the date and time from the board's clock (so Aura tells the time; **whether the board's clock is right without a network has not been checked**). The "qwen" chat format the model is loaded with drops every system message but the first, so there is never a second.
 2. The last turns of the conversation.
-3. What the user said, followed by the passages the search found, each with the name of its file. When the search found nothing, a note saying so comes before what the user said.
+3. What the user said, followed by the passages the search found, each with the name of its file and the heading it stands under ("Documents and search" below says which passages). When the search found nothing, a note saying so comes before what the user said.
 
 The order was measured on the example documents and matters more than the wording. With the passages before the question, or in the system message, the model often read the wrong entry of a dated list or gave half an answer. With the nothing-found note in the system message it made facts up in follow-up questions; with the note after the question it answered general knowledge with "I did not find it in your documents". `tests/aura/test_llm_engine.py` holds the order.
 
@@ -193,12 +205,68 @@ The engine used to clear what llama.cpp keeps before every reply, because of gar
 
 A reply that reaches `MAX_TOKENS` is cut by the model mid-sentence; the sentences before are spoken, the cut one is not, and the log says `[llm_engine] The reply reached 150 tokens; not spoken: ...`.
 
-What the model gets wrong, as measured (Mac, example documents; each is to be measured again in the RAG step):
+What the 7B model gets wrong, as measured on the Mac (the 1.5B model gets more wrong; see the table under "Documents and search"). The first four are from the household questions, where each happened in both of two runs:
 
-- When the search brings a passage about something similar to what was asked (the home insurance for a question about the car insurance), the model sometimes answers from it. One line of the instructions took that from 9 of 12 answers to 4 of 12 (with three passages forced on every question); "When does the car insurance renew?" is still answered with the home policy's date every time.
-- A follow-up question ("What is his number?") is searched for on its own, finds nothing, and is answered "I did not find it in your documents", even when the answer is in the turn before.
+- It answers a question about something the documents do not have from a passage about something similar: "When does the pet insurance renew?" (there is none) gets the car policy's or the home policy's date, and "Who is Toby's teacher?" gets his football coach. Two of the ten questions of that kind; the other eight are answered "I did not find it in your documents".
+- It says it did not find something that is in a passage it was given, when the question uses another word than the document: "the Wi-Fi password for visitors" (the notes say "guest"), "the claims number" (the policy says "claims line").
+- It gives half an answer: "Who is insured to drive the car?" gets the named driver and not the policy holder.
+- Given two passages with a number to ring, it takes the wrong one: "Someone has driven into the car. Who do I ring?" gets the breakdown service from the service log, not the insurer's claims line.
+- Aura does not know who is speaking. "What did I agree to do?" cannot be answered from minutes that name people.
 - A single word that is not a question ("No.", "Sure.") is sometimes answered "I did not find it in your documents".
 - Sums with dates ("How many days until Christmas?") come out wrong.
+
+### Documents and search
+
+`aura/rag/` turns the user's files into passages the LLM can be given, and finds the ones a question is about. Four modules; none of them knows the app:
+
+- **`documents.py`** reads a file and cuts it into passages: a few sentences that belong together, with the heading they stand under, 700 characters at most (`PASSAGE_CHARS`). It reads text, Markdown, PDF (PyMuPDF), Word (python-docx) and Excel (openpyxl); `FILE_TYPES` is the list, and the upload page takes the same. A row of a table is written "Column: value; Column: value", so it can be read on its own. A file nothing can be made of (a scanned PDF, another type) is refused, with the reason.
+- **`index.py`** is the index, one file, `data/embeddings/index.npz`: every passage with its vector, and for each file the size and time it had when it was read. It also loads the embedding model, `BAAI/bge-small-en-v1.5` (`EMBEDDING_MODEL`; on the CPU, English only), from the files the install downloaded. A passage is embedded under the name of its file and its heading, so "The deductible is 500 dollars" is found for the car insurance.
+- **`ingest.py`** is what `aura-ingest.service` runs. Every two seconds it looks at `data/input/` and makes the index match it: a new or changed file is read and embedded once it has stopped changing, and a deleted file is forgotten with its passages. It loads the embedding model when there is first something to embed.
+- **`search.py`** compares the question's vector with every passage's, which is one matrix product, and reads the index again whenever its file has changed. So a document can be asked about a few seconds after it arrives, and deleting a file from `data/input/` takes it out of the answers; the app is not restarted for either. That is also the only way to remove a document for now.
+
+```bash
+ops/logs.sh unit aura-ingest.service 50
+# [ingest] Indexed lisbon_trip.txt: 2 passages in 0.4 s
+# [ingest] Cannot use scan.pdf: there is no text in it (a scan?)
+# [ingest] Forgot old_policy.pdf
+ops/logs.sh unit aura4.service 200 | grep -e '\[search\]' -e Passages
+# [search] The index has 96 passages of 18 documents
+# [llm_engine] Passages: car_insurance.pdf 0.86, home_insurance_policy.pdf 0.74
+```
+
+The search is loaded with the model at boot (`llm_engine.load()`). If the embedding model is missing, the load fails and says so; the app does not answer without the documents.
+
+**Which passages the model gets** (`LLMEngine.find`; the constants are at the top of `aura/llm/engine.py`): the best two, and after them those that score within 0.1 of the best, six at most, and none under 0.5. This embedding model's scores lie close together: the passage with the answer scored 0.52 at the least and 0.73 in the middle, and the best passage for a question the documents cannot answer 0.55 to 0.80. So the lowest score only keeps out what is plainly unrelated ("Hello.", "What is the tallest mountain in the world?"), and the distance from the best passage does the choosing: a question with one clear passage brings two, and one that many passages are about equally close to brings six. Every passage is more for the model to read before it answers.
+
+A question that follows others ("What is his number?") is searched for on its own and again together with the questions before it, and two of its six places go to what the second search finds. The passages for the question itself come first, so a question about something new gets what it would get at the start of a conversation.
+
+Measured with `ask.py` on the household set (Mac, the 7B model, two runs with the same result):
+
+| | The search found the passage | Answers as expected | First sentence after |
+|---|---|---|---|
+| Before this step (FAISS, a whole file as one or two passages, `all-distilroberta-v1`) | 116 of 142 questions | 144 of 183 | 3.5 s |
+| Now | 162 of 162 | 177 of 183 | 3.0 s |
+| Now, with the 1.5B model (one run) | 162 of 162 | 165 of 183 | 0.8 s |
+
+(When the first row was measured the follow-up questions did not yet name their passage, hence 142.) The six answers that are still wrong all had the passage; they are the first four kinds under "What the model gets wrong".
+
+**The 1.5B model answers four times as fast and makes things up.** Of the ten questions about something the documents do not have, it answered eight with a fact from a passage about something else ("Who is the gardener?": "The gardener is Dev Okafor, the plumber"; "When is my next dentist appointment?": the date of the residents' meeting); the 7B model did that for two. It also gave the wrong day for two lessons, and answered "Thanks." with the alarm code that the conversation had been about. The instructions and the passage settings were set with the 7B model and have not been tried another way for the 1.5B. Indexing the 18 documents takes four seconds on the Mac, the model's loading included, and a search 0.03 s.
+
+What was tried, on the 122 questions that are asked on their own and name the passage with the answer:
+
+- **Embedding model** (the passage among the best three): `all-distilroberta-v1`, the one before, 98; `all-MiniLM-L6-v2` 109; `multi-qa-MiniLM-L6-cos-v1` 111; `multi-qa-mpnet-base-cos-v1` 112; `bge-small-en-v1.5` 117; `gte-small` 117; `bge-base-en-v1.5` 118, at three times the size.
+- **What is embedded with a passage**: its text alone 107; with the file's name 116; with the heading 114; with both 117.
+- **No effect**: the size of a passage from 300 to 1500 characters (116 to 117), a keyword search beside the vectors (BM25), and the prefix this model's makers suggest for questions.
+- **How many passages**: the best three have the answer for 118 (one question's check was corrected after the comparisons above), the best five for 120, the best six for all 122. The rule above keeps all 122 and gives 3.8 passages a question. With the model: three passages, 170 answers of 183 and 2.6 s to the first sentence; five, 174 and 3.5 s; the rule, 177 and 3.0 s.
+- **Follow-up questions**: searched for on their own, 7 of 19 found their passage; with the conversation, all 19. Adding Aura's answers to what is searched for did not help.
+
+What is not done, or not known:
+
+- **A table in a PDF is not recognised.** Its cells are read as text in the order of the page, without the names of the columns. The household PDFs have one and its answers were found; a wide table will read badly. Tables in Word, Excel and Markdown files are read as tables.
+- **A scanned PDF is refused** (there is no text recognition), and the old `.xls` and `.doc` formats are not read. The log says so; the user is not told.
+- **The documents are one made-up household's, written for this.** Real files (a bank's PDF, a long contract) have to be tried, and a real user's questions.
+- **Nothing here has run on a board.** How long the board's CPU takes to embed a long document is not known (the ingest is held to two cores at low priority, and says the time in its log), nor how much memory the embedding model takes there. On the Mac a process that has loaded it holds about 0.5 GB, and 0.7 GB after embedding a hundred passages; the ingest without it holds 35 MB. It is loaded twice once the ingest has indexed its first document: in the app, and in the ingest, which keeps it until it is restarted.
+- The conversation is the last four turns however long ago they were (`MAX_TURNS` in `llm/client.py`), so a question asked in the evening is also searched for together with the morning's.
 
 ### Settings Priority
 
@@ -275,9 +343,9 @@ Mac AuraConnect app
   → BLE GATT (write-with-response, MTU-capped 180 B chunks, SHA256 verify)
   → device/ble_server.py on the puck (on-demand from watchface)
   → data/input/<file>
-  → aura-ingest.service (watchdog → CPU sentence-transformers → FAISS)
-  → data/embeddings/{faiss_index.bin, metadata.pkl}
-  → in-process LLM RAG retrieval on next query
+  → aura-ingest.service (rag/ingest.py: reads the file, cuts it into passages, embeds them on the CPU)
+  → data/embeddings/index.npz
+  → the app's search reads the index again; the passages go to the LLM with the next question
 ```
 
 The second way in is the upload page: a browser on the same network opens `https://<puck>:8080`, gives the device's password (any user name) and drops files. It takes the file types the ingest reads, up to 100 MB each, and each file appears in `data/input/` only once it is complete. The password is made the first time the app starts and kept in `data/upload_password.txt` on the board (readable by the app's account only, never in git, never in the log):
@@ -303,6 +371,6 @@ Deleting the two files and restarting `aura4.service` makes a new certificate (a
 
 ## Key Conventions
 
-- **RAG**: one mode. FAISS and the embedding model run on the CPU inside the process that uses them; there is no RAG service.
+- **RAG**: one mode. The embedding model runs on the CPU inside the process that uses it (the app to search, the ingest to index), and the search is one numpy matrix product. No search library and no RAG service.
 - **Whisper model**: `MODEL_NAME` at the top of `aura/speech/whisper_engine.py`.
 - **No containers**: Everything runs natively on Jetson via Python virtualenv. No Docker anywhere.

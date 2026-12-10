@@ -36,9 +36,17 @@ questions.json is a list. Each entry is one thing the microphone hears:
 and optionally what must come of it:
 
     "hears": "What day is it?"      the transcript, compared without case and punctuation
-    "expect": ["Tuesday"]           every one of these is in the answer
-    "source": "household_notes.txt" a passage from this file was found
+    "expect": ["Tuesday"]           every one of these is in the answer; ["3:20", "twenty past three"] in
+                                    place of a word means one of them is. "{time}" and "{weekday}" stand
+                                    for the time and the day when the question was asked
+    "never": ["September"]          none of these is in the answer (regular expressions)
+    "not_found": true               the answer says that it was not found in the documents
+    "source": "household_notes.txt" a passage from this file was found (a list: from one of these)
+    "passage": "is 750 dollars"     these words, as the document has them, are in a passage that was found
     "unanswered": true              nothing is passed on to be answered
+
+An entry that is itself a list is a conversation of several questions. Here
+that makes no difference; ask.py, which asks in text, starts each one afresh.
 
 The words are spoken by macOS's `say`, so its commands work in them:
 "In which month [[slnc 700]] was it serviced?" has a pause of 0.7 s.
@@ -56,6 +64,7 @@ question did not come out as expected.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import json
 import os
@@ -64,6 +73,7 @@ import shutil
 import sys
 import threading
 import time
+import unicodedata
 import wave
 from pathlib import Path
 
@@ -113,6 +123,25 @@ class AppLog:
         return False
 
 
+tell = functools.partial(print, file=sys.__stdout__, flush=True)     # to the terminal, whatever sys.stdout is
+
+
+@contextlib.contextmanager
+def app_output_in(out: Path):
+    """While this is open, what the app prints goes to app.log in `out`, and
+    what the libraries under it write to the error stream (model loading,
+    progress bars) goes to stderr.log. Gives the log."""
+    sys.stdout = log = AppLog(out / "app.log")
+    terminal = os.dup(2)
+    with open(out / "stderr.log", "w") as errors:
+        os.dup2(errors.fileno(), 2)
+        try:
+            yield log
+        finally:
+            sys.stdout = sys.__stdout__
+            os.dup2(terminal, 2)
+
+
 class Probes:
     """Notes what the app does and when (times as time.time())."""
 
@@ -125,7 +154,7 @@ class Probes:
     def attach(self) -> None:
         """Listen to the app's events and time its wake word, Whisper and document search."""
         from core.bus import bus
-        from rag.rag_client import RAGClient
+        from llm.engine import LLMEngine
         from speech.wake_word import WakeWord
         from speech.whisper_engine import whisper_engine
 
@@ -134,7 +163,7 @@ class Probes:
         WakeWord._score = timed(WakeWord._score, lambda start, end, score: self.wake_scores.append((end, score)))
         whisper_engine.transcribe = timed(
             whisper_engine.transcribe, lambda start, end, heard: self.transcriptions.append((start, end, heard)))
-        RAGClient.search = timed(RAGClient.search, lambda start, end, found: self.searches.append((start, end, found)))
+        LLMEngine.find = timed(LLMEngine.find, lambda start, end, found: self.searches.append((start, end, found)))
 
     def _event(self, name: str, **values) -> None:
         self.events.append((time.time(), name, values))
@@ -151,13 +180,18 @@ def timed(function, note):
     return wrapper
 
 
-def prepare(data_dir: Path, played_dir: Path) -> Room:
-    """Put the stand-ins in place. Runs before any of the app is imported."""
+def use_data_folder(data_dir: Path) -> None:
+    """Make the app importable, with `data_dir` as its data folder. Runs
+    before any of the app is imported."""
     sys.path.insert(0, str(REPO / "aura"))
     from core import config
     config.DATA_DIR = data_dir
     config.SETTINGS_FILE = data_dir / "app_settings.json"
 
+
+def prepare(data_dir: Path, played_dir: Path) -> Room:
+    """Put the stand-ins in place. Runs before any of the app is imported."""
+    use_data_folder(data_dir)
     os.environ["PATH"] = f"{HERE / 'bin'}{os.pathsep}{os.environ['PATH']}"      # bin/aplay
     os.environ["AURA_SIM_PLAYED"] = str(played_dir)
 
@@ -191,6 +225,13 @@ def wait_until_answered(probes: Probes, said_at: float, ended_at: float) -> None
         elif (names.count("llm.started") == names.count("llm.finished") and not state.playing
                 and time.time() - events[-1][0] > QUIET_FOR_S):
             return
+
+
+def passages_found(found: list) -> list[dict]:
+    """What the app's search gave back, as the report has it: each passage
+    with its heading before its text."""
+    return [{"file": passage.file, "score": round(passage.score, 2),
+             "text": " ".join(f"{passage.heading} {passage.text}".split())} for passage in found]
 
 
 def sounds_played(folder: Path) -> list[dict]:
@@ -259,11 +300,8 @@ def measure(question: dict, utterance: user.Utterance, said_at: float, until: fl
     result["passages"] = None
     if searches:
         start, end, found = searches[0]
-        result["passages"] = {
-            "search_s": round(end - start, 2), "found_s": after_question(end),
-            "found": [{"file": Path(passage["metadata"]["file_path"]).name, "score": round(float(passage["score"]), 2),
-                       "text": " ".join(passage["text"].split())} for passage in found],
-        }
+        result["passages"] = {"search_s": round(end - start, 2), "found_s": after_question(end),
+                              "found": passages_found(found)}
 
     # Answer: the sentences the LLM client sent to the speaker.
     sentences = [(at, values["text"]) for at, event, values in events if event == "llm.sentence"]
@@ -280,6 +318,7 @@ def measure(question: dict, utterance: user.Utterance, said_at: float, until: fl
                         "length_s": round(sum(sound["seconds"] for sound in words), 2)}
     result["_spoken"] = words
 
+    result["asked_at"] = said_at
     result["checks"] = checks(question, result)
     return result
 
@@ -289,21 +328,65 @@ def words(text: str) -> list[str]:
     return re.sub(r"[^\w\s']", " ", text.lower()).split()
 
 
-def checks(question: dict, result: dict) -> list[dict]:
-    """Whether the question came out as the scenario expects."""
-    answer = result["answer"]["text"].lower()
-    files = [passage["file"] for passage in (result["passages"] or {}).get("found", [])]
+def plain(text: str) -> str:
+    """`text` for looking a fact up in: one case, single spaces, "1,240" as
+    "1240", and letters a PDF joined ("ﬀ") apart again."""
+    text = unicodedata.normalize("NFKC", text).lower()
+    return " ".join(re.sub(r"(?<=\d),(?=\d{3})", "", text).split())
+
+
+# How an answer says that the documents do not have what was asked: a "not"
+# or "no" and, later in the sentence, what was not done or is not there.
+NOT_FOUND = re.compile(
+    r"(\bnot|n't|\bno|\bcannot|\bunable)\b[^.?!]*\b(find|found|mention\w*|list\w*|shown?|stated?|given?|specif\w*|"
+    r"includ\w*|record\w*|appear\w*|say|contain\w*|have|information|details?|in (your|the) (documents?|notes?))\b", re.I)
+
+
+def says(answer: str, fact: str) -> bool:
+    """Whether `answer` has `fact` in it. A number is not found inside a
+    longer one: "750" is not in "1,750", nor "September 2" in "September 2026"."""
+    return re.search(r"(?<!\d)" + re.escape(plain(fact)) + r"(?!\d)", plain(answer)) is not None
+
+
+def checks(question: dict, result: dict, answered: bool = True) -> list[dict]:
+    """Whether the question came out as the scenario expects. With
+    `answered` false only the search is checked: nothing was asked of the LLM."""
+    found = (result.get("passages") or {}).get("found", [])
     outcome = []
     if "hears" in question:
         heard = (result["transcript"] or {}).get("text", "")
         outcome.append({"what": f'it was heard as "{question["hears"]}"', "ok": words(heard) == words(question["hears"])})
-    outcome += [{"what": f'the answer says "{expected}"', "ok": expected.lower() in answer}
-                for expected in question.get("expect", [])]
+    if answered:
+        answer = result["answer"]["text"]
+        for expected in question.get("expect", []):
+            any_of = expected if isinstance(expected, list) else [expected]
+            outcome.append({"what": "the answer says " + " or ".join(f'"{one}"' for one in any_of),
+                            "ok": any(says(answer, way) for one in any_of for way in at_the_time(one, result["asked_at"]))})
+        outcome += [{"what": f'the answer does not say "{pattern}"', "ok": not re.search(pattern, answer, re.I)}
+                    for pattern in question.get("never", [])]
+        if question.get("not_found"):
+            outcome.append({"what": "the answer says it was not found", "ok": bool(NOT_FOUND.search(answer))})
     if "source" in question:
-        outcome.append({"what": f"a passage from {question['source']} was found", "ok": question["source"] in files})
+        files = question["source"] if isinstance(question["source"], list) else [question["source"]]
+        outcome.append({"what": f"a passage from {' or '.join(files)} was found",
+                        "ok": any(passage["file"] in files for passage in found)})
+    if "passage" in question:
+        outcome.append({"what": f'a passage with "{question["passage"]}" was found',
+                        "ok": any(plain(question["passage"]) in plain(passage["text"]) for passage in found)})
     if question.get("unanswered"):
         outcome.append({"what": "nothing was passed on to be answered", "ok": result["transcript"] is None})
     return outcome
+
+
+def at_the_time(expected: str, asked_at: float) -> list[str]:
+    """`expected` with "{time}" and "{weekday}" filled in for a question
+    asked at `asked_at`, and for a minute later, when it may have been answered."""
+    ways = []
+    for at in (asked_at, asked_at + 60):
+        now = time.localtime(at)
+        ways.append(expected.replace("{time}", f"{now.tm_hour % 12 or 12}:{now.tm_min:02d}")
+                            .replace("{weekday}", time.strftime("%A", now)))
+    return ways
 
 
 def failed(results: list[dict]) -> list[int]:
@@ -389,29 +472,40 @@ def heard_by_the_microphone(question: dict, phrase: str, scenario: Path) -> user
     return user.recorded(scenario / question["wav"])
 
 
-def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, tell) -> dict:
-    """Index the scenario's documents, start the app and ask the questions."""
-    data, played = out / "data", out / "played"
+def index_documents(scenario: Path, data: Path) -> dict:
+    """Copy the scenario's documents into the app's data folder and index
+    them with the app's ingest (what aura-ingest.service runs)."""
     (data / "input").mkdir(parents=True)
-    played.mkdir()
     for document in sorted((scenario / "documents").iterdir()):
         shutil.copy(document, data / "input")
 
+    from rag.ingest import Ingest
+    began = time.time()
+    ingest = Ingest(data)
+    ingest.sync(settled_only=False)
+    documents = {"files": len(list((data / "input").iterdir())), "passages": ingest.passages(),
+                 "unreadable": ingest.unreadable(), "index_s": round(time.time() - began, 1)}
+    tell(f"Documents: {documents['files']} files indexed as {documents['passages']} passages in "
+         f"{documents['index_s']} s, the embedding model's loading included"
+         + "".join(f"\n  cannot use {name}: {why}" for name, why in documents["unreadable"].items()))
+    return documents
+
+
+def questions_of(scenario: Path) -> list:
+    """The scenario's questions.json: each entry a question, or a list of
+    questions that are one conversation."""
+    return json.loads((scenario / "questions.json").read_text())
+
+
+def run(scenario: Path, questions: list[dict], out: Path, log: AppLog) -> dict:
+    """Index the scenario's documents, start the app and ask the questions."""
+    data, played = out / "data", out / "played"
+    played.mkdir()
     room = prepare(data, played)
     probes = Probes()
     probes.attach()
     report: dict = {"scenario": str(scenario), "questions": []}
-
-    # The documents, through the app's ingest (what aura-ingest.service runs).
-    from rag.cpu_faiss_auto_ingest import CPUFAISSAutoIngest
-    began = time.time()
-    ingest = CPUFAISSAutoIngest(base_dir=data)
-    loaded = time.time()
-    scan = ingest.scan_and_process()
-    report["documents"] = {**scan, "embedding_model_s": round(loaded - began, 1), "index_s": round(time.time() - loaded, 1)}
-    tell(f"Documents: {scan['processed']} indexed as {scan['total_chunks']} passages in "
-         f"{report['documents']['index_s']} s ({scan['errors']} failed; the embedding model "
-         f"loaded in {report['documents']['embedding_model_s']} s)")
+    report["documents"] = index_documents(scenario, data)
 
     # The models, in the order the boot loads them.
     from speech import speaker as speaker_module
@@ -477,23 +571,14 @@ def main() -> int:
     arguments = parser.parse_args()
 
     questions = ([{"ask": text} for text in arguments.ask] if arguments.ask
-                 else json.loads((arguments.scenario / "questions.json").read_text()))
+                 else [question for entry in questions_of(arguments.scenario)
+                       for question in (entry if isinstance(entry, list) else [entry])])
     out = (arguments.out or REPO / "scratch" / "simulate" / time.strftime("%Y%m%d-%H%M%S")).resolve()
     out.mkdir(parents=True)
 
-    tell = functools.partial(print, file=sys.__stdout__, flush=True)
     tell(f"Output: {out}\nTimes are this machine's, not the board's.\n")
-    # What the app prints goes to app.log; what the libraries under it write
-    # to the error stream (model loading, progress bars) goes to stderr.log.
-    sys.stdout = log = AppLog(out / "app.log")
-    terminal = os.dup(2)
-    with open(out / "stderr.log", "w") as errors:
-        os.dup2(errors.fileno(), 2)
-        try:
-            report = run(arguments.scenario.resolve(), questions, out, log, tell)
-        finally:
-            sys.stdout = sys.__stdout__
-            os.dup2(terminal, 2)
+    with app_output_in(out) as log:
+        report = run(arguments.scenario.resolve(), questions, out, log)
 
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     wrong = failed(report["questions"])

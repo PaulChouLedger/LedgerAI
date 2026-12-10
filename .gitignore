@@ -49,13 +49,9 @@ data/upload_password.txt
 data/upload_cert.pem
 data/upload_key.pem
 
-# RAG corpus + index. These are runtime/user data, not source.
-# Listing them here makes start_aura.sh's `git stash --include-untracked`
-# skip them on every boot, so AuraConnect uploads + the FAISS index
-# survive reboots.
+# The user's documents and the index made of them: on the board only, never in git.
 data/input/
 data/embeddings/
-data/cpu_ingest_state.json
 
 # The Telegram bot was removed from this branch. Its capture files hold
 # verbatim user messages, so a leftover copy must never be swept into a commit.

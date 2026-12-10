@@ -1,0 +1,125 @@
+"""
+rag.index -- The index of the user's documents, and the model that makes it.
+
+The index is one file, data/embeddings/index.npz. It holds every passage of
+every document with its vector (what the embedding model makes of the
+passage, 384 numbers), and for each file in data/input/ the size and time it
+had when it was read. The ingest (rag/ingest.py) writes it; the search
+(rag/search.py) reads it.
+
+It is written whole to a temporary file and moved into place, so a reader
+finds either the index as it was or the index as it is now, never half of
+one.
+
+The search is a comparison of the question's vector with every passage's.
+That is one matrix product, a few milliseconds for tens of thousands of
+passages, so there is no search library.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+# The embedding model, a sentence-transformers name. setup/install_board.sh
+# downloads the model of the same name; a test keeps the two in step. It runs
+# on the CPU and reads English.
+EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
+
+# Changed when passages are cut or embedded differently, so that an index
+# made the old way is made again.
+MADE_THE_WAY = 1
+
+
+def index_file(data_dir: Path) -> Path:
+    return Path(data_dir) / "embeddings" / "index.npz"
+
+
+def input_dir(data_dir: Path) -> Path:
+    """Where the user's files arrive (the upload page and the Bluetooth
+    transfer put them here)."""
+    return Path(data_dir) / "input"
+
+
+class Embedder:
+    """The embedding model. Loaded from the files the install downloaded;
+    nothing is fetched."""
+
+    def __init__(self) -> None:
+        from sentence_transformers import SentenceTransformer
+        self._model = SentenceTransformer(EMBEDDING_MODEL, device="cpu", local_files_only=True)
+
+    def __call__(self, texts: list[str]) -> np.ndarray:
+        """One vector of length 1 for each text."""
+        return np.asarray(self._model.encode(texts, normalize_embeddings=True, show_progress_bar=False),
+                          dtype=np.float32)
+
+
+def as_embedded(file: str, heading: str, text: str) -> str:
+    """A passage as the embedding model is given it: under the name of its
+    file and its heading. "The deductible is 500 dollars" is found for the
+    car insurance because it says "car insurance" above it. Measured: with
+    neither, the right passage was among the first three for 107 of 122
+    questions; with both, for 117."""
+    title = re.sub(r"[_\-.]+", " ", Path(file).stem).strip()
+    return f"{title}: {heading}\n{text}" if heading else f"{title}\n{text}"
+
+
+@dataclass
+class Index:
+    # name of each file in the input folder -> {"size", "mtime_ns"} as it was
+    # when read, and "error" if nothing could be made of it
+    files: dict = field(default_factory=dict)
+    # {"file", "heading", "text"} of each passage, in the order of `vectors`
+    passages: list = field(default_factory=list)
+    vectors: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), np.float32))
+
+    @classmethod
+    def load(cls, path: Path) -> "Index":
+        """The index at `path`; an empty one if there is none yet or it was
+        made another way (by another embedding model, say)."""
+        try:
+            with np.load(path) as stored:
+                about = json.loads(str(stored["about"]))
+                vectors = stored["vectors"]
+        except FileNotFoundError:
+            return cls()
+        if about["made"] != _made():
+            print(f"[index] {path.name} was made with {about['made']}, not {_made()}; it is not used")
+            return cls()
+        return cls(about["files"], about["passages"], vectors)
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        about = json.dumps({"made": _made(), "files": self.files, "passages": self.passages})
+        handle, temporary = tempfile.mkstemp(prefix=".index-", suffix=".npz", dir=path.parent)
+        try:
+            with os.fdopen(handle, "wb") as file:
+                np.savez(file, vectors=self.vectors, about=np.array(about))
+            os.replace(temporary, path)
+        except BaseException:
+            os.unlink(temporary)
+            raise
+
+    def without(self, file: str) -> None:
+        """Forget `file` and its passages."""
+        keep = [number for number, passage in enumerate(self.passages) if passage["file"] != file]
+        if len(keep) != len(self.passages):
+            self.vectors = self.vectors[keep]
+            self.passages = [self.passages[number] for number in keep]
+        self.files.pop(file, None)
+
+    def add(self, file: str, passages: list, vectors: np.ndarray) -> None:
+        """Add the passages of `file`, each a {"heading", "text"}, and their vectors."""
+        self.passages += [{"file": file, **passage} for passage in passages]
+        self.vectors = vectors if not self.vectors.size else np.vstack([self.vectors, vectors])
+
+
+def _made() -> dict:
+    return {"model": EMBEDDING_MODEL, "way": MADE_THE_WAY}

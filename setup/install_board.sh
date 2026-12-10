@@ -89,7 +89,7 @@ LLM_CHOICE_NAME="llm_model"
 # Set by --model. Empty until the user chooses or a saved choice is read.
 LLM_MODEL_PICK=""
 WHISPER_MODEL="distil-whisper/distil-large-v3.5-ct2"
-EMBEDDING_MODEL="all-distilroberta-v1"
+EMBEDDING_MODEL="BAAI/bge-small-en-v1.5"
 # The wake word model: LiveKit's ready-made "Hey Jarvis", from one release of
 # LiveKit WakeWord (Apache-2.0). The app runs it with onnxruntime.
 WAKE_WORD_MODEL_FILE="hey_jarvis.onnx"
@@ -152,8 +152,8 @@ POLKIT_FILE="/etc/polkit-1/localauthority/50-local.d/50-ledgerai-network.pkla"
 POLKIT_ACTIONS="org.freedesktop.NetworkManager.*"
 POLKIT_CHECK_ACTION="org.freedesktop.NetworkManager.settings.modify.system"
 
-# The display manager's settings. The app's window needs the account logged in
-# to the desktop at boot. The script reports on this and never changes it.
+# The display manager's settings. The app's window is on the desktop, so the
+# account has to be logged in at boot or the screen stays on the login prompt.
 GDM_CONFIG="/etc/gdm3/custom.conf"
 
 # Free space needed in the home folder before installing (packages plus models).
@@ -299,6 +299,50 @@ automatic_login_is_on() {
         && grep -Eq "^[[:space:]]*AutomaticLogin[[:space:]]*=[[:space:]]*$(id -un)[[:space:]]*\$" "$GDM_CONFIG" 2>/dev/null
 }
 
+# Log this account in at boot. Other lines in the display manager's file,
+# including a Wayland setting and its comments, are left as they are.
+enable_automatic_login() {
+    local account src tmp
+    account="$(id -un)"
+    if automatic_login_is_on; then
+        note "$account is already logged in to the desktop at boot"
+        return 0
+    fi
+    src="$(mktemp)"
+    tmp="$(mktemp)"
+    if [ -f "$GDM_CONFIG" ]; then
+        sudo cat "$GDM_CONFIG" > "$src"
+    fi
+    awk -v account="$account" '
+        function write_login() {
+            print "AutomaticLoginEnable=true"
+            print "AutomaticLogin=" account
+        }
+        BEGIN { in_daemon = 0; have_daemon = 0 }
+        /^\[/ {
+            in_daemon = ($0 ~ /^\[daemon\][[:space:]]*$/)
+            print
+            if (in_daemon) {
+                write_login()
+                have_daemon = 1
+            }
+            next
+        }
+        in_daemon && /^[[:space:]]*AutomaticLogin(Enable)?[[:space:]]*=/ { next }
+        { print }
+        END {
+            if (!have_daemon) {
+                if (NR > 0) print ""
+                print "[daemon]"
+                write_login()
+            }
+        }
+    ' "$src" > "$tmp"
+    sudo install -m 644 -o root -g root "$tmp" "$GDM_CONFIG"
+    rm -f "$src" "$tmp"
+    note "Installed $GDM_CONFIG ($account is logged in to the desktop at the next boot)"
+}
+
 # ----------------------------------------------------------------------------
 # Preflight
 # ----------------------------------------------------------------------------
@@ -403,7 +447,7 @@ install_mic_tool() {
 }
 
 stage_system() {
-    say "Stage system: packages, Whisper's GPU library, the microphone's tuning tool, groups, and the sudo, polkit and udev rules (asks for the sudo password)"
+    say "Stage system: packages, Whisper's GPU library, the microphone's tuning tool, groups, automatic login, and the sudo, polkit and udev rules (asks for the sudo password)"
     sudo apt-get update
     # shellcheck disable=SC2086
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_PACKAGES
@@ -437,6 +481,8 @@ stage_system() {
     sudo install -D -m 644 -o root -g root "$rule" "$POLKIT_FILE"
     rm -f "$rule"
     note "Installed $POLKIT_FILE (the Wi-Fi page may change network settings)"
+
+    enable_automatic_login
 }
 
 # ----------------------------------------------------------------------------
@@ -788,8 +834,8 @@ run_check() {
     if automatic_login_is_on; then
         echo "ok       $(id -un) is logged in to the desktop at boot"
     else
-        echo "warn     $GDM_CONFIG does not log $(id -un) in at boot; the app's window needs that"
-        echo "         (on the board: Settings > Users > Automatic Login)"
+        echo "MISSING  $GDM_CONFIG does not log $(id -un) in at boot; run --stage system"
+        missing=1
     fi
 
     echo

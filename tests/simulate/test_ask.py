@@ -1,0 +1,191 @@
+"""Tests for tools/simulate/ask.py and the household scenario it is run on.
+
+ask.py puts a scenario's questions to the app in text, with the real
+embedding model and LLM, which these tests do not have. What they run is its
+own part: which questions are asked, under which numbers, and what is
+reported of each. The checks themselves are simulate.py's and are tested in
+test_simulation.py.
+
+The household scenario is the measure of the document search, so these tests
+hold it to its documents: every file a question names is there, the words a
+found passage must have are in that file, and the PDF, Word and Excel files
+are what make_documents.py writes.
+
+Run:  .venv/bin/python -m pytest tests/simulate/test_ask.py -q
+
+Limit: that ask.py runs against the app is only shown by running it.
+"""
+
+import importlib
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+SIMULATE = REPO / "tools" / "simulate"
+HOUSEHOLD = SIMULATE / "household"
+
+
+@pytest.fixture
+def ask(monkeypatch):
+    monkeypatch.syspath_prepend(str(SIMULATE))
+    for name in ("room", "user", "simulate", "ask"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    return importlib.import_module("ask")
+
+
+def scenario(folder: Path, entries: list) -> Path:
+    (folder / "questions.json").write_text(json.dumps(entries))
+    return folder
+
+
+# --- which questions are asked -------------------------------------------------
+
+def test_each_question_starts_a_conversation_and_a_list_is_one(ask, tmp_path):
+    folder = scenario(tmp_path, [{"ask": "One?"}, [{"ask": "Two?"}, {"ask": "And then?"}], {"ask": "Three?"}])
+    assert ask.entries_of(folder, set()) == [
+        ("1", {"ask": "One?"}, True), ("2.1", {"ask": "Two?"}, True), ("2.2", {"ask": "And then?"}, False),
+        ("3", {"ask": "Three?"}, True)]
+
+
+def test_only_the_entries_asked_for_are_asked_and_keep_their_numbers(ask, tmp_path):
+    folder = scenario(tmp_path, [{"ask": "One?"}, [{"ask": "Two?"}, {"ask": "And then?"}], {"ask": "Three?"}])
+    assert [number for number, _, _ in ask.entries_of(folder, {2, 3})] == ["2.1", "2.2", "3"]
+
+
+def test_what_cannot_be_asked_in_text_is_left_out(ask, tmp_path):
+    folder = scenario(tmp_path, [{"say": "Hey Jarvis.", "then": "door.wav", "unanswered": True},
+                                 {"wav": "question.wav"}, {"ask": "One?"}])
+    assert ask.entries_of(folder, set()) == [("3", {"ask": "One?"}, True)]
+
+
+# --- the report ----------------------------------------------------------------
+
+FOUND = {"search_s": 0.021, "found": [
+    {"file": "household_notes.txt", "score": 0.61, "text": "Rubbish is collected on Tuesday morning."},
+    {"file": "garden_notes.txt", "score": 0.44, "text": "The garden waste bin."}]}
+
+
+def result(ask, question: dict, answer: str | None, passages=FOUND) -> dict:
+    record = {"number": "7", "asked": question["ask"], "asked_at": 1000.0, "passages": passages}
+    if answer is not None:
+        record["answer"] = {"text": answer, "first_sentence_s": 1.2, "finished_s": 2.0}
+    record["search_checks"] = ask.simulate.checks(question, record, answered=False)
+    record["checks"] = ask.simulate.checks(question, record, answered=answer is not None)
+    return record
+
+
+RUBBISH = {"ask": "What day is the rubbish collected?", "expect": ["Tuesday"], "source": "household_notes.txt"}
+
+
+def test_a_question_that_came_out_right_takes_one_line(ask):
+    assert ask.describe(result(ask, RUBBISH, "On Tuesday."), whole=False) == (
+        '     7  ok      "What day is the rubbish collected?"  ->  "On Tuesday."')
+    assert ask.describe(result(ask, RUBBISH, None), whole=False) == (
+        '     7  ok      "What day is the rubbish collected?"  ->  0.61 household_notes.txt, 0.44 garden_notes.txt')
+    nothing = {"search_s": 0.02, "found": []}
+    assert ask.describe(result(ask, {"ask": "Hello."}, None, nothing), whole=False).endswith("->  nothing found")
+
+
+def test_a_question_that_did_not_is_shown_whole(ask):
+    text = ask.describe(result(ask, RUBBISH, "On Wednesday."), whole=False)
+    assert text.splitlines()[0] == '     7  FAILED  "What day is the rubbish collected?"'
+    assert "2 passages found in 0.02 s" in text
+    assert "0.61  household_notes.txt: Rubbish is collected on Tuesday morning." in text
+    assert 'answer: "On Wednesday."' in text
+    assert 'FAILED: the answer says "Tuesday"' in text and "ok: a passage from household_notes.txt was found" in text
+
+    whole = ask.describe(result(ask, RUBBISH, "On Tuesday."), whole=True)
+    assert "FAILED" not in whole and 'answer: "On Tuesday."' in whole and "0.44  garden_notes.txt" in whole
+    assert "the documents were not searched" in ask.describe(result(ask, RUBBISH, "On Tuesday.", None), whole=False)
+    assert "no answer from the LLM" in ask.describe(result(ask, RUBBISH, ""), whole=False)
+
+
+def test_the_summary_counts_the_search_and_the_answers_apart(ask):
+    wrong_file = {"search_s": 0.5, "found": [{"file": "garden_notes.txt", "score": 0.4, "text": "The garden."}]}
+    results = [result(ask, RUBBISH, "On Tuesday."),                       # found and answered
+               result(ask, RUBBISH, "On Wednesday."),                     # found, answered wrongly
+               result(ask, RUBBISH, "I did not find it.", wrong_file),    # not found
+               result(ask, {"ask": "Hello.", "never": ["document"]}, "Hello!")]
+    assert ask.summary(results, answered=True) == [
+        "Search:  the passage was found for 2 of 3 questions that name one.",
+        "         A search took 0.02 s (the longest 0.50 s).",
+        "Answers: 2 of 4 came out as expected. Of the 2 that did not, 1 did not have the passage.",
+        "         The first sentence came after 1.20 s (the longest 1.20 s)."]
+    searched = [result(ask, RUBBISH, None), result(ask, RUBBISH, None, wrong_file)]
+    assert ask.summary(searched, answered=False) == [
+        "Search:  the passage was found for 1 of 2 questions that name one.",
+        "         A search took 0.26 s (the longest 0.50 s)."]
+
+
+# --- the household scenario -----------------------------------------------------
+
+def text_of(path: Path) -> str:
+    """Everything written in a document."""
+    if path.suffix == ".pdf":
+        import pymupdf
+        with pymupdf.open(path) as document:
+            return " ".join(page.get_text() for page in document)
+    if path.suffix == ".docx":
+        import docx
+        document = docx.Document(path)
+        return " ".join([paragraph.text for paragraph in document.paragraphs]
+                        + [cell.text for table in document.tables for row in table.rows for cell in row.cells])
+    if path.suffix == ".xlsx":
+        import openpyxl
+        workbook = openpyxl.load_workbook(path)
+        return " ".join(workbook.sheetnames + [str(cell) for sheet in workbook
+                                               for row in sheet.iter_rows(values_only=True) for cell in row if cell is not None])
+    return path.read_text()
+
+
+def household() -> list[dict]:
+    entries = json.loads((HOUSEHOLD / "questions.json").read_text())
+    return [question for entry in entries for question in (entry if isinstance(entry, list) else [entry])]
+
+
+def sources(question: dict) -> list[str]:
+    named = question.get("source", [])
+    return named if isinstance(named, list) else [named]
+
+
+def test_the_household_questions_name_files_and_words_the_documents_have(ask):
+    texts = {path.name: ask.simulate.plain(text_of(path)) for path in (HOUSEHOLD / "documents").iterdir()}
+    assert {path.suffix for path in (HOUSEHOLD / "documents").iterdir()} == {".txt", ".md", ".pdf", ".docx", ".xlsx"}
+    questions = household()
+    assert len(questions) >= 150
+    for question in questions:
+        assert set(sources(question)) <= set(texts), question["ask"]
+        if "passage" in question:
+            assert any(ask.simulate.plain(question["passage"]) in texts[file] for file in sources(question)), question["ask"]
+    assert {file for question in questions for file in sources(question)} == set(texts), "every document is asked about"
+
+
+def test_every_household_question_says_what_must_come_of_it(ask):
+    for question in household():
+        assert set(question) <= {"ask", "expect", "never", "not_found", "source", "passage"}, question["ask"]
+        assert question["ask"] and (question.get("expect") or question.get("never") or question.get("not_found")), question["ask"]
+        if question.get("not_found"):
+            assert not sources(question) and "passage" not in question and "expect" not in question, question["ask"]
+    kinds = json.loads((HOUSEHOLD / "questions.json").read_text())
+    assert sum(isinstance(entry, list) for entry in kinds) >= 8, "conversations with follow-up questions"
+    assert sum(bool(question.get("not_found")) for question in household()) >= 8, "questions the documents do not answer"
+
+
+def test_the_generated_documents_are_what_the_script_writes(ask, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(HOUSEHOLD))
+    monkeypatch.delitem(sys.modules, "make_documents", raising=False)
+    make = importlib.import_module("make_documents")
+    for name, (title, text) in make.PDFS.items():
+        make.write_pdf(tmp_path / name, title, text)
+    for name, content in make.WORD.items():
+        make.write_word(tmp_path / name, content)
+    for name, sheets in make.WORKBOOKS.items():
+        make.write_workbook(tmp_path / name, sheets)
+    written = sorted(path.name for path in tmp_path.iterdir())
+    assert written == sorted(path.name for path in (HOUSEHOLD / "documents").iterdir()
+                             if path.suffix in (".pdf", ".docx", ".xlsx")) and len(written) == 7
+    for name in written:
+        assert text_of(tmp_path / name) == text_of(HOUSEHOLD / "documents" / name), name

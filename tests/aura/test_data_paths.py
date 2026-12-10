@@ -9,10 +9,8 @@ the two were the same folder only where someone had made the /app link.
 
 import ast
 import re
-import runpy
 import subprocess
 import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -29,17 +27,22 @@ FIXED_LOCATIONS = {
 }
 
 
-def test_voice_path_opens_the_index_the_ingest_watcher_writes(monkeypatch):
-    calls = []
-    fake_rag = types.ModuleType("rag")
-    fake_rag.get_rag_client = lambda **kwargs: calls.append(kwargs) or object()
-    monkeypatch.setitem(sys.modules, "rag", fake_rag)
+def test_the_app_searches_the_index_the_ingest_writes(monkeypatch):
+    """The ingest works out the data folder from where its file is
+    (tests/aura/test_rag_index.py runs it); the app's search is given the
+    app's. Both are the repo's data/."""
     monkeypatch.syspath_prepend(str(REPO / "aura"))
+    monkeypatch.delitem(sys.modules, "llm.engine", raising=False)
+    import llm.engine as engine
+    from rag.index import index_file, input_dir
 
-    from llm.engine import LLMEngine
-
-    assert LLMEngine()._get_rag_client() is not None
-    assert calls == [{"base_dir": str(REPO / "data")}]
+    opened = []
+    monkeypatch.setattr(engine, "Search", lambda data_dir: opened.append(data_dir))
+    engine.LLMEngine().load_search()
+    assert opened == [REPO / "data"]
+    assert index_file(opened[0]) == REPO / "data" / "embeddings" / "index.npz"
+    assert input_dir(opened[0]) == REPO / "data" / "input"
+    assert 'data_dir = Path(__file__).resolve().parents[2] / "data"' in (REPO / "aura" / "rag" / "ingest.py").read_text()
 
 
 def set_at_the_top_of(file: str, name: str):
@@ -49,20 +52,6 @@ def set_at_the_top_of(file: str, name: str):
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
             return eval(compile(ast.Expression(node.value), str(path), "eval"), {"Path": Path, "__file__": str(path)})
     raise AssertionError(f"{file} does not set {name}")
-
-
-def test_the_ingest_watcher_finds_the_app_and_the_data_folder_from_where_it_is(monkeypatch):
-    """The unit runs the file by its path, so nothing but the file itself puts the app on sys.path."""
-    opened = []
-    stand_in = types.SimpleNamespace(CPUFAISSAutoIngest=lambda base_dir: opened.append(base_dir))
-    monkeypatch.setitem(sys.modules, "rag", types.ModuleType("rag"))
-    monkeypatch.setitem(sys.modules, "rag.cpu_faiss_auto_ingest", stand_in)
-    monkeypatch.setattr(sys, "path", [entry for entry in sys.path if entry != str(REPO / "aura")])
-
-    watcher = runpy.run_path(str(REPO / "aura" / "rag" / "ingest_watcher.py"), run_name="watcher")
-
-    assert sys.path[0] == str(REPO / "aura")
-    assert watcher["DATA_DIR"] == REPO / "data"
 
 
 def test_files_from_bluetooth_go_to_the_folder_the_ingest_watches():

@@ -17,6 +17,7 @@ from typing import Iterator, Optional
 
 from core.config import DATA_DIR, MODELS_DIR
 from core.gpu import gpu_lock
+from rag.search import Found, Search
 
 # The Orin NX 16 GB model. setup/install_board.sh asks which file to download
 # and writes the name to models/llm_model; a test keeps these names in step.
@@ -40,10 +41,20 @@ MAX_TOKENS = 150
 TEMPERATURE = 0.3
 TOP_P = 0.9
 
-# The passages given to the model: the best PASSAGES that the search scores
-# PASSAGE_MIN_SCORE or more.
-PASSAGES = 3
-PASSAGE_MIN_SCORE = 0.35
+# The passages given to the model with a question. The search scores every
+# passage against the question, 1 at most. The model gets the best
+# PASSAGES_ALWAYS, and after them those that score within PASSAGE_SCORE_SPAN
+# of the best one, up to PASSAGES in all; none that scores under
+# PASSAGE_MIN_SCORE. So a question with one clear passage brings two, and
+# one that many passages are about equally close to brings six. Every
+# passage is more for the model to read before it answers.
+PASSAGES = 6
+PASSAGES_ALWAYS = 2
+PASSAGE_SCORE_SPAN = 0.1
+PASSAGE_MIN_SCORE = 0.5
+# A question that follows others ("What is his number?") is also searched for
+# together with them, and this many of its PASSAGES come from that search.
+PASSAGES_FOR_FOLLOW_UP = 2
 
 # The first part of every prompt, word for word the same each time, so the
 # model reads it once: llama.cpp keeps what it has read of a prompt and
@@ -115,6 +126,17 @@ def _now() -> str:
             f"The time is {now.tm_hour % 12 or 12}:{now.tm_min:02d} {'AM' if now.tm_hour < 12 else 'PM'}.")
 
 
+def _as_passages(found: list[Found]) -> str:
+    """What the search found, as the model is given it; "" for nothing."""
+    if not found:
+        return ""
+    parts = ["[Found in my documents for this:]"]
+    for passage in found:
+        where = f"{passage.file}, {passage.heading}" if passage.heading else passage.file
+        parts.append(f"From {where}:\n{passage.text}")
+    return "\n\n".join(parts)
+
+
 def _build_messages(passages: str, turn_history: list, prompt: str) -> list:
     """The chat messages for one reply. `passages` is the text found in the
     user's documents, or "" when nothing was found.
@@ -144,49 +166,41 @@ class LLMEngine:
     def __init__(self) -> None:
         self._llm = None
         self._loaded = False
-        # Lazy-init RAG client on first query (avoids slowing boot)
-        self._rag_client = None
-        self._rag_init_attempted = False
+        self._search: Optional[Search] = None
 
     @property
     def loaded(self) -> bool:
         return self._loaded
 
-    def _get_rag_client(self):
-        """Lazy-load the shared RAG client. Returns None if init fails."""
-        if self._rag_client is not None or self._rag_init_attempted:
-            return self._rag_client
-        self._rag_init_attempted = True
-        try:
-            from rag import get_rag_client
-            # Same folder the ingest watcher writes to (data/embeddings).
-            self._rag_client = get_rag_client(base_dir=str(DATA_DIR))
-            print("[llm_engine] RAG client initialized")
-        except Exception as e:
-            print(f"[llm_engine] RAG init failed (continuing without): {e}")
-            self._rag_client = None
-        return self._rag_client
+    def load_search(self) -> None:
+        """Load the search in the user's documents: the embedding model, on
+        the CPU. Part of load()."""
+        if self._search is None:
+            t0 = time.time()
+            self._search = Search(DATA_DIR)
+            print(f"[llm_engine] Document search loaded in {time.time()-t0:.1f}s")
 
-    def _passages(self, question: str) -> str:
-        """What the search finds in the user's documents for `question`, as
-        the text the model is given; "" when it finds nothing."""
-        client = self._get_rag_client()
-        if client is None:
-            return ""
-        try:
-            found = client.search(question, k=PASSAGES, threshold=PASSAGE_MIN_SCORE)
-        except Exception as e:
-            print(f"[llm_engine] RAG search failed: {e}")
-            return ""
-        found = [entry for entry in found if (entry.get("text") or "").strip()]
-        if not found:
-            return ""
-        print(f"[llm_engine] RAG hit: {len(found)} chunks, top={found[0].get('score', 0):.2f}")
-        parts = ["[Found in my documents for this:]"]
-        for entry in found:
-            file = (entry.get("metadata") or {}).get("document_name") or entry.get("source") or "a document"
-            parts.append(f"From {file}:\n{entry['text'].strip()}")
-        return "\n\n".join(parts)
+    def find(self, question: str, earlier: list[str]) -> list[Found]:
+        """The passages of the user's documents the model is given for
+        `question`, which the user asked after the questions in `earlier`.
+
+        The question is searched for on its own first, so one about
+        something new gets the same passages as it would at the start of a
+        conversation. "What is his number?" finds nothing useful that way:
+        searched for together with the questions before it, it does.
+        """
+        found = self._search.find(question, PASSAGES, PASSAGE_MIN_SCORE)
+        found = [passage for place, passage in enumerate(found)
+                 if place < PASSAGES_ALWAYS or passage.score >= found[0].score - PASSAGE_SCORE_SPAN]
+        if earlier:
+            found = found[:PASSAGES - PASSAGES_FOR_FOLLOW_UP]
+            have = {(passage.file, passage.text) for passage in found}
+            together = self._search.find(" ".join([*earlier, question]), PASSAGES, PASSAGE_MIN_SCORE)
+            found += [passage for passage in together
+                      if (passage.file, passage.text) not in have][:PASSAGES_FOR_FOLLOW_UP]
+        print("[llm_engine] Passages: "
+              + (", ".join(f"{passage.file} {passage.score:.2f}" for passage in found) or "none"))
+        return found
 
     def load(self) -> bool:
         """Load the model onto the GPU. Called once, during the boot."""
@@ -195,6 +209,7 @@ class LLMEngine:
         try:
             from llama_cpp import Llama
 
+            self.load_search()
             model_path = str(MODELS_DIR / chosen_model_file())
             print(f"[llm_engine] Loading {model_path}...")
             t0 = time.time()
@@ -235,7 +250,8 @@ class LLMEngine:
             turn_history: the turns before it, as {"role": ..., "content": ...} dicts
             abort_event: set to stop generating; nothing more is given then
         """
-        messages = _build_messages(self._passages(prompt), turn_history, prompt)
+        earlier = [turn["content"] for turn in turn_history if turn["role"] == "user"]
+        messages = _build_messages(_as_passages(self.find(prompt, earlier)), turn_history, prompt)
         print(f"[llm_engine] Replying: {len(turn_history)//2} turn(s) of history")
 
         text, cut = "", False

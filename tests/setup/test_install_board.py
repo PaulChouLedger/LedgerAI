@@ -804,19 +804,45 @@ def test_check_notices_an_account_that_cannot_open_the_microphone(board):
     assert f"MISSING  {account} is not in the audio group" in result.stdout
 
 
-def test_check_warns_until_the_account_is_logged_in_at_boot(board):
+def test_system_stage_logs_the_account_in_at_boot(board):
+    account = getpass.getuser()
+    missing = f"MISSING  {board.gdm} does not log {account} in at boot"
+    assert missing in board.run("--check").stdout
+
     assert board.run().returncode == 0
-    warning = f"warn     {board.gdm} does not log {getpass.getuser()} in at boot"
-    assert warning in board.run("--check").stdout
-
-    board.gdm.parent.mkdir(parents=True)
-    board.gdm.write_text("[daemon]\nAutomaticLoginEnable = true\nAutomaticLogin = someone-else\n")
-    assert warning in board.run("--check").stdout
-
-    board.gdm.write_text(f"[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin={getpass.getuser()}\n")
+    assert board.gdm.read_text().splitlines() == [
+        "[daemon]", "AutomaticLoginEnable=true", f"AutomaticLogin={account}"]
     result = board.run("--check")
-    assert result.returncode == 0 and warning not in result.stdout
-    assert f"ok       {getpass.getuser()} is logged in to the desktop at boot" in result.stdout
+    assert result.returncode == 0
+    assert f"ok       {account} is logged in to the desktop at boot" in result.stdout
+
+    # A file that already has other settings keeps them, and a login for
+    # someone else is replaced with this account.
+    board.gdm.write_text(
+        "[daemon]\n"
+        "# AutomaticLoginEnable = true\n"
+        "WaylandEnable=false\n"
+        "AutomaticLoginEnable=true\n"
+        "AutomaticLogin=someone-else\n"
+        "\n"
+        "[security]\n"
+    )
+    assert missing in board.run("--check").stdout
+    assert board.run("--stage", "system").returncode == 0
+    text = board.gdm.read_text()
+    assert text.splitlines() == [
+        "[daemon]",
+        "AutomaticLoginEnable=true",
+        f"AutomaticLogin={account}",
+        "# AutomaticLoginEnable = true",
+        "WaylandEnable=false",
+        "",
+        "[security]",
+    ]
+    assert board.run("--check").returncode == 0
+    # Already set, so a second run does not write the file again.
+    assert board.run("--stage", "system").returncode == 0
+    assert board.gdm.read_text() == text
 
 
 # --- Unit files --------------------------------------------------------------------
@@ -834,7 +860,7 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
                  f"ExecStart={board.repo}/boot/start_aura.sh"):
         assert line in main_unit.splitlines()
     ingest = (out / "aura-ingest.service").read_text()
-    assert f"ExecStart={board.venv}/bin/python3 -u {board.repo}/aura/rag/ingest_watcher.py" in ingest.splitlines()
+    assert f"ExecStart={board.venv}/bin/python3 -u {board.repo}/aura/rag/ingest.py" in ingest.splitlines()
     tuning = (out / "xvf3800-tuning.service").read_text()
     # The tuning runs as the account, not root, and before the app.
     for line in (f"User={getpass.getuser()}", "Before=aura4.service",
@@ -966,7 +992,7 @@ def test_every_module_the_device_code_imports_is_checked_for():
     required, optional = check_env_tables()
     known = {name.split(".")[0] for name in list(required) + list(optional)}
     imported = third_party_imports()
-    assert len(imported) >= 20, "the import scan found too little to be trusted"
+    assert len(imported) >= 12, "the import scan found too little to be trusted"
     unknown = {name: where for name, where in imported.items() if name not in known}
     assert not unknown, (
         f"imported by the device code but not in setup/check_board_env.py: {unknown}. "
@@ -1020,9 +1046,10 @@ def test_model_names_are_the_ones_the_app_loads():
     assert re.fullmatch(r"https://github\.com/livekit/livekit-wakeword/releases/download/v[0-9.]+/"
                         + re.escape(setting("WAKE_WORD_MODEL_FILE")), setting("WAKE_WORD_MODEL_URL"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("WAKE_WORD_MODEL_SHA256"))
-    for path in ("aura/rag/cpu_faiss_auto_ingest.py", "aura/rag/rag_client.py"):
-        assert constant(path, r'''SentenceTransformer\(\s*['"]([^'"]+)['"]|self\.model_name\s*=\s*['"]([^'"]+)['"]''') \
-            <= {(setting("EMBEDDING_MODEL"), ""), ("", setting("EMBEDDING_MODEL"))}, path
+    assert constant("aura/rag/index.py", r'^EMBEDDING_MODEL\s*=\s*"([^"]+)"') == {setting("EMBEDDING_MODEL")}
+    # the one place the embedding model is loaded
+    loaded = [path.name for path in (REPO / "aura").rglob("*.py") if "SentenceTransformer(" in path.read_text()]
+    assert loaded == ["index.py"]
 
 
 def test_the_install_script_knows_one_place_for_the_models():

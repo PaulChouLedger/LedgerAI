@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""
+Ask the app a scenario's questions in text and check what comes back.
+
+    .venv-sim/bin/python tools/simulate/ask.py tools/simulate/household
+    .venv-sim/bin/python tools/simulate/ask.py tools/simulate/household --search
+    .venv-sim/bin/python tools/simulate/ask.py tools/simulate/household --only 14,150
+    .venv-sim/bin/python tools/simulate/ask.py tools/simulate/household --ask "Who is the plumber?" --ask "What is his number?"
+
+simulate.py says each question to the microphone and so takes half a minute
+a question. This one starts where the transcript arrives: the documents go
+through the app's ingest, and each question goes to the app's LLM client as
+text, which searches the documents and has the model answer. No microphone,
+no Whisper, no speaker. It is the tool for a set of questions large enough
+to measure the search and the answers with, a few seconds a question.
+
+With --search the model is not loaded and nothing is answered: each
+question is searched for as the app would, and only what the scenario says
+about the passages is checked ("source", "passage"). That takes seconds for
+the whole set.
+
+The questions are the scenario's questions.json (described at the top of
+simulate.py); only "ask" entries are asked. An entry that is a list is one
+conversation: its questions are asked in order with what was said before.
+Every other question starts a conversation of its own. Entries are numbered
+from 1, the questions of a conversation 150.1, 150.2 and so on; --only asks
+the entries with these numbers.
+
+To try another value of one of the app's settings without editing its file,
+--set gives a constant of a module of the app a value for this run (the
+value is JSON), before the documents are indexed:
+
+    ... ask.py tools/simulate/household --set llm.engine.PASSAGES=5 --set rag.documents.PASSAGE_CHARS=400
+
+Output goes to scratch/ask/<time>/ (or --out): report.json and app.log. Exit
+code 1 if a question did not come out as expected.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import statistics
+import sys
+import time
+from pathlib import Path
+
+import simulate
+from simulate import REPO, tell
+
+
+def entries_of(scenario: Path, only: set[int]) -> list[tuple[str, dict, bool]]:
+    """The questions to ask, each as (number, question, whether it begins a conversation)."""
+    asked = []
+    for number, entry in enumerate(simulate.questions_of(scenario), 1):
+        if only and number not in only:
+            continue
+        if isinstance(entry, list):
+            asked += [(f"{number}.{part}", question, part == 1) for part, question in enumerate(entry, 1)]
+        elif "ask" in entry:
+            asked.append((str(number), entry, True))
+    return asked
+
+
+def describe(result: dict, whole: bool) -> str:
+    """One question's result as lines of the report: one line if it came out
+    as expected, everything if it did not or `whole` is set."""
+    answer = result.get("answer")
+    wrong = [check for check in result["checks"] if not check["ok"]]
+    if not wrong and not whole:
+        said = f'"{answer["text"]}"' if answer else ", ".join(
+            f"{passage['score']:.2f} {passage['file']}" for passage in result["passages"]["found"]) or "nothing found"
+        return f'{result["number"]:>6}  ok      "{result["asked"]}"  ->  {said}'
+
+    lines = [f'{result["number"]:>6}  {"FAILED" if wrong else "      "}  "{result["asked"]}"']
+    passages = result["passages"]
+    if passages is None:
+        lines.append("            the documents were not searched")
+    else:
+        lines.append(f"            {len(passages['found'])} passages found in {passages['search_s']:.2f} s")
+        lines += [f"              {passage['score']:.2f}  {passage['file']}: {passage['text'][:100]}..."
+                  for passage in passages["found"]]
+    if answer:
+        lines.append(f'            answer: "{answer["text"]}"' if answer["text"] else "            no answer from the LLM")
+    lines += [f"            {'ok' if check['ok'] else 'FAILED'}: {check['what']}" for check in result["checks"]]
+    return "\n".join(lines)
+
+
+def summary(results: list[dict], answered: bool) -> list[str]:
+    """What the run showed, in a few lines."""
+    def ok(result: dict, which: str) -> bool:
+        return all(check["ok"] for check in result[which])
+
+    lines = []
+    with_passage = [result for result in results if result["search_checks"]]
+    if with_passage:
+        lines.append(f"Search:  the passage was found for {sum(ok(result, 'search_checks') for result in with_passage)} "
+                     f"of {len(with_passage)} questions that name one.")
+    took = [result["passages"]["search_s"] for result in results if result["passages"]]
+    if took:
+        lines.append(f"         A search took {statistics.median(took):.2f} s (the longest {max(took):.2f} s).")
+    if answered:
+        wrong = [result for result in results if not ok(result, "checks")]
+        lines.append(f"Answers: {len(results) - len(wrong)} of {len(results)} came out as expected. Of the "
+                     f"{len(wrong)} that did not, {sum(not ok(result, 'search_checks') for result in wrong)} "
+                     "did not have the passage.")
+        first = [result["answer"]["first_sentence_s"] for result in results if result["answer"]["first_sentence_s"]]
+        if first:
+            lines.append(f"         The first sentence came after {statistics.median(first):.2f} s "
+                         f"(the longest {max(first):.2f} s).")
+    return lines
+
+
+def set_constants(settings: list[str]) -> dict:
+    """Give constants of the app's modules other values: each setting is
+    "module.NAME=value", the value in JSON. Returns what was set."""
+    made = {}
+    for setting in settings:
+        name, _, value = setting.partition("=")
+        module, _, constant = name.rpartition(".")
+        module = importlib.import_module(module)
+        if not hasattr(module, constant):
+            raise SystemExit(f"ask: {name} does not exist")
+        setattr(module, constant, json.loads(value))
+        made[name] = json.loads(value)
+    return made
+
+
+def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered: bool, whole: bool,
+        settings: list[str]) -> dict:
+    """Index the scenario's documents and ask the questions."""
+    data = out / "data"
+    simulate.use_data_folder(data)
+    from core.bus import bus
+    from llm.client import LLMClient
+    from llm.engine import llm_engine
+    from llm.engine import LLMEngine
+
+    report: dict = {"scenario": str(scenario), "set": set_constants(settings)}
+    if report["set"]:
+        tell("Set for this run: " + ", ".join(f"{name} = {value!r}" for name, value in report["set"].items()))
+    report["documents"] = simulate.index_documents(scenario, data)
+    report["questions"] = []
+
+    searches: list = []         # (from, to, passages) each time the app looks in the documents
+    sentences: list = []        # (when, text) of each sentence of the reply
+    LLMEngine.find = simulate.timed(LLMEngine.find, lambda start, end, found: searches.append((start, end, found)))
+    bus.on("llm.sentence", lambda text, **_: sentences.append((time.time(), text)))
+
+    if answered:
+        began = time.time()
+        if not llm_engine.load():
+            raise SystemExit(f"ask: the LLM did not load; see {out / 'app.log'}")
+        tell(f"The LLM loaded in {time.time() - began:.1f} s.")
+    else:
+        llm_engine.load_search()
+    tell("")
+
+    client, earlier = None, []
+    for number, question, begins in asked:
+        if begins:
+            client, earlier = LLMClient(), []
+        searches.clear()
+        sentences.clear()
+        asked_at = time.time()
+        if answered:
+            client.stream_chat(question["ask"])
+        else:
+            llm_engine.find(question["ask"], earlier)
+        finished_at = time.time()
+        earlier.append(question["ask"])
+
+        result: dict = {"number": number, "asked": question["ask"], "asked_at": asked_at, "passages": None}
+        if searches:
+            start, end, found = searches[0]
+            result["passages"] = {"search_s": round(end - start, 3), "found": simulate.passages_found(found)}
+        if answered:
+            result["answer"] = {"text": " ".join(text for _, text in sentences),
+                                "first_sentence_s": round(sentences[0][0] - asked_at, 2) if sentences else None,
+                                "finished_s": round(finished_at - asked_at, 2)}
+        result["search_checks"] = simulate.checks(question, result, answered=False)
+        result["checks"] = simulate.checks(question, result, answered=answered)
+        report["questions"].append(result)
+        tell(describe(result, whole))
+    return report
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Ask the app a scenario's questions in text and check the answers.")
+    parser.add_argument("scenario", type=Path, help="folder with documents/ and questions.json")
+    parser.add_argument("--search", action="store_true", help="search only: no LLM, nothing is answered")
+    parser.add_argument("--ask", action="append", metavar="QUESTION",
+                        help="ask this in place of the scenario's questions (given more than once: one conversation)")
+    parser.add_argument("--only", metavar="N,N", help="ask only the entries with these numbers")
+    parser.add_argument("--set", action="append", default=[], metavar="MODULE.NAME=VALUE",
+                        help="for this run, give a constant of the app this value (JSON)")
+    parser.add_argument("--out", type=Path, help="folder for the report (must not exist)")
+    arguments = parser.parse_args()
+
+    if arguments.ask:
+        asked = [(str(part), {"ask": text}, part == 1) for part, text in enumerate(arguments.ask, 1)]
+    else:
+        asked = entries_of(arguments.scenario, {int(number) for number in (arguments.only or "").split(",") if number})
+    out = (arguments.out or REPO / "scratch" / "ask" / time.strftime("%Y%m%d-%H%M%S")).resolve()
+    out.mkdir(parents=True)
+
+    tell(f"Output: {out}\nTimes are this machine's, not the board's.\n")
+    with simulate.app_output_in(out):
+        report = run(arguments.scenario.resolve(), asked, out, answered=not arguments.search,
+                     whole=bool(arguments.ask), settings=arguments.set)
+
+    (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    wrong = [result["number"] for result in report["questions"] if not all(check["ok"] for check in result["checks"])]
+    print("\n" + "\n".join(summary(report["questions"], answered=not arguments.search)))
+    print(f"{len(report['questions']) - len(wrong)} of {len(report['questions'])} questions came out as expected"
+          + (f"; not: {', '.join(wrong)}" if wrong else "") + f". Details: {out}")
+    return 1 if wrong else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -7,7 +7,8 @@ tests do not have. What they run for real is the simulation's own parts:
   code (aura/speech/alsa_mic.py);
 - the stand-in loudspeaker (bin/aplay), run as the app's speaker runs it;
 - the user's audio (user.py), with a tone in place of the `say` voice;
-- the report (simulate.py), from a made-up record of one question;
+- the report (simulate.py), from a made-up record of one question, and every
+  kind of check a scenario can ask for;
 - setup.sh, against a stand-in `python3.10` and `curl`.
 
 And they read the app's source to check that everything the simulation
@@ -342,8 +343,8 @@ def one_question(sim, **changes):
     probes = sim.simulate.Probes()
     probes.wake_scores = [(990.0, 0.9), (1000.9, 0.1), (1001.4, 0.8), (1100.0, 0.95)]
     probes.transcriptions = [(1004.62, 1005.42, ("What day is the rubbish collected?", -0.2, 0.0))]
-    probes.searches = [(1005.5, 1005.6, [{"text": "Rubbish is collected\non Tuesday morning.", "score": 0.61,
-                                         "metadata": {"file_path": "/x/data/input/household_notes.txt"}}])]
+    from rag.search import Found
+    probes.searches = [(1005.5, 1005.6, [Found("household_notes.txt", "Bins", "Rubbish is collected\non Tuesday morning.", 0.6149)])]
     probes.events = [
         (995.0, "llm.sentence", {"text": "From the question before."}),
         (1001.9, "listener.vad", {"active": True}),
@@ -379,7 +380,7 @@ def test_each_stage_of_a_question_is_measured_from_what_the_app_did(sim):
     assert result["transcript"] == {"text": "What day is the rubbish collected?", "whisper_s": 0.8,
                                     "log_prob": -0.2, "ready_s": 1.44}
     assert result["passages"] == {"search_s": 0.1, "found_s": 1.6, "found": [
-        {"file": "household_notes.txt", "score": 0.61, "text": "Rubbish is collected on Tuesday morning."}]}
+        {"file": "household_notes.txt", "score": 0.61, "text": "Bins Rubbish is collected on Tuesday morning."}]}
     assert result["answer"] == {"text": "It is collected on Tuesday. Bins go out by seven.",
                                 "first_sentence_s": 2.9, "finished_s": 3.2}
     assert result["speech"] == {"first_sound_s": 1.5, "first_words_s": 3.1, "length_s": 3.5}
@@ -474,7 +475,7 @@ def test_the_report_of_a_question_names_every_stage(sim):
     assert text.splitlines()[0] == '3. "What day is the rubbish collected?"'
     for stage in ("wake word", "recording", "transcript", "passages", "answer", "speech", "timeline", "check"):
         assert re.search(rf"^   {stage} ", text, re.M), stage
-    assert "household_notes.txt: Rubbish is collected on Tuesday morning." in text
+    assert "household_notes.txt: Bins Rubbish is collected on Tuesday morning." in text
     assert ("recorded 0.60 s, transcribed 1.44 s, first sound 1.50 s, passages 1.60 s, "
             "first sentence 2.90 s, first words 3.10 s") in text
 
@@ -486,6 +487,106 @@ def test_the_app_log_gives_each_line_its_time(sim, tmp_path):
     lines = (tmp_path / "app.log").read_text().splitlines()
     assert [line.split(None, 1)[1] for line in lines] == ["[listener] Listening...", '[mic] "hello"']
     assert all(0 <= float(line.split()[0]) < 1 for line in lines)
+
+
+def test_a_fact_may_be_said_in_one_of_several_ways(sim):
+    said = lambda *sentences: (lambda events: [event for event in events if event[1] != "llm.sentence"]
+                               + [(1006.9, "llm.sentence", {"text": text}) for text in sentences])
+    either = {"expect": [["3:20", "twenty past three"], "school"]}
+    result = one_question(sim, question=either, events=said("School ends at twenty past three."))
+    assert result["checks"][:2] == [{"what": 'the answer says "3:20" or "twenty past three"', "ok": True},
+                                    {"what": 'the answer says "school"', "ok": True}]
+    assert one_question(sim, question=either, events=said("School ends at 3:20 PM."))["checks"][0]["ok"]
+    assert not one_question(sim, question=either, events=said("School ends at half past three."))["checks"][0]["ok"]
+
+
+def test_an_amount_is_the_same_with_and_without_its_comma(sim):
+    said = lambda text: (lambda events: events + [(1007.0, "llm.sentence", {"text": text})])
+    assert one_question(sim, question={"expect": ["1,240"]}, events=said("It is $1240 a year."))["checks"][0]["ok"]
+    assert one_question(sim, question={"expect": ["1240"]}, events=said("It is 1,240 dollars."))["checks"][0]["ok"]
+    assert not one_question(sim, question={"expect": ["1,240"]}, events=said("It is 1, 240 or 12,40."))["checks"][0]["ok"]
+
+
+def test_a_number_is_not_found_inside_a_longer_one(sim):
+    says = sim.simulate.says
+    assert says("It costs 750 dollars.", "750") and says("Call 0800 555 0142.", "0142") and says("It is $750.", "750")
+    assert not says("It costs 1,750 dollars.", "750") and not says("It costs 7500 dollars.", "750")
+    assert not says("School starts on Monday 5 September 2026.", "September 2")
+    assert says("School starts on September 2.", "September 2") and says("On September 2, 2026.", "September 2")
+    assert says("On Tuesdays.", "Tuesday"), "words are found inside longer ones"
+    assert sim.simulate.plain("Turn  oﬀ\nthe ﬂow: 2,500, then 1,5 and 12,34") == "turn off the flow: 2500, then 1,5 and 12,34"
+
+
+def test_what_the_answer_must_never_say_fails_it(sim):
+    result = one_question(sim, question={"never": ["Wednesday", r"\d\d\d"]})
+    assert result["checks"][1:3] == [{"what": 'the answer does not say "Wednesday"', "ok": True},
+                                     {"what": 'the answer does not say "\\d\\d\\d"', "ok": True}]
+    result = one_question(sim, question={"never": ["tuesday", "seven\\.$"]})
+    assert [check["ok"] for check in result["checks"][1:3]] == [False, False] and sim.simulate.failed([result]) == [1]
+
+
+@pytest.mark.parametrize("answer, says_so", [
+    ("I did not find it in your documents.", True),
+    ("I didn't find that in your documents.", True),
+    ("I couldn't find a dentist in your documents.", True),
+    ("Your documents do not mention a dentist.", True),
+    ("That is not in your documents.", True),
+    ("There is no mention of a motorbike in your documents.", True),
+    ("The registration of the motorbike is not listed.", True),
+    ("The pet insurance does not appear to be mentioned in your documents.", True),
+    ("Your documents have no record of a dentist.", True),
+    ("I cannot tell you that; it is not in the documents.", True),
+    ("There is no dentist. You see Dr. Okafor.", False),
+    ("Your dentist is Dr. Okafor.", False),
+    ("It renews on 14 February.", False),
+    ("I found it: the code is 2749.", False),
+])
+def test_an_answer_that_must_say_not_found_is_read_for_it(sim, answer, says_so):
+    result = one_question(sim, question={"ask": "Who is our dentist?", "not_found": True},
+                          events=lambda events: [event for event in events if event[1] != "llm.sentence"]
+                          + [(1006.9, "llm.sentence", {"text": answer})])
+    assert result["checks"] == [{"what": "the answer says it was not found", "ok": says_so}]
+
+
+def test_the_time_expected_is_the_time_the_question_was_asked(sim, monkeypatch):
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    try:
+        said = lambda text: (lambda events: events + [(1007.0, "llm.sentence", {"text": text})])
+        asks = {"ask": "What time is it?", "expect": ["{time}", "{weekday}"]}
+        # SAID_AT is a quarter of an hour into Thursday 1 January 1970
+        assert [check["ok"] for check in one_question(sim, question=asks, events=said("It is 12:16 AM on Thursday."))["checks"]] == [True, True]
+        assert one_question(sim, question=asks, events=said("It is 12:17 AM."))["checks"][0]["ok"], "answered a minute later"
+        assert [check["ok"] for check in one_question(sim, question=asks, events=said("It is 12:18 AM on Friday."))["checks"]] == [False, False]
+        assert sim.simulate.at_the_time("{time}", 13 * 3600 + 5 * 60 + 30) == ["1:05", "1:06"]
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_the_source_may_be_one_of_several_files(sim):
+    result = one_question(sim, question={"source": ["budget.xlsx", "household_notes.txt"]})
+    assert result["checks"][-1] == {"what": "a passage from budget.xlsx or household_notes.txt was found", "ok": True}
+    assert not one_question(sim, question={"source": ["budget.xlsx", "lisbon_trip.txt"]})["checks"][-1]["ok"]
+
+
+def test_the_words_of_the_passage_are_looked_for_in_what_was_found(sim):
+    # the passage found reads "Rubbish is collected\non Tuesday morning.", under the heading "Bins"
+    result = one_question(sim, question={"passage": "collected on  Tuesday"})
+    assert result["checks"][-1] == {"what": 'a passage with "collected on  Tuesday" was found', "ok": True}
+    assert one_question(sim, question={"passage": "Bins"})["checks"][-1]["ok"], "its heading is part of a passage"
+    assert not one_question(sim, question={"passage": "collected on Wednesday"})["checks"][-1]["ok"]
+    assert not one_question(sim, question={"passage": "Rubbish"}, searches=lambda searches: [])["checks"][-1]["ok"]
+
+
+def test_without_an_answer_only_the_search_is_checked(sim):
+    question = {"ask": "x", "expect": ["Tuesday"], "never": ["Monday"], "not_found": True,
+                "source": "household_notes.txt", "passage": "Tuesday morning"}
+    result = {"passages": {"found": [{"file": "household_notes.txt", "score": 0.6, "text": "On Tuesday morning."}]}}
+    assert sim.simulate.checks(question, result, answered=False) == [
+        {"what": "a passage from household_notes.txt was found", "ok": True},
+        {"what": 'a passage with "Tuesday morning" was found', "ok": True}]
+    assert [check["ok"] for check in sim.simulate.checks(question, {"passages": None}, answered=False)] == [False, False]
 
 
 def test_the_example_scenario_asks_for_files_it_has(sim):
@@ -522,16 +623,17 @@ def test_the_hearing_scenario_has_its_sounds_and_says_what_must_come_of_each_ent
 
 # --- What the simulation relies on in the app ---------------------------------------
 
-# What simulate.py replaces or reads inside the app, beyond the names it imports.
+# What simulate.py and ask.py replace or read inside the app, beyond the names they import.
+TOOLS = ("simulate.py", "ask.py")
 REACHED_INTO = {
     "aura/core/config.py": ["DATA_DIR", "SETTINGS_FILE"],
     "aura/speech/listener.py": ["_find_alsa_card"],
     "aura/speech/whisper_engine.py": ["DEVICE", "WhisperEngine.transcribe", "WhisperEngine.load", "whisper_engine"],
     "aura/speech/wake_word.py": ["WakeWord._score", "MODELS_DIR"],
-    "aura/llm/engine.py": ["LLMEngine.load", "llm_engine"],
+    "aura/llm/engine.py": ["LLMEngine.load", "LLMEngine.load_search", "LLMEngine.find", "llm_engine"],
+    "aura/llm/client.py": ["LLMClient.stream_chat"],
     "aura/speech/speaker.py": ["warm_local_tts_background", "_local_tts_ready", "_piper_voice"],
-    "aura/rag/rag_client.py": ["RAGClient.search"],
-    "aura/rag/cpu_faiss_auto_ingest.py": ["CPUFAISSAutoIngest.scan_and_process"],
+    "aura/rag/ingest.py": ["Ingest.sync", "Ingest.passages", "Ingest.unreadable"],
 }
 
 
@@ -559,9 +661,10 @@ def app_module(name: str) -> Path | None:
     return path if path.exists() else None
 
 
-def test_everything_the_simulation_imports_from_the_app_exists():
+@pytest.mark.parametrize("tool, at_least", [("simulate.py", 15), ("ask.py", 4)])
+def test_everything_the_simulation_imports_from_the_app_exists(tool, at_least):
     checked = 0
-    for node in ast.walk(ast.parse((SIMULATE / "simulate.py").read_text())):
+    for node in ast.walk(ast.parse((SIMULATE / tool).read_text())):
         if isinstance(node, ast.ImportFrom) and node.module.split(".")[0] in APP_PACKAGES:
             for alias in node.names:
                 if node.module in APP_PACKAGES:           # from speech import listener
@@ -570,16 +673,16 @@ def test_everything_the_simulation_imports_from_the_app_exists():
                     path = app_module(node.module)
                     assert path and alias.name in names_defined(path), f"{node.module}.{alias.name}"
                 checked += 1
-    assert checked >= 15
+    assert checked >= at_least
 
 
 @pytest.mark.parametrize("file", sorted(REACHED_INTO))
 def test_everything_the_simulation_reaches_into_the_app_for_exists(file):
     defined = names_defined(REPO / file)
-    source = (SIMULATE / "simulate.py").read_text()
+    source = "".join((SIMULATE / tool).read_text() for tool in TOOLS)
     for name in REACHED_INTO[file]:
         assert name in defined, f"{file} no longer has {name}"
-        assert name.split(".")[-1] in source, f"simulate.py no longer uses {name}; take it off this list"
+        assert name.split(".")[-1] in source, f"neither {' nor '.join(TOOLS)} uses {name}; take it off this list"
 
 
 def test_every_event_the_simulation_listens_to_is_one_the_app_emits(sim):

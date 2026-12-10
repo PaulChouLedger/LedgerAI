@@ -57,7 +57,7 @@ It runs four stages and then a check:
 
 | Stage | What it does |
 |---|---|
-| `system` | apt packages; Whisper's GPU library (`libctranslate2.so`, checksum verified) into `/usr/local/lib`; Seeed's microphone tuning tool (`xvf_host` and two libraries, from one fixed commit, each checksum verified) into `/opt/xvf_host`, and a udev rule that lets the sound group open the microphone's USB device; adds the account to the sound, GPU and journal groups; installs a sudo rule limited to start/stop/restart of the two units and `systemctl poweroff` for shutdown by voice (checked with `visudo` before it is installed); installs a polkit rule letting the account change NetworkManager settings, for the Wi-Fi page |
+| `system` | apt packages; Whisper's GPU library (`libctranslate2.so`, checksum verified) into `/usr/local/lib`; Seeed's microphone tuning tool (`xvf_host` and two libraries, from one fixed commit, each checksum verified) into `/opt/xvf_host`, and a udev rule that lets the sound group open the microphone's USB device; adds the account to the sound, GPU and journal groups; installs a sudo rule limited to start/stop/restart of the two units and `systemctl poweroff` for shutdown by voice (checked with `visudo` before it is installed); installs a polkit rule letting the account change NetworkManager settings, for the Wi-Fi page; writes `/etc/gdm3/custom.conf` so this account is logged in at boot, which is what puts the window on the screen |
 | `python` | builds `~/aura-env`; `llama-cpp-python`, `onnxruntime-gpu` and `ctranslate2` from NVIDIA's Jetson index and `torch` (CPU build) from PyTorch's index, all at fixed versions; the rest from PyPI; then checks every import and that the LLM and Whisper can use the GPU |
 | `models` | asks which LLM to install when a terminal is attached (7b, about 4.7 GB, for an Orin NX 16 GB; 1.5b, about 1 GB, for an Orin Nano Super 8 GB; with no terminal, 7b), checksum verified, then the wake word model (7 MB, checksum verified) and the Whisper, embedding and speech-detector models. The choice is written to `models/llm_model` and that is the file the app loads. Pass `--model 7b` or `--model 1.5b` to choose without a prompt |
 | `units` | fills in the unit templates for this account and folder, installs and enables them; does not start them. Three units: the two the app runs as, and `xvf3800-tuning.service`, which sends the microphone its settings once at each boot |
@@ -123,6 +123,18 @@ ops/run_remote.sh 'cat data/upload_password.txt'             # the password; giv
 
 Then the user opens `https://<board's address>:8080` in a browser on the same network (`http://` gets no answer). The browser warns that the certificate is not trusted, because the puck made it itself; the user chooses to continue (Chrome: Advanced, then Proceed; Safari: Show Details, then visit this website), enters any user name and that password, and drops a document. `ops/logs.sh unit aura-ingest.service 50` shows the ingest picking it up. To be sure the browser reached the puck, compare the SHA-256 fingerprint in the browser's certificate details with the one in the `[upload]` log lines.
 
+Check the documents (CLAUDE.md, "Documents and search"). None of this has been run on a board; the search was measured on a Mac. After the user has dropped a document on the upload page:
+
+```bash
+ops/logs.sh unit aura-ingest.service 50                                    # "[ingest] Indexed <file>: N passages in S s", or "Cannot use <file>: <why>"
+ops/logs.sh unit aura4.service 200 | grep -e '\[search\]' -e Passages      # "[search] The index has N passages of M documents", then the passages of each question
+ops/status.sh                                                               # free memory, now that the ingest has loaded the embedding model too
+```
+
+- The ingest looks every two seconds, so "Indexed" should follow the upload within a few seconds for a short file. Note the time it gives for a long PDF: the ingest is held to two cores at low priority.
+- The user asks about something in the document. `[llm_engine] Passages:` names the files the model was given, with their scores; `Passages: none` for a question the document answers means the search did not find it.
+- The user deletes the file (`ops/run_remote.sh 'rm data/input/<file>'`) and asks again: the log says `[ingest] Forgot <file>` and the answer is that it was not found. Neither unit is restarted for this.
+
 ## Not covered by the install script
 
 The app starts without these, but each one leaves a feature not working. Tell the user about them rather than guessing at commands. The scripts that used to do this were written for the Docker-era install and one fixed account, and have been removed; what each did is recorded here.
@@ -139,7 +151,6 @@ The app starts without these, but each one leaves a feature not working. Tell th
 - **Speaker.** The app plays to the sound card named `UACDemoV10` (`ALSA_PLAYBACK_DEVICE` in `aura/core/config.py`). Check the name on the board with `aplay -l`.
 - **Bluetooth file transfer.** `aura/device/ble_server.py` runs `sudo btmgmt ...`. The old setup added a sudo rule for `/usr/bin/btmgmt` and started `bluetoothd` with `--experimental`. The USB adapter (TP-Link AX900 Nano) needs a driver first, and which one is not known until it is plugged into the board (`lsusb` gives its chipset).
 - **Power mode.** The old setup switched the board to its highest power mode (`nvpmodel -m 0`) and ran `jetson_clocks` at boot. The mode numbers are not the same on every JetPack release, so this waits for the board: `sudo nvpmodel -q` shows the current mode, and `/etc/nvpmodel.conf` lists the ones that board has. A separate daemon for battery-powered pucks, which dropped to the 25 W mode when the supply voltage sagged, was never installed by anything and was removed; it is in git history as `aura/boot/power_manager.py`.
-- **Screen.** The app's window needs the account logged in to the desktop at boot. The install script does not change this; `--check` prints a `warn` line until `/etc/gdm3/custom.conf` logs the account in automatically (on the board: Settings > Users > Automatic Login).
 - **Boot screens.** Not needed for the app to work. Hiding the kernel's boot text is done by adding `quiet loglevel=0` to the `APPEND` line in `/boot/extlinux/extlinux.conf` and setting `mminit_loglevel=0` there. Hiding the NVIDIA logo needs UEFI firmware rebuilt from NVIDIA's source with the logo switched off, then flashed. The six guides written for this were removed with `docs/` (they told the reader to run scripts that no longer exist); they are in git history under `docs/` before the commit that removed the folder, and were never checked on JetPack 6.
 
 ## After a change to a unit template

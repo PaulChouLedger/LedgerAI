@@ -582,17 +582,14 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
 # --- what must stay true in the source ---------------------------------------------
 
 def test_the_page_the_server_and_the_ingest_agree_on_file_types(upload):
-    ingest = (REPO / "aura" / "rag" / "cpu_faiss_auto_ingest.py").read_text()
-    lists = re.findall(r"supported_extensions = (\[[^\]]+\])", ingest)
-    assert lists
-    for found in lists:
-        assert set(ast.literal_eval(found)) == upload.ALLOWED_SUFFIXES
+    from rag import documents
+    assert set(documents.FILE_TYPES) == upload.ALLOWED_SUFFIXES
     page = upload.page_html()
     accept = re.search(r'accept="([^"]+)"', page).group(1)
     assert set(accept.split(",")) == upload.ALLOWED_SUFFIXES
-    assert "<p>docx, md, pdf, txt, xls, xlsx</p>" in page
+    assert "<p>docx, md, pdf, txt, xlsx</p>" in page
     assert f"const MAX_BYTES = {upload.MAX_UPLOAD_BYTES};" in page
-    assert "const TYPES = '.docx,.md,.pdf,.txt,.xls,.xlsx'.split(',');" in page
+    assert "const TYPES = '.docx,.md,.pdf,.txt,.xlsx'.split(',');" in page
     assert "__" not in page
 
 

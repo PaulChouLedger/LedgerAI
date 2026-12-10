@@ -3,8 +3,8 @@
 
 The engine is run for real up to the model: the stand-ins are the model, which
 notes what it is asked and replies with the pieces a test gives it, in the
-form llama-cpp-python streams them, and the document search, which returns
-fixed passages.
+form llama-cpp-python streams them, and the document search (rag/search.py),
+which returns fixed passages.
 
 Why the layout matters: the model is loaded with llama-cpp-python's "qwen"
 chat format, which puts the first system message in the prompt and drops every
@@ -17,6 +17,7 @@ answers, and how fast, is shown by running the simulation
 """
 
 import importlib
+import re
 import sys
 import threading
 import time
@@ -68,14 +69,16 @@ class Model:
 
 
 class Search:
-    """Stands in for the RAG client: finds the same passages for every question."""
+    """Stands in for the document search: finds `found` for every question,
+    or, given a dict, what it has under the words searched for."""
 
     def __init__(self, found):
         self.found, self.queries = found, []
 
-    def search(self, query, **how):
-        self.queries.append((query, how))
-        return self.found
+    def find(self, question, most, least_score):
+        self.queries.append((question, most, least_score))
+        found = self.found[question] if isinstance(self.found, dict) else self.found
+        return list(found)[:most]
 
 
 @pytest.fixture
@@ -88,7 +91,7 @@ def engine_module(monkeypatch):
 def engine_with(module, model, found=()):
     engine = module.LLMEngine()
     engine._llm, engine._loaded = model, True
-    engine._rag_client = Search(list(found))
+    engine._search = Search(found if isinstance(found, dict) else list(found))
     return engine
 
 
@@ -105,8 +108,9 @@ def sentences(module, pieces, finish="stop"):
     return list(engine_with(module, Model(pieces, finish)).reply("Why?", []))
 
 
-def passage(text, file="home_insurance.txt", score=0.6):
-    return {"text": text, "score": score, "metadata": {"document_name": file}}
+def passage(text, file="home_insurance.txt", score=0.6, heading=""):
+    from rag.search import Found
+    return Found(file, heading, text, score)
 
 
 # ── What the model is given ──────────────────────────────────────────────────
@@ -144,13 +148,22 @@ def test_passages_come_with_the_question_and_after_it(engine_module):
     assert engine_module.NO_PASSAGES not in said
 
 
-def test_every_passage_found_is_given_to_the_model_best_first(engine_module):
-    found = [passage(PASSAGE), passage("The policy renews on the first of September.", score=0.5),
-             passage("Rubbish is collected on Tuesday.", file="household_notes.txt", score=0.4)]
+def test_the_passages_are_given_to_the_model_best_first(engine_module):
+    found = [passage(PASSAGE), passage("The policy renews on the first of September.", score=0.58),
+             passage("Rubbish is collected on Tuesday.", file="household_notes.txt", score=0.55)]
     said = ask(engine_module, "Tell me about the policy.", found)[-1]["content"]
-    places = [said.index(entry["text"]) for entry in found]
+    places = [said.index(entry.text) for entry in found]
     assert places == sorted(places), "in the order they were found"
     assert said.count("From home_insurance.txt:") == 2 and said.count("From household_notes.txt:") == 1
+
+
+def test_a_passage_is_given_with_its_file_and_the_heading_it_stands_under(engine_module):
+    found = [passage("You pay the first 500 dollars of every claim.", file="car_insurance.pdf", heading="Deductibles"),
+             passage("The code is 2749.", file="notes.txt")]
+    said = ask(engine_module, "What is the deductible on the car?", found)[-1]["content"]
+    assert said == ("What is the deductible on the car?\n\n[Found in my documents for this:]\n\n"
+                    "From car_insurance.pdf, Deductibles:\nYou pay the first 500 dollars of every claim.\n\n"
+                    "From notes.txt:\nThe code is 2749.")
 
 
 def test_the_search_is_asked_for_the_best_few_passages_above_the_least_score(engine_module, monkeypatch):
@@ -158,16 +171,104 @@ def test_the_search_is_asked_for_the_best_few_passages_above_the_least_score(eng
     monkeypatch.setattr(engine_module, "PASSAGE_MIN_SCORE", 0.5)
     engine = engine_with(engine_module, Model(), [passage(PASSAGE)])
     list(engine.reply("What is the deductible?", []))
-    assert engine._rag_client.queries == [("What is the deductible?", {"k": 2, "threshold": 0.5})]
+    assert engine._search.queries == [("What is the deductible?", 2, 0.5)]
+
+
+def test_what_was_found_for_a_question_is_in_the_log(engine_module, capsys):
+    engine = engine_with(engine_module, Model(), [passage(PASSAGE), passage("The code is 2749.", file="notes.txt", score=0.5149)])
+    assert len(engine.find("What is the deductible?", [])) == 2
+    assert "[llm_engine] Passages: home_insurance.txt 0.60, notes.txt 0.51" in capsys.readouterr().out
+    engine._search.found = []
+    assert engine.find("Hello.", []) == []
+    assert "[llm_engine] Passages: none" in capsys.readouterr().out
+
+
+def scored(*scores):
+    return [passage(f"Passage {number}.", file=f"{number}.txt", score=score) for number, score in enumerate(scores, 1)]
+
+
+def files(found):
+    return [passage.file for passage in found]
+
+
+@pytest.fixture
+def rule(engine_module, monkeypatch):
+    """The rule with the values it was measured with."""
+    for name, value in (("PASSAGES", 6), ("PASSAGES_ALWAYS", 2), ("PASSAGE_SCORE_SPAN", 0.1),
+                        ("PASSAGE_MIN_SCORE", 0.5), ("PASSAGES_FOR_FOLLOW_UP", 2)):
+        monkeypatch.setattr(engine_module, name, value)
+    return engine_module
+
+
+@pytest.mark.parametrize("scores, given", [
+    # one clear passage: it and the next
+    ((0.83, 0.62, 0.61, 0.60, 0.58, 0.57), ["1.txt", "2.txt"]),
+    # those within a tenth of the best
+    ((0.80, 0.75, 0.72, 0.69, 0.68, 0.60), ["1.txt", "2.txt", "3.txt"]),
+    # many about equally close: all six
+    ((0.66, 0.65, 0.64, 0.62, 0.60, 0.58), ["1.txt", "2.txt", "3.txt", "4.txt", "5.txt", "6.txt"]),
+    ((0.55,), ["1.txt"]),
+    ((), []),
+])
+def test_the_model_gets_the_best_two_passages_and_those_close_to_the_best(rule, scores, given):
+    """Measured on the household questions: the passage with the answer was
+    among the best three for 118 of 122 and among the best six for all, and
+    this rule kept it for all while giving 3.8 passages a question."""
+    engine = engine_with(rule, Model(), scored(*scores))
+    assert files(engine.find("What is the deductible?", [])) == given
+    assert engine._search.queries == [("What is the deductible?", 6, 0.5)]
+
+
+PLUMBER = [{"role": "user", "content": "Who is the plumber?"}, {"role": "assistant", "content": "Dev Okafor."},
+           {"role": "user", "content": "Is he any good?"}, {"role": "assistant", "content": "I did not find that."}]
+TOGETHER = "Who is the plumber? Is he any good? What is his number?"
+
+
+def numbered(*numbers):
+    return [passage(f"Passage {number}.", file=f"{number}.txt") for number in numbers]
+
+
+def test_a_question_that_follows_others_is_also_searched_for_together_with_them(rule):
+    """Measured on the household conversations: searched for on their own, 7
+    of 19 follow-up questions found their passage; this way all did."""
+    engine = engine_with(rule, Model(), {"What is his number?": numbered(1, 2, 3, 4, 5, 6),
+                                         TOGETHER: numbered(2, 7, 1, 8, 9, 3)})
+    list(engine.reply("What is his number?", PLUMBER))
+    assert engine._search.queries == [("What is his number?", 6, 0.5), (TOGETHER, 6, 0.5)]
+    [(messages, _settings)] = engine._llm.asked
+    # the passages for the question itself first, then two found with the
+    # conversation; six at most, and none twice
+    assert re.findall(r"From (\d)\.txt", messages[-1]["content"]) == ["1", "2", "3", "4", "7", "8"]
+
+
+def test_a_follow_up_with_one_clear_passage_gets_it_and_two_from_the_conversation(rule):
+    engine = engine_with(rule, Model(), {"What is his number?": scored(0.83, 0.62, 0.61),
+                                         TOGETHER: numbered(7, 8, 9)})
+    assert files(engine.find("What is his number?", ["Who is the plumber?", "Is he any good?"])) == \
+        ["1.txt", "2.txt", "7.txt", "8.txt"]
+
+
+def test_the_first_question_of_a_conversation_is_searched_for_once(rule):
+    engine = engine_with(rule, Model(), numbered(1, 2, 3, 4, 5, 6))
+    list(engine.reply("Who is the plumber?", []))
+    assert [question for question, _most, _least in engine._search.queries] == ["Who is the plumber?"]
+
+
+def test_a_follow_up_gets_the_passages_of_the_question_itself_first_whatever_came_before(rule):
+    """So a question about something new is answered as it would be at the
+    start of a conversation."""
+    engine = engine_with(rule, Model(), {"When is the dentist?": numbered(1, 2, 3),
+                                         "Who is the plumber? When is the dentist?": numbered(7, 8, 9, 1, 2)})
+    alone = engine.find("When is the dentist?", [])
+    assert engine.find("When is the dentist?", ["Who is the plumber?"])[:len(alone)] == alone
 
 
 def test_with_nothing_found_the_model_is_told_so_before_the_question(engine_module):
     """Measured: told after the question, the model answered general knowledge
     and small talk with "I did not find it in your documents" too; told in the
     system message, it made facts up in follow-up questions."""
-    for found in ([], [passage("   ")]):
-        said = ask(engine_module, "Who is our dentist?", found)[-1]["content"]
-        assert said == engine_module.NO_PASSAGES + "\n\nWho is our dentist?"
+    said = ask(engine_module, "Who is our dentist?", [])[-1]["content"]
+    assert said == engine_module.NO_PASSAGES + "\n\nWho is our dentist?"
 
 
 def test_earlier_turns_come_between_the_system_message_and_the_question(engine_module):
@@ -334,8 +435,16 @@ def llama(engine_module, monkeypatch):
         loaded.append((how, model))
         return model
 
-    llama = types.SimpleNamespace(Llama=Llama, loaded=loaded, fails=False)
+    class SearchLoaded:
+        """Stands in for the document search, which loads the embedding model."""
+        def __init__(self, data_dir):
+            if llama.search_fails:
+                raise OSError("the embedding model is not on this machine")
+            llama.searches.append(data_dir)
+
+    llama = types.SimpleNamespace(Llama=Llama, loaded=loaded, fails=False, searches=[], search_fails=False)
     monkeypatch.setitem(sys.modules, "llama_cpp", llama)
+    monkeypatch.setattr(engine_module, "Search", SearchLoaded)
     return llama
 
 
@@ -391,6 +500,34 @@ def test_a_model_that_cannot_be_loaded_is_reported(engine_module, llama, capsys)
     assert "[llm_engine] Failed to load: no such file" in capsys.readouterr().out
 
 
+def test_the_document_search_is_loaded_with_the_model_on_the_apps_data_folder(engine_module, llama, capsys):
+    """At the boot, behind the boot screen: the first question does not wait
+    for the embedding model."""
+    engine = engine_module.LLMEngine()
+    assert engine.load() is True
+    assert llama.searches == [engine_module.DATA_DIR]
+    assert "[llm_engine] Document search loaded in" in capsys.readouterr().out
+    engine.load()
+    engine.load_search()
+    assert llama.searches == [engine_module.DATA_DIR], "it is loaded once"
+
+
+def test_without_the_document_search_the_engine_does_not_load(engine_module, llama, capsys):
+    """No answering without the documents: a board whose install is not
+    whole says so at the boot instead of making answers up."""
+    llama.search_fails = True
+    engine = engine_module.LLMEngine()
+    assert engine.load() is False and not engine.loaded and llama.loaded == []
+    assert "[llm_engine] Failed to load: the embedding model is not on this machine" in capsys.readouterr().out
+
+
+def test_the_document_search_can_be_loaded_without_the_model(engine_module, llama):
+    """tools/simulate/ask.py --search does: it measures the search alone."""
+    engine = engine_module.LLMEngine()
+    engine.load_search()
+    assert llama.searches == [engine_module.DATA_DIR] and llama.loaded == [] and not engine.loaded
+
+
 # ── One reply to a prompt of the caller's own ────────────────────────────────
 
 def test_a_direct_reply_uses_the_callers_prompt_alone(engine_module):
@@ -399,7 +536,7 @@ def test_a_direct_reply_uses_the_callers_prompt_alone(engine_module):
     [(messages, settings)] = engine._llm.asked
     assert messages == [{"role": "system", "content": "Greet the user."}, {"role": "user", "content": "Maya is home."}]
     assert (settings["max_tokens"], settings["temperature"], settings["stream"]) == (30, 0.5, False)
-    assert engine._rag_client.queries == [], "the documents are not searched"
+    assert engine._search.queries == [], "the documents are not searched"
     assert engine._llm.lock_was_held == [True] and not engine_module.gpu_lock.locked()
 
 

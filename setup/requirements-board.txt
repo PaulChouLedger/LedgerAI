@@ -28,14 +28,13 @@ scipy
 dbus-next
 
 # Document intake and search
+# Ubuntu 22.04's Pillow is 9.0.1 and has no Image.Resampling. The environment
+# sees that system copy, and transformers will not import without a newer one.
+pillow>=10
 sentence-transformers
-faiss-cpu
-watchdog
-PyPDF2
 PyMuPDF
 python-docx
 openpyxl
-pandas
 
 # Dependencies of faster-whisper (besides ctranslate2 and onnxruntime)
 huggingface-hub

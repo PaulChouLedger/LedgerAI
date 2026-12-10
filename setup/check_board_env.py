@@ -44,13 +44,9 @@ REQUIRED_IMPORTS = {
     "faster_whisper": "no-deps: faster-whisper",
     "piper": "no-deps: piper-tts",
     "sentence_transformers": "pip: sentence-transformers",
-    "faiss": "pip: faiss-cpu",
-    "watchdog": "pip: watchdog",
-    "PyPDF2": "pip: PyPDF2",
-    "fitz": "pip: PyMuPDF",
+    "pymupdf": "pip: PyMuPDF",
     "docx": "pip: python-docx",
     "openpyxl": "pip: openpyxl",
-    "pandas": "pip: pandas",
 }
 
 # Imported inside a try/except by the app; one feature is lost without it.
