@@ -37,6 +37,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 SIMULATE = REPO / "tools" / "simulate"
 APLAY = SIMULATE / "bin" / "aplay"
+AMIXER = SIMULATE / "bin" / "amixer"
 SETUP = SIMULATE / "setup.sh"
 INSTALL_SCRIPT = REPO / "setup" / "install_board.sh"
 
@@ -100,16 +101,42 @@ def test_audio_arrives_at_the_speed_it_happens(sim):
     assert 0.25 < time.time() - began < 0.45, "ten periods of 32 ms"
 
 
+def test_audio_the_app_reads_late_is_still_heard(sim, capsys):
+    """The app asks the card to keep a second of unread audio, and the stand-in does."""
+    room = sim.room.Room()
+    mic = sim.microphone(room)
+    assert "keeps 0.99 s of unread audio" in capsys.readouterr().out      # 31 periods of 512
+    mic.read(512)
+    room.say(tone(0.1))
+    time.sleep(0.4)                                       # the app is busy
+    frames = [mic.read(512) for _ in range(16)]           # 0.51 s
+    assert not any(overflowed for _, overflowed in frames)
+    heard = np.concatenate([data for data, _ in frames])[:, 0]
+    loud = np.flatnonzero(np.abs(heard) > 0.05 * 32768)
+    assert 0.09 * 16000 < loud[-1] - loud[0] < 0.1 * 16000, "the tone said while the app was busy is heard whole"
+
+
 def test_audio_the_app_did_not_read_in_time_is_lost_as_on_the_real_card(sim):
     room = sim.room.Room()
     mic = sim.microphone(room)
     mic.read(512)
     room.say(tone(0.1))
-    time.sleep(0.4)                                       # the app is busy; the card keeps 0.13 s
+    time.sleep(1.3)                                       # the app is busy for longer than the card keeps
     data, overflowed = mic.read(512)
     assert overflowed, "the app's microphone code is told audio was lost"
     later = np.concatenate([data] + [mic.read(512)[0] for _ in range(5)])
     assert np.abs(later).max() < 0.01 * 32768, "the tone said while the app was busy is gone"
+
+
+def test_a_card_opened_without_asking_keeps_four_periods_like_alsa(sim):
+    room = sim.room
+    settings = dict(type=room.PCM_CAPTURE, mode=room.PCM_NORMAL, device="x", channels=2, rate=16000,
+                    format=room.PCM_FORMAT_S16_LE, periodsize=512)
+    assert room.PCM(room.Room(), **settings).info() == {"buffer_size": 4 * 512}
+    assert room.PCM(room.Room(), **settings, periods=31).info() == {"buffer_size": 31 * 512}
+    card = room.PCM(room.Room(), **settings)
+    time.sleep(0.2)
+    assert card.read() == (room.OVERRUN, b"")
 
 
 def test_a_quiet_room_is_not_digital_silence(sim):
@@ -208,6 +235,26 @@ def test_the_apps_speaker_runs_aplay_only_with_options_the_stand_in_knows():
     used = {element.value for command in commands for element in command.elts
             if isinstance(element, ast.Constant) and str(element.value).startswith("-")}
     assert used and used <= known
+
+
+def test_the_volume_stand_in_takes_the_apps_command_and_no_other():
+    assert subprocess.run([str(AMIXER), "-D", "hw:CARD=UACDemoV10", "sset", "PCM", "76%"]).returncode == 0
+    assert subprocess.run([str(AMIXER), "sset", "Master", "50%"]).returncode == 0
+    for other in (["sget", "PCM"], ["-D", "hw:0", "sset", "PCM"], ["sset", "PCM", "loud"], []):
+        result = subprocess.run([str(AMIXER), *other], capture_output=True, text=True)
+        assert result.returncode != 0 and "not a command the app is known to use" in result.stderr
+
+
+def test_the_apps_speaker_runs_amixer_only_the_way_the_stand_in_knows():
+    """Without a working `amixer` the app sets the volume again and again, on the thread that reads the microphone."""
+    commands = [node for node in ast.walk(ast.parse((REPO / "aura" / "speech" / "speaker.py").read_text()))
+                if isinstance(node, ast.List) and node.elts
+                and isinstance(node.elts[0], ast.Constant) and node.elts[0].value == "amixer"]
+    assert commands, "the speaker no longer runs amixer; the stand-in can go"
+    for command in commands:
+        arguments = [element.value if isinstance(element, ast.Constant)
+                     else "40%" if isinstance(element, ast.JoinedStr) else "PCM" for element in command.elts[1:]]
+        assert subprocess.run([str(AMIXER), *arguments]).returncode == 0, arguments
 
 
 # --- The user -------------------------------------------------------------------

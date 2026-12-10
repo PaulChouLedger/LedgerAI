@@ -58,6 +58,12 @@ WAKE_LEAD_FRAMES    = 8                             # ~0.26 s
 
 MIC_CHANNEL         = 0                             # XVF3800 channel 0 (AEC-processed: beamformed + echo cancellation)
 
+# Logged when the card threw away audio the app had not read yet (see
+# BUFFER_S in alsa_mic.py). Whisper runs on this thread, so a transcription
+# that takes longer than the card keeps ends with this line; anywhere else it
+# means something held the app up, and a word may be missing from a recording.
+LOST_AUDIO = "[listener] The microphone lost audio: the app did not read it in time"
+
 # Advanced filter thresholds (calibrated for XVF3800 + beamforming)
 SPEECH_ZCR_MAX        = 0.50
 SPEECH_FLATNESS_MAX   = 0.55                        # tightened: dish/metal clinks are spectrally flat (0.6-0.8), speech has formant peaks (0.2-0.5)
@@ -429,19 +435,16 @@ class Listener:
 
                 # Read a frame
                 try:
-                    data, overflowed = stream.read(FRAME_SIZE)
+                    data, lost_audio = stream.read(FRAME_SIZE)
                 except Exception:
                     time.sleep(0.01)
                     continue
+                if lost_audio:
+                    print(LOST_AUDIO)
 
                 if self._muted:
-                    # Mic is muted — stop the stream entirely for privacy
+                    # Muted: what the microphone hears is read and thrown away.
                     recent.clear()
-                    stream.stop()
-                    while self._muted and not self._stop.is_set():
-                        time.sleep(0.1)
-                    if not self._stop.is_set():
-                        stream.start()
                     continue
 
                 # Barge-in detection: while Aura is speaking, monitor ch0
@@ -602,9 +605,11 @@ class Listener:
                         # Continue recording (ch0 AEC handles echo)
 
                     try:
-                        data2, _ = stream.read(FRAME_SIZE)
+                        data2, lost_audio = stream.read(FRAME_SIZE)
                     except Exception:
                         break
+                    if lost_audio:
+                        print(LOST_AUDIO)
 
                     buffer.append(data2)
 
@@ -794,9 +799,5 @@ class Listener:
                     listening_active = False
 
         finally:
-            try:
-                stream.stop()
-                stream.close()
-            except Exception:
-                pass
+            stream.close()
             print("[listener] Stopped")

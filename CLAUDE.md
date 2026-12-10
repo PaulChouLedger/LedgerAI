@@ -62,7 +62,7 @@ tools/simulate/setup.sh /path/to/python3.10                    # once: environme
 A scenario is a folder with `documents/` (files as a user would upload them) and `questions.json` (each question, the facts its answer must contain, and the file a passage must come from). The simulation indexes the documents with the app's ingest, loads the models as the boot does, starts the app's listener, conversation, LLM client and speaker, and says each question to the microphone, wake phrase first. Per question it reports the wake word, the recording, the transcript, the passages found, the answer and the speech, with a timeline, and checks the answer. It exits 1 if a question was not answered as expected. Everything is kept in `scratch/simulate/<time>/`: `report.json`, `app.log` (what the app printed, with times) and the audio of each question, recording and answer.
 
 - **Real:** every model (wake word, speech detector, Whisper, embedding model, LLM, Piper) and all the app's code from reading the microphone to running `aplay`. `setup.sh` reads the engine versions, model names, addresses and checksums from `setup/install_board.sh` and the other packages from `setup/requirements-board.txt`, so the simulation runs what the board runs.
-- **Stood in for:** the microphone (`room.py`, in place of the `alsaaudio` module), the loudspeaker (`bin/aplay`, first on PATH), and the user's voice (`user.py`: macOS `say`, voice Daniel, the one the stand-in "Hey Jarvis" model hears reliably). No screen and no boot sequence. Whisper runs on the CPU. The app's data folder is a new one in the output folder; the repo's `data/` is not touched.
+- **Stood in for:** the microphone (`room.py`, in place of the `alsaaudio` module), the loudspeaker and its volume control (`bin/aplay` and `bin/amixer`, first on PATH), and the user's voice (`user.py`: macOS `say`, voice Daniel, the one the stand-in "Hey Jarvis" model hears reliably). No screen and no boot sequence. Whisper runs on the CPU. The app's data folder is a new one in the output folder; the repo's `data/` is not touched.
 - **Times are the development machine's, not the board's.** They show where the time goes and whether a change made a stage faster or slower. On a Mac, Whisper on the CPU takes about six seconds a question; on the board it runs on the GPU.
 
 A question can also be a recording (`"wav"` in `questions.json`: 16 kHz, one or two channels, wake phrase included), so audio captured from the real microphone on the board can be played back through the app here. On the board, with `aura4.service` stopped (the app holds the microphone), something like this should capture eight seconds; it has not been tried on a board yet:
@@ -192,6 +192,16 @@ XVF3800 USB mic → ALSA capture (alsa_mic.py, read by listener.py)
   → Streamed sentence tokens → speaker.py
   → Piper TTS → aplay (ALSA)
 ```
+
+One thread reads the microphone and does everything up to the transcript, Whisper included. The sound card is asked to keep a second of unread audio (`BUFFER_S` in `aura/speech/alsa_mic.py`), so a busy moment anywhere in the app delays the listener instead of cutting a hole in a question; ALSA's default is an eighth of a second. The log says what the card gave and whenever audio was lost all the same:
+
+```bash
+ops/logs.sh unit aura4.service 500 | grep -e alsa_mic -e 'lost audio'
+# [alsa_mic] Opened hw:1,0 (2ch, 16000Hz, period=512, keeps 0.99 s of unread audio)
+# [listener] The microphone lost audio: the app did not read it in time
+```
+
+The second line is expected only right after a transcription that took longer than the card keeps (in the simulation, every one). Anywhere else, something held the app up for over a second. Neither has been seen on a board yet.
 
 ### Wake word
 

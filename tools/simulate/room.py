@@ -10,9 +10,10 @@ microphone code runs unchanged and gets its audio from a `Room`:
     heard_at = room.say(samples)        # the app hears it as it is said
 
 Like the real card, the stand-in hands out audio at the speed it happens and
-keeps only a short stretch of unread audio. If the app stops reading for longer
-(while Whisper works, say) the audio of that time is lost, and the next read
-reports the overrun the way ALSA does.
+keeps as much unread audio as the app asked for when it opened the microphone
+(`periods`). If the app stops reading for longer (while Whisper works, say)
+the audio of that time is lost, and the next read reports the overrun the way
+ALSA does.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import numpy as np
 RATE = 16000                # the XVF3800's sample rate
 CHANNELS = 2                # and its two channels; the simulation gives both the same sound
 ROOM_NOISE = 0.0005         # what a quiet room sounds like at the microphone (RMS; full scale is 1)
-BUFFER_PERIODS = 4          # unread audio the card keeps, in periods (pyalsaaudio's default)
+DEFAULT_PERIODS = 4         # unread audio the card keeps, in periods, unless the app asks for more (pyalsaaudio's default)
 OVERRUN = -32               # what ALSA's read returns when unread audio was lost (-EPIPE)
 
 # The values of the alsaaudio constants the app passes; only their identity matters.
@@ -76,7 +77,8 @@ class Room:
 class PCM:
     """Stands in for alsaaudio.PCM, opened for capture."""
 
-    def __init__(self, room: Room, *, type, mode, device, channels, rate, format, periodsize) -> None:
+    def __init__(self, room: Room, *, type, mode, device, channels, rate, format, periodsize,
+                 periods=DEFAULT_PERIODS) -> None:
         if (type, mode, format) != (PCM_CAPTURE, PCM_NORMAL, PCM_FORMAT_S16_LE):
             raise ValueError("the stand-in microphone only captures 16-bit audio in blocking mode")
         if (channels, rate) != (CHANNELS, RATE):
@@ -84,12 +86,17 @@ class PCM:
                              f"not {channels} at {rate}")
         self._room = room
         self._period = periodsize
+        self._kept = periods * periodsize   # samples of unread audio the card keeps
         self._next = room.now()         # the first sample not yet read
+
+    def info(self) -> dict:
+        """What alsaaudio's info() says about the buffer the card gave."""
+        return {"buffer_size": self._kept}
 
     def read(self) -> tuple[int, bytes]:
         """One period of audio as (frames, bytes), when the room has produced it."""
         unread = self._room.now() - self._next
-        if unread > BUFFER_PERIODS * self._period:
+        if unread > self._kept:
             self._next = self._room.now()
             return OVERRUN, b""
         wait = (self._next + self._period - self._room.now()) / RATE

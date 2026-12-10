@@ -97,6 +97,12 @@ ops/run_remote.sh 'python3 boot/tune_xvf3800.py show'         # reads the settin
 
 If the log says the microphone did not accept its settings, the usual cause is the udev rule: `ls -l /dev/bus/usb/*/*` on the board should show the microphone's device in the `audio` group. `--check` reports whether the rule, the tool and the group membership are in place, and prints a `warn` line when no Seeed device is on USB.
 
+Check that the sound card keeps a second of unread audio for the app, and that none was lost (CLAUDE.md, "Audio Pipeline"). This has never been run on a board:
+
+```bash
+ops/logs.sh unit aura4.service 500 | grep -e alsa_mic -e 'lost audio'    # "keeps 0.99 s of unread audio"; a card that gives much less needs a look at BUFFER_S
+```
+
 Check the upload page. The app makes the page's password the first time it starts:
 
 ```bash

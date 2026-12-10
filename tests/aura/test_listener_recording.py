@@ -61,13 +61,14 @@ def frame_number(samples, gain):
     return int(round(float(samples[0]) * 32768 / gain))
 
 
-def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, aura_speaks=(), mute_at=None):
+def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, aura_speaks=(), muted=(), lost_before=()):
     """Feed `frames` microphone frames to the listener's loop.
 
     speech       frame numbers that are loud
     wake_at      the frames at which the wake word reports the phrase
     aura_speaks  frame numbers during which Aura is talking
-    mute_at      the frame at which the microphone is muted; it is unmuted a moment later
+    muted        frame numbers read while the microphone is muted
+    lost_before  frame numbers the card reports lost audio with
     Returns the list of recordings handed to Whisper, each a list of frame numbers.
     """
     listener = module.Listener()
@@ -80,7 +81,6 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
         @staticmethod
         def sleep(seconds):
             Clock.now += seconds
-            listener._muted = False
 
     class Microphone:
         def __init__(self, device, rate, period_size):
@@ -97,12 +97,9 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
                 samples[1::2], samples[2::2] = LOUD, -LOUD
             samples[0] = number
             app_state.playing = number in aura_speaks
-            if number == mute_at:
-                listener._muted = True
-            return np.stack([samples, samples], axis=1), False
+            listener._muted = number in muted
+            return np.stack([samples, samples], axis=1), number in lost_before
 
-        def start(self): pass
-        def stop(self): pass
         def close(self): pass
 
     class WakeWord:
@@ -229,16 +226,42 @@ def test_what_was_heard_while_aura_spoke_is_not_kept_for_the_next_wake(listener_
 
 def test_what_was_heard_before_the_microphone_was_muted_is_not_kept_for_the_next_wake(listener_module, monkeypatch):
     command = frames_between(54, 110)
-    [recording] = run(listener_module, monkeypatch, frames=250, wake_at={53}, speech=command, mute_at=50)
+    [recording] = run(listener_module, monkeypatch, frames=250, wake_at={53}, speech=command,
+                      muted=frames_between(45, 50))
     assert min(recording) == 51, "the first frame read after the mute ended"
     assert command <= set(recording)
 
 
 def test_what_was_heard_before_the_microphone_was_muted_is_not_in_the_next_recording(listener_module, monkeypatch):
     command = frames_between(53, 110)
-    [recording] = run(listener_module, monkeypatch, frames=250, wake_word_on=False, speech=command, mute_at=50)
+    [recording] = run(listener_module, monkeypatch, frames=250, wake_word_on=False, speech=command,
+                      muted=frames_between(45, 50))
     assert min(recording) == 51, "the first frame read after the mute ended"
     assert command <= set(recording)
+
+
+def test_while_muted_nothing_is_heard_or_recorded(listener_module, monkeypatch):
+    """Muted audio is read from the card and thrown away: not the wake phrase, not what follows it."""
+    muted = frames_between(30, 150)
+    assert run(listener_module, monkeypatch, frames=300, wake_at={40}, speech=frames_between(41, 100), muted=muted) == []
+    recordings = run(listener_module, monkeypatch, frames=300, wake_word_on=False, speech=frames_between(41, 200),
+                     muted=muted)
+    assert recordings and min(min(recording) for recording in recordings) == 151
+
+
+def test_muting_in_the_middle_of_a_recording_throws_it_away(listener_module, monkeypatch):
+    assert run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=frames_between(21, 100),
+               muted=frames_between(60, 120)) == []
+
+
+def test_audio_the_card_lost_is_reported_in_the_log(listener_module, monkeypatch, capsys):
+    """Waiting for the wake phrase or in the middle of a recording: a gap in the audio is never silent."""
+    command = frames_between(41, 100)
+    [recording] = run(listener_module, monkeypatch, frames=200, wake_at={40}, speech=command, lost_before={10, 70})
+    assert command <= set(recording)
+    assert capsys.readouterr().out.count("[listener] The microphone lost audio") == 2
+    run(listener_module, monkeypatch, frames=200, wake_at={40}, speech=command)
+    assert "lost audio" not in capsys.readouterr().out
 
 
 def test_a_short_noise_is_still_rejected_however_much_lead_is_kept(listener_module, monkeypatch):

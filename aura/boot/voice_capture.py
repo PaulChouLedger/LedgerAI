@@ -100,7 +100,6 @@ class BootMic:
         """Release the mic stream."""
         if self._stream is not None:
             try:
-                self._stream.stop()
                 self._stream.close()
             except Exception:
                 pass

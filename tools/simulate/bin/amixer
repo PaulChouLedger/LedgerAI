@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""The simulation's volume control: stands in for ALSA's `amixer`.
+
+The app's speaker (speech/speaker.py) sets the loudspeaker's volume by running
+`amixer ... sset <control> <percent>%`. The simulation has no loudspeaker, so
+this program takes that command and does nothing. It has to exist: without
+`amixer` the app takes the volume as not set and tries again every few
+seconds, each time holding up the thread that reads the microphone.
+"""
+
+import re
+import sys
+
+
+def main() -> int:
+    arguments = sys.argv[1:]
+    if arguments[:1] == ["-D"]:
+        arguments = arguments[2:]
+    if len(arguments) != 3 or arguments[0] != "sset" or not re.fullmatch(r"\d+%", arguments[2]):
+        sys.exit(f"amixer stand-in: `{' '.join(sys.argv[1:])}` is not a command the app is known to use")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

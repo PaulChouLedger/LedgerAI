@@ -3,8 +3,7 @@ speech.alsa_mic -- Direct ALSA mic capture for the ReSpeaker XVF3800.
 
 PortAudio/sounddevice cannot see the ReSpeaker as an input device on Jetson,
 so we use alsaaudio to talk to ALSA directly.  This module provides a thin
-wrapper with a .read() interface compatible with what listener.py and
-boot/voice_capture.py expect.
+wrapper with the .read() interface listener.py and boot/voice_capture.py use.
 """
 
 from __future__ import annotations
@@ -15,6 +14,13 @@ import numpy as np
 # Channel 0 = beamformed output (the one we want).
 _CHANNELS = 2
 _FORMAT_BYTES = 2  # S16_LE
+
+# How much unread audio the card is asked to keep. The app's threads take
+# turns, and a busy moment in any of them (speech being made, a program being
+# started) can keep the listener from reading for a tenth of a second or two.
+# ALSA's default of four periods is 128 ms; whatever was not read by then was
+# lost, in the middle of a question. With a second it is read late instead.
+BUFFER_S = 1.0
 
 
 class AlsaMic:
@@ -31,11 +37,13 @@ class AlsaMic:
             rate=rate,
             format=alsaaudio.PCM_FORMAT_S16_LE,
             periodsize=period_size,
+            periods=round(BUFFER_S * rate / period_size),
         )
-        self._rate = rate
-        self._period_size = period_size
         self._channels = _CHANNELS
-        print(f"[alsa_mic] Opened {device} ({_CHANNELS}ch, {rate}Hz, period={period_size})")
+        # The card may give less than was asked for; this says what it gave.
+        kept_s = self._pcm.info()["buffer_size"] / rate
+        print(f"[alsa_mic] Opened {device} ({_CHANNELS}ch, {rate}Hz, period={period_size}, "
+              f"keeps {kept_s:.2f} s of unread audio)")
 
     def read(self, frame_count: int) -> tuple[np.ndarray, bool]:
         """Read exactly frame_count frames, return (data, overflowed).
@@ -43,6 +51,8 @@ class AlsaMic:
         Returns a (frame_count, channels) int16 ndarray — same shape as
         sounddevice.  Always returns the exact requested size (zero-pads
         if ALSA returns short) so downstream VAD never gets a short chunk.
+        `overflowed` is True when the card had to throw unread audio away
+        since the last read: the app read too late.
         """
         # alsaaudio.read() returns (length, bytes)
         n_bytes_needed = frame_count * self._channels * _FORMAT_BYTES
@@ -87,17 +97,9 @@ class AlsaMic:
 
         return data_2d, overflowed
 
-    def stop(self):
-        """No-op for API compat."""
-        pass
-
     def close(self):
         """Close the PCM handle."""
         try:
             self._pcm.close()
         except Exception:
             pass
-
-    def start(self):
-        """No-op for API compat (ALSA capture starts on open)."""
-        pass
