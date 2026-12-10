@@ -41,7 +41,10 @@ class Model:
         self.pieces, self.finish, self.gpu_lock, self.fails = list(pieces), finish, gpu_lock, fails
         self.asked, self.given, self.cleared = [], 0, []
         self.lock_was_held = []
-        self._ctx = types.SimpleNamespace(kv_cache_clear=lambda: self.cleared.append("kv_cache_clear"))
+        self.removed = []
+        self._ctx = types.SimpleNamespace(
+            kv_cache_clear=lambda: self.cleared.append("kv_cache_clear"),
+            kv_cache_seq_rm=lambda seq_id, p0, p1: self.removed.append((seq_id, p0, p1)))
 
     def reset(self):
         self.cleared.append("reset")
@@ -491,6 +494,16 @@ def test_loading_reads_the_instructions_so_the_first_question_does_not_wait_for_
     assert messages[0]["role"] == "system" and messages[0]["content"].startswith(engine_module.INSTRUCTIONS)
     assert settings == {"max_tokens": 1}
     assert model.lock_was_held == [True] and not engine_module.gpu_lock.locked()
+
+
+def test_the_models_memory_is_cleared_by_the_number_of_its_sequence(engine_module, llama):
+    """llama-cpp-python asks for sequence -1, every sequence, before each
+    prompt. The llama.cpp in the Jetson build stops the process on that."""
+    engine_module.LLMEngine().load()
+    [(_how, model)] = llama.loaded
+    model._ctx.kv_cache_seq_rm(-1, 120, -1)
+    model._ctx.kv_cache_seq_rm(0, 7, 40)
+    assert model.removed == [(0, 120, -1), (0, 7, 40)]
 
 
 def test_a_model_that_cannot_be_loaded_is_reported(engine_module, llama, capsys):

@@ -160,6 +160,21 @@ def _build_messages(passages: str, turn_history: list, prompt: str) -> list:
             {"role": "user", "content": said}]
 
 
+def _name_the_sequence(llm) -> None:
+    """Have llama-cpp-python name sequence 0 when it clears llama.cpp's memory.
+
+    Before reading a prompt llama-cpp-python removes from llama.cpp's memory
+    everything after the part it keeps, and asks for that with sequence -1,
+    "every sequence". The llama.cpp inside NVIDIA's Jetson build of
+    llama-cpp-python 0.3.14 takes -1 for a mistake and stops the whole process
+    (GGML_ASSERT in llama-kv-cache-unified.cpp), which on the board killed the
+    app at the end of every boot. llama-cpp-python only ever uses sequence 0,
+    so naming it removes the same, and PyPI's build takes either.
+    """
+    remove = llm._ctx.kv_cache_seq_rm
+    llm._ctx.kv_cache_seq_rm = lambda seq_id, p0, p1: remove(max(seq_id, 0), p0, p1)
+
+
 class LLMEngine:
     """The model, and the prompt it is given for each question."""
 
@@ -223,6 +238,7 @@ class LLMEngine:
                 chat_format="qwen",
                 verbose=False,
             )
+            _name_the_sequence(self._llm)
             # Read the instructions now, so the first question does not wait
             # for it.
             with gpu_lock:

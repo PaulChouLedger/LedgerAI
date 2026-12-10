@@ -41,6 +41,7 @@ import numpy as np
 
 from core.bus import bus
 from core.config import (
+    ALSA_MIXER_DEVICE,
     BOOT_MUSIC_PATH,
     BOOT_TOTAL_S,
     BOOT_SERVICE_TIMEOUT_S,
@@ -302,7 +303,7 @@ class BootOrchestrator:
         """Set USB DAC PCM volume via amixer (hardware mixer, no device lock)."""
         try:
             subprocess.run(
-                ["amixer", "-D", "hw:CARD=UACDemoV10", "sset", "PCM", f"{pct}%"],
+                ["amixer", "-D", ALSA_MIXER_DEVICE, "sset", "PCM", f"{pct}%"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1,
             )
         except Exception:

@@ -57,7 +57,8 @@ export GOTO_NUM_THREADS=2
 
 # ── Maximize XVF3800 mic capture volume ────────────────────────
 # The ALSA default is 52/60 (-8dB). Max it to 60/60 (0dB) for best SNR.
-amixer -c 1 cset numid=10 60,60 2>/dev/null || true
+# The card is named, not numbered: the numbers change from boot to boot.
+amixer -c Array cset numid=10 60,60 2>/dev/null || true
 
 # ── Kill ALL stale processes from prior boots ──────────────────
 # Without this, zombie python3/aplay/ffmpeg processes hold the mic

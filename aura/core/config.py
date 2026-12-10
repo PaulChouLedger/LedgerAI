@@ -9,6 +9,7 @@ speech thresholds in speech/listener.py).
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -30,9 +31,39 @@ DISPLAY_DIAM_MM = 70.0     # diameter of the round panel
 # ---------------------------------------------------------------------------
 # Audio / microphone
 # ---------------------------------------------------------------------------
+# The loudspeaker is a USB sound card. ALSA is given it by name, because the
+# numbers of the cards change from one boot to the next.
+SPEAKER_CARD = "UACDemoV10"   # the puck's loudspeaker
+MIC_CARD     = "Array"        # the XVF3800; it can play too, but has no loudspeaker
+
+
+def speaker_card(proc_asound: Path = Path("/proc/asound")) -> str:
+    """The name of the sound card the loudspeaker is on.
+
+    The puck's own card if it is there. Otherwise the first other USB card
+    that can play, so a board with another loudspeaker is heard as well.
+    With neither, the puck's name, so the error in the log names it.
+    """
+    try:
+        cards = re.findall(r"^\s*(\d+)\s+\[(\S+)\s*\]:\s+(\S+)",
+                           (proc_asound / "cards").read_text(), re.MULTILINE)
+    except OSError:
+        return SPEAKER_CARD
+    names = [name for _number, name, _driver in cards]
+    if SPEAKER_CARD in names:
+        return SPEAKER_CARD
+    for number, name, driver in cards:
+        if driver == "USB-Audio" and name != MIC_CARD and (proc_asound / f"card{number}" / "pcm0p").is_dir():
+            return name
+    return SPEAKER_CARD
+
+
+_SPEAKER = speaker_card()
 # ALSA output device — bypass PipeWire/PulseAudio, play directly to hardware.
 # "plughw:" handles sample-rate and channel conversion automatically.
-ALSA_PLAYBACK_DEVICE = "plughw:CARD=UACDemoV10,DEV=0"
+ALSA_PLAYBACK_DEVICE = f"plughw:CARD={_SPEAKER},DEV=0"
+# The same card, for setting its volume with amixer.
+ALSA_MIXER_DEVICE    = f"hw:CARD={_SPEAKER}"
 SAMPLE_RATE      = 16000
 MIC_GAIN         = 3.0    # digital gain on captured audio (XVF3800 AGC handles most amplification)
 

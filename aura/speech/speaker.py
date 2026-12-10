@@ -34,7 +34,7 @@ import numpy as np
 
 from core.bus import bus
 from core.config import (
-    DATA_DIR, WORKSPACE_ROOT, TTS_VOLUME, TTS_GAIN,
+    ALSA_MIXER_DEVICE, DATA_DIR, WORKSPACE_ROOT, TTS_VOLUME, TTS_GAIN,
     PIPER_MODEL_PATH, PIPER_SAMPLE_RATE, PIPER_LENGTH_SCALE,
     PIPER_NOISE_SCALE, PIPER_NOISE_W,
 )
@@ -344,15 +344,15 @@ def _set_volume() -> None:
     for ctrl in ("PCM", "Speaker", "Master"):
         try:
             subprocess.run(
-                ["amixer", "-D", "hw:CARD=UACDemoV10", "sset", ctrl, f"{vol_pct}%"],
+                ["amixer", "-D", ALSA_MIXER_DEVICE, "sset", ctrl, f"{vol_pct}%"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 check=True, timeout=2,
             )
-            print(f"[speaker] Volume set to {vol_pct}% ({ctrl})")
+            print(f"[speaker] Volume set to {vol_pct}% ({ctrl} of {ALSA_MIXER_DEVICE})")
             return
         except Exception:
             continue
-    print(f"[speaker] The volume could not be set to {vol_pct}%: amixer took none of PCM, Speaker, Master")
+    print(f"[speaker] The volume of {ALSA_MIXER_DEVICE} could not be set to {vol_pct}%: amixer took none of PCM, Speaker, Master")
 
 
 # ---------------------------------------------------------------------------
