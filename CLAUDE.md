@@ -76,7 +76,7 @@ The board runs the code that `ops/deploy.sh` last copied to it. Nothing on the b
 ```
 aura/                   # Main application (entry point: aura.py)
   core/                 # bus, state, config
-  voice/                # listener, wake_word, whisper_engine, llm_engine, llm_client, intents, speaker
+  voice/                # listener, wake_word, whisper_engine, conversation, intents, llm_engine, llm_client, speaker
   gui/                  # PyQt5 circular GUI, complications, renderer
   boot/                 # orchestrator, enrollment, voice capture
   services/             # health, system_monitor, upload, memlog, diaglog, ingest_watcher
@@ -115,6 +115,7 @@ The entry point is `aura/aura.py`. It orchestrates:
 - **`voice/listener.py`** — Continuous audio capture from XVF3800 through ALSA (`voice/alsa_mic.py`), the wake word, Silero VAD, and direct in-process call to Whisper for transcription.
 - **`voice/wake_word.py`** — Hears the wake phrase: runs one LiveKit WakeWord model with onnxruntime on the CPU (see "Wake word" below).
 - **`voice/speaker.py`** — TTS playback using Piper; plays audio via `aplay` (ALSA).
+- **`voice/conversation.py`** — What happens to each transcript: a voice command (shut down, sleep, be quiet) is answered on the spot, anything else goes to the LLM. No Qt; `aura.py` only constructs it.
 - **`voice/llm_client.py`** — Wrapper around the in-process LLM (streaming + non-streaming).
 - **`core/state.py`** — Global singleton for playback state, settings. Persists to `data/app_settings.json`.
 - **`core/config.py`** — All paths, constants, color schemes. Single source of truth.

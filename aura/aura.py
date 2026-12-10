@@ -14,7 +14,6 @@ import os
 import signal
 import sys
 import threading
-import time
 import warnings
 
 # Suppress noisy deprecation warnings from dependencies
@@ -87,79 +86,9 @@ def main() -> int:
         listener = Listener()
         speaker = Speaker()
 
-        # Wire: transcript → intent check → thinking filler + LLM → speaker
-        from voice.intents import detect_intent
-
-        # Track mute state so we can gate transcript processing.
-        # The listener stops the mic stream when muted, but a frame captured
-        # just before the toggle can still produce a transcript.  This flag
-        # ensures we discard it.
-        _muted = [False]  # mutable container for closure
-
-        def _on_mute_for_transcript(muted: bool = False, **_kw):
-            _muted[0] = muted
-
-        bus.on("mute.toggled", _on_mute_for_transcript)
-
-        def _on_transcript(text: str = "", **_kw2):
-            if text:
-                # ── Inviolable mute gate ──────────────────────────────
-                # If muted, discard everything — no LLM, no TTS, nothing.
-                if _muted[0]:
-                    print(f"[aura] Ignoring transcript while muted: \"{text[:60]}\"")
-                    return
-
-                # Reset conversation mode timer (keep wake-word bypass active
-                # while a conversation is flowing)
-                if time.time() < state.conversation_mode_until:
-                    from core.config import HOUSEHOLD_CONVERSATION_MODE_S
-                    state.conversation_mode_until = time.time() + HOUSEHOLD_CONVERSATION_MODE_S
-
-                # If sleeping, any speech wakes up
-                if window._sleeping:
-                    print(f"[aura] Voice wake from sleep: \"{text}\"")
-                    bus.emit("sleep.wake")
-                    return
-
-                # Check for local intents (shutdown, etc.) before LLM
-                intent = detect_intent(text)
-                if intent == "shutdown":
-                    print(f"[aura] Shutdown intent detected: \"{text}\"")
-                    speaker.enqueue("Initiating shutdown.")
-                    bus.emit("shutdown.begin")
-                    return
-                if intent == "sleep":
-                    print(f"[aura] Sleep intent detected: \"{text}\"")
-                    speaker.enqueue("Going to sleep. Say my name when you need me.")
-                    bus.emit("sleep.begin")
-                    return
-                if intent == "quiet":
-                    print(f"[aura] Quiet intent detected: \"{text}\"")
-                    speaker.enqueue("Got it, I'll keep quiet.")
-                    return
-                # Cancel any in-flight LLM request
-                llm_client.abort()
-
-                # Only interrupt speech if user said something substantial.
-                # Short backchannel ("yeah", "mmhmm", "ok") shouldn't cut Aura off.
-                _backchannel = len(text.split()) <= 2 and len(text) < 15
-                if speaker.is_playing() and not _backchannel:
-                    speaker.interrupt()
-                    print(f"[aura] Interrupted speech for: \"{text[:60]}\"")
-                elif speaker.is_playing() and _backchannel:
-                    print(f"[aura] Backchannel during speech, not interrupting: \"{text}\"")
-                    return  # Don't start a new LLM response for backchannel
-
-                # Breath backchannel — longer for complex queries to mask LLM think time
-                speaker.play_breath_backchannel(text)
-                threading.Thread(
-                    target=llm_client.stream_chat,
-                    args=(text,),
-                    daemon=True,
-                    name="llm-stream",
-                ).start()
-
-        bus.on("transcript.ready", _on_transcript)
+        # Wire: transcript → voice command or LLM → speaker
+        from voice.conversation import Conversation
+        Conversation(speaker, llm_client, is_sleeping=lambda: window._sleeping)
 
         # Wire: speaking state → GUI
         bus.on("tts.started", lambda **_kw2: (setattr(window, "speaking", True), setattr(window, "thinking", False)))
