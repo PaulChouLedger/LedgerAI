@@ -1,6 +1,6 @@
 """The simulation's microphone: stands in for the XVF3800 and the room it is in.
 
-The app opens the microphone through the `alsaaudio` module (voice/alsa_mic.py).
+The app opens the microphone through the `alsaaudio` module (speech/alsa_mic.py).
 `install()` puts a stand-in for that module in its place, so the app's own
 microphone code runs unchanged and gets its audio from a `Room`:
 

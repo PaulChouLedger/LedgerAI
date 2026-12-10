@@ -1,4 +1,4 @@
-"""What the app does with each thing the user says (aura/voice/conversation.py).
+"""What the app does with each thing the user says (aura/dialog/conversation.py).
 
 The module is run for real. The stand-ins are the speaker and the LLM client,
 which only note what they were asked to do.
@@ -47,9 +47,9 @@ class LLMClient:
 def app(monkeypatch):
     """A conversation wired to the real bus, with a stand-in speaker and LLM client."""
     monkeypatch.syspath_prepend(str(REPO / "aura"))
-    for name in ("voice.conversation", "core.bus", "core.state"):
+    for name in ("dialog.conversation", "core.bus", "core.state"):
         monkeypatch.delitem(sys.modules, name, raising=False)
-    module = importlib.import_module("voice.conversation")
+    module = importlib.import_module("dialog.conversation")
     bus = importlib.import_module("core.bus").bus
 
     class App:

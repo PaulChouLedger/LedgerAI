@@ -7,7 +7,9 @@ boards set up by hand: the ingest watcher wrote the document index to
 the two were the same folder only where someone had made the /app link.
 """
 
+import ast
 import re
+import runpy
 import subprocess
 import sys
 import types
@@ -18,8 +20,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 
 # Files that run on the board at boot or inside the app.
-BOOT_PATH_FILES = (sorted((REPO / "aura").rglob("*.py")) + sorted((REPO / "rag").rglob("*.py"))
-                   + sorted((REPO / "boot").glob("*.sh")))
+BOOT_PATH_FILES = sorted((REPO / "aura").rglob("*.py")) + sorted((REPO / "boot").glob("*.sh"))
 
 FIXED_LOCATIONS = {
     "a home folder": re.compile(r"/home/\w"),
@@ -35,10 +36,42 @@ def test_voice_path_opens_the_index_the_ingest_watcher_writes(monkeypatch):
     monkeypatch.setitem(sys.modules, "rag", fake_rag)
     monkeypatch.syspath_prepend(str(REPO / "aura"))
 
-    from voice.llm_engine import LLMEngine
+    from llm.engine import LLMEngine
 
     assert LLMEngine()._get_rag_client() is not None
     assert calls == [{"base_dir": str(REPO / "data")}]
+
+
+def set_at_the_top_of(file: str, name: str):
+    """The value a module gives `name` at its top level, worked out without importing the module."""
+    path = REPO / file
+    for node in ast.parse(path.read_text()).body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            return eval(compile(ast.Expression(node.value), str(path), "eval"), {"Path": Path, "__file__": str(path)})
+    raise AssertionError(f"{file} does not set {name}")
+
+
+def test_the_ingest_watcher_finds_the_app_and_the_data_folder_from_where_it_is(monkeypatch):
+    """The unit runs the file by its path, so nothing but the file itself puts the app on sys.path."""
+    opened = []
+    stand_in = types.SimpleNamespace(CPUFAISSAutoIngest=lambda base_dir: opened.append(base_dir))
+    monkeypatch.setitem(sys.modules, "rag", types.ModuleType("rag"))
+    monkeypatch.setitem(sys.modules, "rag.cpu_faiss_auto_ingest", stand_in)
+    monkeypatch.setattr(sys, "path", [entry for entry in sys.path if entry != str(REPO / "aura")])
+
+    watcher = runpy.run_path(str(REPO / "aura" / "rag" / "ingest_watcher.py"), run_name="watcher")
+
+    assert sys.path[0] == str(REPO / "aura")
+    assert watcher["DATA_DIR"] == REPO / "data"
+
+
+def test_files_from_bluetooth_go_to_the_folder_the_ingest_watches():
+    assert set_at_the_top_of("aura/device/ble_server.py", "RAG_INPUT_DIR") == REPO / "data" / "input"
+
+
+def test_the_bluetooth_page_starts_the_server_where_it_is():
+    assert set_at_the_top_of("aura/gui/auraconnect_page.py", "_BLE_SERVER_SCRIPT") == REPO / "aura" / "device" / "ble_server.py"
+    assert (REPO / "aura" / "device" / "ble_server.py").is_file()
 
 
 @pytest.mark.parametrize("what", sorted(FIXED_LOCATIONS))

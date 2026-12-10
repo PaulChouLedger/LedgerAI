@@ -56,8 +56,8 @@ from boot.prompts import (
     BootPrompt,
 )
 from boot.voice_capture import BootMic
-from services.health import check_service
-from services.memlog import memlog
+from device.health import check_service
+from core.memlog import memlog
 
 
 # ---------------------------------------------------------------------------
@@ -469,7 +469,7 @@ class BootOrchestrator:
         ready by then we silently skip rather than block the rest of
         boot.
         """
-        from voice.speaker import _local_tts_ready, _synth_to_file
+        from speech.speaker import _local_tts_ready, _synth_to_file
 
         deadline = time.time() + 10.0
         while time.time() < deadline and not _local_tts_ready.is_set():
@@ -644,7 +644,7 @@ class BootOrchestrator:
         if not self._services_up.get("whisper"):
             return None
         try:
-            from voice.listener import transcribe
+            from speech.listener import transcribe
             result = transcribe(audio, SAMPLE_RATE)
             text = result[0] if isinstance(result, tuple) else result
             if text:
@@ -727,7 +727,7 @@ class BootOrchestrator:
         generated exactly once on first-ever boot, then reused forever.
         """
         try:
-            import voice.speaker as _spk
+            import speech.speaker as _spk
 
             memlog.delta("TTS warmup: before model load")
             print("[boot] TTS warmup: loading Piper...")
@@ -790,7 +790,7 @@ class BootOrchestrator:
         # to avoid CUDA OOM from fragmentation on Jetson unified memory.
         def _load_engines():
             try:
-                from voice.whisper_engine import whisper_engine
+                from speech.whisper_engine import whisper_engine
                 whisper_engine.load()
                 self._services_up["whisper"] = True
                 bus.emit("boot.service_up", name="whisper")
@@ -799,7 +799,7 @@ class BootOrchestrator:
                 print(f"[boot] Whisper in-process load failed: {e}")
 
             try:
-                from voice.llm_engine import llm_engine
+                from llm.engine import llm_engine
                 llm_engine.load()
                 memlog.delta("LLM loaded (in-process)")
             except Exception as e:
@@ -808,7 +808,7 @@ class BootOrchestrator:
         threading.Thread(target=_load_engines, daemon=True, name="engine-load").start()
 
         # ---- TTS warmup (parallel, non-blocking) ----
-        from voice.speaker import warm_local_tts_background
+        from speech.speaker import warm_local_tts_background
         warm_local_tts_background()
 
         tts_ready = threading.Event()
@@ -898,7 +898,7 @@ class BootOrchestrator:
 
         self._welcome_wav = None
         try:
-            from voice.voicelines import random_voiceline, category_size
+            from speech.voicelines import random_voiceline, category_size
             picked = random_voiceline(category)
             if picked:
                 wav, text, style = picked
@@ -912,7 +912,7 @@ class BootOrchestrator:
             # Fall back to live generation (cold pool or missing manifest).
             try:
                 from boot.conversation_engine import EnrollmentConversation
-                from voice.llm_engine import llm_engine as _llm_for_welcome
+                from llm.engine import llm_engine as _llm_for_welcome
 
                 _wait_deadline = time.time() + 8.0
                 while time.time() < _wait_deadline and not _llm_for_welcome.loaded:
@@ -934,7 +934,7 @@ class BootOrchestrator:
 
             welcome_wav = "/tmp/aura_welcome.wav"
             try:
-                from voice.speaker import _synth_to_file
+                from speech.speaker import _synth_to_file
                 print(f"[boot] Pre-synthesizing welcome [{welcome_style}]: \"{welcome_text}\"")
                 ms = _synth_to_file(welcome_text, welcome_style, welcome_wav)
                 self._welcome_wav = welcome_wav
@@ -1024,7 +1024,7 @@ class BootOrchestrator:
         utterance via the conversation engine so Aura doesn't sound
         monotone.
         """
-        from voice.speaker import _synth_to_file
+        from speech.speaker import _synth_to_file
         tmp_wav = "/tmp/aura_boot_speak.wav"
         _synth_to_file(text, style, tmp_wav)
         if os.path.isfile(tmp_wav):
@@ -1057,7 +1057,7 @@ class BootOrchestrator:
         # and falls back to curated banks transparently.
         try:
             from boot.conversation_engine import EnrollmentConversation
-            from voice.llm_engine import llm_engine as _llm
+            from llm.engine import llm_engine as _llm
             convo = EnrollmentConversation(llm=_llm)
         except Exception as e:
             print(f"[boot] conversation engine init failed (using fallback): {e}")
@@ -1146,7 +1146,7 @@ class BootOrchestrator:
                 transcript = None
                 if self._services_up.get("whisper"):
                     try:
-                        from voice.listener import transcribe
+                        from speech.listener import transcribe
                         result = transcribe(audio, SAMPLE_RATE)
                         transcript = result[0] if isinstance(result, tuple) else result
                     except Exception:

@@ -13,7 +13,7 @@ import ast
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-DEVICE_CODE = sorted(p for folder in ("aura", "rag", "boot") for p in (REPO / folder).rglob("*.py")
+DEVICE_CODE = sorted(p for folder in ("aura", "boot") for p in (REPO / folder).rglob("*.py")
                      if "__pycache__" not in p.parts)
 
 # Variables the device code may read: API keys only.
@@ -24,7 +24,7 @@ MAY_SET = {
     # Qt needs a display when aura.py is started by hand over SSH.
     ("aura/aura.py", "DISPLAY"),
     # Read by torch at import.
-    ("aura/voice/speaker.py", "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"),
+    ("aura/speech/speaker.py", "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"),
 }
 
 
@@ -80,7 +80,7 @@ def test_device_code_sets_only_the_listed_variables():
 
 def test_the_units_and_the_boot_script_export_nothing_the_app_would_read():
     exported = set()
-    for path in sorted((REPO / "aura" / "services").glob("*.service.in")) + [REPO / "boot" / "start_aura.sh"]:
+    for path in sorted((REPO / "setup" / "units").glob("*.service.in")) + [REPO / "boot" / "start_aura.sh"]:
         for line in path.read_text().splitlines():
             line = line.strip()
             if line.startswith('Environment="'):

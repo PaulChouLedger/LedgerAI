@@ -45,7 +45,7 @@ _TAGLINE_FADE  = 0.6      # crossfade duration
 
 import threading
 
-_BLE_SERVER_SCRIPT = Path(__file__).resolve().parents[1] / "ble_server.py"
+_BLE_SERVER_SCRIPT = Path(__file__).resolve().parents[1] / "device" / "ble_server.py"
 _BLE_PID_FILE = Path("/tmp/aura_ble.pid")
 
 _ble_running = False

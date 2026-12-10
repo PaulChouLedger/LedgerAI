@@ -201,9 +201,6 @@ class Board:
         shutil.copytree(REPO / "setup", self.repo / "setup")
         (self.repo / "boot").mkdir()
         shutil.copy(REPO / "boot" / "paths.sh", self.repo / "boot" / "paths.sh")
-        (self.repo / "aura" / "services").mkdir(parents=True)
-        for template in (REPO / "aura" / "services").glob("*.service.in"):
-            shutil.copy(template, self.repo / "aura" / "services" / template.name)
 
         for name, body in FAKES.items():
             path = self.bin / name
@@ -624,7 +621,7 @@ def test_sudo_rule_allows_exactly_what_deploy_and_the_app_run(board):
 # yet, with the reason. An entry the app stops running fails the test below.
 SUDO_NOT_GRANTED = {
     # Bluetooth file transfer; waits for the USB adapter's driver to be sorted out on the board.
-    "btmgmt": "aura/ble_server.py",
+    "btmgmt": "aura/device/ble_server.py",
 }
 
 
@@ -715,7 +712,7 @@ def test_check_after_install_passes_and_notices_later_damage(board):
     (board.state / "env_broken").unlink()
 
     # The repo's unit template changed since the unit was installed.
-    template = board.repo / "aura" / "services" / "aura4.service.in"
+    template = board.repo / "setup" / "units" / "aura4.service.in"
     template.write_text(template.read_text() + "# changed\n")
     result = board.run("--check")
     assert result.returncode == 1
@@ -810,7 +807,7 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
                  f"ExecStart={board.repo}/boot/start_aura.sh"):
         assert line in main_unit.splitlines()
     ingest = (out / "aura-ingest.service").read_text()
-    assert f"ExecStart={board.venv}/bin/python3 -u {board.repo}/aura/services/ingest_watcher.py" in ingest.splitlines()
+    assert f"ExecStart={board.venv}/bin/python3 -u {board.repo}/aura/rag/ingest_watcher.py" in ingest.splitlines()
     tuning = (out / "xvf3800-tuning.service").read_text()
     # The tuning runs as the account, not root, and before the app.
     for line in (f"User={getpass.getuser()}", "Before=aura4.service",
@@ -823,7 +820,7 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
 
 
 def test_a_placeholder_the_script_does_not_know_stops_the_install(board):
-    template = board.repo / "aura" / "services" / "aura4.service.in"
+    template = board.repo / "setup" / "units" / "aura4.service.in"
     template.write_text(template.read_text() + "Environment=X=@AURA_SOMETHING_NEW@\n")
     result = board.run("--stage", "units")
     assert result.returncode == 1
@@ -845,14 +842,14 @@ def test_units_the_script_installs_are_the_ones_ops_controls():
         assert (REPO / template).is_file()
         assert "Type=oneshot" in (REPO / template).read_text()
     # No other unit file is left next to them to be installed by hand.
-    assert sorted(str(path.relative_to(REPO)) for path in (REPO / "aura" / "services").glob("*.service*")) == \
+    assert sorted(str(path.relative_to(REPO)) for path in (REPO / "setup" / "units").glob("*")) == \
         sorted(template for _, template in pairs + boot_pairs)
 
 
 def test_every_unit_the_app_unit_waits_for_is_installed():
     """aura4.service names other units in After= and Wants=; one that is never installed is silently skipped."""
     installed = {pair.split(":")[0] for pair in (setting("UNITS") + " " + setting("BOOT_UNITS")).split()}
-    template = (REPO / "aura" / "services" / "aura4.service.in").read_text()
+    template = (REPO / "setup" / "units" / "aura4.service.in").read_text()
     named = set()
     for line in re.findall(r"^(?:After|Wants|Requires)=(.*)$", template, re.M):
         named |= set(line.split())
@@ -903,9 +900,9 @@ def test_udev_rule_gives_the_microphone_to_the_accounts_group(board):
 # Removed from Python's standard library after 3.10, which is what the board runs.
 STDLIB_ON_THE_BOARD = set(sys.stdlib_module_names) | {"cgi", "audioop", "imghdr", "pipes"}
 
-# Folders the app puts on sys.path: aura/ itself, and the repo root for the `rag` package.
-IMPORT_ROOTS = [REPO / "aura", REPO]
-DEVICE_CODE = [REPO / "aura", REPO / "rag"]
+# The folder the app puts on sys.path, where all its packages are.
+IMPORT_ROOTS = [REPO / "aura"]
+DEVICE_CODE = [REPO / "aura"]
 
 
 def third_party_imports() -> dict[str, str]:
@@ -984,15 +981,15 @@ def test_model_names_are_the_ones_the_app_loads():
         assert values, f"{pattern} not found in {path}"
         return values
 
-    assert constant("aura/voice/llm_engine.py", r'^LLM_MODEL_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_FILE")}
+    assert constant("aura/llm/engine.py", r'^LLM_MODEL_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_FILE")}
     assert setting("LLM_MODEL_URL").endswith("/" + setting("LLM_MODEL_FILE"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_SHA256"))
-    assert constant("aura/voice/whisper_engine.py", r'^MODEL_NAME\s*=\s*"([^"]+)"') == {setting("WHISPER_MODEL")}
-    assert constant("aura/voice/wake_word.py", r'^MODEL_FILE\s*=\s*"([^"]+)"') == {setting("WAKE_WORD_MODEL_FILE")}
+    assert constant("aura/speech/whisper_engine.py", r'^MODEL_NAME\s*=\s*"([^"]+)"') == {setting("WHISPER_MODEL")}
+    assert constant("aura/speech/wake_word.py", r'^MODEL_FILE\s*=\s*"([^"]+)"') == {setting("WAKE_WORD_MODEL_FILE")}
     assert re.fullmatch(r"https://github\.com/livekit/livekit-wakeword/releases/download/v[0-9.]+/"
                         + re.escape(setting("WAKE_WORD_MODEL_FILE")), setting("WAKE_WORD_MODEL_URL"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("WAKE_WORD_MODEL_SHA256"))
-    for path in ("rag/cpu_faiss_auto_ingest.py", "rag/rag_client.py"):
+    for path in ("aura/rag/cpu_faiss_auto_ingest.py", "aura/rag/rag_client.py"):
         assert constant(path, r'''SentenceTransformer\(\s*['"]([^'"]+)['"]|self\.model_name\s*=\s*['"]([^'"]+)['"]''') \
             <= {(setting("EMBEDDING_MODEL"), ""), ("", setting("EMBEDDING_MODEL"))}, path
 

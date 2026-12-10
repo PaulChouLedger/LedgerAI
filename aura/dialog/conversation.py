@@ -1,5 +1,5 @@
 """
-voice.conversation -- What happens to each thing the user says.
+dialog.conversation -- What happens to each thing the user says.
 
 A transcript from the listener is either a voice command (shut down, sleep,
 be quiet), which is answered here, or anything else, which goes to the LLM;
@@ -21,7 +21,7 @@ from typing import Callable
 from core.bus import bus
 from core.config import HOUSEHOLD_CONVERSATION_MODE_S
 from core.state import state
-from voice.intents import detect_intent
+from dialog.intents import detect_intent
 
 
 class Conversation:

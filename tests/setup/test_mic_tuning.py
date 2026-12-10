@@ -92,7 +92,7 @@ def test_the_unit_asks_for_the_default_preset(tuner):
     assert tuner.run() == 0
     by_default = tuner.sent()
     (tuner.state / "sent.log").unlink()
-    unit = (REPO / "aura" / "services" / "xvf3800-tuning.service.in").read_text()
+    unit = (REPO / "setup" / "units" / "xvf3800-tuning.service.in").read_text()
     assert "boot/tune_xvf3800.py agc_20_ec\n" in unit
     assert tuner.run("agc_20_ec") == 0
     assert tuner.sent() == by_default

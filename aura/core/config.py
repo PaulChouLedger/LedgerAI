@@ -3,8 +3,8 @@ core.config -- Paths, hardware settings, colour schemes and switches.
 
 Settings shared by more than one module live here. A setting used by one
 module only is a constant at the top of that module (the LLM's in
-voice/llm_engine.py, Whisper's in voice/whisper_engine.py, the listener's
-speech thresholds in voice/listener.py).
+llm/engine.py, Whisper's in speech/whisper_engine.py, the listener's
+speech thresholds in speech/listener.py).
 """
 
 from __future__ import annotations
@@ -224,7 +224,7 @@ EMBEDDING_MATCH_THRESHOLD = 0.45
 # ---------------------------------------------------------------------------
 # Household engagement is off for the MVP, which only speaks when spoken to
 # and answers from the user's documents. True makes aura.py start it again.
-HOUSEHOLD_SERVICE_ENABLED = False   # services/household.py — speaker ID greetings, new-voice enrollment
+HOUSEHOLD_SERVICE_ENABLED = False   # dialog/household.py — speaker ID greetings, new-voice enrollment
 # Voice enrollment at boot is off too. With it off the boot loads Whisper and
 # the LLM behind the boot screen and the app starts listening; it does not ask
 # who is there, record a voice, or ask questions while the models load. True brings

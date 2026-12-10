@@ -1,5 +1,5 @@
 """
-voice.intents -- Local intent detection for voice commands.
+dialog.intents -- Local intent detection for voice commands.
 
 Intercepts transcript text BEFORE it reaches the LLM.  Returns an
 intent tag if matched, or None to let the text pass through normally.

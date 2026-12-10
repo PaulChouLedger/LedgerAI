@@ -35,7 +35,7 @@ CTRL_UUID         = "E7810A71-73AE-499D-8C15-FAA9AEF0C3F3"
 DATA_UUID         = "E7810A71-73AE-499D-8C15-FAA9AEF0C3F4"
 LOCAL_NAME        = "Aura Puck"
 
-RAG_INPUT_DIR = Path(__file__).resolve().parent.parent / "data" / "input"
+RAG_INPUT_DIR = Path(__file__).resolve().parents[2] / "data" / "input"
 PID_FILE      = Path("/tmp/aura_ble.pid")
 LOG_FILE      = Path("/tmp/ble.log")
 

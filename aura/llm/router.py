@@ -1,5 +1,5 @@
 """
-voice.router -- Picks the emotional style TTS uses for a reply.
+llm.router -- Picks the emotional style TTS uses for a reply.
 """
 
 from __future__ import annotations

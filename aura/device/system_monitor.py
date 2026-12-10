@@ -1,5 +1,5 @@
 """
-services.system_monitor -- Background system metrics daemon.
+device.system_monitor -- Background system metrics daemon.
 
 Polls Jetson hardware sensors every 10 seconds and emits bus events
 for live GUI updates (alerts, gauges, service health).
@@ -8,7 +8,7 @@ All hardware reads are wrapped in try/except so this never crashes,
 even on non-Jetson dev machines.
 
 "Service health" is whether the in-process Whisper and LLM engines have
-loaded (services/health.py).
+loaded (device/health.py).
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import glob
 import threading
 
 from core.bus import bus
-from services.health import check_service
+from device.health import check_service
 
 # ── Severity constants (match alerts.py) ─────────────────────
 _SEV_INFO = 0

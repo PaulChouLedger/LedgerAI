@@ -1,5 +1,5 @@
 """
-voice.alsa_mic -- Direct ALSA mic capture for the ReSpeaker XVF3800.
+speech.alsa_mic -- Direct ALSA mic capture for the ReSpeaker XVF3800.
 
 PortAudio/sounddevice cannot see the ReSpeaker as an input device on Jetson,
 so we use alsaaudio to talk to ALSA directly.  This module provides a thin

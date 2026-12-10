@@ -23,7 +23,7 @@ WorkingDirectory=@AURA_REPO_DIR@
 Environment="HOME=@AURA_HOME@"
 Environment="PATH=@AURA_VENV_DIR@/bin:/usr/local/bin:/usr/bin:/bin"
 
-ExecStart=@AURA_VENV_DIR@/bin/python3 -u @AURA_REPO_DIR@/aura/services/ingest_watcher.py
+ExecStart=@AURA_VENV_DIR@/bin/python3 -u @AURA_REPO_DIR@/aura/rag/ingest_watcher.py
 
 # Resource caps so embedding bursts can't starve aura.py (voice listener,
 # Whisper, LLM) or wedge WiFi. On Jetson Orin NX (8 cores), cap to 2 cores

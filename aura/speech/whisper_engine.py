@@ -1,5 +1,5 @@
 """
-voice.whisper_engine -- In-process faster-whisper for zero-overhead STT.
+speech.whisper_engine -- In-process faster-whisper for zero-overhead STT.
 
 Replaces the HTTP call to the Whisper Flask service.  Passes numpy arrays
 directly — no WAV encoding, no HTTP, no temp files.

@@ -1,11 +1,11 @@
 """
-services.memlog -- Lightweight memory profiler for Aura.
+core.memlog -- Lightweight memory profiler for Aura.
 
 Logs process RSS, GPU memory, and system-wide RAM at key milestones.
 Designed for Jetson (unified memory) — reads from /proc and tegrastats.
 
 Usage:
-    from services.memlog import memlog
+    from core.memlog import memlog
     memlog("boot start")          # logs a checkpoint
     memlog("tts loaded")          # another checkpoint
     memlog.summary()              # prints a table of all checkpoints

@@ -1,4 +1,4 @@
-"""What the LLM is given for each question (aura/voice/llm_engine.py).
+"""What the LLM is given for each question (aura/llm/engine.py).
 
 The engine is run for real up to the model: the stand-ins are the model, which
 notes the messages it is given and replies with fixed words, and the document
@@ -58,8 +58,8 @@ class Search:
 @pytest.fixture
 def engine_module(monkeypatch):
     monkeypatch.syspath_prepend(str(REPO / "aura"))
-    monkeypatch.delitem(sys.modules, "voice.llm_engine", raising=False)
-    return importlib.import_module("voice.llm_engine")
+    monkeypatch.delitem(sys.modules, "llm.engine", raising=False)
+    return importlib.import_module("llm.engine")
 
 
 def ask(module, question, found, history=()):

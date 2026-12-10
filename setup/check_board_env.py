@@ -205,7 +205,7 @@ def check_wake_word_runs(report, path, repo_root):
     sys.path.insert(0, str(repo_root / "aura"))
     try:
         import numpy
-        from voice.wake_word import WakeWord
+        from speech.wake_word import WakeWord
         with contextlib.redirect_stdout(io.StringIO()):
             woke = WakeWord(path).heard(numpy.zeros(16000, numpy.float32))
     except Exception as error:

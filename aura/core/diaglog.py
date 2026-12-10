@@ -1,5 +1,5 @@
 """
-services.diaglog -- Simple diagnostic text log of what Aura hears and says.
+core.diaglog -- Simple diagnostic text log of what Aura hears and says.
 
 Appends timestamped entries to /tmp/aura_diag_<date>.log, one file per day.
 /tmp is cleared at reboot; nothing else removes old files.

@@ -6,10 +6,13 @@ only show up as a crash on the board. These tests read the source instead:
 
 - every `from <app module> import name` finds `name` in that module;
 - every `config.NAME` is assigned in core/config.py;
-- every `state.name` is a setting, property or method of core/state.py.
+- every `state.name` is a setting, property or method of core/state.py;
+- the code outside aura/ that imports the app (the simulation, the audio
+  generators, the board check) imports only modules that exist.
 """
 
 import ast
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +21,10 @@ REPO = Path(__file__).resolve().parents[2]
 AURA = REPO / "aura"
 APP_FILES = sorted(p for p in AURA.rglob("*.py") if "__pycache__" not in p.parts)
 APP_PACKAGES = {p.name for p in AURA.iterdir() if (p / "__init__.py").exists()}
+USERS_OF_THE_APP = sorted(p for folder in ("tools", "setup") for p in (REPO / folder).rglob("*.py")
+                          if "__pycache__" not in p.parts)
+# Not in the board check's lists: it comes with faster-whisper, and only the board check imports it.
+COMES_WITH_ANOTHER_PACKAGE = {"huggingface_hub"}
 
 
 def tree_of(path: Path) -> ast.Module:
@@ -25,7 +32,7 @@ def tree_of(path: Path) -> ast.Module:
 
 
 def module_file(module: str) -> Path | None:
-    """The file behind an app module name such as `voice.speaker`, or None."""
+    """The file behind an app module name such as `speech.speaker`, or None."""
     base = AURA.joinpath(*module.split("."))
     if base.with_suffix(".py").exists():
         return base.with_suffix(".py")
@@ -95,6 +102,37 @@ def missing_imports(path: Path) -> list[str]:
     return problems
 
 
+def installed_on_the_board() -> set[str]:
+    """Top-level names of the third-party modules the board check looks for."""
+    tables = [ast.literal_eval(node.value) for node in tree_of(REPO / "setup" / "check_board_env.py").body
+              if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+              and node.targets[0].id in ("REQUIRED_IMPORTS", "OPTIONAL_IMPORTS")]
+    assert len(tables) == 2
+    return {name.split(".")[0] for table in tables for name in table}
+
+
+def unknown_imports(path: Path) -> list[str]:
+    """Modules a file imports that are not Python's, the app's, next to the file, or installed on the board.
+
+    An app module that was moved or renamed is one of these: outside aura/
+    nothing else says that `voice.speaker` was meant to be part of the app.
+    """
+    known = set(sys.stdlib_module_names) | APP_PACKAGES | installed_on_the_board() | COMES_WITH_ANOTHER_PACKAGE
+    unknown = set()
+    for node in ast.walk(tree_of(path)):
+        if isinstance(node, ast.ImportFrom) and not node.level:
+            modules = [node.module]
+        elif isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        else:
+            continue
+        for module in modules:
+            top = module.split(".")[0]
+            if top not in known and not (path.parent / f"{top}.py").exists():
+                unknown.add(top)
+    return sorted(unknown)
+
+
 def names_bound_to(tree: ast.Module, module: str, name: str) -> set[str]:
     """Local names under which a file imports `name` from `module`."""
     bound = set()
@@ -141,6 +179,17 @@ def test_imports_between_app_modules_exist(path):
     assert missing_imports(path) == []
 
 
+@pytest.mark.parametrize("path", USERS_OF_THE_APP, ids=relative)
+def test_code_outside_the_app_imports_only_what_exists(path):
+    assert missing_imports(path) == []
+    assert unknown_imports(path) == []
+
+
+def test_the_code_outside_the_app_that_uses_it_is_found():
+    assert {"tools/simulate/simulate.py", "tools/prebake_voicelines.py", "setup/check_board_env.py"} \
+        <= {relative(path) for path in USERS_OF_THE_APP}
+
+
 @pytest.mark.parametrize("path", APP_FILES, ids=relative)
 def test_config_names_exist(path):
     tree = tree_of(path)
@@ -165,7 +214,7 @@ def test_a_missing_name_is_reported(tmp_path, monkeypatch):
     """The checks above see a removed name, a removed module and a removed setting."""
     source = (
         "from core.config import NO_SUCH_SETTING\n"
-        "from services.no_such_module import start\n"
+        "from device.no_such_module import start\n"
         "from core import config\n"
         "from core.state import state as _st\n"
         "print(config.NO_SUCH_SETTING, _st.no_such_member, _st.playing)\n"
@@ -174,10 +223,25 @@ def test_a_missing_name_is_reported(tmp_path, monkeypatch):
     path.write_text(source)
     assert missing_imports(path) == [
         "core.config has no NO_SUCH_SETTING",
-        "no module services.no_such_module",
+        "no module device.no_such_module",
     ]
     tree = tree_of(path)
     config_reads = attributes_read_from(tree, names_bound_to(tree, "core", "config"))
     assert [attr for _, attr in config_reads] == ["NO_SUCH_SETTING"]
     state_reads = attributes_read_from(tree, names_bound_to(tree, "core.state", "state"))
     assert [attr for _, attr in state_reads if attr not in state_members()] == ["no_such_member"]
+
+
+def test_a_module_that_is_nowhere_is_reported(tmp_path):
+    """Outside aura/, the name of an app package that no longer exists is just an unknown module."""
+    (tmp_path / "helper.py").write_text("")
+    path = tmp_path / "tool.py"
+    path.write_text(
+        "import os, numpy\n"
+        "import helper\n"
+        "from speech.speaker import Speaker\n"
+        "from voice.speaker import Speaker\n"
+        "def later():\n"
+        "    import services.upload\n"
+    )
+    assert unknown_imports(path) == ["services", "voice"]

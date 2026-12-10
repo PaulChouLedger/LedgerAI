@@ -73,8 +73,8 @@ def test_switch_is_off_for_the_mvp(flag):
 
 @pytest.mark.parametrize("module", REMOVED_SERVICES)
 def test_removed_service_is_not_started(module):
-    assert not (REPO / "aura" / "services" / f"{module}.py").exists()
-    assert f"services.{module}" not in (REPO / "aura" / "aura.py").read_text()
+    assert not list((REPO / "aura").rglob(f"{module}.py"))
+    assert f".{module} import" not in (REPO / "aura" / "aura.py").read_text()
 
 
 def test_guard_detection_sees_an_unguarded_call():

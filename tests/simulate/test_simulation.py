@@ -4,7 +4,7 @@ The simulation runs the app's voice pipeline with real models, which these
 tests do not have. What they run for real is the simulation's own parts:
 
 - the stand-in microphone (room.py), read through the app's own microphone
-  code (aura/voice/alsa_mic.py);
+  code (aura/speech/alsa_mic.py);
 - the stand-in loudspeaker (bin/aplay), run as the app's speaker runs it;
 - the user's audio (user.py), with a tone in place of the `say` voice;
 - the report (simulate.py), from a made-up record of one question;
@@ -46,7 +46,7 @@ def sim(monkeypatch):
     """The simulation's modules and the app's microphone module, freshly imported."""
     monkeypatch.syspath_prepend(str(SIMULATE))
     monkeypatch.syspath_prepend(str(REPO / "aura"))
-    for name in ("room", "user", "simulate", "alsaaudio", "voice.alsa_mic"):
+    for name in ("room", "user", "simulate", "alsaaudio", "speech.alsa_mic"):
         monkeypatch.delitem(sys.modules, name, raising=False)
 
     class Sim:
@@ -58,7 +58,7 @@ def sim(monkeypatch):
             """The app's microphone, opened on `room` the way the listener opens it."""
             self.room.install(room)
             monkeypatch.setitem(sys.modules, "alsaaudio", sys.modules["alsaaudio"])   # removed after the test
-            from voice.alsa_mic import AlsaMic
+            from speech.alsa_mic import AlsaMic
             return AlsaMic(device="simulated", rate=16000, period_size=512)
 
     return Sim()
@@ -201,7 +201,7 @@ def test_an_option_the_stand_in_does_not_know_is_an_error(tmp_path):
 
 def test_the_apps_speaker_runs_aplay_only_with_options_the_stand_in_knows():
     known = set(re.search(r"OPTIONS_WITH_VALUE = \((.*)\)", APLAY.read_text()).group(1).replace('"', "").split(", "))
-    commands = [node for node in ast.walk(ast.parse((REPO / "aura" / "voice" / "speaker.py").read_text()))
+    commands = [node for node in ast.walk(ast.parse((REPO / "aura" / "speech" / "speaker.py").read_text()))
                 if isinstance(node, ast.List) and node.elts
                 and isinstance(node.elts[0], ast.Constant) and node.elts[0].value == "aplay"]
     assert len(commands) == 2, "the speaker plays a file in one place and pipes speech in another"
@@ -395,13 +395,13 @@ def test_the_example_scenario_asks_for_files_it_has(sim):
 # What simulate.py replaces or reads inside the app, beyond the names it imports.
 REACHED_INTO = {
     "aura/core/config.py": ["DATA_DIR", "SETTINGS_FILE"],
-    "aura/voice/listener.py": ["_find_alsa_card"],
-    "aura/voice/whisper_engine.py": ["DEVICE", "WhisperEngine.transcribe", "WhisperEngine.load", "whisper_engine"],
-    "aura/voice/wake_word.py": ["WakeWord._score", "MODELS_DIR"],
-    "aura/voice/llm_engine.py": ["LLMEngine.load", "llm_engine"],
-    "aura/voice/speaker.py": ["warm_local_tts_background", "_local_tts_ready", "_piper_voice"],
-    "rag/rag_client.py": ["RAGClient.search"],
-    "rag/cpu_faiss_auto_ingest.py": ["CPUFAISSAutoIngest.scan_and_process"],
+    "aura/speech/listener.py": ["_find_alsa_card"],
+    "aura/speech/whisper_engine.py": ["DEVICE", "WhisperEngine.transcribe", "WhisperEngine.load", "whisper_engine"],
+    "aura/speech/wake_word.py": ["WakeWord._score", "MODELS_DIR"],
+    "aura/llm/engine.py": ["LLMEngine.load", "llm_engine"],
+    "aura/speech/speaker.py": ["warm_local_tts_background", "_local_tts_ready", "_piper_voice"],
+    "aura/rag/rag_client.py": ["RAGClient.search"],
+    "aura/rag/cpu_faiss_auto_ingest.py": ["CPUFAISSAutoIngest.scan_and_process"],
 }
 
 
@@ -421,22 +421,21 @@ def names_defined(path: Path) -> set[str]:
     return names
 
 
+APP_PACKAGES = sorted(path.name for path in (REPO / "aura").iterdir() if (path / "__init__.py").exists())
+
+
 def app_module(name: str) -> Path | None:
-    for root in (REPO / "aura", REPO):
-        path = root.joinpath(*name.split(".")).with_suffix(".py")
-        if path.exists():
-            return path
-    return None
+    path = (REPO / "aura").joinpath(*name.split(".")).with_suffix(".py")
+    return path if path.exists() else None
 
 
 def test_everything_the_simulation_imports_from_the_app_exists():
     checked = 0
     for node in ast.walk(ast.parse((SIMULATE / "simulate.py").read_text())):
-        if isinstance(node, ast.ImportFrom) and node.module.split(".")[0] in ("core", "voice", "rag"):
-            package = REPO / "aura" / node.module if node.module in ("core", "voice") else None
+        if isinstance(node, ast.ImportFrom) and node.module.split(".")[0] in APP_PACKAGES:
             for alias in node.names:
-                if package:                               # from voice import listener
-                    assert (package / f"{alias.name}.py").exists(), f"{node.module}.{alias.name}"
+                if node.module in APP_PACKAGES:           # from speech import listener
+                    assert (REPO / "aura" / node.module / f"{alias.name}.py").exists(), f"{node.module}.{alias.name}"
                 else:
                     path = app_module(node.module)
                     assert path and alias.name in names_defined(path), f"{node.module}.{alias.name}"

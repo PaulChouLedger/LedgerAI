@@ -1,5 +1,5 @@
 """
-voice.listener -- Mic capture → VAD → Whisper transcription.
+speech.listener -- Mic capture → VAD → Whisper transcription.
 
 Runs on a daemon thread.  Communicates via bus events:
     emits:  "transcript.ready"  text=str
@@ -27,15 +27,15 @@ import torch
 from scipy.fft import rfft, rfftfreq
 from scipy.signal import butter, sosfilt
 
-from services.diaglog import heard as _diag_heard, rejected as _diag_rejected
+from core.diaglog import heard as _diag_heard, rejected as _diag_rejected
 
 from core.bus import bus
 from core.config import (
     SAMPLE_RATE, MIC_GAIN,
 )
 from core.state import state
-from services.memlog import memlog
-from voice.wake_word import WakeWord
+from core.memlog import memlog
+from speech.wake_word import WakeWord
 
 # ---------------------------------------------------------------------------
 # Config
@@ -239,13 +239,13 @@ def _find_alsa_card(name_fragment: str = "Array", max_retries: int = 10) -> Opti
 
 
 # ---------------------------------------------------------------------------
-# Whisper — in-process (voice/whisper_engine.py)
+# Whisper — in-process (speech/whisper_engine.py)
 # ---------------------------------------------------------------------------
 
 def _get_whisper_engine():
     """Lazy import to avoid circular deps during boot."""
     try:
-        from voice.whisper_engine import whisper_engine
+        from speech.whisper_engine import whisper_engine
         return whisper_engine
     except Exception:
         return None
@@ -388,7 +388,7 @@ class Listener:
         if mic_dev is None:
             print("[listener] No reSpeaker mic found — cannot listen")
             return
-        from voice.alsa_mic import AlsaMic
+        from speech.alsa_mic import AlsaMic
         stream = None
         for _attempt in range(15):
             try:

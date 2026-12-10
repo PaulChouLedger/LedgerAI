@@ -1,5 +1,5 @@
 """
-voice.wake_word -- hears the wake phrase in the microphone's audio.
+speech.wake_word -- hears the wake phrase in the microphone's audio.
 
 Runs one LiveKit WakeWord model (https://github.com/livekit/livekit-wakeword,
 Apache-2.0) with onnxruntime on the CPU. LiveKit's own Python package needs

@@ -1,7 +1,7 @@
 """
-voice.llm_client -- Turns the LLM's token stream into sentences for the speaker.
+llm.client -- Turns the LLM's token stream into sentences for the speaker.
 
-Runs the in-process engine (voice/llm_engine.py), splits its sentence-tagged
+Runs the in-process engine (llm/engine.py), splits its sentence-tagged
 token stream and emits one bus event per sentence. Keeps a short history of
 turns so the model sees the recent conversation.
 
@@ -14,9 +14,9 @@ import re
 import threading
 
 from core.bus import bus
-from voice.router import choose_style
+from llm.router import choose_style
 
-# Text cleaner (subset of voice/speaker.py's _CLEAN_RE — keep in sync)
+# Text cleaner (subset of speech/speaker.py's _CLEAN_RE — keep in sync)
 _CLEAN_RE = [
     (re.compile(r"^#{1,6}\s+", re.M), ""),
     (re.compile(r"\*\*([^*]+)\*\*"), r"\1"),
@@ -93,7 +93,7 @@ class LLMClient:
     def _get_llm_engine(self):
         """Lazy import to avoid circular deps during boot."""
         try:
-            from voice.llm_engine import llm_engine
+            from llm.engine import llm_engine
             return llm_engine
         except Exception:
             return None

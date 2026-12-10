@@ -23,8 +23,8 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 APP_MODULES = ("boot.orchestrator", "boot.voice_capture", "boot.prompts", "boot.enrollment", "core.bus",
-               "core.state", "services.health", "voice.whisper_engine", "voice.llm_engine", "voice.speaker",
-               "voice.voicelines", "voice.listener")
+               "core.state", "device.health", "speech.whisper_engine", "llm.engine", "speech.speaker",
+               "speech.voicelines", "speech.listener")
 
 
 class Engine:
@@ -81,12 +81,12 @@ class Boot:
             return types.SimpleNamespace(is_first_boot=lambda: not profiles)
 
         stand_ins = {
-            "voice.whisper_engine": types.SimpleNamespace(whisper_engine=self.whisper),
-            "voice.llm_engine": types.SimpleNamespace(llm_engine=self.llm),
-            "voice.speaker": types.SimpleNamespace(
+            "speech.whisper_engine": types.SimpleNamespace(whisper_engine=self.whisper),
+            "llm.engine": types.SimpleNamespace(llm_engine=self.llm),
+            "speech.speaker": types.SimpleNamespace(
                 warm_local_tts_background=lambda: None, _local_tts_ready=ready,
                 _get_piper=lambda: object(), _synth_to_file=lambda text, style, path: 1.0),
-            "voice.voicelines": types.SimpleNamespace(
+            "speech.voicelines": types.SimpleNamespace(
                 random_voiceline=lambda category: (f"/x/{category}.wav", "Hi.", "warm"),
                 category_size=lambda category: 1),
             "boot.enrollment": types.SimpleNamespace(VoiceEnrollment=voice_enrollment),

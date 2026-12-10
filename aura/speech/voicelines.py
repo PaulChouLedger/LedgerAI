@@ -1,5 +1,5 @@
 """
-voice.voicelines -- Random pre-baked voiceline lookup.
+speech.voicelines -- Random pre-baked voiceline lookup.
 
 Pre-bake script (tools/prebake_voicelines.py) generates thousands of
 unique LLM-written, Piper-synthesised opening lines per category and

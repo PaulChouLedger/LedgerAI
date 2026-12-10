@@ -116,8 +116,8 @@ class Probes:
         """Listen to the app's events and time its wake word, Whisper and document search."""
         from core.bus import bus
         from rag.rag_client import RAGClient
-        from voice.wake_word import WakeWord
-        from voice.whisper_engine import whisper_engine
+        from speech.wake_word import WakeWord
+        from speech.whisper_engine import whisper_engine
 
         for name in EVENTS:
             bus.on(name, functools.partial(self._event, name))
@@ -143,7 +143,7 @@ def timed(function, note):
 
 def prepare(data_dir: Path, played_dir: Path) -> Room:
     """Put the stand-ins in place. Runs before any of the app is imported."""
-    sys.path[:0] = [str(REPO / "aura"), str(REPO)]
+    sys.path.insert(0, str(REPO / "aura"))
     from core import config
     config.DATA_DIR = data_dir
     config.SETTINGS_FILE = data_dir / "app_settings.json"
@@ -153,7 +153,7 @@ def prepare(data_dir: Path, played_dir: Path) -> Room:
 
     room = Room()
     install(room)
-    from voice import listener, whisper_engine
+    from speech import listener, whisper_engine
     listener._find_alsa_card = lambda *_args, **_kw: "simulated"
     whisper_engine.DEVICE = "cpu"
     return room
@@ -162,7 +162,7 @@ def prepare(data_dir: Path, played_dir: Path) -> Room:
 def wake_phrase() -> str:
     """The phrase the app's wake word model listens for, read from the model."""
     import onnxruntime
-    from voice.wake_word import MODEL_FILE, MODELS_DIR
+    from speech.wake_word import MODEL_FILE, MODELS_DIR
     model = onnxruntime.InferenceSession(str(MODELS_DIR / MODEL_FILE), providers=["CPUExecutionProvider"])
     return model.get_modelmeta().custom_metadata_map["wake_word"]
 
@@ -377,9 +377,9 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, tell) -> 
          f"loaded in {report['documents']['embedding_model_s']} s)")
 
     # The models, in the order the boot loads them.
-    from voice import speaker as speaker_module
-    from voice.llm_engine import llm_engine
-    from voice.whisper_engine import whisper_engine
+    from speech import speaker as speaker_module
+    from llm.engine import llm_engine
+    from speech.whisper_engine import whisper_engine
     report["models"] = {}
     def load_voice() -> bool:
         speaker_module.warm_local_tts_background()
@@ -394,11 +394,11 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, tell) -> 
     tell("Models: " + ", ".join(f"{name} loaded in {took} s" for name, took in report["models"].items()))
 
     # The app, wired as aura.py wires it.
-    from voice.conversation import Conversation
-    from voice.listener import Listener
-    from voice.llm_client import LLMClient
-    from voice.speaker import Speaker
-    from voice.wake_word import THRESHOLD
+    from dialog.conversation import Conversation
+    from speech.listener import Listener
+    from llm.client import LLMClient
+    from speech.speaker import Speaker
+    from speech.wake_word import THRESHOLD
     llm_client, listener, speaker = LLMClient(), Listener(), Speaker()
     Conversation(speaker, llm_client, is_sleeping=lambda: False)
     speaker.start()

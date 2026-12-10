@@ -31,7 +31,7 @@ os.environ.setdefault("DISPLAY", ":0")
 from core.bus import bus          # noqa: E402
 from core.state import state      # noqa: E402
 from core import config           # noqa: E402
-from services.memlog import memlog  # noqa: E402
+from core.memlog import memlog  # noqa: E402
 
 
 def main() -> int:
@@ -78,16 +78,16 @@ def main() -> int:
         print(f"[aura] complications: {[c.name for c in registry.get_all()]}")
 
         # Voice pipeline
-        from voice.listener import Listener
-        from voice.speaker import Speaker
-        from voice.llm_client import LLMClient
+        from speech.listener import Listener
+        from speech.speaker import Speaker
+        from llm.client import LLMClient
 
         llm_client = LLMClient()
         listener = Listener()
         speaker = Speaker()
 
         # Wire: transcript → voice command or LLM → speaker
-        from voice.conversation import Conversation
+        from dialog.conversation import Conversation
         Conversation(speaker, llm_client, is_sleeping=lambda: window._sleeping)
 
         # Wire: speaking state → GUI
@@ -110,7 +110,7 @@ def main() -> int:
         # switched in core/config.py. The reference is stored only when it
         # starts, so _quit() stops it only if it is running.
         if config.HOUSEHOLD_SERVICE_ENABLED:
-            from services.household import HouseholdEngagement
+            from dialog.household import HouseholdEngagement
             _enrollment = getattr(orchestrator, '_enrollment', None)
             if _enrollment is None:
                 # Fallback: create enrollment instance
@@ -126,13 +126,13 @@ def main() -> int:
         # The voice app runs without it, so a failure here is reported and
         # start-up carries on.
         try:
-            from services.upload import start as _start_upload
+            from device.upload import start as _start_upload
             _start_upload()
         except Exception as exc:
             print(f"[aura] upload page NOT started: {exc}")
 
         # Start system monitor (hardware metrics → bus events for GUI)
-        from services.system_monitor import SystemMonitor
+        from device.system_monitor import SystemMonitor
         sysmon = SystemMonitor()
         sysmon.start()
 
@@ -169,7 +169,7 @@ def main() -> int:
             played = False
             if not is_first:
                 try:
-                    from voice.voicelines import random_voiceline
+                    from speech.voicelines import random_voiceline
                     cat = ("welcome_returning" if name not in ("User", "friend")
                            else "welcome_guest")
                     picked = random_voiceline(cat)
@@ -181,7 +181,7 @@ def main() -> int:
                 except Exception as e:
                     print(f"[aura] voiceline lookup failed: {e}")
             if not played:
-                from voice.speaker import _synth_to_file
+                from speech.speaker import _synth_to_file
                 if is_first:
                     welcome_text = f"Welcome to AuraVision, {name}. I'm so glad you're here."
                 else:

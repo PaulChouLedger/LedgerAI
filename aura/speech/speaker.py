@@ -1,5 +1,5 @@
 """
-voice.speaker -- TTS queue -> Piper VITS synthesis -> playback.
+speech.speaker -- TTS queue -> Piper VITS synthesis -> playback.
 
 Runs on a daemon thread.  Communicates via bus events:
     listens: "llm.sentence"   text=str
@@ -39,8 +39,8 @@ from core.config import (
     PIPER_NOISE_SCALE, PIPER_NOISE_W,
 )
 from core.state import state
-from services.diaglog import said as _diag_said
-from services.memlog import memlog
+from core.diaglog import said as _diag_said
+from core.memlog import memlog
 
 # ---------------------------------------------------------------------------
 # Piper TTS (VITS-based ONNX, replaces XTTS v2)

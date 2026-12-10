@@ -43,7 +43,7 @@ data/qa_logs/
 data/voice_profiles/
 data/app_settings.json
 
-# Each device's password for the upload page (aura/services/upload.py).
+# Each device's password for the upload page (aura/device/upload.py).
 data/upload_password.txt
 # Each device's certificate and private key for the upload page.
 data/upload_cert.pem

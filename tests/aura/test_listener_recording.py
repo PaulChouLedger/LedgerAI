@@ -1,6 +1,6 @@
 """What goes into a recording: the whole command, and next to nothing from before the wake phrase.
 
-These tests run the listener's real loop (aura/voice/listener.py) on scripted
+These tests run the listener's real loop (aura/speech/listener.py) on scripted
 microphone frames. The stand-ins are the microphone, the speech detector
 (loud frame = speech), the wake word (it is told at which frame to wake),
 Whisper (it keeps what it is handed) and the clock (it advances with the
@@ -34,11 +34,11 @@ def listener_module(monkeypatch):
     sys.modules["scipy.fft"].rfftfreq = np.fft.rfftfreq
     sys.modules["scipy.signal"].butter = lambda *args, **kwargs: None
     sys.modules["scipy.signal"].sosfilt = lambda sos, audio: audio
-    for name in ("voice.listener", "voice.wake_word"):
+    for name in ("speech.listener", "speech.wake_word"):
         monkeypatch.delitem(sys.modules, name, raising=False)
-    module = importlib.import_module("voice.listener")
+    module = importlib.import_module("speech.listener")
     yield module
-    for name in ("voice.listener", "voice.wake_word"):
+    for name in ("speech.listener", "speech.wake_word"):
         sys.modules.pop(name, None)
 
 
@@ -117,7 +117,7 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
         return "", 0.0, 0.0
 
     app_state = types.SimpleNamespace(wake_word_enabled=wake_word_on, playing=False, conversation_mode_until=0.0)
-    monkeypatch.setitem(sys.modules, "voice.alsa_mic", types.SimpleNamespace(AlsaMic=Microphone))
+    monkeypatch.setitem(sys.modules, "speech.alsa_mic", types.SimpleNamespace(AlsaMic=Microphone))
     monkeypatch.setattr(module, "state", app_state)
     monkeypatch.setattr(module, "time", Clock)
     monkeypatch.setattr(module, "WakeWord", WakeWord)

@@ -1,6 +1,6 @@
 """The upload page is encrypted, needs the device's password, and saves only whole documents.
 
-These tests run the real server (aura/services/upload.py) on this machine, on
+These tests run the real server (aura/device/upload.py) on this machine, on
 a free port and in a temporary folder, and talk to it over HTTPS. The client
 trusts one certificate only, the device's, so every request also checks that
 the server presents it. The certificates are made by the server's own code,
@@ -31,7 +31,7 @@ PASSWORD = "correct-horse-battery"
 @pytest.fixture
 def upload(monkeypatch):
     monkeypatch.syspath_prepend(str(REPO / "aura"))
-    from services import upload as module
+    from device import upload as module
 
     monkeypatch.setattr(module, "FAILED_LOGIN_DELAY_S", 0.0)
     return module
@@ -49,7 +49,7 @@ def new_certificate(folder: Path) -> Path:
     """A certificate and key made by the app's code; returns the certificate's path."""
     sys.path.insert(0, str(REPO / "aura"))
     try:
-        from services import upload as module
+        from device import upload as module
         module.create_certificate(folder / "upload_cert.pem", folder / "upload_key.pem")
     finally:
         sys.path.remove(str(REPO / "aura"))
@@ -582,7 +582,7 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
 # --- what must stay true in the source ---------------------------------------------
 
 def test_the_page_the_server_and_the_ingest_agree_on_file_types(upload):
-    ingest = (REPO / "rag" / "cpu_faiss_auto_ingest.py").read_text()
+    ingest = (REPO / "aura" / "rag" / "cpu_faiss_auto_ingest.py").read_text()
     lists = re.findall(r"supported_extensions = (\[[^\]]+\])", ingest)
     assert lists
     for found in lists:

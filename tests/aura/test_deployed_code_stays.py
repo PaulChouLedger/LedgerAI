@@ -39,7 +39,7 @@ def git_commands_in(source: str) -> list[str]:
 
 def test_device_code_never_runs_git():
     found = {}
-    for folder in ("aura", "rag", "boot"):
+    for folder in ("aura", "boot"):
         for path in sorted((REPO / folder).rglob("*.py")):
             commands = git_commands_in(path.read_text())
             if commands:

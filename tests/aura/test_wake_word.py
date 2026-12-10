@@ -1,6 +1,6 @@
 """The wake word: how the app feeds its model, and that there is one engine and no way round it.
 
-aura/voice/wake_word.py is run here for real, with numpy, against a stand-in
+aura/speech/wake_word.py is run here for real, with numpy, against a stand-in
 for onnxruntime whose "model" is simple enough to predict: the score of a
 frame is the frame's first sample, and its memory counts the frames it has
 seen. What the real model makes of real speech is not tested here; the board's
@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-LISTENER = REPO / "aura" / "voice" / "listener.py"
+LISTENER = REPO / "aura" / "speech" / "listener.py"
 LISTENER_FRAME = 512        # samples the listener reads from the microphone at a time
 
 
@@ -67,12 +67,12 @@ def wake_word(monkeypatch, tmp_path):
     """The app's module, loaded with the stand-in for onnxruntime, and a model file that exists."""
     monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(InferenceSession=StandInSession))
     monkeypatch.syspath_prepend(str(REPO / "aura"))
-    monkeypatch.delitem(sys.modules, "voice.wake_word", raising=False)
-    module = importlib.import_module("voice.wake_word")      # not the copy another test may have loaded
+    monkeypatch.delitem(sys.modules, "speech.wake_word", raising=False)
+    module = importlib.import_module("speech.wake_word")      # not the copy another test may have loaded
     (tmp_path / "model.onnx").write_bytes(b"stand-in")
     module.TEST_MODEL = tmp_path / "model.onnx"
     yield module
-    sys.modules.pop("voice.wake_word", None)
+    sys.modules.pop("speech.wake_word", None)
 
 
 def feed(detector, audio, piece=LISTENER_FRAME):
@@ -317,7 +317,7 @@ def test_the_wake_word_gets_the_microphone_channel_the_recorder_uses():
 # --- one engine ----------------------------------------------------------------------
 
 def test_openwakeword_is_gone_from_the_code_and_the_install():
-    for folder in ("aura", "rag", "boot", "setup", "ops", "tools"):
+    for folder in ("aura", "boot", "setup", "ops", "tools"):
         for path in (REPO / folder).rglob("*"):
             if path.is_file() and path.suffix in (".py", ".sh", ".txt", ".in", ".conf"):
                 assert not re.search(r"openwakeword|hey_orah", path.read_text(), re.I), path.relative_to(REPO)
@@ -325,6 +325,6 @@ def test_openwakeword_is_gone_from_the_code_and_the_install():
 
 def test_what_was_heard_is_not_matched_against_wake_words_as_text():
     """The model is the only thing that decides the wake phrase was said."""
-    assert not (REPO / "aura" / "voice" / "wake.py").exists()
+    assert not list((REPO / "aura").rglob("wake.py"))
     for path in (REPO / "aura").rglob("*.py"):
         assert not re.search(r"WAKE_WORDS|heard_wake|strip_wake|should_respond", path.read_text()), path

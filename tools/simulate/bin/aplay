@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The simulation's loudspeaker: stands in for ALSA's `aplay`.
 
-The app's speaker (voice/speaker.py) plays sound by running `aplay`, with a
+The app's speaker (speech/speaker.py) plays sound by running `aplay`, with a
 WAV file to play or with raw samples on its input. The simulation puts this
 program first on PATH. It takes the same arguments, takes as long as playing
 the sound would, and keeps what was played, so the simulation can report when

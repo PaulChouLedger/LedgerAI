@@ -1,11 +1,11 @@
 """
 boot.voice_capture -- Lightweight mic capture for the boot phase.
 
-Reads the XVF3800 through ALSA (voice/alsa_mic.py; 2ch, 16kHz, int16).
+Reads the XVF3800 through ALSA (speech/alsa_mic.py; 2ch, 16kHz, int16).
 Uses Silero VAD to detect speech boundaries. Returns raw numpy arrays --
 does NOT call Whisper.
 
-Reuses voice.listener._get_vad() (same lazy-init singleton).
+Reuses speech.listener._get_vad() (same lazy-init singleton).
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ class BootMic:
 
         Returns True if found, False on timeout.
         """
-        from voice.listener import _find_alsa_card
+        from speech.listener import _find_alsa_card
         deadline = time.time() + timeout
         while time.time() < deadline:
             alsa_dev = _find_alsa_card("Array", max_retries=1)
@@ -56,7 +56,7 @@ class BootMic:
                 self._alsa_device = alsa_dev
                 print(f"[boot_mic] XVF3800 found: {alsa_dev}")
                 # Pre-load VAD so first capture doesn't stall
-                from voice.listener import _get_vad
+                from speech.listener import _get_vad
                 _get_vad()
                 return True
             time.sleep(2.0)
@@ -72,11 +72,11 @@ class BootMic:
         if self._stream is not None:
             return True
 
-        from voice.alsa_mic import AlsaMic
+        from speech.alsa_mic import AlsaMic
 
         device = getattr(self, '_alsa_device', None)
         if device is None:
-            from voice.listener import _find_alsa_card
+            from speech.listener import _find_alsa_card
             device = _find_alsa_card("Array", max_retries=3) or "hw:1,0"
 
         for attempt in range(5):
@@ -151,7 +151,7 @@ class BootMic:
             return None
 
         import torch
-        from voice.listener import _get_vad
+        from speech.listener import _get_vad
 
         vad = _get_vad()
         frame_size = int(SAMPLE_RATE * 0.032)

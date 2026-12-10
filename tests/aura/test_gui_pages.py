@@ -236,7 +236,7 @@ def test_nothing_medical_is_left_in_the_app_or_its_documents():
     import re
     assert "Medical" not in page_names()
     files = [REPO / "CLAUDE.md"]
-    for folder in ("aura", "rag", "boot", "setup", "ops", "tools", ".cursor", "assets", "data"):
+    for folder in ("aura", "boot", "setup", "ops", "tools", ".cursor", "assets", "data"):
         files += [path for path in (REPO / folder).rglob("*") if path.is_file()]
     for path in files:
         assert not re.search(r"medic|cardiac", path.name, re.I), path.relative_to(REPO)

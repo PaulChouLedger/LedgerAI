@@ -1,5 +1,5 @@
 """
-services.upload -- password-protected page for sending documents to the puck.
+device.upload -- password-protected page for sending documents to the puck.
 
 A browser on the same network opens https://<puck>:8080, gives the device's
 password and drops files. Each file is saved to data/input/, where the ingest
@@ -57,7 +57,7 @@ CERT_FILE = DATA_DIR / "upload_cert.pem"
 KEY_FILE = DATA_DIR / "upload_key.pem"
 CERT_DAYS = 3650                # how long a new certificate is valid
 
-# The file types the ingest service reads (rag/cpu_faiss_auto_ingest.py).
+# The file types the ingest service reads (rag/cpu_faiss_auto_ingest.py, run by aura-ingest.service).
 # The page shows this list and the size limit below.
 ALLOWED_SUFFIXES = {".pdf", ".txt", ".md", ".docx", ".xlsx", ".xls"}
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024

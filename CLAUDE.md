@@ -71,7 +71,7 @@ A question can also be a recording (`"wav"` in `questions.json`: 16 kHz, one or 
 arecord -D plughw:CARD=Array,DEV=0 -f S16_LE -r 16000 -c 2 -d 8 question.wav
 ```
 
-`tests/simulate/` runs the stand-ins, the report and `setup.sh` without the models, and fails if the app loses a name the simulation replaces or listens to. It cannot show that the simulation still runs end to end; after changing `aura/voice/` or `rag/`, run the example.
+`tests/simulate/` runs the stand-ins, the report and `setup.sh` without the models, and fails if the app loses a name the simulation replaces or listens to. It cannot show that the simulation still runs end to end; after changing `aura/speech/`, `aura/llm/`, `aura/dialog/` or `aura/rag/`, run the example.
 
 ### New board
 
@@ -89,7 +89,7 @@ It needs JetPack 6.1 or 6.2 with the JetPack components (CUDA 12.6) and refuses 
 - `setup/requirements-board.txt`: everything that comes from PyPI;
 - `setup/check_board_env.py`: every third-party module the device code imports, checked after the install and by `--check`.
 
-**A new third-party import in `aura/` or `rag/` has to be added to `check_board_env.py` and to one of the install lists.** The unit files in `aura/services/` are templates (`*.service.in`); the script fills in the account and folders and installs them. As of this writing the script has only been run against the stand-in, never on a real board.
+**A new third-party import in `aura/` has to be added to `check_board_env.py` and to one of the install lists.** The unit files in `setup/units/` are templates (`*.service.in`); the script fills in the account and folders and installs them. As of this writing the script has only been run against the stand-in, never on a real board.
 
 The board counts as up when both systemd units in `JETSON_UNITS` are active (the tuning unit is not one of them). That shows the processes are running, not that the models loaded; the log lines `[whisper_engine] Model loaded` and `[llm_engine] Model loaded` show that.
 
@@ -98,21 +98,22 @@ The board runs the code that `ops/deploy.sh` last copied to it. Nothing on the b
 ## Directory Structure
 
 ```
-aura/                   # Main application (entry point: aura.py)
-  core/                 # bus, state, config
-  voice/                # listener, wake_word, whisper_engine, conversation, intents, llm_engine, llm_client, speaker
+aura/                   # The application (entry point: aura.py, which starts things and wires them together)
+  core/                 # bus, state, config, the GPU lock, memlog and diaglog (the two log helpers)
+  speech/               # in: listener, alsa_mic, wake_word, whisper_engine; out: speaker, voicelines
+  llm/                  # engine (model, prompts, sentence stream), client, router
+  rag/                  # rag_client (search), cpu_faiss_auto_ingest (ingest), ingest_watcher (run by aura-ingest.service)
+  dialog/               # conversation (what happens to each transcript), intents (voice commands), household
   gui/                  # PyQt5 circular GUI, complications, renderer
   boot/                 # orchestrator, enrollment, voice capture
-  services/             # health, system_monitor, upload, memlog, diaglog, ingest_watcher
-  ble_server.py         # On-demand BLE GATT server for AuraConnect file transfers
+  device/               # upload (the upload page), ble_server (Bluetooth transfers), system_monitor, health
 
-rag/                    # RAG client and document ingest (imported by aura.py and the ingest watcher)
 models/                 # The LLM model file; on the board only, never in git
 
 data/                   # Runtime state, settings, voice profiles; almost all of it exists on the board only
 assets/                 # Media: boot prompts, voice samples, thinking fillers, logos
 voices/                 # Voice model files (Piper ONNX)
-setup/                  # install_board.sh (new-board install) and the lists it installs from
+setup/                  # install_board.sh (new-board install), the lists it installs from, and units/ (the systemd unit templates)
 tools/                  # simulate/ runs the voice pipeline on a development machine; generators for the audio in assets/ and data/voicelines/; clone_factory/ copies a finished puck's disk
 boot/                   # start_aura.sh (systemd entry point), tune_xvf3800.py (microphone settings, once per boot)
 tests/                  # ops/, aura/, setup/, simulate/: tests that run on a development machine
@@ -127,41 +128,57 @@ tests/                  # ops/, aura/, setup/, simulate/: tests that run on a de
 | LLM (Qwen2.5-7B Q4_K_M) | **In-process** inside `aura.py` via llama.cpp | — | No HTTP endpoint; called directly from Python |
 | Whisper STT (faster-whisper) | **In-process** inside `aura.py` (GPU, int8) | — | No HTTP endpoint |
 | RAG auto-ingest watcher | `aura-ingest.service` (systemd, independent) | — | Watches `data/input/`, embeds new files into `data/embeddings/faiss_index.bin` |
-| BLE GATT server (`ble_server.py`) | On-demand subprocess from watchface AuraConnect page | — | Receives files from Mac AuraConnect app, drops them in `data/input/` for ingest |
-| Upload page (`services/upload.py`) | Thread inside `aura.py` | 8080 (HTTPS) | Web page for sending documents from a browser on the same network; encrypted, needs the device's password; saves to `data/input/` for ingest |
+| BLE GATT server (`device/ble_server.py`) | On-demand subprocess from watchface AuraConnect page | — | Receives files from Mac AuraConnect app, drops them in `data/input/` for ingest |
+| Upload page (`device/upload.py`) | Thread inside `aura.py` | 8080 (HTTPS) | Web page for sending documents from a browser on the same network; encrypted, needs the device's password; saves to `data/input/` for ingest |
 
 `aura.py` shares the CUDA context across LLM + Whisper (unified memory on Jetson). Nothing on the boot path names an account or a fixed folder. The model file is read from `models/` (`MODELS_DIR` in `core/config.py`), the RAG index and the settings file from the repo's `data/` folder, and `boot/paths.sh` works out the repo folder and the Python environment for the boot script. Everything runs natively — no Docker.
 
 ### Main Application (`aura/`)
 
+`aura/` is one package per part of the device, and `tests/aura/test_structure.py` lists which part may import which; an import outside that list fails the tests:
+
+| Package | May import |
+|---|---|
+| `core` | none of the others |
+| `rag` | none of the others (the ingest watcher runs it in its own process, without the app) |
+| `speech` | `core` |
+| `llm` | `core`, `rag` |
+| `dialog` | `core`, `llm` |
+| `device` | `core`, `speech`, `llm` |
+| `boot` | `core`, `speech`, `llm`, `device` |
+| `gui` | `core`, PyQt5 |
+| `aura.py` | everything; it is the only place the parts are connected, and with `gui` the only code that uses PyQt5 |
+
+Beyond these imports the parts reach each other through the bus (`core/bus.py`). `aura.py` puts `aura/` on the import path, so modules are imported as `speech.listener`, `llm.engine` and so on; code outside `aura/` that imports the app (`tools/`, `setup/check_board_env.py`) does the same.
+
 The entry point is `aura/aura.py`. It orchestrates:
 
-- **`voice/listener.py`** — Continuous audio capture from XVF3800 through ALSA (`voice/alsa_mic.py`), the wake word, Silero VAD, and direct in-process call to Whisper for transcription.
-- **`voice/wake_word.py`** — Hears the wake phrase: runs one LiveKit WakeWord model with onnxruntime on the CPU (see "Wake word" below).
-- **`voice/speaker.py`** — TTS playback using Piper; plays audio via `aplay` (ALSA).
-- **`voice/conversation.py`** — What happens to each transcript: a voice command (shut down, sleep, be quiet) is answered on the spot, anything else goes to the LLM. No Qt; `aura.py` only constructs it.
-- **`voice/llm_client.py`** — Wrapper around the in-process LLM (streaming + non-streaming).
+- **`speech/listener.py`** — Continuous audio capture from XVF3800 through ALSA (`speech/alsa_mic.py`), the wake word, Silero VAD, and direct in-process call to Whisper for transcription.
+- **`speech/wake_word.py`** — Hears the wake phrase: runs one LiveKit WakeWord model with onnxruntime on the CPU (see "Wake word" below).
+- **`speech/speaker.py`** — TTS playback using Piper; plays audio via `aplay` (ALSA).
+- **`dialog/conversation.py`** — What happens to each transcript: a voice command (shut down, sleep, be quiet) is answered on the spot, anything else goes to the LLM. No Qt; `aura.py` only constructs it.
+- **`llm/client.py`** — Wrapper around the in-process LLM (streaming + non-streaming). The log lines of `llm/engine.py` and `llm/client.py` start with `[llm_engine]` and `[llm_client]`.
 - **`core/state.py`** — Global singleton for playback state, settings. Persists to `data/app_settings.json`.
 - **`core/config.py`** — All paths, constants, color schemes. Single source of truth.
 - **`gui/window.py`** — PyQt5 circular GUI with animated states.
 - **`boot/orchestrator.py`** — The boot: loads Whisper and the LLM behind the boot screen, speaks an intro line, and tells `aura.py` when to start listening (`boot.complete`). It can also hold a conversation at boot to recognise a returning user by voice or enroll a new one (with a tour after a first enrollment); that is switched off by `VOICE_ENROLLMENT_ENABLED` in `core/config.py`. With it off the microphone is not opened during the boot, and the boot screen stays until the LLM has loaded (60 seconds at most).
-- **`services/household.py`** — Speaker-ID greetings and enrolling new voices mid-conversation. Switched off for the MVP by `HOUSEHOLD_SERVICE_ENABLED` in `core/config.py`. The MVP only speaks when spoken to.
-- **`services/ingest_watcher.py`** — Standalone RAG auto-ingest daemon (run by `aura-ingest.service`, not by `aura.py`).
-- **`services/upload.py`** — The upload page on port 8080, HTTPS only (see "File-transfer" below). Standard library, and the `openssl` program to make the device's certificate.
-- **`ble_server.py`** — Standalone BLE GATT server, launched on-demand by the AuraConnect watchface page.
+- **`dialog/household.py`** — Speaker-ID greetings and enrolling new voices mid-conversation. Switched off for the MVP by `HOUSEHOLD_SERVICE_ENABLED` in `core/config.py`. The MVP only speaks when spoken to.
+- **`rag/ingest_watcher.py`** — Standalone RAG auto-ingest daemon (run by `aura-ingest.service`, not by `aura.py`).
+- **`device/upload.py`** — The upload page on port 8080, HTTPS only (see "File-transfer" below). Standard library, and the `openssl` program to make the device's certificate.
+- **`device/ble_server.py`** — Standalone BLE GATT server, launched on-demand by the AuraConnect watchface page.
 
 ### LLM and RAG
 
-`aura/voice/llm_engine.py` loads the model with llama-cpp-python, builds the prompts and streams sentence-tagged tokens to the speaker, all inside `aura.py`. Model: Qwen2.5-7B-Instruct-Q4_K_M.
+`aura/llm/engine.py` loads the model with llama-cpp-python, builds the prompts and streams sentence-tagged tokens to the speaker, all inside `aura.py`. Model: Qwen2.5-7B-Instruct-Q4_K_M.
 
-`rag/` is the RAG package: `rag_client.py` searches the FAISS index for the LLM, `cpu_faiss_auto_ingest.py` turns files in `data/input/` into that index. The passages found for a question go into the one system message, after the instructions (`_build_messages` in `llm_engine.py`): the "qwen" chat format the model is loaded with drops every system message but the first.
+`aura/rag/` is the RAG package: `rag_client.py` searches the FAISS index for the LLM, `cpu_faiss_auto_ingest.py` turns files in `data/input/` into that index. The passages found for a question go into the one system message, after the instructions (`_build_messages` in `llm/engine.py`): the "qwen" chat format the model is loaded with drops every system message but the first.
 
 ### Settings Priority
 
 1. `data/app_settings.json` (GUI selections, persisted by `state.py`)
 2. Constants at the top of the module that uses them, and the defaults in `core/state.py`
 
-Tunable values are constants at the top of the file that uses them (`aura/voice/llm_engine.py` for the LLM, `aura/voice/whisper_engine.py` for Whisper, `aura/core/config.py` for the rest). **No setting is read from an environment variable.** Environment variables are for API keys only, and the app reads none at present; `tests/aura/test_no_env_settings.py` fails if device code reads one that is not listed there. The systemd units and the boot script export only what the system and libraries need (display, paths, thread counts).
+Tunable values are constants at the top of the file that uses them (`aura/llm/engine.py` for the LLM, `aura/speech/whisper_engine.py` for Whisper, `aura/core/config.py` for the rest). **No setting is read from an environment variable.** Environment variables are for API keys only, and the app reads none at present; `tests/aura/test_no_env_settings.py` fails if device code reads one that is not listed there. The systemd units and the boot script export only what the system and libraries need (display, paths, thread counts).
 
 ### Audio Pipeline
 
@@ -178,11 +195,11 @@ XVF3800 USB mic → ALSA capture (alsa_mic.py, read by listener.py)
 
 ### Wake word
 
-The app listens for one phrase with one model, `models/hey_jarvis.onnx`: LiveKit WakeWord's ready-made "Hey Jarvis" (Apache-2.0), standing in until a model for Aura's own phrase is trained. `aura/voice/wake_word.py` runs it with onnxruntime on the CPU; LiveKit's own Python package needs Python 3.11 and is not used. Nothing is fetched when the app runs. The install script downloads the file from one LiveKit release and checks its checksum; if the file is missing, the listener says so in the log and stops, and `--check` reports it.
+The app listens for one phrase with one model, `models/hey_jarvis.onnx`: LiveKit WakeWord's ready-made "Hey Jarvis" (Apache-2.0), standing in until a model for Aura's own phrase is trained. `aura/speech/wake_word.py` runs it with onnxruntime on the CPU; LiveKit's own Python package needs Python 3.11 and is not used. Nothing is fetched when the app runs. The install script downloads the file from one LiveKit release and checks its checksum; if the file is missing, the listener says so in the log and stops, and `--check` reports it.
 
-After the phrase, the next thing said within 8 seconds is recorded and answered, whatever it is; the transcript is not searched for wake words. A question said in one breath with the phrase ("Hey Jarvis, what time is it") is recorded whole: the model reports the phrase up to a quarter second after it ends, so the recording may reach that far back before the report (`WAKE_LEAD_FRAMES` in `aura/voice/listener.py`), and no further. For that the listener keeps the last quarter second of sound in memory while it waits for the phrase; it is overwritten as it goes and is never transcribed or saved unless the phrase follows. The quarter second fits the "Hey Jarvis" model on synthetic voices and has to be checked again with real voices and with a new model: too short and the first word of a question loses its start, too long and the end of the phrase is transcribed with the question. Each question needs the phrase again. `wake_word_enabled: false` in `data/app_settings.json` switches the wake word off, and everything said is then answered.
+After the phrase, the next thing said within 8 seconds is recorded and answered, whatever it is; the transcript is not searched for wake words. A question said in one breath with the phrase ("Hey Jarvis, what time is it") is recorded whole: the model reports the phrase up to a quarter second after it ends, so the recording may reach that far back before the report (`WAKE_LEAD_FRAMES` in `aura/speech/listener.py`), and no further. For that the listener keeps the last quarter second of sound in memory while it waits for the phrase; it is overwritten as it goes and is never transcribed or saved unless the phrase follows. The quarter second fits the "Hey Jarvis" model on synthetic voices and has to be checked again with real voices and with a new model: too short and the first word of a question loses its start, too long and the end of the phrase is transcribed with the question. Each question needs the phrase again. `wake_word_enabled: false` in `data/app_settings.json` switches the wake word off, and everything said is then answered.
 
-`MODEL_FILE` and `THRESHOLD` are at the top of `aura/voice/wake_word.py`. The threshold is 0.5, the value the model was tuned for. **It has not been set for the XVF3800, and cannot be without audio from it**: the same words score differently at different levels (on synthetic voices the median score was 0.83 for quiet audio and 0.44 at full scale), and the level the app sees depends on the microphone's automatic gain and on `MIC_GAIN`. The app logs what is needed to set it on the device: every wake with its score and level, and every near miss (a score from 0.2 up that stayed under the threshold):
+`MODEL_FILE` and `THRESHOLD` are at the top of `aura/speech/wake_word.py`. The threshold is 0.5, the value the model was tuned for. **It has not been set for the XVF3800, and cannot be without audio from it**: the same words score differently at different levels (on synthetic voices the median score was 0.83 for quiet audio and 0.44 at full scale), and the level the app sees depends on the microphone's automatic gain and on `MIC_GAIN`. The app logs what is needed to set it on the device: every wake with its score and level, and every near miss (a score from 0.2 up that stayed under the threshold):
 
 ```bash
 ops/logs.sh unit aura4.service 500 | grep wake_word
@@ -208,7 +225,7 @@ Then put the `.onnx` file where the install script can fetch it and set `MODEL_F
 ```
 Mac AuraConnect app
   → BLE GATT (write-with-response, MTU-capped 180 B chunks, SHA256 verify)
-  → ble_server.py on the puck (on-demand from watchface)
+  → device/ble_server.py on the puck (on-demand from watchface)
   → data/input/<file>
   → aura-ingest.service (watchdog → CPU sentence-transformers → FAISS)
   → data/embeddings/{faiss_index.bin, metadata.pkl}
@@ -239,5 +256,5 @@ Deleting the two files and restarting `aura4.service` makes a new certificate (a
 ## Key Conventions
 
 - **RAG**: one mode. FAISS and the embedding model run on the CPU inside the process that uses them; there is no RAG service.
-- **Whisper model**: `MODEL_NAME` at the top of `aura/voice/whisper_engine.py`.
+- **Whisper model**: `MODEL_NAME` at the top of `aura/speech/whisper_engine.py`.
 - **No containers**: Everything runs natively on Jetson via Python virtualenv. No Docker anywhere.

@@ -1,5 +1,5 @@
 """
-services.household -- Household engagement daemon.
+dialog.household -- Household engagement daemon.
 
 Identifies speakers by voice, enrolls unknowns mid-conversation, builds
 personality profiles over time, and personalizes every interaction.  Aura
@@ -30,7 +30,7 @@ from core.config import (
     HOUSEHOLD_GREETING_COOLDOWN,
 )
 from core.state import state
-from voice.llm_engine import llm_engine
+from llm.engine import llm_engine
 
 
 class HouseholdEngagement:

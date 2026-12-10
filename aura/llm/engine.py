@@ -1,5 +1,5 @@
 """
-voice.llm_engine -- In-process LLM for zero-overhead voice conversation.
+llm.engine -- In-process LLM for zero-overhead voice conversation.
 
 Loads llama-cpp-python directly, builds system prompts, streams tokens
 with sentence tagging — all in-process.
@@ -390,13 +390,6 @@ class LLMEngine:
             return self._rag_client
         self._rag_init_attempted = True
         try:
-            # Add the repo root to sys.path so `from rag import ...` resolves
-            # to the same package the standalone ingest watcher uses.
-            import sys as _sys
-            from pathlib import Path as _Path
-            repo_root = str(_Path(__file__).resolve().parents[2])
-            if repo_root not in _sys.path:
-                _sys.path.insert(0, repo_root)
             from rag import get_rag_client
             # Same folder the ingest watcher writes to (data/embeddings).
             self._rag_client = get_rag_client(base_dir=str(DATA_DIR))

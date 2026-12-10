@@ -213,7 +213,7 @@ def main() -> int:
 
     # Load LLM + Piper in-process. Both are heavy; load once.
     print("[prebake] Loading Piper TTS...")
-    from voice.speaker import _synth_to_file       # noqa: E402
+    from speech.speaker import _synth_to_file       # noqa: E402
     # Trigger Piper warmup with a tiny synth
     _tmp = VOICELINES_DIR / ".piper_warmup.wav"
     _synth_to_file("ready", "warm", str(_tmp))
@@ -222,7 +222,7 @@ def main() -> int:
     print("[prebake] Piper ready.")
 
     print("[prebake] Loading LLM (Qwen2.5-7B)...")
-    from voice.llm_engine import llm_engine        # noqa: E402
+    from llm.engine import llm_engine        # noqa: E402
     if not llm_engine.loaded:
         if not llm_engine.load():
             print("[prebake] LLM failed to load -- aborting.")

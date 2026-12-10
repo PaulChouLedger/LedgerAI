@@ -101,10 +101,10 @@ ACCOUNT_GROUPS="audio video render systemd-journal"
 # when they are active (JETSON_UNITS in ops/jetson.conf).
 SYSTEMD_DIR="/etc/systemd/system"
 SUDOERS_FILE="/etc/sudoers.d/ledgerai-ops"
-UNITS="aura4.service:aura/services/aura4.service.in aura-ingest.service:aura/services/aura-ingest.service.in"
+UNITS="aura4.service:setup/units/aura4.service.in aura-ingest.service:setup/units/aura-ingest.service.in"
 # BOOT_UNITS run once at boot and exit. They are installed and enabled the
 # same way, but nothing restarts them.
-BOOT_UNITS="xvf3800-tuning.service:aura/services/xvf3800-tuning.service.in"
+BOOT_UNITS="xvf3800-tuning.service:setup/units/xvf3800-tuning.service.in"
 
 # Microphone tuning. The XVF3800 forgets its settings when it loses power, so
 # xvf3800-tuning.service sends them at every boot (boot/tune_xvf3800.py), using
