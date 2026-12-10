@@ -34,9 +34,13 @@ class Speaker:
 class LLMClient:
     def __init__(self):
         self.asked, self.aborted, self.answered = [], 0, threading.Event()
+        self.replying = False
 
     def abort(self):
+        """As the real one: says whether a reply was being generated."""
         self.aborted += 1
+        was_replying, self.replying = self.replying, False
+        return was_replying
 
     def stream_chat(self, text):
         self.asked.append((text, self.aborted))
@@ -100,10 +104,65 @@ def test_a_voice_command_is_answered_without_the_llm(app, said, reply, event):
     assert app.asked_the_llm() == [] and app.speaker.breaths == []
 
 
-def test_be_quiet_is_acknowledged_and_goes_no_further(app):
-    app.hears("Be quiet.")
+STOP = ["Stop.", "stop", "Quiet.", "Be quiet.", "Stop it.", "Stop that, please.", "Okay, stop.",
+        "Please stop.", "Aura, quiet!", "Stop now.", "Stop talking."]
+
+
+@pytest.mark.parametrize("said", STOP)
+def test_stop_cuts_off_the_answer_being_spoken_and_says_nothing(app, said):
+    app.speaker.playing = True
+    app.hears(said)
+    assert app.speaker.interrupted == 1 and app.llm.aborted == 1
+    assert app.speaker.said == [], "the silence is the reply"
+    assert app.events == [] and app.asked_the_llm() == [] and app.speaker.breaths == []
+
+
+@pytest.mark.parametrize("said", ["Stop.", "Be quiet."])
+def test_stop_cancels_the_answer_still_being_worked_out(app, said):
+    """Before the first sentence is spoken. The speaker is emptied as well:
+    the breath that fills the wait may be in its queue."""
+    app.llm.replying = True
+    app.hears(said)
+    assert app.llm.aborted == 1 and app.speaker.interrupted == 1
+    assert app.speaker.said == [] and app.asked_the_llm() == []
+
+
+@pytest.mark.parametrize("said", ["Stop.", "Be quiet."])
+def test_stop_with_nothing_to_stop_is_acknowledged(app, said):
+    app.hears(said)
     assert app.speaker.said == ["Got it, I'll keep quiet."]
     assert app.events == [] and app.asked_the_llm() == []
+
+
+@pytest.mark.parametrize("said", [
+    "What time does the bus stop running?",
+    "How do I stop the boiler from leaking?",
+    "Is it quiet in the library on Sundays?",
+    "Stop the timer.",
+    "Stop it from happening again.",
+    "A quiet place.",
+    "Where is the nearest bus stop?",
+    "Why is the house so quiet?",
+])
+def test_stop_and_quiet_inside_a_sentence_are_not_commands(app, said):
+    app.hears(said)
+    assert app.asked_the_llm() == [said]
+    assert app.speaker.said == [] and app.speaker.interrupted == 0
+
+
+@pytest.mark.parametrize("said", ["Shut down.", "Turn off.", "Power off.", "Shut down the computer in the office."])
+def test_shutting_down_takes_more_than_the_bare_words(app, said):
+    """One word stops an answer; switching the device off takes Aura's name
+    or a whole phrase."""
+    app.hears(said)
+    assert app.events == [] and app.speaker.said == []
+    assert app.asked_the_llm() == [said]
+
+
+@pytest.mark.parametrize("said", ["Aura, shut down.", "Please shut down.", "Turn yourself off.", "Power off, Aura."])
+def test_shutting_down_by_name_or_whole_phrase(app, said):
+    app.hears(said)
+    assert app.events == ["shutdown.begin"] and app.asked_the_llm() == []
 
 
 def test_nothing_is_done_with_what_is_heard_while_muted(app):

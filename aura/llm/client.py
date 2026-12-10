@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import threading
+from typing import Optional
 
 from core.bus import bus
 from llm.router import choose_style
@@ -49,7 +50,11 @@ class LLMClient:
 
     def __init__(self) -> None:
         self._turn_history: list = []               # [(user_text, assistant_text), ...]
-        self._abort = threading.Event()             # signal to cancel in-flight generation
+        # The reply being generated, as the event that cancels it; None when
+        # there is none. Each reply has its own, so starting the next reply
+        # cannot un-cancel the last.
+        self._reply: Optional[threading.Event] = None
+        self._reply_lock = threading.Lock()
         self._muted = False                         # blocks new stream_chat starts
         # Abort any in-flight generation when the user mutes — without
         # this, the LLM keeps tokens streaming and they get queued for
@@ -82,9 +87,15 @@ class LLMClient:
             if len(self._turn_history) > self._MAX_TURNS:
                 self._turn_history = self._turn_history[-self._MAX_TURNS:]
 
-    def abort(self) -> None:
-        """Cancel any in-flight generation so a new one can start."""
-        self._abort.set()
+    def abort(self) -> bool:
+        """Cancel the reply being generated: nothing more of it is sent to the
+        speaker. Returns whether there was one."""
+        with self._reply_lock:
+            reply, self._reply = self._reply, None
+        if reply is None:
+            return False
+        reply.set()
+        return True
 
     # ------------------------------------------------------------------
     # Generation
@@ -98,10 +109,12 @@ class LLMClient:
         except Exception:
             return None
 
-    def _emit_sentences(self, token_stream, user_text: str = "") -> str:
+    def _emit_sentences(self, token_stream, cancelled: threading.Event, user_text: str = "") -> str:
         """Process the sentence-tagged token stream from the LLM engine.
 
-        Emits bus events per sentence for the speaker to consume.
+        Emits bus events per sentence for the speaker to consume, until
+        `cancelled` is set: the engine ends its stream then, and what it had
+        of an unfinished sentence is not spoken.
         Returns the full response text for turn history.
         """
         all_text: list = []
@@ -113,7 +126,7 @@ class LLMClient:
             nonlocal first_flushed
             text = re.sub(r"\s+", " ", text).strip()
             text = _clean(text)
-            if not _is_empty(text):
+            if not _is_empty(text) and not cancelled.is_set():
                 all_text.append(text)
                 style = ""
                 if not first_flushed:
@@ -153,11 +166,23 @@ class LLMClient:
             bus.emit("llm.finished")
             return
 
-        self.abort()
-        self._abort.clear()
+        cancelled = threading.Event()
+        with self._reply_lock:
+            previous, self._reply = self._reply, cancelled
+        if previous is not None:
+            previous.set()
 
         bus.emit("llm.started", text=text)
+        try:
+            self._reply_to(text, cancelled)
+        finally:
+            with self._reply_lock:
+                if self._reply is cancelled:
+                    self._reply = None
+        bus.emit("llm.finished")
 
+    def _reply_to(self, text: str, cancelled: threading.Event) -> None:
+        """Generate the reply and emit its sentences until `cancelled` is set."""
         # Every transcript — including short pleasantries — goes through
         # the LLM so the reply is contextual and varied, not a canned
         # one-liner from a lookup table.
@@ -165,7 +190,6 @@ class LLMClient:
         if engine is None or not engine.loaded:
             print("[llm_client] LLM is not loaded; no reply")
             bus.emit("llm.error", error="LLM is not loaded")
-            bus.emit("llm.finished")
             return
 
         try:
@@ -175,14 +199,13 @@ class LLMClient:
             token_stream = engine.generate_stream(
                 prompt=text,
                 turn_history=history,
-                abort_event=self._abort,
+                abort_event=cancelled,
             )
-            full_response = self._emit_sentences(token_stream, user_text=text)
+            full_response = self._emit_sentences(token_stream, cancelled, user_text=text)
             self._record_turn(text, full_response)
         except Exception as e:
-            if self._abort.is_set():
+            if cancelled.is_set():
                 print("[llm_client] Generation aborted")
             else:
                 print(f"[llm_client] Generation error: {e}")
                 bus.emit("llm.error", error=str(e))
-        bus.emit("llm.finished")

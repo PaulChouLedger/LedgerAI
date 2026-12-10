@@ -2,7 +2,7 @@
 dialog.conversation -- What happens to each thing the user says.
 
 A transcript from the listener is either a voice command (shut down, sleep,
-be quiet), which is answered here, or anything else, which goes to the LLM;
+stop), which is carried out here, or anything else, which goes to the LLM;
 the speaker reads the reply out.
 
     listens: "transcript.ready"  text=str
@@ -75,8 +75,15 @@ class Conversation:
             bus.emit("sleep.begin")
             return
         if intent == "quiet":
-            print(f"[conversation] Quiet intent detected: \"{text}\"")
-            speaker.enqueue("Got it, I'll keep quiet.")
+            # Stop the answer being worked out and the one being spoken. The
+            # silence is the reply; with nothing to stop, say it was heard.
+            stopped = llm_client.abort()
+            stopped = speaker.is_playing() or stopped
+            speaker.interrupt()
+            print(f"[conversation] Quiet intent detected: \"{text}\""
+                  f" ({'an answer was stopped' if stopped else 'nothing to stop'})")
+            if not stopped:
+                speaker.enqueue("Got it, I'll keep quiet.")
             return
 
         # Cancel any in-flight LLM request

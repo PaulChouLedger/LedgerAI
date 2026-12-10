@@ -7,6 +7,12 @@ intent tag if matched, or None to let the text pass through normally.
 Currently supported intents:
     "shutdown"  — full system power-off (10s countdown, tap to abort)
     "sleep"     — low-power sleep (screen off, mic listens for wake)
+    "quiet"     — stop the answer being worked out or spoken
+
+The three are not equally easy to give. "Stop." or "Quiet." alone is enough
+to stop an answer: said by mistake it costs one answer. Shutting down takes
+Aura's name or a whole phrase ("Aura, shut down", "turn yourself off"):
+"Shut down." alone is not a command.
 """
 
 from __future__ import annotations
@@ -59,7 +65,7 @@ _SLEEP_RE = re.compile(
 )
 
 # ---------------------------------------------------------------------------
-# Quiet patterns — acknowledged aloud; Aura only speaks when spoken to
+# Quiet patterns — stop the answer in progress
 # ---------------------------------------------------------------------------
 
 _QUIET_PATTERNS = [
@@ -77,6 +83,17 @@ _QUIET_RE = re.compile(
     re.IGNORECASE,
 )
 
+# "Stop" and "quiet" are commands only when they are all that was said, with
+# or without a word of address or politeness ("Okay, stop.", "Stop it, please",
+# "Aura, quiet"). Inside a sentence they are not: "What time does the bus stop
+# running?" is a question.
+_STOP_RE = re.compile(
+    r"^\W*(?:(?:ok|okay|please|aura)\W+)*"
+    r"(?:stop|quiet)"
+    r"(?:\W+(?:it|that|now|please|aura))*\W*$",
+    re.IGNORECASE,
+)
+
 
 def detect_intent(text: str) -> str | None:
     """Return an intent tag or None.
@@ -89,6 +106,6 @@ def detect_intent(text: str) -> str | None:
         return "shutdown"
     if _SLEEP_RE.search(text):
         return "sleep"
-    if _QUIET_RE.search(text):
+    if _QUIET_RE.search(text) or _STOP_RE.match(text):
         return "quiet"
     return None
