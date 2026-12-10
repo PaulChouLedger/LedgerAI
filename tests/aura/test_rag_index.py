@@ -297,45 +297,117 @@ def test_the_embedding_model_is_loaded_from_the_board_and_never_fetched(monkeypa
     assert vectors.dtype == np.float32 and vectors.shape == (2, 2)
 
 
-def test_the_service_indexes_what_arrives_until_it_is_told_to_stop(tmp_path):
-    """The unit runs the file by its path: it finds the app and the data folder from where it is."""
-    rag = tmp_path / "repo" / "aura" / "rag"
-    rag.mkdir(parents=True)
-    for file in (REPO / "aura" / "rag").glob("*.py"):
-        (rag / file.name).write_text(file.read_text())
-    stand_ins = tmp_path / "stand_ins"
-    stand_ins.mkdir()
-    (stand_ins / "sentence_transformers.py").write_text(textwrap.dedent("""
-        import numpy
-        class SentenceTransformer:
-            def __init__(self, name, **how):
-                print(f"stand-in model {name} {sorted(how.items())}", flush=True)
-            def encode(self, texts, **how):
-                return numpy.ones((len(texts), 4), numpy.float32) / 2
-    """))
-    service = subprocess.Popen([sys.executable, "-u", str(rag / "ingest.py")], cwd="/", text=True,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               env={**os.environ, "PYTHONPATH": str(stand_ins), "PYTHONDONTWRITEBYTECODE": "1"})
-    try:
-        data = tmp_path / "repo" / "data"
+class Service:
+    """The ingest as the unit runs it, by the path of its file, in a copy of
+    the repo with a stand-in for the sentence-transformers package that says
+    when it is imported and when the model is loaded. `settings` gives
+    constants of ingest.py other values, as "NAME = value" lines."""
+
+    def __init__(self, tmp_path: Path, settings: dict = {}) -> None:
+        rag = tmp_path / "repo" / "aura" / "rag"
+        rag.mkdir(parents=True)
+        for file in (REPO / "aura" / "rag").glob("*.py"):
+            text = file.read_text()
+            if file.name == "ingest.py":
+                for name, value in settings.items():
+                    text, replaced = re.subn(rf"^{name} = .*$", f"{name} = {value}", text, flags=re.M)
+                    assert replaced == 1, name
+            (rag / file.name).write_text(text)
+        stand_ins = tmp_path / "stand_ins"
+        stand_ins.mkdir()
+        (stand_ins / "sentence_transformers.py").write_text(textwrap.dedent("""
+            import numpy
+            print("stand-in package imported", flush=True)
+            class SentenceTransformer:
+                def __init__(self, name, **how):
+                    print(f"stand-in model {name} {sorted(how.items())}", flush=True)
+                def encode(self, texts, **how):
+                    return numpy.ones((len(texts), 4), numpy.float32) / 2
+        """))
+        self.data = tmp_path / "repo" / "data"
+        self.log = tmp_path / "service.log"
+        with open(self.log, "w") as log:
+            self.process = subprocess.Popen(
+                [sys.executable, "-u", str(rag / "ingest.py")], cwd="/", stdout=log, stderr=subprocess.STDOUT,
+                env={**os.environ, "PYTHONPATH": str(stand_ins), "PYTHONDONTWRITEBYTECODE": "1"})
+        self.until(lambda: (self.data / "input").is_dir())
+
+    def lines(self) -> list:
+        return self.log.read_text().splitlines()
+
+    def until(self, happened) -> None:
         deadline = time.time() + 30
-        while not (data / "input").is_dir():
-            assert time.time() < deadline and service.poll() is None
+        while not happened():
+            assert time.time() < deadline and self.process.poll() is None, "\n".join(self.lines())
             time.sleep(0.05)
-        put(data, "notes.txt", PLUMBER)
-        while not index_file(data).exists():
-            assert time.time() < deadline and service.poll() is None
-            time.sleep(0.05)
-        assert indexed(data) == {"notes.txt": ["The plumber is Dev Okafor, 555 0177."]}
-        service.send_signal(signal.SIGTERM)
-        out, _ = service.communicate(timeout=15)
-    finally:
-        service.kill()
-    assert service.returncode == 0
-    lines = out.splitlines()
-    assert lines[0] == f"[ingest] Watching {data / 'input'}" and lines[-1] == "[ingest] Stopped"
+
+    def stop(self) -> int:
+        self.process.send_signal(signal.SIGTERM)
+        return self.process.wait(timeout=15)
+
+
+@pytest.fixture
+def service(tmp_path, request):
+    service = Service(tmp_path, getattr(request, "param", {}))
+    yield service
+    service.process.kill()
+
+
+LOADED = f"stand-in model {index_module.EMBEDDING_MODEL} [('device', 'cpu'), ('local_files_only', True)]"
+
+
+def test_the_service_indexes_what_arrives_until_it_is_told_to_stop(service):
+    """The unit runs the file by its path: it finds the app and the data folder from where it is."""
+    put(service.data, "notes.txt", PLUMBER)
+    service.until(lambda: index_file(service.data).exists())
+    assert indexed(service.data) == {"notes.txt": ["The plumber is Dev Okafor, 555 0177."]}
+    assert service.stop() == 0
+    lines = service.lines()
+    assert lines[0] == f"[ingest] Watching {service.data / 'input'}" and lines[-1] == "[ingest] Stopped"
     assert any(line.startswith("[ingest] Indexed notes.txt: 1 passages in ") for line in lines)
-    assert f"stand-in model {index_module.EMBEDDING_MODEL} [('device', 'cpu'), ('local_files_only', True)]" in lines
+    assert LOADED in lines
+    assert not any("Starting again" in line for line in lines), "the model is kept for a minute"
+
+
+AGAIN = "[ingest] Starting again without the embedding model, to give its memory back"
+
+
+@pytest.mark.parametrize("service", [{"POLL_S": 0.1, "MODEL_KEPT_S": 0.5}], indirect=True)
+def test_the_service_gives_the_embedding_model_up_when_it_has_not_been_used_for_a_while(service):
+    """It starts again as the same process, so the memory the model took is
+    the system's again, and systemd sees no restart."""
+    time.sleep(1)
+    assert service.lines() == [f"[ingest] Watching {service.data / 'input'}"], \
+        "nothing was embedded: there is nothing to give up"
+
+    put(service.data, "notes.txt", PLUMBER)
+    service.until(lambda: AGAIN in service.lines())
+    service.until(lambda: service.lines()[-1] != AGAIN)
+    lines = service.lines()
+    began = lines.index(AGAIN)
+    assert LOADED in lines[:began]
+    assert lines[began + 1:] == [f"[ingest] Watching {service.data / 'input'}"], \
+        "it began again from the top, as the same process, and has not imported the model's package"
+    assert indexed(service.data) == {"notes.txt": ["The plumber is Dev Okafor, 555 0177."]}
+
+    put(service.data, "alarm.txt", ALARM)       # the next document: the model is loaded for it
+    service.until(lambda: "alarm.txt" in indexed(service.data))
+    assert service.lines()[began + 2:began + 4] == ["stand-in package imported", LOADED]
+    assert set(indexed(service.data)) == {"notes.txt", "alarm.txt"}, "what was indexed before is still there"
+    service.until(lambda: service.lines().count(f"[ingest] Watching {service.data / 'input'}") == 3)
+    assert service.lines().count(AGAIN) == 2
+    assert service.stop() == 0 and service.lines()[-1] == "[ingest] Stopped"
+
+
+@pytest.mark.parametrize("service", [{"POLL_S": 0.1, "MODEL_KEPT_S": 1.5}], indirect=True)
+def test_documents_that_arrive_one_after_the_other_share_one_load_of_the_model(service):
+    for number in range(6):                     # over about two seconds, each within the time the model is kept
+        put(service.data, f"notes{number}.txt", PLUMBER)
+        service.until(lambda: f"notes{number}.txt" in indexed(service.data))
+        time.sleep(0.2)
+    lines = service.lines()
+    assert lines.count(LOADED) == 1 and AGAIN not in lines
+    service.until(lambda: AGAIN in service.lines())
 
 
 # --- the search ------------------------------------------------------------------

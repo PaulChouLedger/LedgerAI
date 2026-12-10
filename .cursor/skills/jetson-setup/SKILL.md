@@ -128,7 +128,7 @@ Check the documents (CLAUDE.md, "Documents and search"). None of this has been r
 ```bash
 ops/logs.sh unit aura-ingest.service 50                                    # "[ingest] Indexed <file>: N passages in S s", or "Cannot use <file>: <why>"
 ops/logs.sh unit aura4.service 200 | grep -e '\[search\]' -e Passages      # "[search] The index has N passages of M documents", then the passages of each question
-ops/status.sh                                                               # free memory, now that the ingest has loaded the embedding model too
+ops/status.sh                                                               # free memory while the ingest holds the embedding model too; it gives it up a minute after the last file
 ```
 
 - The ingest looks every two seconds, so "Indexed" should follow the upload within a few seconds for a short file. Note the time it gives for a long PDF: the ingest is held to two cores at low priority.

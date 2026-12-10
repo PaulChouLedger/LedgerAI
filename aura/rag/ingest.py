@@ -23,14 +23,20 @@ The folder is looked at, not watched for events: the files arrive by being
 moved into place, written in place or copied, and one look every two
 seconds sees them all the same way.
 
+The embedding model is loaded when there is first something to embed, and
+given up a minute after the last file: the ingest then starts itself again,
+without it (see MODEL_KEPT_S).
+
     [ingest] Indexed lisbon_trip.txt: 2 passages in 0.4 s
     [ingest] Cannot use scan.pdf: there is no text in it (a scan?)
     [ingest] Forgot old_policy.pdf
     [ingest] The index has 96 passages of 18 documents
+    [ingest] Starting again without the embedding model, to give its memory back
 """
 
 from __future__ import annotations
 
+import os
 import signal
 import sys
 import time
@@ -47,6 +53,15 @@ from rag.index import Embedder, Index, as_embedded, index_file, input_dir
 # after two looks.
 POLL_S = 2.0
 
+# How long the embedding model is kept after it was last used, in seconds.
+# The process that has used it holds half a gigabyte more than one that has
+# not, and dropping the model gives almost none of it back (measured on a
+# Mac: 31 MB before, 654 MB after a hundred passages, 568 MB with the model
+# dropped). So the ingest starts itself again in the same process, which the
+# system gives a clean memory, and loads the model for the next document.
+# Files that arrive within this time of each other share one load.
+MODEL_KEPT_S = 60
+
 
 class Ingest:
     def __init__(self, data_dir: Path) -> None:
@@ -57,6 +72,9 @@ class Ingest:
         # embed: a puck that gets no new document does not hold it twice
         # (the app's search has its own).
         self._embed: Optional[Embedder] = None
+        # When the model was last used, on the monotonic clock; None while it
+        # is not loaded.
+        self.model_used_at: Optional[float] = None
         self._index = Index.load(self._file)
         self._seen: dict = {}       # what each file was like at the last look
 
@@ -102,6 +120,7 @@ class Ingest:
                 if self._embed is None:
                     self._embed = Embedder()
                 vectors = self._embed([as_embedded(name, passage.heading, passage.text) for passage in found])
+                self.model_used_at = time.monotonic()
                 self._index.add(name, [{"heading": passage.heading, "text": passage.text} for passage in found], vectors)
                 print(f"[ingest] Indexed {name}: {len(found)} passages in {time.monotonic() - began:.1f} s")
             self._index.save(self._file)
@@ -135,6 +154,9 @@ def main() -> int:
     while not stop:
         ingest.sync()
         sys.stdout.flush()
+        if ingest.model_used_at is not None and time.monotonic() - ingest.model_used_at > MODEL_KEPT_S:
+            print("[ingest] Starting again without the embedding model, to give its memory back", flush=True)
+            os.execv(sys.executable, sys.orig_argv)     # this process, from the top: the model is not loaded
         time.sleep(POLL_S)
     print("[ingest] Stopped", flush=True)
     return 0
