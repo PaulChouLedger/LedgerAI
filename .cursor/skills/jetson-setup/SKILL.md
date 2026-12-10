@@ -123,18 +123,6 @@ ops/run_remote.sh 'cat data/upload_password.txt'             # the password; giv
 
 Then the user opens `https://<board's address>:8080` in a browser on the same network (`http://` gets no answer). The browser warns that the certificate is not trusted, because the puck made it itself; the user chooses to continue (Chrome: Advanced, then Proceed; Safari: Show Details, then visit this website), enters any user name and that password, and drops a document. `ops/logs.sh unit aura-ingest.service 50` shows the ingest picking it up. To be sure the browser reached the puck, compare the SHA-256 fingerprint in the browser's certificate details with the one in the `[upload]` log lines.
 
-Check the documents (CLAUDE.md, "Documents and search"). None of this has been run on a board; the search was measured on a Mac. After the user has dropped a document on the upload page:
-
-```bash
-ops/logs.sh unit aura-ingest.service 50                                    # "[ingest] Indexed <file>: N passages in S s", or "Cannot use <file>: <why>"
-ops/logs.sh unit aura4.service 200 | grep -e '\[search\]' -e Passages      # "[search] The index has N passages of M documents", then the passages of each question
-ops/status.sh                                                               # free memory, now that the ingest has loaded the embedding model too
-```
-
-- The ingest looks every two seconds, so "Indexed" should follow the upload within a few seconds for a short file. Note the time it gives for a long PDF: the ingest is held to two cores at low priority.
-- The user asks about something in the document. `[llm_engine] Passages:` names the files the model was given, with their scores; `Passages: none` for a question the document answers means the search did not find it.
-- The user deletes the file (`ops/run_remote.sh 'rm data/input/<file>'`) and asks again: the log says `[ingest] Forgot <file>` and the answer is that it was not found. Neither unit is restarted for this.
-
 ## Not covered by the install script
 
 The app starts without these, but each one leaves a feature not working. Tell the user about them rather than guessing at commands. The scripts that used to do this were written for the Docker-era install and one fixed account, and have been removed; what each did is recorded here.

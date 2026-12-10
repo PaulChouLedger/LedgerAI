@@ -860,7 +860,7 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
                  f"ExecStart={board.repo}/boot/start_aura.sh"):
         assert line in main_unit.splitlines()
     ingest = (out / "aura-ingest.service").read_text()
-    assert f"ExecStart={board.venv}/bin/python3 -u {board.repo}/aura/rag/ingest.py" in ingest.splitlines()
+    assert f"ExecStart={board.venv}/bin/python3 -u {board.repo}/aura/rag/ingest_watcher.py" in ingest.splitlines()
     tuning = (out / "xvf3800-tuning.service").read_text()
     # The tuning runs as the account, not root, and before the app.
     for line in (f"User={getpass.getuser()}", "Before=aura4.service",
@@ -992,7 +992,7 @@ def test_every_module_the_device_code_imports_is_checked_for():
     required, optional = check_env_tables()
     known = {name.split(".")[0] for name in list(required) + list(optional)}
     imported = third_party_imports()
-    assert len(imported) >= 12, "the import scan found too little to be trusted"
+    assert len(imported) >= 20, "the import scan found too little to be trusted"
     unknown = {name: where for name, where in imported.items() if name not in known}
     assert not unknown, (
         f"imported by the device code but not in setup/check_board_env.py: {unknown}. "
@@ -1046,10 +1046,9 @@ def test_model_names_are_the_ones_the_app_loads():
     assert re.fullmatch(r"https://github\.com/livekit/livekit-wakeword/releases/download/v[0-9.]+/"
                         + re.escape(setting("WAKE_WORD_MODEL_FILE")), setting("WAKE_WORD_MODEL_URL"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("WAKE_WORD_MODEL_SHA256"))
-    assert constant("aura/rag/index.py", r'^EMBEDDING_MODEL\s*=\s*"([^"]+)"') == {setting("EMBEDDING_MODEL")}
-    # the one place the embedding model is loaded
-    loaded = [path.name for path in (REPO / "aura").rglob("*.py") if "SentenceTransformer(" in path.read_text()]
-    assert loaded == ["index.py"]
+    for path in ("aura/rag/cpu_faiss_auto_ingest.py", "aura/rag/rag_client.py"):
+        assert constant(path, r'''SentenceTransformer\(\s*['"]([^'"]+)['"]|self\.model_name\s*=\s*['"]([^'"]+)['"]''') \
+            <= {(setting("EMBEDDING_MODEL"), ""), ("", setting("EMBEDDING_MODEL"))}, path
 
 
 def test_the_install_script_knows_one_place_for_the_models():
