@@ -28,7 +28,6 @@ class _State:
 
     _FIELDS = {
         # field_name: default_value
-        "llm_model":                       "",
         "wake_word_enabled":               True,
         "tts_engine":                      "piper",
         "dock":                            None,       # None → use DEFAULT_DOCK
@@ -101,14 +100,6 @@ class _State:
     # ------------------------------------------------------------------
     # Typed properties  (IDE-friendly, validated)
     # ------------------------------------------------------------------
-
-    @property
-    def llm_model(self) -> str:
-        return self.get("llm_model", "")
-
-    @llm_model.setter
-    def llm_model(self, v: str) -> None:
-        self.set("llm_model", v or "")
 
     @property
     def tts_engine(self) -> str:

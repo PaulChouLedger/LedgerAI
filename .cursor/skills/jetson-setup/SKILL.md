@@ -88,6 +88,17 @@ ops/logs.sh unit aura4.service 200
 
 Units being active does not show that the models loaded. Look in the log for `[whisper_engine] Model loaded` and `[llm_engine] Model loaded`.
 
+Check the LLM (CLAUDE.md, "LLM and RAG"). None of this has been run on a board; the settings were chosen on a Mac:
+
+```bash
+ops/status.sh                                                               # free memory with both models loaded
+ops/logs.sh unit aura4.service 400 | grep -e llm_engine -e llm_client -e degenerate
+```
+
+- The model is loaded with every layer on the GPU. `[llm_engine] Failed to load` with an out-of-memory error, or very little free memory in `ops/status.sh`, means `N_GPU_LAYERS` in `aura/llm/engine.py` has to come down from -1 (it was 24 before; the rest then run on the CPU and the first word comes later).
+- What the model has read is kept from one question to the next. The user asks a long question ("tell me everything about ...") and, while it is being worked out, asks another; five times. `[speaker] Dropped degenerate output` or a nonsense answer after that means keeping it is not sound on this board; tell the user rather than working around it.
+- Aura tells the time from the board's clock. Ask "what time is it" with the network unplugged since boot.
+
 Check that the microphone took its settings. This has never been run against a real microphone, so read the output rather than trusting the exit code alone:
 
 ```bash

@@ -1,12 +1,12 @@
-"""From the LLM's stream to the sentences the speaker is given (aura/llm/client.py).
+"""From the engine's reply to the sentences the speaker is given, and the
+conversation so far (aura/llm/client.py).
 
 The client is run for real, on the real bus. The stand-in is the engine: it
-replies to each question with the tokens a test gives it, in the form the real
-engine streams them (<sentence_start>, words, <sentence_end>), and can wait in
+replies to each question with the sentences a test gives it, and can wait in
 the middle of a reply for the test to do something.
 
 Limit: nothing here loads the model. That the real engine stops generating
-when it is told to is not shown here.
+when it is told to is in tests/aura/test_llm_engine.py.
 """
 
 import importlib
@@ -19,13 +19,6 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 
-START, END = "<sentence_start>", "<sentence_end>"
-
-
-def sentence(text):
-    return [START, *(word + " " for word in text.split()), END]
-
-
 class Engine:
     """Stands in for llm.engine.llm_engine."""
 
@@ -34,7 +27,7 @@ class Engine:
     def __init__(self):
         self.replies, self.asked = {}, []
 
-    def generate_stream(self, prompt, turn_history, abort_event):
+    def reply(self, prompt, turn_history, abort_event):
         self.asked.append((prompt, list(turn_history)))
         yield from self.replies[prompt](abort_event)
 
@@ -53,8 +46,8 @@ def llm(monkeypatch):
     class LLM:
         client, events = module.LLMClient(), []
 
-        def replies(self, question, tokens):
-            engine.replies[question] = tokens if callable(tokens) else lambda cancelled: iter(tokens)
+        def replies(self, question, sentences):
+            engine.replies[question] = sentences if callable(sentences) else lambda cancelled: iter(sentences)
 
         def sentences(self):
             return [values["text"] for event, values in self.events if event == "llm.sentence"]
@@ -76,49 +69,82 @@ def llm(monkeypatch):
 
 
 def a_reply_that_waits(first, rest, fails=False):
-    """A reply that gives `first`, then waits until the test lets it go on, and
-    then does what the real engine does: if it was cancelled meanwhile it ends
-    the sentence it was in, otherwise it gives `rest`. With `fails`, it breaks
-    down instead of going on."""
+    """A reply that gives the sentence `first`, then waits until the test lets
+    it go on, and then gives the sentence `rest` whether or not it was
+    cancelled meanwhile: the engine had the sentence ready when the cancel
+    came. With `fails`, it breaks down instead of going on."""
     reached, go_on = threading.Event(), threading.Event()
 
     def tokens(cancelled):
-        yield from sentence(first)
-        yield START
-        yield "And "
+        yield first
         reached.set()
         assert go_on.wait(5)
         tokens.was_told_to_stop = cancelled.is_set()
         if fails:
             raise RuntimeError("the model broke down")
-        if not cancelled.is_set():
-            yield from (word + " " for word in rest.split())
-        yield END
+        yield rest
 
     return tokens, reached, go_on
 
 
 def test_a_reply_reaches_the_speaker_one_sentence_at_a_time(llm):
-    llm.replies("When is the rubbish collected?", sentence("On Tuesday.") + sentence("Bins go out by seven."))
+    llm.replies("When is the rubbish collected?", ["On Tuesday.", "Bins go out by seven."])
     llm.client.stream_chat("When is the rubbish collected?")
-    assert llm.names() == ["llm.started", "llm.sentence", "llm.sentence", "llm.finished"]
-    assert llm.sentences() == ["On Tuesday.", "Bins go out by seven."]
+    assert llm.events == [("llm.started", {"text": "When is the rubbish collected?"}),
+                          ("llm.sentence", {"text": "On Tuesday."}),
+                          ("llm.sentence", {"text": "Bins go out by seven."}),
+                          ("llm.finished", {})]
 
 
 def test_the_next_question_is_given_the_turns_before_it(llm):
-    llm.replies("When is the rubbish collected?", sentence("On Tuesday."))
-    llm.replies("And the recycling?", sentence("On Friday."))
+    llm.replies("When is the rubbish collected?", ["On Tuesday.", "Bins go out by seven."])
+    llm.replies("And the recycling?", ["On Friday."])
     llm.client.stream_chat("When is the rubbish collected?")
     llm.client.stream_chat("And the recycling?")
     assert llm.engine.asked[0] == ("When is the rubbish collected?", [])
     assert llm.engine.asked[1] == ("And the recycling?", [
         {"role": "user", "content": "When is the rubbish collected?"},
-        {"role": "assistant", "content": "On Tuesday."}])
+        {"role": "assistant", "content": "On Tuesday. Bins go out by seven."}])
+
+
+def test_the_model_is_shown_the_last_few_turns_only(llm):
+    module = sys.modules["llm.client"]
+    for number in range(module.MAX_TURNS + 2):
+        llm.replies(f"Question {number}.", [f"Answer {number}."])
+        llm.client.stream_chat(f"Question {number}.")
+    _question, history = llm.engine.asked[-1]
+    shown = [turn["content"] for turn in history]
+    assert len(shown) == 2 * module.MAX_TURNS
+    assert shown[:2] == ["Question 1.", "Answer 1."], "the oldest turn is no longer shown"
+    assert shown[-2:] == [f"Question {module.MAX_TURNS}.", f"Answer {module.MAX_TURNS}."]
+
+
+def test_a_reply_cut_short_is_remembered_as_far_as_it_was_spoken(llm):
+    tokens, reached, go_on = a_reply_that_waits("The deductible is 750 dollars.", "It renews in September.")
+    llm.replies("Tell me about the policy.", tokens)
+    llm.replies("Go on.", ["It renews in September."])
+    thread = llm.ask_in_the_background("Tell me about the policy.")
+    assert reached.wait(5)
+    llm.client.abort()
+    go_on.set()
+    thread.join(5)
+    llm.client.stream_chat("Go on.")
+    assert llm.engine.asked[1] == ("Go on.", [
+        {"role": "user", "content": "Tell me about the policy."},
+        {"role": "assistant", "content": "The deductible is 750 dollars."}])
+
+
+def test_a_question_that_got_no_reply_is_not_remembered(llm):
+    llm.replies("Tell me about the policy.", [])
+    llm.replies("Hello.", ["Hello."])
+    llm.client.stream_chat("Tell me about the policy.")
+    llm.client.stream_chat("Hello.")
+    assert llm.engine.asked[1] == ("Hello.", [])
 
 
 def test_a_cancelled_reply_sends_nothing_more_to_the_speaker(llm):
-    """Not even the words it had of the sentence it was in."""
-    tokens, reached, go_on = a_reply_that_waits("The deductible is 750 dollars.", "it renews in September.")
+    """Not even a sentence the engine had ready when the cancel came."""
+    tokens, reached, go_on = a_reply_that_waits("The deductible is 750 dollars.", "It renews in September.")
     llm.replies("Tell me about the policy.", tokens)
     thread = llm.ask_in_the_background("Tell me about the policy.")
     assert reached.wait(5)
@@ -152,21 +178,21 @@ def test_an_engine_that_breaks_down_after_it_was_cancelled_is_not_an_error(llm):
 
 
 def test_a_reply_that_is_not_cancelled_is_spoken_to_the_end(llm):
-    tokens, reached, go_on = a_reply_that_waits("The deductible is 750 dollars.", "it renews in September.")
+    tokens, reached, go_on = a_reply_that_waits("The deductible is 750 dollars.", "It renews in September.")
     llm.replies("Tell me about the policy.", tokens)
     thread = llm.ask_in_the_background("Tell me about the policy.")
     assert reached.wait(5)
     go_on.set()
     thread.join(5)
-    assert llm.sentences() == ["The deductible is 750 dollars.", "And it renews in September."]
+    assert llm.sentences() == ["The deductible is 750 dollars.", "It renews in September."]
 
 
 def test_cancelling_says_whether_there_was_a_reply_to_cancel(llm):
     assert llm.client.abort() is False, "nothing has been asked"
-    llm.replies("Hello.", sentence("Hey."))
+    llm.replies("Hello.", ["Hello."])
     llm.client.stream_chat("Hello.")
     assert llm.client.abort() is False, "the reply is finished"
-    tokens, reached, go_on = a_reply_that_waits("One.", "two.")
+    tokens, reached, go_on = a_reply_that_waits("One.", "Two.")
     llm.replies("Count.", tokens)
     thread = llm.ask_in_the_background("Count.")
     assert reached.wait(5)
@@ -179,9 +205,9 @@ def test_cancelling_says_whether_there_was_a_reply_to_cancel(llm):
 def test_the_next_question_cancels_the_reply_to_the_last_and_does_not_bring_it_back(llm):
     """Each reply has its own cancel. With one shared between them, starting
     the second reply cleared it, and the first went on speaking."""
-    tokens, reached, go_on = a_reply_that_waits("The deductible is 750 dollars.", "it renews in September.")
+    tokens, reached, go_on = a_reply_that_waits("The deductible is 750 dollars.", "It renews in September.")
     llm.replies("Tell me about the policy.", tokens)
-    llm.replies("Actually, when is the rubbish collected?", sentence("On Tuesday."))
+    llm.replies("Actually, when is the rubbish collected?", ["On Tuesday."])
     first = llm.ask_in_the_background("Tell me about the policy.")
     assert reached.wait(5)
     llm.client.stream_chat("Actually, when is the rubbish collected?")
@@ -194,8 +220,8 @@ def test_the_next_question_cancels_the_reply_to_the_last_and_does_not_bring_it_b
 def test_a_reply_that_finishes_does_not_take_the_next_ones_cancel_with_it(llm):
     """The first reply ends while the second is being generated; the second
     can still be cancelled."""
-    first_tokens, first_reached, first_go_on = a_reply_that_waits("One.", "two.")
-    second_tokens, second_reached, second_go_on = a_reply_that_waits("Three.", "four.")
+    first_tokens, first_reached, first_go_on = a_reply_that_waits("One.", "Two.")
+    second_tokens, second_reached, second_go_on = a_reply_that_waits("Three.", "Four.")
     llm.replies("First.", first_tokens)
     llm.replies("Second.", second_tokens)
     first = llm.ask_in_the_background("First.")
@@ -211,7 +237,7 @@ def test_a_reply_that_finishes_does_not_take_the_next_ones_cancel_with_it(llm):
 
 
 def test_muting_cancels_the_reply_and_no_reply_is_started_while_muted(llm):
-    tokens, reached, go_on = a_reply_that_waits("One.", "two.")
+    tokens, reached, go_on = a_reply_that_waits("One.", "Two.")
     llm.replies("Count.", tokens)
     thread = llm.ask_in_the_background("Count.")
     assert reached.wait(5)

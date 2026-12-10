@@ -104,7 +104,7 @@ The board runs the code that `ops/deploy.sh` last copied to it. Nothing on the b
 aura/                   # The application (entry point: aura.py, which starts things and wires them together)
   core/                 # bus, state, config, the GPU lock, memlog and diaglog (the two log helpers)
   speech/               # in: listener, alsa_mic, wake_word, whisper_engine; out: speaker, voicelines
-  llm/                  # engine (model, prompts, sentence stream), client, router
+  llm/                  # engine (model, prompt, the reply in sentences), client (one reply at a time, the conversation so far)
   rag/                  # rag_client (search), cpu_faiss_auto_ingest (ingest), ingest_watcher (run by aura-ingest.service)
   dialog/               # conversation (what happens to each transcript), intents (voice commands), household
   gui/                  # PyQt5 circular GUI, complications, renderer
@@ -160,7 +160,7 @@ The entry point is `aura/aura.py`. It orchestrates:
 - **`speech/wake_word.py`** — Hears the wake phrase: runs one LiveKit WakeWord model with onnxruntime on the CPU (see "Wake word" below).
 - **`speech/speaker.py`** — TTS playback using Piper; plays audio via `aplay` (ALSA).
 - **`dialog/conversation.py`** — What happens to each transcript: a voice command (shut down, sleep, stop) is carried out on the spot, anything else goes to the LLM. No Qt; `aura.py` only constructs it. The commands are in `dialog/intents.py`. "Stop." or "Quiet." alone (and "be quiet", "stop talking") cancels the answer being worked out and the one being spoken, and nothing is said; inside a sentence the words are not a command. Shutting down takes Aura's name or a whole phrase ("Aura, shut down", "turn yourself off"). While Aura is speaking the listener does not listen for the wake phrase, so "stop" reaches her only before she starts; stopping her mid-sentence is left to speaking over her (the `bargein` event), which has not been tried on a board.
-- **`llm/client.py`** — Wrapper around the in-process LLM (streaming + non-streaming). The log lines of `llm/engine.py` and `llm/client.py` start with `[llm_engine]` and `[llm_client]`.
+- **`llm/client.py`** — One reply at a time: asks the engine for the reply to what was said, puts each sentence on the bus for the speaker (`llm.sentence`) as soon as the model has finished it, keeps the last four turns for the model to see (`MAX_TURNS`), and cancels the reply when told to. The log lines of `llm/engine.py` and `llm/client.py` start with `[llm_engine]` and `[llm_client]`.
 - **`core/state.py`** — Global singleton for playback state, settings. Persists to `data/app_settings.json`.
 - **`core/config.py`** — All paths, constants, color schemes. Single source of truth.
 - **`gui/window.py`** — PyQt5 circular GUI with animated states.
@@ -172,9 +172,33 @@ The entry point is `aura/aura.py`. It orchestrates:
 
 ### LLM and RAG
 
-`aura/llm/engine.py` loads the model with llama-cpp-python, builds the prompts and streams sentence-tagged tokens to the speaker, all inside `aura.py`. Model: Qwen2.5-7B-Instruct-Q4_K_M.
+`aura/llm/engine.py` loads the model with llama-cpp-python, builds the prompt for each question and gives the reply back one whole sentence at a time, all inside `aura.py`. Model: Qwen2.5-7B-Instruct-Q4_K_M. Everything that can be tuned is at the top of that file: how the model is loaded (`N_GPU_LAYERS`, `N_CTX`), how it answers (`MAX_TOKENS`, `TEMPERATURE`, `TOP_P`), how many passages it is given (`PASSAGES`, `PASSAGE_MIN_SCORE`), and the instructions (`INSTRUCTIONS`, one text for every question).
 
-`aura/rag/` is the RAG package: `rag_client.py` searches the FAISS index for the LLM, `cpu_faiss_auto_ingest.py` turns files in `data/input/` into that index. The passages found for a question go into the one system message, after the instructions (`_build_messages` in `llm/engine.py`): the "qwen" chat format the model is loaded with drops every system message but the first.
+`aura/rag/` is the RAG package: `rag_client.py` searches the FAISS index for the LLM, `cpu_faiss_auto_ingest.py` turns files in `data/input/` into that index.
+
+What the model is given for a question (`_build_messages`), in this order:
+
+1. One system message: the instructions, then the date and time from the board's clock (so Aura tells the time; **whether the board's clock is right without a network has not been checked**). The "qwen" chat format the model is loaded with drops every system message but the first, so there is never a second.
+2. The last turns of the conversation.
+3. What the user said, followed by the passages the search found, each with the name of its file. When the search found nothing, a note saying so comes before what the user said.
+
+The order was measured on the example documents and matters more than the wording. With the passages before the question, or in the system message, the model often read the wrong entry of a dated list or gave half an answer. With the nothing-found note in the system message it made facts up in follow-up questions; with the note after the question it answered general knowledge with "I did not find it in your documents". `tests/aura/test_llm_engine.py` holds the order.
+
+Two things make the first sentence come sooner than it did. Measured back to back on the development machine, from the question to the first sentence for the speaker: 5.5 s before and 2.3 s now when passages were found, 3.0 s before and 0.75 s now when none were.
+
+- Every layer of the model is on the GPU (`N_GPU_LAYERS = -1`). The file is 4.7 GB; **that it fits beside Whisper on the 16 GB board has not been tried.**
+- llama.cpp keeps what it has read of the last prompt and reads on from where the next one differs. The instructions are word for word the same every time and come first, so they are read once, when the model loads. Nothing that changes may be put before or inside them.
+
+The engine used to clear what llama.cpp keeps before every reply, because of garbage output after an interrupted reply (commit `68d73bad`). On the development machine 60 answers given after replies interrupted at different points were the same, word for word, as answers given with nothing kept. **On the board, look for `[speaker] Dropped degenerate output` in the log after interrupting a reply.**
+
+A reply that reaches `MAX_TOKENS` is cut by the model mid-sentence; the sentences before are spoken, the cut one is not, and the log says `[llm_engine] The reply reached 150 tokens; not spoken: ...`.
+
+What the model gets wrong, as measured (Mac, example documents; each is to be measured again in the RAG step):
+
+- When the search brings a passage about something similar to what was asked (the home insurance for a question about the car insurance), the model sometimes answers from it. One line of the instructions took that from 9 of 12 answers to 4 of 12 (with three passages forced on every question); "When does the car insurance renew?" is still answered with the home policy's date every time.
+- A follow-up question ("What is his number?") is searched for on its own, finds nothing, and is answered "I did not find it in your documents", even when the answer is in the turn before.
+- A single word that is not a question ("No.", "Sure.") is sometimes answered "I did not find it in your documents".
+- Sums with dates ("How many days until Christmas?") come out wrong.
 
 ### Settings Priority
 

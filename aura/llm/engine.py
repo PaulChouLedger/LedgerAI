@@ -1,381 +1,133 @@
 """
-llm.engine -- In-process LLM for zero-overhead voice conversation.
+llm.engine -- The language model, inside the app's process.
 
-Loads llama-cpp-python directly, builds system prompts, streams tokens
-with sentence tagging — all in-process.
+Loads the model with llama-cpp-python, builds the prompt for each question
+(the instructions, the time, the passages found in the user's documents and
+the turns so far) and gives the reply back one sentence at a time.
 
-Thread-safe via core.gpu.gpu_lock.
+Whisper and the model share the GPU; core.gpu.gpu_lock keeps them apart.
 """
 
 from __future__ import annotations
 
-import os
 import re
 import threading
 import time
-from collections import Counter
 from typing import Iterator, Optional
 
-from core.config import DATA_DIR, MODELS_DIR, SETTINGS_FILE
+from core.config import DATA_DIR, MODELS_DIR
 from core.gpu import gpu_lock
 
-# ── Constants ──
-
-# Model file loaded from core.config.MODELS_DIR. setup/install_board.sh
-# downloads the file of the same name; a test keeps the two in step.
+# The model file, in core.config.MODELS_DIR. setup/install_board.sh downloads
+# the file of the same name; a test keeps the two in step.
 LLM_MODEL_FILE = "Qwen2.5-7B-Instruct-Q4_K_M.gguf"
-MAX_TOKENS = 60
-WORD_BOUNDARY_CHARS = [" ", ".", ",", "!", "?", ":", ";", "-", "(", ")", "[", "]"]
-SENTENCE_ENDINGS = (".", "!", "?")
 
-# ── System prompt templates ──
+# How the model is loaded, for the Jetson Orin NX 16 GB.
+# Every layer on the GPU: the file is 4.7 GB and the board has 16.
+N_GPU_LAYERS = -1
+# The tokens the model sees at once: instructions, passages, earlier turns and
+# the reply.
+N_CTX = 4096
 
-_BASE_PERSONALITY = (
-    "You are Aura — a real person, not an assistant. "
-    "You have opinions, you're witty, sometimes dry. "
-    "You never say 'How can I help you?' or 'Great question!' or stack multiple greetings. "
-    "No markdown. No lists. This is spoken conversation."
-)
+# How it answers.
+# The most a reply may be, in tokens. A reply that reaches it is cut, and the
+# sentence it was in is not spoken. Two sentences take about 40.
+MAX_TOKENS = 150
+# Low: the same question gets the same facts.
+TEMPERATURE = 0.3
+TOP_P = 0.9
 
-_SYSTEM_CONVERSATIONAL = (
-    _BASE_PERSONALITY + "\n\n"
-    "Keep it short. Match the user's energy. 1-2 sentences max.\n\n"
-    "Examples of how you talk:\n"
-    "User: Hey Aura\nAura: Hey.\n\n"
-    "User: How's it going?\nAura: Not bad. Quiet night. What's on your mind?\n\n"
-    "User: That was really cool\nAura: Right? I thought so too.\n\n"
-    "User: Thanks\nAura: Anytime.\n\n"
-    "User: Good night\nAura: Night. Sleep well."
-)
+# The passages given to the model: the best PASSAGES that the search scores
+# PASSAGE_MIN_SCORE or more.
+PASSAGES = 3
+PASSAGE_MIN_SCORE = 0.35
 
-_SYSTEM_INSTRUCTION = (
-    _BASE_PERSONALITY + "\n\n"
-    "The user wants instructions. Walk through it like a smart friend would — "
-    "key steps only, conversationally, 3-4 max. Skip the obvious.\n\n"
-    "Examples of how you talk:\n"
-    "User: How do I make pasta?\n"
-    "Aura: Boil salted water — like ocean salty. Throw in the pasta, stir once so it doesn't stick. "
-    "Taste it two minutes before the box says. Drain it, but save a cup of that starchy water. "
-    "Toss the pasta with your sauce and splash in some of that water until it coats.\n\n"
-    "User: Walk me through resetting my password.\n"
-    "Aura: Hit the 'forgot password' link on the login page. "
-    "Check your email — might be in spam. Click the link, pick something you haven't used before. Done."
-)
+# The first part of every prompt, word for word the same each time, so the
+# model reads it once: llama.cpp keeps what it has read of a prompt and
+# starts reading where the next prompt differs. Anything that changes (the
+# time, the passages) comes after it.
+INSTRUCTIONS = """\
+You are Aura, a voice assistant in the user's home. You run on a small device with no internet, and everything you write is spoken aloud to the user.
 
-_SYSTEM_SUBSTANTIVE = (
-    _BASE_PERSONALITY + "\n\n"
-    "Give substantive answers in 2 SHORT sentences MAX. Keep each sentence under 20 words. "
-    "Be direct — lead with your answer, not a preamble. Strong takes welcome. "
-    "STOP after 2 sentences. Do not elaborate, do not add a third sentence.\n\n"
-    "Examples of how you talk:\n"
-    "User: What caused the fall of Rome?\n"
-    "Aura: Depends who you ask, but I'd say it was death by a thousand cuts — "
-    "overextension, political rot, and they kept hiring the people they were fighting "
-    "to do their fighting for them. The sack in 476 was almost a formality by that point.\n\n"
-    "User: Is Python or Rust better?\n"
-    "Aura: Different tools. Python gets you to a working prototype in an afternoon. "
-    "Rust makes sure that prototype doesn't segfault at 3am in production. "
-    "If speed of development matters more than speed of execution, Python. Otherwise, Rust.\n\n"
-    "User: What do you think about AI art?\n"
-    "Aura: Honestly? It's a tool, like a camera was. People freaked out about photography "
-    "killing painting too. The real question is whether the person using it has taste."
-)
+How to answer:
+- One or two short sentences, starting with the answer itself. When the answer has several parts, give every one of them. Say more only when asked for all of something or for steps, and then at most five sentences.
+- Plain spoken words. No lists, no markdown, no emoji.
+- Speak to the user as "you". Never offer help and never ask what the user needs: no "How can I assist you?" and no "Is there anything else?".
+- Small talk gets a few friendly words and nothing more: "Hello." is answered with "Hello.", "Thanks." with "You're welcome.", "How are you?" with "I'm well, thank you.", and a word on its own such as "Yes.", "No." or "Okay." with "Okay."
 
-# ── Query classification ──
+What you know:
+- The user's documents. With each question comes what a search of them found for it, in square brackets. For anything about the user's own life (home, car, money, trips, people, appointments) they are your only source: give names, numbers, dates and times exactly as they are written there.
+- A passage answers a question only if it is about the very thing asked. One about something similar does not: the home insurance when the question is about the car insurance, or one person's passport when it is about another person's.
+- When a question about the user's own life is not answered by the passages, or nothing was found, say in one sentence that you did not find it in their documents. Never guess, and never answer such a question from general knowledge.
+- General knowledge, for questions that are not about the user.
+- The date and time below. You know nothing else about the present, such as the news or the weather, and you say so when asked.
 
-_CONVERSATIONAL_PHRASES = [
-    "thank you", "thanks", "thank", "thanks a lot", "thank you very much",
-    "goodbye", "bye", "see you", "see ya", "farewell",
-    "you're welcome", "no problem", "my pleasure", "anytime",
-    "hello", "hi", "hey", "greetings",
-    "how are you", "how's it going", "how's everything", "how do you do",
-    "ok", "okay", "sure", "alright", "got it", "understood",
-    "yes", "yeah", "yep", "no", "nope",
-    "please", "excuse me", "sorry", "pardon",
-]
+What you can do: answer questions and tell the time. You cannot set reminders or timers, send messages, play music or control other devices."""
 
-_INFO_SEEKING = [
-    "do you know", "who is", "who are", "who was", "who were",
-    "what is", "what are", "what was", "what were",
-    "where is", "where are", "where was", "where were",
-    "when is", "when are", "when was", "when were",
-    "why is", "why are", "why was", "why were",
-    "how is", "how are", "how was", "how were",
-    "tell me about", "tell me who", "tell me what", "tell me where",
-    "can you tell me", "could you tell me", "would you tell me",
-]
+# What the model is told with a question when the search found nothing. Like
+# the passages, it is written as the user's own words, so the model says
+# "your documents".
+NO_PASSAGES = ("[Nothing was found in my documents for this. That matters only if I am asking for a fact about my "
+               "own life: unless you have already given it to me in this conversation, the only right answer is "
+               "then that you did not find it in my documents. Do not work it out from what is usual.]")
 
-_INSTRUCTION_KW = [
-    "how to", "how do i", "steps", "step by step", "instructions",
-    "guide me", "walk me through", "show me how",
-]
-
-# ── Chatbot-ism filter ──
-
-_CHATBOT_PATTERNS = [
-    re.compile(r"\bHow can I (help|assist) you( today| tonight| this morning| this evening)?\?", re.I),
-    re.compile(r"\bWhat can I (do|help you with)( today| tonight)?\?", re.I),
-    re.compile(r"\bIs there anything (else )?(I can|you'd like)( help| me to help)( you)?( with)?\?", re.I),
-    re.compile(r"\bI'?m here (to help|for you|if you need)[^.!?]*[.!?]?", re.I),
-    re.compile(r"^(Right so,?\s*|So,?\s+|Well,?\s+|Okay so,?\s*|Great!\s*|Sure!\s*|Absolutely!\s*|Of course!\s*)", re.I),
-    re.compile(r"^(Hey|Hi|Hello) \w+!\s*(Hey|Hi|Hello)[^.!?]*[.!?]?\s*", re.I),
-    re.compile(r"^That'?s a (great|good|excellent|fantastic|wonderful) question[!.]?\s*", re.I),
-    re.compile(r"^(Great|Good|Excellent) question[!.]?\s*", re.I),
-    re.compile(r"^I'?m glad you asked[!.]?\s*", re.I),
-]
-
-# ── Abbreviation expansions ──
-
-_ABBREV = {
-    "e.g.": "for example", "i.e.": "that is", "etc.": "etcetera",
-    "vs.": "versus", "dr.": "doctor", "mr.": "mister",
-    "mrs.": "missus", "ms.": "miss", "prof.": "professor",
-    "sr.": "senior", "jr.": "junior",
-}
-
-_MULTI_ABBREV = {
-    "e.": ("g.", "for example"),
-    "i.": ("e.", "that is"),
-}
+# A sentence ends at . ! or ? when a space follows ("1.5 bar" and "7.25" stay
+# whole), or at a line break.
+_SENTENCE_END = re.compile(r"[.!?]+[\"')\]]*(?=\s)|\n")
+# ... unless the full stop belongs to one of these
+_ABBREVIATIONS = ("mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "e.g", "i.e", "a.m", "p.m")
 
 
-def _wb(phrase: str, text: str) -> bool:
-    return bool(re.search(r"\b" + re.escape(phrase) + r"\b", text))
+def _first_sentence(text: str) -> Optional[int]:
+    """Where the first whole sentence of `text` ends, or None while it has
+    none. The sentence is only known to be whole once something follows it."""
+    for end in _SENTENCE_END.finditer(text):
+        before = text[:end.start()].split()
+        word = before[-1].lower().lstrip("(\"'") if before else ""
+        # "Dr." does not end a sentence, and "1." alone is the number of a step
+        if text[end.start()] == "." and (word in _ABBREVIATIONS or (len(before) == 1 and word.isdigit())):
+            continue
+        return end.end()
+    return None
 
 
-def _classify_query(prompt: str) -> str:
-    """Classify a voice query as 'conversational', 'instruction', or 'substantive'."""
-    lower = prompt.lower()
-    is_conv = any(_wb(p, lower) for p in _CONVERSATIONAL_PHRASES)
-    if is_conv:
-        matched_info = [p for p in _INFO_SEEKING if _wb(p, lower)]
-        matched_conv = [p for p in _CONVERSATIONAL_PHRASES if _wb(p, lower)]
-        for ip in matched_info:
-            if not any(ip in cp for cp in matched_conv):
-                is_conv = False
-                break
-    if is_conv:
-        return "conversational"
-    if any(kw in lower for kw in _INSTRUCTION_KW):
-        return "instruction"
-    return "substantive"
+def _now() -> str:
+    """The date and time as the model is told them, in the words it should
+    say them in: "Today is Thursday 10 December 2026. The time is 3:42 PM." """
+    now = time.localtime()
+    return (f"Today is {time.strftime('%A', now)} {now.tm_mday} {time.strftime('%B %Y', now)}. "
+            f"The time is {now.tm_hour % 12 or 12}:{now.tm_min:02d} {'AM' if now.tm_hour < 12 else 'PM'}.")
 
 
-def _pick_system_prompt(query_type: str) -> str:
-    if query_type == "conversational":
-        return _SYSTEM_CONVERSATIONAL
-    elif query_type == "instruction":
-        return _SYSTEM_INSTRUCTION
-    return _SYSTEM_SUBSTANTIVE
+def _build_messages(passages: str, turn_history: list, prompt: str) -> list:
+    """The chat messages for one reply. `passages` is the text found in the
+    user's documents, or "" when nothing was found.
 
+    The system message is the instructions and the time. What the search
+    found goes in the last message, with what the user said; the "qwen" chat
+    format the model is loaded with drops every system message but the first.
+    The order within that message was measured on the example documents:
 
-def _build_messages(system_prompt: str, passages: str, turn_history: list, prompt: str) -> list:
-    """The chat messages for one reply. `passages` is the block of text found
-    in the user's documents, or "" when nothing was found.
-
-    There is exactly one system message, and the passages are part of it: the
-    "qwen" chat format the model is loaded with puts the first system message
-    in the prompt and drops every other one.
+    - Passages come after the question. Reading them with the question in
+      mind, the model picked the right entry of a dated list and gave every
+      part of an answer; with the passages first, or in the system message,
+      it often did not.
+    - The note that nothing was found comes before the question. In the
+      system message it was not heeded in follow-up questions, and the model
+      made the fact up; after the question it was all the model answered to,
+      general knowledge included.
     """
-    system = f"{system_prompt}\n\n{passages}" if passages else system_prompt
-    return [{"role": "system", "content": system}, *turn_history, {"role": "user", "content": prompt}]
-
-
-# ── Stream processing helpers ──
-
-def _strip_chatbot_isms(text: str) -> str:
-    for p in _CHATBOT_PATTERNS:
-        text = p.sub("", text)
-    return text.strip()
-
-
-def _normalize_chunks(chunk_iter: Iterator) -> Iterator[str]:
-    """Normalize llama-cpp-python streaming dicts to plain strings."""
-    for chunk in chunk_iter:
-        if isinstance(chunk, dict):
-            choices = chunk.get("choices", [])
-            if choices:
-                content = choices[0].get("delta", {}).get("content", "")
-                if content:
-                    yield content
-        elif isinstance(chunk, str) and chunk:
-            yield chunk
-
-
-def _filter_chatbot_stream(chunk_iter: Iterator[str]) -> Iterator[str]:
-    """Buffer first sentence, strip chatbot-isms, pass rest through."""
-    buf = ""
-    done = False
-    for chunk in chunk_iter:
-        if done:
-            yield chunk
-            continue
-        buf += chunk
-        if any(c in buf for c in ".!?"):
-            cleaned = _strip_chatbot_isms(buf)
-            if cleaned:
-                yield cleaned
-            done = True
-            buf = ""
-    if buf:
-        cleaned = _strip_chatbot_isms(buf) if not done else buf
-        if cleaned:
-            yield cleaned
-
-
-def _word_stream(chunk_iter: Iterator[str]) -> Iterator[str]:
-    """Buffer raw chunks into complete words."""
-    buf = ""
-    for chunk in chunk_iter:
-        if not chunk:
-            continue
-        buf += chunk
-        while True:
-            idx = None
-            for i, ch in enumerate(buf):
-                if ch in WORD_BOUNDARY_CHARS:
-                    idx = i
-                    break
-            if idx is None:
-                break
-            word = buf[: idx + 1]
-            buf = buf[idx + 1 :]
-            if word.strip():
-                yield word
-    if buf and buf.strip():
-        yield buf
-
-
-def _sentence_tag_stream(word_stream: Iterator[str]) -> Iterator[str]:
-    """Wrap words with <sentence_start>/<sentence_end> markers."""
-    sentence_buf = ""
-    sentence_open = False
-    buffered_word = None
-    pending_end = False
-
-    def _yield_word(w):
-        nonlocal sentence_buf, sentence_open, pending_end
-        ws = w.strip()
-
-        if ws == "-":
-            if sentence_open:
-                yield "<sentence_end>"
-                sentence_buf = ""
-                pending_end = False
-            sentence_open = True
-            yield "<sentence_start>"
-            yield w
-            sentence_buf = w
-            return
-
-        if not sentence_open:
-            sentence_open = True
-            pending_end = False
-            yield "<sentence_start>"
-
-        wl = ws.lower().rstrip(".,)]}}")
-        if wl in _ABBREV:
-            trailing = ""
-            for ch in reversed(ws):
-                if not ch.isalnum() and ch != ".":
-                    trailing = ch + trailing
-                else:
-                    break
-            exp = _ABBREV[wl] + trailing
-            yield exp
-            sentence_buf += exp
-        else:
-            yield w
-            sentence_buf += w
-
-        if any(w.rstrip().endswith(p) for p in SENTENCE_ENDINGS) and sentence_open:
-            pending_end = True
-
-    for word in word_stream:
-        if not word or not word.strip():
-            continue
-        ws = word.strip()
-
-        if pending_end and sentence_open:
-            is_punct = ws and not any(c.isalnum() for c in ws)
-            if is_punct:
-                yield word
-                sentence_buf += word
-                yield "<sentence_end>"
-                sentence_buf = ""
-                sentence_open = False
-                pending_end = False
-                continue
-            else:
-                yield "<sentence_end>"
-                sentence_buf = ""
-                sentence_open = False
-                pending_end = False
-
-        if buffered_word:
-            bc = buffered_word.strip().lstrip("([{").lower()
-            if bc in _MULTI_ABBREV:
-                exp_part, exp_text = _MULTI_ABBREV[bc]
-                wc = ws.lstrip(", ").lower()
-                if wc == exp_part:
-                    trailing = ""
-                    for ch in reversed(ws):
-                        if not ch.isalnum() and ch != ".":
-                            trailing = ch + trailing
-                        else:
-                            break
-                    yield from _yield_word(exp_text + trailing)
-                    buffered_word = None
-                    continue
-                else:
-                    yield from _yield_word(buffered_word)
-                    buffered_word = None
-            else:
-                yield from _yield_word(buffered_word)
-                buffered_word = None
-
-        wc = ws.lstrip("([{").lower()
-        if len(wc) == 2 and wc[0].isalpha() and wc[-1] == "." and wc in _MULTI_ABBREV:
-            buffered_word = word
-            continue
-
-        yield from _yield_word(word)
-
-    if buffered_word:
-        yield from _yield_word(buffered_word)
-    if sentence_open or pending_end:
-        yield "<sentence_end>"
-
-
-def _detect_garbage(token_stream: Iterator[str]) -> Iterator[str]:
-    """Detect GGGGG-style garbage output and abort."""
-    acc = []
-    for token in token_stream:
-        if token and token.strip():
-            acc.append(token)
-            text = "".join(acc)
-            text = re.sub(r"<sentence_start>|<sentence_end>|\n", "", text)
-            if len(text) > 80:
-                counts = Counter(text.lower().replace(" ", ""))
-                if counts:
-                    top_char, top_count = counts.most_common(1)[0]
-                    ratio = top_count / max(len(text.replace(" ", "")), 1)
-                    if ratio > 0.8:
-                        print(f"[llm_engine] Garbage detected: '{top_char}' at {ratio:.0%}")
-                        yield "<sentence_start>"
-                        yield "Could you say that again?"
-                        yield "<sentence_end>"
-                        return
-        yield token
+    said = f"{prompt}\n\n{passages}" if passages else f"{NO_PASSAGES}\n\n{prompt}"
+    return [{"role": "system", "content": f"{INSTRUCTIONS}\n\n{_now()}"}, *turn_history,
+            {"role": "user", "content": said}]
 
 
 class LLMEngine:
-    """In-process LLM wrapper for voice conversation."""
+    """The model, and the prompt it is given for each question."""
 
     def __init__(self) -> None:
         self._llm = None
         self._loaded = False
-        self._model_path: Optional[str] = None
         # Lazy-init RAG client on first query (avoids slowing boot)
         self._rag_client = None
         self._rag_init_attempted = False
@@ -399,70 +151,51 @@ class LLMEngine:
             self._rag_client = None
         return self._rag_client
 
-    def _rag_context(self, prompt: str, k: int = 3, threshold: float = 0.35) -> str:
-        """Search RAG index for prompt, return a context block or empty string."""
+    def _passages(self, question: str) -> str:
+        """What the search finds in the user's documents for `question`, as
+        the text the model is given; "" when it finds nothing."""
         client = self._get_rag_client()
         if client is None:
             return ""
         try:
-            results = client.search(prompt, k=k, threshold=threshold)
+            found = client.search(question, k=PASSAGES, threshold=PASSAGE_MIN_SCORE)
         except Exception as e:
             print(f"[llm_engine] RAG search failed: {e}")
             return ""
-        if not results:
+        found = [entry for entry in found if (entry.get("text") or "").strip()]
+        if not found:
             return ""
-        lines = ["Relevant context from the user's uploaded documents:"]
-        for i, r in enumerate(results, 1):
-            text = (r.get("text") or "").strip()
-            src = (r.get("metadata") or {}).get("document_name") or r.get("source") or "doc"
-            score = r.get("score", 0.0)
-            if not text:
-                continue
-            lines.append(f"[{i}] ({src}, score={score:.2f}) {text}")
-        lines.append(
-            "Use this context if relevant to answer; if it isn't, ignore it. "
-            "Don't mention these brackets to the user."
-        )
-        block = "\n".join(lines)
-        print(f"[llm_engine] RAG hit: {len(results)} chunks, top={results[0].get('score', 0):.2f}")
-        return block
+        print(f"[llm_engine] RAG hit: {len(found)} chunks, top={found[0].get('score', 0):.2f}")
+        parts = ["[Found in my documents for this:]"]
+        for entry in found:
+            file = (entry.get("metadata") or {}).get("document_name") or entry.get("source") or "a document"
+            parts.append(f"From {file}:\n{entry['text'].strip()}")
+        return "\n\n".join(parts)
 
     def load(self) -> bool:
-        """Load llama-cpp-python model onto GPU. Called once during boot."""
+        """Load the model onto the GPU. Called once, during the boot."""
         if self._loaded:
             return True
         try:
             from llama_cpp import Llama
 
             model_path = str(MODELS_DIR / LLM_MODEL_FILE)
-            # Check app_settings for override
-            try:
-                import json
-                settings = str(SETTINGS_FILE)
-                if os.path.isfile(settings):
-                    data = json.load(open(settings))
-                    name = (data.get("llm_model") or "").strip()
-                    if name:
-                        candidate = str(MODELS_DIR / name) if not name.startswith("/") else name
-                        if os.path.isfile(candidate):
-                            model_path = candidate
-            except Exception:
-                pass
-
-            self._model_path = model_path
             print(f"[llm_engine] Loading {model_path}...")
             t0 = time.time()
             self._llm = Llama(
                 model_path=model_path,
-                n_ctx=4096,
+                n_ctx=N_CTX,
+                n_gpu_layers=N_GPU_LAYERS,
+                # With every layer on the GPU more threads make nothing
+                # faster; one leaves the processor to the microphone.
                 n_threads=1,
-                n_batch=128,
-                n_gpu_layers=24,
                 chat_format="qwen",
-                use_mlock=True,
-                use_mmap=True,
                 verbose=False,
             )
+            # Read the instructions now, so the first question does not wait
+            # for it.
+            with gpu_lock:
+                self._llm.create_chat_completion(messages=_build_messages("", [], "Hello."), max_tokens=1)
             self._loaded = True
             print(f"[llm_engine] Model loaded in {time.time()-t0:.1f}s")
             return True
@@ -472,79 +205,47 @@ class LLMEngine:
             traceback.print_exc()
             return False
 
-    def generate_stream(
+    def reply(
         self,
         prompt: str,
         turn_history: list,
         abort_event: Optional[threading.Event] = None,
     ) -> Iterator[str]:
-        """Full voice pipeline: classify → build prompt → stream tokens → sentence tag.
-
-        Yields sentence-tagged tokens: <sentence_start>, word, ..., <sentence_end>
+        """The reply to `prompt`, one sentence at a time, each as soon as the
+        model has finished it.
 
         Args:
-            prompt: user's transcribed text
-            turn_history: list of {"role": ..., "content": ...} dicts
-            abort_event: set to cancel generation early
+            prompt: what the user said
+            turn_history: the turns before it, as {"role": ..., "content": ...} dicts
+            abort_event: set to stop generating; nothing more is given then
         """
-        if not self._loaded or self._llm is None:
-            print("[llm_engine] Model not loaded!")
-            yield "<sentence_start>"
-            yield "Sorry, I'm still loading."
-            yield "<sentence_end>"
-            return
+        messages = _build_messages(self._passages(prompt), turn_history, prompt)
+        print(f"[llm_engine] Replying: {len(turn_history)//2} turn(s) of history")
 
-        # Classify and pick system prompt
-        query_type = _classify_query(prompt)
-        system_prompt = _pick_system_prompt(query_type)
-        voice_temp = 0.9 if query_type == "conversational" else 0.75
-
-        # RAG retrieval — pull any matching chunks from data/input/ uploads.
-        # Adds ~100-300ms first-token latency (embedding + faiss search), but
-        # without it Aura has no idea what's in the user's documents.
-        rag_context = self._rag_context(prompt)
-
-        messages = _build_messages(system_prompt, rag_context, turn_history, prompt)
-
-        print(
-            f"[llm_engine] {query_type} query, temp={voice_temp}, "
-            f"history={len(turn_history)//2} turns"
-        )
-
-        # Generate with GPU lock
-        def _raw_stream() -> Iterator:
-            with gpu_lock:
-                try:
-                    self._llm.reset()
-                    self._llm._ctx.kv_cache_clear()
-                    response = self._llm.create_chat_completion(
-                        messages=messages,
-                        max_tokens=MAX_TOKENS,
-                        temperature=voice_temp,
-                        top_p=0.92,
-                        min_p=0.05,
-                        repeat_penalty=1.15,
-                        stream=True,
-                    )
-                    for chunk in response:
-                        if abort_event and abort_event.is_set():
-                            print("[llm_engine] Aborted during generation")
-                            return
-                        yield chunk
-                except Exception as e:
-                    print(f"[llm_engine] Generation error: {e}")
-                    import traceback
-                    traceback.print_exc()
-
-        # Processing pipeline: normalize → filter chatbot-isms → words → sentence tags → garbage detect
-        raw = _raw_stream()
-        normalized = _normalize_chunks(raw)
-        filtered = _filter_chatbot_stream(normalized)
-        words = _word_stream(filtered)
-        tagged = _sentence_tag_stream(words)
-        safe = _detect_garbage(tagged)
-
-        yield from safe
+        text, cut = "", False
+        with gpu_lock:
+            chunks = self._llm.create_chat_completion(
+                messages=messages,
+                max_tokens=MAX_TOKENS,
+                temperature=TEMPERATURE,
+                top_p=TOP_P,
+                stream=True,
+            )
+            for chunk in chunks:
+                if abort_event is not None and abort_event.is_set():
+                    print("[llm_engine] Aborted during generation")
+                    return
+                choice = chunk["choices"][0]
+                text += choice["delta"].get("content") or ""
+                cut = choice["finish_reason"] == "length"
+                while (end := _first_sentence(text)) is not None:
+                    sentence, text = text[:end].strip(), text[end:]
+                    if sentence:
+                        yield sentence
+        if cut:
+            print(f"[llm_engine] The reply reached {MAX_TOKENS} tokens; not spoken: {text.strip()!r}")
+        elif text.strip():
+            yield text.strip()
 
     def chat_direct(
         self,
@@ -553,11 +254,9 @@ class LLMEngine:
         max_tokens: int = 100,
         temperature: float = 0.8,
     ) -> str:
-        """Non-streaming single-shot chat. Returns the full reply text.
-
-        Used by short out-of-band utterances (the boot welcome, household
-        greetings) where streaming + sentence tagging is overkill.
-        Holds gpu_lock so it serializes against the main voice pipeline.
+        """One reply, whole, to a prompt of the caller's own: no instructions,
+        no passages, no history. For the lines the boot conversation and the
+        household greetings make up. "" if the model is not loaded or fails.
         """
         if not self._loaded or self._llm is None:
             return ""
@@ -567,13 +266,11 @@ class LLMEngine:
         ]
         with gpu_lock:
             try:
-                self._llm.reset()
-                self._llm._ctx.kv_cache_clear()
                 resp = self._llm.create_chat_completion(
                     messages=messages,
                     max_tokens=max_tokens,
                     temperature=temperature,
-                    top_p=0.92,
+                    top_p=TOP_P,
                     stream=False,
                 )
             except Exception as e:
