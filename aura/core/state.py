@@ -32,7 +32,6 @@ class _State:
         "llm_model":                       "",
         "wake_word_enabled":               True,
         "tts_engine":                      "piper",
-        "whisper_model":                   None,       # None → read from container
         "dock":                            None,       # None → use DEFAULT_DOCK
         # Boot / voice enrollment
         "active_user_id":                  None,
@@ -137,14 +136,6 @@ class _State:
     @wake_word_enabled.setter
     def wake_word_enabled(self, v: bool) -> None:
         self.set("wake_word_enabled", bool(v))
-
-    @property
-    def whisper_model(self) -> Optional[str]:
-        return self.get("whisper_model")
-
-    @whisper_model.setter
-    def whisper_model(self, v: Optional[str]) -> None:
-        self.set("whisper_model", v if v and v.strip() else None)
 
     # ------------------------------------------------------------------
     # Boot / voice enrollment

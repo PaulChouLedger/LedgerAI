@@ -997,6 +997,14 @@ def test_model_names_are_the_ones_the_app_loads():
             <= {(setting("EMBEDDING_MODEL"), ""), ("", setting("EMBEDDING_MODEL"))}, path
 
 
+def test_the_install_script_knows_one_place_for_the_models():
+    """No second, older location is looked in: the app reads models/ and nothing else."""
+    text = SCRIPT.read_text()
+    assert set(re.findall(r'^([A-Z_]*MODELS_DIR)=', text, re.M)) == {"MODELS_DIR"}
+    assert setting("MODELS_DIR").endswith("/models")
+    assert not re.search(r"container|docker", text, re.I)
+
+
 def test_boot_script_and_install_script_agree_on_the_environment(board):
     """Both read the environment's location from boot/paths.sh, and nowhere else."""
     for path in ("boot/start_aura.sh", "setup/install_board.sh"):

@@ -2,8 +2,8 @@
 boot.orchestrator -- State machine for the boot phase.
 
 Runs on a daemon thread. Drives the scripted conversation (play prompt →
-capture response → next), extracts speaker embeddings, polls container
-health, and retroactively transcribes the user's name once Whisper comes
+capture response → next), extracts speaker embeddings, waits for Whisper
+and the LLM to load, and retroactively transcribes the user's name once Whisper comes
 online.
 
 State machine:
