@@ -13,7 +13,6 @@ Bus events:
             "listener.state"    state        "waiting" | "listening" | "transcribing"
             "listener.vad"      active       a recording began / ended
             "mic.level"         rms          each frame heard while listening
-            "ambient.level"     rms          how loud the room is when nobody speaks
             "bargein"                        the user spoke over Aura
     hears:  "tts.started", "tts.finished"    Aura is speaking
             "mute.toggled"                   the microphone is muted
@@ -105,11 +104,6 @@ BARGEIN_AEC_WARMUP    = 1.0           # seconds after TTS starts before enabling
 # After Aura stops speaking the microphone stays shut this long, so the
 # room's echo of her voice does not start a recording.
 ECHO_HOLDOFF_S        = 1.0
-
-# How loud the room is when nobody speaks, for the speaker's volume: a
-# running average over about ten seconds of frames, sent every few seconds.
-AMBIENT_EMA_ALPHA     = 0.003
-AMBIENT_EMIT_INTERVAL = 5.0
 
 # A transcript Whisper itself is this unsure of is not passed on. The
 # simulation says little about where these belong. Words scored -0.07 to
@@ -325,8 +319,6 @@ class Listener:
         self._tts_started = 0.0
         self._bargein_frames = 0               # frames in a row that sounded like the user over Aura
         self._echo_gate_logged = 0.0
-        self._ambient_rms = 0.005              # start with quiet assumption
-        self._ambient_emitted = 0.0
 
         bus.on("tts.started", self._on_tts_start)
         bus.on("tts.finished", self._on_tts_end)
@@ -503,7 +495,6 @@ class Listener:
             speech = float(vad(torch.from_numpy(mono), SAMPLE_RATE).detach())
             if speech < VAD_START_THRESH:
                 speech_frames = 0
-                self._note_room_level(level)
                 continue
             speech_frames += 1
             if speech_frames < VAD_CONFIRM_FRAMES:
@@ -562,13 +553,6 @@ class Listener:
             self._echo_gate_logged = time.time()
             print(f"[listener] Echo gate (vad={speech:.2f}, rms0={level:.4f}, "
                   f"ratio={ratio:.2f}, cnt={self._bargein_frames})")
-
-    def _note_room_level(self, level: float) -> None:
-        """Keep the running level of the room from a frame without speech, and send it now and then."""
-        self._ambient_rms = (1 - AMBIENT_EMA_ALPHA) * self._ambient_rms + AMBIENT_EMA_ALPHA * level
-        if time.time() - self._ambient_emitted >= AMBIENT_EMIT_INTERVAL:
-            self._ambient_emitted = time.time()
-            bus.emit("ambient.level", rms=self._ambient_rms)
 
     def _record(self, stream, vad, frames: list) -> tuple[list, float]:
         """Add what the microphone hears to `frames` until the speaker has

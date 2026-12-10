@@ -3,9 +3,8 @@
 
 The app's speaker (speech/speaker.py) sets the loudspeaker's volume by running
 `amixer ... sset <control> <percent>%`. The simulation has no loudspeaker, so
-this program takes that command and does nothing. It has to exist: without
-`amixer` the app takes the volume as not set and tries again every few
-seconds, each time holding up the thread that reads the microphone.
+this program takes that command and does nothing, so the app's log reads as
+it does on the board. Any other command is an error.
 """
 
 import re

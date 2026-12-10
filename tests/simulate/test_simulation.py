@@ -246,7 +246,6 @@ def test_the_volume_stand_in_takes_the_apps_command_and_no_other():
 
 
 def test_the_apps_speaker_runs_amixer_only_the_way_the_stand_in_knows():
-    """Without a working `amixer` the app sets the volume again and again, on the thread that reads the microphone."""
     commands = [node for node in ast.walk(ast.parse((REPO / "aura" / "speech" / "speaker.py").read_text()))
                 if isinstance(node, ast.List) and node.elts
                 and isinstance(node.elts[0], ast.Constant) and node.elts[0].value == "amixer"]

@@ -543,3 +543,14 @@ def test_an_error_from_the_wake_word_is_not_hidden(listener_module, monkeypatch,
     with pytest.raises(RuntimeError, match="returned nothing"):
         run(listener_module, monkeypatch, frames=100, speech=(), wake_word=Broken)
     assert "[listener] Stopped" in capsys.readouterr().out, "the microphone was not closed"
+
+
+def test_the_listeners_thread_runs_nothing_but_listening(listener_module, monkeypatch):
+    """Whatever hears an event runs on the thread that sent it. While nobody speaks the listener sends
+    the microphone's level and nothing else, so no other part of the app can hold up the microphone.
+    (It used to send the room's noise level, and the speaker set the volume from it: 0.2 s without a read.)"""
+    sent = []
+    plain_emit = listener_module.bus.emit
+    monkeypatch.setattr(listener_module.bus, "emit", lambda name, **values: sent.append(name) or plain_emit(name, **values))
+    run(listener_module, monkeypatch, frames=600, wake_word_on=False, speech=())
+    assert set(sent) == {"listener.state", "mic.level"}
