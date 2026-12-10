@@ -89,7 +89,7 @@ LLM_CHOICE_NAME="llm_model"
 # Set by --model. Empty until the user chooses or a saved choice is read.
 LLM_MODEL_PICK=""
 WHISPER_MODEL="distil-whisper/distil-large-v3.5-ct2"
-EMBEDDING_MODEL="all-distilroberta-v1"
+EMBEDDING_MODEL="BAAI/bge-small-en-v1.5"
 # The wake word model: LiveKit's ready-made "Hey Jarvis", from one release of
 # LiveKit WakeWord (Apache-2.0). The app runs it with onnxruntime.
 WAKE_WORD_MODEL_FILE="hey_jarvis.onnx"
