@@ -215,6 +215,26 @@ def check_wake_word_runs(report, path, repo_root):
         report.ok(item)
 
 
+def check_whisper_cached(report, repo_id):
+    """The app loads Whisper offline. faster-whisper stores only the files it reads, not the whole repository."""
+    try:
+        from faster_whisper.utils import download_model
+        path = download_model(
+            repo_id,
+            local_files_only=True,
+            cache_dir=os.path.expanduser("~/.cache/huggingface/hub"),
+        )
+        # A finished download is a symlink to the weights. A pointer left in
+        # their place is a few dozen bytes and must not count as the model.
+        size = (Path(path) / "model.bin").stat().st_size
+        if size < 100_000_000:
+            raise RuntimeError(f"model.bin is {size} bytes")
+    except Exception as error:
+        report.fail("Whisper model", f"{repo_id} is not in the local cache ({short(error)})")
+        return
+    report.ok("Whisper model", repo_id)
+
+
 def check_hub_model(report, item, repo_id):
     """The app runs with HF_HUB_OFFLINE=1, so the model must already be in the local cache."""
     try:
@@ -272,7 +292,7 @@ def main(argv=None):
         check_model_file(report, "LLM", args.llm_file, args.llm_sha256)
         check_model_file(report, "wake word", args.wake_word_file, args.wake_word_sha256)
         check_wake_word_runs(report, args.wake_word_file, repo_root)
-        check_hub_model(report, "Whisper model", args.whisper_model)
+        check_whisper_cached(report, args.whisper_model)
         check_hub_model(report, "embedding model", embedding_repo_id(args.embedding_model))
         check_silero(report)
         check_voice(report, repo_root)
