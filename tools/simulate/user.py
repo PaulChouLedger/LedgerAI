@@ -1,0 +1,79 @@
+"""The simulation's user: the audio of someone saying the wake phrase and a question.
+
+A question written as text is spoken by one of macOS's voices (`say`). A
+question given as a WAV file is used as it is, so a recording made with the
+real microphone on the board can be played back through the app here.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import tempfile
+import wave
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from room import RATE
+
+# The stand-in "Hey Jarvis" model hears few of macOS's voices well. Of the
+# seventeen English ones tried, only Daniel scored above 0.6 at every level
+# (0.66 to 0.85); the default voice scored 0.1 to 0.4 and is never heard.
+VOICE = "Daniel"
+SPOKEN_PEAK = 0.25          # loudest sample of the voice at the microphone (full scale is 1), before the app's MIC_GAIN
+PAUSE_AFTER_WAKE_S = 0.3    # between the wake phrase and the question
+QUIET_BEFORE_S = 0.5        # room noise before the wake phrase
+SILENCE = 0.02              # a spoken clip begins and ends where it passes this share of its peak
+
+
+@dataclass
+class Utterance:
+    sound: np.ndarray               # what the microphone hears: float samples, mono or one column per channel
+    wake_ends_s: float | None       # where the wake phrase ends, in seconds from the start; None for a recording
+    question_starts_s: float | None # where the question starts; None for a recording
+    ends_s: float                   # where the last word ends
+
+
+def speak(text: str) -> np.ndarray:
+    """`text` in the simulated user's voice: mono float samples, no silence at either end."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "spoken.wav"
+        subprocess.run(["say", "-v", VOICE, "-o", str(path), f"--data-format=LEI16@{RATE}", text], check=True)
+        sound = read_wav(path)
+    first, last = speech_span(sound)
+    return sound[first:last] * (SPOKEN_PEAK / np.abs(sound).max())
+
+
+def read_wav(path: Path) -> np.ndarray:
+    """A 16-bit, 16 kHz WAV file as float samples: mono, or one column per channel."""
+    with wave.open(str(path), "rb") as file:
+        if (file.getframerate(), file.getsampwidth()) != (RATE, 2):
+            raise ValueError(f"{path}: the microphone gives 16-bit audio at {RATE} Hz; this file is "
+                             f"{8 * file.getsampwidth()}-bit at {file.getframerate()} Hz")
+        channels = file.getnchannels()
+        samples = np.frombuffer(file.readframes(file.getnframes()), np.int16).astype(np.float32) / 32768.0
+    return samples if channels == 1 else samples.reshape(-1, channels)
+
+
+def speech_span(sound: np.ndarray) -> tuple[int, int]:
+    """The first sample of speech in `sound` and the one after the last."""
+    level = np.abs(sound if sound.ndim == 1 else sound[:, 0])
+    loud = np.flatnonzero(level > SILENCE * level.max())
+    return int(loud[0]), int(loud[-1]) + 1
+
+
+def asking(wake_phrase: str, question: str) -> Utterance:
+    """The user says the wake phrase, pauses, and asks `question`."""
+    wake = speak(wake_phrase.title() + ".")
+    asked = speak(question)
+    quiet, pause = int(QUIET_BEFORE_S * RATE), int(PAUSE_AFTER_WAKE_S * RATE)
+    sound = np.concatenate([np.zeros(quiet, np.float32), wake, np.zeros(pause, np.float32), asked])
+    wake_ends = quiet + len(wake)
+    return Utterance(sound, wake_ends / RATE, (wake_ends + pause) / RATE, len(sound) / RATE)
+
+
+def recorded(path: Path) -> Utterance:
+    """A recording of someone saying the wake phrase and a question."""
+    sound = read_wav(path)
+    return Utterance(sound, None, None, speech_span(sound)[1] / RATE)

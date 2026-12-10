@@ -1,0 +1,16 @@
+[
+  {"ask": "What is the deductible on my home insurance?",
+   "expect": ["750"], "source": "home_insurance.txt"},
+  {"ask": "And when does that policy renew?",
+   "expect": ["September"], "source": "home_insurance.txt"},
+  {"ask": "When was the oil last changed in the car?",
+   "expect": ["March"], "source": "car_service_log.md"},
+  {"ask": "Which hotel are we staying at in Lisbon?",
+   "expect": ["Casa do Jardim"], "source": "lisbon_trip.txt"},
+  {"ask": "What day is the rubbish collected?",
+   "expect": ["Tuesday"], "source": "household_notes.txt"},
+  {"ask": "Who is the plumber?",
+   "expect": ["Dev Okafor"], "source": "household_notes.txt"},
+  {"ask": "What is the capital of Portugal?",
+   "expect": ["Lisbon"]}
+]

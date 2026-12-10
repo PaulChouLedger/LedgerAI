@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""The simulation's loudspeaker: stands in for ALSA's `aplay`.
+
+The app's speaker (voice/speaker.py) plays sound by running `aplay`, with a
+WAV file to play or with raw samples on its input. The simulation puts this
+program first on PATH. It takes the same arguments, takes as long as playing
+the sound would, and keeps what was played, so the simulation can report when
+each sound began and save it:
+
+    $AURA_SIM_PLAYED/<start>.json   when it began, its format, the file played (if any)
+    $AURA_SIM_PLAYED/<start>.pcm    the samples, written as they are "played"
+
+The samples are written as they go because the app stops speech by killing
+this program.
+"""
+
+import json
+import os
+import sys
+import time
+import wave
+
+CHUNK_S = 0.02                              # sound is played in pieces this long
+OPTIONS_WITH_VALUE = ("-D", "-f", "-r", "-c", "--buffer-size")
+
+
+def main() -> int:
+    options, files = {}, []
+    arguments = sys.argv[1:]
+    while arguments:
+        argument = arguments.pop(0)
+        if argument in OPTIONS_WITH_VALUE:
+            options[argument] = arguments.pop(0)
+        elif argument.startswith("-"):
+            sys.exit(f"aplay stand-in: option {argument} is not one the app is known to use")
+        else:
+            files.append(argument)
+
+    if files:
+        source = wave.open(files[0], "rb")
+        rate, channels, width = source.getframerate(), source.getnchannels(), source.getsampwidth()
+        read = lambda count: source.readframes(count // (channels * width))
+    else:
+        if options.get("-f") != "S16_LE":
+            sys.exit("aplay stand-in: raw input must be -f S16_LE")
+        rate, channels, width = int(options["-r"]), int(options["-c"]), 2
+        read = lambda count: os.read(sys.stdin.fileno(), count)
+
+    bytes_per_second = rate * channels * width
+    chunk = int(rate * CHUNK_S) * channels * width
+    name = os.path.join(os.environ["AURA_SIM_PLAYED"], f"{time.time_ns()}")
+    played_until = 0.0
+    with open(name + ".pcm", "wb") as samples:
+        while True:
+            data = read(chunk)
+            if not data:
+                break
+            now = time.time()
+            if not played_until:
+                with open(name + ".json", "w") as about:
+                    json.dump({"started": now, "rate": rate, "channels": channels, "width": width,
+                               "file": files[0] if files else None}, about)
+            samples.write(data)
+            samples.flush()
+            # Each piece starts when the one before it ends, or now if the
+            # sound ran dry in between.
+            played_until = max(played_until, now) + len(data) / bytes_per_second
+            time.sleep(max(0.0, played_until - time.time()))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

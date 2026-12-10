@@ -11,6 +11,7 @@
 .vscode/
 .idea/
 .venv/
+.venv-sim/
 .DS_Store
 
 # Secrets stay on the machine they were created on

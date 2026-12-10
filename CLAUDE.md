@@ -34,11 +34,11 @@ Run the local checks before committing or deploying. They need no Jetson:
 ops/check.sh
 ```
 
-The `ops/` scripts and the install script have their own tests (`tests/ops/`, `tests/setup/`), which run against a stand-in for the board. `tests/aura/` holds tests of the app. Most read its source without importing it (the app needs PyQt5 and the Jetson audio stack); the upload page, the wake word and the listener's recording loop are run for real: the upload page over HTTPS with certificates made by the `openssl` program, the other two with numpy and stand-ins for the models and the microphone. Run them after changing anything in `ops/`, `setup/` or `aura/`:
+The `ops/` scripts and the install script have their own tests (`tests/ops/`, `tests/setup/`), which run against a stand-in for the board. `tests/aura/` holds tests of the app. Most read its source without importing it (the app needs PyQt5 and the Jetson audio stack); the upload page, the wake word and the listener's recording loop are run for real: the upload page over HTTPS with certificates made by the `openssl` program, the other two with numpy and stand-ins for the models and the microphone. `tests/simulate/` tests the simulation (below). Run them after changing anything in `ops/`, `setup/`, `aura/` or `tools/simulate/`:
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install pytest numpy   # once per machine
-.venv/bin/python -m pytest                                    # runs tests/ops, tests/aura and tests/setup (see pytest.ini)
+.venv/bin/python -m pytest                                    # runs tests/ops, tests/aura, tests/setup and tests/simulate (see pytest.ini)
 ```
 
 gstack's `/build-check` runs the check through this declaration:
@@ -48,6 +48,30 @@ gstack:verify: ops/check.sh
 It also runs the tests for changed files. That needs a gstack policy file, which is kept outside the repo at `~/.gstack/projects/PaulChouLedger-LedgerAI/pregate.json` on each developer's machine: runner `.venv/bin/python -m pytest {files}`, and `ops/**` mapped to `tests/ops/test_ops_scripts.py`.
 
 The Jetson is controlled from the Mac over SSH with the scripts in `ops/` (`status.sh`, `deploy.sh`, `logs.sh`, `run_remote.sh`; settings in `ops/jetson.conf`). The step-by-step workflows are the project skills in `.cursor/skills/`: `jetson-setup`, `jetson-status`, `jetson-deploy` and `bug-loop`.
+
+### Simulation
+
+`tools/simulate/` runs the app's voice pipeline on a development machine with the real models, and reports what each stage did with each question and how long it took. Use it to try a change before there is a board, and to compare before and after.
+
+```bash
+tools/simulate/setup.sh /path/to/python3.10                    # once: environment in .venv-sim, the models in models/ (about 6 GB)
+.venv-sim/bin/python tools/simulate/simulate.py tools/simulate/example
+.venv-sim/bin/python tools/simulate/simulate.py tools/simulate/example --ask "Who is the electrician?"
+```
+
+A scenario is a folder with `documents/` (files as a user would upload them) and `questions.json` (each question, the facts its answer must contain, and the file a passage must come from). The simulation indexes the documents with the app's ingest, loads the models as the boot does, starts the app's listener, conversation, LLM client and speaker, and says each question to the microphone, wake phrase first. Per question it reports the wake word, the recording, the transcript, the passages found, the answer and the speech, with a timeline, and checks the answer. It exits 1 if a question was not answered as expected. Everything is kept in `scratch/simulate/<time>/`: `report.json`, `app.log` (what the app printed, with times) and the audio of each question, recording and answer.
+
+- **Real:** every model (wake word, speech detector, Whisper, embedding model, LLM, Piper) and all the app's code from reading the microphone to running `aplay`. `setup.sh` reads the engine versions, model names, addresses and checksums from `setup/install_board.sh` and the other packages from `setup/requirements-board.txt`, so the simulation runs what the board runs.
+- **Stood in for:** the microphone (`room.py`, in place of the `alsaaudio` module), the loudspeaker (`bin/aplay`, first on PATH), and the user's voice (`user.py`: macOS `say`, voice Daniel, the one the stand-in "Hey Jarvis" model hears reliably). No screen and no boot sequence. Whisper runs on the CPU. The app's data folder is a new one in the output folder; the repo's `data/` is not touched.
+- **Times are the development machine's, not the board's.** They show where the time goes and whether a change made a stage faster or slower. On a Mac, Whisper on the CPU takes about six seconds a question; on the board it runs on the GPU.
+
+A question can also be a recording (`"wav"` in `questions.json`: 16 kHz, one or two channels, wake phrase included), so audio captured from the real microphone on the board can be played back through the app here. On the board, with `aura4.service` stopped (the app holds the microphone), something like this should capture eight seconds; it has not been tried on a board yet:
+
+```bash
+arecord -D plughw:CARD=Array,DEV=0 -f S16_LE -r 16000 -c 2 -d 8 question.wav
+```
+
+`tests/simulate/` runs the stand-ins, the report and `setup.sh` without the models, and fails if the app loses a name the simulation replaces or listens to. It cannot show that the simulation still runs end to end; after changing `aura/voice/` or `rag/`, run the example.
 
 ### New board
 
@@ -89,9 +113,9 @@ data/                   # Runtime state, settings, voice profiles; almost all of
 assets/                 # Media: boot prompts, voice samples, thinking fillers, logos
 voices/                 # Voice model files (Piper ONNX)
 setup/                  # install_board.sh (new-board install) and the lists it installs from
-tools/                  # Generators for the audio in assets/ and data/voicelines/; clone_factory/ copies a finished puck's disk
+tools/                  # simulate/ runs the voice pipeline on a development machine; generators for the audio in assets/ and data/voicelines/; clone_factory/ copies a finished puck's disk
 boot/                   # start_aura.sh (systemd entry point), tune_xvf3800.py (microphone settings, once per boot)
-tests/                  # ops/, aura/, setup/: tests that run on a development machine
+tests/                  # ops/, aura/, setup/, simulate/: tests that run on a development machine
 ```
 
 ## Architecture

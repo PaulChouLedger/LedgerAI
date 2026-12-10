@@ -34,7 +34,7 @@ import numpy as np
 
 from core.bus import bus
 from core.config import (
-    WORKSPACE_ROOT, TTS_VOLUME, TTS_GAIN,
+    DATA_DIR, WORKSPACE_ROOT, TTS_VOLUME, TTS_GAIN,
     PIPER_MODEL_PATH, PIPER_SAMPLE_RATE, PIPER_LENGTH_SCALE,
     PIPER_NOISE_SCALE, PIPER_NOISE_W,
 )
@@ -235,7 +235,7 @@ _opener_cache: dict[str, np.ndarray] = {}  # phrase -> int16 PCM
 
 # Persistent opener cache — keyed by model filename so it regenerates
 # only when the voice model changes, not on every boot.
-_OPENER_CACHE_DIR = WORKSPACE_ROOT / "data" / "opener_cache"
+_OPENER_CACHE_DIR = DATA_DIR / "opener_cache"
 
 
 def _warm_opener_cache():

@@ -1,0 +1,598 @@
+"""Tests for the simulation in tools/simulate/.
+
+The simulation runs the app's voice pipeline with real models, which these
+tests do not have. What they run for real is the simulation's own parts:
+
+- the stand-in microphone (room.py), read through the app's own microphone
+  code (aura/voice/alsa_mic.py);
+- the stand-in loudspeaker (bin/aplay), run as the app's speaker runs it;
+- the user's audio (user.py), with a tone in place of the `say` voice;
+- the report (simulate.py), from a made-up record of one question;
+- setup.sh, against a stand-in `python3.10` and `curl`.
+
+And they read the app's source to check that everything the simulation
+replaces or listens to in the app is still there under that name.
+
+Run:  .venv/bin/python -m pytest tests/simulate -q
+
+Limit: none of this shows that the simulation runs end to end. Only running
+it does (tools/simulate/setup.sh, then simulate.py tools/simulate/example).
+"""
+
+import ast
+import hashlib
+import importlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import wave
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+SIMULATE = REPO / "tools" / "simulate"
+APLAY = SIMULATE / "bin" / "aplay"
+SETUP = SIMULATE / "setup.sh"
+INSTALL_SCRIPT = REPO / "setup" / "install_board.sh"
+
+
+@pytest.fixture
+def sim(monkeypatch):
+    """The simulation's modules and the app's microphone module, freshly imported."""
+    monkeypatch.syspath_prepend(str(SIMULATE))
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    for name in ("room", "user", "simulate", "alsaaudio", "voice.alsa_mic"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    class Sim:
+        room = importlib.import_module("room")
+        user = importlib.import_module("user")
+        simulate = importlib.import_module("simulate")
+
+        def microphone(self, room):
+            """The app's microphone, opened on `room` the way the listener opens it."""
+            self.room.install(room)
+            monkeypatch.setitem(sys.modules, "alsaaudio", sys.modules["alsaaudio"])   # removed after the test
+            from voice.alsa_mic import AlsaMic
+            return AlsaMic(device="simulated", rate=16000, period_size=512)
+
+    return Sim()
+
+
+def tone(seconds: float, level: float = 0.3, rate: int = 16000) -> np.ndarray:
+    return (level * np.sin(2 * np.pi * 440 * np.arange(int(seconds * rate)) / rate)).astype(np.float32)
+
+
+# --- The microphone -----------------------------------------------------------
+
+def test_the_apps_microphone_code_hears_what_is_said_in_the_room(sim):
+    room = sim.room.Room()
+    mic = sim.microphone(room)
+    opened = time.time()
+    time.sleep(0.05)
+    said = tone(0.2)
+    said_at = room.say(said)
+    frames = [mic.read(512)[0] for _ in range(12)]        # 0.38 s
+    heard = np.concatenate(frames).astype(np.float32) / 32768.0
+
+    assert heard.shape == (12 * 512, 2)
+    loud = np.flatnonzero(np.abs(heard[:, 0]) > 0.05)
+    assert 0.19 * 16000 < loud[-1] - loud[0] < 0.2 * 16000, "the tone is heard once, whole"
+    start = loud[0] - 1                                   # the tone's first sample is 0
+    for channel in (0, 1):
+        assert np.abs(heard[start:start + len(said), channel] - said).max() < 0.01, "only room noise is added"
+    assert np.abs(heard[:start, 0]).max() < 0.01 and np.abs(heard[start + len(said):, 0]).max() < 0.01
+    assert said_at - opened == pytest.approx(start / 16000, abs=0.005), \
+        "say() returns the time the sound reaches the microphone"
+
+
+def test_audio_arrives_at_the_speed_it_happens(sim):
+    mic = sim.microphone(sim.room.Room())
+    began = time.time()
+    for _ in range(10):
+        _, overflowed = mic.read(512)
+        assert not overflowed
+    assert 0.25 < time.time() - began < 0.45, "ten periods of 32 ms"
+
+
+def test_audio_the_app_did_not_read_in_time_is_lost_as_on_the_real_card(sim):
+    room = sim.room.Room()
+    mic = sim.microphone(room)
+    mic.read(512)
+    room.say(tone(0.1))
+    time.sleep(0.4)                                       # the app is busy; the card keeps 0.13 s
+    data, overflowed = mic.read(512)
+    assert overflowed, "the app's microphone code is told audio was lost"
+    later = np.concatenate([data] + [mic.read(512)[0] for _ in range(5)])
+    assert np.abs(later).max() < 0.01 * 32768, "the tone said while the app was busy is gone"
+
+
+def test_a_quiet_room_is_not_digital_silence(sim):
+    data, _ = sim.microphone(sim.room.Room()).read(512)
+    level = np.sqrt(np.mean((data[:, 0] / 32768.0) ** 2))
+    assert 0.0002 < level < 0.002
+
+
+def test_the_stand_in_is_only_the_microphone_the_app_uses(sim):
+    room = sim.room
+    settings = dict(type=room.PCM_CAPTURE, mode=room.PCM_NORMAL, device="x", channels=2, rate=16000,
+                    format=room.PCM_FORMAT_S16_LE, periodsize=512)
+    room.PCM(room.Room(), **settings)
+    for change in ({"channels": 1}, {"rate": 48000}, {"type": "playback"}):
+        with pytest.raises(ValueError):
+            room.PCM(room.Room(), **{**settings, **change})
+    with pytest.raises(ValueError):
+        room.Room().say(np.zeros((100, 3), np.float32))
+
+
+# --- The loudspeaker ----------------------------------------------------------
+
+def played(folder: Path) -> list[tuple[dict, bytes]]:
+    return [(json.loads(about.read_text()), about.with_suffix(".pcm").read_bytes())
+            for about in sorted(folder.glob("*.json"))]
+
+
+def aplay(folder: Path, *arguments: str, **kwargs) -> subprocess.Popen:
+    return subprocess.Popen([str(APLAY), *arguments], env={**os.environ, "AURA_SIM_PLAYED": str(folder)},
+                            stderr=subprocess.PIPE, **kwargs)
+
+
+def test_a_wav_file_takes_as_long_as_playing_it_and_is_kept(tmp_path):
+    samples = (tone(0.3, rate=22050) * 32767).astype(np.int16).tobytes()
+    clip = tmp_path / "breath.wav"
+    with wave.open(str(clip), "wb") as file:
+        file.setnchannels(1), file.setsampwidth(2), file.setframerate(22050)
+        file.writeframes(samples)
+
+    began = time.time()
+    assert aplay(tmp_path, "-D", "plughw:CARD=UACDemoV10,DEV=0", str(clip)).wait() == 0
+    took = time.time() - began
+
+    [(about, pcm)] = played(tmp_path)
+    assert pcm == samples
+    assert about["file"] == str(clip) and (about["rate"], about["channels"], about["width"]) == (22050, 1, 2)
+    assert 0.3 <= took < 1.0
+    assert began <= about["started"] < began + took - 0.25
+
+
+def test_speech_piped_in_is_kept_with_the_time_its_first_sound_arrived(tmp_path):
+    samples = (tone(0.2, rate=22050) * 32767).astype(np.int16).tobytes()
+    process = aplay(tmp_path, "-D", "dev", "-f", "S16_LE", "-r", "22050", "-c", "1", "--buffer-size", "4096",
+                    stdin=subprocess.PIPE)
+    time.sleep(0.3)                                       # the app is still making the first clause
+    sent = time.time()
+    process.stdin.write(samples[:4000])
+    process.stdin.flush()
+    process.stdin.write(samples[4000:])
+    process.stdin.close()
+    assert process.wait() == 0
+
+    [(about, pcm)] = played(tmp_path)
+    assert pcm == samples
+    assert about["file"] is None and about["rate"] == 22050
+    assert sent <= about["started"] < sent + 0.1, "the sound starts when its first samples arrive"
+    assert time.time() - sent >= 0.2
+
+
+def test_speech_cut_off_by_killing_the_player_keeps_what_was_played(tmp_path):
+    samples = (tone(1.2, rate=22050) * 32767).astype(np.int16).tobytes()    # fits in the pipe, so the write returns at once
+    process = aplay(tmp_path, "-D", "dev", "-f", "S16_LE", "-r", "22050", "-c", "1", stdin=subprocess.PIPE)
+    process.stdin.write(samples)
+    process.stdin.flush()
+    time.sleep(0.5)
+    process.kill()                                        # what the app's speaker does on an interruption
+    process.wait()
+
+    [(about, pcm)] = played(tmp_path)
+    assert 0.2 * 44100 < len(pcm) < 0.8 * 44100, "about the half second that was played"
+    assert samples.startswith(pcm)
+
+
+def test_an_option_the_stand_in_does_not_know_is_an_error(tmp_path):
+    process = aplay(tmp_path, "--quiet", "x.wav")
+    assert process.wait() != 0 and b"--quiet" in process.stderr.read()
+    assert played(tmp_path) == []
+
+
+def test_the_apps_speaker_runs_aplay_only_with_options_the_stand_in_knows():
+    known = set(re.search(r"OPTIONS_WITH_VALUE = \((.*)\)", APLAY.read_text()).group(1).replace('"', "").split(", "))
+    commands = [node for node in ast.walk(ast.parse((REPO / "aura" / "voice" / "speaker.py").read_text()))
+                if isinstance(node, ast.List) and node.elts
+                and isinstance(node.elts[0], ast.Constant) and node.elts[0].value == "aplay"]
+    assert len(commands) == 2, "the speaker plays a file in one place and pipes speech in another"
+    used = {element.value for command in commands for element in command.elts
+            if isinstance(element, ast.Constant) and str(element.value).startswith("-")}
+    assert used and used <= known
+
+
+# --- The user -------------------------------------------------------------------
+
+def test_a_question_is_the_wake_phrase_a_pause_and_the_question(sim, monkeypatch):
+    user = sim.user
+    spoken = []
+    monkeypatch.setattr(user, "speak", lambda text: spoken.append(text) or tone(1.0 if "Jarvis" in text else 2.0))
+    utterance = user.asking("hey jarvis", "What day is it?")
+
+    assert spoken == ["Hey Jarvis.", "What day is it?"]
+    assert utterance.wake_ends_s == pytest.approx(user.QUIET_BEFORE_S + 1.0)
+    assert utterance.question_starts_s == pytest.approx(utterance.wake_ends_s + user.PAUSE_AFTER_WAKE_S)
+    assert utterance.ends_s == pytest.approx(utterance.question_starts_s + 2.0) == len(utterance.sound) / 16000
+    quiet = utterance.sound[int(utterance.wake_ends_s * 16000):int(utterance.question_starts_s * 16000)]
+    assert len(quiet) and not quiet.any()
+
+
+def write_wav(path: Path, sound: np.ndarray, rate: int = 16000) -> Path:
+    with wave.open(str(path), "wb") as file:
+        file.setnchannels(1 if sound.ndim == 1 else sound.shape[1])
+        file.setsampwidth(2)
+        file.setframerate(rate)
+        file.writeframes((sound * 32767).astype(np.int16).tobytes())
+    return path
+
+
+def test_a_recording_is_used_as_it_is_and_ends_at_its_last_sound(sim, tmp_path):
+    sound = np.concatenate([np.zeros(8000, np.float32), tone(1.0), np.zeros(16000, np.float32)])
+    utterance = sim.user.recorded(write_wav(tmp_path / "mono.wav", sound))
+    assert np.abs(utterance.sound - sound).max() < 1e-4
+    assert utterance.ends_s == pytest.approx(1.5, abs=0.01)
+    assert utterance.wake_ends_s is None and utterance.question_starts_s is None
+
+    both = np.stack([sound, sound * 0.5], axis=1)
+    utterance = sim.user.recorded(write_wav(tmp_path / "stereo.wav", both))
+    assert utterance.sound.shape == both.shape and np.abs(utterance.sound - both).max() < 1e-4
+    sim.room.Room().say(utterance.sound)                  # the room takes the microphone's two channels
+
+
+def test_a_recording_at_another_sample_rate_is_refused(sim, tmp_path):
+    with pytest.raises(ValueError, match="44100"):
+        sim.user.recorded(write_wav(tmp_path / "cd.wav", tone(0.5), rate=44100))
+
+
+# --- The report -------------------------------------------------------------------
+
+SAID_AT = 1000.0
+
+
+def one_question(sim, **changes):
+    """A made-up record of one question, said at SAID_AT, and its measurement.
+
+    The wake phrase ends 1.3 s in, the question runs from 1.6 s to 4.0 s."""
+    probes = sim.simulate.Probes()
+    probes.wake_scores = [(990.0, 0.9), (1000.9, 0.1), (1001.4, 0.8), (1100.0, 0.95)]
+    probes.transcriptions = [(1004.62, 1005.42, ("What day is the rubbish collected?", -0.2, 0.0))]
+    probes.searches = [(1005.5, 1005.6, [{"text": "Rubbish is collected\non Tuesday morning.", "score": 0.61,
+                                         "metadata": {"file_path": "/x/data/input/household_notes.txt"}}])]
+    probes.events = [
+        (995.0, "llm.sentence", {"text": "From the question before."}),
+        (1001.9, "listener.vad", {"active": True}),
+        (1004.6, "listener.vad", {"active": False}),
+        (1005.43, "audio.captured", {"audio": np.zeros(int(3.2 * 16000), np.float32), "sr": 16000}),
+        (1005.44, "transcript.ready", {"text": "What day is the rubbish collected?"}),
+        (1005.45, "llm.started", {"text": "What day is the rubbish collected?"}),
+        (1006.9, "llm.sentence", {"text": "It is collected on Tuesday.", "style": "warm"}),
+        (1007.2, "llm.sentence", {"text": "Bins go out by seven.", "style": ""}),
+        (1007.2, "llm.finished", {}),
+        (1100.0, "llm.sentence", {"text": "From the question after."}),
+    ]
+    sounds = [
+        {"started": 1005.5, "file": "/a/breath.wav", "seconds": 0.8, "pcm": b"b", "rate": 22050},
+        {"started": 1007.1, "file": None, "seconds": 1.5, "pcm": b"one", "rate": 22050},
+        {"started": 1008.7, "file": None, "seconds": 2.0, "pcm": b"two", "rate": 22050},
+        {"started": 1100.0, "file": None, "seconds": 9.0, "pcm": b"later", "rate": 22050},
+    ]
+    question = {"ask": "What day is the rubbish collected?", "expect": ["Tuesday"], "source": "household_notes.txt"}
+    for name, value in changes.items():
+        if name in ("events", "wake_scores", "transcriptions", "searches"):
+            setattr(probes, name, value(getattr(probes, name)))
+        elif name == "question":
+            question = value if "ask" in value else {**question, **value}
+    utterance = sim.user.Utterance(np.zeros(64000, np.float32), 1.3, 1.6, 4.0)
+    return sim.simulate.measure(question, utterance, SAID_AT, 1050.0, probes, sounds, wake_threshold=0.5)
+
+
+def test_each_stage_of_a_question_is_measured_from_what_the_app_did(sim):
+    result = one_question(sim)
+    assert result["wake_word"] == {"heard": True, "score": 0.8, "after_phrase_s": 0.1}
+    assert result["recording"] == {"length_s": 3.2, "ended_s": 0.6, "began_before_question_s": 0.2}
+    assert result["transcript"] == {"text": "What day is the rubbish collected?", "whisper_s": 0.8,
+                                    "log_prob": -0.2, "ready_s": 1.44}
+    assert result["passages"] == {"search_s": 0.1, "found_s": 1.6, "found": [
+        {"file": "household_notes.txt", "score": 0.61, "text": "Rubbish is collected on Tuesday morning."}]}
+    assert result["answer"] == {"text": "It is collected on Tuesday. Bins go out by seven.",
+                                "first_sentence_s": 2.9, "finished_s": 3.2}
+    assert result["speech"] == {"first_sound_s": 1.5, "first_words_s": 3.1, "length_s": 3.5}
+    assert [sound["pcm"] for sound in result["_spoken"]] == [b"one", b"two"], "the breath is not part of the answer"
+    assert len(result["_recorded"]) == int(3.2 * 16000)
+    assert result["checks"] == [{"what": 'the answer says "Tuesday"', "ok": True},
+                                {"what": "a passage from household_notes.txt was found", "ok": True}]
+    assert sim.simulate.failed([result]) == []
+
+
+def test_an_answer_without_the_expected_fact_fails_even_when_the_passage_was_found(sim):
+    result = one_question(sim, question={"expect": ["Tuesday", "Wednesday"]})
+    assert [check["ok"] for check in result["checks"]] == [True, False, True]
+    assert sim.simulate.failed([one_question(sim), result]) == [2]
+    assert 'FAILED: the answer says "Wednesday"' in sim.simulate.describe(2, result)
+
+
+def test_the_expected_fact_is_found_whatever_its_case(sim):
+    assert one_question(sim, question={"expect": ["TUESDAY"]})["checks"][0]["ok"]
+
+
+def test_a_passage_from_another_file_does_not_count_as_the_source(sim):
+    result = one_question(sim, question={"source": "lisbon_trip.txt"})
+    assert result["checks"][-1] == {"what": "a passage from lisbon_trip.txt was found", "ok": False}
+
+    result = one_question(sim, searches=lambda searches: [])
+    assert result["passages"] is None and result["checks"][-1]["ok"] is False
+    assert "the documents were not searched" in sim.simulate.describe(1, result)
+
+
+def test_a_question_the_wake_word_missed_is_reported_as_not_answered(sim):
+    result = one_question(sim, wake_scores=lambda scores: [(1000.9, 0.1), (1001.4, 0.39)],
+                          events=lambda events: [], transcriptions=lambda runs: [], searches=lambda found: [])
+    assert result["wake_word"] == {"heard": False, "score": 0.39}
+    assert result["transcript"] is None and result["recordings"] == 0
+    assert sim.simulate.failed([result]) == [1]
+    text = sim.simulate.describe(1, result)
+    assert "not heard (best score 0.39)" in text and "0 made, none answered" in text
+
+    nothing_expected = one_question(sim, question={"ask": "Hello?"}, wake_scores=lambda scores: [],
+                                    events=lambda events: [], transcriptions=lambda runs: [],
+                                    searches=lambda found: [])
+    assert nothing_expected["checks"] == []
+    assert sim.simulate.failed([nothing_expected]) == [1], "a question nobody answered is never as expected"
+
+
+def test_a_recording_whisper_made_nothing_usable_of_is_reported_with_what_it_heard(sim):
+    result = one_question(sim, events=lambda events: [event for event in events if event[1] == "listener.vad"],
+                          transcriptions=lambda runs: [(1004.62, 1005.42, ("Thank you.", -0.9, 0.2))],
+                          searches=lambda found: [])
+    assert result["transcript"] is None and result["recordings"] == 1 and result["rejected"] == ["Thank you."]
+    assert 'Whisper heard "Thank you."' in sim.simulate.describe(1, result)
+
+
+def test_the_report_of_a_question_names_every_stage(sim):
+    text = sim.simulate.describe(3, one_question(sim))
+    assert text.splitlines()[0] == '3. "What day is the rubbish collected?"'
+    for stage in ("wake word", "recording", "transcript", "passages", "answer", "speech", "timeline", "check"):
+        assert re.search(rf"^   {stage} ", text, re.M), stage
+    assert "household_notes.txt: Rubbish is collected on Tuesday morning." in text
+    assert ("recorded 0.60 s, transcribed 1.44 s, first sound 1.50 s, passages 1.60 s, "
+            "first sentence 2.90 s, first words 3.10 s") in text
+
+
+def test_the_app_log_gives_each_line_its_time(sim, tmp_path):
+    log = sim.simulate.AppLog(tmp_path / "app.log")
+    log.write("[listener] Listen")
+    log.write("ing...\n[mic] \"hello\"\nhalf a li")
+    lines = (tmp_path / "app.log").read_text().splitlines()
+    assert [line.split(None, 1)[1] for line in lines] == ["[listener] Listening...", '[mic] "hello"']
+    assert all(0 <= float(line.split()[0]) < 1 for line in lines)
+
+
+def test_the_example_scenario_asks_for_files_it_has(sim):
+    example = SIMULATE / "example"
+    documents = {path.name for path in (example / "documents").iterdir()}
+    questions = json.loads((example / "questions.json").read_text())
+    assert len(questions) >= 5
+    for question in questions:
+        assert question["ask"] and question["expect"]
+        if "source" in question:
+            assert question["source"] in documents
+            text = (example / "documents" / question["source"]).read_text()
+            assert all(fact in text for fact in question["expect"]), "the document holds the expected fact"
+    assert {question.get("source") for question in questions} >= documents, "every document is asked about"
+
+
+# --- What the simulation relies on in the app ---------------------------------------
+
+# What simulate.py replaces or reads inside the app, beyond the names it imports.
+REACHED_INTO = {
+    "aura/core/config.py": ["DATA_DIR", "SETTINGS_FILE"],
+    "aura/voice/listener.py": ["_find_alsa_card"],
+    "aura/voice/whisper_engine.py": ["DEVICE", "WhisperEngine.transcribe", "WhisperEngine.load", "whisper_engine"],
+    "aura/voice/wake_word.py": ["WakeWord._score", "MODELS_DIR"],
+    "aura/voice/llm_engine.py": ["LLMEngine.load", "llm_engine"],
+    "aura/voice/speaker.py": ["warm_local_tts_background", "_local_tts_ready", "_piper_voice"],
+    "rag/rag_client.py": ["RAGClient.search"],
+    "rag/cpu_faiss_auto_ingest.py": ["CPUFAISSAutoIngest.scan_and_process"],
+}
+
+
+def names_defined(path: Path) -> set[str]:
+    """Top-level names of a module, and Class.method for its classes."""
+    names = set()
+    for node in ast.parse(path.read_text()).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        if isinstance(node, ast.ClassDef):
+            names |= {f"{node.name}.{item.name}" for item in node.body if isinstance(item, ast.FunctionDef)}
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names |= {target.id for target in targets if isinstance(target, ast.Name)}
+        if isinstance(node, ast.ImportFrom):
+            names |= {alias.asname or alias.name for alias in node.names}
+    return names
+
+
+def app_module(name: str) -> Path | None:
+    for root in (REPO / "aura", REPO):
+        path = root.joinpath(*name.split(".")).with_suffix(".py")
+        if path.exists():
+            return path
+    return None
+
+
+def test_everything_the_simulation_imports_from_the_app_exists():
+    checked = 0
+    for node in ast.walk(ast.parse((SIMULATE / "simulate.py").read_text())):
+        if isinstance(node, ast.ImportFrom) and node.module.split(".")[0] in ("core", "voice", "rag"):
+            package = REPO / "aura" / node.module if node.module in ("core", "voice") else None
+            for alias in node.names:
+                if package:                               # from voice import listener
+                    assert (package / f"{alias.name}.py").exists(), f"{node.module}.{alias.name}"
+                else:
+                    path = app_module(node.module)
+                    assert path and alias.name in names_defined(path), f"{node.module}.{alias.name}"
+                checked += 1
+    assert checked >= 15
+
+
+@pytest.mark.parametrize("file", sorted(REACHED_INTO))
+def test_everything_the_simulation_reaches_into_the_app_for_exists(file):
+    defined = names_defined(REPO / file)
+    source = (SIMULATE / "simulate.py").read_text()
+    for name in REACHED_INTO[file]:
+        assert name in defined, f"{file} no longer has {name}"
+        assert name.split(".")[-1] in source, f"simulate.py no longer uses {name}; take it off this list"
+
+
+def test_every_event_the_simulation_listens_to_is_one_the_app_emits(sim):
+    emitted = set()
+    for path in (REPO / "aura").rglob("*.py"):
+        emitted |= set(re.findall(r'bus\.emit\(\s*"([a-z_.]+)"', path.read_text()))
+    assert set(sim.simulate.EVENTS) <= emitted
+    assert {"transcript.ready", "llm.sentence", "llm.finished", "listener.vad", "audio.captured"} <= set(
+        sim.simulate.EVENTS)
+
+
+def test_the_simulations_own_environment_is_not_committed_or_deployed():
+    assert ".venv-sim/" in (REPO / ".gitignore").read_text().splitlines()
+    assert ".venv-sim/" in (REPO / "ops" / "deploy.exclude").read_text().splitlines()
+
+
+# --- setup.sh ---------------------------------------------------------------------
+
+MODEL_BYTES = {"LLM_MODEL": b"stand-in for the LLM file\n", "WAKE_WORD_MODEL": b"stand-in for the wake word model\n"}
+
+FAKE_PYTHON = r"""#!/bin/sh
+# Stands in for python3.10 and for the environment's python: notes what it is asked to do.
+printf 'python' >> "$SIM_LOG"; for a in "$@"; do printf ' %s' "$a" | tr '\n' ' ' >> "$SIM_LOG"; done; echo >> "$SIM_LOG"
+case "$1 $2" in
+  "-c "*version_info*) echo "${SIM_PYTHON_VERSION:-3.10}" ;;
+  "-m venv") mkdir -p "$3/bin" && cp "$0" "$3/bin/python" ;;
+  "-m pip") while [ $# -gt 0 ]; do [ "$1" = "-r" ] && cp "$2" "$SIM_LOG.requirements"; shift; done ;;
+esac
+"""
+
+FAKE_CURL = r"""#!/bin/sh
+# Stands in for curl: writes the stand-in file for the address it is given.
+echo "curl $*" >> "$SIM_LOG"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --output) out="$2"; shift ;;
+    http*) url="$1" ;;
+  esac
+  shift
+done
+cp "$SIM_FILES/$(basename "$url")" "$out"
+"""
+
+
+def setting(name: str) -> str:
+    return re.search(rf'^{name}="(.*)"$', INSTALL_SCRIPT.read_text(), re.M).group(1)
+
+
+class Machine:
+    """A copy of setup.sh in a folder laid out like the repo, with a stand-in python3.10 and curl."""
+
+    def __init__(self, tmp: Path):
+        self.root = tmp / "repo"
+        self.log = tmp / "log"
+        self.files = tmp / "files"
+        bin_dir = tmp / "bin"
+        for folder in (self.root / "tools" / "simulate", self.root / "setup", self.files, bin_dir):
+            folder.mkdir(parents=True)
+        (self.root / "tools" / "simulate" / "setup.sh").write_text(SETUP.read_text())
+        (self.root / "setup" / "requirements-board.txt").write_text(
+            (REPO / "setup" / "requirements-board.txt").read_text())
+        # The real install script's settings, with the checksums of the stand-in model files.
+        script = INSTALL_SCRIPT.read_text()
+        for name, content in MODEL_BYTES.items():
+            script = re.sub(rf'^{name}_SHA256=".*"$', f'{name}_SHA256="{hashlib.sha256(content).hexdigest()}"',
+                            script, flags=re.M)
+            (self.files / Path(setting(f"{name}_URL")).name).write_bytes(content)
+        (self.root / "setup" / "install_board.sh").write_text(script)
+        for name, text in (("python3.10", FAKE_PYTHON), ("curl", FAKE_CURL)):
+            (bin_dir / name).write_text(text)
+            (bin_dir / name).chmod(0o755)
+        self.env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                    "SIM_LOG": str(self.log), "SIM_FILES": str(self.files)}
+
+    def run(self, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(self.root / "tools" / "simulate" / "setup.sh")],
+                              env={**self.env, **env}, capture_output=True, text=True)
+
+    def calls(self, start: str) -> list[str]:
+        return [line for line in self.log.read_text().splitlines() if line.startswith(start)]
+
+
+@pytest.fixture
+def machine(tmp_path):
+    return Machine(tmp_path)
+
+
+def test_setup_installs_the_boards_engines_at_the_boards_versions(machine):
+    result = machine.run()
+    assert result.returncode == 0, result.stderr
+    [install] = [call for call in machine.calls("python -m pip install") if "--upgrade" not in call]
+    packages = install.split()
+
+    engines = setting("JETSON_PACKAGES").split()
+    assert len(engines) == 2 and all("==" in engine for engine in engines)
+    for engine in engines:
+        assert engine.replace("onnxruntime-gpu", "onnxruntime") in packages
+    assert "onnxruntime-gpu" not in install, "the GPU build does not exist for this machine"
+    assert f"ctranslate2=={setting('CTRANSLATE2_VERSION')}" in packages
+    assert setting("TORCH_PACKAGE") in packages
+    assert set(setting("NO_DEPS_PACKAGES").split()) <= set(packages)
+
+    board = (REPO / "setup" / "requirements-board.txt").read_text().splitlines()
+    assert "pyalsaaudio" in board
+    assert Path(f"{machine.log}.requirements").read_text().splitlines() == [
+        line for line in board if line != "pyalsaaudio"], "everything else is the board's list"
+
+
+def test_setup_puts_the_boards_models_where_the_app_reads_them(machine):
+    assert machine.run().returncode == 0
+    for name, content in MODEL_BYTES.items():
+        assert (machine.root / "models" / setting(f"{name}_FILE")).read_bytes() == content
+    downloads = " ".join(machine.calls("python -c"))
+    for name in ("WHISPER_MODEL", "EMBEDDING_MODEL"):
+        assert setting(name) in downloads
+    assert "silero" in downloads
+
+
+def test_setup_run_again_downloads_no_model_twice(machine):
+    assert machine.run().returncode == 0
+    assert len(machine.calls("curl")) == 2
+    assert machine.run().returncode == 0
+    assert len(machine.calls("curl")) == 2
+    assert len(machine.calls("python -m venv")) == 1
+
+
+def test_setup_refuses_a_python_that_is_not_the_boards(machine):
+    result = machine.run(SIM_PYTHON_VERSION="3.12")
+    assert result.returncode != 0 and "3.12" in result.stderr and "3.10" in result.stderr
+    assert not (machine.root / ".venv-sim").exists() and not (machine.root / "models").exists()
+
+
+def test_a_model_with_the_wrong_checksum_is_not_kept(machine):
+    (machine.files / Path(setting("LLM_MODEL_URL")).name).write_bytes(b"not the model\n")
+    result = machine.run()
+    assert result.returncode != 0 and "checksum" in result.stderr
+    assert not (machine.root / "models" / setting("LLM_MODEL_FILE")).exists()
+
+
+def test_every_setting_setup_reads_is_in_the_install_script():
+    wanted = set(re.findall(r"board_setting ([A-Z0-9_]+)", SETUP.read_text()))
+    assert len(wanted) >= 12
+    for name in wanted:
+        assert setting(name), name
+    assert re.search(r"^SUPPORTED_PYTHON=3\.10$", INSTALL_SCRIPT.read_text(), re.M)

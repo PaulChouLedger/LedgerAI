@@ -22,6 +22,7 @@ scratch*.py
 **/*.nfs*
 
 .venv/*
+.venv-sim/
 
 # heavy model files — never commit GGUFs or large binaries
 *.gguf
