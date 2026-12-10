@@ -236,7 +236,7 @@ def test_a_wake_just_as_the_first_one_runs_out_reaches_no_further_back_either(li
 
 
 def test_with_the_wake_word_off_one_recording_does_not_reach_back_into_the_last(listener_module, monkeypatch):
-    first, second = frames_between(20, 80), frames_between(100, 160)
+    first, second = frames_between(20, 80), frames_between(110, 170)
     one, two = run(listener_module, monkeypatch, frames=300, wake_word_on=False, speech=first | second)
     assert first <= set(one) and second <= set(two)
     assert two[0] == one[-1] + 1, "the second starts with the first frame after the first"
@@ -308,13 +308,30 @@ def test_a_short_pause_inside_a_question_does_not_end_the_recording(listener_mod
     assert first | second | third | fourth <= set(recording)
 
 
-def test_a_recording_ends_half_a_second_after_the_last_word(listener_module, monkeypatch):
+def test_a_recording_ends_eight_tenths_of_a_second_after_the_last_word(listener_module, monkeypatch):
+    """Long enough for a pause inside a question; every answer waits this long."""
     module = listener_module
-    assert module.SILENCE_TIMEOUT == 0.5
-    question, said_later = frames_between(100, 160), frames_between(190, 250)
+    assert module.SILENCE_TIMEOUT == 0.8
+    question, said_later = frames_between(100, 160), frames_between(200, 260)
     recording, later = run(module, monkeypatch, frames=400, wake_at={20}, speech=question | said_later)
-    assert 0.5 <= (recording[-1] - 160) * FRAME / 16000 <= 0.6
-    assert said_later <= set(later), "said a second later: a recording of its own"
+    assert 0.8 <= (recording[-1] - 160) * FRAME / 16000 <= 0.9
+    assert said_later <= set(later), "said over a second later: a recording of its own"
+
+
+def test_a_pause_of_seven_tenths_of_a_second_inside_a_question_does_not_cut_it_in_two(listener_module, monkeypatch):
+    first_half, second_half = frames_between(100, 130), frames_between(153, 190)      # 22 frames between: 0.7 s
+    [recording] = run(listener_module, monkeypatch, frames=400, wake_at={20}, speech=first_half | second_half)
+    assert first_half | second_half <= set(recording)
+
+
+def test_the_length_of_a_sound_is_counted_without_the_silence_that_ends_its_recording(listener_module, monkeypatch, capsys):
+    """Or a longer wait for silence would let every click through as long enough."""
+    module = listener_module
+    click = frames_between(100, 103)
+    for timeout in (0.5, 0.8, 1.5):
+        monkeypatch.setattr(module, "SILENCE_TIMEOUT", timeout)
+        assert run(module, monkeypatch, frames=300, wake_at={20}, speech=click) == []
+        assert "Rejected (too short): 0.06s of sound" in capsys.readouterr().out
 
 
 def test_a_recording_is_cut_off_at_fifteen_seconds(listener_module, monkeypatch):

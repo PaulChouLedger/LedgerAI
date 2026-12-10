@@ -7,6 +7,8 @@
   {"ask": "I am trying to remember what was done to the house last year, so can you tell me in which month the boiler was serviced?",
    "hears": "I am trying to remember what was done to the house last year, so can you tell me in which month the boiler was serviced?",
    "expect": ["October"]},
+  {"ask": "In which month [[slnc 700]] was the boiler serviced?",
+   "hears": "In which month was the boiler serviced?", "expect": ["October"]},
   {"ask": "Be quiet.", "hears": "Be quiet."},
   {"say": "What day is the rubbish collected?", "unanswered": true},
   {"say": "Hey Jarvis.", "then": "sounds/hum.wav", "unanswered": true},

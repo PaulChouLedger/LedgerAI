@@ -62,16 +62,20 @@ WAKE_LEAD_FRAMES    = 8                             # ~0.26 s
 VAD_START_THRESH    = 0.45                          # raised: 0.30 triggered on dishes/clanks, real speech at 4ft scores 0.6+
 VAD_CONFIRM_FRAMES  = 3                             # ~96 ms
 VAD_SILENCE_THRESH  = 0.10
-SILENCE_TIMEOUT     = 0.5                            # seconds — aggressive for fast turn-taking
+# How long a pause ends a recording. Every answer starts this much later, and
+# a pause as long as this inside a question cuts the question in two. It was
+# 0.5: "What is the deductible ... on my home insurance?" with 0.8 s between
+# the halves was answered as "What is the deductible?".
+SILENCE_TIMEOUT     = 0.8
 MAX_RECORD_S        = 15.0                          # a recording is cut off here
 # A recording starts this long before the speech detector is sure, so the
 # first word is whole. The detector needs about 100 ms of speech to be sure.
 PRE_ROLL_FRAMES     = 15                            # ~0.5 s
-# A recording runs from the moment the speech detector is sure to the end of
-# the silence that closes it (SILENCE_TIMEOUT). One shorter than this held
-# less than a sixth of a second of sound, start to end, and is not sent to
-# Whisper. It was 0.8, and "Stop." makes a recording of 0.7 s.
-MIN_RECORD_DURATION = 0.6
+# A recording whose sound lasted less than this is not sent to Whisper. The
+# time is counted from the moment the speech detector was sure (about 0.1 s
+# into the sound) to the start of the silence that closed the recording.
+# "Stop." lasts 0.2 s by that count.
+MIN_SPEECH_S        = 0.1
 MIN_RMS_TO_RECORD   = 0.001                         # very low for cross-device audio
 
 # Logged when the card threw away audio the app had not read yet (see
@@ -506,11 +510,11 @@ class Listener:
             bus.emit("listener.state", state="listening")
             bus.emit("listener.vad", active=True)
             print(f"[listener] Recording started (vad={speech:.3f}, rms={level:.4f})")
-            frames, seconds = self._record(stream, vad, list(recent))
+            frames, spoke_s = self._record(stream, vad, list(recent))
             recent.clear()
             bus.emit("listener.vad", active=False)
 
-            text = self._transcript(frames, seconds)
+            text = self._transcript(frames, spoke_s)
             vad.reset_states()
             if text and self._muted:
                 # Muted while Whisper ran
@@ -557,7 +561,8 @@ class Listener:
     def _record(self, stream, vad, frames: list) -> tuple[list, float]:
         """Add what the microphone hears to `frames` until the speaker has
         been silent for SILENCE_TIMEOUT. Returns the frames (none if the
-        microphone was muted meanwhile) and how long it took, in seconds."""
+        microphone was muted meanwhile) and how long the sound lasted, in
+        seconds: from now to the start of the silence that ended it."""
         started = time.time()
         silent_since: Optional[float] = None
         aura_stopped = False
@@ -594,16 +599,17 @@ class Listener:
             elif time.time() - silent_since >= SILENCE_TIMEOUT:
                 break
 
-        seconds = time.time() - started
-        print(f"[listener] Recording ended: {seconds:.1f}s, {len(frames)} frames")
-        return frames, seconds
+        ended = time.time()
+        spoke_s = (silent_since or ended) - started
+        print(f"[listener] Recording ended: {ended - started:.1f}s, {len(frames)} frames")
+        return frames, spoke_s
 
-    def _transcript(self, frames: list, seconds: float) -> Optional[str]:
+    def _transcript(self, frames: list, spoke_s: float) -> Optional[str]:
         """What was said in a recording, if it is to be answered. If not, the log says why."""
         if not frames:
             return None
-        if seconds < MIN_RECORD_DURATION:
-            print(f"[listener] Rejected (too short): {seconds:.1f}s < {MIN_RECORD_DURATION}s")
+        if spoke_s < MIN_SPEECH_S:
+            print(f"[listener] Rejected (too short): {spoke_s:.2f}s of sound < {MIN_SPEECH_S}s")
             return None
         recording = np.concatenate(frames)
         level = _rms(_channel(recording))

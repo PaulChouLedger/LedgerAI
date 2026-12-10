@@ -40,6 +40,9 @@ and optionally what must come of it:
     "source": "household_notes.txt" a passage from this file was found
     "unanswered": true              nothing is passed on to be answered
 
+The words are spoken by macOS's `say`, so its commands work in them:
+"In which month [[slnc 700]] was it serviced?" has a pause of 0.7 s.
+
 The questions are one conversation: the app remembers the last few turns.
 
 Output folder (scratch/simulate/<time> unless --out names one): report.json,
