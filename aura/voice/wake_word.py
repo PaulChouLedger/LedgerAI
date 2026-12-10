@@ -16,6 +16,7 @@ here and in setup/install_board.sh (file, address, checksum).
 
 from __future__ import annotations
 
+import collections
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +28,13 @@ MODEL_FILE = "hey_jarvis.onnx"      # LiveKit's ready-made "Hey Jarvis"
 THRESHOLD = 0.5                     # score, 0 to 1, from which the phrase counts as heard; the model was tuned for 0.5
 FRAME_SAMPLES = 1280                # the model takes 80 ms of 16 kHz audio at a time
 WARMUP_FRAMES = 25                  # a new model first hears 2 s of silence, as in LiveKit's package
+
+# For setting THRESHOLD on the device: a score from LOG_FROM up that stays
+# under THRESHOLD is logged too, and every logged score comes with the level
+# of the audio, because the same words score differently at different levels.
+# Ordinary speech rarely scores 0.2; a missed phrase usually scores more.
+LOG_FROM = 0.2
+LEVEL_FRAMES = 20                   # the level is the loudest sample (0 to 1) of the last 1.6 s
 
 AUDIO_INPUT = "chunk"
 SCORE_OUTPUT = "score"
@@ -47,6 +55,8 @@ class WakeWord:
             self._score(silence)
         self._memory_after_silence = self._memory
         self._waiting = np.zeros(0, np.float32)     # audio short of a full frame
+        self._levels = collections.deque(maxlen=LEVEL_FRAMES)
+        self._near_miss = None                      # (score, level) of the best frame since scores rose to LOG_FROM
         phrase = self._session.get_modelmeta().custom_metadata_map["wake_word"]
         print(f'[wake_word] Listening for "{phrase}" ({Path(model_path).name}, threshold {THRESHOLD})')
 
@@ -58,11 +68,21 @@ class WakeWord:
         while len(self._waiting) >= FRAME_SAMPLES:
             frame, self._waiting = self._waiting[:FRAME_SAMPLES], self._waiting[FRAME_SAMPLES:]
             score = self._score(frame)
+            self._levels.append(float(np.abs(frame).max()))
+            level = max(self._levels)
             if score >= THRESHOLD:
-                print(f"[wake_word] Heard the wake phrase (score {score:.2f})")
+                print(f"[wake_word] Heard the wake phrase (score {score:.2f}, level {level:.2f})")
                 self._memory = self._memory_after_silence
                 self._waiting = np.zeros(0, np.float32)
+                self._levels.clear()
+                self._near_miss = None
                 return True
+            if score >= LOG_FROM:
+                self._near_miss = max(self._near_miss or (0.0, 0.0), (score, level))
+            elif self._near_miss:
+                print("[wake_word] Close to the wake phrase, under the threshold "
+                      "(score {:.2f}, level {:.2f})".format(*self._near_miss))
+                self._near_miss = None
         return False
 
     def _score(self, frame: np.ndarray) -> float:

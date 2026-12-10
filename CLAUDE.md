@@ -34,7 +34,7 @@ Run the local checks before committing or deploying. They need no Jetson:
 ops/check.sh
 ```
 
-The `ops/` scripts and the install script have their own tests (`tests/ops/`, `tests/setup/`), which run against a stand-in for the board. `tests/aura/` holds tests of the app. Most read its source without importing it (the app needs PyQt5 and the Jetson audio stack); the upload page and the wake word are run for real, the wake word with numpy and a stand-in for its model. Run them after changing anything in `ops/`, `setup/` or `aura/`:
+The `ops/` scripts and the install script have their own tests (`tests/ops/`, `tests/setup/`), which run against a stand-in for the board. `tests/aura/` holds tests of the app. Most read its source without importing it (the app needs PyQt5 and the Jetson audio stack); the upload page, the wake word and the listener's recording loop are run for real: the upload page over HTTPS with certificates made by the `openssl` program, the other two with numpy and stand-ins for the models and the microphone. Run them after changing anything in `ops/`, `setup/` or `aura/`:
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install pytest numpy   # once per machine
@@ -154,9 +154,28 @@ XVF3800 USB mic → ALSA capture (alsa_mic.py, read by listener.py)
 
 The app listens for one phrase with one model, `models/hey_jarvis.onnx`: LiveKit WakeWord's ready-made "Hey Jarvis" (Apache-2.0), standing in until a model for Aura's own phrase is trained. `aura/voice/wake_word.py` runs it with onnxruntime on the CPU; LiveKit's own Python package needs Python 3.11 and is not used. Nothing is fetched when the app runs. The install script downloads the file from one LiveKit release and checks its checksum; if the file is missing, the listener says so in the log and stops, and `--check` reports it.
 
-After the phrase, the next thing said within 8 seconds is recorded and answered, whatever it is; the transcript is not searched for wake words. Each question needs the phrase again. `wake_word_enabled: false` in `data/app_settings.json` switches the wake word off, and everything said is then answered.
+After the phrase, the next thing said within 8 seconds is recorded and answered, whatever it is; the transcript is not searched for wake words. The recording holds what the microphone heard from the moment the phrase was reported (at most the half second before the speech detector was sure), never anything from before the phrase. Each question needs the phrase again. `wake_word_enabled: false` in `data/app_settings.json` switches the wake word off, and everything said is then answered.
 
-`MODEL_FILE` and `THRESHOLD` are at the top of `aura/voice/wake_word.py`. The threshold (0.5, the value the model was tuned for) has not been checked against a real voice and microphone. To change the phrase, train a model with LiveKit's tool (`livekit-wakeword`, on a machine with a CUDA GPU or an Apple-silicon Mac; training needs a LiveKit Cloud account, running the model does not), publish the `.onnx` file where the install script can fetch it, and set `MODEL_FILE` in the app and `WAKE_WORD_MODEL_FILE`, `_URL` and `_SHA256` in `setup/install_board.sh`.
+`MODEL_FILE` and `THRESHOLD` are at the top of `aura/voice/wake_word.py`. The threshold is 0.5, the value the model was tuned for. **It has not been set for the XVF3800, and cannot be without audio from it**: the same words score differently at different levels (on synthetic voices the median score was 0.83 for quiet audio and 0.44 at full scale), and the level the app sees depends on the microphone's automatic gain and on `MIC_GAIN`. The app logs what is needed to set it on the device: every wake with its score and level, and every near miss (a score from 0.2 up that stayed under the threshold):
+
+```bash
+ops/logs.sh unit aura4.service 500 | grep wake_word
+# [wake_word] Heard the wake phrase (score 0.80, level 0.70)
+# [wake_word] Close to the wake phrase, under the threshold (score 0.39, level 0.40)
+```
+
+To set it: say the phrase twenty times from where the puck will be used and note the scores; then leave a television or a conversation running for an hour without saying it and note the highest scores. The threshold belongs between the two groups. `jetson-setup` has the steps.
+
+To change the phrase, train a model with LiveKit's tool (`livekit-wakeword`, on a machine with a CUDA GPU or an Apple-silicon Mac; training needs a LiveKit Cloud account, running the model does not). With the account's `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` in the environment, in a folder outside this repository:
+
+```bash
+python3.13 -m venv venv && venv/bin/pip install "livekit-wakeword[train]==2.1.4"
+venv/bin/livekit-wakeword setup --wakeword "hey aura" --eval     # makes the training and test speech with LiveKit's voices
+venv/bin/livekit-wakeword train --wakeword "hey aura" --out .    # writes the .onnx file
+venv/bin/livekit-wakeword eval  --wakeword "hey aura"            # scores the model on the test speech
+```
+
+Then put the `.onnx` file where the install script can fetch it and set `MODEL_FILE` in the app and `WAKE_WORD_MODEL_FILE`, `_URL` and `_SHA256` in `setup/install_board.sh`.
 
 ### File-transfer / RAG ingest pipeline
 

@@ -147,7 +147,56 @@ def test_it_wakes_at_the_threshold_and_not_below(wake_word, capsys):
     assert "Heard" not in capsys.readouterr().out
 
     assert feed(detector, audio_with_scores(0.0, 0.5, 0.0), piece=1280) == [1]
-    assert "Heard the wake phrase (score 0.50)" in capsys.readouterr().out
+    assert "Heard the wake phrase (score 0.50, level 0.50)" in capsys.readouterr().out
+
+
+def lines_logged(capsys):
+    return [line for line in capsys.readouterr().out.splitlines() if line.startswith("[wake_word]")]
+
+
+def test_a_near_miss_is_logged_once_with_its_best_score(wake_word, capsys):
+    """What the threshold is set by on the device: how close the phrase, and other sounds, came."""
+    detector = wake_word.WakeWord(wake_word.TEST_MODEL)
+    capsys.readouterr()
+    assert wake_word.LOG_FROM == 0.2
+    feed(detector, audio_with_scores(0.0, 0.25, 0.4, 0.3), piece=1280)
+    assert lines_logged(capsys) == [], "not while the score is still up"
+    feed(detector, audio_with_scores(0.0), piece=1280)
+    assert lines_logged(capsys) == ["[wake_word] Close to the wake phrase, under the threshold (score 0.40, level 0.40)"]
+    feed(detector, audio_with_scores(0.0, 0.0), piece=1280)
+    assert lines_logged(capsys) == []
+
+
+def test_scores_under_the_logging_floor_are_not_logged(wake_word, capsys):
+    detector = wake_word.WakeWord(wake_word.TEST_MODEL)
+    capsys.readouterr()
+    feed(detector, audio_with_scores(0.05, 0.19, 0.0, 0.15, 0.0), piece=1280)
+    assert lines_logged(capsys) == []
+    feed(detector, audio_with_scores(0.21, 0.0), piece=1280)
+    assert lines_logged(capsys) == ["[wake_word] Close to the wake phrase, under the threshold (score 0.21, level 0.21)"]
+
+
+def test_a_wake_is_not_also_logged_as_a_near_miss(wake_word, capsys):
+    detector = wake_word.WakeWord(wake_word.TEST_MODEL)
+    capsys.readouterr()
+    assert feed(detector, audio_with_scores(0.3, 0.6, 0.0, 0.0), piece=1280) == [1]
+    assert lines_logged(capsys) == ["[wake_word] Heard the wake phrase (score 0.60, level 0.60)"]
+    # And what comes after a wake is judged on its own.
+    feed(detector, audio_with_scores(0.25, 0.0), piece=1280)
+    assert lines_logged(capsys) == ["[wake_word] Close to the wake phrase, under the threshold (score 0.25, level 0.25)"]
+
+
+def test_the_level_logged_is_the_loudest_sample_of_the_last_second_and_a_half(wake_word, capsys):
+    """The phrase is over by the time its score is in, so the level of the last frame alone would say little."""
+    detector = wake_word.WakeWord(wake_word.TEST_MODEL)
+    capsys.readouterr()
+    spoken = audio_with_scores(0.0, 0.0, 0.0, 0.3, 0.0)
+    spoken[1280 + 600] = -0.8                               # the loud part, two frames before the score
+    feed(detector, spoken, piece=1280)
+    assert lines_logged(capsys) == ["[wake_word] Close to the wake phrase, under the threshold (score 0.30, level 0.80)"]
+    # Audio older than LEVEL_FRAMES no longer counts.
+    feed(detector, audio_with_scores(*[0.0] * wake_word.LEVEL_FRAMES, 0.25, 0.0), piece=1280)
+    assert lines_logged(capsys) == ["[wake_word] Close to the wake phrase, under the threshold (score 0.25, level 0.25)"]
 
 
 def test_after_a_wake_the_model_starts_again_from_silence(wake_word):
