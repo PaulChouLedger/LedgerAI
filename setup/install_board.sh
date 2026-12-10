@@ -72,9 +72,11 @@ NO_DEPS_PACKAGES="faster-whisper piper-tts"
 OPTIONAL_PACKAGES="resemblyzer"
 
 # Models. The names must match what the app loads; a test compares them.
-LLM_MODEL_FILE="Qwen2.5-7B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_URL="https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_SHA256="65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423"
+# Qwen2.5-1.5B Q4 is about 1 GB, so it fits an 8 GB Orin Nano Super beside
+# Whisper. The Orin NX 16 GB target was Qwen2.5-7B-Instruct-Q4_K_M.
+LLM_MODEL_FILE="Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_URL="https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_SHA256="1adf0b11065d8ad2e8123ea110d1ec956dab4ab038eab665614adba04b6c3370"
 WHISPER_MODEL="distil-whisper/distil-large-v3.5-ct2"
 EMBEDDING_MODEL="all-distilroberta-v1"
 # The wake word model: LiveKit's ready-made "Hey Jarvis", from one release of
@@ -493,7 +495,7 @@ stage_models() {
     if [ -f "$target" ] && sha256_matches "$target" "$LLM_MODEL_SHA256"; then
         note "LLM model already in place: $target"
     else
-        note "Downloading the LLM model (about 4.7 GB) to $target"
+        note "Downloading the LLM model (about 1 GB) to $target"
         fetch_verified "$LLM_MODEL_URL" "$LLM_MODEL_SHA256" "$target"
     fi
 

@@ -59,7 +59,7 @@ It runs four stages and then a check:
 |---|---|
 | `system` | apt packages; Whisper's GPU library (`libctranslate2.so`, checksum verified) into `/usr/local/lib`; Seeed's microphone tuning tool (`xvf_host` and two libraries, from one fixed commit, each checksum verified) into `/opt/xvf_host`, and a udev rule that lets the sound group open the microphone's USB device; adds the account to the sound, GPU and journal groups; installs a sudo rule limited to start/stop/restart of the two units and `systemctl poweroff` for shutdown by voice (checked with `visudo` before it is installed); installs a polkit rule letting the account change NetworkManager settings, for the Wi-Fi page |
 | `python` | builds `~/aura-env`; `llama-cpp-python`, `onnxruntime-gpu` and `ctranslate2` from NVIDIA's Jetson index and `torch` (CPU build) from PyTorch's index, all at fixed versions; the rest from PyPI; then checks every import and that the LLM and Whisper can use the GPU |
-| `models` | downloads the LLM file (4.7 GB, checksum verified), the wake word model (7 MB, checksum verified) and the Whisper, embedding and speech-detector models |
+| `models` | downloads the LLM file (about 1 GB, checksum verified), the wake word model (7 MB, checksum verified) and the Whisper, embedding and speech-detector models |
 | `units` | fills in the unit templates for this account and folder, installs and enables them; does not start them. Three units: the two the app runs as, and `xvf3800-tuning.service`, which sends the microphone its settings once at each boot |
 
 How long it takes on a real board is not yet known; the downloads are several gigabytes. Everything is also written to `~/aura-install.log` on the board.

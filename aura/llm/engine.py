@@ -20,10 +20,10 @@ from core.gpu import gpu_lock
 
 # The model file, in core.config.MODELS_DIR. setup/install_board.sh downloads
 # the file of the same name; a test keeps the two in step.
-LLM_MODEL_FILE = "Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_FILE = "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
 
-# How the model is loaded, for the Jetson Orin NX 16 GB.
-# Every layer on the GPU: the file is 4.7 GB and the board has 16.
+# How the model is loaded. The file is about 1 GB, chosen so it fits an
+# 8 GB Orin Nano Super beside Whisper. Every layer on the GPU.
 N_GPU_LAYERS = -1
 # The tokens the model sees at once: instructions, passages, earlier turns and
 # the reply.

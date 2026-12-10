@@ -786,7 +786,7 @@ class BootOrchestrator:
         self._set_system_volume()
 
         # ---- Load in-process inference engines (sequential: Whisper first, then LLM) ----
-        # Must be sequential: Whisper (~1GB) must claim GPU memory before LLM (~5GB)
+        # Must be sequential: Whisper (~1GB) must claim GPU memory before the LLM
         # to avoid CUDA OOM from fragmentation on Jetson unified memory.
         def _load_engines():
             try:
