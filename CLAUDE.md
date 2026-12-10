@@ -153,7 +153,7 @@ The entry point is `aura/aura.py`. It orchestrates:
 
 `aura/voice/llm_engine.py` loads the model with llama-cpp-python, builds the prompts and streams sentence-tagged tokens to the speaker, all inside `aura.py`. Model: Qwen2.5-7B-Instruct-Q4_K_M.
 
-`rag/` is the RAG package: `rag_client.py` searches the FAISS index for the LLM, `cpu_faiss_auto_ingest.py` turns files in `data/input/` into that index.
+`rag/` is the RAG package: `rag_client.py` searches the FAISS index for the LLM, `cpu_faiss_auto_ingest.py` turns files in `data/input/` into that index. The passages found for a question go into the one system message, after the instructions (`_build_messages` in `llm_engine.py`): the "qwen" chat format the model is loaded with drops every system message but the first.
 
 ### Settings Priority
 

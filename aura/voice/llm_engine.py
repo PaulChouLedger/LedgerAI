@@ -169,6 +169,18 @@ def _pick_system_prompt(query_type: str) -> str:
     return _SYSTEM_SUBSTANTIVE
 
 
+def _build_messages(system_prompt: str, passages: str, turn_history: list, prompt: str) -> list:
+    """The chat messages for one reply. `passages` is the block of text found
+    in the user's documents, or "" when nothing was found.
+
+    There is exactly one system message, and the passages are part of it: the
+    "qwen" chat format the model is loaded with puts the first system message
+    in the prompt and drops every other one.
+    """
+    system = f"{system_prompt}\n\n{passages}" if passages else system_prompt
+    return [{"role": "system", "content": system}, *turn_history, {"role": "user", "content": prompt}]
+
+
 # ── Stream processing helpers ──
 
 def _strip_chatbot_isms(text: str) -> str:
@@ -499,13 +511,7 @@ class LLMEngine:
         # without it Aura has no idea what's in the user's documents.
         rag_context = self._rag_context(prompt)
 
-        # Build messages
-        messages = [{"role": "system", "content": system_prompt}]
-        if rag_context:
-            messages.append({"role": "system", "content": rag_context})
-        if turn_history:
-            messages.extend(turn_history)
-        messages.append({"role": "user", "content": prompt})
+        messages = _build_messages(system_prompt, rag_context, turn_history, prompt)
 
         print(
             f"[llm_engine] {query_type} query, temp={voice_temp}, "
