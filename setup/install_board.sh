@@ -103,7 +103,7 @@ APT_PACKAGES="
     libsndfile1 libasound2-dev alsa-utils pulseaudio-utils ffmpeg
     bluez network-manager policykit-1 openssl
     libusb-1.0-0 usbutils
-    unclutter xdotool x11-xserver-utils psmisc libglib2.0-bin
+    unclutter xdotool x11-xserver-utils psmisc libglib2.0-bin openbox
 "
 
 # Groups the account needs: sound devices, the GPU, and reading unit logs.
@@ -152,9 +152,29 @@ POLKIT_FILE="/etc/polkit-1/localauthority/50-local.d/50-ledgerai-network.pkla"
 POLKIT_ACTIONS="org.freedesktop.NetworkManager.*"
 POLKIT_CHECK_ACTION="org.freedesktop.NetworkManager.settings.modify.system"
 
-# The display manager's settings. The app's window is on the desktop, so the
-# account has to be logged in at boot or the screen stays on the login prompt.
+# The display manager's settings. The app's window needs a desktop session,
+# so the account has to be logged in at boot or the screen stays on the login
+# prompt.
 GDM_CONFIG="/etc/gdm3/custom.conf"
+
+# The session the account is logged in to: a black screen and a window manager
+# that shows nothing of its own (boot/aura_session.sh), in place of the Ubuntu
+# desktop, which would be on the screen before the app's window and whenever
+# the app restarts. SESSION_NAME is the name the display manager knows it by.
+SESSION_NAME="aura"
+SESSION_TEMPLATE="setup/session/aura.desktop.in"
+XSESSIONS_DIR="/usr/share/xsessions"
+# NVIDIA puts this file in every new account's home. It paints NVIDIA's logo
+# over the screen each time a session starts.
+SESSION_RC_NAME=".xsessionrc"
+SESSION_RC_LOGO="NVIDIA_Login_Logo"
+
+# The kernel's command line is the APPEND line of this file. With these words
+# on it the kernel and systemd write nothing on the screen while the board
+# boots. The file as it was is kept beside it, with ".before-aura" after its
+# name.
+BOOT_CONFIG="/boot/extlinux/extlinux.conf"
+QUIET_BOOT_WORDS="quiet loglevel=0 systemd.show_status=false vt.global_cursor_default=0"
 
 # Free space needed in the home folder before installing (packages plus models).
 MIN_FREE_GB=20
@@ -343,6 +363,111 @@ enable_automatic_login() {
     note "Installed $GDM_CONFIG ($account is logged in to the desktop at the next boot)"
 }
 
+# Fill in the session's entry for the display manager and print it.
+render_session() {
+    local rendered
+    rendered="$(render_unit "$SESSION_TEMPLATE")"
+    if grep -q '@AURA_[A-Z_]*@' <<< "$rendered"; then
+        die "$SESSION_TEMPLATE still has an unfilled @AURA_...@ placeholder"
+    fi
+    printf '%s\n' "$rendered"
+}
+
+# The session the display manager starts for this account; empty means the
+# Ubuntu desktop. The accounts service keeps it and answers anyone.
+account_session() {
+    busctl get-property org.freedesktop.Accounts "/org/freedesktop/Accounts/User$(id -u)" \
+        org.freedesktop.Accounts.User Session 2>/dev/null | sed -n 's/^s "\(.*\)"$/\1/p'
+}
+
+# True if the account's home has NVIDIA's file that paints its logo.
+session_shows_a_logo() {
+    grep -q "$SESSION_RC_LOGO" "$HOME/$SESSION_RC_NAME" 2>/dev/null
+}
+
+# Have the display manager start Aura's session for this account, and
+# nothing paint over it.
+install_session() {
+    local rendered target user rc
+    target="$XSESSIONS_DIR/$SESSION_NAME.desktop"
+    rendered="$(mktemp)"
+    render_session > "$rendered"
+    if cmp -s "$rendered" "$target"; then
+        note "Aura's session is already in place: $target"
+    else
+        sudo install -D -m 644 -o root -g root "$rendered" "$target"
+        note "Installed $target"
+    fi
+    rm -f "$rendered"
+
+    if [ "$(account_session)" = "$SESSION_NAME" ]; then
+        note "$(id -un) is already logged in to Aura's session"
+    else
+        user="/org/freedesktop/Accounts/User$(id -u)"
+        sudo busctl call org.freedesktop.Accounts "$user" org.freedesktop.Accounts.User SetSession s "$SESSION_NAME"
+        sudo busctl call org.freedesktop.Accounts "$user" org.freedesktop.Accounts.User SetXSession s "$SESSION_NAME"
+        note "$(id -un) is logged in to Aura's session, not the Ubuntu desktop, from the next boot"
+    fi
+
+    rc="$HOME/$SESSION_RC_NAME"
+    if session_shows_a_logo; then
+        mv "$rc" "$rc.before-aura"
+        note "Moved $rc to $rc.before-aura (it painted NVIDIA's logo when the session started)"
+    fi
+}
+
+# True if every kernel command line in the boot configuration has every word
+# of QUIET_BOOT_WORDS.
+quiet_boot_is_on() {
+    [ -r "$BOOT_CONFIG" ] && awk -v words="$QUIET_BOOT_WORDS" '
+        BEGIN { count = split(words, want, " "); lines = 0; lacking = 0 }
+        /^[[:space:]]*APPEND[[:space:]]/ {
+            lines++
+            line = $0
+            gsub(/[[:space:]]+/, " ", line)
+            line = line " "
+            for (i = 1; i <= count; i++) if (index(line, " " want[i] " ") == 0) lacking = 1
+        }
+        END { exit (lines == 0 || lacking) }
+    ' "$BOOT_CONFIG"
+}
+
+# Add the words of QUIET_BOOT_WORDS that are missing to the kernel's command
+# line. Nothing else in the file is changed, and the new file takes the old
+# one's place in one step, so the board is never without one.
+enable_quiet_boot() {
+    local tmp kept="$BOOT_CONFIG.before-aura"
+    if [ ! -f "$BOOT_CONFIG" ]; then
+        note "There is no $BOOT_CONFIG, so what the kernel writes on the screen at boot stays"
+        return 0
+    fi
+    if quiet_boot_is_on; then
+        note "The kernel already writes nothing on the screen at boot"
+        return 0
+    fi
+    grep -Eq '^[[:space:]]*APPEND[[:space:]]' "$BOOT_CONFIG" \
+        || die "$BOOT_CONFIG has no APPEND line to add '$QUIET_BOOT_WORDS' to; nothing was changed"
+    tmp="$(mktemp)"
+    awk -v words="$QUIET_BOOT_WORDS" '
+        BEGIN { count = split(words, want, " ") }
+        /^[[:space:]]*APPEND[[:space:]]/ {
+            sub(/[[:space:]]+$/, "")
+            line = $0
+            gsub(/[[:space:]]+/, " ", line)
+            line = line " "
+            for (i = 1; i <= count; i++) if (index(line, " " want[i] " ") == 0) $0 = $0 " " want[i]
+        }
+        { print }
+    ' "$BOOT_CONFIG" > "$tmp"
+    if [ ! -e "$kept" ]; then
+        sudo cp -p "$BOOT_CONFIG" "$kept"
+    fi
+    sudo install -m 644 -o root -g root "$tmp" "$BOOT_CONFIG.new"
+    sudo mv "$BOOT_CONFIG.new" "$BOOT_CONFIG"
+    rm -f "$tmp"
+    note "Added '$QUIET_BOOT_WORDS' to the kernel's command line in $BOOT_CONFIG (the file as it was: $kept)"
+}
+
 # ----------------------------------------------------------------------------
 # Preflight
 # ----------------------------------------------------------------------------
@@ -447,7 +572,7 @@ install_mic_tool() {
 }
 
 stage_system() {
-    say "Stage system: packages, Whisper's GPU library, the microphone's tuning tool, groups, automatic login, and the sudo, polkit and udev rules (asks for the sudo password)"
+    say "Stage system: packages, Whisper's GPU library, the microphone's tuning tool, groups, the sudo, polkit and udev rules, automatic login to Aura's session, and a boot without text (asks for the sudo password)"
     sudo apt-get update
     # shellcheck disable=SC2086
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_PACKAGES
@@ -483,6 +608,8 @@ stage_system() {
     note "Installed $POLKIT_FILE (the Wi-Fi page may change network settings)"
 
     enable_automatic_login
+    install_session
+    enable_quiet_boot
 }
 
 # ----------------------------------------------------------------------------
@@ -837,6 +964,35 @@ run_check() {
         echo "MISSING  $GDM_CONFIG does not log $(id -un) in at boot; run --stage system"
         missing=1
     fi
+
+    say "Check: what is on the screen from power on"
+    rendered="$(mktemp)"
+    render_session > "$rendered"
+    if ! cmp -s "$rendered" "$XSESSIONS_DIR/$SESSION_NAME.desktop"; then
+        echo "MISSING  $XSESSIONS_DIR/$SESSION_NAME.desktop (Aura's session) is not installed or differs from the repo's; run --stage system"
+        missing=1
+    elif [ "$(account_session)" != "$SESSION_NAME" ]; then
+        echo "MISSING  $(id -un) is logged in to the Ubuntu desktop, not Aura's session; run --stage system"
+        missing=1
+    else
+        echo "ok       $(id -un) is logged in to Aura's session, with no desktop behind the app"
+    fi
+    rm -f "$rendered"
+    if session_shows_a_logo; then
+        echo "MISSING  $HOME/$SESSION_RC_NAME paints NVIDIA's logo when the session starts; run --stage system"
+        missing=1
+    else
+        echo "ok       nothing paints a logo when the session starts"
+    fi
+    if quiet_boot_is_on; then
+        echo "ok       the kernel writes nothing on the screen at boot"
+    elif [ -f "$BOOT_CONFIG" ]; then
+        echo "MISSING  the kernel writes its text on the screen at boot ($BOOT_CONFIG); run --stage system"
+        missing=1
+    else
+        echo "warn     no $BOOT_CONFIG, so whether the kernel writes on the screen at boot is not known"
+    fi
+    echo "         not changed by this script: the NVIDIA logo the board's firmware shows first"
 
     echo
     if [ "$missing" = 0 ]; then

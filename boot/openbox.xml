@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The window manager's settings in Aura's session (boot/aura_session.sh).
+     It gives the app's window the whole screen and the keyboard, and has
+     nothing of its own to show: no menus, no key or mouse shortcuts, no
+     borders and no second desktop. An empty keyboard or mouse section means
+     no shortcuts; leaving the section out would bring Openbox's own. -->
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <focus>
+    <focusNew>yes</focusNew>
+  </focus>
+  <desktops>
+    <number>1</number>
+  </desktops>
+  <keyboard/>
+  <mouse/>
+  <applications>
+    <application class="*">
+      <decor>no</decor>
+    </application>
+  </applications>
+</openbox_config>

@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Aura
+Comment=A black screen with Aura's window on it, in place of the Ubuntu desktop
+Exec=@AURA_REPO_DIR@/boot/aura_session.sh
+Type=Application

@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tarfile
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 
@@ -179,6 +180,15 @@ esac
     "ldconfig": """
 echo "ldconfig $*" >> "$FAKE_STATE/calls.log"
 """,
+    # The accounts service: keeps the session the account is logged in to.
+    "busctl": """
+case "$1" in
+  get-property) printf 's "%s"\\n' "$(cat "$FAKE_STATE/account_session" 2>/dev/null)" ;;
+  call) echo "busctl $*" >> "$FAKE_STATE/calls.log"
+        for session in "$@"; do :; done
+        printf '%s' "$session" > "$FAKE_STATE/account_session" ;;
+esac
+""",
     "sha256sum": """
 if command -v shasum >/dev/null 2>&1; then exec shasum -a 256 "$@"; fi
 exec /usr/bin/sha256sum "$@"
@@ -201,6 +211,7 @@ class Board:
         shutil.copytree(REPO / "setup", self.repo / "setup")
         (self.repo / "boot").mkdir()
         shutil.copy(REPO / "boot" / "paths.sh", self.repo / "boot" / "paths.sh")
+        shutil.copy(REPO / "boot" / "aura_session.sh", self.repo / "boot" / "aura_session.sh")
 
         for name, body in FAKES.items():
             path = self.bin / name
@@ -228,6 +239,9 @@ class Board:
         self.sudoers = self.etc / "sudoers.d" / "ledgerai-ops"
         self.polkit = self.etc / "polkit-1" / "localauthority" / "50-local.d" / "50-ledgerai-network.pkla"
         self.gdm = self.etc / "gdm3" / "custom.conf"
+        self.session = self.etc / "xsessions" / "aura.desktop"
+        self.session_rc = self.home / ".xsessionrc"
+        self.boot_config = self.etc / "boot" / "extlinux" / "extlinux.conf"
         self.mic_tool_dir = self.etc / "opt" / "xvf_host"
         self.udev = self.etc / "udev" / "rules.d" / "70-ledgerai-xvf3800.rules"
         self.lib_dir = self.etc / "lib"
@@ -250,6 +264,8 @@ class Board:
             SUDOERS_FILE="{self.sudoers}"
             POLKIT_FILE="{self.polkit}"
             GDM_CONFIG="{self.gdm}"
+            XSESSIONS_DIR="{self.session.parent}"
+            BOOT_CONFIG="{self.boot_config}"
             XVF_HOST_DIR="{self.mic_tool_dir}"
             XVF_HOST_FILES="{mic_tool_setting()}"
             MIC_UDEV_FILE="{self.udev}"
@@ -271,6 +287,11 @@ class Board:
         }
         return subprocess.run(["bash", "-c", program, "install_board.sh", *args],
                               env=env, capture_output=True, text=True, timeout=120)
+
+    def account_session(self) -> str:
+        """The session the display manager starts for the account; "" is the Ubuntu desktop."""
+        kept = self.state / "account_session"
+        return kept.read_text() if kept.exists() else ""
 
     def calls(self) -> list[str]:
         log = self.state / "calls.log"
@@ -843,6 +864,156 @@ def test_system_stage_logs_the_account_in_at_boot(board):
     # Already set, so a second run does not write the file again.
     assert board.run("--stage", "system").returncode == 0
     assert board.gdm.read_text() == text
+
+
+# --- What is on the screen ---------------------------------------------------------
+
+def test_system_stage_logs_the_account_in_to_auras_session_not_the_desktop(board):
+    account = getpass.getuser()
+    result = board.run("--check")
+    assert f"MISSING  {board.session} (Aura's session) is not installed" in result.stdout
+
+    assert board.run().returncode == 0
+    entry = board.session.read_text()
+    assert f"Exec={board.repo}/boot/aura_session.sh" in entry.splitlines()
+    assert "@AURA_" not in entry
+    assert os.access(board.repo / "boot" / "aura_session.sh", os.X_OK), "the display manager runs it"
+    assert board.account_session() == "aura"
+    user = f"/org/freedesktop/Accounts/User{os.getuid()}"
+    told = [call for call in board.calls() if " busctl call " in call]
+    assert told == [
+        f"sudo busctl call org.freedesktop.Accounts {user} org.freedesktop.Accounts.User SetSession s aura",
+        f"sudo busctl call org.freedesktop.Accounts {user} org.freedesktop.Accounts.User SetXSession s aura"]
+    result = board.run("--check")
+    assert result.returncode == 0
+    assert f"ok       {account} is logged in to Aura's session, with no desktop behind the app" in result.stdout
+
+    # The account is put back on the Ubuntu desktop (in the login screen's menu, say).
+    board.flag("account_session", "ubuntu")
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert f"MISSING  {account} is logged in to the Ubuntu desktop, not Aura's session" in result.stdout
+    assert board.run("--stage", "system").returncode == 0
+    assert board.account_session() == "aura"
+
+    # The repo moved, or the entry was edited: it no longer starts this repo's session.
+    board.session.write_text(entry.replace(str(board.repo), "/somewhere/else"))
+    assert f"MISSING  {board.session} (Aura's session)" in board.run("--check").stdout
+    assert board.run("--stage", "system").returncode == 0
+    assert board.session.read_text() == entry
+    assert board.run("--check").returncode == 0
+
+    # In place already, so another run installs and sets nothing again.
+    before = board.changes()
+    assert board.run("--stage", "system").returncode == 0
+    again = board.changes()[len(before):]
+    assert not [call for call in again if "busctl" in call or str(board.session) in call], again
+
+
+def test_the_session_needs_what_the_install_brings():
+    script = (REPO / "boot" / "aura_session.sh").read_text()
+    packages = setting("APT_PACKAGES").split()
+    assert "exec openbox " in script and "openbox" in packages
+    for program, package in (("xsetroot", "x11-xserver-utils"), ("xset", "x11-xserver-utils"), ("xdotool", "xdotool")):
+        assert re.search(rf"^{program} ", script, re.MULTILINE) and package in packages
+    # The window manager has no shortcuts or menus of its own: an empty section
+    # means none, a missing one would bring Openbox's.
+    settings = ElementTree.parse(REPO / "boot" / "openbox.xml").getroot()
+    for section in ("keyboard", "mouse"):
+        [found] = settings.findall(f"{{http://openbox.org/3.4/rc}}{section}")
+        assert len(found) == 0
+
+
+def test_nvidias_logo_is_not_painted_when_the_session_starts(board):
+    """NVIDIA's file in the account's home paints its logo at every login."""
+    nvidias = 'logo_path="/usr/share/backgrounds/NVIDIA_Login_Logo.png"\nxsetbg -center "${logo_path}" -border white\n'
+    board.session_rc.write_text(nvidias)
+    assert f"MISSING  {board.session_rc} paints NVIDIA's logo when the session starts" in board.run("--check").stdout
+    assert board.session_rc.exists(), "the check changes nothing"
+
+    assert board.run().returncode == 0
+    assert not board.session_rc.exists()
+    assert (board.home / ".xsessionrc.before-aura").read_text() == nvidias
+    assert "ok       nothing paints a logo when the session starts" in board.run("--check").stdout
+
+    # A file of the user's own is left alone.
+    board.session_rc.write_text("xset r rate 300 30\n")
+    assert board.run("--stage", "system").returncode == 0
+    assert board.session_rc.read_text() == "xset r rate 300 30\n"
+    assert board.run("--check").returncode == 0
+
+
+# As JetPack 6 writes it, with the kernel's command line shortened.
+BOOT_CONFIG = """\
+TIMEOUT 30
+DEFAULT primary
+
+MENU TITLE L4T boot options
+
+LABEL primary
+      MENU LABEL primary kernel
+      LINUX /boot/Image
+      INITRD /boot/initrd
+      APPEND ${cbootargs} root=PARTUUID=1c856561 rw rootwait mminit_loglevel=4 console=ttyTCU0,115200 console=tty0 nv-auto-config
+
+# When testing a custom kernel, it is recommended that you create a backup of
+# the original kernel and add a new entry to this file:
+# LABEL backup
+#    MENU LABEL backup kernel
+#    LINUX /boot/Image.backup
+#    APPEND ${cbootargs}
+"""
+QUIET = "quiet loglevel=0 systemd.show_status=false vt.global_cursor_default=0"
+
+
+def test_system_stage_keeps_the_kernels_text_off_the_screen(board):
+    board.boot_config.parent.mkdir(parents=True)
+    board.boot_config.write_text(BOOT_CONFIG)
+    assert f"MISSING  the kernel writes its text on the screen at boot ({board.boot_config})" in board.run("--check").stdout
+    assert board.boot_config.read_text() == BOOT_CONFIG, "the check changes nothing"
+
+    assert board.run().returncode == 0
+    assert setting("QUIET_BOOT_WORDS") == QUIET
+    # Only the kernel's command line changed, and only at its end.
+    before, after = BOOT_CONFIG.splitlines(), board.boot_config.read_text().splitlines()
+    changed = [(old, new) for old, new in zip(before, after) if old != new]
+    assert len(before) == len(after) and changed == [(before[9], f"{before[9]} {QUIET}")]
+    assert board.boot_config.read_text().endswith("\n")
+    kept = board.boot_config.with_name("extlinux.conf.before-aura")
+    assert kept.read_text() == BOOT_CONFIG
+    assert not board.boot_config.with_name("extlinux.conf.new").exists()
+    result = board.run("--check")
+    assert result.returncode == 0 and "ok       the kernel writes nothing on the screen at boot" in result.stdout
+
+    # Already done: the file is not written again, and the copy stays the one from before the first change.
+    calls = len(board.changes())
+    assert board.run("--stage", "system").returncode == 0
+    assert not [call for call in board.changes()[calls:] if "extlinux" in call]
+
+    # A line that has some of the words gets the others, once each.
+    board.boot_config.write_text(BOOT_CONFIG.replace("rw rootwait", "rw quiet rootwait"))
+    assert board.run("--check").returncode == 1
+    assert board.run("--stage", "system").returncode == 0
+    [line] = [line for line in board.boot_config.read_text().splitlines() if line.lstrip().startswith("APPEND")]
+    assert line.endswith("nv-auto-config loglevel=0 systemd.show_status=false vt.global_cursor_default=0")
+    assert line.split().count("quiet") == 1
+    assert kept.read_text() == BOOT_CONFIG
+
+
+def test_a_boot_configuration_without_a_command_line_is_left_alone(board):
+    board.boot_config.parent.mkdir(parents=True)
+    board.boot_config.write_text("TIMEOUT 30\nDEFAULT primary\n")
+    result = board.run("--stage", "system")
+    assert result.returncode == 1
+    assert "has no APPEND line" in result.stderr + result.stdout
+    assert board.boot_config.read_text() == "TIMEOUT 30\nDEFAULT primary\n"
+    assert not [call for call in board.calls() if "extlinux" in call]
+
+
+def test_a_board_without_that_boot_configuration_is_installed_all_the_same(board):
+    result = board.run()
+    assert result.returncode == 0
+    assert f"warn     no {board.boot_config}" in board.run("--check").stdout
 
 
 # --- Unit files --------------------------------------------------------------------
