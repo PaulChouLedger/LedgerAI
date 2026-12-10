@@ -1,4 +1,4 @@
-"""What goes into a recording: the whole command, and nothing from before the wake phrase.
+"""What goes into a recording: the whole command, and next to nothing from before the wake phrase.
 
 These tests run the listener's real loop (aura/voice/listener.py) on scripted
 microphone frames. The stand-ins are the microphone, the speech detector
@@ -144,18 +144,31 @@ def test_a_command_after_a_pause_is_recorded_from_before_its_first_sound(listene
     assert command <= set(recording)
 
 
-def test_a_command_straight_after_the_wake_phrase_is_recorded_from_the_wake_on(listener_module, monkeypatch):
-    command = frames_between(21, 80)
-    [recording] = run(listener_module, monkeypatch, frames=200, wake_at={20}, speech=command)
-    assert recording[0] == 20, "the frame in which the wake word reported the phrase"
+def test_a_command_in_one_breath_with_the_wake_phrase_is_recorded_whole(listener_module, monkeypatch):
+    """The wake word reports the phrase a moment after it ends; the command has begun by then."""
+    lead = listener_module.WAKE_LEAD_FRAMES
+    command = frames_between(40 - lead, 100)                # begins before the wake word reports at 40
+    [recording] = run(listener_module, monkeypatch, frames=200, wake_at={40}, speech=command)
+    assert recording[0] == 40 - lead
+    assert recording == list(range(recording[0], recording[-1] + 1)), "no frame missing or repeated"
     assert command <= set(recording)
 
 
-def test_nothing_from_before_the_wake_phrase_is_recorded(listener_module, monkeypatch):
-    talk_before = frames_between(2, 18)
-    command = frames_between(24, 80)
-    [recording] = run(listener_module, monkeypatch, frames=200, wake_at={20}, speech=talk_before | command)
-    assert min(recording) == 20
+def test_a_recording_reaches_a_quarter_second_back_before_the_wake_and_no_further(listener_module, monkeypatch):
+    lead = listener_module.WAKE_LEAD_FRAMES
+    assert 0.2 <= lead * FRAME / 16000 <= 0.3
+    talk_before = frames_between(2, 38)                     # the wake phrase itself, and talk before it
+    command = frames_between(41, 100)
+    [recording] = run(listener_module, monkeypatch, frames=200, wake_at={40}, speech=talk_before | command)
+    assert min(recording) == 40 - lead
+    assert command <= set(recording)
+
+
+def test_a_command_after_a_pause_holds_nothing_from_before_the_wake_phrase(listener_module, monkeypatch):
+    talk_before = frames_between(2, 38)
+    command = frames_between(100, 160)
+    [recording] = run(listener_module, monkeypatch, frames=300, wake_at={40}, speech=talk_before | command)
+    assert min(recording) > 40
     assert command <= set(recording)
 
 
@@ -174,8 +187,20 @@ def test_a_second_wake_does_not_bring_back_what_was_heard_after_the_first(listen
     second_wake = 20 + nine_seconds + 40
     command = frames_between(second_wake + 1, second_wake + 60)
     [recording] = run(listener_module, monkeypatch, frames=second_wake + 150, wake_at={20, second_wake}, speech=command)
-    assert recording[0] == second_wake
+    assert recording[0] == second_wake - listener_module.WAKE_LEAD_FRAMES
     assert recording == list(range(recording[0], recording[-1] + 1))
+
+
+def test_a_wake_just_as_the_first_one_runs_out_reaches_no_further_back_either(listener_module, monkeypatch):
+    eight_seconds = 8 * 16000 // FRAME
+    recorded = 0
+    for second_wake in range(20 + eight_seconds - 2, 20 + eight_seconds + 5):
+        command = frames_between(second_wake + 1, second_wake + 60)
+        for recording in run(listener_module, monkeypatch, frames=second_wake + 150, wake_at={20, second_wake},
+                             speech=command):
+            recorded += 1
+            assert recording[0] >= second_wake - listener_module.WAKE_LEAD_FRAMES
+    assert recorded >= 4
 
 
 def test_with_the_wake_word_off_one_recording_does_not_reach_back_into_the_last(listener_module, monkeypatch):
@@ -191,6 +216,21 @@ def test_what_was_heard_while_aura_spoke_is_not_in_the_next_recording(listener_m
     [recording] = run(listener_module, monkeypatch, frames=250, wake_word_on=False, speech=command,
                       aura_speaks=frames_between(30, 50))
     assert min(recording) == 51
+    assert command <= set(recording)
+
+
+def test_what_was_heard_while_aura_spoke_is_not_kept_for_the_next_wake(listener_module, monkeypatch):
+    command = frames_between(54, 110)
+    [recording] = run(listener_module, monkeypatch, frames=250, wake_at={53}, speech=command,
+                      aura_speaks=frames_between(30, 50))
+    assert min(recording) == 51
+    assert command <= set(recording)
+
+
+def test_what_was_heard_before_the_microphone_was_muted_is_not_kept_for_the_next_wake(listener_module, monkeypatch):
+    command = frames_between(54, 110)
+    [recording] = run(listener_module, monkeypatch, frames=250, wake_at={53}, speech=command, mute_at=50)
+    assert min(recording) == 51, "the first frame read after the mute ended"
     assert command <= set(recording)
 
 

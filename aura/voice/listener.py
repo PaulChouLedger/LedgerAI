@@ -51,6 +51,10 @@ MIN_RECORD_DURATION = 0.8                           # seconds — sub-800ms is a
 # A recording starts this long before the speech detector is sure, so the
 # first word is whole. The detector needs about 100 ms of speech to be sure.
 PRE_ROLL_FRAMES     = 15                            # ~0.5 s
+# The wake word reports the phrase up to a quarter second after it ends. A
+# command said in the same breath has begun by then, so a recording may reach
+# this far back before the report. More, and the end of the phrase is in it.
+WAKE_LEAD_FRAMES    = 8                             # ~0.26 s
 
 MIC_CHANNEL         = 0                             # XVF3800 channel 0 (AEC-processed: beamformed + echo cancellation)
 
@@ -406,10 +410,10 @@ class Listener:
         bus.emit("listener.state", state="waiting")
         listening_active = not wake_enabled
         _wake_grace_until = 0.0  # keep listening after wake word for this long
-        # The last frames heard while listening; a recording starts with
-        # them. Emptied whenever the app is not listening, so the earliest
-        # frame it can hold is the one in which the wake word reported the
-        # phrase, and it never holds Aura's own voice.
+        # The last frames heard; a recording starts with them. While the app
+        # waits for the wake phrase it holds WAKE_LEAD_FRAMES at most, so a
+        # recording reaches no further back than that before the phrase was
+        # reported. Emptied while Aura speaks and on mute.
         recent = collections.deque(maxlen=PRE_ROLL_FRAMES)
         _bargein_count = 0
 
@@ -521,7 +525,9 @@ class Listener:
                         vad.reset_states()
                         bus.emit("listener.state", state="listening")
                     if not listening_active:
-                        recent.clear()
+                        recent.append(data)
+                        while len(recent) > WAKE_LEAD_FRAMES:
+                            recent.popleft()
                         continue
                     # fall through to VAD if listening became active
 
@@ -532,6 +538,7 @@ class Listener:
                         listening_active = False
                         _wake_grace_until = 0.0
                         self._vad_confirm_count = 0
+                        recent.clear()
                         vad.reset_states()
                         bus.emit("listener.state", state="waiting")
                         print("[listener] Wake grace expired — no speech detected, returning to wake word mode")
