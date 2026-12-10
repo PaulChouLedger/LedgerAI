@@ -225,6 +225,12 @@ EMBEDDING_MATCH_THRESHOLD = 0.45
 # Household engagement is off for the MVP, which only speaks when spoken to
 # and answers from the user's documents. True makes aura.py start it again.
 HOUSEHOLD_SERVICE_ENABLED = False   # services/household.py — speaker ID greetings, new-voice enrollment
+# Voice enrollment at boot is off too. With it off the boot loads Whisper and
+# the LLM behind the boot screen and the app starts listening; it does not ask
+# who is there, record a voice, or ask questions while the models load. True brings
+# back the boot conversation: recognising a returning user by voice, enrolling
+# a new one, and the tour after a first enrollment.
+VOICE_ENROLLMENT_ENABLED = False    # boot/orchestrator.py — who is speaking, asked and recorded at boot
 
 # ---------------------------------------------------------------------------
 # Household engagement

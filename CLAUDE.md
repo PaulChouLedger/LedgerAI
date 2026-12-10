@@ -144,6 +144,7 @@ The entry point is `aura/aura.py`. It orchestrates:
 - **`core/state.py`** — Global singleton for playback state, settings. Persists to `data/app_settings.json`.
 - **`core/config.py`** — All paths, constants, color schemes. Single source of truth.
 - **`gui/window.py`** — PyQt5 circular GUI with animated states.
+- **`boot/orchestrator.py`** — The boot: loads Whisper and the LLM behind the boot screen, speaks an intro line, and tells `aura.py` when to start listening (`boot.complete`). It can also hold a conversation at boot to recognise a returning user by voice or enroll a new one (with a tour after a first enrollment); that is switched off by `VOICE_ENROLLMENT_ENABLED` in `core/config.py`. With it off the microphone is not opened during the boot, and the boot screen stays until the LLM has loaded (60 seconds at most).
 - **`services/household.py`** — Speaker-ID greetings and enrolling new voices mid-conversation. Switched off for the MVP by `HOUSEHOLD_SERVICE_ENABLED` in `core/config.py`. The MVP only speaks when spoken to.
 - **`services/ingest_watcher.py`** — Standalone RAG auto-ingest daemon (run by `aura-ingest.service`, not by `aura.py`).
 - **`services/upload.py`** — The upload page on port 8080, HTTPS only (see "File-transfer" below). Standard library, and the `openssl` program to make the device's certificate.

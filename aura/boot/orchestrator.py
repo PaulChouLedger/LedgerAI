@@ -18,6 +18,11 @@ Emits bus events: boot.phase, boot.service_up, boot.complete,
 boot.user_enrolled, boot.name_resolved.
 
 Subscribes: boot.skip (user tapped screen → skip enrollment).
+
+The conversation (everything between WAITING_MIC and ENROLLMENT, and the
+questions asked while the models load) runs only when VOICE_ENROLLMENT_ENABLED
+in core/config.py is True. With it False the boot loads the models, speaks its
+intro line and completes; the microphone is not opened.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ from core.config import (
     BOOT_MIC_TIMEOUT_S,
     SAMPLE_RATE,
     TTS_VOLUME,
+    VOICE_ENROLLMENT_ENABLED,
 )
 from core.state import state
 from boot.prompts import (
@@ -111,11 +117,14 @@ class BootOrchestrator:
         # Progress tracking
         self._phase = Phase.INIT
         self._start_time = 0.0
-        # Only Whisper is waited for. The LLM takes longer than the boot
-        # timeout to load and is ready by the time the user speaks post-boot.
-        self._services_up: dict[str, bool] = {
-            "whisper": False,
-        }
+        # What the boot waits for, for BOOT_SERVICE_TIMEOUT_S at most. With
+        # the boot conversation on, only Whisper: the LLM goes on loading
+        # while the user is spoken to. With it off nothing fills that time, so
+        # the boot screen stays until the LLM has loaded too; otherwise the
+        # app would listen before it can answer.
+        self._services_up: dict[str, bool] = {"whisper": False}
+        if not VOICE_ENROLLMENT_ENABLED:
+            self._services_up["llm"] = False
 
         bus.on("boot.skip", self._on_skip)
 
@@ -354,6 +363,13 @@ class BootOrchestrator:
             print("[boot] Music unducked (faded in)")
         else:
             print("[boot] Music unduck: restart failed")
+
+    def _can_ask_filler(self) -> bool:
+        """Whether to ask the user a question while the boot waits. The
+        answers are recorded for the voice profile, so the questions belong to
+        voice enrollment. They are spoken over the boot music."""
+        return bool(VOICE_ENROLLMENT_ENABLED and self._filler_wavs
+                    and self._music_proc and self._music_proc.poll() is None)
 
     def _play_filler_during_pause(self, pause_s: float) -> None:
         """Play a conversational question, capture response for voice profiling.
@@ -610,8 +626,7 @@ class BootOrchestrator:
             self._set_phase(Phase.WAITING_SERVICES, prog, "Loading AI models")
 
             # Play a conversational filler every ~30s during the wait
-            if (time.time() - last_filler > 28.0 and self._filler_wavs
-                    and self._music_proc and self._music_proc.poll() is None):
+            if time.time() - last_filler > 28.0 and self._can_ask_filler():
                 self._play_filler_during_pause(12.0)
                 last_filler = time.time()
             else:
@@ -814,17 +829,19 @@ class BootOrchestrator:
         self._play_boot_intro()
 
         # ── Voice phase (mic acquired + released here) ──────────────
-        try:
-            enrollment = self._get_enrollment()
-            has_profiles = enrollment and not enrollment.is_first_boot()
+        enrollment = None
+        if VOICE_ENROLLMENT_ENABLED:
+            try:
+                enrollment = self._get_enrollment()
+                has_profiles = enrollment and not enrollment.is_first_boot()
 
-            if has_profiles:
-                self._boot_returning_user(enrollment)
-            elif not self._skip.is_set():
-                self._boot_first_time(enrollment)
-        finally:
-            # Guarantee the boot mic is released no matter what happens
-            self._mic.close()
+                if has_profiles:
+                    self._boot_returning_user(enrollment)
+                elif not self._skip.is_set():
+                    self._boot_first_time(enrollment)
+            finally:
+                # Guarantee the boot mic is released no matter what happens
+                self._mic.close()
 
         # ── Wait for services ──────────────────────────────────────
         self._set_phase(Phase.WAITING_SERVICES, self._progress_from_time(),
@@ -851,8 +868,7 @@ class BootOrchestrator:
             self._set_phase(Phase.WAITING_SERVICES, 0.97, "Warming up voice")
             print("[boot] Waiting for TTS warmup to finish...")
             while not tts_ready.is_set():
-                if (self._filler_wavs and self._music_proc
-                        and self._music_proc.poll() is None):
+                if self._can_ask_filler():
                     self._play_filler_during_pause(12.0)
                 else:
                     tts_ready.wait(timeout=5.0)
