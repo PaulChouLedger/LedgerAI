@@ -8,6 +8,7 @@ seen. What the real model makes of real speech is not tested here; the board's
 """
 
 import ast
+import importlib
 import re
 import sys
 import types
@@ -67,7 +68,7 @@ def wake_word(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(InferenceSession=StandInSession))
     monkeypatch.syspath_prepend(str(REPO / "aura"))
     monkeypatch.delitem(sys.modules, "voice.wake_word", raising=False)
-    from voice import wake_word as module
+    module = importlib.import_module("voice.wake_word")      # not the copy another test may have loaded
     (tmp_path / "model.onnx").write_bytes(b"stand-in")
     module.TEST_MODEL = tmp_path / "model.onnx"
     yield module

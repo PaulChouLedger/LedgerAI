@@ -1,0 +1,207 @@
+"""What goes into a recording: the whole command, and nothing from before the wake phrase.
+
+These tests run the listener's real loop (aura/voice/listener.py) on scripted
+microphone frames. The stand-ins are the microphone, the speech detector
+(loud frame = speech), the wake word (it is told at which frame to wake),
+Whisper (it keeps what it is handed) and the clock (it advances with the
+audio, so 20 seconds of audio take no time). Each frame carries its number
+in its first sample, so a test can say exactly which frames were recorded.
+"""
+
+import importlib
+import sys
+import types
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+FRAME = 512                 # samples in one microphone frame (32 ms)
+FRAMES_TO_BE_SURE = 3       # speech frames in a row before the listener starts a recording
+LOUD = 6000                 # of 32767; the stand-in speech detector calls a frame this loud speech
+STAND_INS = ("torch", "soundfile", "scipy", "scipy.fft", "scipy.signal", "onnxruntime")
+
+
+@pytest.fixture
+def listener_module(monkeypatch):
+    """The app's listener module, imported with stand-ins for the libraries this machine lacks."""
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    for name in STAND_INS:
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    sys.modules["torch"].from_numpy = lambda array: array
+    sys.modules["scipy.fft"].rfft = np.fft.rfft
+    sys.modules["scipy.fft"].rfftfreq = np.fft.rfftfreq
+    sys.modules["scipy.signal"].butter = lambda *args, **kwargs: None
+    sys.modules["scipy.signal"].sosfilt = lambda sos, audio: audio
+    for name in ("voice.listener", "voice.wake_word"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    module = importlib.import_module("voice.listener")
+    yield module
+    for name in ("voice.listener", "voice.wake_word"):
+        sys.modules.pop(name, None)
+
+
+class Probability(float):
+    def detach(self):
+        return self
+
+
+class SpeechDetector:
+    """Loud frames are speech."""
+
+    def __call__(self, frame, rate):
+        return Probability(0.9 if np.sqrt(np.mean(frame ** 2)) > 0.05 else 0.0)
+
+    def reset_states(self):
+        pass
+
+
+def frame_number(samples, gain):
+    return int(round(float(samples[0]) * 32768 / gain))
+
+
+def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, aura_speaks=(), mute_at=None):
+    """Feed `frames` microphone frames to the listener's loop.
+
+    speech       frame numbers that are loud
+    wake_at      the frames at which the wake word reports the phrase
+    aura_speaks  frame numbers during which Aura is talking
+    mute_at      the frame at which the microphone is muted; it is unmuted a moment later
+    Returns the list of recordings handed to Whisper, each a list of frame numbers.
+    """
+    listener = module.Listener()
+    position = [0]
+
+    class Clock:
+        now = 1_000_000.0
+        time = staticmethod(lambda: Clock.now)
+
+        @staticmethod
+        def sleep(seconds):
+            Clock.now += seconds
+            listener._muted = False
+
+    class Microphone:
+        def __init__(self, device, rate, period_size):
+            assert period_size == FRAME
+
+        def read(self, count):
+            number = position[0]
+            position[0] += 1
+            Clock.now += count / 16000
+            if number >= frames:
+                listener._stop.set()
+            samples = np.zeros(count, np.int16)
+            if number in speech:
+                samples[1::2], samples[2::2] = LOUD, -LOUD
+            samples[0] = number
+            app_state.playing = number in aura_speaks
+            if number == mute_at:
+                listener._muted = True
+            return np.stack([samples, samples], axis=1), False
+
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+
+    class WakeWord:
+        def heard(self, mono):
+            return frame_number(mono, module.MIC_GAIN) in wake_at
+
+    recordings = []
+
+    def transcribe(audio, sr=16000):
+        assert len(audio) % FRAME == 0
+        recordings.append([frame_number(audio[start:], module.MIC_GAIN) for start in range(0, len(audio), FRAME)])
+        return "", 0.0, 0.0
+
+    app_state = types.SimpleNamespace(wake_word_enabled=wake_word_on, playing=False, conversation_mode_until=0.0)
+    monkeypatch.setitem(sys.modules, "voice.alsa_mic", types.SimpleNamespace(AlsaMic=Microphone))
+    monkeypatch.setattr(module, "state", app_state)
+    monkeypatch.setattr(module, "time", Clock)
+    monkeypatch.setattr(module, "WakeWord", WakeWord)
+    monkeypatch.setattr(module, "_get_vad", SpeechDetector)
+    monkeypatch.setattr(module, "warmup_whisper", lambda: None)
+    monkeypatch.setattr(module, "_find_alsa_card", lambda *args, **kwargs: "stand-in")
+    monkeypatch.setattr(module, "is_likely_speech", lambda features, duration=None: (True, ""))
+    monkeypatch.setattr(module, "transcribe", transcribe)
+    listener._run()
+    return recordings
+
+
+def frames_between(first, last):
+    return set(range(first, last + 1))
+
+
+def test_a_command_after_a_pause_is_recorded_from_before_its_first_sound(listener_module, monkeypatch):
+    command = frames_between(100, 160)                      # about 2 s of speech, 2.5 s after the wake phrase
+    [recording] = run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=command)
+    sure_at = 100 + FRAMES_TO_BE_SURE - 1
+    assert recording[0] == sure_at - (listener_module.PRE_ROLL_FRAMES - 1)
+    assert recording[0] < 100 - 5, "at least 5 frames (160 ms) of lead before the first sound"
+    assert recording == list(range(recording[0], recording[-1] + 1)), "no frame missing or repeated"
+    assert command <= set(recording)
+
+
+def test_a_command_straight_after_the_wake_phrase_is_recorded_from_the_wake_on(listener_module, monkeypatch):
+    command = frames_between(21, 80)
+    [recording] = run(listener_module, monkeypatch, frames=200, wake_at={20}, speech=command)
+    assert recording[0] == 20, "the frame in which the wake word reported the phrase"
+    assert command <= set(recording)
+
+
+def test_nothing_from_before_the_wake_phrase_is_recorded(listener_module, monkeypatch):
+    talk_before = frames_between(2, 18)
+    command = frames_between(24, 80)
+    [recording] = run(listener_module, monkeypatch, frames=200, wake_at={20}, speech=talk_before | command)
+    assert min(recording) == 20
+    assert command <= set(recording)
+
+
+def test_without_the_wake_phrase_nothing_is_recorded(listener_module, monkeypatch):
+    assert run(listener_module, monkeypatch, frames=200, speech=frames_between(20, 80)) == []
+
+
+def test_a_wake_phrase_followed_by_silence_does_not_leave_the_recorder_open(listener_module, monkeypatch):
+    nine_seconds = 9 * 16000 // FRAME
+    late = frames_between(20 + nine_seconds, 20 + nine_seconds + 60)
+    assert run(listener_module, monkeypatch, frames=20 + nine_seconds + 150, wake_at={20}, speech=late) == []
+
+
+def test_a_second_wake_does_not_bring_back_what_was_heard_after_the_first(listener_module, monkeypatch):
+    nine_seconds = 9 * 16000 // FRAME
+    second_wake = 20 + nine_seconds + 40
+    command = frames_between(second_wake + 1, second_wake + 60)
+    [recording] = run(listener_module, monkeypatch, frames=second_wake + 150, wake_at={20, second_wake}, speech=command)
+    assert recording[0] == second_wake
+    assert recording == list(range(recording[0], recording[-1] + 1))
+
+
+def test_with_the_wake_word_off_one_recording_does_not_reach_back_into_the_last(listener_module, monkeypatch):
+    first, second = frames_between(20, 80), frames_between(100, 160)
+    one, two = run(listener_module, monkeypatch, frames=300, wake_word_on=False, speech=first | second)
+    assert first <= set(one) and second <= set(two)
+    assert two[0] == one[-1] + 1, "the second starts with the first frame after the first"
+    assert two == list(range(two[0], two[-1] + 1))
+
+
+def test_what_was_heard_while_aura_spoke_is_not_in_the_next_recording(listener_module, monkeypatch):
+    command = frames_between(53, 110)
+    [recording] = run(listener_module, monkeypatch, frames=250, wake_word_on=False, speech=command,
+                      aura_speaks=frames_between(30, 50))
+    assert min(recording) == 51
+    assert command <= set(recording)
+
+
+def test_what_was_heard_before_the_microphone_was_muted_is_not_in_the_next_recording(listener_module, monkeypatch):
+    command = frames_between(53, 110)
+    [recording] = run(listener_module, monkeypatch, frames=250, wake_word_on=False, speech=command, mute_at=50)
+    assert min(recording) == 51, "the first frame read after the mute ended"
+    assert command <= set(recording)
+
+
+def test_a_short_noise_is_still_rejected_however_much_lead_is_kept(listener_module, monkeypatch):
+    """The minimum length counts from the moment speech is confirmed, not from the lead before it."""
+    clink = frames_between(100, 108)                        # 0.3 s
+    assert run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=clink) == []

@@ -13,6 +13,7 @@ Extracted from core/listener.py.  Zero Qt imports.
 
 from __future__ import annotations
 
+import collections
 import os
 import re
 import time
@@ -47,6 +48,9 @@ VAD_SILENCE_THRESH  = 0.10
 MIN_AUDIO_SAMPLES   = 2000                          # ~125ms
 MIN_RMS_TO_RECORD   = 0.001                         # very low for cross-device audio
 MIN_RECORD_DURATION = 0.8                           # seconds — sub-800ms is almost never real speech (catches dish clinks)
+# A recording starts this long before the speech detector is sure, so the
+# first word is whole. The detector needs about 100 ms of speech to be sure.
+PRE_ROLL_FRAMES     = 15                            # ~0.5 s
 
 MIC_CHANNEL         = 0                             # XVF3800 channel 0 (AEC-processed: beamformed + echo cancellation)
 
@@ -402,6 +406,11 @@ class Listener:
         bus.emit("listener.state", state="waiting")
         listening_active = not wake_enabled
         _wake_grace_until = 0.0  # keep listening after wake word for this long
+        # The last frames heard while listening; a recording starts with
+        # them. Emptied whenever the app is not listening, so the earliest
+        # frame it can hold is the one in which the wake word reported the
+        # phrase, and it never holds Aura's own voice.
+        recent = collections.deque(maxlen=PRE_ROLL_FRAMES)
         _bargein_count = 0
 
         _heartbeat_ts = time.time()
@@ -423,6 +432,7 @@ class Listener:
 
                 if self._muted:
                     # Mic is muted — stop the stream entirely for privacy
+                    recent.clear()
                     stream.stop()
                     while self._muted and not self._stop.is_set():
                         time.sleep(0.1)
@@ -435,6 +445,7 @@ class Listener:
                 # cancels the speaker output on ch0, so any signal above
                 # threshold is the user trying to interrupt.
                 if self._playing or state.playing:
+                    recent.clear()
                     # Wait for AEC to converge before checking for barge-in
                     _tts_elapsed = time.time() - getattr(self, '_tts_start_ts', 0)
                     if _tts_elapsed < BARGEIN_AEC_WARMUP:
@@ -510,6 +521,7 @@ class Listener:
                         vad.reset_states()
                         bus.emit("listener.state", state="listening")
                     if not listening_active:
+                        recent.clear()
                         continue
                     # fall through to VAD if listening became active
 
@@ -524,6 +536,8 @@ class Listener:
                         bus.emit("listener.state", state="waiting")
                         print("[listener] Wake grace expired — no speech detected, returning to wake word mode")
                         continue
+
+                recent.append(data)
 
                 # Emit mic level for VU meter (cheap RMS, every frame)
                 _rms = float(np.sqrt(np.mean(mono ** 2)))
@@ -550,11 +564,13 @@ class Listener:
                 if self._vad_confirm_count < 3:
                     continue
 
-                # Speech confirmed — start recording
+                # Speech confirmed — the recording starts with the frames
+                # just heard (this one is the last of them).
                 bus.emit("listener.state", state="listening")
                 bus.emit("listener.vad", active=True)
                 self._mid_rec_bargein_sent = False
-                buffer = [data]
+                buffer = list(recent)
+                recent.clear()
                 silence_start: Optional[float] = None
                 _rec_start = time.time()
                 _MAX_RECORD_S = 15.0  # hard cap — no utterance > 15s
