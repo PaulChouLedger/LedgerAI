@@ -6,8 +6,8 @@ coupling.  Settings are saved to data/app_settings.json automatically.
 
 Usage:
     from core.state import state
-    mode = state.llm_mode            # read
-    state.llm_mode = "medical"       # write  (auto-saves + emits "state.llm_mode")
+    engine = state.tts_engine        # read
+    state.tts_engine = "piper"       # write  (auto-saves + emits "state.tts_engine")
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ class _State:
 
     _FIELDS = {
         # field_name: default_value
-        "llm_mode":                        "generic",
         "llm_model":                       "",
         "wake_word_enabled":               True,
         "tts_engine":                      "piper",
@@ -102,15 +101,6 @@ class _State:
     # ------------------------------------------------------------------
     # Typed properties  (IDE-friendly, validated)
     # ------------------------------------------------------------------
-
-    @property
-    def llm_mode(self) -> str:
-        return self.get("llm_mode", "generic")
-
-    @llm_mode.setter
-    def llm_mode(self, v: str) -> None:
-        if v in ("medical", "generic"):
-            self.set("llm_mode", v)
 
     @property
     def llm_model(self) -> str:

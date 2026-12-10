@@ -228,3 +228,24 @@ def test_settings_menu_labels_do_not_overlap_and_a_tap_selects_one():
         next_half = (len(next_label) - 1) * 7.0 / 2
         gap = ((next_angle - next_half) - (angle + half)) % 360.0
         assert 5.0 < gap < step, (label, next_label, gap)
+
+
+# --- Removed pages -----------------------------------------------------------------
+
+def test_nothing_medical_is_left_in_the_app_or_its_documents():
+    import re
+    assert "Medical" not in page_names()
+    files = [REPO / "CLAUDE.md"]
+    for folder in ("aura", "rag", "boot", "setup", "ops", "tools", ".cursor", "assets", "data"):
+        files += [path for path in (REPO / folder).rglob("*") if path.is_file()]
+    for path in files:
+        assert not re.search(r"medic|cardiac", path.name, re.I), path.relative_to(REPO)
+        if path.suffix in (".py", ".sh", ".md", ".txt", ".json", ".in", ".conf"):
+            assert not re.search(r"medic|cardiac|\bekg\b", path.read_text(errors="replace"), re.I), path.relative_to(REPO)
+
+
+def test_the_app_has_no_llm_mode_setting():
+    # The setting chose between "medical" and "generic" and nothing read it.
+    import re
+    for path in APP_FILES:
+        assert not re.search(r"\bllm_mode\b", path.read_text()), path.relative_to(REPO)

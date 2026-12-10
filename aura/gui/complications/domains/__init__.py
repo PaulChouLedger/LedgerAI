@@ -1,1 +1,1 @@
-# gui.complications.domains — installable topic complications (Medical, Finance, etc.)
+# gui.complications.domains — topic complications, pinned from Topics Center

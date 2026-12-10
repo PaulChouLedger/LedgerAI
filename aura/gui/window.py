@@ -757,7 +757,7 @@ class AuraWindow(QWidget):
         if self._particles is not None:
             draw_mist(p, cx, cy, mind, self._particles, scheme=scheme)
 
-        # --- Layer 8: Domain overlays (Education atom, Medical heart, etc.) ---
+        # --- Layer 8: Domain overlays (the Education atom) ---
         # Suppress when Settings overlay is open (prevents double-display)
         _settings_active = self._settings_overlay_val() > 0.02
         for dname in self._glyph_names:

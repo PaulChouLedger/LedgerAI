@@ -40,7 +40,7 @@ def main() -> int:
 
     # 1. Load persisted settings
     state.load()
-    print(f"[aura] settings loaded  (llm={state.llm_mode}, tts={state.tts_engine})")
+    print(f"[aura] settings loaded  (tts={state.tts_engine})")
     print(f"[aura] dock: {state.dock}")
 
     # 2. Qt application (create early so window can render during boot)

@@ -1,9 +1,8 @@
 """
 gui.complications.domains.base_domain -- Abstract base for domain/topic complications.
 
-Domain complications are installable specialized topics (Medical, Finance,
-Trading, Nutrition, etc.) that users discover in Topics Center and pin to
-their dock.
+Domain complications are specialized topics that users discover in Topics
+Center and pin to their dock.
 
 Each domain provides:
   - A distinctive domain glyph (per-domain metallic bezel, dial texture, icon)
@@ -38,13 +37,11 @@ from gui.complications.base import BaseComplication
 
 DOMAIN_COLOR = {
     "Education":  QColor(80, 155, 235),    # cool blue
-    "Medical":    QColor(195, 85, 75),     # muted crimson
 }
 
 # Pattern engraved on each domain's dial field
 DOMAIN_TEXTURE = {
     "Education":  "guilloche",
-    "Medical":    "pulse",
 }
 
 
@@ -154,28 +151,11 @@ class BaseDomainComplication(BaseComplication):
                     p.drawLine(QPointF(-r, yy), QPointF(r, yy + r * 0.10))
                     p.drawLine(QPointF(-r, yy), QPointF(r, yy - r * 0.10))
                     yy += step
-            elif TEX == "pulse":
-                step = max(2.0, r * 0.085)
-                pulse_u = 0.5 + 0.5 * math.sin(t * 2.1)
-                pen = QPen(QColor(255, 255, 255, int(8 + 6 * pulse_u)))
-                pen.setWidthF(max(0.8, r * 0.012))
-                p.setPen(pen)
-                yy = -r
-                while yy <= r:
-                    wob = 0.9 * math.sin((yy / step) * 0.55 + t * 0.6)
-                    p.drawLine(QPointF(-r, yy + wob), QPointF(r, yy - wob))
-                    yy += step
 
             # Color wash / lift
             burst = QRadialGradient(QPointF(0, 0), r * 1.05)
-            if TEX == "pulse":
-                pulse_u2 = 0.5 + 0.5 * math.sin(t * 2.1)
-                a0 = int(30 + 35 * pulse_u2)
-                burst.setColorAt(0.0, QColor(_ar, _ag, _ab, a0))
-                burst.setColorAt(0.45, QColor(_ar, _ag, _ab, int(12 + 14 * pulse_u2)))
-            else:
-                burst.setColorAt(0.0, QColor(TINT.red(), TINT.green(), TINT.blue(), 55))
-                burst.setColorAt(0.40, QColor(TINT.red(), TINT.green(), TINT.blue(), 16))
+            burst.setColorAt(0.0, QColor(TINT.red(), TINT.green(), TINT.blue(), 55))
+            burst.setColorAt(0.40, QColor(TINT.red(), TINT.green(), TINT.blue(), 16))
             burst.setColorAt(1.0, QColor(0, 0, 0, 0))
             p.fillRect(QRectF(-r, -r, 2 * r, 2 * r), QBrush(burst))
         finally:
@@ -294,7 +274,6 @@ class BaseDomainComplication(BaseComplication):
 # ---------------------------------------------------------------------------
 
 _ICON_COLORS = {
-    "Medical":   (QColor(235, 75, 65),  QColor(255, 130, 120)),   # red
     "Education": (QColor(85, 170, 245), QColor(150, 210, 255)),    # blue
 }
 
@@ -330,106 +309,8 @@ def _draw_domain_icon(p, name: str, ir: float, t: float,
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
 
-    if name == "Medical":
-        _draw_medical_icon(p, ir, t, main_col, hi_col, shadow, highlight)
-    elif name == "Education":
+    if name == "Education":
         _draw_education_icon(p, ir, t, main_col, hi_col, shadow, highlight)
-
-
-def _draw_medical_icon(p, ir, t, col, hi, shadow, highlight):
-    """Red cross with pulsing ring + animated EKG waveform."""
-    # Outer pulse ring
-    pulse = 0.5 + 0.5 * math.sin(t * 2.5)
-    ring_r = ir * (0.85 + 0.08 * pulse)
-    if not shadow and not highlight:
-        ring_pen = QPen(QColor(col.red(), col.green(), col.blue(), int(40 + 35 * pulse)))
-        ring_pen.setWidthF(max(0.8, ir * 0.020))
-        p.setPen(ring_pen)
-        p.setBrush(Qt.NoBrush)
-        p.drawEllipse(QPointF(0, 0), ring_r, ring_r)
-
-    # Cross (filled)
-    arm_w = ir * 0.18
-    arm_h = ir * 0.52
-    cross = QPainterPath()
-    cross.addRoundedRect(QRectF(-arm_w, -arm_h, arm_w * 2, arm_h * 2),
-                         arm_w * 0.30, arm_w * 0.30)
-    cross.addRoundedRect(QRectF(-arm_h, -arm_w, arm_h * 2, arm_w * 2),
-                         arm_w * 0.30, arm_w * 0.30)
-    if shadow:
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(0, 0, 0, 50))
-    elif highlight:
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(hi.red(), hi.green(), hi.blue(), 35))
-    else:
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(col.red(), col.green(), col.blue(), 200))
-    p.drawPath(cross.simplified())
-
-    # Inner cross highlight
-    if not shadow and not highlight:
-        inner_arm_w = arm_w * 0.55
-        inner_arm_h = arm_h * 0.65
-        inner_cross = QPainterPath()
-        inner_cross.addRoundedRect(QRectF(-inner_arm_w, -inner_arm_h,
-                                          inner_arm_w * 2, inner_arm_h * 2),
-                                   inner_arm_w * 0.3, inner_arm_w * 0.3)
-        inner_cross.addRoundedRect(QRectF(-inner_arm_h, -inner_arm_w,
-                                          inner_arm_h * 2, inner_arm_w * 2),
-                                   inner_arm_w * 0.3, inner_arm_w * 0.3)
-        p.setBrush(QColor(255, 255, 255, 45))
-        p.drawPath(inner_cross.simplified())
-
-    # EKG waveform across the middle
-    if not shadow and not highlight:
-        ekg_pen = QPen(QColor(255, 240, 240, 220))
-        ekg_pen.setWidthF(max(1.2, ir * 0.042))
-        ekg_pen.setCapStyle(Qt.RoundCap)
-        ekg_pen.setJoinStyle(Qt.RoundJoin)
-        p.setPen(ekg_pen)
-        # More detailed waveform: P wave, QRS complex, T wave
-        pts = [
-            QPointF(-ir * 0.82, 0),
-            QPointF(-ir * 0.55, 0),
-            QPointF(-ir * 0.45, -ir * 0.06),   # P wave
-            QPointF(-ir * 0.35, 0),
-            QPointF(-ir * 0.22, ir * 0.05),     # Q dip
-            QPointF(-ir * 0.12, -ir * 0.38),    # R peak
-            QPointF( ir * 0.02, ir * 0.18),     # S valley
-            QPointF( ir * 0.12, 0),
-            QPointF( ir * 0.28, -ir * 0.10),    # T wave
-            QPointF( ir * 0.42, 0),
-            QPointF( ir * 0.82, 0),
-        ]
-        path = QPainterPath()
-        path.moveTo(pts[0])
-        for pt in pts[1:]:
-            path.lineTo(pt)
-        p.drawPath(path)
-
-    # Small heart at top-right
-    if not shadow and not highlight:
-        hx, hy = ir * 0.52, -ir * 0.50
-        hs = ir * 0.13
-        heart = QPainterPath()
-        heart.moveTo(hx, hy + hs * 0.35)
-        heart.cubicTo(QPointF(hx, hy - hs * 0.25),
-                      QPointF(hx - hs, hy - hs * 0.25),
-                      QPointF(hx - hs, hy + hs * 0.10))
-        heart.cubicTo(QPointF(hx - hs, hy + hs * 0.55),
-                      QPointF(hx, hy + hs * 0.75),
-                      QPointF(hx, hy + hs * 0.95))
-        heart.cubicTo(QPointF(hx, hy + hs * 0.75),
-                      QPointF(hx + hs, hy + hs * 0.55),
-                      QPointF(hx + hs, hy + hs * 0.10))
-        heart.cubicTo(QPointF(hx + hs, hy - hs * 0.25),
-                      QPointF(hx, hy - hs * 0.25),
-                      QPointF(hx, hy + hs * 0.35))
-        p.setPen(Qt.NoPen)
-        beat = 0.5 + 0.5 * math.sin(t * 3.0)
-        p.setBrush(QColor(col.red(), col.green(), col.blue(), int(120 + 80 * beat)))
-        p.drawPath(heart)
 
 
 def _draw_education_icon(p, ir, t, col, hi, shadow, highlight):

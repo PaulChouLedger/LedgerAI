@@ -11,7 +11,7 @@ Usage:
     docked = registry.get_docked()         # list of active perimeter complications
     all_   = registry.get_all()            # every registered complication
     vol    = registry.get("Volume")        # by name
-    registry.dock("Medical", slot=2)       # user pins Medical to slot 2
+    registry.dock("Education", slot=2)     # user pins Education to slot 2
     registry.undock("Alerts")              # user removes Alerts from dock
 """
 

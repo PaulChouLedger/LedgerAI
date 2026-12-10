@@ -679,7 +679,7 @@ class BootOrchestrator:
     # Pre-recorded tour WAVs (generated once, reused every boot)
     # Each tuple: (text, style, name_to_highlight_or_None)
     # The highlighted pages follow the dial clockwise from the top:
-    #   Topics Center → Education → Settings → (Medical) → Mute
+    #   Topics Center → Education → Settings → Mute
     # Line i is spoken from assets/boot_prompts/tour/tour_<i>.wav, so a
     # change here needs the recordings redone (tools/regenerate_all_wavs.py).
     TOUR_LINES = [
@@ -688,7 +688,7 @@ class BootOrchestrator:
         ("This is Education. Tap it for interactive lessons and learning tools.", "neutral", "Education"),
         ("This is Settings, where you adjust your voice, language model, and preferences.", "technical", "Settings"),
         ("This is the Mute button. It toggles the microphone, and also stops me mid-sentence.", "soft", "Mute"),
-        ("You also have Aura Concierge and Medical. You can pin them to your dial from Topics Center.", "warm", None),
+        ("You also have Aura Concierge. You can pin it to your dial from Topics Center.", "warm", None),
         ("You can talk to me anytime. Just say what is on your mind, and I will do my best to help.", "playful", None),
     ]
     TOUR_DIR = BOOT_MUSIC_PATH.parent / "boot_prompts" / "tour"
