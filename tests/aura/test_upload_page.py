@@ -5,6 +5,10 @@ a free port and in a temporary folder, and talk to it over HTTPS. The client
 trusts one certificate only, the device's, so every request also checks that
 the server presents it. The certificates are made by the server's own code,
 which needs the openssl program.
+
+What became of each document is told by the real ingest and index
+(aura/rag/), with a stand-in for the embedding model. The page's script is
+not run here: no test opens the page in a browser.
 """
 
 import ast
@@ -70,7 +74,8 @@ def another_devices_certificate(tmp_path_factory):
 @pytest.fixture
 def server(upload, data, certificate):
     tls = upload.tls_settings(certificate, certificate.with_name("upload_key.pem"))
-    running = upload.UploadServer(("127.0.0.1", 0), PASSWORD, data / "input", data, tls)
+    from rag.index import listing
+    running = upload.UploadServer(("127.0.0.1", 0), PASSWORD, data / "input", data, tls, lambda: listing(data))
     running.certificate = certificate
     thread = threading.Thread(target=running.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
@@ -504,7 +509,7 @@ def test_the_server_starts_without_looking_up_the_machines_name(upload, data, tm
     for function in ("getfqdn", "gethostbyaddr", "gethostbyname", "getaddrinfo"):
         monkeypatch.setattr(socket, function, no_lookups)
     tls = upload.tls_settings(tmp_path / "upload_cert.pem", tmp_path / "upload_key.pem")     # makes a certificate
-    upload.UploadServer(("0.0.0.0", 0), PASSWORD, data / "input", data, tls).server_close()
+    upload.UploadServer(("0.0.0.0", 0), PASSWORD, data / "input", data, tls, list).server_close()
 
 
 def test_other_addresses_are_not_found(server, tmp_path):
@@ -512,6 +517,97 @@ def test_other_addresses_are_not_found(server, tmp_path):
     assert request(server, "GET", "/../upload_password.txt")[0] == 404
     assert request(server, "POST", "/somewhere?name=notes.txt", body=b"x")[0] == 404
     assert files_under(tmp_path) == []
+
+
+# --- what became of each document --------------------------------------------------
+
+@pytest.fixture
+def ingest(data, monkeypatch):
+    """The real ingest on the server's data folder, with a stand-in for the
+    embedding model. `ingest.read()` is what the service does in the few
+    seconds after a file arrives."""
+    import numpy
+    from rag import ingest as module
+
+    class Embedder:
+        def __call__(self, texts):
+            return numpy.ones((len(texts), 4), numpy.float32) / 2
+
+    monkeypatch.setattr(module, "Embedder", Embedder)
+    ingest = module.Ingest(data)
+    ingest.read = lambda: ingest.sync(settled_only=False)
+    return ingest
+
+
+def documents(server, password=PASSWORD):
+    status, headers, body = request(server, "GET", "/documents", password=password)
+    assert status == 200 and headers["Content-Type"] == "application/json"
+    return json.loads(body)["documents"]
+
+
+def test_before_any_document_the_list_is_empty(server, ingest):
+    assert documents(server) == []
+
+
+def test_a_document_is_listed_as_being_read_and_then_as_ready(server, ingest):
+    assert request(server, "POST", "/upload?name=notes.txt", body=b"The plumber is Dev Okafor.\n\nThe code is 2749.\n")[0] == 200
+    assert documents(server) == [{"name": "notes.txt"}], "received, and not read yet"
+    ingest.read()
+    assert documents(server) == [{"name": "notes.txt", "passages": 1}]
+
+
+def test_a_document_nothing_can_be_made_of_is_listed_with_the_reason(server, ingest):
+    request(server, "POST", "/upload?name=notes.txt", body=b"The plumber is Dev Okafor.\n")
+    request(server, "POST", "/upload?name=empty.txt", body=b"   \n")
+    request(server, "POST", "/upload?name=broken.docx", body=b"this is not a Word file")
+    ingest.read()
+    assert documents(server) == [
+        {"name": "broken.docx", "error": "it is damaged, or is not a .docx file"},
+        {"name": "empty.txt", "error": "there is no text in it"},
+        {"name": "notes.txt", "passages": 1}]
+
+
+def test_a_document_sent_again_is_being_read_again_until_the_ingest_has_it(server, ingest):
+    request(server, "POST", "/upload?name=notes.txt", body=b"   \n")
+    ingest.read()
+    assert documents(server) == [{"name": "notes.txt", "error": "there is no text in it"}]
+    request(server, "POST", "/upload?name=notes.txt", body=b"The plumber is Dev Okafor.\n")
+    assert documents(server) == [{"name": "notes.txt"}], "what was said of the old file is not said of the new one"
+    ingest.read()
+    assert documents(server) == [{"name": "notes.txt", "passages": 1}]
+
+
+def test_a_deleted_document_is_no_longer_listed(server, ingest, data):
+    request(server, "POST", "/upload?name=notes.txt", body=b"The plumber is Dev Okafor.\n")
+    ingest.read()
+    (data / "input" / "notes.txt").unlink()
+    assert documents(server) == [], "gone from the list at once, before the ingest has forgotten it"
+    ingest.read()
+    assert documents(server) == []
+
+
+def test_the_list_is_refused_without_the_password(server, ingest):
+    request(server, "POST", "/upload?name=notes.txt", body=b"The plumber is Dev Okafor.\n")
+    for password in (None, "wrong"):
+        status, _headers, body = request(server, "GET", "/documents", password=password)
+        assert status == 401 and b"notes.txt" not in body
+
+
+def test_the_page_asks_what_became_of_the_documents_and_says_it(upload):
+    page = upload.page_html()
+    assert '<div class="documents" id="documents"></div>' in page
+    assert "fetch(location.origin + '/documents')" in page
+    for said in ("': being read...'", "': ready'", "': cannot be read (' + d.error + ')'"):
+        assert said in page, said
+    # asked when the page opens, after each upload, and again while a document is being read
+    assert page.count("showDocuments();") == 2
+    assert page.count(f"setTimeout(showDocuments, {upload.LISTING_EVERY_MS})") == 2
+
+
+def test_aura_gives_the_page_the_ingests_own_account_of_the_documents():
+    source = (REPO / "aura" / "aura.py").read_text()
+    assert "from rag.index import listing" in source
+    assert "_start_upload(lambda: listing(config.DATA_DIR))" in source
 
 
 # --- where the password comes from -----------------------------------------------
@@ -562,12 +658,14 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
     real_server = upload.UploadServer
     monkeypatch.setattr(upload, "UploadServer", lambda *args: made.append(real_server(*args)) or made[-1])
 
-    upload.start()
+    upload.start(lambda: [{"name": "notes.txt", "passages": 1}])
     try:
         made[0].certificate = data / "upload_cert.pem"
         password = (data / "upload_password.txt").read_text().strip()
         assert request(made[0], "GET", "/", password=None)[0] == 401
         assert request(made[0], "POST", "/upload?name=notes.txt", body=b"hello", password=password)[0] == 200
+        assert json.loads(request(made[0], "GET", "/documents", password=password)[2]) == {
+            "documents": [{"name": "notes.txt", "passages": 1}]}
         assert files_under(data) == ["input/notes.txt", "upload_cert.pem", "upload_key.pem", "upload_password.txt"]
         log = capsys.readouterr().out
         assert "upload_password.txt" in log and password not in log

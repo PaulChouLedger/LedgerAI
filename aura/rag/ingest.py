@@ -29,6 +29,7 @@ without it (see MODEL_KEPT_S).
 
     [ingest] Indexed lisbon_trip.txt: 2 passages in 0.4 s
     [ingest] Cannot use scan.pdf: there is no text in it (a scan?)
+    [ingest] Cannot use letter.docx: it is damaged, or is not a .docx file (BadZipFile: File is not a zip file)
     [ingest] Forgot old_policy.pdf
     [ingest] The index has 96 passages of 18 documents
     [ingest] Starting again without the embedding model, to give its memory back
@@ -47,7 +48,7 @@ if __name__ == "__main__":      # run as a script: make the package importable, 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from rag import documents
-from rag.index import Embedder, Index, as_embedded, index_file, input_dir
+from rag.index import Embedder, Index, as_embedded, index_file, input_dir, input_files
 
 # How often the input folder is looked at, in seconds. A new file is indexed
 # after two looks.
@@ -65,6 +66,7 @@ MODEL_KEPT_S = 60
 
 class Ingest:
     def __init__(self, data_dir: Path) -> None:
+        self._data_dir = data_dir
         self._input = input_dir(data_dir)
         self._file = index_file(data_dir)
         self._input.mkdir(parents=True, exist_ok=True)
@@ -78,21 +80,11 @@ class Ingest:
         self._index = Index.load(self._file)
         self._seen: dict = {}       # what each file was like at the last look
 
-    def _files(self) -> dict:
-        """What is in the input folder now: name -> {"size", "mtime_ns"}."""
-        found = {}
-        for entry in self._input.iterdir():
-            if entry.name.startswith(".") or not entry.is_file():
-                continue
-            about = entry.stat()
-            found[entry.name] = {"size": about.st_size, "mtime_ns": about.st_mtime_ns}
-        return found
-
     def sync(self, settled_only: bool = True) -> bool:
         """Make the index match the input folder. With `settled_only`, a file
         is read only if it is as it was at the last call. Returns whether the
         index changed."""
-        now = self._files()
+        now = input_files(self._data_dir)
         seen, self._seen = self._seen, now
         changed = False
 
@@ -103,8 +95,7 @@ class Ingest:
             print(f"[ingest] Forgot {name}")
 
         for name, about in sorted(now.items()):
-            known = self._index.files.get(name)
-            if known and (known["size"], known["mtime_ns"]) == (about["size"], about["mtime_ns"]):
+            if self._index.holds(name, about):
                 continue                                    # read as it is
             if settled_only and seen.get(name) != about:
                 continue                                    # new or still changing: next time
@@ -115,7 +106,8 @@ class Ingest:
                 found = documents.passages(self._input / name)
             except documents.Unreadable as reason:
                 self._index.files[name]["error"] = str(reason)
-                print(f"[ingest] Cannot use {name}: {reason}")
+                library = f" ({type(reason.__cause__).__name__}: {reason.__cause__})" if reason.__cause__ else ""
+                print(f"[ingest] Cannot use {name}: {reason}{library}")
             else:
                 if self._embed is None:
                     self._embed = Embedder()

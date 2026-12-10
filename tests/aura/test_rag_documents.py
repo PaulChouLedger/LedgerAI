@@ -179,7 +179,10 @@ def test_a_damaged_file_is_refused_with_the_reason(tmp_path, name):
     path.write_bytes(b"this is not what the name says it is")
     with pytest.raises(Unreadable) as refused:
         documents.passages(path)
-    assert str(refused.value) and "\n" not in str(refused.value)
+    # in words for the user, without the library's own or the folder the file is in ...
+    assert str(refused.value) == f"it is damaged, or is not a {path.suffix} file"
+    # ... which are kept for the log
+    assert isinstance(refused.value.__cause__, Exception) and str(refused.value.__cause__)
 
 
 def test_spaces_are_single_whatever_kind_they_were(tmp_path):

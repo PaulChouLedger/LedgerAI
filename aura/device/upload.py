@@ -3,7 +3,11 @@ device.upload -- password-protected page for sending documents to the puck.
 
 A browser on the same network opens https://<puck>:8080, gives the device's
 password and drops files. Each file is saved to data/input/, where the ingest
-service (aura-ingest) picks it up.
+service (aura-ingest) picks it up. Under the drop area the page lists every
+document on the device and what became of it: being read, ready to be asked
+about, or that it cannot be read and why (a scan without text, say). What
+became of them is the ingest's to know; the page is given a function that
+tells it (rag.index.listing, by aura.py).
 
 The password belongs to the device. It is made the first time the app starts
 and kept in data/upload_password.txt, readable by the app's account only. It
@@ -46,6 +50,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
 from core.config import DATA_DIR
@@ -74,6 +79,10 @@ PASSWORD_GROUP_LENGTH = 4
 
 TEMP_PREFIX = ".upload-"        # unfinished uploads, in data/ next to input/
 
+# How often the page asks what became of the documents while one of them is
+# still being read, in milliseconds. The ingest looks every two seconds.
+LISTING_EVERY_MS = 2000
+
 _UPLOAD_HTML = """\
 <!DOCTYPE html>
 <html>
@@ -89,8 +98,9 @@ _UPLOAD_HTML = """\
     display: flex; justify-content: center; align-items: center;
     min-height: 100vh;
   }
+  .column { width: 420px; padding: 32px 0; }
   .drop {
-    width: 420px; padding: 48px;
+    padding: 48px;
     border: 2px dashed rgba(218,200,155,0.3); border-radius: 24px;
     text-align: center; transition: all 0.2s ease;
     cursor: pointer;
@@ -102,16 +112,23 @@ _UPLOAD_HTML = """\
     margin-top: 20px; font-size: 13px; min-height: 18px;
     color: rgba(218,200,155,0.7);
   }
+  .documents {
+    margin-top: 28px; font-size: 13px; line-height: 1.8;
+    color: rgba(218,200,155,0.7); overflow-wrap: anywhere;
+  }
   .ok { color: #50c8a5; }
   .err { color: #c88282; }
   input[type=file] { display: none; }
 </style>
 </head>
 <body>
+<div class="column">
 <div class="drop" id="drop">
   <h1>Drop files for Aura</h1>
   <p>__TYPES_SHOWN__</p>
   <div class="status" id="status"></div>
+</div>
+<div class="documents" id="documents"></div>
 </div>
 <input type="file" id="file" multiple
        accept="__TYPES_ACCEPTED__">
@@ -119,6 +136,7 @@ _UPLOAD_HTML = """\
 const drop = document.getElementById('drop');
 const file = document.getElementById('file');
 const status = document.getElementById('status');
+const list = document.getElementById('documents');
 const TYPES = '__TYPES_ACCEPTED__'.split(',');
 const MAX_BYTES = __MAX_BYTES__;
 
@@ -156,8 +174,38 @@ async function upload(files) {
     } catch(e) {
       show(f.name + ': connection error', 'err');
     }
+    showDocuments();
   }
 }
+
+// Every document on the puck and what became of it. Receiving a file is not
+// the end of it: the puck reads it afterwards, and a file it can make
+// nothing of is said here. While one is still being read, ask again.
+let asked = 0, again = null;
+async function showDocuments() {
+  const mine = ++asked;
+  clearTimeout(again);
+  let found;
+  try {
+    found = (await (await fetch(location.origin + '/documents')).json()).documents;
+  } catch(e) {
+    found = null;
+  }
+  if (mine !== asked) return;         // asked again meanwhile: that answer is the newer one
+  if (found === null) {
+    again = setTimeout(showDocuments, __LISTING_EVERY_MS__);
+    return;
+  }
+  list.replaceChildren(...found.map(d => {
+    const line = document.createElement('div');
+    if ('error' in d) { line.textContent = d.name + ': cannot be read (' + d.error + ')'; line.className = 'err'; }
+    else if ('passages' in d) { line.textContent = d.name + ': ready'; line.className = 'ok'; }
+    else line.textContent = d.name + ': being read...';
+    return line;
+  }));
+  if (found.some(d => !('error' in d) && !('passages' in d))) again = setTimeout(showDocuments, __LISTING_EVERY_MS__);
+}
+showDocuments();
 </script>
 </body>
 </html>
@@ -242,12 +290,13 @@ class UploadServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
     def __init__(self, address: tuple[str, int], password: str, input_dir: Path, temp_dir: Path,
-                 tls: ssl.SSLContext):
+                 tls: ssl.SSLContext, listing: Callable[[], list]):
         super().__init__(address, _Handler)
         self.password = password
         self.input_dir = input_dir
         self.temp_dir = temp_dir
         self.tls = tls
+        self.listing = listing      # the documents and what became of each, as rag.index.listing gives them
 
     def get_request(self):
         # The TLS handshake is left to the connection's own thread
@@ -270,7 +319,8 @@ def page_html() -> str:
     return (_UPLOAD_HTML
             .replace("__TYPES_SHOWN__", ", ".join(suffix[1:] for suffix in types))
             .replace("__TYPES_ACCEPTED__", ",".join(types))
-            .replace("__MAX_BYTES__", str(MAX_UPLOAD_BYTES)))
+            .replace("__MAX_BYTES__", str(MAX_UPLOAD_BYTES))
+            .replace("__LISTING_EVERY_MS__", str(LISTING_EVERY_MS)))
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -284,7 +334,11 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._authorized():
             return
-        if urlsplit(self.path).path != "/":
+        path = urlsplit(self.path).path
+        if path == "/documents":
+            self._json(200, {"documents": self.server.listing()})
+            return
+        if path != "/":
             self._json(404, {"error": "not found"})
             return
         page = page_html().encode()
@@ -369,14 +423,15 @@ class _Handler(BaseHTTPRequestHandler):
         """Nothing per request; uploads and wrong passwords are printed above."""
 
 
-def start() -> None:
-    """Start the upload server in a daemon thread."""
+def start(listing: Callable[[], list]) -> None:
+    """Start the upload server in a daemon thread. `listing` gives the
+    documents on the device and what became of each."""
     password = load_or_create_password(PASSWORD_FILE)
     INPUT_DIR.mkdir(parents=True, exist_ok=True)
     # Parts of uploads that a restart cut short.
     for leftover in DATA_DIR.glob(TEMP_PREFIX + "*"):
         leftover.unlink()
-    server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR, tls_settings(CERT_FILE, KEY_FILE))
+    server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR, tls_settings(CERT_FILE, KEY_FILE), listing)
     threading.Thread(target=server.serve_forever, daemon=True, name="upload-https").start()
     print(f"[upload] Listening on port {PORT} (HTTPS); the password is in {PASSWORD_FILE}")
     print(f"[upload] Certificate fingerprint (SHA-256): {certificate_fingerprint(CERT_FILE)}")

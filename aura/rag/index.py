@@ -22,6 +22,7 @@ import json
 import os
 import re
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -45,6 +46,38 @@ def input_dir(data_dir: Path) -> Path:
     """Where the user's files arrive (the upload page and the Bluetooth
     transfer put them here)."""
     return Path(data_dir) / "input"
+
+
+def input_files(data_dir: Path) -> dict:
+    """The user's files as they are now: name -> {"size", "mtime_ns"}."""
+    found = {}
+    for entry in input_dir(data_dir).iterdir():
+        if entry.name.startswith(".") or not entry.is_file():
+            continue
+        about = entry.stat()
+        found[entry.name] = {"size": about.st_size, "mtime_ns": about.st_mtime_ns}
+    return found
+
+
+def listing(data_dir: Path) -> list[dict]:
+    """Every one of the user's files with what the ingest made of it, in the
+    order of their names, for the upload page to show:
+
+        {"name": "notes.txt", "passages": 12}       it can be asked about
+        {"name": "scan.pdf", "error": "..."}        nothing could be made of it, and why
+        {"name": "policy.pdf"}                      the ingest has not read it yet, as it is now
+    """
+    index = Index.load(index_file(data_dir))
+    passages = Counter(passage["file"] for passage in index.passages)
+    found = []
+    for name, about in sorted(input_files(data_dir).items()):
+        if not index.holds(name, about):
+            found.append({"name": name})
+        elif "error" in index.files[name]:
+            found.append({"name": name, "error": index.files[name]["error"]})
+        else:
+            found.append({"name": name, "passages": passages[name]})
+    return found
 
 
 class Embedder:
@@ -106,6 +139,11 @@ class Index:
         except BaseException:
             os.unlink(temporary)
             raise
+
+    def holds(self, file: str, about: dict) -> bool:
+        """Whether `file` was read as it is now; `about` is its size and time."""
+        known = self.files.get(file)
+        return known is not None and (known["size"], known["mtime_ns"]) == (about["size"], about["mtime_ns"])
 
     def without(self, file: str) -> None:
         """Forget `file` and its passages."""

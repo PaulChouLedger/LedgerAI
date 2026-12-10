@@ -50,7 +50,9 @@ PDF_MARGIN = 0.12
 
 
 class Unreadable(Exception):
-    """The file cannot be used; the message says why, for the log."""
+    """The file cannot be used. The message says why in words for the user:
+    the upload page shows it. What a library said of a damaged file is the
+    exception's cause, for the log."""
 
 
 @dataclass(frozen=True)
@@ -70,7 +72,7 @@ def passages(path: Path) -> list[Passage]:
     except Unreadable:
         raise
     except Exception as error:      # a damaged file: each library has its own errors
-        raise Unreadable(f"{type(error).__name__}: {error}") from error
+        raise Unreadable(f"it is damaged, or is not a {path.suffix.lower()} file") from error
     blocks = [(_clean(heading), _clean(text)) for heading, text in blocks]
     cut = _cut([(heading, text) for heading, text in blocks if any(character.isalnum() for character in text)])
     if not cut:

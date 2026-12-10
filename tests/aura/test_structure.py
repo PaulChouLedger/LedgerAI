@@ -27,7 +27,7 @@ MAY_USE = {
     "device": {"core", "speech", "llm"},            # health reports whether Whisper and the LLM loaded
     "boot": {"core", "speech", "llm", "device"},
     "gui": {"core", "PyQt5"},
-    "aura.py": {"core", "speech", "llm", "dialog", "device", "boot", "gui", "PyQt5"},
+    "aura.py": {"core", "rag", "speech", "llm", "dialog", "device", "boot", "gui", "PyQt5"},
 }
 PACKAGES = sorted(path.name for path in AURA.iterdir() if (path / "__init__.py").exists())
 

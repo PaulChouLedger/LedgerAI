@@ -31,7 +31,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
 from rag import index as index_module, ingest as ingest_module, search as search_module   # noqa: E402
-from rag.index import Index, index_file                                                   # noqa: E402
+from rag.index import Index, index_file, listing                                                   # noqa: E402
 from rag.ingest import Ingest                                                             # noqa: E402
 from rag.search import Found, Search                                                      # noqa: E402
 
@@ -138,6 +138,30 @@ def test_a_changed_file_is_read_again_and_what_it_said_before_is_gone(data, embe
         assert np.allclose(vector, words_vector([index_module.as_embedded(**passage)])[0]), "each passage keeps its own vector"
 
 
+def test_a_file_changed_without_changing_its_size_is_read_again(data, embedder):
+    ingest = Ingest(data)
+    path = put(data, "notes.txt", "The code is 2749.\n")
+    ingest.sync(settled_only=False)
+    path.write_text("The code is 3581.\n")
+    later = time.time() + 5
+    os.utime(path, (later, later))
+    assert listing(data) == [{"name": "notes.txt"}], "not read yet as it is now"
+    ingest.sync(settled_only=False)
+    assert indexed(data) == {"notes.txt": ["The code is 3581."]}
+
+
+def test_a_file_replaced_by_one_with_the_same_time_is_read_again(data, embedder):
+    """A file copied with its times kept, over one that happened to have the same."""
+    ingest = Ingest(data)
+    path = put(data, "notes.txt", "The code is 2749.\n")
+    ingest.sync(settled_only=False)
+    times = path.stat()
+    path.write_text("The code is 3581. The box is by the front door.\n")
+    os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+    ingest.sync(settled_only=False)
+    assert indexed(data) == {"notes.txt": ["The code is 3581. The box is by the front door."]}
+
+
 def test_a_deleted_file_is_forgotten_with_its_passages(data, embedder, capsys):
     ingest = Ingest(data)
     path = put(data, "notes.txt", PLUMBER)
@@ -165,23 +189,30 @@ def test_a_file_nothing_can_be_made_of_is_said_once_and_tried_again_when_it_chan
     ingest = Ingest(data)
     path = put(data, "scan.md", "\n\n")
     put(data, "photo.jpg", "not a document")
+    put(data, "letter.docx", "not a Word file")
     put(data, "notes.txt", PLUMBER)
     ingest.sync(settled_only=False)
-    out = capsys.readouterr().out
+    out = capsys.readouterr().out.splitlines()
     assert "[ingest] Cannot use scan.md: there is no text in it" in out
     assert "[ingest] Cannot use photo.jpg: .jpg is not a kind of file that is read" in out
+    # what the library said of a damaged file is in the log, and is not what the user is told
+    assert [line for line in out if "letter.docx" in line] == [
+        "[ingest] Cannot use letter.docx: it is damaged, or is not a .docx file "
+        f"(PackageNotFoundError: Package not found at '{data / 'input' / 'letter.docx'}')"]
     assert ingest.unreadable() == {"scan.md": "there is no text in it",
-                                   "photo.jpg": ".jpg is not a kind of file that is read"}
+                                   "photo.jpg": ".jpg is not a kind of file that is read",
+                                   "letter.docx": "it is damaged, or is not a .docx file"}
     assert set(indexed(data)) == {"notes.txt"}
 
     assert ingest.sync() is False and ingest.sync() is False
     assert capsys.readouterr().out == "", "not tried again, not said again"
-    assert Ingest(data).unreadable().keys() == {"scan.md", "photo.jpg"}, "nor after a restart"
+    assert Ingest(data).unreadable().keys() == {"scan.md", "photo.jpg", "letter.docx"}, "nor after a restart"
 
     path.write_text("# Scan\n\nNow it has words.\n")
     ingest.sync()
     ingest.sync()
-    assert indexed(data)["scan.md"] == ["Now it has words."] and ingest.unreadable().keys() == {"photo.jpg"}
+    assert indexed(data)["scan.md"] == ["Now it has words."]
+    assert ingest.unreadable().keys() == {"photo.jpg", "letter.docx"}
 
 
 def test_hidden_files_and_folders_are_not_documents(data, embedder):
@@ -295,6 +326,27 @@ def test_the_embedding_model_is_loaded_from_the_board_and_never_fetched(monkeypa
     assert loaded == [(index_module.EMBEDDING_MODEL, {"device": "cpu", "local_files_only": True}),
                       {"normalize_embeddings": True, "show_progress_bar": False}]
     assert vectors.dtype == np.float32 and vectors.shape == (2, 2)
+
+
+def test_the_listing_says_what_became_of_each_file(data, embedder):
+    ingest = Ingest(data)
+    assert listing(data) == []
+    put(data, "notes.txt", PLUMBER + "\n" + ALARM)
+    put(data, "scan.pdf", "not a PDF")
+    put(data, "alarm.txt", ALARM)
+    (data / "input" / ".upload-part").write_text("half a file")
+    (data / "input" / "folder").mkdir()
+    assert listing(data) == [{"name": "alarm.txt"}, {"name": "notes.txt"}, {"name": "scan.pdf"}]
+    ingest.sync(settled_only=False)
+    found = listing(data)
+    assert found[:2] == [{"name": "alarm.txt", "passages": 1}, {"name": "notes.txt", "passages": 2}]
+    assert found[2].keys() == {"name", "error"} and found[2]["error"]
+
+    time.sleep(0.01)
+    put(data, "alarm.txt", ALARM + "\nIt is tested in May.\n")         # changed: what is in the index is the old file's
+    assert listing(data)[0] == {"name": "alarm.txt"}
+    (data / "input" / "notes.txt").unlink()
+    assert [file["name"] for file in listing(data)] == ["alarm.txt", "scan.pdf"]
 
 
 class Service:
