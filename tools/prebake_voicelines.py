@@ -221,8 +221,8 @@ def main() -> int:
         _tmp.unlink()
     print("[prebake] Piper ready.")
 
-    print("[prebake] Loading LLM (Qwen2.5-1.5B)...")
-    from llm.engine import llm_engine        # noqa: E402
+    from llm.engine import chosen_model_file, llm_engine  # noqa: E402
+    print(f"[prebake] Loading LLM ({chosen_model_file()})...")
     if not llm_engine.loaded:
         if not llm_engine.load():
             print("[prebake] LLM failed to load -- aborting.")

@@ -8,14 +8,18 @@
 #   ssh -t jetson LedgerAI/setup/install_board.sh
 #
 #   setup/install_board.sh                     run every stage, then the check
+#   setup/install_board.sh --model 7b|1.5b     which language model to install
 #   setup/install_board.sh --check             change nothing; report what is and is not in place
 #   setup/install_board.sh --stage NAME        run one stage: system, python, models or units
 #   setup/install_board.sh --render-units DIR  write the filled-in unit files to DIR; installs nothing
 #
 # Run it as the account the app will run under, not as root. It asks for the
-# sudo password (stages system and units). It is safe to run again: a stage
-# that is already done is quick, and a stage that failed can be repeated on
-# its own with --stage.
+# sudo password (stages system and units) and, when a terminal is attached and
+# no model has been chosen yet, which language model to download. 7b is
+# Qwen2.5-7B for an Orin NX 16 GB. 1.5b is Qwen2.5-1.5B for an Orin Nano
+# Super 8 GB. With no terminal it installs 7b. It is safe to run again: a
+# stage that is already done is quick, and a stage that failed can be
+# repeated on its own with --stage. Pass --model to change the model.
 #
 # Everything is written to ~/aura-install.log as well as the screen.
 #
@@ -72,11 +76,18 @@ NO_DEPS_PACKAGES="faster-whisper piper-tts"
 OPTIONAL_PACKAGES="resemblyzer"
 
 # Models. The names must match what the app loads; a test compares them.
-# Qwen2.5-1.5B Q4 is about 1 GB, so it fits an 8 GB Orin Nano Super beside
-# Whisper. The Orin NX 16 GB target was Qwen2.5-7B-Instruct-Q4_K_M.
-LLM_MODEL_FILE="Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_URL="https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_SHA256="1adf0b11065d8ad2e8123ea110d1ec956dab4ab038eab665614adba04b6c3370"
+# 7b is the Orin NX 16 GB model and the one installed when nobody is there to
+# answer. 1.5b is for an 8 GB Orin Nano Super. The choice is written to
+# models/$LLM_CHOICE_NAME and that is the file the app loads.
+LLM_MODEL_FILE="Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_URL="https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_SHA256="65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423"
+LLM_MODEL_NANO_FILE="Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_NANO_URL="https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_NANO_SHA256="1adf0b11065d8ad2e8123ea110d1ec956dab4ab038eab665614adba04b6c3370"
+LLM_CHOICE_NAME="llm_model"
+# Set by --model. Empty until the user chooses or a saved choice is read.
+LLM_MODEL_PICK=""
 WHISPER_MODEL="distil-whisper/distil-large-v3.5-ct2"
 EMBEDDING_MODEL="all-distilroberta-v1"
 # The wake word model: LiveKit's ready-made "Hey Jarvis", from one release of
@@ -164,7 +175,7 @@ note() { echo "   $*"; }
 die()  { echo "ERROR: $*" >&2; exit 1; }
 
 usage() {
-    sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,/^[^#]/p' "${BASH_SOURCE[0]}" | sed '/^[^#]/d; s/^# \{0,1\}//' >&2
     exit "${1:-64}"
 }
 
@@ -486,17 +497,119 @@ stage_python() {
 # Stage: models
 # ----------------------------------------------------------------------------
 
+# 7b or 1.5b, from a flag, a prompt answer or a saved file name.
+normalize_model_pick() {
+    case "$1" in
+        1|7b|7B) printf '%s\n' 7b ;;
+        2|1.5b|1.5B) printf '%s\n' 1.5b ;;
+        *) return 1 ;;
+    esac
+}
+
+llm_id_for_file() {
+    case "$1" in
+        "$LLM_MODEL_FILE") printf '%s\n' 7b ;;
+        "$LLM_MODEL_NANO_FILE") printf '%s\n' 1.5b ;;
+        *) return 1 ;;
+    esac
+}
+
+# $1 is 7b or 1.5b, $2 is file, url, sha256 or note.
+llm_model_field() {
+    case "$1:$2" in
+        7b:file) printf '%s\n' "$LLM_MODEL_FILE" ;;
+        7b:url) printf '%s\n' "$LLM_MODEL_URL" ;;
+        7b:sha256) printf '%s\n' "$LLM_MODEL_SHA256" ;;
+        7b:note) printf '%s\n' "about 4.7 GB, Orin NX 16 GB" ;;
+        1.5b:file) printf '%s\n' "$LLM_MODEL_NANO_FILE" ;;
+        1.5b:url) printf '%s\n' "$LLM_MODEL_NANO_URL" ;;
+        1.5b:sha256) printf '%s\n' "$LLM_MODEL_NANO_SHA256" ;;
+        1.5b:note) printf '%s\n' "about 1 GB, Orin Nano Super 8 GB" ;;
+        *) return 1 ;;
+    esac
+}
+
+# Ask on the terminal. stdout is piped to the log, so the question goes
+# straight to the terminal and the answer is read from there.
+ask_llm_model() {
+    local answer id
+    {
+        printf '\nWhich language model should this board run?\n'
+        printf '  1) 7b    Qwen2.5-7B    about 4.7 GB   Orin NX 16 GB\n'
+        printf '  2) 1.5b  Qwen2.5-1.5B  about 1 GB     Orin Nano Super 8 GB\n'
+        printf 'Choice [1]: '
+    } >/dev/tty
+    IFS= read -r answer </dev/tty || answer=""
+    if [ -z "$answer" ]; then
+        printf '%s\n' 7b
+        return 0
+    fi
+    if id="$(normalize_model_pick "$answer")"; then
+        printf '%s\n' "$id"
+        return 0
+    fi
+    printf "unknown choice '%s' (expected 1, 7b, 2 or 1.5b)\n" "$answer" >/dev/tty
+    ask_llm_model
+}
+
+# Set LLM_SELECTED_FILE, _URL, _SHA256 and _NOTE from --model, the saved
+# choice, or the NX model. Prints a MISSING line and returns 1 when the saved
+# choice names a file this installer does not know.
+resolve_llm_model() {
+    local id="" saved=""
+    if [ -n "$LLM_MODEL_PICK" ]; then
+        id="$LLM_MODEL_PICK"
+    elif [ -f "$MODELS_DIR/$LLM_CHOICE_NAME" ]; then
+        saved="$(tr -d '[:space:]' < "$MODELS_DIR/$LLM_CHOICE_NAME")"
+        if ! id="$(llm_id_for_file "$saved")"; then
+            echo "MISSING  $MODELS_DIR/$LLM_CHOICE_NAME names '$saved', which is not a model this installer knows"
+            return 1
+        fi
+    else
+        id="7b"
+    fi
+    LLM_SELECTED_FILE="$(llm_model_field "$id" file)"
+    LLM_SELECTED_URL="$(llm_model_field "$id" url)"
+    LLM_SELECTED_SHA256="$(llm_model_field "$id" sha256)"
+    LLM_SELECTED_NOTE="$(llm_model_field "$id" note)"
+}
+
+# Decide, remember the file name, and leave LLM_SELECTED_* set for the download.
+choose_llm_model() {
+    local kept=0
+    if [ -z "$LLM_MODEL_PICK" ] && [ -f "$MODELS_DIR/$LLM_CHOICE_NAME" ]; then
+        kept=1
+    elif [ -z "$LLM_MODEL_PICK" ]; then
+        if [ -t 0 ]; then
+            LLM_MODEL_PICK="$(ask_llm_model)"
+        else
+            LLM_MODEL_PICK="7b"
+            note "No terminal, so the Orin NX model was chosen (about 4.7 GB)."
+            note "For an Orin Nano Super, run: setup/install_board.sh --stage models --model 1.5b"
+        fi
+    fi
+    resolve_llm_model || die "the saved model choice could not be read"
+    mkdir -p "$MODELS_DIR"
+    printf '%s\n' "$LLM_SELECTED_FILE" > "$MODELS_DIR/$LLM_CHOICE_NAME"
+    if [ "$kept" = 1 ]; then
+        note "Keeping the model chosen earlier: $LLM_SELECTED_FILE ($LLM_SELECTED_NOTE). Pass --model to change it."
+    else
+        note "Language model: $LLM_SELECTED_FILE ($LLM_SELECTED_NOTE)"
+    fi
+}
+
 stage_models() {
     say "Stage models"
     [ -x "$VENV_PYTHON" ] || die "the Python environment is missing; run --stage python first"
     mkdir -p "$MODELS_DIR"
+    choose_llm_model
 
-    local target="$MODELS_DIR/$LLM_MODEL_FILE"
-    if [ -f "$target" ] && sha256_matches "$target" "$LLM_MODEL_SHA256"; then
+    local target="$MODELS_DIR/$LLM_SELECTED_FILE"
+    if [ -f "$target" ] && sha256_matches "$target" "$LLM_SELECTED_SHA256"; then
         note "LLM model already in place: $target"
     else
-        note "Downloading the LLM model (about 1 GB) to $target"
-        fetch_verified "$LLM_MODEL_URL" "$LLM_MODEL_SHA256" "$target"
+        note "Downloading the LLM model ($LLM_SELECTED_NOTE) to $target"
+        fetch_verified "$LLM_SELECTED_URL" "$LLM_SELECTED_SHA256" "$target"
     fi
 
     # The app starts with HF_HUB_OFFLINE=1, so everything it loads by name
@@ -614,8 +727,13 @@ run_check() {
 
     say "Check: Python environment and models"
     if [ -x "$VENV_PYTHON" ]; then
+        if ! resolve_llm_model; then
+            missing=1
+            LLM_SELECTED_FILE="$LLM_MODEL_FILE"
+            LLM_SELECTED_SHA256="$LLM_MODEL_SHA256"
+        fi
         "$VENV_PYTHON" "$AURA_REPO_DIR/setup/check_board_env.py" --models \
-            --llm-file "$MODELS_DIR/$LLM_MODEL_FILE" --llm-sha256 "$LLM_MODEL_SHA256" \
+            --llm-file "$MODELS_DIR/$LLM_SELECTED_FILE" --llm-sha256 "$LLM_SELECTED_SHA256" \
             --wake-word-file "$MODELS_DIR/$WAKE_WORD_MODEL_FILE" --wake-word-sha256 "$WAKE_WORD_MODEL_SHA256" \
             --whisper-model "$WHISPER_MODEL" --embedding-model "$EMBEDDING_MODEL" || missing=1
     else
@@ -723,6 +841,14 @@ main() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --check) mode=check ;;
+            --model)
+                [ $# -ge 2 ] || usage
+                if ! LLM_MODEL_PICK="$(normalize_model_pick "$2")"; then
+                    echo "unknown model '$2' (expected 7b or 1.5b)" >&2
+                    exit 64
+                fi
+                shift
+                ;;
             --stage)
                 [ $# -ge 2 ] || usage
                 mode=stage

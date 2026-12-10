@@ -339,16 +339,33 @@ def llama(engine_module, monkeypatch):
     return llama
 
 
-def test_the_model_is_loaded_with_the_settings_at_the_top_of_the_file(engine_module, llama, monkeypatch):
+def test_the_model_is_loaded_with_the_settings_at_the_top_of_the_file(engine_module, llama, monkeypatch, tmp_path):
+    monkeypatch.setattr(engine_module, "MODELS_DIR", tmp_path)
     monkeypatch.setattr(engine_module, "N_CTX", 2048)
     monkeypatch.setattr(engine_module, "N_GPU_LAYERS", 20)
     engine = engine_module.LLMEngine()
     assert not engine.loaded
     assert engine.load() is True and engine.loaded
     [(how, _model)] = llama.loaded
-    assert how["model_path"] == str(engine_module.MODELS_DIR / engine_module.LLM_MODEL_FILE)
+    assert how["model_path"] == str(tmp_path / engine_module.LLM_MODEL_FILE)
     assert (how["n_ctx"], how["n_gpu_layers"], how["chat_format"]) == (2048, 20, "qwen")
     assert engine.load() is True and len(llama.loaded) == 1, "it is loaded once"
+
+
+def test_the_model_chosen_at_install_is_the_one_loaded(engine_module, llama, monkeypatch, tmp_path):
+    monkeypatch.setattr(engine_module, "MODELS_DIR", tmp_path)
+    (tmp_path / engine_module.LLM_CHOICE_NAME).write_text(engine_module.LLM_MODEL_NANO_FILE + "\n")
+    assert engine_module.LLMEngine().load() is True
+    [(how, _model)] = llama.loaded
+    assert how["model_path"] == str(tmp_path / engine_module.LLM_MODEL_NANO_FILE)
+
+
+def test_an_unknown_model_choice_loads_the_nx_model(engine_module, llama, monkeypatch, tmp_path):
+    monkeypatch.setattr(engine_module, "MODELS_DIR", tmp_path)
+    (tmp_path / engine_module.LLM_CHOICE_NAME).write_text("../other.gguf\n")
+    assert engine_module.LLMEngine().load() is True
+    [(how, _model)] = llama.loaded
+    assert how["model_path"] == str(tmp_path / engine_module.LLM_MODEL_FILE)
 
 
 def test_every_layer_goes_on_the_gpu(engine_module):

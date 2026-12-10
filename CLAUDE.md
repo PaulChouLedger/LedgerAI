@@ -128,7 +128,7 @@ tests/                  # ops/, aura/, setup/, simulate/: tests that run on a de
 
 | Component | How it runs | Port | Notes |
 |---|---|---|---|
-| LLM (Qwen2.5-1.5B Q4_K_M) | **In-process** inside `aura.py` via llama.cpp | — | No HTTP endpoint; called directly from Python |
+| LLM (Qwen2.5-7B on the NX; 1.5B if chosen at install) | **In-process** inside `aura.py` via llama.cpp | — | No HTTP endpoint; called directly from Python |
 | Whisper STT (faster-whisper) | **In-process** inside `aura.py` (GPU, int8) | — | No HTTP endpoint |
 | RAG auto-ingest watcher | `aura-ingest.service` (systemd, independent) | — | Watches `data/input/`, embeds new files into `data/embeddings/faiss_index.bin` |
 | BLE GATT server (`device/ble_server.py`) | On-demand subprocess from watchface AuraConnect page | — | Receives files from Mac AuraConnect app, drops them in `data/input/` for ingest |
@@ -172,7 +172,7 @@ The entry point is `aura/aura.py`. It orchestrates:
 
 ### LLM and RAG
 
-`aura/llm/engine.py` loads the model with llama-cpp-python, builds the prompt for each question and gives the reply back one whole sentence at a time, all inside `aura.py`. Model: Qwen2.5-1.5B-Instruct-Q4_K_M (about 1 GB, so it fits an 8 GB Orin Nano Super beside Whisper; the Orin NX 16 GB target was the 7B file). Everything that can be tuned is at the top of that file: how the model is loaded (`N_GPU_LAYERS`, `N_CTX`), how it answers (`MAX_TOKENS`, `TEMPERATURE`, `TOP_P`), how many passages it is given (`PASSAGES`, `PASSAGE_MIN_SCORE`), and the instructions (`INSTRUCTIONS`, one text for every question).
+`aura/llm/engine.py` loads the model with llama-cpp-python, builds the prompt for each question and gives the reply back one whole sentence at a time, all inside `aura.py`. The install asks which file to download: Qwen2.5-7B-Instruct-Q4_K_M (about 4.7 GB, the Orin NX 16 GB model, and the one installed when nobody answers) or Qwen2.5-1.5B-Instruct-Q4_K_M (about 1 GB, for an 8 GB Orin Nano Super). The choice is `models/llm_model`; with that file absent the app loads the 7B. Everything that can be tuned is at the top of that file: how the model is loaded (`N_GPU_LAYERS`, `N_CTX`), how it answers (`MAX_TOKENS`, `TEMPERATURE`, `TOP_P`), how many passages it is given (`PASSAGES`, `PASSAGE_MIN_SCORE`), and the instructions (`INSTRUCTIONS`, one text for every question).
 
 `aura/rag/` is the RAG package: `rag_client.py` searches the FAISS index for the LLM, `cpu_faiss_auto_ingest.py` turns files in `data/input/` into that index.
 
@@ -186,7 +186,7 @@ The order was measured on the example documents and matters more than the wordin
 
 Two things make the first sentence come sooner than it did. Measured back to back on the development machine, from the question to the first sentence for the speaker: 5.5 s before and 2.3 s now when passages were found, 3.0 s before and 0.75 s now when none were.
 
-- Every layer of the model is on the GPU (`N_GPU_LAYERS = -1`). The file is about 1 GB. **That it fits beside Whisper on the 8 GB Orin Nano Super has not been tried.** The previous 7B file was 4.7 GB and was aimed at the 16 GB Orin NX.
+- Every layer of the model is on the GPU (`N_GPU_LAYERS = -1`). The 7B file is 4.7 GB; **that it fits beside Whisper on the 16 GB board has not been tried.** The 1.5B file is about 1 GB; **that it fits beside Whisper on the 8 GB Orin Nano Super has not been tried.**
 - llama.cpp keeps what it has read of the last prompt and reads on from where the next one differs. The instructions are word for word the same every time and come first, so they are read once, when the model loads. Nothing that changes may be put before or inside them.
 
 The engine used to clear what llama.cpp keeps before every reply, because of garbage output after an interrupted reply (commit `68d73bad`). On the development machine 60 answers given after replies interrupted at different points were the same, word for word, as answers given with nothing kept. **On the board, look for `[speaker] Dropped degenerate output` in the log after interrupting a reply.**
@@ -215,7 +215,7 @@ XVF3800 USB mic → ALSA capture (alsa_mic.py, read by listener.py)
   → Silero VAD (speech detection)
   → Advanced spectral filters (ZCR, flatness, centroid, RMS)
   → WAV bytes → in-process Whisper (faster-whisper, GPU int8)
-  → Transcript text → in-process LLM (Qwen2.5-1.5B, llama.cpp)
+  → Transcript text → in-process LLM (llama.cpp; 7B on the NX, or 1.5B if chosen at install)
   → Streamed sentence tokens → speaker.py
   → Piper TTS → aplay (ALSA)
 ```

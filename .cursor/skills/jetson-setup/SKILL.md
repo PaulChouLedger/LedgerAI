@@ -47,7 +47,7 @@ ops/deploy.sh          # creates ~/LedgerAI on the board (JETSON_REMOTE_DIR in o
 
 ## 4. Install (user)
 
-The script asks for the sudo password, so it needs a real terminal (`-t`):
+The script asks for the sudo password, and which language model to install, so it needs a real terminal (`-t`). Press Enter for the Orin NX 7B model, or choose 1.5b for an Orin Nano Super. `--model 7b` or `--model 1.5b` skips the question.
 
 ```bash
 ssh -t jetson LedgerAI/setup/install_board.sh
@@ -59,7 +59,7 @@ It runs four stages and then a check:
 |---|---|
 | `system` | apt packages; Whisper's GPU library (`libctranslate2.so`, checksum verified) into `/usr/local/lib`; Seeed's microphone tuning tool (`xvf_host` and two libraries, from one fixed commit, each checksum verified) into `/opt/xvf_host`, and a udev rule that lets the sound group open the microphone's USB device; adds the account to the sound, GPU and journal groups; installs a sudo rule limited to start/stop/restart of the two units and `systemctl poweroff` for shutdown by voice (checked with `visudo` before it is installed); installs a polkit rule letting the account change NetworkManager settings, for the Wi-Fi page |
 | `python` | builds `~/aura-env`; `llama-cpp-python`, `onnxruntime-gpu` and `ctranslate2` from NVIDIA's Jetson index and `torch` (CPU build) from PyTorch's index, all at fixed versions; the rest from PyPI; then checks every import and that the LLM and Whisper can use the GPU |
-| `models` | downloads the LLM file (about 1 GB, checksum verified), the wake word model (7 MB, checksum verified) and the Whisper, embedding and speech-detector models |
+| `models` | asks which LLM to install when a terminal is attached (7b, about 4.7 GB, for an Orin NX 16 GB; 1.5b, about 1 GB, for an Orin Nano Super 8 GB; with no terminal, 7b), checksum verified, then the wake word model (7 MB, checksum verified) and the Whisper, embedding and speech-detector models. The choice is written to `models/llm_model` and that is the file the app loads. Pass `--model 7b` or `--model 1.5b` to choose without a prompt |
 | `units` | fills in the unit templates for this account and folder, installs and enables them; does not start them. Three units: the two the app runs as, and `xvf3800-tuning.service`, which sends the microphone its settings once at each boot |
 
 How long it takes on a real board is not yet known; the downloads are several gigabytes. Everything is also written to `~/aura-install.log` on the board.

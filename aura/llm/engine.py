@@ -18,12 +18,15 @@ from typing import Iterator, Optional
 from core.config import DATA_DIR, MODELS_DIR
 from core.gpu import gpu_lock
 
-# The model file, in core.config.MODELS_DIR. setup/install_board.sh downloads
-# the file of the same name; a test keeps the two in step.
-LLM_MODEL_FILE = "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+# The Orin NX 16 GB model. setup/install_board.sh asks which file to download
+# and writes the name to models/llm_model; a test keeps these names in step.
+# The 1.5B file is the Orin Nano Super 8 GB choice (about 1 GB beside Whisper).
+LLM_MODEL_FILE = "Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_NANO_FILE = "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_CHOICES = (LLM_MODEL_FILE, LLM_MODEL_NANO_FILE)
+LLM_CHOICE_NAME = "llm_model"
 
-# How the model is loaded. The file is about 1 GB, chosen so it fits an
-# 8 GB Orin Nano Super beside Whisper. Every layer on the GPU.
+# How the model is loaded. Every layer on the GPU.
 N_GPU_LAYERS = -1
 # The tokens the model sees at once: instructions, passages, earlier turns and
 # the reply.
@@ -76,6 +79,19 @@ NO_PASSAGES = ("[Nothing was found in my documents for this. That matters only i
 _SENTENCE_END = re.compile(r"[.!?]+[\"')\]]*(?=\s)|\n")
 # ... unless the full stop belongs to one of these
 _ABBREVIATIONS = ("mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "e.g", "i.e", "a.m", "p.m")
+
+
+def chosen_model_file() -> str:
+    """The file the install wrote into models/llm_model, or the NX model."""
+    path = MODELS_DIR / LLM_CHOICE_NAME
+    try:
+        name = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return LLM_MODEL_FILE
+    if name in LLM_MODEL_CHOICES:
+        return name
+    print(f"[llm_engine] {path} names {name!r}, which this app does not load; using {LLM_MODEL_FILE}")
+    return LLM_MODEL_FILE
 
 
 def _first_sentence(text: str) -> Optional[int]:
@@ -179,7 +195,7 @@ class LLMEngine:
         try:
             from llama_cpp import Llama
 
-            model_path = str(MODELS_DIR / LLM_MODEL_FILE)
+            model_path = str(MODELS_DIR / chosen_model_file())
             print(f"[llm_engine] Loading {model_path}...")
             t0 = time.time()
             self._llm = Llama(

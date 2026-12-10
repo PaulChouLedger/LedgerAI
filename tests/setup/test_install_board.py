@@ -257,6 +257,7 @@ class Board:
             CTRANSLATE2_LIB_SHA256="{hashlib.sha256(self.tarball).hexdigest()}"
             MIN_FREE_GB=0
             LLM_MODEL_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
+            LLM_MODEL_NANO_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
             WAKE_WORD_MODEL_SHA256="{hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}"
             main "$@"
         """
@@ -330,8 +331,9 @@ def test_full_install_on_a_new_board(board):
 
     assert board.model.read_bytes() == MODEL_BYTES
     assert board.wake_word_model.read_bytes() == WAKE_WORD_BYTES
+    assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == setting("LLM_MODEL_FILE")
     assert sorted(path.name for path in board.model.parent.iterdir()) == \
-        sorted([board.model.name, board.wake_word_model.name])
+        sorted([board.model.name, board.wake_word_model.name, setting("LLM_CHOICE_NAME")])
     assert (board.venv / "installed-versions.txt").read_text() == "stand-in==1.0\n"
     assert "Stage system" in board.log.read_text()
 
@@ -366,6 +368,31 @@ def test_each_model_the_app_loads_by_name_is_downloaded_under_that_name(board):
         assert module in downloads
     assert setting("LLM_MODEL_URL") in downloads
     assert setting("WAKE_WORD_MODEL_URL") in downloads
+
+
+def test_the_model_can_be_chosen_for_the_board(board):
+    """1.5b is the Orin Nano Super model. A later run keeps that choice."""
+    result = board.run("--model", "1.5b")
+    assert result.returncode == 0, result.stdout + result.stderr
+    nano = board.repo / "models" / setting("LLM_MODEL_NANO_FILE")
+    assert nano.read_bytes() == MODEL_BYTES
+    assert not board.model.exists()
+    assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == nano.name
+    calls = "\n".join(board.calls())
+    assert setting("LLM_MODEL_NANO_URL") in calls
+    assert setting("LLM_MODEL_URL") not in calls
+
+    again = board.run()
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert f"Keeping the model chosen earlier: {nano.name}" in again.stdout
+    assert not board.model.exists()
+
+
+def test_an_unknown_model_choice_is_rejected(board):
+    result = board.run("--model", "13b")
+    assert result.returncode == 64
+    assert "expected 7b or 1.5b" in result.stderr
+    assert board.changes() == []
 
 
 def test_packages_with_a_wrong_build_on_pypi_never_come_from_pypi(board):
@@ -982,8 +1009,12 @@ def test_model_names_are_the_ones_the_app_loads():
         return values
 
     assert constant("aura/llm/engine.py", r'^LLM_MODEL_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_FILE")}
+    assert constant("aura/llm/engine.py", r'^LLM_MODEL_NANO_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_NANO_FILE")}
+    assert constant("aura/llm/engine.py", r'^LLM_CHOICE_NAME\s*=\s*"([^"]+)"') == {setting("LLM_CHOICE_NAME")}
     assert setting("LLM_MODEL_URL").endswith("/" + setting("LLM_MODEL_FILE"))
+    assert setting("LLM_MODEL_NANO_URL").endswith("/" + setting("LLM_MODEL_NANO_FILE"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_SHA256"))
+    assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_NANO_SHA256"))
     assert constant("aura/speech/whisper_engine.py", r'^MODEL_NAME\s*=\s*"([^"]+)"') == {setting("WHISPER_MODEL")}
     assert constant("aura/speech/wake_word.py", r'^MODEL_FILE\s*=\s*"([^"]+)"') == {setting("WAKE_WORD_MODEL_FILE")}
     assert re.fullmatch(r"https://github\.com/livekit/livekit-wakeword/releases/download/v[0-9.]+/"
