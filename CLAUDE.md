@@ -89,7 +89,7 @@ data/                   # Runtime state, settings, voice profiles; almost all of
 assets/                 # Media: boot prompts, voice samples, thinking fillers, logos
 voices/                 # Voice model files (Piper ONNX)
 setup/                  # install_board.sh (new-board install) and the lists it installs from
-tools/                  # Generators for the audio in assets/ and data/voicelines/
+tools/                  # Generators for the audio in assets/ and data/voicelines/; clone_factory/ copies a finished puck's disk
 boot/                   # start_aura.sh (systemd entry point), tune_xvf3800.py (microphone settings, once per boot)
 tests/                  # ops/, aura/, setup/: tests that run on a development machine
 ```
