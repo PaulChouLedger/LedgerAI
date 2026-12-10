@@ -47,7 +47,11 @@ VAD_START_THRESH    = 0.45                          # raised: 0.30 triggered on 
 VAD_SILENCE_THRESH  = 0.10
 MIN_AUDIO_SAMPLES   = 2000                          # ~125ms
 MIN_RMS_TO_RECORD   = 0.001                         # very low for cross-device audio
-MIN_RECORD_DURATION = 0.8                           # seconds — sub-800ms is almost never real speech (catches dish clinks)
+# A recording runs from the moment the speech detector is sure to the end of
+# the silence that closes it (SILENCE_TIMEOUT). One shorter than this held
+# less than a sixth of a second of sound, start to end, and is not sent to
+# Whisper. It was 0.8, and "Stop." makes a recording of 0.7 s.
+MIN_RECORD_DURATION = 0.6
 # A recording starts this long before the speech detector is sure, so the
 # first word is whole. The detector needs about 100 ms of speech to be sure.
 PRE_ROLL_FRAMES     = 15                            # ~0.5 s
@@ -86,39 +90,31 @@ SPEECH_RMS_MIN        = 0.0005
 SPEECH_RMS_MAX        = 0.90
 SPEECH_PEAK_MIN       = 0.0008
 
-# Whisper confidence gating — reject low-confidence transcriptions
-WHISPER_MIN_LOG_PROB     = -1.0   # avg_log_prob below this → likely hallucination/confabulation
-WHISPER_MAX_NO_SPEECH    = 0.70   # re-enabled: catches non-speech audio that slips past VAD (dishes, clanks)
+# A transcript Whisper itself is this unsure of is not passed on. In the
+# simulation neither limit was reached: speech scored -0.10 to -0.89, and
+# the no-speech score was at most 0.05 for a voice and 0.07 to 0.23 for
+# other sounds. To be set from the board's log (`[whisper_engine] '...'
+# (..., conf=, nsp=)`) once there is audio from the real microphone.
+WHISPER_MIN_LOG_PROB     = -1.0
+WHISPER_MAX_NO_SPEECH    = 0.70
 
 # Bandpass filter for speech (80-7500 Hz) — removes fan rumble + high-freq hiss
 _BANDPASS_SOS = butter(4, [80.0, 7500.0], btype="bandpass", fs=SAMPLE_RATE, output="sos")
 
-# Common Whisper hallucinations on silence/noise — reject these outright
-WHISPER_HALLUCINATIONS = {
-    "bye", "bye.", "hmm", "hm",
-    "oh", "ah", "uh", "um",
-    "well", "well.", "well,",
-    "you", "you.", "yeah", "yeah.",
-    "okay", "okay.", "ok", "ok.",
-    "right", "right.", "so", "so.",
-    "hey", "hey.", "hi", "hi.",
-    "the end", "the end.", "thanks for watching", "thanks for watching.",
-    "thank you", "thank you.", "thank you for watching", "thank you for watching.",
-    "subscribe", "like and subscribe",
-    "this is a conversation", "this is a conversation.",
+# Transcripts that are not passed on, compared in lower case without
+# punctuation. Anything else Whisper is sure of is answered: after the wake
+# phrase, "Yes.", "Thank you." and "Okay." are things people say.
+NOT_SAID_TO_AURA = {
+    # What this Whisper model writes for a sound that is not a voice. In the
+    # simulation every such sound that got as far as Whisper came out as
+    # this (21 of 21: doors, dishes, a fan, a breath, alert tones).
+    "you",
+    # Hesitation.
+    "um", "uh", "hmm", "hm", "ah", "oh",
+    # What Whisper is known to write over music and silence: the ends of
+    # the videos it was trained on.
+    "thanks for watching", "thank you for watching", "subscribe", "please subscribe", "like and subscribe",
 }
-
-# Regex patterns for hallucinations that vary slightly each time
-# (e.g. "Thank you, Oro.", "Thank you, sir.", "Thanks for watching!")
-_HALLUCINATION_PATTERNS = [
-    re.compile(r"^thank you[,.]?\s+\w+[.!]?$", re.IGNORECASE),
-    re.compile(r"^thanks for \w+[.!]?$", re.IGNORECASE),
-    re.compile(r"^(please )?subscribe[.!]?$", re.IGNORECASE),
-    # Catch repeated phrases (Whisper INITIAL_PROMPT leak) e.g. "X. X. X. X."
-    re.compile(r"^(.{4,40}?)[\s.!?,]*(?:\1[\s.!?,]*){2,}$", re.IGNORECASE),
-    # Catch "this is a conversation" with any surrounding text
-    re.compile(r"this is a conversation", re.IGNORECASE),
-]
 
 # ---------------------------------------------------------------------------
 # Silero VAD (loaded once, used by all Listener instances)
@@ -292,6 +288,20 @@ def transcribe(audio: np.ndarray, sr: int = SAMPLE_RATE) -> tuple[str, float, fl
         print("[listener] Whisper is not loaded; nothing transcribed")
         return "", -1.0, 1.0
     return engine.transcribe(filtered, sr)
+
+
+def why_not_answered(text: str, avg_log_prob: float, no_speech_prob: float) -> Optional[str]:
+    """Why a transcript is not passed on to be answered; None if it is."""
+    if avg_log_prob < WHISPER_MIN_LOG_PROB or no_speech_prob > WHISPER_MAX_NO_SPEECH:
+        return f"low confidence (log_prob={avg_log_prob:.2f}, nsp={no_speech_prob:.2f})"
+    words = re.sub(r"[^\w\s']", " ", text.lower()).split()
+    if not words:
+        return "no words"
+    if " ".join(words) in NOT_SAID_TO_AURA:
+        return "not said to Aura"
+    if len(words) >= 3 and len(set(words)) == 1:
+        return "one word over and over"         # Whisper on singing and music: "La la la la la"
+    return None
 
 
 def warmup_whisper():
@@ -719,59 +729,18 @@ class Listener:
                 vad.reset_states()
 
                 if text:
-                    # Compute hallucination flag FIRST so we can suppress
-                    # the live-caption emit for known phantom transcripts
-                    # (Whisper trained on YouTube tails out as "thank you",
-                    # "thanks for watching", etc. on silence — those used
-                    # to flash on screen before being rejected).
-                    clean_lower = text.strip().lower().rstrip(".,!?")
-                    _is_hallucination = (
-                        len(text.strip()) < 3
-                        or clean_lower in WHISPER_HALLUCINATIONS
-                        or text.strip().lower() in WHISPER_HALLUCINATIONS
-                        or any(p.match(text.strip()) for p in _HALLUCINATION_PATTERNS)
-                    )
-                    _low_conf = (avg_log_prob < WHISPER_MIN_LOG_PROB
-                                 or no_speech_prob > WHISPER_MAX_NO_SPEECH)
-
-                    # Live caption — only show real speech, not hallucinations
-                    # or low-confidence noise. The watchface shouldn't flash
-                    # phantom phrases.
-                    if not _is_hallucination and not _low_conf:
-                        bus.emit("transcript.heard", text=text,
-                                 avg_log_prob=float(avg_log_prob),
-                                 no_speech_prob=float(no_speech_prob))
-
-                    # Confidence gate — reject low-confidence transcriptions
-                    if _low_conf:
-                        print(f"[listener] Rejected (low confidence): '{text}' "
-                              f"(log_prob={avg_log_prob:.2f}, nsp={no_speech_prob:.2f})")
-                        _diag_rejected(text, f"low_confidence lp={avg_log_prob:.2f} nsp={no_speech_prob:.2f}")
+                    why_not = why_not_answered(text, avg_log_prob, no_speech_prob)
+                    if why_not:
+                        print(f"[listener] Rejected ({why_not}): '{text}'")
+                        _diag_rejected(text, why_not)
                         bus.emit("listener.state", state="waiting")
                         if wake_enabled:
                             listening_active = False
                         continue
-
-                    # Short utterances (1-2 words) with mediocre confidence
-                    # are almost always echo or noise, not real speech
-                    _word_count = len(text.strip().split())
-                    if _word_count <= 2 and avg_log_prob < -0.40:
-                        print(f"[listener] Rejected (short+low conf): '{text}' "
-                              f"(words={_word_count}, log_prob={avg_log_prob:.2f})")
-                        _diag_rejected(text, f"short_low_conf words={_word_count} lp={avg_log_prob:.2f}")
-                        bus.emit("listener.state", state="waiting")
-                        if wake_enabled:
-                            listening_active = False
-                        continue
-
-                    # Drop Whisper hallucinations (common phantom transcripts)
-                    if _is_hallucination:
-                        print(f"[listener] Rejected (hallucination): '{text}'")
-                        _diag_rejected(text, "hallucination")
-                        bus.emit("listener.state", state="waiting")
-                        if wake_enabled:
-                            listening_active = False
-                        continue
+                    # The words on the screen
+                    bus.emit("transcript.heard", text=text,
+                             avg_log_prob=float(avg_log_prob),
+                             no_speech_prob=float(no_speech_prob))
                     print(f"[mic] \"{text}\" (conf={avg_log_prob:.2f}, nsp={no_speech_prob:.2f})")
                     _diag_heard(text)
 

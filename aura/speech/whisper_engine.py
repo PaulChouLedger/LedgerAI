@@ -1,8 +1,5 @@
 """
-speech.whisper_engine -- In-process faster-whisper for zero-overhead STT.
-
-Replaces the HTTP call to the Whisper Flask service.  Passes numpy arrays
-directly — no WAV encoding, no HTTP, no temp files.
+speech.whisper_engine -- Whisper (faster-whisper) inside the app: audio in, text out.
 
 Thread-safe via core.gpu.gpu_lock.
 """
@@ -11,7 +8,6 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Optional
 
 import numpy as np
 
@@ -29,11 +25,9 @@ LENGTH_PENALTY = 1.0
 # float32 RAM footprint starves Qwen 7B out of the unified-memory pool.
 DEVICE = "cuda"
 COMPUTE_TYPE = "int8"
-
-INITIAL_PROMPT = (
-    "Paul is talking to Aura, a voice assistant. "
-    "Bob Carella, Mussolini, Hitler, Ledger, $LEDGER."
-)
+# Whisper is given no prompt. A prompt makes it sure of everything (its
+# no-speech score read 0.00 for a door slam as for a sentence), it can come
+# back as the transcript of a noise, and short answers scored worse with one.
 
 
 class WhisperEngine:
@@ -72,18 +66,12 @@ class WhisperEngine:
             traceback.print_exc()
             return False
 
-    def transcribe(
-        self,
-        audio: np.ndarray,
-        sr: int = 16000,
-        initial_prompt: Optional[str] = None,
-    ) -> tuple[str, float, float]:
+    def transcribe(self, audio: np.ndarray, sr: int = 16000) -> tuple[str, float, float]:
         """Transcribe float32 numpy audio directly.
 
         Args:
             audio: mono float32 numpy array at `sr` Hz
             sr: sample rate (should be 16000 — listener already resamples)
-            initial_prompt: override for conditioning prompt
 
         Returns:
             (text, avg_log_prob, no_speech_prob)
@@ -92,7 +80,6 @@ class WhisperEngine:
             print("[whisper_engine] Model not loaded!")
             return "", -1.0, 1.0
 
-        prompt = initial_prompt or INITIAL_PROMPT
         t0 = time.time()
 
         with gpu_lock:
@@ -104,7 +91,6 @@ class WhisperEngine:
                     temperature=TEMPERATURE,
                     patience=PATIENCE,
                     length_penalty=LENGTH_PENALTY,
-                    initial_prompt=prompt,
                     condition_on_previous_text=False,
                     no_speech_threshold=0.6,
                     log_prob_threshold=-1.0,

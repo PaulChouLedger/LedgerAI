@@ -34,7 +34,7 @@ Run the local checks before committing or deploying. They need no Jetson:
 ops/check.sh
 ```
 
-The `ops/` scripts and the install script have their own tests (`tests/ops/`, `tests/setup/`), which run against a stand-in for the board. `tests/aura/` holds tests of the app. Most read its source without importing it (the app needs PyQt5 and the Jetson audio stack); the upload page, the wake word and the listener's recording loop are run for real: the upload page over HTTPS with certificates made by the `openssl` program, the other two with numpy and stand-ins for the models and the microphone. `tests/simulate/` tests the simulation (below). Run them after changing anything in `ops/`, `setup/`, `aura/` or `tools/simulate/`:
+The `ops/` scripts and the install script have their own tests (`tests/ops/`, `tests/setup/`), which run against a stand-in for the board. `tests/aura/` holds tests of the app. Most read its source without importing it (the app needs PyQt5 and the Jetson audio stack); the upload page, the wake word, the Whisper engine and the listener's loop are run for real: the upload page over HTTPS with certificates made by the `openssl` program, the others with numpy and stand-ins for the models and the microphone. `tests/simulate/` tests the simulation (below). Run them after changing anything in `ops/`, `setup/`, `aura/` or `tools/simulate/`:
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install pytest numpy   # once per machine
@@ -202,6 +202,15 @@ ops/logs.sh unit aura4.service 500 | grep -e alsa_mic -e 'lost audio'
 ```
 
 The second line is expected only right after a transcription that took longer than the card keeps (in the simulation, every one). Anywhere else, something held the app up for over a second. Neither has been seen on a board yet.
+
+After the wake phrase, whatever Whisper is sure was said is answered, a single word included ("Yes.", "Stop.", "Thank you."). Whisper is given no prompt. What is not passed on (`why_not_answered` and the constants at the top of `aura/speech/listener.py`):
+
+- a recording too short to hold a word (`MIN_RECORD_DURATION`), or one the spectral filters call noise; neither reaches Whisper;
+- a transcript Whisper itself is unsure of (`WHISPER_MIN_LOG_PROB`, `WHISPER_MAX_NO_SPEECH`);
+- "you", which is what this Whisper model writes for a sound that is not a voice (`NOT_SAID_TO_AURA`, with the sounds of hesitation and the video endings Whisper is known to write over music);
+- one word over and over (singing).
+
+A rejection leaves the 8 seconds after the wake phrase running, so a door closing before the question does not cost the question. Every rejection is in the log with its reason and the text (`[listener] Rejected (...)`). These rules were set in the simulation, with synthetic voices and sounds; another voice in the room (a television) is answered like the user's. They have to be checked against the board's log once there is a real microphone.
 
 ### Wake word
 

@@ -1,9 +1,10 @@
 """What goes into a recording: the whole command, and next to nothing from before the wake phrase.
+And what becomes of it: which transcripts are passed on to be answered.
 
 These tests run the listener's real loop (aura/speech/listener.py) on scripted
 microphone frames. The stand-ins are the microphone, the speech detector
 (loud frame = speech), the wake word (it is told at which frame to wake),
-Whisper (it keeps what it is handed) and the clock (it advances with the
+Whisper (it keeps what it is handed and answers what the test says) and the clock (it advances with the
 audio, so 20 seconds of audio take no time). Each frame carries its number
 in its first sample, so a test can say exactly which frames were recorded.
 """
@@ -61,7 +62,8 @@ def frame_number(samples, gain):
     return int(round(float(samples[0]) * 32768 / gain))
 
 
-def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, aura_speaks=(), muted=(), lost_before=()):
+def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, aura_speaks=(), muted=(), lost_before=(),
+        whisper_says=(), muted_while_whisper_runs=False, emitted=None):
     """Feed `frames` microphone frames to the listener's loop.
 
     speech       frame numbers that are loud
@@ -69,6 +71,9 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
     aura_speaks  frame numbers during which Aura is talking
     muted        frame numbers read while the microphone is muted
     lost_before  frame numbers the card reports lost audio with
+    whisper_says what Whisper makes of each recording in turn: (text, log probability, no-speech score)
+    muted_while_whisper_runs  the microphone is muted between the end of a recording and its transcript
+    emitted      a list that is given every transcript event the listener sends: (name, text)
     Returns the list of recordings handed to Whisper, each a list of frame numbers.
     """
     listener = module.Listener()
@@ -107,11 +112,18 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
             return frame_number(mono, module.MIC_GAIN) in wake_at
 
     recordings = []
+    answers = list(whisper_says)
 
     def transcribe(audio, sr=16000):
         assert len(audio) % FRAME == 0
         recordings.append([frame_number(audio[start:], module.MIC_GAIN) for start in range(0, len(audio), FRAME)])
-        return "", 0.0, 0.0
+        listener._muted = muted_while_whisper_runs
+        return answers.pop(0) if answers else ("", 0.0, 0.0)
+
+    handlers = {name: (lambda text, name=name, **_: emitted.append((name, text)))
+                for name in ("transcript.heard", "transcript.ready") if emitted is not None}
+    for name, handler in handlers.items():
+        module.bus.on(name, handler)
 
     app_state = types.SimpleNamespace(wake_word_enabled=wake_word_on, playing=False, conversation_mode_until=0.0)
     monkeypatch.setitem(sys.modules, "speech.alsa_mic", types.SimpleNamespace(AlsaMic=Microphone))
@@ -123,7 +135,11 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
     monkeypatch.setattr(module, "_find_alsa_card", lambda *args, **kwargs: "stand-in")
     monkeypatch.setattr(module, "is_likely_speech", lambda features, duration=None: (True, ""))
     monkeypatch.setattr(module, "transcribe", transcribe)
-    listener._run()
+    try:
+        listener._run()
+    finally:
+        for name, handler in handlers.items():
+            module.bus.off(name, handler)
     return recordings
 
 
@@ -266,5 +282,63 @@ def test_audio_the_card_lost_is_reported_in_the_log(listener_module, monkeypatch
 
 def test_a_short_noise_is_still_rejected_however_much_lead_is_kept(listener_module, monkeypatch):
     """The minimum length counts from the moment speech is confirmed, not from the lead before it."""
-    clink = frames_between(100, 108)                        # 0.3 s
+    clink = frames_between(100, 103)                        # 0.13 s
     assert run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=clink) == []
+
+
+def test_a_word_of_one_syllable_is_long_enough_to_be_recorded(listener_module, monkeypatch):
+    """ "Stop." and "No." take a third of a second to say."""
+    word = frames_between(100, 109)                         # 0.32 s
+    [recording] = run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=word)
+    assert word <= set(recording)
+
+
+# ── What becomes of a recording ───────────────────────────────────────────────
+
+SAID_TO_AURA = ["Yes.", "No.", "Stop.", "Okay.", "Thank you.", "Hi.", "Hello.", "Thanks.", "Be quiet.", "Shut down.",
+                "What time is it?", "You are late.", "Oh no.", "No, no.", "Thank you for watching the dog."]
+NOT_SAID_TO_AURA = ["you", "You.", " you ", "Um.", "uh", "Hmm...", "...", "?", "Thanks for watching!",
+                    "La la la la la", "Do, do, do, do, do, do.", "Ha ha ha"]
+
+
+@pytest.mark.parametrize("text", SAID_TO_AURA)
+def test_whatever_whisper_is_sure_was_said_is_passed_on(listener_module, text):
+    assert listener_module.why_not_answered(text, -0.6, 0.02) is None
+
+
+@pytest.mark.parametrize("text", NOT_SAID_TO_AURA)
+def test_what_whisper_writes_for_noise_and_hesitation_is_not_passed_on(listener_module, text):
+    assert listener_module.why_not_answered(text, -0.2, 0.02)
+
+
+def test_a_transcript_whisper_is_unsure_of_is_not_passed_on(listener_module):
+    module = listener_module
+    assert module.why_not_answered("What time is it?", module.WHISPER_MIN_LOG_PROB - 0.01, 0.0)
+    assert module.why_not_answered("What time is it?", -0.2, module.WHISPER_MAX_NO_SPEECH + 0.01)
+    assert module.why_not_answered("What time is it?", module.WHISPER_MIN_LOG_PROB, module.WHISPER_MAX_NO_SPEECH) is None
+
+
+def test_a_short_answer_goes_to_the_screen_and_on_to_be_answered(listener_module, monkeypatch):
+    emitted = []
+    run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=frames_between(100, 110),
+        whisper_says=[("Yes.", -0.53, 0.03)], emitted=emitted)
+    assert emitted == [("transcript.heard", "Yes."), ("transcript.ready", "Yes.")]
+
+
+def test_a_noise_after_the_wake_phrase_is_not_answered_and_the_question_after_it_still_is(listener_module, monkeypatch):
+    """A door closes between the phrase and the question: Whisper writes "you" for the door."""
+    emitted = []
+    door, question = frames_between(30, 45), frames_between(100, 160)
+    recordings = run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=door | question,
+                     whisper_says=[("you", -0.3, 0.16), ("Who is the plumber?", -0.24, 0.0)], emitted=emitted)
+    assert len(recordings) == 2 and question <= set(recordings[1])
+    assert emitted == [("transcript.heard", "Who is the plumber?"), ("transcript.ready", "Who is the plumber?")]
+
+
+def test_a_transcript_is_dropped_if_the_microphone_was_muted_while_whisper_ran(listener_module, monkeypatch):
+    said = dict(frames=300, wake_at={20}, speech=frames_between(100, 160), whisper_says=[("Who is the plumber?", -0.24, 0.0)])
+    emitted = []
+    assert len(run(listener_module, monkeypatch, **said, muted_while_whisper_runs=True, emitted=emitted)) == 1
+    assert ("transcript.ready", "Who is the plumber?") not in emitted
+    run(listener_module, monkeypatch, **said, emitted=emitted)
+    assert ("transcript.ready", "Who is the plumber?") in emitted
