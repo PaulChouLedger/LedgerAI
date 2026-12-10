@@ -43,8 +43,14 @@ def llm(monkeypatch):
     module = importlib.import_module("llm.client")
     bus = importlib.import_module("core.bus").bus
 
+    clock = types.SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock.now)
+
     class LLM:
         client, events = module.LLMClient(), []
+
+        def later(self, seconds):
+            clock.now += seconds
 
         def replies(self, question, sentences):
             engine.replies[question] = sentences if callable(sentences) else lambda cancelled: iter(sentences)
@@ -117,6 +123,39 @@ def test_the_model_is_shown_the_last_few_turns_only(llm):
     assert len(shown) == 2 * module.MAX_TURNS
     assert shown[:2] == ["Question 1.", "Answer 1."], "the oldest turn is no longer shown"
     assert shown[-2:] == [f"Question {module.MAX_TURNS}.", f"Answer {module.MAX_TURNS}."]
+
+
+def test_a_question_asked_soon_after_the_last_reply_belongs_to_the_conversation(llm):
+    module = sys.modules["llm.client"]
+    llm.replies("Who is the plumber?", ["Dev Okafor."])
+    llm.replies("What is his number?", ["555 0127."])
+    llm.client.stream_chat("Who is the plumber?")
+    llm.later(module.CONVERSATION_ENDS_AFTER_S)
+    llm.client.stream_chat("What is his number?")
+    assert [turn["content"] for turn in llm.engine.asked[1][1]] == ["Who is the plumber?", "Dev Okafor."]
+
+
+def test_a_question_asked_long_after_the_last_reply_begins_a_new_conversation(llm):
+    module = sys.modules["llm.client"]
+    for question in ("Who is the plumber?", "What is his number?", "And the electrician's?"):
+        llm.replies(question, ["An answer."])
+    llm.client.stream_chat("Who is the plumber?")
+    llm.later(module.CONVERSATION_ENDS_AFTER_S + 1)
+    llm.client.stream_chat("What is his number?")
+    assert llm.engine.asked[1] == ("What is his number?", [])
+    # ... and the new conversation is kept like any other
+    llm.later(10)
+    llm.client.stream_chat("And the electrician's?")
+    assert [turn["content"] for turn in llm.engine.asked[2][1]] == ["What is his number?", "An answer."]
+
+
+def test_the_time_is_counted_from_the_last_reply_not_from_the_first(llm):
+    module = sys.modules["llm.client"]
+    for number in range(4):
+        llm.replies(f"Question {number}.", [f"Answer {number}."])
+        llm.client.stream_chat(f"Question {number}.")
+        llm.later(module.CONVERSATION_ENDS_AFTER_S - 1)
+    assert len(llm.engine.asked[3][1]) == 2 * 3, "three turns, each within the time of the one before"
 
 
 def test_a_reply_cut_short_is_remembered_as_far_as_it_was_spoken(llm):

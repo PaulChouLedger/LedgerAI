@@ -3,8 +3,9 @@ llm.client -- One reply at a time, from the LLM to the speaker.
 
 Asks the engine (llm/engine.py) for the reply to what the user said, puts
 each sentence on the bus as soon as the model has finished it, and keeps the
-last few turns so the model sees the conversation so far. The reply being
-generated can be cancelled.
+last few turns so the model sees the conversation so far. A conversation
+ends when nothing has been asked for a while. The reply being generated can
+be cancelled.
 
     emits:   "llm.started"   text=str   (what the user said)
              "llm.sentence"  text=str
@@ -18,6 +19,7 @@ Zero Qt imports.
 from __future__ import annotations
 
 import threading
+import time
 from typing import Optional
 
 from core.bus import bus
@@ -27,12 +29,21 @@ from llm.engine import llm_engine
 # and its reply.
 MAX_TURNS = 4
 
+# A conversation is over when this many seconds have passed since its last
+# reply. What is asked after that begins a new one: the model is not shown
+# the old turns, and the documents are not searched for the question together
+# with the old ones. Long enough to ring the plumber and come back for the
+# electrician's number; not so long that the evening's questions are answered
+# with the morning's in mind.
+CONVERSATION_ENDS_AFTER_S = 300
+
 
 class LLMClient:
     """Gets the reply to each thing the user says and emits it sentence by sentence."""
 
     def __init__(self) -> None:
         self._turn_history: list = []               # [(user_text, assistant_text), ...]
+        self._last_reply_at = 0.0                   # when the last of them was kept, on the monotonic clock
         # The reply being generated, as the event that cancels it; None when
         # there is none. Each reply has its own, so starting the next reply
         # cannot un-cancel the last.
@@ -90,6 +101,8 @@ class LLMClient:
             bus.emit("llm.error", error="LLM is not loaded")
             return
 
+        if time.monotonic() - self._last_reply_at > CONVERSATION_ENDS_AFTER_S:
+            self._turn_history = []
         history = []
         for question, reply in self._turn_history:
             history += [{"role": "user", "content": question}, {"role": "assistant", "content": reply}]
@@ -114,3 +127,4 @@ class LLMClient:
         # as far as it got.
         if said:
             self._turn_history = [*self._turn_history, (text, " ".join(said))][-MAX_TURNS:]
+            self._last_reply_at = time.monotonic()
