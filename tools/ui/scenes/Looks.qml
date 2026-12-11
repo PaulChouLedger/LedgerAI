@@ -1,5 +1,5 @@
-// The four looks one after another, each at rest and then listening, with its name at the bottom.
-// For choosing on the panel itself:  look.py tools/ui/scenes/Looks.qml --run 70
+// The looks one after another, each at rest and then listening, with its name at the bottom.
+// For choosing on the panel itself:  look.py tools/ui/scenes/Looks.qml --run 75
 import QtQuick
 import AuraKit
 
@@ -11,7 +11,7 @@ Item {
     property real seconds: 4                 // how long each look is shown at rest, and again listening
     property int shown: 0
     property string mode: "idle"
-    readonly property var looks: ["Orb", "Clock", "Dials", "Halo"]
+    readonly property var looks: ["Orb", "Clock", "Dials", "Halo", "Band", "Sheet", "Thread", "Lens", "Ring"]
 
     Loader {
         id: look

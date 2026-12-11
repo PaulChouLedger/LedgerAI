@@ -7,6 +7,7 @@ Limit: nothing here shows what a screen looks like on the board or how fast it i
 `ops/run_remote.sh '.venv-ui/bin/python tools/ui/look.py tools/ui/scenes/Face.qml --run 20'` does.
 """
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -117,7 +118,10 @@ DRAWN = [(scene, mode) for scene in SCENES for mode in (("idle", "listening") if
 
 
 def test_the_looks_to_choose_from_are_among_the_scenes():
-    assert {"Face.qml", "LookOrb.qml", "LookClock.qml", "LookDials.qml", "LookHalo.qml"} <= {p.name for p in SCENES}
+    looks = ["Orb", "Clock", "Dials", "Halo", "Band", "Sheet", "Thread", "Lens", "Ring"]
+    assert {"Face.qml"} | {f"Look{name}.qml" for name in looks} <= {p.name for p in SCENES}
+    # The show goes through every one of them, in this order (their numbers).
+    assert json.dumps(looks) in (UI / "scenes" / "Looks.qml").read_text()
 
 
 @needs_the_environment
