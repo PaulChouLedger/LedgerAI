@@ -137,6 +137,19 @@ def test_the_trial_face_has_its_three_pieces_of_glass(tmp_path):
 
 
 @needs_the_environment
+def test_the_show_of_the_looks_draws_the_look_it_has_come_to(tmp_path):
+    # Looks.qml puts another look in place of the first; the glass that is checked is the new look's.
+    shown = {}
+    for number, name in enumerate(["Orb", "Clock", "Dials", "Halo"]):
+        show = look(UI / "scenes" / "Looks.qml", "--picture", tmp_path / "show.png", "--set", f"shown={number}", "--set", "mode=listening")
+        alone = look(UI / "scenes" / f"Look{name}.qml", "--picture", tmp_path / "alone.png", "--set", "mode=listening")
+        assert show.returncode == 0, show.stdout + show.stderr
+        shown[name] = (show.stdout.splitlines()[0], alone.stdout.splitlines()[0])
+    assert all(a == b for a, b in shown.values()), shown
+    assert len({a for a, _ in shown.values()}) > 1, shown
+
+
+@needs_the_environment
 def test_a_property_the_scene_does_not_have_is_refused(tmp_path):
     result = look(UI / "scenes" / "LookOrb.qml", "--picture", tmp_path / "x.png", "--set", "mood=listening")
     assert result.returncode == 1 and "no property 'mood'" in result.stderr

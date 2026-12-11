@@ -33,6 +33,7 @@ import resource
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -87,7 +88,6 @@ def main() -> int:
             print(f"look: the scene has no property {name!r}", file=sys.stderr)
             return 1
         root.setProperty(name, type(root.property(name))(value) if not isinstance(root.property(name), bool) else value == "true")
-    glass = [o for o in root.findChildren(QObject) if o.property("shaderStatus") is not None]
 
     def mean_difference(a_image, b_image, x, y, w, h) -> float:
         total, n = 0, 0
@@ -106,6 +106,8 @@ def main() -> int:
             print("NOT DRAWN: Qt is drawing in software here, which leaves glass out")
             ok = False
         root.setProperty("moving", False)
+        # Looked for now and not when the scene was loaded: a scene may have changed what it shows since.
+        glass = [o for o in root.findChildren(QObject) if o.property("shaderStatus") is not None]
         shown = [g for g in glass if g.property("visible") and g.property("opacity") > 0.5]
         with_glass = view.grabWindow()
         scale = with_glass.width() / max(root.property("width"), 1)
@@ -145,15 +147,27 @@ def main() -> int:
         print(f"saved {a.picture} ({image.width()} x {image.height()})" if saved else f"could not save {a.picture}")
         return saved
 
+    def check():
+        # Qt goes on after an error in something it called, so the error has to end the program here.
+        try:
+            ok, image = the_glass_was_drawn()
+            app.exit(0 if save(image) and ok else 1)
+        except Exception:
+            traceback.print_exc()
+            app.exit(1)
+
+    def gave_up():
+        print("look: the scene did not finish; given up", flush=True)
+        os._exit(2)
+
+    watchdog = threading.Timer((a.run or 0) + 40, gave_up)
+    watchdog.daemon = True
+    watchdog.start()
+
     if a.run is None:
         root.setProperty("moving", False)
         root.setProperty("t", a.at)
-
-        def picture():
-            ok, image = the_glass_was_drawn()
-            app.exit(0 if save(image) and ok else 1)
-
-        QTimer.singleShot(300, picture)
+        QTimer.singleShot(300, check)
         return app.exec()
 
     # Counted on the thread that draws, as each frame goes to the screen.
@@ -194,19 +208,8 @@ def main() -> int:
         view.frameSwapped.disconnect(frame_shown)
         QTimer.singleShot(300, check)
 
-    def check():
-        ok, image = the_glass_was_drawn()
-        app.exit(0 if save(image) and ok else 1)
-
-    def gave_up():
-        print("look: the scene did not finish; given up", flush=True)
-        os._exit(2)
-
     QTimer.singleShot(2000, begin)                       # the first frames compile the shaders
     QTimer.singleShot(int(2000 + a.run * 1000), end)
-    watchdog = threading.Timer(a.run + 40, gave_up)
-    watchdog.daemon = True
-    watchdog.start()
     return app.exec()
 
 
