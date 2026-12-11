@@ -124,7 +124,7 @@ It needs JetPack 6.1 or 6.2 with the JetPack components (CUDA 12.6) and refuses 
 
 **Giving `nvpmodel` the Super file changes the mode's name and nothing else.** `sudo nvpmodel -f /etc/nvpmodel/nvpmodel_p3767_0000_super.conf -m 0` was run on the Orin NX on 11 December, as the user said to; `nvpmodel -q` then says `MAXN_SUPER`. MAXN in the one file and MAXN_SUPER in the other are the same, line for line but the name: both take every limit away, and what is then the most comes from what the board was flashed with. The GPU still offered 918 MHz at the most, and the app's Whisper took 1.71 s for a recording where it had taken 1.69 s. After a restart the board is in MAXN again by name.
 
-**`jetson_clocks` makes Whisper 0.07 s faster and the LLM 6 % faster, and costs 1.6 W at rest.** It holds every core at 1.98 GHz and the GPU at 918 MHz instead of letting them fall back when idle (the GPU to 306 MHz). Measured on the Orin NX outside the app, with the app at rest, eight goes each: the app's Whisper took 1.62 s for a recording of 1.2 s with it and 1.69 s without (every go within 0.03 s of that), and the voice 0.19 s for a second of speech against 0.20 s. The LLM was timed the same way, with the app stopped, two questions five times each at temperature 0: its first token came 0.15 s after the question with it and 0.22 s without, it wrote 10.3 tokens a second against 9.7, and the six tokens of "The largest planet is Jupiter." were done after 0.72 s against 0.89 s. **So the 7B model writes about ten tokens a second on the Orin NX, and a first sentence of thirty tokens takes three seconds**, a quarter of a second less with `jetson_clocks` (worked out from those rates). The board drew 9.0 W at rest with it and 7.4 W without. The setting lasts until the board restarts. **The user decided on 11 December that every board has it from every boot**, so the install script installs `aura-clocks.service`, which runs it after NVIDIA's unit has put the board in its power mode. On the Orin NX, after a restart, the unit had run 11 s after the kernel's start, six seconds before the app's; the cores were held at 1.98 GHz and the GPU at 918 MHz, the board drew 8.8 W at rest, and the boot was complete 26 s after the app's start. Stopping the unit put the clocks back (the GPU's least to 306 MHz) and starting it held them again. **On the Orin Nano it is not installed yet, and nothing has been measured there.** That Whisper takes 1.6 to 1.7 s whatever the clocks, and 1.9 s on the Orin Nano, says its time is not the GPU's speed; where it goes has not been looked at.
+**`jetson_clocks` makes Whisper 0.07 s faster and the LLM 6 % faster, and costs 1.6 W at rest.** It holds every core at 1.98 GHz and the GPU at 918 MHz instead of letting them fall back when idle (the GPU to 306 MHz). Measured on the Orin NX outside the app, with the app at rest, eight goes each: the app's Whisper took 1.62 s for a recording of 1.2 s with it and 1.69 s without (every go within 0.03 s of that), and the voice 0.19 s for a second of speech against 0.20 s. The LLM was timed the same way, with the app stopped, two questions five times each at temperature 0: its first token came 0.15 s after the question with it and 0.22 s without, it wrote 10.3 tokens a second against 9.7, and the six tokens of "The largest planet is Jupiter." were done after 0.72 s against 0.89 s. **So the 7B model writes about ten tokens a second on the Orin NX, and a first sentence of thirty tokens takes three seconds**, a quarter of a second less with `jetson_clocks` (worked out from those rates). The board drew 9.0 W at rest with it and 7.4 W without. The setting lasts until the board restarts. **The user decided on 11 December that every board has it from every boot**, so the install script installs `aura-clocks.service`, which runs it after NVIDIA's unit has put the board in its power mode. On the Orin NX, after a restart, the unit had run 11 s after the kernel's start, six seconds before the app's; the cores were held at 1.98 GHz and the GPU at 918 MHz, the board drew 8.8 W at rest, and the boot was complete 26 s after the app's start. Stopping the unit put the clocks back (the GPU's least to 306 MHz) and starting it held them again. **On the Orin Nano it is not installed yet, and nothing has been measured there.** Whisper takes 1.6 to 1.7 s whatever the clocks, and 1.9 s inside the app on the Orin Nano; where the time goes is under "Audio Pipeline" ("Whisper takes the same time for every recording").
 
 What the Orin NX did on 11 December, in MAXN with the 7B model and the puck's microphone and loudspeaker (`UACDemoV10`). The first start was with no display connected; the panel (Waveshare, 1080 by 1080, with touch) was connected after it:
 
@@ -174,7 +174,7 @@ tests/                  # ops/, aura/, setup/, simulate/, ui/: tests that run on
 | Component | How it runs | Port | Notes |
 |---|---|---|---|
 | LLM (Qwen2.5-7B on the NX; 1.5B if chosen at install) | **In-process** inside `aura.py` via llama.cpp | — | No HTTP endpoint; called directly from Python |
-| Whisper STT (faster-whisper) | **In-process** inside `aura.py` (GPU, int8) | — | No HTTP endpoint |
+| Whisper STT (faster-whisper) | **In-process** inside `aura.py` (GPU, float16) | — | No HTTP endpoint |
 | Document ingest (`rag/ingest.py`) | `aura-ingest.service` (systemd, independent) | — | Looks at `data/input/` every two seconds and keeps the index, `data/embeddings/index.npz`, in step with it |
 | BLE GATT server (`device/ble_server.py`) | On-demand subprocess from watchface AuraConnect page | — | Receives files from Mac AuraConnect app, drops them in `data/input/` for ingest |
 | The voice (Pocket TTS, run by Kyutai's `pocket-tts` program; `speech/voice.py`) | A process of its own, started by `aura.py` at boot and ended with it | a free port, on 127.0.0.1 only | Keeps the voice's model loaded, on the CPU; the speaker asks it for the sound of each sentence |
@@ -445,7 +445,7 @@ XVF3800 USB mic → ALSA capture (alsa_mic.py, read by listener.py)
   → Wake word (wake_word.py; nothing is recorded until it is heard)
   → Silero VAD (speech detection)
   → Advanced spectral filters (ZCR, flatness, centroid, RMS)
-  → WAV bytes → in-process Whisper (faster-whisper, GPU int8)
+  → WAV bytes → in-process Whisper (faster-whisper, GPU float16)
   → Transcript text → in-process LLM (llama.cpp; 7B on the NX, or 1.5B if chosen at install)
   → Streamed sentence tokens → speaker.py
   → Pocket TTS (voice.py; Kyutai's program beside the app, on the CPU) → aplay (ALSA), each sentence played while it is being made
@@ -498,6 +498,27 @@ A recording ends when the speaker has been silent for 0.8 s (`SILENCE_TIMEOUT`).
 | The search for passages | 1.4 s for the first question, 1.9 to 2.9 s for the fifteen that followed another |
 | Until the model has finished its first sentence (31 to 191 characters) | 1.2 to 4.2 s |
 | Until the voice's first sound is played | 0.46 to 1.02 s, 0.64 s in the middle |
+
+**Whisper takes the same time for every recording, because its encoder is always given 30 seconds.** faster-whisper fills every recording up to 30 s with silence, and the encoder (the large model's, which the distilled model keeps whole) then takes 1.49 s of the 1.62 s a transcription takes; the decoder takes 0.09 s. So a one-word answer costs what a long question costs. Measured on the Orin Nano on 11 December with the app stopped, in its 25 W mode (GPU at 918 MHz), on 80 recordings of 40 questions (five macOS voices, played through the puck's loudspeaker into its microphone, each twice) and three of noise:
+
+| How the model is run | A recording took | What was heard |
+|---|---|---|
+| int8, as until then (CTranslate2 runs that as int8_float16 on this GPU) | 1.73 s | 4 of the 40 sentences wrong, the same both times ("insured" as "in shock", "Marta" as "Martin", "jury" as "jewelry", "residents'" as "residence") |
+| int8_float32 | 1.95 s | the same as int8 for all 83 |
+| **float16, as now** | **1.60 s** | the same as int8 for all 83 |
+| float32 | | does not fit in the memory, with the app stopped |
+| float16, the encoder given 28 or 26 s | 1.37 s, 1.36 s | the same for all 83 |
+| float16, 24 s | 1.25 s | the same for all 83 |
+| float16, 22 s | 1.13 s | the room with nothing said is heard as "Thank you." instead of "you", which the listener does not pass on |
+| float16, 20 s | 0.59 s | that, and one more sentence of the 80 wrong ("He wrote Pride and Prejudice." for "Who wrote Pride and Prejudice?") |
+| float16, 15 s; 10 s | 0.46 s; 0.30 s | 16 and 49 of the sentences wrong: most are written twice |
+
+- **float16 is what the app runs since**: `COMPUTE_TYPE` in `aura/speech/whisper_engine.py`. Inside the app it is less of a gain than alone: twelve questions took 1.73 to 1.88 s, 1.78 s in the middle, where four asked just before took 1.88 to 1.89 s. Whisper loads in 2.8 s instead of 4.5 s, the boot is two seconds shorter, and the app holds about 0.2 GB more.
+- **A shorter window for the encoder is the only thing found that makes this model much faster, and it is not done.** 24 s saved a third of a second with nothing heard differently; 20 s saved a second and changed one sentence in 80. It is the user's to decide: the model was trained on 30 s, so a shorter window is not how it is meant to be run, and 22 s is where it began to hear differently. faster-whisper has no setting for it (`chunk_length` cuts the audio there and still fills each piece up to 30 s); it was tried by replacing its `pad_or_trim` for the call. A recording longer than the window is transcribed in pieces.
+- **Holding the GPU's clock at its top changes little**: 1.64 s against 1.68 s for a recording that follows three seconds of rest (the clock was under 900 MHz for 7 % of the transcription).
+- **What this does not show**: the voices are synthetic, and the round played quietly reached Whisper as loud as the other (the microphone evens the level out), so nothing here was hard to hear. The three recordings of noise went straight to Whisper, past the listener's own check for speech; a hum was heard as "Ah." and music as "Thank you." at every precision.
+
+The recordings and the scripts are on the Orin Nano in `~/whisper_try`.
 
 **The search takes 1.4 s on the board for a question, and twice that for one that follows others** (it is then searched for a second time, together with the questions before it). On the Mac a search takes 0.03 s. Until that day nothing had been asked on the board with documents on it, so the time was not known; why it is so long has not been looked at. The embedding model runs on the CPU inside the app, which takes 1.7 of the board's six cores at rest.
 
@@ -702,5 +723,5 @@ Deleting the two files and restarting `aura4.service` makes a new certificate (a
 ## Key Conventions
 
 - **RAG**: one mode. The embedding model runs on the CPU inside the process that uses it (the app to search, the ingest to index), and the search is one numpy matrix product. No search library and no RAG service.
-- **Whisper model**: `MODEL_NAME` at the top of `aura/speech/whisper_engine.py`. **The model is fixed** (`distil-whisper/distil-large-v3.5-ct2`): the user chose it as the one that hears best in his experience, and it is not to be swapped for a smaller one to save time, though it is the largest part of the wait for an answer (about 2 s of 4.4 s on the Orin Nano). What may still be tried is how the same model is run.
+- **Whisper model**: `MODEL_NAME` at the top of `aura/speech/whisper_engine.py`. **The model is fixed** (`distil-whisper/distil-large-v3.5-ct2`): the user chose it as the one that hears best in his experience, and it is not to be swapped for a smaller one to save time, though it is the largest part of the wait for an answer (about 2 s of 4.4 s on the Orin Nano). How the same model is run has been measured ("Whisper takes the same time for every recording" under "Audio Pipeline"): it runs in float16, and the one thing found that would make it much faster, a shorter window for its encoder, is not done and is the user's to decide.
 - **No containers**: Everything runs natively on Jetson via Python virtualenv. No Docker anywhere.
