@@ -57,7 +57,8 @@ Item {
     // For the report page (ReportPage.qml says what each is).
     property string report: ""
     property string words: ""
-    property string qr: ""                   // the picture of the code that adds the bot to a group
+    property string handle: ""               // the Telegram name that goes with a report
+    property string update: ""               // the commit of a pack that is ready, or none
     property string clock: "9:41"
     property string day: "Thursday 10 December"
     signal filesTapped()
@@ -67,8 +68,10 @@ Item {
     signal volumeMoved(int level)            // on the settings
     signal wifiTapped()
     signal reportTapped()
+    signal handleTapped(string handle)
     signal sendTapped()
     signal againTapped()
+    signal updateTapped()
     signal shutDownTapped()
     signal networkTapped(string name)        // on the Wi-Fi page: a network in the list
     signal joinTapped(string password)       // and the password typed for the one that was chosen
@@ -286,15 +289,18 @@ Item {
     SettingsPage {
         visible: opacity > 0.01; opacity: face.page === "settings" ? face.paging : 0
         backdrop: backdrop; volume: face.volume; network: face.network; looking: face.looking; radio: face.radio
+        update: face.update
         onVolumeMoved: (level) => face.volumeMoved(level)
         onWifiTapped: face.wifiTapped()
         onReportTapped: face.reportTapped()
+        onUpdateTapped: face.updateTapped()
         onShutDownTapped: face.shutDownTapped()
         onBackTapped: face.backTapped()
     }
     ReportPage {
         visible: opacity > 0.01; opacity: face.page === "report" ? face.paging : 0
-        backdrop: backdrop; phase: face.report; words: face.words; qr: face.qr; muted: face.muted
+        backdrop: backdrop; phase: face.report; words: face.words; muted: face.muted
+        onHandleTapped: (handle) => face.handleTapped(handle)
         onSendTapped: face.sendTapped()
         onAgainTapped: face.againTapped()
         onBackTapped: face.backTapped()

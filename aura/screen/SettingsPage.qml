@@ -12,15 +12,26 @@ Item {
     property string network: ""              // the Wi-Fi network the device is on
     property bool looking: false             // which one is not known yet
     property bool radio: true                // the Wi-Fi is switched on
+    property string update: ""               // the commit of a pack that is ready, or none
     signal volumeMoved(int level)
     signal wifiTapped()
     signal reportTapped()
+    signal updateTapped()
     signal shutDownTapped()
     signal backTapped()
 
     Type {
         anchors.horizontalCenter: parent.horizontalCenter; y: 180
+        visible: page.update === ""
         text: "Settings"; size: 48; weight: 600
+    }
+    GlassRow {
+        objectName: "update"
+        visible: page.update !== ""
+        anchors.horizontalCenter: parent.horizontalCenter; y: 156
+        width: 440; height: 88
+        backdrop: page.backdrop; icon: "upload"; label: "Update"; detail: page.update
+        onTapped: page.updateTapped()
     }
     Column {
         anchors.horizontalCenter: parent.horizontalCenter; y: 284; spacing: 12

@@ -74,6 +74,9 @@ for dev in /dev/snd/pcmC*c /dev/snd/pcmC*p; do
 done
 sleep 2
 
+# An update that did not finish starting is put back before this one runs.
+"$(dirname "${BASH_SOURCE[0]}")/rollback_update.sh" "$AURA_REPO_DIR"
+
 # Launch Aura
 cd "$AURA_REPO_DIR/aura"
 exec python3 -u aura.py

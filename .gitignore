@@ -66,6 +66,7 @@ data/telegram/
 data/reports/
 data/report_bot.token
 data/report_chat
+data/update_url
 data/tg_feed.jsonl
 
 # The memory service and the website were removed from this branch too. Their

@@ -25,10 +25,11 @@ says what it wants of the app for it (face.asks()).
              "wifi.look"                   the settings or the Wi-Fi page want to know which networks there are,
                                            or she has just started
              "files.look"                  the files page wants to know the documents there are, and how to send one
-             "report.link"                 the report page is open: the QR code, or the group is already known
-             "report.arm"                  the group is known: listen, and what is said is the report
-             "report.cancel"               the report page was closed before it was sent
-             "report.send"   text          the words to send, with the recent log, into the group
+             "report.arm"                  the handle is in: listen, and what is said is the report
+             "report.cancel"               the report page was closed while it was listening
+             "report.send"   text, handle  the words to send, with the handle and the recent log
+             "update.look"                 the settings opened: is a pack ready
+             "update.apply"                Update was tapped
              "wifi.join"     name, password    a network was chosen on the Wi-Fi page, and its password typed
              "wifi.forget"   name          the network the device is on is to be forgotten
              "wifi.switch"   on=bool       the Wi-Fi was switched on or off on its page
@@ -88,8 +89,10 @@ class Screen(QObject):
         self._root.shutDownTapped.connect(lambda: bus.emit("shutdown.begin"))
         self._root.wifiTapped.connect(lambda: self._turn(lambda: self._face.open("wifi")))
         self._root.reportTapped.connect(lambda: self._turn(lambda: self._face.open("report")))
+        self._root.handleTapped.connect(lambda handle: self._turn(lambda: self._face.use_handle(handle)))
         self._root.sendTapped.connect(lambda: self._turn(self._face.send_report))
         self._root.againTapped.connect(lambda: self._turn(self._face.again))
+        self._root.updateTapped.connect(lambda: self._turn(self._face.apply_update))
         self._root.networkTapped.connect(lambda name: self._turn(lambda: self._face.choose(name)))
         self._root.joinTapped.connect(lambda password: self._turn(lambda: self._face.join(password)))
         self._root.forgetTapped.connect(lambda: self._turn(self._face.forget))

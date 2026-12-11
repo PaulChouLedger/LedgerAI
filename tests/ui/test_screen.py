@@ -183,7 +183,7 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "progress": 1.0, "status": "", "seconds": 0, "page": "", "volume": 75,
                                "networks": [], "network": "", "address": "", "radio": True, "looking": False,
                                "choosing": "", "about": "", "joining": "", "refused": "",
-                               "link": "", "password": "", "documents": [], "report": "", "words": "", "qr": "",
+                               "link": "", "password": "", "documents": [], "report": "", "words": "", "handle": "", "update": "",
                                "clock": result["clock"][0], "day": result["clock"][1]}
 
 

@@ -30,15 +30,13 @@ screen.py hands it the events and the taps and sets what it says on the face.
     seconds     while she shuts down: the seconds that are left
     page        the page that is open over the face: "settings", "wifi" (which
                 the settings open), "files", "report" (which the settings
-                open: a QR code, then the user says what went wrong and sends
-                it), or ""
-    report      while that page is open: "scan" (the QR code, until the group
-                is known), "unset" (this device has no reports bot), "failed"
-                (Telegram did not answer), "listening", "ready" (the words are
-                there to be sent), "missed" (nothing was heard), "sent" or
-                "saved"; "" otherwise
-    words       those words, as they were heard
-    qr          the QR code to scan, a picture, while the group is not known yet
+                open: a Telegram handle, then what went wrong, then it is sent), or ""
+    report      while that page is open: "handle" (the Telegram name is being
+                typed), "listening", "ready" (the words are there to be sent),
+                "missed" (nothing was heard), "sent" or "saved"; "" otherwise
+    words       those words, as they were heard, or why a handle was not taken
+    handle      the Telegram name that goes with the report
+    update      the commit of a pack that is ready to be put in place, or ""
     volume      how loud the loudspeaker is set, 0 to 100, for the settings page
     networks    the Wi-Fi networks there are: each its "name", its "bars" (1 to
                 3), whether it is "locked" (it wants a password) and whether
@@ -76,7 +74,11 @@ joined, the documents there are) it says in asks(), for screen.py to put on
 the bus.
 """
 
+import re
 import time
+
+# A Telegram handle: a letter, then letters, digits and underscores, as Telegram spells one.
+HANDLE = re.compile(r"[A-Za-z][A-Za-z0-9_]{4,31}\Z")
 
 # How long the conversation stays on the face after Aura's last word, and
 # how long the user's words stay when nothing is said in answer (a voice
@@ -120,8 +122,8 @@ EVENTS = ("boot.service_up", "boot.complete",
           "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled",
           "sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute",
           "volume.changed", "wifi.networks", "wifi.joined", "wifi.refused", "files.listed",
-          "report.qr", "report.linked", "report.unset", "report.failed",
-          "report.heard", "report.missed", "report.sent", "report.saved")
+          "report.heard", "report.missed", "report.sent", "report.saved",
+          "update.ready", "update.failed")
 
 
 class Face:
@@ -151,7 +153,8 @@ class Face:
         self.documents: list = []
         self.report = ""            # where a report has got to, while its page is open
         self.words = ""             # what was said, for the user to send or say again
-        self.qr = ""                # the picture of the code that adds the bot to a group
+        self.handle = ""            # the Telegram name that goes with it
+        self.update = ""            # the commit of a pack that is ready, or none
         self._asks: list = []       # what the face wants of the app: each (the event, what is said with it)
         self._looks_again_at = 0.0  # when the networks are next asked for, if their list is still shown
         self._offers = False        # she has just started: the Wi-Fi page opens if the device is on no network
@@ -172,7 +175,8 @@ class Face:
                 "address": self.address, "radio": self.radio, "looking": self.looking,
                 "choosing": self.choosing, "about": self.about, "joining": self.joining, "refused": self.refused,
                 "link": self.link, "password": self.password, "documents": self.documents,
-                "report": self.report, "words": self.words, "qr": self.qr}
+                "report": self.report, "words": self.words, "handle": self.handle,
+                "update": self.update[:8]}
 
     def asks(self) -> list:
         """What the face wants of the app since this was last asked: each
@@ -203,7 +207,8 @@ class Face:
         controls while she starts, sleeps or shuts down. The settings say
         which network the device is on, and the Wi-Fi page lists them all,
         so both ask which there are; the files page asks for the documents.
-        The report page asks for its group, and what is said is not a question."""
+        The report page asks for a Telegram handle, and what is said is not a question.
+        The settings also ask whether a pack is ready."""
         if page in PAGES and self.mode not in ("boot", "asleep", "shutdown", "off"):
             self._close()
             self.page = page
@@ -211,10 +216,11 @@ class Face:
             if page == "files":
                 self._look_at_the_files()
             elif page == "report":
-                self.report, self.words, self.qr = "scan", "", ""
-                self._asks.append(("report.link", {}))
+                self.report, self.words = "handle", ""
             else:
                 self._look()
+                if page == "settings":
+                    self._asks.append(("update.look", {}))
 
     def back(self) -> None:
         """The user tapped the control that goes back: from a password, or
@@ -287,12 +293,28 @@ class Face:
         self._asks.append(("files.look", {}))
         self._looks_again_at = self._now() + FILES_LOOK_EVERY_S
 
+    def use_handle(self, text: str) -> None:
+        """The user typed a Telegram handle and tapped Next."""
+        name = text.strip().lstrip("@")
+        if self.page != "report" or self.report != "handle":
+            return
+        if not HANDLE.match(name):
+            self.words = "That is not a Telegram handle."
+            return
+        self.handle = name
+        self._arm_report()
+
     def send_report(self) -> None:
-        """The user tapped Send: the words, as they stand, go with the log."""
-        if self.page == "report" and self.report == "ready" and self.words:
-            self._asks.append(("report.send", {"text": self.words}))
+        """The user tapped Send: the words, as they stand, go with the log and the handle."""
+        if self.page == "report" and self.report == "ready" and self.words and self.handle:
+            self._asks.append(("report.send", {"text": self.words, "handle": self.handle}))
             self.report = "sending"
             self.touched()
+
+    def apply_update(self) -> None:
+        """The user tapped Update. Not while she is listening or speaking."""
+        if self.update and self.mode not in ("listening", "thinking", "speaking"):
+            self._asks.append(("update.apply", {}))
 
     def again(self) -> None:
         """The user wants to say the report again."""
@@ -300,14 +322,14 @@ class Face:
             self._arm_report()
 
     def _arm_report(self) -> None:
-        self.report, self.words, self.qr = "listening", "", ""
+        self.report, self.words = "listening", ""
         self._asks.append(("report.arm", {}))
         self.touched()
 
     def _close(self) -> None:
-        if self.page == "report" and self.report in ("scan", "listening"):
+        if self.page == "report" and self.report == "listening":
             self._asks.append(("report.cancel", {}))
-        self.report = self.words = self.qr = ""
+        self.report = self.words = self.handle = ""
         self.page = self.choosing = self.about = self.refused = ""
         self.looking = False
 
@@ -349,14 +371,10 @@ class Face:
         elif event == "wifi.refused":
             self.joining, self.refused = "", said["why"]
             self.touched()
-        elif event == "report.qr" and self.page == "report" and self.report == "scan":
-            self.qr = said.get("path", "")
-        elif event == "report.linked" and self.page == "report" and self.report == "scan":
-            self._arm_report()
-        elif event == "report.unset" and self.page == "report" and self.report == "scan":
-            self.report = "unset"
-        elif event == "report.failed" and self.page == "report" and self.report == "scan":
-            self.report, self.words = "failed", said.get("why", "")
+        elif event == "update.ready":
+            self.update = said.get("commit", "") or ""
+        elif event == "update.failed":
+            pass
         elif event == "report.heard" and self.page == "report" and self.report == "listening":
             self.words, self.report = said.get("text", ""), "ready"
             self.touched()

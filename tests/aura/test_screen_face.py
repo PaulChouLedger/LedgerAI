@@ -121,7 +121,8 @@ def starting():
 
 
 NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking": False, "choosing": "", "about": "",
-           "joining": "", "refused": "", "link": "", "password": "", "documents": [], "report": "", "words": "", "qr": ""}
+           "joining": "", "refused": "", "link": "", "password": "", "documents": [], "report": "", "words": "",
+           "handle": "", "update": ""}
 AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": "",
            "seconds": 0, "page": "", "volume": 75, **NO_WIFI}
 # The settings, opened before the app has said which networks there are.
@@ -562,7 +563,7 @@ def test_no_page_opens_while_there_are_no_controls_on_the_face(meanwhile):
 # --- The Wi-Fi page --------------------------------------------------------------------
 
 def test_the_settings_ask_which_networks_there_are_and_say_which_one_the_device_is_on(told):
-    assert told.opens().face.asks() == [LOOK] and told.face.asks() == [], "asked once"
+    assert told.opens().face.asks() == [LOOK, ("update.look", {})] and told.face.asks() == [], "asked once"
     shown = told.hears(("Alder Home", 82, True, True), ("AlderGuest", 71, False, False), address="192.168.1.20").face.shows()
     assert (shown["network"], shown["address"], shown["looking"]) == ("Alder Home", "192.168.1.20", False)
     assert told.hears(*STREET).face.shows()["network"] == "", "on none"
@@ -593,7 +594,7 @@ def test_the_list_stands_still_while_the_strengths_change_a_little(told):
 
 def test_while_the_list_is_shown_the_networks_are_asked_for_again_every_ten_seconds(told):
     told.opens().opens("wifi")
-    assert told.face.asks() == [LOOK, LOOK], "by the settings, and by the page"
+    assert told.face.asks() == [LOOK, ("update.look", {}), LOOK], "by the settings, and by the page"
     assert told.wait(WIFI_LOOKS_EVERY_S - 0.5).face.asks() == []
     assert told.wait(0.5).face.asks() == [LOOK]
     told.face.touched()
@@ -694,7 +695,7 @@ def test_back_goes_from_the_password_to_the_list_from_the_list_to_the_settings_a
     told.face.back()
     assert told.wifi == ON_THE_LIST and told.face.asks() == [LOOK], "and the list is brought up to date"
     told.face.back()
-    assert told.page == "settings" and told.face.asks() == [LOOK]
+    assert told.page == "settings" and told.face.asks() == [LOOK, ("update.look", {})]
     told.face.back()
     assert told.page == "" and told.face.asks() == []
 
@@ -1019,16 +1020,15 @@ def test_the_date_as_the_face_shows_it():
 
 # --- A report -----------------------------------------------------------------------------
 
-def test_a_report_shows_a_code_until_the_group_is_known_and_then_listens(told):
+def test_a_report_asks_for_a_handle_and_then_listens(told):
     told.opens("report")
-    assert told.page == "report" and told.face.shows()["report"] == "scan"
-    assert told.face.asks() == [("report.link", {})]
-    told.on("report.qr", path="/tmp/qr.png")
-    assert told.face.shows()["qr"] == "/tmp/qr.png"
+    assert told.page == "report" and told.face.shows()["report"] == "handle"
+    told.face.use_handle("no")
+    assert told.face.shows()["report"] == "handle" and told.face.shows()["words"] == "That is not a Telegram handle."
     told.wake_phrase()
-    assert told.page == "report", "scanning is not cut off by the wake phrase"
-    told.on("report.linked")
-    assert told.face.shows()["report"] == "listening" and told.face.shows()["qr"] == ""
+    assert told.page == "report", "typing a handle is not cut off by the wake phrase"
+    told.face.use_handle("@Elena_Marsh")
+    assert told.face.shows()["report"] == "listening" and told.face.shows()["handle"] == "Elena_Marsh"
     assert told.face.asks() == [("report.arm", {})]
     told.on("transcript.heard", text="She stopped halfway.")
     assert told.face.shows()["heard"] == ""
@@ -1036,17 +1036,9 @@ def test_a_report_shows_a_code_until_the_group_is_known_and_then_listens(told):
     assert (told.face.shows()["report"], told.face.shows()["words"]) == ("ready", "She stopped halfway.")
     told.face.send_report()
     assert told.face.shows()["report"] == "sending"
-    assert told.face.asks() == [("report.send", {"text": "She stopped halfway."})]
+    assert told.face.asks() == [("report.send", {"text": "She stopped halfway.", "handle": "Elena_Marsh"})]
     told.face.send_report()
     assert told.face.asks() == [], "once, until it has been sent"
-
-
-def test_a_report_with_no_bot_or_no_telegram_stays_on_its_page(told):
-    told.opens("report").on("report.unset")
-    assert told.face.shows()["report"] == "unset"
-    told.opens("report").on("report.failed", why="The report bot is already being listened to.")
-    assert told.face.shows()["report"] == "failed"
-    assert told.face.shows()["words"] == "The report bot is already being listened to."
 
 
 def test_a_report_stays_open_until_the_user_leaves_it(told):
@@ -1054,31 +1046,33 @@ def test_a_report_stays_open_until_the_user_leaves_it(told):
 
 
 def test_going_back_while_it_listens_cancels_it_and_returns_to_the_settings(told):
-    told.opens("report").on("report.linked")
+    told.opens("report").face.use_handle("Elena_Marsh")
     told.face.asks()
     told.face.back()
     assert told.page == "settings"
-    assert told.face.asks() == [("report.cancel", {}), LOOK]
+    assert told.face.asks() == [("report.cancel", {}), LOOK, ("update.look", {})]
 
 
-def test_going_back_while_the_code_is_up_stops_the_wait(told):
+def test_going_back_from_the_handle_does_not_listen(told):
     told.opens("report")
     told.face.asks()
     told.face.back()
     assert told.page == "settings"
-    assert told.face.asks() == [("report.cancel", {}), LOOK]
+    assert told.face.asks() == [LOOK, ("update.look", {})]
 
 
 def test_going_back_after_the_words_returns_to_the_settings_without_cancelling(told):
     """The listening is already over: closing the page only leaves the words unsent."""
-    told.opens("report").on("report.linked").on("report.heard", text="She stopped halfway.")
+    told.opens("report").face.use_handle("Elena_Marsh")
+    told.on("report.heard", text="She stopped halfway.")
     told.face.asks()
     told.face.back()
-    assert told.page == "settings" and told.face.asks() == [LOOK]
+    assert told.page == "settings" and told.face.asks() == [LOOK, ("update.look", {})]
 
 
 def test_saying_a_report_again_listens_once_more(told):
-    told.opens("report").on("report.linked").on("report.heard", text="First.")
+    told.opens("report").face.use_handle("Elena_Marsh")
+    told.on("report.heard", text="First.")
     told.face.asks()
     told.face.again()
     assert told.face.shows()["report"] == "listening" and told.face.shows()["words"] == ""
@@ -1086,9 +1080,22 @@ def test_saying_a_report_again_listens_once_more(told):
 
 
 def test_a_report_nothing_was_heard_for_can_be_said_again(told):
-    told.opens("report").on("report.linked").on("report.missed")
+    told.opens("report").face.use_handle("Elena_Marsh")
+    told.on("report.missed")
     assert told.face.shows()["report"] == "missed"
     told.on("report.sent")
     assert told.face.shows()["report"] == "sent"
     told.on("report.saved")
     assert told.face.shows()["report"] == "saved"
+
+
+def test_an_update_is_offered_and_a_tap_asks_for_it_unless_she_is_speaking(told):
+    told.on("update.ready", commit="abcdef1234567890")
+    assert told.face.shows()["update"] == "abcdef12"
+    told.face.apply_update()
+    assert told.face.asks() == [("update.apply", {})]
+    told.on("tts.started").on("tts.sentence", text="One moment.")
+    told.face.apply_update()
+    assert told.face.asks() == []
+    told.on("update.ready", commit="")
+    assert told.face.shows()["update"] == ""
