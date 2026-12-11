@@ -31,9 +31,44 @@ DEVICE = "cuda"
 # converts it at each load and then runs it as int8_float16 on this GPU.
 # int8_float32 took 1.95 s, and float32 does not fit in the board's memory.
 COMPUTE_TYPE = "float16"
+# How many seconds of sound the model's encoder is given. It is the encoder
+# that takes the time: faster-whisper fills every recording up with silence
+# to the 30 s the model was trained on, and the encoder then takes 1.49 s of
+# the 1.62 s a transcription takes, for a word as for a long question. With 24
+# the same 80 recordings and three of noise came out word for word the same,
+# in 1.25 s instead of 1.60. With 22 the room with nothing said became "Thank
+# you." in place of "you", with 20 one sentence in 80 was wrong, and with 15
+# most sentences were written twice. The user chose 24 on 11 December. The
+# listener's longest recording is 15.5 s; a longer one would be transcribed in
+# pieces of this length.
+ENCODER_WINDOW_S = 24
+_WHOLE_WINDOW_S = 30        # what faster-whisper gives the encoder when left alone
 # Whisper is given no prompt. A prompt makes it sure of everything (its
 # no-speech score read 0.00 for a door slam as for a sentence), it can come
 # back as the transcript of a noise, and short answers scored worse with one.
+
+
+def _give_the_encoder(seconds: int) -> bool:
+    """Have faster-whisper fill a recording up to `seconds` instead of 30;
+    False, with the reason in the log, if this faster-whisper cannot be made to.
+
+    It has no setting for this: `chunk_length` cuts the audio at that length
+    and each piece is still filled up to 30 s, by the `pad_or_trim` its
+    transcribe module calls with no length. So that name is given a
+    `pad_or_trim` which fills up to `seconds` (a hundred frames a second)."""
+    import faster_whisper.audio
+    import faster_whisper.transcribe
+    if not hasattr(faster_whisper.transcribe, "pad_or_trim"):
+        print(f"[whisper_engine] This faster-whisper fills a recording another way; "
+              f"the encoder is given {_WHOLE_WINDOW_S} s, not {seconds}")
+        return False
+    whole = faster_whisper.audio.pad_or_trim
+
+    def pad_or_trim(array, length: int = seconds * 100, *, axis: int = -1):
+        return whole(array, length, axis=axis)
+
+    faster_whisper.transcribe.pad_or_trim = pad_or_trim
+    return True
 
 
 class WhisperEngine:
@@ -42,6 +77,7 @@ class WhisperEngine:
     def __init__(self) -> None:
         self._model = None
         self._loaded = False
+        self._window_s = _WHOLE_WINDOW_S        # what the encoder is given; set when the model is loaded
 
     @property
     def loaded(self) -> bool:
@@ -55,7 +91,10 @@ class WhisperEngine:
             from faster_whisper import WhisperModel
 
             hf_cache = os.path.expanduser("~/.cache/huggingface/hub")
-            print(f"[whisper_engine] Loading {MODEL_NAME} ({COMPUTE_TYPE})...")
+            if ENCODER_WINDOW_S != _WHOLE_WINDOW_S and _give_the_encoder(ENCODER_WINDOW_S):
+                self._window_s = ENCODER_WINDOW_S
+            print(f"[whisper_engine] Loading {MODEL_NAME} ({COMPUTE_TYPE}, "
+                  f"the encoder is given {self._window_s} s)...")
             t0 = time.time()
             self._model = WhisperModel(
                 MODEL_NAME,
@@ -100,6 +139,7 @@ class WhisperEngine:
                     condition_on_previous_text=False,
                     no_speech_threshold=0.6,
                     log_prob_threshold=-1.0,
+                    chunk_length=self._window_s,    # a longer recording is cut into pieces of what the encoder is given
                 )
                 segment_list = list(segments)
             except RuntimeError as e:
