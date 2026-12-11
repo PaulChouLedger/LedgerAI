@@ -79,7 +79,7 @@ EVENTS = ("transcript.heard", "transcript.ready", "bargein", "listener.state", "
 def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, aura_speaks=(), muted=(), lost_before=(),
         whisper_says=(), muted_while_whisper_runs=False, emitted=None, events=EVENTS[:2], user_over_aura=(),
         wake_word=None, conversation_until_frame=0, unreadable=(), whole=None, begun=None, whisper_thread=False,
-        whisper_works_until_frame=0):
+        whisper_works_until_frame=0, report_at=None, cancel_at=None):
     """Feed `frames` microphone frames to the listener's loop.
 
     speech       frame numbers that are loud
@@ -102,6 +102,8 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
     whisper_thread  Whisper works on the listener's real thread for it, not on the stand-in
     whisper_works_until_frame  with that thread: Whisper is not done with a recording until the
                  microphone has been read as far as this frame
+    report_at    the frame on which the report page starts listening, with no wake phrase
+    cancel_at    the frame on which that page is closed
     Returns the list of recordings Whisper transcribed, each a list of frame numbers. A recording Whisper
     was begun on early is in it as far as Whisper was given it: up to WHISPER_BEGINS_AFTER_S into the
     silence that ended it. (With `whisper_thread`, what the listener dropped is in the list too.)
@@ -130,6 +132,10 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
             Clock.now += count / 16000
             if number >= frames:
                 listener._stop.set()
+            if number == report_at:
+                listener._arm_report()
+            if number == cancel_at:
+                listener._cancel_report()
             if number in unreadable:
                 raise OSError("No such device")
             samples = np.zeros(count, np.int16)
@@ -257,6 +263,17 @@ def test_a_command_after_a_pause_holds_nothing_from_before_the_wake_phrase(liste
     [recording] = run(listener_module, monkeypatch, frames=300, wake_at={40}, speech=talk_before | command)
     assert min(recording) > 40
     assert command <= set(recording)
+
+
+def test_leaving_the_report_page_listens_for_the_wake_phrase_again(listener_module, monkeypatch):
+    """The report opens a listen with no wake phrase. Closing the page ends it, and what is said after is not answered."""
+    said = []
+    recordings = run(listener_module, monkeypatch, frames=150, speech=frames_between(40, 100),
+                     report_at=5, cancel_at=20, emitted=said, events=("listener.state", "transcript.ready"))
+    states = [state for name, state in said if name == "listener.state"]
+    assert recordings == []
+    assert "listening" in states and states[-1] == "waiting"
+    assert not any(name == "transcript.ready" for name, _state in said)
 
 
 def test_without_the_wake_phrase_nothing_is_recorded(listener_module, monkeypatch):

@@ -473,6 +473,7 @@ class Listener:
         wake_enabled = wake_word is not None
         listening = not wake_enabled       # False while waiting for the wake phrase
         window_ends = 0.0                  # the wake phrase was heard, and what is said until then is recorded
+        report_window = False              # this listen was opened by the report page, not by the wake phrase
         # The last frames heard; a recording starts with them. While the app
         # waits for the wake phrase it holds WAKE_LEAD_FRAMES at most, so a
         # recording reaches no further back than that before the phrase was
@@ -513,13 +514,25 @@ class Listener:
             mono = _voice(data)
 
             # A report needs no wake phrase. The window is the one set when
-            # the page opened; it is not pushed on every frame.
+            # the page opened; it is not pushed on every frame. Closing the
+            # page drops it at once: the time it had left is not kept.
             if self._report and time.time() < self._report_until:
+                report_window = True
                 if not listening:
                     listening = True
                     vad.reset_states()
                     bus.emit("listener.state", state="listening")
                 window_ends = max(window_ends, self._report_until)
+            elif report_window and not self._report:
+                report_window = False
+                listening = False
+                window_ends = 0.0
+                speech_frames = 0
+                recent.clear()
+                vad.reset_states()
+                bus.emit("listener.state", state="waiting")
+                print("[listener] The report page was closed — waiting for the wake phrase")
+                continue
 
             # Waiting for the wake phrase: only the wake word hears the frame.
             if wake_enabled and not listening:
@@ -594,6 +607,10 @@ class Listener:
                     bus.emit("transcript.ready", text=text)
             # A recording that was not answered (a noise, a word cut short)
             # leaves the wake window running: the question may still come.
+            # A report the page was closed on does not.
+            if report_window and not self._report:
+                report_window = False
+                window_ends = 0.0
             still_asked = wake_enabled and time.time() < window_ends
             bus.emit("listener.state", state="listening" if still_asked else "waiting")
             listening = still_asked or not wake_enabled
