@@ -280,19 +280,15 @@ def test_the_app_powers_the_board_off_when_the_count_is_over_and_only_then():
     assert '["sudo", "systemctl", "poweroff"]' in handler
 
 
-def test_the_screen_the_app_shows_today_draws_the_count_and_does_not_keep_it():
-    """dialog/shutdown.py counts the seconds. A second count on the screen
-    would say every second twice and switch the board off without the goodbye."""
-    overlay = (REPO / "aura" / "gui" / "shutdown_overlay.py").read_text()
-    assert set(re.findall(r'bus\.emit\("([a-z.]+)"', overlay)) == {"shutdown.abort"}
-    assert set(re.findall(r'bus\.on\("([a-z.]+)"', overlay)) == {"shutdown.begin", "shutdown.abort"}
-
-
-def test_the_screen_the_app_shows_today_goes_dark_when_she_sleeps_and_a_tap_on_it_wakes_her():
-    """The conversation keeps whether she is asleep; the app has the window follow it."""
+def test_the_screen_draws_the_count_and_her_sleep_and_keeps_neither():
+    """dialog/shutdown.py counts the seconds and the conversation keeps whether she is asleep. A second
+    count on the screen would say every second twice and switch the board off without the goodbye. The
+    screen hears both on the bus, and a tap on it says so there; the app connects nothing by hand."""
+    screen = (REPO / "aura" / "screen" / "screen.py").read_text()
+    assert 'bus.emit("sleep.wake")' in screen and 'bus.emit("shutdown.abort")' in screen
+    assert "shutdown.execute" not in screen and "poweroff" not in screen
+    events = (REPO / "aura" / "screen" / "face.py").read_text()
+    for heard in ("sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute"):
+        assert f'"{heard}"' in events
     app = (REPO / "aura" / "aura.py").read_text()
-    assert 'bus.on("sleep.begin", lambda **_kw: window.enter_sleep())' in app
-    assert 'bus.on("sleep.wake", lambda **_kw: window.exit_sleep())' in app
-    window = (REPO / "aura" / "gui" / "window.py").read_text()
-    assert "def enter_sleep(self)" in window and "def exit_sleep(self)" in window
-    assert re.search(r'if self\._sleeping:\n +bus\.emit\("sleep\.wake"\)', window), "a tap while it is dark"
+    assert "sleep." not in app and "shutdown.tick" not in app

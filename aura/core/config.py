@@ -258,8 +258,8 @@ HOUSEHOLD_SERVICE_ENABLED = False   # dialog/household.py — speaker ID greetin
 # Voice enrollment at boot is off too. With it off the boot loads Whisper and
 # the LLM behind the boot screen and the app starts listening; it does not ask
 # who is there, record a voice, or ask questions while the models load. True brings
-# back the boot conversation: recognising a returning user by voice, enrolling
-# a new one, and the tour after a first enrollment.
+# back the boot conversation: recognising a returning user by voice and
+# enrolling a new one.
 VOICE_ENROLLMENT_ENABLED = False    # boot/orchestrator.py — who is speaking, asked and recorded at boot
 
 # ---------------------------------------------------------------------------

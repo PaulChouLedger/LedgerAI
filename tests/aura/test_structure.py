@@ -6,9 +6,8 @@ are written down here and an import outside them fails.
 
 - core uses none of the others, and everything may use core;
 - rag stands alone: the ingest watcher runs it in its own process, without the app;
-- only gui and aura.py draw on the screen the app shows now (PyQt5);
-- screen is the screen the app will show, drawn with Qt Quick (PySide6). Nothing uses it yet, aura.py
-  included: PyQt5 and PySide6 cannot be loaded into one process;
+- screen is the screen, drawn with Qt Quick (PySide6). It and aura.py, which shows it, are the only code
+  that uses Qt: the other parts say what they do on the bus, and the screen hears them there;
 - aura.py starts the parts and connects them.
 """
 
@@ -28,9 +27,8 @@ MAY_USE = {
     "dialog": {"core", "llm"},
     "device": {"core", "speech", "llm"},            # health reports whether Whisper and the LLM loaded
     "boot": {"core", "speech", "llm", "device"},
-    "gui": {"core", "PyQt5"},
     "screen": {"core", "PySide6"},
-    "aura.py": {"core", "rag", "speech", "llm", "dialog", "device", "boot", "gui", "PyQt5"},
+    "aura.py": {"core", "rag", "speech", "llm", "dialog", "device", "boot", "screen", "PySide6"},
 }
 PACKAGES = sorted(path.name for path in AURA.iterdir() if (path / "__init__.py").exists())
 
@@ -70,7 +68,7 @@ def test_the_scan_sees_each_way_of_importing(tmp_path, monkeypatch):
     monkeypatch.setattr("test_structure.REPO", tmp_path)
     (tmp_path / "speech").mkdir()
     (tmp_path / "speech" / "listener.py").write_text(
-        "import gui.window\n"
+        "import screen.screen\n"
         "from core.bus import bus\n"
         "from speech.wake_word import WakeWord\n"
         "from . import alsa_mic\n"
@@ -79,5 +77,5 @@ def test_the_scan_sees_each_way_of_importing(tmp_path, monkeypatch):
         "    from PySide6.QtQuick import QQuickView\n"
         "    import numpy\n"
     )
-    assert uses("speech") == {"gui": "speech/listener.py", "core": "speech/listener.py", "PyQt5": "speech/listener.py",
+    assert uses("speech") == {"screen": "speech/listener.py", "core": "speech/listener.py", "PyQt5": "speech/listener.py",
                               "PySide6": "speech/listener.py"}

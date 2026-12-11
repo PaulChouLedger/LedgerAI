@@ -112,7 +112,6 @@ class Boot:
         for hardware in ("_set_system_volume", "_stop_music", "_duck_music", "_unduck_music", "_alsa_set_vol"):
             monkeypatch.setattr(orchestrator, hardware, lambda *args, **kwargs: None)
         monkeypatch.setattr(orchestrator, "_start_music", lambda: setattr(orchestrator, "_music_proc", Music()))
-        monkeypatch.setattr(orchestrator, "tour_wavs_ready", lambda: True)
         for conversation in ("_boot_returning_user", "_boot_first_time"):
             monkeypatch.setattr(orchestrator, conversation,
                                 lambda enrollment, name=conversation: self.conversations.append(name))
@@ -173,7 +172,7 @@ def test_with_it_off_the_intro_line_and_the_welcome_are_still_there(boot):
     assert off.run()
     assert "play_prompt" in off.mic.calls, "the intro line is spoken during the boot screen"
     assert off.orchestrator._welcome_wav == "/x/welcome_guest.wav"
-    assert off.orchestrator._enrolled_this_boot is False, "so the app plays no tour"
+    assert off.orchestrator._enrolled_this_boot is False, "so the welcome is the one for someone she knows or a guest"
 
 
 def test_with_it_off_no_questions_are_asked_while_the_models_load(boot):

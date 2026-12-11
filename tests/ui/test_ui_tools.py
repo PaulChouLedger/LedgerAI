@@ -100,13 +100,18 @@ def test_nothing_of_apples_is_in_the_kit():
     assert [p.name for p in (SCREEN / "AuraKit" / "fonts").glob("*.ttf")] == ["InterVariable.ttf"]
 
 
-def test_the_app_does_not_show_this_screen_yet():
-    """The app's screen is still aura/gui, in PyQt5, and PyQt5 and PySide6 cannot be loaded into one
-    process: until aura.py changes over, nothing of the app but aura/screen may load PySide6."""
+def test_the_app_shows_this_screen_and_no_other():
+    """aura.py shows it, and is the only code outside aura/screen that loads Qt. The screen before it was
+    drawn with PyQt5, which cannot be loaded into a process beside PySide6."""
     for path in (REPO / "aura").rglob("*.py"):
-        if SCREEN not in path.parents:
-            source = path.read_text(errors="replace")
+        source = path.read_text(errors="replace")
+        assert "PyQt5" not in source, path.relative_to(REPO)
+        if SCREEN not in path.parents and path.name != "aura.py":
             assert "PySide6" not in source and not re.search(r"^\s*(from|import) screen\b", source, re.M), path.relative_to(REPO)
+    app = (REPO / "aura" / "aura.py").read_text()
+    assert "from screen.screen import Screen" in app and "screen = Screen(logs=True)" in app
+    assert app.index("from screen.screen import Screen") < app.index("from PySide6"), "it sets what the driver needs before Qt is loaded"
+    assert not (REPO / "aura" / "gui").exists()
 
 
 def test_the_tool_and_the_board_get_one_version_of_qt():

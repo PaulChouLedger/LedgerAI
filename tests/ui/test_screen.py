@@ -11,6 +11,7 @@ not how smoothly the face is drawn. The simulation measures that (tools/simulate
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -121,6 +122,45 @@ THE_APP_DOES = [
 def run(aura: Path, picture: Path, events=THE_APP_DOES, script=RUN):
     return subprocess.run([str(PYTHON), "-B", "-c", script, str(aura), json.dumps(events), str(picture)],
                           capture_output=True, text=True, timeout=120, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+
+
+LOGS = r'''
+import json, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QGuiApplication
+from core.bus import bus
+from screen.screen import Screen
+
+app = QGuiApplication([])
+shown = Screen(side=540, logs=json.loads(sys.argv[2]))
+def the_app():
+    time.sleep(1.0)
+    bus.emit("boot.complete")
+    for event in ("tts.started", "tts.finished"):
+        time.sleep(0.5)
+        bus.emit(event)
+    time.sleep(0.3)
+    QTimer.singleShot(0, app, app.quit)
+threading.Thread(target=the_app, daemon=True).start()
+app.exec()
+'''
+
+
+def test_the_log_says_how_smoothly_the_face_was_drawn_when_it_is_asked_to(tmp_path):
+    """On the board nothing else can say it: the face is drawn in the app's process, beside the models."""
+    ran = run(REPO / "aura", tmp_path / "face.png", events=True, script=LOGS)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    said = [re.fullmatch(r"\[screen\] (.+) the face was drawn (\d+) times in ([\d.]+) s \((\d+) a second\); "
+                         r"the longest wait between two was ([\d.]+) s", line) for line in ran.stdout.splitlines()]
+    assert all(said) and [line.group(1) for line in said] == ["While she started", "Up to the end of what she said"]
+    started, answered = said
+    assert 0.9 <= float(started.group(3)) <= 2.5 and 0.9 <= float(answered.group(3)) <= 2.5, "each from the one before"
+    for line in said:           # the seconds are written to a tenth, the rate is of the seconds as they were
+        frames, seconds, rate = int(line.group(2)), float(line.group(3)), int(line.group(4))
+        assert frames > 0 and frames / (seconds + 0.06) - 1 <= rate <= frames / (seconds - 0.06) + 1, line.group(0)
+    quiet = run(REPO / "aura", tmp_path / "face.png", events=False, script=LOGS)
+    assert quiet.returncode == 0 and quiet.stdout == "", "the tools that count for themselves are left their count"
 
 
 @pytest.fixture(scope="module")

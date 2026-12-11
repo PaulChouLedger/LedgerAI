@@ -1,6 +1,6 @@
 """The MVP keeps household engagement switched off.
 
-aura.py needs PyQt5 and the Jetson audio stack, so it cannot be imported on a
+aura.py needs the Jetson audio stack, so it cannot be imported on a
 development machine. These tests read the source instead: the service must be
 constructed only under its switch in core/config.py, and the switch must be
 False. They fail if a merge from upstream starts it unconditionally again,

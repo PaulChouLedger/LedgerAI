@@ -331,7 +331,7 @@ def test_the_volume_stand_in_runs_where_nothing_is_kept(tmp_path):
 
 
 def test_the_app_runs_amixer_only_the_way_the_stand_in_knows():
-    commands = [node for path in (REPO / "aura").rglob("*.py") if "gui" not in path.parts
+    commands = [node for path in (REPO / "aura").rglob("*.py")
                 for node in ast.walk(ast.parse(path.read_text()))
                 if isinstance(node, ast.List) and node.elts
                 and (isinstance(node.elts[0], ast.Constant) and node.elts[0].value == "amixer"       # by its name

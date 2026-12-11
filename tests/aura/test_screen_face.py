@@ -139,13 +139,13 @@ def test_at_first_she_is_starting_and_the_ring_is_empty(starting):
 
 
 def test_the_ring_runs_at_the_pace_of_a_usual_start_and_waits_short_of_what_is_not_loaded(starting):
-    assert starting.wait(2.1).ring == (round(2.1 / BOOT_USUALLY_S, 4), "Starting")
-    assert starting.wait(2.1).ring == (round(4.2 / BOOT_USUALLY_S, 4), "Starting")
+    assert starting.wait(1.2).ring == (round(1.2 / BOOT_USUALLY_S, 4), "Starting")
+    assert starting.wait(1.2).ring == (round(2.4 / BOOT_USUALLY_S, 4), "Starting")
     # The voice is late: the ring stands just short of its mark for as long as it takes.
     assert starting.wait(60).ring == (0.12, "Starting")
     assert starting.wait(600).ring == (0.12, "Starting")
     assert starting.later(30).loaded("voice").ring == (0.14, "Getting ready to listen")
-    assert starting.wait(4.2).ring == (0.24, "Getting ready to listen"), "and runs on from the mark, at the pace it had"
+    assert starting.wait(2.4).ring == (round(0.14 + 2.4 / BOOT_USUALLY_S, 4), "Getting ready to listen"), "and runs on from the mark, at the pace it had"
 
 
 def test_what_is_loaded_early_takes_the_ring_straight_to_its_mark(starting):

@@ -696,41 +696,9 @@ class BootOrchestrator:
     # TTS warmup (parallel with service polling)
     # ------------------------------------------------------------------
 
-    # Pre-recorded tour WAVs (generated once, reused every boot)
-    # Each tuple: (text, style, name_to_highlight_or_None)
-    # The highlighted pages follow the dial clockwise from the top:
-    #   Topics Center → Education → Settings → Mute
-    # Line i is spoken from assets/boot_prompts/tour/tour_<i>.wav, so a
-    # change here needs the recordings redone (tools/regenerate_all_wavs.py).
-    TOUR_LINES = [
-        ("Let me give you a quick tour of your Aura.", "energy", None),
-        ("This is Topics Center. Browse and pin different tools to your dial.", "neutral", "Topics Center"),
-        ("This is Education. Tap it for interactive lessons and learning tools.", "neutral", "Education"),
-        ("This is Settings, where you adjust your voice, language model, and preferences.", "technical", "Settings"),
-        ("This is the Mute button. It toggles the microphone, and also stops me mid-sentence.", "soft", "Mute"),
-        ("You also have Aura Concierge. You can pin it to your dial from Topics Center.", "warm", None),
-        ("You can talk to me anytime. Just say what is on your mind, and I will do my best to help.", "playful", None),
-    ]
-    TOUR_DIR = BOOT_MUSIC_PATH.parent / "boot_prompts" / "tour"
-
-    @classmethod
-    def tour_wav_path(cls, idx: int) -> str:
-        return str(cls.TOUR_DIR / f"tour_{idx}.wav")
-
-    @classmethod
-    def tour_wavs_ready(cls) -> bool:
-        """True if every pre-recorded tour WAV exists."""
-        return all(
-            os.path.isfile(cls.tour_wav_path(i))
-            for i in range(len(cls.TOUR_LINES))
-        )
-
     def _warmup_tts(self) -> None:
-        """Wait for the voice and generate tour WAVs if missing.
-
-        Runs on a background thread. Tour WAVs are permanent static assets —
-        generated exactly once on first-ever boot, then reused forever.
-        """
+        """Wait for the voice's program to have started. Runs on a
+        background thread."""
         try:
             import speech.speaker as _spk
 
@@ -740,21 +708,6 @@ class BootOrchestrator:
             if not _spk.voice.is_running():
                 raise RuntimeError("the voice did not start; the [speaker] line above says why")
             print("[boot] TTS warmup: the voice is ready")
-
-            # Tour WAVs are permanent static assets — generate ONCE, reuse forever
-            if self.tour_wavs_ready():
-                print("[boot] Tour WAVs already exist — skipping synthesis")
-            else:
-                self.TOUR_DIR.mkdir(parents=True, exist_ok=True)
-                print(f"[boot] Generating {len(self.TOUR_LINES)} tour WAVs...")
-                for i, line in enumerate(self.TOUR_LINES):
-                    text, style = line[0], line[1]
-                    out = self.tour_wav_path(i)
-                    ms = _spk._synth_to_file(text, style, out)
-                    print(f"[boot] Tour WAV {i+1}/{len(self.TOUR_LINES)}: {ms:.0f}ms → \"{text[:40]}\"")
-                print("[boot] Tour WAVs generated")
-
-            print(f"[boot] TTS warmup complete")
         except Exception as e:
             import traceback
             print(f"[boot] TTS warmup failed (non-fatal): {e}")

@@ -28,16 +28,15 @@ data/ is not touched.
 The times are this machine's, not the board's. They show which stage the time
 goes to and whether a change made one faster or slower.
 
-With --screen the app's new screen (aura/screen, the watch face drawn by the
-GPU) is shown in a window, in this process as it would be in the app's, and
-hears the app as it will on the board. The report then says how smoothly it
+With --screen the app's screen (aura/screen, the watch face drawn by the
+GPU) is shown in a window, in this process as it is in the app's, and
+hears the app as it does on the board. The report then says how smoothly it
 was drawn while the models loaded and during each question (report.json has
 the time of every wait of over 50 ms between two frames), and pictures of it
 are kept: N_screen_1_listening.png, _2_thinking, _3_speaking and _4_after,
 two of the start, 0_screen_1_starting.png and 0_screen_2_started.png, and one
 of each thing a command does to it (_5_asleep, _6_woken, _7_shutting_down,
 _8_called_off, _9_off).
-It is not the screen the app shows today (aura/gui).
 
 questions.json is a list. Each entry is one thing the microphone hears:
 

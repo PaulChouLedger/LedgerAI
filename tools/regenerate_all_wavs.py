@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerate ALL pre-synthesized WAVs in the app's voice.
 
-Boot prompts, the boot's questions and responses, greetings and tour lines:
+Boot prompts, the boot's questions and responses, and greetings:
 what the boot's conversation with a new user plays (VOICE_ENROLLMENT_ENABLED,
 which is off). Each is made as the app says a sentence (speech/speaker.py),
 so it sounds as her answers do. The recordings in git were made with the
@@ -11,7 +11,6 @@ Run on the board or on a machine set up for the simulation, from the repo
 folder, with the environment's Python: python3 tools/regenerate_all_wavs.py
 """
 
-import ast
 import sys
 from pathlib import Path
 
@@ -87,22 +86,6 @@ BOOT_PROMPTS = {
     "waiting_filler": "Still loading a few things. Won't be much longer.",
 }
 
-# ---------------------------------------------------------------------------
-# Tour lines: the texts in TOUR_LINES of aura/boot/orchestrator.py, which
-# plays recording i for line i. Read from the source, so there is one list.
-# ---------------------------------------------------------------------------
-def tour_lines() -> list[str]:
-    source = (ROOT / "aura" / "boot" / "orchestrator.py").read_text()
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Assign) and any(
-                isinstance(target, ast.Name) and target.id == "TOUR_LINES" for target in node.targets):
-            return [line[0] for line in ast.literal_eval(node.value)]
-    raise SystemExit("TOUR_LINES not found in aura/boot/orchestrator.py")
-
-
-TOUR_LINES = tour_lines()
-
-
 def synthesize(text: str, out_path: Path):
     """Write `text` as the app says it: the app's voice, at the app's loudness."""
     try:
@@ -116,10 +99,8 @@ def synthesize(text: str, out_path: Path):
 def main():
     filler_dir = BOOT_DIR / "fillers"
     response_dir = BOOT_DIR / "filler_responses"
-    tour_dir = BOOT_DIR / "tour"
     filler_dir.mkdir(parents=True, exist_ok=True)
     response_dir.mkdir(parents=True, exist_ok=True)
-    tour_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"Voice: {VOICE_FILE.name}")
     print()
@@ -154,14 +135,6 @@ def main():
     print(f"--- {len(BOOT_PROMPTS)} boot prompts ---")
     for name, text in BOOT_PROMPTS.items():
         out = BOOT_DIR / f"{name}.wav"
-        synthesize(text, out)
-        total += 1
-    print(f"  done ({total})")
-
-    # Tour
-    print(f"--- {len(TOUR_LINES)} tour lines ---")
-    for i, text in enumerate(TOUR_LINES):
-        out = tour_dir / f"tour_{i}.wav"
         synthesize(text, out)
         total += 1
     print(f"  done ({total})")

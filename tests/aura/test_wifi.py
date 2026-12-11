@@ -418,7 +418,9 @@ def test_a_wifi_that_will_not_be_switched_is_said_to_be_as_it_is_and_the_log_say
 
 def test_the_app_has_the_wifi_and_the_board_lets_it_ask_networkmanager():
     aura = (REPO / "aura" / "aura.py").read_text()
-    assert "from device.wifi import Wifi" in aura and "\n        Wifi()" in aura
+    assert "from device.wifi import Wifi" in aura and "\n    Wifi()\n" in aura
+    assert aura.index("\n    Wifi()\n") < aura.index("BootOrchestrator()"), \
+        "the face asks which networks there are the moment she has started"
     # The install gives the app's account leave for everything of NetworkManager's (tests/setup/ holds the rule).
     install = (REPO / "setup" / "install_board.sh").read_text()
     assert 'POLKIT_ACTIONS="org.freedesktop.NetworkManager.*"' in install

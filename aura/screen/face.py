@@ -100,10 +100,12 @@ THREE_BARS, TWO_BARS = 67, 34
 # So where the ring stands still is what it is waiting for, and it closes
 # when the app says she has started ("boot.complete").
 #
-# The marks are where each came on the Orin Nano with the 1.5B model, in two
-# starts of 39 and 45 s: the voice after 6 s, Whisper after 19 and 21 s, the
-# LLM after 36 and 42 s.
-BOOT_USUALLY_S = 42.0
+# The marks are where each came on the Orin Nano with the 1.5B model while
+# the screen before this one was drawn, in two starts of 39 and 45 s: the
+# voice after 6 s, Whisper after 19 and 21 s, the LLM after 36 and 42 s.
+# With this screen a start takes 24 s there (two starts: Whisper after 10 s,
+# the LLM after 22 s), which is the pace; the marks are still close.
+BOOT_USUALLY_S = 24.0
 BOOT_MARKS = (          # its name in "boot.service_up", how far round the ring it is, the words until it is loaded
     ("voice", 0.14, "Starting"),
     ("whisper", 0.50, "Getting ready to listen"),

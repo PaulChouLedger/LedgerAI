@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-Aura 2.0 -- Master entry point.
+Aura -- the app's entry point. It starts the parts and connects them.
 
-Boot-first startup: shows Falcon animation while models load,
-optionally enrolls the user's voice, then crossfades to the normal GUI.
+The screen comes first (screen/: it draws her start while the models load),
+then the boot (boot/orchestrator.py), which loads the models. When the boot
+is complete the voice pipeline is started and she says her welcome.
 
     cd aura && python3 aura.py
 """
@@ -21,7 +22,7 @@ warnings.filterwarnings("ignore", message=".*pkg_resources is deprecated.*")
 warnings.filterwarnings("ignore", message=".*LoRACompatibleLinear.*")
 warnings.filterwarnings("ignore", category=FutureWarning, module="diffusers")
 
-# Ensure package imports resolve from v8/
+# Ensure package imports resolve from this folder
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # Qt needs a display. The systemd unit and the boot script set one; this is
@@ -40,59 +41,49 @@ def main() -> int:
     # 1. Load persisted settings
     state.load()
     print("[aura] settings loaded")
-    print(f"[aura] dock: {state.dock}")
 
-    # 2. Qt application (create early so window can render during boot)
-    from PyQt5.QtWidgets import QApplication
-    from PyQt5.QtCore import Qt
+    # 2. The screen, from the start: it shows how far the boot has come.
+    #    It hears what the parts do on the bus; nothing here tells it.
+    from screen.screen import Screen        # before Qt is loaded: it sets what the board's driver needs
+    from PySide6.QtCore import QMetaObject, Qt
+    from PySide6.QtGui import QGuiApplication
 
-    QApplication.setAttribute(Qt.AA_SynthesizeMouseForUnhandledTouchEvents, True)
-    QApplication.setAttribute(Qt.AA_SynthesizeTouchForUnhandledMouseEvents, True)
-    app = QApplication(sys.argv)
-    memlog.delta("PyQt5 app created")
+    app = QGuiApplication(sys.argv[:1])
+    screen = Screen(logs=True)      # the log says how smoothly it was drawn
+    memlog.delta("screen shown")
 
-    # 3. GUI window in boot mode (falcon animation)
-    from gui.window import AuraWindow
-    window = AuraWindow(boot_mode=True)
-    window.show()
-    memlog.delta("GUI window shown")
+    # What the screen asks for the moment the boot is complete (whether
+    # there is a network) is answered from before then.
+    from device.wifi import Wifi
+    Wifi()
 
     # The loudspeaker is kept awake from before the boot's first sound.
     from speech.loudspeaker import loudspeaker
     loudspeaker.keep_awake()
 
-    # 4. Start boot orchestrator (runs on daemon thread)
+    # 3. Start boot orchestrator (runs on daemon thread)
     from boot.orchestrator import BootOrchestrator
     orchestrator = BootOrchestrator()
     orchestrator.start()
 
-    # 5. When boot completes: discover complications, start voice pipeline,
-    #    transition GUI to normal mode.
-    #    Closures capture `window`, `app` etc.
+    # 4. When boot completes: start the voice pipeline and what goes with it.
     _voice_started = threading.Event()
 
     def _on_boot_complete(**_kw):
-        """Fires on the orchestrator thread — kick work back to main."""
+        """Fires on the orchestrator thread."""
         print("[aura] boot.complete received — starting normal mode")
         memlog.delta("boot.complete received")
-
-        # Discover & register all complications
-        from gui.complications import registry
-        registry.load()
-        print(f"[aura] complications: {[c.name for c in registry.get_all()]}")
 
         # Voice pipeline
         from speech.listener import Listener
         from speech.speaker import Speaker
         from speech.volume import Volume
-        from device.wifi import Wifi
         from llm.client import LLMClient
 
         llm_client = LLMClient()
         listener = Listener()
         speaker = Speaker()
         Volume()        # the loudspeaker at the level the settings keep
-        Wifi()          # the networks, for the screen's Wi-Fi page
         from device.report import Reporter
         Reporter().start()     # a spoken report, sent on the bot the puck already has
 
@@ -101,16 +92,6 @@ def main() -> int:
         from dialog.shutdown import Shutdown
         Conversation(speaker, llm_client)
         Shutdown(speaker)
-
-        # Wire: speaking state → GUI
-        bus.on("tts.started", lambda **_kw2: (setattr(window, "speaking", True), setattr(window, "thinking", False)))
-        bus.on("tts.finished", lambda **_kw2: setattr(window, "speaking", False))
-        bus.on("tts.amplitude", lambda level=0.0, **_kw2: setattr(window, "audio_amplitude", level))
-
-        # Wire: listening + thinking states → GUI
-        bus.on("listener.vad", lambda active=False, **kw: setattr(window, "listening", active))
-        bus.on("llm.started", lambda **_kw2: setattr(window, "thinking", True))
-        bus.on("llm.finished", lambda **_kw2: setattr(window, "thinking", False))
 
         # Start voice threads
         speaker.start()
@@ -135,8 +116,8 @@ def main() -> int:
         print(f"[aura] household service: {'on' if config.HOUSEHOLD_SERVICE_ENABLED else 'off'}")
 
         # Start the upload page (HTTPS :8080, password → data/input/ → the
-        # ingest). It also shows what the ingest made of each document, and
-        # takes the user's name.
+        # ingest). It also shows what the ingest made of each document, takes
+        # the user's name, and tells the screen's files page what it shows.
         # The voice app runs without it, so a failure here is reported and
         # start-up carries on.
         try:
@@ -146,32 +127,19 @@ def main() -> int:
         except Exception as exc:
             print(f"[aura] upload page NOT started: {exc}")
 
-        # Start system monitor (hardware metrics → bus events for GUI)
-        from device.system_monitor import SystemMonitor
-        sysmon = SystemMonitor()
-        sysmon.start()
-
-        # Auto-start BLE so AuraConnect can discover puck without manual tap
-        try:
-            from gui.auraconnect_page import start_ble
-            start_ble()
-            print("[aura] BLE auto-started (AuraConnect discoverable)")
-        except Exception as exc:
-            print(f"[aura] BLE auto-start failed: {exc}")
+        # The Bluetooth server, so the AuraConnect app on a Mac finds the puck
+        from device import bluetooth
+        bluetooth.start()
 
         # Store references for shutdown
         _on_boot_complete._listener = listener
         _on_boot_complete._speaker = speaker
-        _on_boot_complete._sysmon = sysmon
         _voice_started.set()
 
-        # Begin GUI crossfade from boot → normal
-        window.transition_to_normal()
-
-        # Welcome greeting + optional tour for first-time users
+        # Welcome greeting
         is_first = orchestrator._enrolled_this_boot
 
-        # 1. Play pre-synthesized welcome (rendered during boot, zero delay)
+        # Play pre-synthesized welcome (rendered during boot, zero delay)
         welcome_wav = orchestrator._welcome_wav
         if welcome_wav and os.path.isfile(welcome_wav):
             print(f"[aura] Playing pre-synthesized welcome: {welcome_wav}")
@@ -206,37 +174,10 @@ def main() -> int:
                 _synth_to_file(welcome_text, "warm", welcome_wav)
                 speaker.enqueue_wav(welcome_wav)
 
-        # 2. Tour of complications — only on first boot
-        #    Each tour line can highlight a specific complication on the dial
-        if is_first:
-            def _play_tour():
-                """Play tour WAVs with complication highlights (runs on speaker thread)."""
-                import time as _time
-                for i, line in enumerate(BootOrchestrator.TOUR_LINES):
-                    highlight = line[2] if len(line) > 2 else None
-                    # Highlight the complication being described
-                    bus.emit("tour.highlight", comp_name=highlight)
-                    if BootOrchestrator.tour_wavs_ready():
-                        speaker.enqueue_wav(BootOrchestrator.tour_wav_path(i))
-                    else:
-                        speaker.enqueue(line[0])
-                    # Wait for the WAV to start playing
-                    _time.sleep(0.5)
-                    # Wait until it has been said
-                    while speaker.is_playing():
-                        _time.sleep(0.2)
-                    _time.sleep(0.6)  # brief pause between tour steps
-                # Clear highlight after tour
-                bus.emit("tour.highlight", comp_name=None)
-
-            print("[aura] Starting complication tour (first boot)")
-            threading.Thread(target=_play_tour, daemon=True, name="tour").start()
-        else:
-            print("[aura] Returning user — skipping tour")
-
     bus.once("boot.complete", _on_boot_complete)
 
-    # 6. Graceful shutdown
+    # 5. Graceful shutdown. It may be asked for from any thread; Qt is told
+    #    to end on its own.
     def _quit(*_):
         if _voice_started.is_set():
             if hasattr(_on_boot_complete, "_household"):
@@ -246,12 +187,12 @@ def main() -> int:
             if hasattr(_on_boot_complete, "_speaker"):
                 _on_boot_complete._speaker.stop()
         state.request_shutdown()
-        app.quit()
+        QMetaObject.invokeMethod(app, "quit", Qt.ConnectionType.QueuedConnection)
 
     signal.signal(signal.SIGINT,  _quit)
     signal.signal(signal.SIGTERM, _quit)
 
-    # 7. Told to shut down, and the seconds for calling it off are over
+    # 6. Told to shut down, and the seconds for calling it off are over
     #    (dialog/shutdown.py counts them and says what is said)
     def _on_shutdown_execute(**_kw):
         print("[aura] Powering off")
@@ -261,13 +202,9 @@ def main() -> int:
 
     bus.on("shutdown.execute", _on_shutdown_execute)
 
-    # 8. Asleep (dialog/conversation.py keeps whether she is): the screen
-    #    is dark, the microphone listens on
-    bus.on("sleep.begin", lambda **_kw: window.enter_sleep())
-    bus.on("sleep.wake", lambda **_kw: window.exit_sleep())
-
     print("[aura] boot mode active — waiting for services")
-    rc = app.exec_()
+    rc = app.exec()
+    screen.close()
     memlog("shutdown")
     memlog.summary()
     return rc

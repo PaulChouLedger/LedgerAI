@@ -5,6 +5,11 @@ kept in step with the app.
     screen = Screen()           # the whole display; Screen(side=540) is a window of that size
     app.exec()
 
+Screen(logs=True) says in the log how smoothly the face was drawn while she
+started, and up to the end of each thing she says:
+
+    [screen] While she started the face was drawn 1391 times in 23.3 s (60 a second); the longest wait between two was 0.04 s
+
 The app's parts say what they do on the bus, each from its own thread. The
 screen hears them there, carries each over to Qt's thread, has face.py work
 out what the face shows now, and sets that on the face. A tap goes the
@@ -53,13 +58,16 @@ from screen.face import EVENTS, Face, clock, day
 HERE = Path(__file__).resolve().parent
 SIDE = 1080                 # the face is drawn for the round panel: 1080 by 1080
 CLOCK_MS = 250              # how often the time and the conversation's stay are looked at
+# With logs=True: after which events the log says how the face was drawn up to then, and in what words.
+SAYS_HOW_IT_WAS_DRAWN = {"boot.complete": "While she started", "tts.finished": "Up to the end of what she said"}
 
 
 class Screen(QObject):
     _heard = Signal(str, dict)      # an event of the bus, on its way to Qt's thread
 
-    def __init__(self, side: int = 0):
+    def __init__(self, side: int = 0, logs: bool = False):
         super().__init__()
+        self._logs = logs
         self._face = Face(volume=state.volume)
         self._shown: dict = {}
         self._counted_from = time.monotonic()
@@ -104,11 +112,17 @@ class Screen(QObject):
             self.view.resize(side, side)
             self.view.show()
         else:
+            self.view.setCursor(Qt.CursorShape.BlankCursor)     # a finger has no pointer
             self.view.showFullScreen()
 
     def _on_event(self, event: str, said: dict) -> None:
         self._face.on(event, **said)
         self._show()
+        if self._logs and event in SAYS_HOW_IT_WAS_DRAWN:
+            drawn = self.drawn()
+            print(f"[screen] {SAYS_HOW_IT_WAS_DRAWN[event]} the face was drawn {drawn['frames']} times in "
+                  f"{drawn['seconds']:.1f} s ({drawn['frames'] / max(drawn['seconds'], 0.001):.0f} a second); "
+                  f"the longest wait between two was {drawn['longest_wait_ms'] / 1000:.2f} s", flush=True)
 
     def _tapped(self) -> None:
         """A tap anywhere on the face. It means something while the face is

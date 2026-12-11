@@ -34,7 +34,6 @@ from pathlib import Path
 # install script gets it from. A test compares this with the imports in the
 # code, so a new import has to be added here and to the install lists.
 REQUIRED_IMPORTS = {
-    "PyQt5.QtWidgets": "apt: python3-pyqt5",
     "PySide6.QtQuick": "pip: PySide6-Essentials",
     "numpy": "pip: numpy",
     "scipy": "pip: scipy",

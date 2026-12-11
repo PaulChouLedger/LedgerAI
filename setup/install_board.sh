@@ -143,7 +143,6 @@ VOICE_TOKENIZER_SHA256="f498428e1eafee50492f7be13dc9bfafcfc12e508cd0eb1b01c92ecd
 # System packages (Ubuntu names).
 APT_PACKAGES="
     python3-venv python3-pip python3-dev build-essential cmake pkg-config git curl
-    python3-pyqt5
     libsndfile1 libasound2-dev alsa-utils pulseaudio-utils ffmpeg
     bluez network-manager policykit-1 openssl
     libusb-1.0-0 usbutils
@@ -188,7 +187,7 @@ MIC_UDEV_FILE="/etc/udev/rules.d/70-ledgerai-xvf3800.rules"
 # the board off is the voice command "shut down" (aura/aura.py).
 APP_SYSTEMCTL_COMMANDS="poweroff"
 
-# The Wi-Fi page (aura/gui/wifi_page.py) scans and joins networks with nmcli.
+# The Wi-Fi page (aura/device/wifi.py) lists, joins and forgets networks with nmcli.
 # The app runs as a systemd unit, which polkit does not treat as someone
 # sitting at the board, so NetworkManager refuses it unless this rule says
 # otherwise. JetPack 6 is Ubuntu 22.04, whose polkit reads .pkla files.
@@ -715,7 +714,8 @@ stage_system() {
 stage_python() {
     say "Stage python: the environment at $AURA_VENV_DIR"
     if [ ! -x "$VENV_PYTHON" ]; then
-        # PyQt5 comes from apt, so the environment has to see the system packages.
+        # The environment sees the system's packages, as it did when the screen's Qt came
+        # from apt. Whether anything still needs them has not been tried.
         python3 -m venv --system-site-packages "$AURA_VENV_DIR"
     fi
     venv_pip install --upgrade pip setuptools wheel

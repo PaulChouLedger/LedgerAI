@@ -942,7 +942,7 @@ def test_polkit_rule_lets_this_account_change_network_settings(board):
     # The action the check asks polkit about is one the rule covers.
     assert setting("POLKIT_CHECK_ACTION").startswith(setting("POLKIT_ACTIONS").rstrip("*"))
     # The Wi-Fi page uses nmcli and nothing that needs more than NetworkManager.
-    assert '["nmcli"' in (REPO / "aura" / "gui" / "wifi_page.py").read_text()
+    assert '"nmcli"' in (REPO / "aura" / "device" / "wifi.py").read_text()
 
 
 def test_account_is_added_only_to_groups_that_exist(board):
@@ -958,7 +958,7 @@ def test_account_is_added_only_to_groups_that_exist(board):
 def test_check_on_a_new_board_lists_what_is_missing_and_changes_nothing(board):
     result = board.run("--check")
     assert result.returncode == 1
-    for line in ("MISSING  python3-pyqt5", f"MISSING  {board.library} (Whisper's GPU library)",
+    for line in ("MISSING  openbox", f"MISSING  {board.library} (Whisper's GPU library)",
                  "MISSING  no Python environment",
                  "MISSING  aura4.service is not installed", "MISSING  aura-ingest.service is not installed",
                  "MISSING  xvf3800-tuning.service is not installed",
@@ -1509,7 +1509,7 @@ def test_environment_check_names_what_is_missing_and_fails(tmp_path):
     out = result.stdout
     assert "MISSING  import torch:" in out and "[pytorch-cpu: torch]" in out
     assert "MISSING  import llama_cpp:" in out and "[jetson: llama-cpp-python]" in out
-    assert "MISSING  import PyQt5.QtWidgets:" in out and "[apt: python3-pyqt5]" in out
+    assert "MISSING  import PySide6.QtQuick:" in out and "[pip: PySide6-Essentials]" in out
     assert "warn     import resemblyzer:" in out
     assert "MISSING  LLM can use the GPU" in out
     assert "MISSING  Whisper can use the GPU" in out

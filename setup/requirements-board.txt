@@ -12,7 +12,6 @@
 #     one. Its other dependencies are below.
 #   - The voice (Pocket TTS) is not a Python package: the install script
 #     puts Kyutai's program and its model in models/pocket-tts/.
-#   - PyQt5 comes from apt (python3-pyqt5).
 #
 # Versions are left to pip, which picks the newest release that supports the
 # board's Python. After the first install that works, the exact versions are

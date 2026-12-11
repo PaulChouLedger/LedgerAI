@@ -58,9 +58,10 @@ def test_files_from_bluetooth_go_to_the_folder_the_ingest_watches():
     assert set_at_the_top_of("aura/device/ble_server.py", "RAG_INPUT_DIR") == REPO / "data" / "input"
 
 
-def test_the_bluetooth_page_starts_the_server_where_it_is():
-    assert set_at_the_top_of("aura/gui/auraconnect_page.py", "_BLE_SERVER_SCRIPT") == REPO / "aura" / "device" / "ble_server.py"
+def test_the_app_starts_the_bluetooth_server_where_it_is_and_looks_for_it_where_it_says_it_is():
+    assert set_at_the_top_of("aura/device/bluetooth.py", "SERVER") == REPO / "aura" / "device" / "ble_server.py"
     assert (REPO / "aura" / "device" / "ble_server.py").is_file()
+    assert set_at_the_top_of("aura/device/bluetooth.py", "PID_FILE") == set_at_the_top_of("aura/device/ble_server.py", "PID_FILE")
 
 
 @pytest.mark.parametrize("what", sorted(FIXED_LOCATIONS))

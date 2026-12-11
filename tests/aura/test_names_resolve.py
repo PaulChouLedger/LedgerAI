@@ -1,6 +1,6 @@
 """Names the app's modules take from each other must exist.
 
-The app cannot be imported on a development machine (PyQt5, the Jetson audio
+The app cannot be imported on a development machine (the Jetson audio
 stack), so a name removed from one module while another still uses it would
 only show up as a crash on the board. These tests read the source instead:
 
