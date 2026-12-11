@@ -18,7 +18,9 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 
 # What it writes for each thing it is asked is in the files beside it: `known` and `heard` for the list
-# (without listening anew, and with), `devices`, and `refuses` (what it writes when it will not join).
+# (without listening anew, and with), `devices`, `refuses` (what it writes when it will not join), `radio`
+# (whether the Wi-Fi is switched on), and `keeps` and `stuck` (what it writes when it will not delete a
+# profile, or switch).
 NMCLI = '''#!{python}
 import sys, time
 from pathlib import Path
@@ -27,7 +29,20 @@ with open(here / "asked", "a") as kept:
     kept.write(asked + "\\n")
 def wrote(name):
     return (here / name).read_text() if (here / name).exists() else ""
-if "device wifi list" in asked:
+if asked == "radio wifi":
+    print(wrote("radio") or "enabled")
+elif asked.startswith("radio wifi "):
+    if wrote("stuck"):
+        sys.exit(wrote("stuck"))
+    (here / "radio").write_text("enabled" if asked.endswith(" on") else "disabled")
+elif asked.startswith("connection delete id ") and wrote("once_forgotten"):
+    if wrote("keeps"):
+        sys.exit(wrote("keeps"))
+    for name in ("heard", "known"):
+        (here / name).write_text(wrote("once_forgotten"))
+    (here / "devices").write_text("")
+    print("Connection 'x' (6f2c) successfully deleted.")
+elif "device wifi list" in asked:
     anew = asked.endswith("--rescan yes")
     time.sleep(float(wrote("listening_takes") or 0) if anew else 0)
     if anew and wrote("cannot_listen"):
@@ -52,20 +67,33 @@ no:55:WPA2:
 """
 ONCE_JOINED = HEARD.replace("no:82:WPA2:Alder Home", "yes:82:WPA2:Alder Home")
 DEVICES = """GENERAL.TYPE:ethernet
+GENERAL.STATE:20 (unavailable)
+GENERAL.CONNECTION:
 IP4.ADDRESS[1]:10.0.0.7/24
 
 GENERAL.TYPE:wifi
+GENERAL.STATE:100 (connected)
+GENERAL.CONNECTION:Alder Home 1
 IP4.ADDRESS[1]:192.168.1.20/24
 IP4.ADDRESS[2]:192.168.1.21/24
 
+GENERAL.TYPE:wifi-p2p
+GENERAL.STATE:30 (disconnected)
+GENERAL.CONNECTION:
+
 GENERAL.TYPE:loopback
+GENERAL.STATE:100 (connected (externally))
+GENERAL.CONNECTION:lo
 IP4.ADDRESS[1]:127.0.0.1/8
 """
+ON_A_CABLE = DEVICES.replace("20 (unavailable)\nGENERAL.CONNECTION:", "100 (connected)\nGENERAL.CONNECTION:Wired connection 1")
 ALDER_HOME = {"name": "Alder Home", "signal": 82, "locked": True, "joined": False}
 ALDER_GUEST = {"name": "AlderGuest", "signal": 71, "locked": False, "joined": False}
 NUMBER_9 = {"name": "Number 9", "signal": 38, "locked": True, "joined": False}
 LIST = "-t -f ACTIVE,SIGNAL,SECURITY,SSID device wifi list --rescan "
-SHOW = "-t -f GENERAL.TYPE,IP4.ADDRESS device show"
+SHOW = "-t -f GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS device show"
+RADIO = "radio wifi"
+A_LOOK = [RADIO, LIST + "no", LIST + "yes", SHOW]         # what a look asks of nmcli when NetworkManager knew of none
 
 
 def until(happened, within_s=8.0):
@@ -112,6 +140,14 @@ def app(monkeypatch, tmp_path, capsys):
             self.bus.emit("wifi.join", name=name, password=password)
             return self
 
+        def forgets(self, name):
+            self.bus.emit("wifi.forget", name=name)
+            return self
+
+        def switches(self, on):
+            self.bus.emit("wifi.switch", on=on)
+            return self
+
         def nmcli_was_asked(self):
             asked = programs / "asked"
             return asked.read_text().splitlines() if asked.exists() else []
@@ -130,8 +166,8 @@ def app(monkeypatch, tmp_path, capsys):
     sys.modules["core.bus"].bus.clear()
 
 
-def networks(*found, address=""):
-    return ("wifi.networks", {"networks": list(found), "address": address})
+def networks(*found, address="", on=True, cable=False, more=False):
+    return ("wifi.networks", {"networks": list(found), "address": address, "on": on, "cable": cable, "more": more})
 
 
 # --- Which networks there are ---------------------------------------------------------
@@ -139,20 +175,29 @@ def networks(*found, address=""):
 def test_a_look_says_the_networks_it_hears_the_strongest_first(app):
     """One of each name, at its strongest; a network that hides its name is not one the user can choose."""
     assert app.starts().looks().was_said(networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
-    assert app.nmcli_was_asked() == [LIST + "no", LIST + "yes"]
+    assert app.nmcli_was_asked() == A_LOOK
 
 
 def test_the_network_the_device_is_on_comes_first_with_the_devices_address_on_the_wifi(app):
     app.nmcli(heard=HEARD.replace("no:38:WPA1 WPA2:Number 9", "yes:38:WPA1 WPA2:Number 9"))
     assert app.starts().looks().was_said(
         networks({**NUMBER_9, "joined": True}, ALDER_HOME, ALDER_GUEST, address="192.168.1.20"))
-    assert app.nmcli_was_asked()[-1] == SHOW, "asked only when it is on one"
+
+
+def test_on_no_network_it_has_no_address_whatever_the_wifi_had_a_moment_ago(app):
+    """The list and the devices are asked for one after the other, and the device may leave a network between."""
+    assert app.starts().looks().was_said(networks(ALDER_HOME, ALDER_GUEST, NUMBER_9, address=""))
+
+
+def test_it_says_when_the_device_is_on_a_network_by_cable(app):
+    assert app.nmcli(devices=ON_A_CABLE).starts().looks().was_said(networks(ALDER_HOME, ALDER_GUEST, NUMBER_9, cable=True))
 
 
 def test_what_networkmanager_knows_already_is_said_at_once_and_what_it_hears_then_after(app):
     app.nmcli(known="no:60:WPA2:Alder Home\n", listening_takes=0.6).starts().looks()
-    assert until(lambda: app.said == [networks({**ALDER_HOME, "signal": 60})], within_s=0.5), "before it has listened anew"
-    assert app.was_said(networks({**ALDER_HOME, "signal": 60}), networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
+    knew = networks({**ALDER_HOME, "signal": 60}, more=True)
+    assert until(lambda: app.said == [knew], within_s=0.5), "before it has listened anew, and it says more is to come"
+    assert app.was_said(knew, networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
 
 
 def test_when_it_hears_none_it_says_so_once(app):
@@ -161,7 +206,8 @@ def test_when_it_hears_none_it_says_so_once(app):
 
 def test_when_listening_anew_fails_what_it_knew_stands(app):
     app.nmcli(known="no:60:WPA2:Alder Home\n", cannot_listen="Error: Scanning not allowed immediately following previous scan.")
-    assert app.starts().looks().was_said(networks({**ALDER_HOME, "signal": 60}))
+    knew = {**ALDER_HOME, "signal": 60}
+    assert app.starts().looks().was_said(networks(knew, more=True), networks(knew)), "and no more is to come"
     assert "[wifi] The networks could not be listed: Error: Scanning not allowed" in app.log()
 
 
@@ -183,7 +229,7 @@ def test_looks_asked_for_while_one_is_under_way_come_to_one_more(app):
         app.looks()
         time.sleep(0.05)
     assert app.was_said(networks(ALDER_HOME, ALDER_GUEST, NUMBER_9), networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
-    assert app.nmcli_was_asked() == [LIST + "no", LIST + "yes"] * 2
+    assert app.nmcli_was_asked() == A_LOOK * 2
 
 
 @pytest.mark.parametrize("listed, found", [
@@ -206,15 +252,24 @@ def test_the_list_as_nmcli_writes_it(listed, found):
         sys.path.remove(str(REPO / "aura"))
 
 
-@pytest.mark.parametrize("shown, address", [
-    (DEVICES, "192.168.1.20"),
-    ("GENERAL.TYPE:wifi\n\nGENERAL.TYPE:ethernet\nIP4.ADDRESS[1]:10.0.0.7/24\n", ""),     # on the cable only
-    ("", ""),
+@pytest.mark.parametrize("shown, found", [
+    (DEVICES, {"address": "192.168.1.20", "profile": "Alder Home 1", "cable": False}),
+    (ON_A_CABLE, {"address": "192.168.1.20", "profile": "Alder Home 1", "cable": True}),
+    # On the cable only. NetworkManager writes "--" for nothing where it does not write nothing.
+    ("GENERAL.TYPE:wifi\nGENERAL.STATE:30 (disconnected)\nGENERAL.CONNECTION:--\n\n"
+     "GENERAL.TYPE:ethernet\nGENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:Wired\nIP4.ADDRESS[1]:10.0.0.7/24\n",
+     {"address": "", "profile": "", "cable": True}),
+    # A profile's name has its colons written "\:", as a network's has. A cable NetworkManager did not plug
+    # in itself (the board's USB socket for a computer) is not a network the device is on.
+    ("GENERAL.TYPE:wifi\nGENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:Cafe\\: upstairs\n\n"
+     "GENERAL.TYPE:ethernet\nGENERAL.STATE:100 (connected (externally))\nGENERAL.CONNECTION:usb0\n",
+     {"address": "", "profile": "Cafe: upstairs", "cable": False}),
+    ("", {"address": "", "profile": "", "cable": False}),
 ])
-def test_the_address_is_the_one_the_wifi_has(shown, address):
+def test_the_devices_as_nmcli_writes_them(shown, found):
     sys.path.insert(0, str(REPO / "aura"))
     try:
-        assert importlib.import_module("device.wifi").address_in(shown) == address
+        assert importlib.import_module("device.wifi").devices_in(shown) == found
     finally:
         sys.path.remove(str(REPO / "aura"))
 
@@ -226,10 +281,10 @@ JOINED = networks({**ALDER_HOME, "joined": True}, ALDER_GUEST, NUMBER_9, address
 
 def test_a_network_is_joined_with_the_password_typed_and_then_it_looks_again(app):
     app.nmcli(once_joined=ONCE_JOINED).starts().joins("Alder Home", "plum-tree-42")
-    assert app.was_said(("wifi.joined", {"name": "Alder Home"}), JOINED, JOINED)
+    assert app.was_said(("wifi.joined", {"name": "Alder Home"}), (JOINED[0], {**JOINED[1], "more": True}), JOINED)
     assert app.nmcli_was_asked() == ["connection delete id Alder Home",
                                      "--wait 30 device wifi connect Alder Home password plum-tree-42",
-                                     LIST + "no", SHOW, LIST + "yes", SHOW]
+                                     RADIO, LIST + "no", SHOW, LIST + "yes", SHOW]
     assert "[wifi] Joined Alder Home" in app.log()
 
 
@@ -295,6 +350,68 @@ def test_nmcli_is_started_without_the_apps_process_being_copied(app, monkeypatch
 
     monkeypatch.setattr(subprocess, "_fork_exec", fork)
     assert app.starts().looks().was_said(networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
+
+
+# --- Forgetting the one the device is on ----------------------------------------------
+
+def test_the_network_the_device_is_on_is_forgotten_by_the_name_networkmanager_keeps_it_under(app):
+    """Which need not be the network's own: NetworkManager numbers a second profile for one name."""
+    app.nmcli(heard=ONCE_JOINED, once_forgotten=HEARD).starts().forgets("Alder Home")
+    left = networks(ALDER_HOME, ALDER_GUEST, NUMBER_9)
+    assert app.was_said((left[0], {**left[1], "more": True}), left)
+    assert app.nmcli_was_asked() == [SHOW, "connection delete id Alder Home 1", RADIO, LIST + "no", SHOW, LIST + "yes", SHOW]
+    assert "[wifi] Forgot Alder Home" in app.log()
+
+
+def test_a_network_networkmanager_will_not_forget_is_said_so_and_the_log_says_why(app):
+    app.nmcli(heard=ONCE_JOINED, once_forgotten=HEARD, keeps="Error: not authorized to delete.").starts().forgets("Alder Home")
+    assert app.was_said(("wifi.refused", {"name": "Alder Home", "why": "It could not be forgotten."}),
+                        networks({**ALDER_HOME, "joined": True}, ALDER_GUEST, NUMBER_9, address="192.168.1.20"))
+    assert "[wifi] Could not forget Alder Home: Error: not authorized to delete." in app.log()
+
+
+def test_on_no_network_there_is_nothing_to_forget_and_nothing_is_deleted(app):
+    app.nmcli(devices="GENERAL.TYPE:wifi\nGENERAL.STATE:30 (disconnected)\nGENERAL.CONNECTION:\n").starts().forgets("Alder Home")
+    assert app.was_said(("wifi.refused", {"name": "Alder Home", "why": "It could not be forgotten."}),
+                        networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
+    assert not any("delete" in asked for asked in app.nmcli_was_asked())
+    assert "[wifi] Could not forget Alder Home: the Wi-Fi is on no network" in app.log()
+
+
+def test_forgetting_with_no_network_named_is_not_tried(app):
+    app.starts().forgets("")
+    time.sleep(0.3)
+    assert app.said == [] and app.nmcli_was_asked() == []
+
+
+# --- Switching the Wi-Fi off and on ---------------------------------------------------
+
+OFF = networks(on=False)
+
+
+def test_switched_off_there_are_no_networks_and_it_does_not_listen_for_any(app):
+    assert app.starts().switches(False).was_said(OFF)
+    assert app.nmcli_was_asked() == ["radio wifi off", RADIO, SHOW]
+    assert "[wifi] Switched off" in app.log()
+    assert app.looks().was_said(OFF, OFF), "and it stays off until it is switched on"
+
+
+def test_switched_on_again_it_says_the_networks_it_hears(app):
+    app.nmcli(radio="disabled").starts().looks()
+    assert app.was_said(OFF)
+    assert app.switches(True).was_said(OFF, networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
+    assert app.nmcli_was_asked()[2:] == ["radio wifi on", *A_LOOK]
+    assert "[wifi] Switched on" in app.log()
+
+
+def test_switched_off_it_still_says_when_the_device_is_on_a_cable(app):
+    assert app.nmcli(radio="disabled", devices=ON_A_CABLE).starts().looks().was_said(networks(on=False, cable=True))
+
+
+def test_a_wifi_that_will_not_be_switched_is_said_to_be_as_it_is_and_the_log_says_why(app):
+    app.nmcli(stuck="Error: not authorized to control the radio.").starts().switches(False)
+    assert app.was_said(networks(ALDER_HOME, ALDER_GUEST, NUMBER_9)), "still on"
+    assert "[wifi] Could not be switched off: Error: not authorized to control the radio." in app.log()
 
 
 # --- In the app -----------------------------------------------------------------------

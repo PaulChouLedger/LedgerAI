@@ -17,8 +17,11 @@ says what it wants of the app for it (face.asks()).
              "shutdown.abort"              the face was tapped while she counted the seconds to shutting down
              "volume.set"    level=0..100  the volume was moved on the settings page
              "shutdown.begin"              "Shut down" was tapped on the settings page
-             "wifi.look"                   the settings or the Wi-Fi page want to know which networks there are
+             "wifi.look"                   the settings or the Wi-Fi page want to know which networks there are,
+                                           or she has just started
              "wifi.join"     name, password    a network was chosen on the Wi-Fi page, and its password typed
+             "wifi.forget"   name          the network the device is on is to be forgotten
+             "wifi.switch"   on=bool       the Wi-Fi was switched on or off on its page
 
 Whatever hears these is run on Qt's thread, between two frames, and has to
 be done at once.
@@ -72,6 +75,8 @@ class Screen(QObject):
         self._root.wifiTapped.connect(lambda: self._turn(lambda: self._face.open("wifi")))
         self._root.networkTapped.connect(lambda name: self._turn(lambda: self._face.choose(name)))
         self._root.joinTapped.connect(lambda password: self._turn(lambda: self._face.join(password)))
+        self._root.forgetTapped.connect(lambda: self._turn(self._face.forget))
+        self._root.switchTapped.connect(lambda on: self._turn(lambda: self._face.switch(on)))
         self._root.touched.connect(self._face.touched)
 
         self._heard.connect(self._on_event)

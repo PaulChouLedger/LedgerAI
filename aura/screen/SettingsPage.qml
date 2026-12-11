@@ -10,6 +10,7 @@ Item {
     property int volume: 0                   // how loud the loudspeaker is set, 0 to 100
     property string network: ""              // the Wi-Fi network the device is on
     property bool looking: false             // which one is not known yet
+    property bool radio: true                // the Wi-Fi is switched on
     signal volumeMoved(int level)
     signal wifiTapped()
     signal shutDownTapped()
@@ -29,7 +30,7 @@ Item {
         GlassRow {
             objectName: "wifi"
             backdrop: page.backdrop; icon: "wifi"; label: "Wi-Fi"; opens: true
-            detail: page.network !== "" ? page.network : page.looking ? "" : "Not connected"
+            detail: !page.radio ? "Off" : page.network !== "" ? page.network : page.looking ? "" : "Not connected"
             onTapped: page.wifiTapped()
         }
         GlassRow {

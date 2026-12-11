@@ -43,8 +43,10 @@ Item {
     property var networks: []
     property string network: ""
     property string address: ""
+    property bool radio: true
     property bool looking: false
     property string choosing: ""
+    property string about: ""
     property string joining: ""
     property string refused: ""
     property alias typed: wifi.typed         // what has been typed of a password; the page's own
@@ -59,6 +61,8 @@ Item {
     signal shutDownTapped()
     signal networkTapped(string name)        // on the Wi-Fi page: a network in the list
     signal joinTapped(string password)       // and the password typed for the one that was chosen
+    signal forgetTapped()                    // the control that forgets the network the device is on
+    signal switchTapped(bool on)             // the switch that turns the Wi-Fi off and on
     signal touched()                         // a page was touched in a way that is no tap: it stays open
     signal tapped()                          // anywhere on the face; asleep it wakes her, and while she shuts
                                              // down it calls that off (screen.py)
@@ -270,7 +274,7 @@ Item {
     // A page comes in as the face goes, and is gone at once when it is closed: what is not seen is not tapped.
     SettingsPage {
         visible: opacity > 0.01; opacity: face.page === "settings" ? face.paging : 0
-        backdrop: backdrop; volume: face.volume; network: face.network; looking: face.looking
+        backdrop: backdrop; volume: face.volume; network: face.network; looking: face.looking; radio: face.radio
         onVolumeMoved: (level) => face.volumeMoved(level)
         onWifiTapped: face.wifiTapped()
         onShutDownTapped: face.shutDownTapped()
@@ -281,9 +285,11 @@ Item {
         visible: opacity > 0.01; opacity: face.page === "wifi" ? face.paging : 0
         backdrop: backdrop
         networks: face.networks; network: face.network; address: face.address; looking: face.looking
-        choosing: face.choosing; joining: face.joining; refused: face.refused
+        radio: face.radio; choosing: face.choosing; about: face.about; joining: face.joining; refused: face.refused
         onNetworkTapped: (name) => face.networkTapped(name)
         onJoinTapped: (password) => face.joinTapped(password)
+        onForgetTapped: face.forgetTapped()
+        onSwitchTapped: (on) => face.switchTapped(on)
         onBackTapped: face.backTapped()
         onTouched: face.touched()
     }

@@ -4,7 +4,9 @@
 // It is the list of the networks, the one the device is on first, each with its strength and a lock if it
 // wants a password. A tap on one that wants none joins it. A tap on one that does (`choosing`) puts a
 // keyboard in the list's place, and what is typed is shown as it is typed: the screen is in the user's own
-// room, and a password of twenty signs typed blind on keys this small would be typed many times.
+// room, and a password of twenty signs typed blind on keys this small would be typed many times. A tap on
+// the one the device is on (`about`) shows it alone, with the control that forgets it. Beside the page's
+// name is the switch that turns the Wi-Fi off and on; off, there is no list.
 import QtQuick
 import LiquidGlass
 import AuraKit
@@ -16,13 +18,17 @@ Item {
     property var networks: []                // each its name, its bars (1 to 3), whether it is locked and whether it is joined
     property string network: ""              // the one the device is on
     property string address: ""              // the device's address on it
+    property bool radio: true                // the Wi-Fi is switched on
     property bool looking: false             // the networks are being looked for, and none is known yet
     property string choosing: ""             // the network whose password is being typed
+    property string about: ""                // the network the device is on, while it is shown alone
     property string joining: ""              // the network that is being joined
     property string refused: ""              // why the last one was not joined
     property alias typed: keys.text          // what has been typed of the password
     signal networkTapped(string name)
     signal joinTapped(string password)
+    signal forgetTapped()
+    signal switchTapped(bool on)             // the switch: what the Wi-Fi is to be
     signal backTapped()
     signal touched()                         // the list was moved or a key typed: the page is in use
     readonly property bool typing: choosing !== ""
@@ -47,25 +53,34 @@ Item {
     // The list.
     Item {
         anchors.fill: parent
-        visible: !page.typing
-        Type {
-            anchors.horizontalCenter: parent.horizontalCenter; y: 196
-            text: "Wi-Fi"; size: 48; weight: 600
+        visible: !page.typing && page.about === ""
+        Row {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 190; spacing: 28
+            Type { anchors.verticalCenter: parent.verticalCenter; text: "Wi-Fi"; size: 48; weight: 600 }
+            Toggle {
+                objectName: "switch"
+                anchors.verticalCenter: parent.verticalCenter
+                on: page.radio
+                enabled: page.joining === ""
+                onTapped: page.switchTapped(!page.radio)
+            }
         }
         Type {
             objectName: "standing"
             anchors.horizontalCenter: parent.horizontalCenter; y: 264
             width: Math.min(implicitWidth, 600); elide: Text.ElideRight
-            text: page.joining !== "" ? "Joining " + page.joining
+            text: !page.radio ? "Wi-Fi is off"
+                : page.joining !== "" ? "Joining " + page.joining
                 : page.refused !== "" ? page.refused
                 : page.network !== "" ? (page.address !== "" ? "Connected  ·  " + page.address : "Connected")
                 : page.looking ? "Looking for networks"
                 : page.networks.length ? "Not connected" : "No networks found"
-            size: 30; color: page.refused !== "" && page.joining === "" ? page.warm : Qt.rgba(1, 1, 1, 0.6)
+            size: 30; color: page.radio && page.refused !== "" && page.joining === "" ? page.warm : Qt.rgba(1, 1, 1, 0.6)
             textFormat: Text.PlainText       // a network's name is what its owner made it: shown as it is, not as markup
         }
         GlassSurface {
             objectName: "networks"
+            visible: page.radio
             anchors.horizontalCenter: parent.horizontalCenter; y: 320
             width: 720; height: 410; radius: 60
             backdrop: page.backdrop; dark: true; backdropColor: "black"
@@ -114,6 +129,35 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    // The network the device is on, alone, and the control that forgets it.
+    Item {
+        anchors.fill: parent
+        visible: page.about !== ""
+        Type {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 196
+            width: Math.min(implicitWidth, 560); elide: Text.ElideRight
+            text: page.about; size: 48; weight: 600; textFormat: Text.PlainText
+        }
+        Type {
+            objectName: "its address"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 264
+            text: page.address !== "" ? "Connected  ·  " + page.address : "Connected"
+            size: 30; color: Qt.rgba(1, 1, 1, 0.6)
+        }
+        GlassRow {
+            objectName: "forget"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 400
+            backdrop: page.backdrop; icon: "trash"; label: "Forget this network"
+            onTapped: page.forgetTapped()
+        }
+        Type {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 552
+            width: 620; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+            text: "The device leaves it, and its password is not kept."
+            size: 28; color: Qt.rgba(1, 1, 1, 0.5)
         }
     }
 

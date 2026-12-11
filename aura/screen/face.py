@@ -37,8 +37,11 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 then the strongest
     network     the name of the one the device is on, or ""
     address     the device's address on it
+    radio       the Wi-Fi is switched on
     looking     the networks have been asked for and none is known yet
     choosing    the name of the network whose password is being typed, or ""
+    about       the name of the network the device is on, while the page shows
+                it alone, with the control that forgets it; or ""
     joining     the name of the network that is being joined, or ""
     refused     why the last one was not joined, in words, until something else is tried
 
@@ -46,6 +49,12 @@ A page is opened and closed by the user (open, back). It also closes by
 itself: when the wake phrase is heard, since what is said then is shown on
 the face (but not while a password is being typed); when she goes to sleep
 or is told to shut down; and when nobody has touched it for a while.
+
+One page opens by itself: the Wi-Fi page, when she has started and the
+device is on no network, so that whoever has just plugged it in sees where
+to put it on one. It then stays until it is touched. That is not done when
+the Wi-Fi is switched off (somebody did that), when there is a cable, or
+when the wake phrase has been heard before the networks are known.
 
 What the face wants of the app besides (which networks there are, a network
 joined) it says in asks(), for screen.py to put on the bus.
@@ -108,12 +117,15 @@ class Face:
         self.volume = volume
         self.networks: list = []
         self.address = ""
+        self.radio = True
         self.looking = False
         self.choosing = ""
+        self.about = ""
         self.joining = ""
         self.refused = ""
         self._asks: list = []       # what the face wants of the app: each (the event, what is said with it)
         self._looks_again_at = 0.0  # when the networks are next asked for, if their list is still shown
+        self._offers = False        # she has just started: the Wi-Fi page opens if the device is on no network
         self._page_closes_at = 0.0  # when the page that is open closes, unless it is touched before
         self._loaded: set = set()   # the names of what the app has said is loaded
         self._ran_on_at = now()     # when the ring was last moved on
@@ -128,8 +140,8 @@ class Face:
                 "progress": round(self.progress, 4), "status": self.status, "seconds": self.seconds,
                 "page": self.page, "volume": self.volume,
                 "networks": self.networks, "network": next((n["name"] for n in self.networks if n["joined"]), ""),
-                "address": self.address, "looking": self.looking,
-                "choosing": self.choosing, "joining": self.joining, "refused": self.refused}
+                "address": self.address, "radio": self.radio, "looking": self.looking,
+                "choosing": self.choosing, "about": self.about, "joining": self.joining, "refused": self.refused}
 
     def asks(self) -> list:
         """What the face wants of the app since this was last asked: each
@@ -141,15 +153,16 @@ class Face:
         """Called a few times a second: the ring runs on while she starts,
         the conversation leaves the face when it has stayed its time, and so
         does a page nobody touches (but not while a network is being
-        joined). While the list of networks is shown they are asked for
-        again every so often."""
+        joined). While the networks are shown, and the Wi-Fi is switched
+        on, they are asked for again every so often."""
         if self.mode == "boot":
             self._run_on()
         elif self.mode == "after" and self._now() >= self._rests_at:
             self._rest()
         if self.page and not self.joining and self._now() >= self._page_closes_at:
             self._close()
-        if self.page == "wifi" and not self.choosing and not self.joining and self._now() >= self._looks_again_at:
+        if (self.page == "wifi" and self.radio and not self.choosing and not self.joining
+                and self._now() >= self._looks_again_at):
             self._look()
 
     def open(self, page: str) -> None:
@@ -164,11 +177,11 @@ class Face:
             self._look()
 
     def back(self) -> None:
-        """The user tapped the control that goes back: from a password to
-        the networks, from the networks to the settings, and from the
-        settings to the face."""
-        if self.page == "wifi" and self.choosing:
-            self.choosing = self.refused = ""
+        """The user tapped the control that goes back: from a password, or
+        from the network the device is on, to the networks; from the
+        networks to the settings; and from the settings to the face."""
+        if self.page == "wifi" and (self.choosing or self.about):
+            self.choosing = self.about = self.refused = ""
             self._look()
         elif self.page == "wifi":
             self.open("settings")
@@ -181,16 +194,40 @@ class Face:
         self._page_closes_at = self._now() + PAGE_STAYS_S
 
     def choose(self, name: str) -> None:
-        """The user tapped a network in the list. One that wants a password
-        is asked for it; one that wants none is joined."""
+        """The user tapped a network in the list. The one the device is on
+        is shown alone, to be forgotten; one that wants a password is asked
+        for it; one that wants none is joined."""
         network = next((n for n in self.networks if n["name"] == name), None)
-        if self.page != "wifi" or self.choosing or self.joining or network is None or network["joined"]:
+        if self.page != "wifi" or self.choosing or self.about or self.joining or network is None:
             return
         self.refused = ""
-        if network["locked"]:
+        if network["joined"]:
+            self.about = name
+        elif network["locked"]:
             self.choosing = name
         else:
             self._join(name, "")
+
+    def forget(self) -> None:
+        """The user tapped the control that forgets the network the device
+        is on: it is on none from now, and the list is shown again."""
+        if self.about:
+            self._asks.append(("wifi.forget", {"name": self.about}))
+            self.networks = in_order({**n, "joined": False} for n in self.networks)
+            self.address = self.about = ""
+            self.touched()
+
+    def switch(self, on: bool) -> None:
+        """The user tapped the control that switches the Wi-Fi on or off,
+        which is beside the list. Off, there are no networks; on, they are
+        being looked for."""
+        if self.page != "wifi" or self.choosing or self.about or self.joining or on == self.radio:
+            return
+        self._asks.append(("wifi.switch", {"on": on}))
+        self.radio, self.looking = on, on
+        self.networks, self.address, self.refused = [], "", ""
+        self._looks_again_at = self._now() + WIFI_LOOKS_EVERY_S
+        self.touched()
 
     def join(self, password: str) -> None:
         """The user typed the password of the network that was chosen."""
@@ -207,7 +244,7 @@ class Face:
         self._looks_again_at = self._now() + WIFI_LOOKS_EVERY_S
 
     def _close(self) -> None:
-        self.page = self.choosing = self.refused = ""
+        self.page = self.choosing = self.about = self.refused = ""
         self.looking = False
 
     def on(self, event: str, **said) -> None:
@@ -229,7 +266,14 @@ class Face:
             self.networks = in_order(
                 {"name": n["name"], "bars": 3 if n["signal"] >= THREE_BARS else 2 if n["signal"] >= TWO_BARS else 1,
                  "locked": bool(n["locked"]), "joined": bool(n["joined"])} for n in said["networks"])
-            self.address, self.looking = said.get("address", ""), False
+            self.address, self.radio, self.looking = said.get("address", ""), bool(said.get("on", True)), False
+            if self.about not in (n["name"] for n in self.networks if n["joined"]):
+                self.about = ""         # the device is no longer on it
+            if self._offers and not said.get("more"):
+                self._offers = False
+                if self.radio and not said.get("cable") and not any(n["joined"] for n in self.networks) and not self.page:
+                    self.open("wifi")
+                    self._page_closes_at = float("inf")     # until it is touched
         elif event == "wifi.joined":
             # It is on that one from now; its address comes with the networks, which the app says next.
             self.networks = in_order({**n, "joined": n["name"] == said["name"]} for n in self.networks)
@@ -243,6 +287,7 @@ class Face:
         if event in ("sleep.begin", "shutdown.tick", "shutdown.execute") or (
                 event == "listener.state" and said.get("state") == "listening" and not self.muted and not self.choosing):
             self._close()
+            self._offers = False
 
         if self.mode == "boot":
             self._starting(event, said)
@@ -307,6 +352,8 @@ class Face:
         elif event == "boot.complete":
             self.status = ""
             self._rest()
+            self._offers = True
+            self._asks.append(("wifi.look", {}))
 
     def _waits_for(self) -> tuple:
         """The next mark on the ring whose thing is not loaded: how far

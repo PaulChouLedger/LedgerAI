@@ -6,6 +6,7 @@ RoundScreen 1.0 RoundScreen.qml
 GlassButton 1.0 GlassButton.qml
 GlassRow 1.0 GlassRow.qml
 GlassSlider 1.0 GlassSlider.qml
+Toggle 1.0 Toggle.qml
 Keyboard 1.0 Keyboard.qml
 Halo 1.0 Halo.qml
 Mark 1.0 Mark.qml

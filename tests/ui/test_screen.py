@@ -142,8 +142,8 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
     assert result["level"] == 0.5
     assert result["shows"] == {"mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.5, "muted": False,
                                "progress": 1.0, "status": "", "seconds": 0, "page": "", "volume": 75,
-                               "networks": [], "network": "", "address": "", "looking": False,
-                               "choosing": "", "joining": "", "refused": "",
+                               "networks": [], "network": "", "address": "", "radio": True, "looking": False,
+                               "choosing": "", "about": "", "joining": "", "refused": "",
                                "clock": result["clock"][0], "day": result["clock"][1]}
 
 
@@ -493,17 +493,29 @@ sys.path.insert(0, sys.argv[1])
 folder = Path(sys.argv[3]).parent
 # In nmcli's place: the networks of the street are in `street` ("strength:security:name" each), the one the
 # device is on in `joined`. It joins the one without a password, and any with the password plum-tree-42.
+# The Wi-Fi is switched off while `radio` says "disabled", and the device is on a cable while there is a `cable`.
 (folder / "nmcli").write_text("""#!/bin/sh
 here="$(dirname "$0")"
 echo "$*" >> "$here/asked"
 joined="$(cat "$here/joined" 2>/dev/null)"
 case "$*" in
+"radio wifi")
+    cat "$here/radio" 2>/dev/null || echo enabled ;;
+"radio wifi on")
+    echo enabled > "$here/radio" ;;
+"radio wifi off")
+    echo disabled > "$here/radio"; rm -f "$here/joined" ;;
 *"device wifi list"*)
     while read -r line; do
         if [ "${line##*:}" = "$joined" ]; then echo "yes:$line"; else echo "no:$line"; fi
     done < "$here/street" ;;
 *"device show"*)
-    if [ -n "$joined" ]; then printf 'GENERAL.TYPE:wifi\\nIP4.ADDRESS[1]:192.168.1.20/24\\n'; fi ;;
+    if [ -e "$here/cable" ]; then
+        printf 'GENERAL.TYPE:ethernet\\nGENERAL.STATE:100 (connected)\\nGENERAL.CONNECTION:Wired connection 1\\nIP4.ADDRESS[1]:10.0.0.7/24\\n\\n'
+    fi
+    if [ -n "$joined" ]; then
+        printf 'GENERAL.TYPE:wifi\\nGENERAL.STATE:100 (connected)\\nGENERAL.CONNECTION:%s\\nIP4.ADDRESS[1]:192.168.1.20/24\\n' "$joined"
+    fi ;;
 *"connection delete id"*)
     if [ "$4" = "$joined" ]; then rm "$here/joined"; fi ;;
 *"device wifi connect"*)
@@ -534,7 +546,7 @@ Wifi()
 shown = Screen(side=540)
 face = shown.view.rootObject()
 heard, result = [], {}
-for event in ("wifi.look", "wifi.join", "mute.toggled", "shutdown.begin", "volume.set"):
+for event in ("wifi.look", "wifi.join", "wifi.forget", "wifi.switch", "mute.toggled", "shutdown.begin", "volume.set"):
     bus.on(event, lambda event=event, **said: heard.append([event, *said.values()]))
 
 def on_the_face(item=None):
@@ -605,6 +617,8 @@ def take(steps):
         screen.face.WIFI_LOOKS_EVERY_S = about[0]
     elif what == "joining takes":
         (folder / "joining_takes").write_text(str(about[0]))
+    elif what == "a cable is in":
+        (folder / "cable").write_text("")
     elif what == "the street is":
         (folder / "street").write_text("".join(network + "\n" for network in about))
     elif what == "tap":
@@ -622,7 +636,9 @@ def take(steps):
     elif what != "wait":
         asked = folder / "asked"
         result[what] = {
-            **{name: face.property(name) for name in ("mode", "page", "network", "address", "choosing", "joining", "refused", "typed")},
+            **{name: face.property(name) for name in ("mode", "page", "network", "address", "radio", "choosing", "about", "joining",
+                                                       "refused", "typed")},
+            "switch": the("switch").property("on") if named("switch") else None, "its_address": words("its address"),
             "names": [network["name"] for network in shown.shows()["networks"]],
             "rows": [row.objectName()[8:] for row in sorted((item for item in on_the_face() if item.objectName().startswith("network ")),
                                                             key=lambda row: row.property("y"))],
@@ -634,7 +650,7 @@ def take(steps):
             "capitals_key": bool(named("key capital")),
             "standing": words("standing"), "asked": words("asked"), "password": words("password"), "detail": words("detail"),
             "keys": sorted(key[4:] for key in named("key ") if len(key) == 5),
-            "reach": [reach("key ", 16), reach("field", 36), reach("networks", 60), reach("back", 52)],
+            "reach": [reach("key ", 16), reach("field", 36), reach("networks", 60), reach("back", 52), reach("forget", 60)],
             "capital": the("keys").property("capital") if face.property("choosing") else None,
             "moved": face.findChild(QObject, "list").property("contentY"),
             "heard": list(heard), "nmcli": asked.read_text().splitlines() if asked.exists() else []}
@@ -649,8 +665,10 @@ THE_STREET = ["82:WPA2:Alder Home", "71::AlderGuest", "38:WPA2:Number 9", "30:WP
               "20::Printer-5F", "15:WPA2:Garden Room"]          # as nmcli has them: strength, security, name
 STREET = ["Alder Home", "AlderGuest", "Number 9", "Bakery", "Corner Shop", "Garden Room", "Printer-5F"]   # as the list has them
 LIST_THEM = "-t -f ACTIVE,SIGNAL,SECURITY,SSID device wifi list --rescan "
-LOOKED = [LIST_THEM + "no", LIST_THEM + "yes"]
-SHOW_THE_ADDRESS = "-t -f GENERAL.TYPE,IP4.ADDRESS device show"
+SHOW_THE_DEVICES = "-t -f GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS device show"
+# What a look asks of nmcli: whether the Wi-Fi is on, what NetworkManager knows, what it hears, and the devices.
+LOOKED = ["radio wifi", LIST_THEM + "no", LIST_THEM + "yes", SHOW_THE_DEVICES]
+LOOKED_AND_KNEW = ["radio wifi", LIST_THEM + "no", SHOW_THE_DEVICES, LIST_THEM + "yes", SHOW_THE_DEVICES]     # of some before
 SIGNS_TYPED = "\"`|~?\\"
 
 
@@ -660,14 +678,16 @@ def wifi(tmp_path_factory):
     the settings, a network without a password joined, one with a password after a wrong one, and the page
     left in each way there is."""
     ran = run(REPO / "aura", tmp_path_factory.mktemp("wifi") / "face.png", script=WIFI, events=[
-        ["the app says", "boot.complete"],
+        ["a cable is in"], ["the app says", "boot.complete"], ["wait", 600], ["started"],
         ["tap", "settings"], ["the settings"],
         ["the networks are looked for every", 1], ["tap", "wifi"], ["no networks"],
         ["the street is", *THE_STREET], ["wait", 1500], ["the networks are looked for every", 10], ["the list"],
-        ["joining takes", 1.5], ["tap", "network AlderGuest"], ["joining the open one"],
+        ["joining takes", 3], ["tap", "network AlderGuest"], ["joining the open one"],
         ["tap", "network Number 9"], ["tapped while it joins"],
-        ["wait", 1500], ["joined the open one"],
+        ["tap", "switch"], ["switched while it joins"],
+        ["wait", 2500], ["joined the open one"],
         ["joining takes", 0], ["tap", "network AlderGuest"], ["the one it is on tapped"],
+        ["tap", "back"], ["back from it"],
         ["tap", "network Alder Home"], ["asked for the password"],
         ["type", "plum-tr"], ["tap", "key enter"], ["too short"],
         ["type", "e"], ["typed"],
@@ -695,6 +715,11 @@ def wifi(tmp_path_factory):
         ["move the list"], ["wait", 600], ["the list moved"],
         ["the street is", *THE_STREET, "90:WPA2:Number 11", "50:WPA2:<b>Bold</b> &amp;"], ["wait", 2500], ["a new network in the street"],
         ["the street is", "82:WPA2:Alder Home"], ["wait", 1500], ["the others gone"],
+        # The network the device is on is forgotten, and the Wi-Fi switched off and on.
+        ["the networks are looked for every", 10], ["wait", 1200], ["tap", "network Alder Home"], ["tap", "forget"], ["wait", 600], ["forgotten"],
+        ["tap", "switch"], ["wait", 600], ["switched off"],
+        ["tap", "back"], ["the settings while it is off"],
+        ["tap", "wifi"], ["tap", "switch"], ["wait", 800], ["switched on"],
     ])
     assert ran.returncode == 0, ran.stdout + ran.stderr
     return json.loads(ran.stdout.splitlines()[-1])
@@ -733,7 +758,7 @@ def test_a_tap_on_a_network_without_a_password_joins_it(wifi):
     assert joined["standing"] == "Connected  \u00b7  192.168.1.20"
     assert joined["names"] == joined["rows"] == ["AlderGuest", "Alder Home", *STREET[2:]], "the one it is on comes first"
     assert (joined["marks"]["AlderGuest"], joined["marks"]["Alder Home"], joined["dimmed"]) == ("check", "lock", [])
-    assert joined["nmcli"] == [LOOKED[0], SHOW_THE_ADDRESS, LOOKED[1], SHOW_THE_ADDRESS], "the networks are looked at again once it has joined"
+    assert joined["nmcli"] == LOOKED_AND_KNEW, "the networks are looked at again once it has joined"
 
 
 def test_while_a_network_is_joined_a_tap_on_another_does_nothing(wifi):
@@ -741,9 +766,72 @@ def test_while_a_network_is_joined_a_tap_on_another_does_nothing(wifi):
     assert meanwhile["heard"] == [] and (meanwhile["page"], meanwhile["joining"], meanwhile["choosing"]) == ("wifi", "AlderGuest", "")
 
 
-def test_a_tap_on_the_network_the_device_is_on_does_nothing(wifi):
-    tapped = wifi["the one it is on tapped"]
-    assert tapped["heard"] == [] and tapped["nmcli"] == [] and tapped["joining"] == ""
+def test_a_tap_on_the_network_the_device_is_on_shows_it_alone_with_the_control_that_forgets_it(wifi):
+    alone = wifi["the one it is on tapped"]
+    assert (alone["about"], alone["its_address"], alone["page"]) == ("AlderGuest", "Connected  \u00b7  192.168.1.20", "wifi")
+    assert alone["rows"] == [] and alone["heard"] == [] and alone["nmcli"] == [], "the list is not shown, and nothing is asked of the app"
+    assert 300 < alone["reach"][4] < 448, "the control that forgets it is inside the ring"
+    back = wifi["back from it"]
+    assert (back["about"], back["rows"], back["network"]) == ("", ["AlderGuest", "Alder Home", *STREET[2:]], "AlderGuest")
+
+
+def test_forgetting_the_network_the_device_is_on_leaves_it_and_the_list_is_back(wifi):
+    forgotten = wifi["forgotten"]
+    assert ["wifi.forget", "Alder Home"] in forgotten["heard"]
+    deleted = forgotten["nmcli"].index("connection delete id Alder Home")
+    assert forgotten["nmcli"][deleted - 1] == SHOW_THE_DEVICES, "which says what NetworkManager keeps it as"
+    assert (forgotten["about"], forgotten["network"], forgotten["standing"]) == ("", "", "Not connected")
+    assert forgotten["rows"] == ["Alder Home"] and forgotten["marks"] == {"Alder Home": "lock"}, "there to be joined again"
+
+
+def test_the_switch_turns_the_wifi_off_and_there_is_no_list(wifi):
+    assert wifi["forgotten"]["switch"] is True
+    off = wifi["switched off"]
+    assert off["heard"][0] == ["wifi.switch", False] and off["nmcli"][0] == "radio wifi off"
+    assert (off["radio"], off["switch"], off["standing"], off["rows"], off["page"]) == (False, False, "Wi-Fi is off", [], "wifi")
+    assert off["as_the_tap_ended"][0] == "Wi-Fi is off", "at once, before the app has answered"
+    assert not any("device wifi list" in asked for asked in off["nmcli"]), "nothing is listened for"
+    assert wifi["the settings while it is off"]["detail"] == "Off"
+
+
+def test_the_switch_turns_the_wifi_on_again_and_the_networks_are_listed(wifi):
+    on = wifi["switched on"]
+    assert ["wifi.switch", True] in on["heard"] and "radio wifi on" in on["nmcli"]
+    assert on["as_the_tap_ended"][0] == "Looking for networks"
+    assert (on["radio"], on["switch"], on["rows"], on["standing"]) == (True, True, ["Alder Home"], "Not connected")
+
+
+def test_while_a_network_is_joined_the_switch_does_nothing(wifi):
+    meanwhile = wifi["switched while it joins"]
+    assert meanwhile["heard"] == [] and (meanwhile["radio"], meanwhile["joining"]) == (True, "AlderGuest")
+
+
+# --- The Wi-Fi page opens by itself after a start on no network ------------------------
+
+@pytest.fixture(scope="module")
+def offered(tmp_path_factory):
+    ran = run(REPO / "aura", tmp_path_factory.mktemp("offered") / "face.png", script=WIFI, events=[
+        ["the street is", *THE_STREET], ["a page stays", 1],
+        ["the app says", "boot.complete"], ["wait", 1200], ["after the start"],
+        ["wait", 2500], ["left alone"],
+        ["tap", "back"], ["tap", "back"], ["closed"],
+    ])
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return json.loads(ran.stdout.splitlines()[-1])
+
+
+def test_started_on_no_network_the_wifi_page_is_there_with_the_networks(offered):
+    there = offered["after the start"]
+    assert (there["page"], there["rows"][:4], there["standing"]) == ("wifi", STREET[:4], "Not connected")
+    assert there["heard"] == [["wifi.look"], ["wifi.look"]], "she asked as she started, and the page as it opened"
+    assert offered["left alone"]["page"] == "wifi", "it stays until it is touched: 3.7 s here, where a page stays 1"
+    assert offered["closed"]["page"] == "", "and is left as any other"
+
+
+def test_started_on_a_network_by_cable_the_face_is_there(wifi):
+    started = wifi["started"]
+    assert (started["page"], started["mode"], started["heard"]) == ("", "rest", [["wifi.look"]])
+    assert started["nmcli"] == ["radio wifi", LIST_THEM + "no", LIST_THEM + "yes", SHOW_THE_DEVICES]
 
 
 def test_a_tap_on_a_network_with_a_lock_asks_for_its_password(wifi):
@@ -805,7 +893,7 @@ def test_the_keys_and_the_list_are_inside_the_ring(wifi):
     point of a bubble is held to 447)."""
     for shown in ("the list", "asked for the password", "the signs"):
         assert all(0 <= reach < 448 for reach in wifi[shown]["reach"]), (shown, wifi[shown]["reach"])
-    keys, field, _, back = wifi["asked for the password"]["reach"]
+    keys, field, _, back, _ = wifi["asked for the password"]["reach"]
     assert keys > 400 and field > 300 and back > 300 and wifi["the list"]["reach"][2] > 380, "each was there to be measured"
     assert wifi["the signs"]["reach"][0] > 400
 

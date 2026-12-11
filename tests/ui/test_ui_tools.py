@@ -181,6 +181,8 @@ STATES = {
     "the Wi-Fi page": (ON_A_NETWORK, WIFI),
     "the Wi-Fi page before a network is known": ({"page": "wifi", "looking": "true"}, WIFI),
     "the Wi-Fi page while she speaks": ({**ON_A_NETWORK, "joining": "AlderGuest", "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, WIFI),
+    "the Wi-Fi page with the Wi-Fi switched off": ({"page": "wifi", "radio": "false"}, {"back"}),
+    "the network the device is on, alone": ({**ON_A_NETWORK, "about": "Alder Home"}, {"forget", "back"}),
     "a password being typed": ({**ON_A_NETWORK, "choosing": "Number 9", "typed": "plum-tree"}, {"back"}),
     "a password that was refused": ({**ON_A_NETWORK, "choosing": "Number 9", "typed": "plum-tree-24", "refused": "The password was not accepted."}, {"back"}),
     # There is no page while she starts or shuts down, whatever the face is told (asleep it is dark: below).
@@ -383,10 +385,17 @@ def test_the_wifi_page_shows_what_it_is_told(tmp_path):
     assert 20 < differ(typing, begun) < 600, "the field alone"
     assert differ(begun, picture("typed", choosing="Number 9", typed="plum-tree")) > 1200, "long enough for a password: the key that joins is lit"
     assert 20 < differ(typing, picture("refused", choosing="Number 9", refused="The password was not accepted.")) < 1500
+    off = picture("off", radio="false", networks="[]", network="")
+    assert differ(off, listed) > 3000, "switched off there is no list"
+    assert differ(off, picture("off, whatever else", radio="false")) == 0, "whatever the face still has of the networks"
+    alone = picture("alone", about="Alder Home")
+    assert differ(alone, listed) > 3000, "the network the device is on, in the list's place"
+    assert 20 < differ(alone, picture("alone, another address", about="Alder Home", address="10.0.0.7")) < 600
 
 
 @needs_the_environment
-@pytest.mark.parametrize("where", ["a network's name in the list", "the name over the password", "what was typed", "the settings' row"])
+@pytest.mark.parametrize("where", ["a network's name in the list", "the name over the password", "what was typed",
+                                   "the network shown alone", "the settings' row"])
 def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_path, where):
     """A network's name is what its owner made it, and a password may have any sign in it. Read as markup,
     "<span>plum-tree</span>" would be drawn as "plum-tree"."""
@@ -395,6 +404,7 @@ def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_pat
         drawn(tmp_path, **{"a network's name in the list": {"page": "wifi", "networks": networks},
                            "the name over the password": {"page": "wifi", "networks": networks, "choosing": word},
                            "what was typed": {"page": "wifi", "networks": networks, "choosing": "x", "typed": word},
+                           "the network shown alone": {"page": "wifi", "networks": networks, "about": word},
                            "the settings' row": {"page": "settings", "network": word}}[where])
         return kept(tmp_path, name)
     assert differ(picture("plain", "plum-tree"), picture("marked", "<span>plum-tree</span>")) > 60

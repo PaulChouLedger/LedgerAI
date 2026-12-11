@@ -27,7 +27,10 @@ class Told:
         self.now = 1000.0
         self.face = Face(now=lambda: self.now, volume=75)
         if started:
+            # Started, and on a network by cable: the Wi-Fi page does not open by itself (the last tests here).
             self.face.on("boot.complete")
+            self.hears(cable=True)
+            self.face.asks()
 
     def loaded(self, name):
         return self.on("boot.service_up", name=name)
@@ -85,9 +88,9 @@ class Told:
     def page(self):
         return self.face.shows()["page"]
 
-    def hears(self, *networks, address=""):
+    def hears(self, *networks, address="", **more):
         """The app says which networks there are: each (name, strength, wants a password, the device is on it)."""
-        return self.on("wifi.networks", address=address, networks=[
+        return self.on("wifi.networks", address=address, **more, networks=[
             {"name": name, "signal": signal, "locked": locked, "joined": joined} for name, signal, locked, joined in networks])
 
     def on_the_wifi_page(self):
@@ -116,7 +119,8 @@ def starting():
     return Told(started=False)
 
 
-NO_WIFI = {"networks": [], "network": "", "address": "", "looking": False, "choosing": "", "joining": "", "refused": ""}
+NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking": False, "choosing": "", "about": "",
+           "joining": "", "refused": ""}
 AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": "",
            "seconds": 0, "page": "", "volume": 75, **NO_WIFI}
 # The settings, opened before the app has said which networks there are.
@@ -654,7 +658,7 @@ def test_a_network_without_a_password_is_joined_when_it_is_tapped(told):
     assert told.wifi == {**ON_THE_LIST, "choosing": "Alder Home"}, "and what was refused is no longer said"
 
 
-@pytest.mark.parametrize("tapped", ["a network that is not in the list", "the one the device is on", "another while one is being joined",
+@pytest.mark.parametrize("tapped", ["a network that is not in the list", "another while one is being joined",
                                     "one while the page is not open"])
 def test_a_tap_that_chooses_nothing(told, tapped):
     told.on_the_wifi_page().hears(("Alder Home", 82, True, True), *STREET[1:])
@@ -665,7 +669,7 @@ def test_a_tap_that_chooses_nothing(told, tapped):
         told.face.back()
         told.face.asks()
     before = told.wifi
-    told.face.choose({"a network that is not in the list": "Nowhere", "the one the device is on": "Alder Home"}.get(tapped, "Number 9"))
+    told.face.choose("Nowhere" if tapped == "a network that is not in the list" else "Number 9")
     assert told.wifi == before and told.face.asks() == []
 
 
@@ -763,6 +767,172 @@ def test_what_the_app_says_of_the_wifi_while_no_page_is_open_is_kept_for_the_set
     assert told.face.shows() == {**AT_REST, "networks": [{"name": "Alder Home", "bars": 3, "locked": True, "joined": True}],
                                  "network": "Alder Home", "address": "192.168.1.20"}
     assert told.opens().face.shows()["looking"] is False, "there is one to show meanwhile"
+
+
+# --- The network the device is on, and forgetting it -----------------------------------
+
+ON_ALDER_HOME = (("Alder Home", 82, True, True), *STREET[1:])
+
+
+def test_the_network_the_device_is_on_is_shown_alone_when_it_is_tapped(told):
+    told.on_the_wifi_page().hears(*ON_ALDER_HOME, address="192.168.1.20").face.choose("Alder Home")
+    assert told.wifi == ON_THE_LIST and told.face.shows()["about"] == "Alder Home" and told.face.asks() == []
+    told.face.choose("AlderGuest")
+    assert told.face.asks() == [], "the list is not there to be tapped"
+    told.face.back()
+    assert told.face.shows()["about"] == "" and told.page == "wifi" and told.face.asks() == [LOOK], "back to the list"
+
+
+def test_forgetting_it_the_device_is_on_none_and_the_list_is_back(told):
+    told.on_the_wifi_page().hears(*ON_ALDER_HOME, address="192.168.1.20").face.choose("Alder Home")
+    told.face.forget()
+    assert told.face.asks() == [("wifi.forget", {"name": "Alder Home"})]
+    shown = told.face.shows()
+    assert (shown["about"], shown["network"], shown["address"], shown["page"]) == ("", "", "", "wifi"), "at once"
+    assert told.names == ["Alder Home", "AlderGuest", "Number 9"], "it is still there, to be joined again"
+    told.face.forget()
+    assert told.face.asks() == [], "once"
+
+
+def test_a_network_that_could_not_be_forgotten_is_said_on_the_list(told):
+    told.on_the_wifi_page().hears(*ON_ALDER_HOME).face.choose("Alder Home")
+    told.face.forget()
+    told.on("wifi.refused", name="Alder Home", why="It could not be forgotten.").hears(*ON_ALDER_HOME)
+    assert told.wifi == {**ON_THE_LIST, "refused": "It could not be forgotten."}
+    assert told.face.shows()["network"] == "Alder Home"
+
+
+def test_nothing_is_forgotten_from_the_list(told):
+    told.on_the_wifi_page().hears(*ON_ALDER_HOME).face.forget()
+    assert told.face.asks() == [] and told.face.shows()["network"] == "Alder Home"
+
+
+def test_the_network_shown_alone_gives_way_to_the_list_when_the_device_is_no_longer_on_it(told):
+    told.on_the_wifi_page().hears(*ON_ALDER_HOME).face.choose("Alder Home")
+    assert told.hears(*ON_ALDER_HOME).face.shows()["about"] == "Alder Home", "still on it"
+    assert told.wait(WIFI_LOOKS_EVERY_S).face.asks() == [LOOK], "and it goes on asking"
+    assert told.hears(*STREET).face.shows()["about"] == "" and told.page == "wifi"
+
+
+@pytest.mark.parametrize("closed_by", ["the wake phrase", "sleep", "nobody touching it"])
+def test_a_page_that_closes_takes_the_network_shown_alone_with_it(told, closed_by):
+    told.on_the_wifi_page().hears(*ON_ALDER_HOME).face.choose("Alder Home")
+    if closed_by == "the wake phrase":
+        told.wake_phrase().listener("waiting")
+    elif closed_by == "sleep":
+        told.on("sleep.begin").on("sleep.wake")
+    else:
+        told.wait(PAGE_STAYS_S)
+    assert (told.page, told.face.shows()["about"]) == ("", "")
+    assert told.opens().opens("wifi").face.shows()["about"] == "", "opened again it is the list"
+
+
+# --- Switching the Wi-Fi off and on ----------------------------------------------------
+
+def test_switched_off_there_are_no_networks_and_none_are_asked_for(told):
+    told.on_the_wifi_page().hears(*ON_ALDER_HOME, address="192.168.1.20").face.switch(False)
+    assert told.face.asks() == [("wifi.switch", {"on": False})]
+    shown = told.face.shows()
+    assert (shown["radio"], shown["networks"], shown["network"], shown["address"], shown["looking"]) == (False, [], "", "", False)
+    told.face.touched()
+    assert told.wait(WIFI_LOOKS_EVERY_S * 2).face.asks() == [] and told.page == "wifi"
+    told.face.switch(False)
+    assert told.face.asks() == [], "it is off already"
+
+
+def test_switched_on_again_the_networks_are_looked_for(told):
+    told.on_the_wifi_page().hears(on=False)
+    assert told.face.shows()["radio"] is False, "as the app says it is"
+    assert told.wait(WIFI_LOOKS_EVERY_S + 5).face.asks() == []
+    told.face.switch(True)
+    assert told.face.asks() == [("wifi.switch", {"on": True})]
+    assert (told.face.shows()["radio"], told.face.shows()["looking"]) == (True, True)
+    assert told.wait(1).face.asks() == [], "the app looks itself when it has switched"
+    assert told.wait(WIFI_LOOKS_EVERY_S - 1).face.asks() == [LOOK], "and the face goes on asking"
+    assert told.hears(*STREET).face.shows()["looking"] is False
+
+
+def test_what_was_refused_is_no_longer_said_once_the_wifi_is_switched(told):
+    told.on_the_wifi_page().face.choose("AlderGuest")
+    told.on("wifi.refused", name="AlderGuest", why="It could not be joined.").face.switch(False)
+    assert told.wifi == ON_THE_LIST
+
+
+@pytest.mark.parametrize("when", ["the page is not open", "a password is being typed", "a network is shown alone",
+                                  "a network is being joined"])
+def test_the_wifi_is_not_switched(told, when):
+    told.on_the_wifi_page().hears(*ON_ALDER_HOME)
+    if when == "the page is not open":
+        told.face.back()
+    elif when == "a password is being typed":
+        told.face.choose("Number 9")
+    elif when == "a network is shown alone":
+        told.face.choose("Alder Home")
+    else:
+        told.face.choose("AlderGuest")
+    told.face.asks()
+    told.face.switch(False)
+    assert told.face.asks() == [] and told.face.shows()["radio"] is True
+
+
+def test_the_settings_are_told_when_the_wifi_is_off(told):
+    assert told.hears(on=False).opens().face.shows()["radio"] is False
+    assert told.hears(*STREET).face.shows()["radio"] is True, "said with the networks, on unless the app says otherwise"
+
+
+# --- The Wi-Fi page opens by itself after a start on no network ------------------------
+
+def test_when_she_has_started_on_no_network_the_wifi_page_opens_and_stays_until_it_is_touched(starting):
+    assert starting.on("boot.complete").face.asks() == [LOOK], "she asks which networks there are"
+    assert starting.page == "", "not before the app has said"
+    assert starting.hears(*STREET).page == "wifi"
+    assert starting.face.asks() == [LOOK], "the page asks, as it does when the user opens it"
+    assert starting.wait(PAGE_STAYS_S * 20).page == "wifi", "whoever plugged it in may be a while"
+    starting.face.touched()
+    assert starting.wait(PAGE_STAYS_S - 1).page == "wifi" and starting.wait(1).page == "", "then it is a page like any other"
+
+
+def test_with_no_networks_in_reach_it_opens_as_well(starting):
+    assert starting.on("boot.complete").hears().page == "wifi"
+
+
+def test_it_waits_for_what_networkmanager_hears_when_it_has_listened_anew(starting):
+    """What it knew before may be from before the device joined its network, a moment ago."""
+    assert starting.on("boot.complete").hears(*STREET, more=True).page == ""
+    assert starting.hears(("Alder Home", 82, True, True), *STREET[1:]).page == ""
+    assert starting.hears(*STREET).page == "", "and what it hears later opens nothing: she asked once"
+
+
+@pytest.mark.parametrize("because, said", [
+    ("the device is on a network", {"networks": [{"name": "Alder Home", "signal": 82, "locked": True, "joined": True}]}),
+    ("it is on a network by cable", {"networks": [], "cable": True}),
+    ("the Wi-Fi is switched off, which somebody did", {"networks": [], "on": False}),
+])
+def test_the_wifi_page_does_not_open_by_itself_when(starting, because, said):
+    assert starting.on("boot.complete").on("wifi.networks", **said).page == ""
+    assert starting.hears(*STREET).page == "", "nor later"
+
+
+def test_it_does_not_open_over_what_the_user_has_begun_to_say(starting):
+    starting.on("boot.complete").wake_phrase()
+    assert starting.hears(*STREET).page == "" and starting.shows[0] == "listening"
+    assert starting.listener("waiting").hears(*STREET).page == "", "nor after"
+
+
+def test_it_does_not_take_the_place_of_a_page_the_user_has_opened(starting):
+    assert starting.on("boot.complete").opens().hears(*STREET).page == "settings"
+
+
+def test_it_opens_under_her_welcome_and_stays_through_it(starting):
+    starting.on("boot.complete").says("Welcome back.")
+    assert starting.hears(*STREET).page == "wifi"
+    assert starting.on("tts.finished").wait(PAGE_STAYS_S * 2).page == "wifi"
+
+
+def test_she_does_not_ask_for_the_networks_before_she_has_started(starting):
+    assert starting.loaded("voice").loaded("whisper").wait(5).face.asks() == []
+    assert starting.hears(*STREET).page == "", "and what the app says meanwhile opens nothing"
+    assert starting.on("boot.complete").hears(*STREET).page == "wifi"
 
 
 def test_the_face_is_told_every_event_it_has_a_rule_for():

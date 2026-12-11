@@ -8,17 +8,31 @@ screen's Wi-Fi page is what asks, over the bus.
 
     listens: "wifi.look"                               which networks are there?
              "wifi.join"      name=str, password=str   join this one ("" for a network without a password)
+             "wifi.forget"    name=str                 forget the one the device is on, and leave it
+             "wifi.switch"    on=bool                  switch the Wi-Fi on or off
     emits:   "wifi.networks"  networks=[{"name": str, "signal": 0..100, "locked": bool, "joined": bool}, ...],
-                              address=str              the networks, the one the device is on first and then
-                                                       the strongest; and the device's address on it, or ""
+                              address=str, on=bool, cable=bool, more=bool
+                                                       the networks, the one the device is on first and then
+                                                       the strongest; the device's address on it, or ""; whether
+                                                       the Wi-Fi is switched on; whether the device is on a
+                                                       network by cable; and whether more is to come of this look
              "wifi.joined"    name=str
-             "wifi.refused"   name=str, why=str        why, in words for the user
+             "wifi.refused"   name=str, why=str        it was not joined, or not forgotten: why, in words for the user
 
 Whoever asks is not kept waiting: nmcli is run on a thread of its own,
 one thing after the other. A look says what NetworkManager knows already,
-if it knows of any network, and again when it has listened anew, which
-takes a few seconds; if that fails, what it knew stands. After joining, or
-failing to, it looks again.
+if it knows of any network (`more`), and then what it hears when it has
+listened anew, which takes a few seconds; if that fails, what it knew
+stands. With the Wi-Fi switched off there are no networks. After joining,
+forgetting or switching, or failing to, it looks again.
+
+**With the Wi-Fi switched off the device is reached by nothing but its
+screen** (unless it has a cable): no upload page, no SSH. NetworkManager
+keeps it off over a restart, until it is switched on again here.
+
+Forgetting is for the network the device is on: what NetworkManager keeps
+for it (its "profile": the password, and that it is joined by itself) is
+deleted, so the device leaves it and does not go back.
 
 A network is joined with the password that was typed, not with one
 NetworkManager kept: what it kept for that network is forgotten first, or
@@ -69,17 +83,24 @@ def networks_in(listed: str) -> list[dict]:
     return sorted(networks.values(), key=lambda network: (not network["joined"], -network["signal"], network["name"]))
 
 
-def address_in(shown: str) -> str:
-    """The device's address on the Wi-Fi, in what `nmcli -t -f
-    GENERAL.TYPE,IP4.ADDRESS device show` wrote; "" if it has none."""
-    of_the_wifi = False
+def devices_in(shown: str) -> dict:
+    """What `nmcli -t -f GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS
+    device show` wrote, as far as it matters here: the device's "address" on
+    the Wi-Fi ("" if it has none), the name of the "profile" NetworkManager
+    keeps for the network the Wi-Fi is on ("" if it is on none), and whether
+    the device is on a network by "cable"."""
+    found, kind = {"address": "", "profile": "", "cable": False}, ""
     for line in shown.splitlines():
         field, _, value = line.partition(":")
         if field == "GENERAL.TYPE":
-            of_the_wifi = value == "wifi"
-        elif field.startswith("IP4.ADDRESS") and of_the_wifi:
-            return value.split("/")[0]
-    return ""
+            kind = value
+        elif field == "GENERAL.STATE" and kind == "ethernet" and value == "100 (connected)":
+            found["cable"] = True
+        elif field == "GENERAL.CONNECTION" and kind == "wifi" and value != "--":
+            found["profile"] = found["profile"] or re.sub(r"\\(.)", r"\1", value)
+        elif field.startswith("IP4.ADDRESS") and kind == "wifi":
+            found["address"] = found["address"] or value.split("/")[0]
+    return found
 
 
 def why_not(wrote: str) -> str:
@@ -98,6 +119,8 @@ class Wifi:
         self._look_waits = threading.Event()        # a look is waiting its turn: another need not be added
         bus.on("wifi.look", self._on_look)
         bus.on("wifi.join", self._on_join)
+        bus.on("wifi.forget", self._on_forget)
+        bus.on("wifi.switch", lambda on=True, **_kw: self._to_do.put(lambda: self._switch(bool(on))))
         threading.Thread(target=self._work, daemon=True, name="wifi").start()
 
     def _on_look(self, **_kw) -> None:
@@ -108,6 +131,10 @@ class Wifi:
     def _on_join(self, name: str = "", password: str = "", **_kw) -> None:
         if name:
             self._to_do.put(lambda: self._join(name, password))
+
+    def _on_forget(self, name: str = "", **_kw) -> None:
+        if name:
+            self._to_do.put(lambda: self._forget(name))
 
     def _work(self) -> None:
         while True:
@@ -128,12 +155,15 @@ class Wifi:
 
     def _look(self) -> None:
         self._look_waits.clear()
+        switched_on, wrote = self._run("radio", "wifi", within_s=LIST_S)
+        if switched_on and wrote == "disabled":
+            self._say([], on=False)
+            return
         known = self._networks(anew=False)
         if known:
-            self._say(known)
+            self._say(known, more=True)
         heard = self._networks(anew=True)
-        if heard is not None or not known:
-            self._say(heard or [])
+        self._say(known or [] if heard is None else heard)
 
     def _networks(self, anew: bool) -> list[dict] | None:
         """The networks NetworkManager knows of, or with `anew` those it
@@ -146,12 +176,15 @@ class Wifi:
             return None
         return networks_in(wrote)
 
-    def _say(self, networks: list[dict]) -> None:
-        address = ""
-        if any(network["joined"] for network in networks):
-            shown, wrote = self._run("-t", "-f", "GENERAL.TYPE,IP4.ADDRESS", "device", "show", within_s=LIST_S)
-            address = address_in(wrote) if shown else ""
-        bus.emit("wifi.networks", networks=networks, address=address)
+    def _devices(self) -> dict:
+        shown, wrote = self._run("-t", "-f", "GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS",
+                                 "device", "show", within_s=LIST_S)
+        return devices_in(wrote if shown else "")
+
+    def _say(self, networks: list[dict], on: bool = True, more: bool = False) -> None:
+        devices = self._devices()
+        bus.emit("wifi.networks", networks=networks, on=on, cable=devices["cable"], more=more,
+                 address=devices["address"] if any(network["joined"] for network in networks) else "")
 
     def _join(self, name: str, password: str) -> None:
         if password:
@@ -165,4 +198,22 @@ class Wifi:
             why = why_not(wrote)
             print(f"[wifi] Could not join {name}: " + (wrote.replace(password, "(the password)") if password else wrote))
             bus.emit("wifi.refused", name=name, why=why)
+        self._look()
+
+    def _forget(self, name: str) -> None:
+        """Delete what NetworkManager keeps for the network the Wi-Fi is on."""
+        profile = self._devices()["profile"]
+        forgot, wrote = self._run("connection", "delete", "id", profile, within_s=LIST_S) if profile else (
+            False, "the Wi-Fi is on no network")
+        if forgot:
+            print(f"[wifi] Forgot {name}")
+        else:
+            print(f"[wifi] Could not forget {name}: {wrote}")
+            bus.emit("wifi.refused", name=name, why="It could not be forgotten.")
+        self._look()
+
+    def _switch(self, on: bool) -> None:
+        switched, wrote = self._run("radio", "wifi", "on" if on else "off", within_s=LIST_S)
+        print(f"[wifi] Switched {'on' if on else 'off'}" if switched
+              else f"[wifi] Could not be switched {'on' if on else 'off'}: {wrote}")
         self._look()
