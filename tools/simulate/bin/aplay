@@ -11,7 +11,11 @@ each sound began and save it:
     $AURA_SIM_PLAYED/<start>.pcm    the samples, written as they are "played"
 
 The samples are written as they go because the app stops speech by killing
-this program.
+this program. Like a sound card it takes a little sound ahead of what is
+playing (BUFFER_S), so the next piece is asked for before the last one has
+ended and a sound of three seconds takes three seconds. (Asked for only when
+the last one had ended, every piece began some milliseconds late, and three
+seconds took four.)
 """
 
 import json
@@ -21,6 +25,7 @@ import time
 import wave
 
 CHUNK_S = 0.02                              # sound is played in pieces this long
+BUFFER_S = 0.1                              # how far ahead of the sound that is playing the next piece is taken
 OPTIONS_WITH_VALUE = ("-D", "-f", "-r", "-c", "--buffer-size")
 
 
@@ -65,7 +70,8 @@ def main() -> int:
             # Each piece starts when the one before it ends, or now if the
             # sound ran dry in between.
             played_until = max(played_until, now) + len(data) / bytes_per_second
-            time.sleep(max(0.0, played_until - time.time()))
+            time.sleep(max(0.0, played_until - BUFFER_S - time.time()))
+    time.sleep(max(0.0, played_until - time.time()))       # what was taken ahead is played to its end
     return 0
 
 

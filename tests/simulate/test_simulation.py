@@ -188,6 +188,35 @@ def test_a_wav_file_takes_as_long_as_playing_it_and_is_kept(tmp_path):
     assert began <= about["started"] < began + took - 0.25
 
 
+@pytest.mark.parametrize("pieces", [1, 40])
+def test_speech_takes_as_long_as_it_lasts_however_it_arrives(tmp_path, pieces):
+    """Three seconds used to take four: every piece began a few milliseconds late."""
+    samples = (tone(2.0, rate=22050) * 32767).astype(np.int16).tobytes()
+    process = aplay(tmp_path, "-D", "dev", "-f", "S16_LE", "-r", "22050", "-c", "1", stdin=subprocess.PIPE)
+    began = time.time()
+    for at in range(0, len(samples), len(samples) // pieces):
+        process.stdin.write(samples[at:at + len(samples) // pieces])
+        process.stdin.flush()
+    process.stdin.close()
+    assert process.wait() == 0
+    assert 2.0 <= time.time() - began < 2.15
+    [(about, pcm)] = played(tmp_path)
+    assert pcm == samples
+
+
+def test_a_silence_between_two_sounds_is_as_long_as_the_wait_for_the_second(tmp_path):
+    samples = (tone(0.5, rate=22050) * 32767).astype(np.int16).tobytes()
+    process = aplay(tmp_path, "-D", "dev", "-f", "S16_LE", "-r", "22050", "-c", "1", stdin=subprocess.PIPE)
+    began = time.time()
+    process.stdin.write(samples)
+    process.stdin.flush()
+    time.sleep(1.0)                                       # the first sound ended half a second ago
+    process.stdin.write(samples)
+    process.stdin.close()
+    assert process.wait() == 0
+    assert 1.5 <= time.time() - began < 1.65
+
+
 def test_speech_piped_in_is_kept_with_the_time_its_first_sound_arrived(tmp_path):
     samples = (tone(0.2, rate=22050) * 32767).astype(np.int16).tobytes()
     process = aplay(tmp_path, "-D", "dev", "-f", "S16_LE", "-r", "22050", "-c", "1", "--buffer-size", "4096",
