@@ -57,6 +57,7 @@ Item {
     // For the report page (ReportPage.qml says what each is).
     property string report: ""
     property string words: ""
+    property string qr: ""                   // the picture of the code that adds the bot to a group
     property string clock: "9:41"
     property string day: "Thursday 10 December"
     signal filesTapped()
@@ -293,7 +294,7 @@ Item {
     }
     ReportPage {
         visible: opacity > 0.01; opacity: face.page === "report" ? face.paging : 0
-        backdrop: backdrop; phase: face.report; words: face.words; muted: face.muted
+        backdrop: backdrop; phase: face.report; words: face.words; qr: face.qr; muted: face.muted
         onSendTapped: face.sendTapped()
         onAgainTapped: face.againTapped()
         onBackTapped: face.backTapped()

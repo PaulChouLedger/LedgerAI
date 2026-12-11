@@ -121,7 +121,7 @@ def starting():
 
 
 NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking": False, "choosing": "", "about": "",
-           "joining": "", "refused": "", "link": "", "password": "", "documents": [], "report": "", "words": ""}
+           "joining": "", "refused": "", "link": "", "password": "", "documents": [], "report": "", "words": "", "qr": ""}
 AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": "",
            "seconds": 0, "page": "", "volume": 75, **NO_WIFI}
 # The settings, opened before the app has said which networks there are.
@@ -1019,12 +1019,19 @@ def test_the_date_as_the_face_shows_it():
 
 # --- A report -----------------------------------------------------------------------------
 
-def test_a_report_listens_and_the_wake_phrase_does_not_close_it(told):
+def test_a_report_shows_a_code_until_the_group_is_known_and_then_listens(told):
     told.opens("report")
-    assert told.page == "report" and told.face.shows()["report"] == "listening"
+    assert told.page == "report" and told.face.shows()["report"] == "scan"
+    assert told.face.asks() == [("report.link", {})]
+    told.on("report.qr", path="/tmp/qr.png")
+    assert told.face.shows()["qr"] == "/tmp/qr.png"
+    told.wake_phrase()
+    assert told.page == "report", "scanning is not cut off by the wake phrase"
+    told.on("report.linked")
+    assert told.face.shows()["report"] == "listening" and told.face.shows()["qr"] == ""
     assert told.face.asks() == [("report.arm", {})]
-    told.wake_phrase().on("transcript.heard", text="She stopped halfway.")
-    assert told.page == "report" and told.face.shows()["heard"] == ""
+    told.on("transcript.heard", text="She stopped halfway.")
+    assert told.face.shows()["heard"] == ""
     told.on("report.heard", text="She stopped halfway.")
     assert (told.face.shows()["report"], told.face.shows()["words"]) == ("ready", "She stopped halfway.")
     told.face.send_report()
@@ -1034,11 +1041,27 @@ def test_a_report_listens_and_the_wake_phrase_does_not_close_it(told):
     assert told.face.asks() == [], "once, until it has been sent"
 
 
+def test_a_report_with_no_bot_or_no_telegram_stays_on_its_page(told):
+    told.opens("report").on("report.unset")
+    assert told.face.shows()["report"] == "unset"
+    told.opens("report").on("report.failed", why="The report bot is already being listened to.")
+    assert told.face.shows()["report"] == "failed"
+    assert told.face.shows()["words"] == "The report bot is already being listened to."
+
+
 def test_a_report_stays_open_until_the_user_leaves_it(told):
     assert told.opens("report").wait(PAGE_STAYS_S * 3).page == "report"
 
 
 def test_going_back_while_it_listens_cancels_it_and_returns_to_the_settings(told):
+    told.opens("report").on("report.linked")
+    told.face.asks()
+    told.face.back()
+    assert told.page == "settings"
+    assert told.face.asks() == [("report.cancel", {}), LOOK]
+
+
+def test_going_back_while_the_code_is_up_stops_the_wait(told):
     told.opens("report")
     told.face.asks()
     told.face.back()
@@ -1048,14 +1071,14 @@ def test_going_back_while_it_listens_cancels_it_and_returns_to_the_settings(told
 
 def test_going_back_after_the_words_returns_to_the_settings_without_cancelling(told):
     """The listening is already over: closing the page only leaves the words unsent."""
-    told.opens("report").on("report.heard", text="She stopped halfway.")
+    told.opens("report").on("report.linked").on("report.heard", text="She stopped halfway.")
     told.face.asks()
     told.face.back()
     assert told.page == "settings" and told.face.asks() == [LOOK]
 
 
 def test_saying_a_report_again_listens_once_more(told):
-    told.opens("report").on("report.heard", text="First.")
+    told.opens("report").on("report.linked").on("report.heard", text="First.")
     told.face.asks()
     told.face.again()
     assert told.face.shows()["report"] == "listening" and told.face.shows()["words"] == ""
@@ -1063,7 +1086,7 @@ def test_saying_a_report_again_listens_once_more(told):
 
 
 def test_a_report_nothing_was_heard_for_can_be_said_again(told):
-    told.opens("report").on("report.missed")
+    told.opens("report").on("report.linked").on("report.missed")
     assert told.face.shows()["report"] == "missed"
     told.on("report.sent")
     assert told.face.shows()["report"] == "sent"

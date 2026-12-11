@@ -20,9 +20,10 @@ says what it wants of the app for it (face.asks()).
              "wifi.look"                   the settings or the Wi-Fi page want to know which networks there are,
                                            or she has just started
              "files.look"                  the files page wants to know the documents there are, and how to send one
-             "report.arm"                  the report page is open: listen, and what is said is the report
+             "report.link"                 the report page is open: the QR code, or the group is already known
+             "report.arm"                  the group is known: listen, and what is said is the report
              "report.cancel"               the report page was closed before it was sent
-             "report.send"   text          the words to send, with the recent log
+             "report.send"   text          the words to send, with the recent log, into the group
              "wifi.join"     name, password    a network was chosen on the Wi-Fi page, and its password typed
              "wifi.forget"   name          the network the device is on is to be forgotten
              "wifi.switch"   on=bool       the Wi-Fi was switched on or off on its page

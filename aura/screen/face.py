@@ -30,11 +30,15 @@ screen.py hands it the events and the taps and sets what it says on the face.
     seconds     while she shuts down: the seconds that are left
     page        the page that is open over the face: "settings", "wifi" (which
                 the settings open), "files", "report" (which the settings
-                open: the user says what went wrong, then sends it), or ""
-    report      while that page is open: "listening", "ready" (the words are
+                open: a QR code, then the user says what went wrong and sends
+                it), or ""
+    report      while that page is open: "scan" (the QR code, until the group
+                is known), "unset" (this device has no reports bot), "failed"
+                (Telegram did not answer), "listening", "ready" (the words are
                 there to be sent), "missed" (nothing was heard), "sent" or
                 "saved"; "" otherwise
     words       those words, as they were heard
+    qr          the QR code to scan, a picture, while the group is not known yet
     volume      how loud the loudspeaker is set, 0 to 100, for the settings page
     networks    the Wi-Fi networks there are: each its "name", its "bars" (1 to
                 3), whether it is "locked" (it wants a password) and whether
@@ -114,6 +118,7 @@ EVENTS = ("boot.service_up", "boot.complete",
           "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled",
           "sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute",
           "volume.changed", "wifi.networks", "wifi.joined", "wifi.refused", "files.listed",
+          "report.qr", "report.linked", "report.unset", "report.failed",
           "report.heard", "report.missed", "report.sent", "report.saved")
 
 
@@ -144,6 +149,7 @@ class Face:
         self.documents: list = []
         self.report = ""            # where a report has got to, while its page is open
         self.words = ""             # what was said, for the user to send or say again
+        self.qr = ""                # the picture of the code that adds the bot to a group
         self._asks: list = []       # what the face wants of the app: each (the event, what is said with it)
         self._looks_again_at = 0.0  # when the networks are next asked for, if their list is still shown
         self._offers = False        # she has just started: the Wi-Fi page opens if the device is on no network
@@ -164,7 +170,7 @@ class Face:
                 "address": self.address, "radio": self.radio, "looking": self.looking,
                 "choosing": self.choosing, "about": self.about, "joining": self.joining, "refused": self.refused,
                 "link": self.link, "password": self.password, "documents": self.documents,
-                "report": self.report, "words": self.words}
+                "report": self.report, "words": self.words, "qr": self.qr}
 
     def asks(self) -> list:
         """What the face wants of the app since this was last asked: each
@@ -195,7 +201,7 @@ class Face:
         controls while she starts, sleeps or shuts down. The settings say
         which network the device is on, and the Wi-Fi page lists them all,
         so both ask which there are; the files page asks for the documents.
-        The report page listens, and what is said is not a question."""
+        The report page asks for its group, and what is said is not a question."""
         if page in PAGES and self.mode not in ("boot", "asleep", "shutdown", "off"):
             self._close()
             self.page = page
@@ -203,7 +209,8 @@ class Face:
             if page == "files":
                 self._look_at_the_files()
             elif page == "report":
-                self._arm_report()
+                self.report, self.words, self.qr = "scan", "", ""
+                self._asks.append(("report.link", {}))
             else:
                 self._look()
 
@@ -287,18 +294,18 @@ class Face:
 
     def again(self) -> None:
         """The user wants to say the report again."""
-        if self.page == "report":
+        if self.page == "report" and self.report in ("ready", "missed", "sent", "saved"):
             self._arm_report()
 
     def _arm_report(self) -> None:
-        self.report, self.words = "listening", ""
+        self.report, self.words, self.qr = "listening", "", ""
         self._asks.append(("report.arm", {}))
         self.touched()
 
     def _close(self) -> None:
-        if self.page == "report" and self.report == "listening":
+        if self.page == "report" and self.report in ("scan", "listening"):
             self._asks.append(("report.cancel", {}))
-        self.report = self.words = ""
+        self.report = self.words = self.qr = ""
         self.page = self.choosing = self.about = self.refused = ""
         self.looking = False
 
@@ -340,7 +347,15 @@ class Face:
         elif event == "wifi.refused":
             self.joining, self.refused = "", said["why"]
             self.touched()
-        elif event == "report.heard" and self.page == "report":
+        elif event == "report.qr" and self.page == "report" and self.report == "scan":
+            self.qr = said.get("path", "")
+        elif event == "report.linked" and self.page == "report" and self.report == "scan":
+            self._arm_report()
+        elif event == "report.unset" and self.page == "report" and self.report == "scan":
+            self.report = "unset"
+        elif event == "report.failed" and self.page == "report" and self.report == "scan":
+            self.report, self.words = "failed", said.get("why", "")
+        elif event == "report.heard" and self.page == "report" and self.report == "listening":
             self.words, self.report = said.get("text", ""), "ready"
             self.touched()
         elif event == "report.missed" and self.page == "report" and self.report == "listening":
