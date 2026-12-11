@@ -8,6 +8,7 @@ Limit: nothing here shows what a screen looks like on the board or how fast it i
 """
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -151,6 +152,53 @@ def test_the_show_of_the_looks_draws_the_look_it_has_come_to(tmp_path):
         shown[name] = (show.stdout.splitlines()[0], alone.stdout.splitlines()[0])
     assert all(a == b for a, b in shown.values()), shown
     assert len({a for a, _ in shown.values()}) > 1, shown
+
+
+SAID = {
+    "a word": "Yes.",
+    "a question": "Who is the plumber?",
+    "a long question": "When does the home insurance renew, and what is the deductible for storm damage?",
+    "far too much": ("Someone has driven into the car outside the house this morning and I need to know who to ring "
+                     "first, the insurer or the breakdown service, and whether the policy covers a hire car while "
+                     "ours is being repaired, and for how long, and what it costs."),
+    "one word with no end": "Supercalifragilisticexpialidocious" * 6,
+}
+
+
+def boxes(said, tmp_path):
+    """Where look.py found each piece of glass of the chosen look while Aura listens: name -> (x, y, width, height)."""
+    result = subprocess.run(
+        [str(PYTHON), str(UI / "look.py"), str(UI / "scenes" / "LookHaloThread.qml"), "--picture", str(tmp_path / "said.png"),
+         "--set", "mode=listening", "--set", f"heard={said}"],
+        capture_output=True, text=True, timeout=120, env={**os.environ, "LOOK_SAYS_MORE": "1"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    found = {name: tuple(map(int, numbers.split(","))) for name, numbers in re.findall(r"(\w+): at \[([\d, -]+)\]", result.stdout)}
+    assert {"heard", "answer", "mute"} <= set(found), result.stdout
+    return found
+
+
+@needs_the_environment
+@pytest.mark.parametrize("said", SAID.values(), ids=SAID.keys())
+def test_the_bubble_for_what_was_said_stays_on_the_face_whatever_was_said(tmp_path, said):
+    found = boxes(said, tmp_path)
+    x, y, width, height = found["heard"]
+    assert width <= 716 and height <= 250, "the bubble's own limits"
+    # Inside the ring of light at its thickest: its inner edge is 499 from the middle of the screen.
+    for name in ("heard", "answer"):
+        left, top, w, h = found[name]
+        for corner in ((left, top), (left + w, top), (left, top + h), (left + w, top + h)):
+            assert math.dist(corner, (540, 540)) < 480, (name, corner)
+    # Aura's bubble is under it, and the controls under that.
+    assert y + height < found["answer"][1]
+    assert found["answer"][1] + found["answer"][3] < found["mute"][1]
+
+
+@needs_the_environment
+def test_the_bubble_is_as_large_as_what_was_said_needs(tmp_path):
+    word, question, long_question = (boxes(SAID[name], tmp_path)["heard"] for name in ("a word", "a question", "a long question"))
+    assert word[2] < question[2] < long_question[2], "wider for more words"
+    assert word[3] == question[3] < long_question[3], "one line, one line, more lines"
+    assert word[0] + word[2] == question[0] + question[2] == long_question[0] + long_question[2], "its right edge stays where it is"
 
 
 @needs_the_environment

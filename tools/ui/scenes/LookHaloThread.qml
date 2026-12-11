@@ -16,7 +16,7 @@ Item {
     property string heard: "Who is the plumber?"
     readonly property bool awake: mode !== "idle"
     property real wake: awake ? 1 : 0
-    Behavior on wake { NumberAnimation { duration: 450; easing.type: Easing.OutCubic } }
+    Behavior on wake { enabled: face.moving; NumberAnimation { duration: 450; easing.type: Easing.OutCubic } }
     NumberAnimation on t { running: face.moving; from: 0; to: 3600; duration: 3600000; loops: Animation.Infinite }
     // The ring's pulse while she listens: 0 to 1 and back, once in two seconds.
     readonly property real pulse: 0.5 + 0.5 * Math.sin(face.t * Math.PI)
@@ -44,20 +44,22 @@ Item {
         text: face.day; size: 40 - 10 * face.wake; weight: 500; color: Qt.rgba(1, 1, 1, 0.6)
     }
 
-    // What was said: light glass, on the right.
-    GlassSurface {
+    // What was said: light glass, on the right. The bubble fits the words, and its limits keep it inside the
+    // ring and above the controls however much was said.
+    SpeechBubble {
+        id: heardBubble
         objectName: "heard"
         visible: face.wake > 0.01; opacity: face.wake
-        backdrop: backdrop; backdropColor: "black"; dark: false; radius: 56
-        width: said.width + 96; height: 112; x: 950 - width; y: 318 + 40 * (1 - face.wake)
-        Type { id: said; anchors.centerIn: parent; text: face.heard; size: 44; weight: 600; color: "#101326" }
+        backdrop: backdrop; light: true; words: face.heard
+        widest: 716; tallest: 250
+        x: 950 - width; y: 318 + 40 * (1 - face.wake)
     }
     // Aura's answer is still to come: dark glass on the left, with dots that move.
     GlassSurface {
         objectName: "answer"
         visible: face.wake > 0.01; opacity: face.wake
         backdrop: backdrop; backdropColor: "black"; dark: true; radius: 56
-        x: 130; y: 462 + 40 * (1 - face.wake); width: 220; height: 112
+        x: 130; y: heardBubble.y + heardBubble.height + 32; width: 220; height: 112
         Row {
             anchors.centerIn: parent; spacing: 18
             Repeater {

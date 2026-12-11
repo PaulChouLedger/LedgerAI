@@ -82,6 +82,11 @@ def main() -> int:
             print(error.toString(), file=sys.stderr)
         return 1
     root = view.rootObject()
+    if a.run is None:
+        # A picture is of the scene at rest in the state asked for. Stopped before the state is set, a scene
+        # goes to it at once instead of easing into it, so the picture does not depend on when it is taken.
+        root.setProperty("moving", False)
+        root.setProperty("t", a.at)
     for setting in a.set:
         name, _, value = setting.partition("=")
         if root.property(name) is None:
@@ -98,6 +103,19 @@ def main() -> int:
                 n += 3
         return total / n if n else 0.0
 
+    def grab():
+        """The scene as it is drawn now, as a picture of the scene's own size whatever the screen's scale is."""
+        image = view.grabWindow()
+        w, h = int(root.property("width")), int(root.property("height"))
+        if (image.width(), image.height()) == (w, h):
+            return image
+        # A screen that draws two pixels for one (a Mac's own display) gives a picture of twice the size. Of a
+        # window that is shown, the scene fills it. Of one that is not, this Qt (6.8) draws the scene at its
+        # own size in the top left corner, and round it only what a glow spills over the scene's edge.
+        if not view.isVisible():
+            return image.copy(0, 0, w, h)
+        return image.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+
     def the_glass_was_drawn() -> "tuple[bool, object]":
         """Grab the scene with its glass and without, and compare. Returns (drawn whole, the picture with)."""
         ok = True
@@ -109,7 +127,7 @@ def main() -> int:
         # Looked for now and not when the scene was loaded: a scene may have changed what it shows since.
         glass = [o for o in root.findChildren(QObject) if o.property("shaderStatus") is not None]
         shown = [g for g in glass if g.property("visible") and g.property("opacity") > 0.5]
-        with_glass = view.grabWindow()
+        with_glass = grab()
         scale = with_glass.width() / max(root.property("width"), 1)
         # Where each is in the scene, noted before any is hidden: hiding one inside a Row moves the others.
         areas = []
@@ -118,7 +136,7 @@ def main() -> int:
             areas.append([int(v * scale) for v in (corner.x(), corner.y(), g.property("width"), g.property("height"))])
         for g in shown:
             g.setProperty("visible", False)
-        without = view.grabWindow()
+        without = grab()
         for g in shown:
             g.setProperty("visible", True)
         for g, area in zip(shown, areas):
