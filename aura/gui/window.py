@@ -58,6 +58,16 @@ DEFAULT_LOOPS: List[LoopParams] = [
 ]
 
 
+# How often the boot screen is drawn, in milliseconds: five times a second.
+# Drawing it more often makes the boot longer. One frame takes the Orin
+# Nano's processor about 45 ms, and while it is drawn the models that are
+# loading wait (drawing and loading are both Python, which runs one at a
+# time). Measured on the Orin Nano from power on to the end of the boot:
+# 40 s at 200 ms; 64 s at 100 ms, for nine frames a second. At 33 ms, on a
+# restart, 90 s, and the boot gave up on the LLM before it had loaded.
+BOOT_FRAME_MS = 200
+
+
 class AuraWindow(QWidget):
     """Main Aura display widget — full compositing + physics."""
 
@@ -165,11 +175,17 @@ class AuraWindow(QWidget):
         # Render loop — adaptive frame rate to save CPU
         self._FPS_ACTIVE = 16    # ~60 fps during animations / interaction
         self._FPS_IDLE = 200     # 5 fps when idle (celestial drift only)
+        self._FPS_BOOT = BOOT_FRAME_MS
         self._active_until = 0.0 # perf_counter deadline for active mode
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
-        self._timer.start(self._FPS_IDLE)
+        self._timer.start(self._FPS_BOOT if boot_mode else self._FPS_IDLE)
         self._last_tick = time.perf_counter()
+        # What the boot screen managed, for the log (see transition_to_normal)
+        self._boot_frames = 0
+        self._boot_first_frame = 0.0
+        self._boot_last_frame = 0.0
+        self._boot_longest_wait = 0.0
 
         # Live caption — last thing Whisper heard, fades out 4s after emit
         self._live_caption: str = ""
@@ -265,6 +281,11 @@ class AuraWindow(QWidget):
         if not self._boot_mode:
             return
         print("[window] Starting boot → normal transition")
+        shown = self._boot_last_frame - self._boot_first_frame
+        if self._boot_frames > 1 and shown > 0:
+            print(f"[window] The boot screen was drawn {self._boot_frames} times in {shown:.0f} s "
+                  f"({(self._boot_frames - 1) / shown:.0f} a second); "
+                  f"the longest wait between two was {self._boot_longest_wait:.1f} s")
 
         # Initialize normal visual data (deferred from __init__)
         if self._stars is None:
@@ -639,6 +660,13 @@ class AuraWindow(QWidget):
     def _paint_boot(self, p: QPainter, W: int, H: int,
                     cx: float, cy: float, mind: float, t: float) -> None:
         """Render the falcon boot animation."""
+        now = time.perf_counter()
+        if self._boot_frames == 0:
+            self._boot_first_frame = now
+        else:
+            self._boot_longest_wait = max(self._boot_longest_wait, now - self._boot_last_frame)
+        self._boot_frames += 1
+        self._boot_last_frame = now
         scheme = self._get_scheme()
         palette = scheme.get("ring_palette", "blue")
         paint_boot_frame(p, W, H, t, self._boot_vis, palette)
