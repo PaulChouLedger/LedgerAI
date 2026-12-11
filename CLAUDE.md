@@ -26,6 +26,8 @@ All services run natively via Python virtualenv (`~/aura-env`). No containers. O
 
 A third unit, `xvf3800-tuning.service`, runs once at each boot before `aura4.service` and exits: `boot/tune_xvf3800.py` sends the XVF3800 its settings (automatic gain control, echo cancellation, LEDs off), which the microphone forgets when it loses power. It uses Seeed's `xvf_host` tool in `/opt/xvf_host` and runs as the app's account, not root.
 
+**What is on the screen from power on.** The install script has the board log the app's account in without a password, into a session of its own instead of the Ubuntu desktop: `/usr/share/xsessions/aura.desktop` runs `boot/aura_session.sh`, which paints the screen black and starts Openbox (`boot/openbox.xml`: no window frames, no keys, no menus) and nothing else. `aura4.service` then puts the app's window on that screen. The script also adds `quiet loglevel=0 systemd.show_status=false vt.global_cursor_default=0` to the kernel's command line in `/boot/extlinux/extlinux.conf`, so the kernel and systemd write nothing on the screen, and moves aside the `~/.xsessionrc` with which NVIDIA paints its logo at login. **The NVIDIA logo at power on is still there**: the board's UEFI firmware draws it, and removing it means building and flashing that firmware. From the kernel's start the app's process starts after 20 s and the boot screen ends after 64 s (Orin Nano Super, 1.5B model). What is on the screen in the first 20 s has not been looked at by anyone since these changes; the checks only show the settings are in place.
+
 ## Checks and Jetson Operations
 
 Run the local checks before committing or deploying. They need no Jetson:
@@ -100,13 +102,13 @@ ssh -t jetson LedgerAI/setup/install_board.sh --check    # change nothing; repor
 ssh -t jetson LedgerAI/setup/install_board.sh --stage python   # repeat one stage: system, python, models or units
 ```
 
-It needs JetPack 6.1 or 6.2 with the JetPack components (CUDA 12.6) and refuses anything else. Besides the packages, models and units it installs Seeed's microphone tuning tool (`xvf_host`, from one fixed commit of Seeed's repository, each file checksum verified) with a udev rule that lets the account use it, and two permissions the app needs: a sudo rule for `systemctl poweroff` (shutdown by voice) and a polkit rule for NetworkManager (the Wi-Fi page). What it does not set up yet is listed in the `jetson-setup` skill under "Not covered by the install script". What it installs is listed in three places, and `tests/setup/` fails if they disagree with the code:
+It needs JetPack 6.1 or 6.2 with the JetPack components (CUDA 12.6) and refuses anything else. Besides the packages, models and units it sets up the login and the screen ("What is on the screen from power on" above) and installs Seeed's microphone tuning tool (`xvf_host`, from one fixed commit of Seeed's repository, each file checksum verified) with a udev rule that lets the account use it, and two permissions the app needs: a sudo rule for `systemctl poweroff` (shutdown by voice) and a polkit rule for NetworkManager (the Wi-Fi page). What it does not set up yet is listed in the `jetson-setup` skill under "Not covered by the install script". What it installs is listed in three places, and `tests/setup/` fails if they disagree with the code:
 
 - the settings at the top of `setup/install_board.sh`: apt packages; the packages that must not come from PyPI, at fixed versions (`llama-cpp-python`, `onnxruntime-gpu` and `ctranslate2` from NVIDIA's Jetson index because PyPI's builds are CPU-only; `torch` as the CPU build from PyTorch's index because the app uses it on the CPU only); Whisper's GPU library `libctranslate2.so`, which the Jetson `ctranslate2` package needs and does not contain; the model names, and the address and checksum of the LLM file, of the wake word model and of Tesseract's data for English (`models/tessdata/eng.traineddata`, which a scanned PDF is read with);
 - `setup/requirements-board.txt`: everything that comes from PyPI;
 - `setup/check_board_env.py`: every third-party module the device code imports, checked after the install and by `--check`.
 
-**A new third-party import in `aura/` has to be added to `check_board_env.py` and to one of the install lists.** The unit files in `setup/units/` are templates (`*.service.in`); the script fills in the account and folders and installs them. As of this writing the script has only been run against the stand-in, never on a real board.
+**A new third-party import in `aura/` has to be added to `check_board_env.py` and to one of the install lists.** The unit files in `setup/units/` are templates (`*.service.in`); the script fills in the account and folders and installs them. The script has been run on one board, an Orin Nano Super 8 GB with the 1.5B model, and never on an Orin NX.
 
 The board counts as up when both systemd units in `JETSON_UNITS` are active (the tuning unit is not one of them). That shows the processes are running, not that the models loaded; the log lines `[whisper_engine] Model loaded` and `[llm_engine] Model loaded` show that.
 
@@ -130,9 +132,9 @@ models/                 # The LLM model file; on the board only, never in git
 data/                   # Runtime state, settings, voice profiles; almost all of it exists on the board only
 assets/                 # Media: boot prompts, voice samples, thinking fillers, logos
 voices/                 # Voice model files (Piper ONNX)
-setup/                  # install_board.sh (new-board install), the lists it installs from, and units/ (the systemd unit templates)
+setup/                  # install_board.sh (new-board install), the lists it installs from, units/ (the systemd unit templates) and session/ (the login session's template)
 tools/                  # simulate/ runs the voice pipeline on a development machine, and asks question sets in text; generators for the audio in assets/ and data/voicelines/; clone_factory/ copies a finished puck's disk
-boot/                   # start_aura.sh (systemd entry point), tune_xvf3800.py (microphone settings, once per boot)
+boot/                   # start_aura.sh (systemd entry point), tune_xvf3800.py (microphone settings, once per boot), aura_session.sh and openbox.xml (the login session the app's window is shown in)
 tests/                  # ops/, aura/, setup/, simulate/: tests that run on a development machine
 ```
 
@@ -198,10 +200,15 @@ The order was measured on the example documents and matters more than the wordin
 
 Two things make the first sentence come sooner than it did. Measured back to back on the development machine, from the question to the first sentence for the speaker: 5.5 s before and 2.3 s now when passages were found, 3.0 s before and 0.75 s now when none were.
 
-- Every layer of the model is on the GPU (`N_GPU_LAYERS = -1`). The 7B file is 4.7 GB; **that it fits beside Whisper on the 16 GB board has not been tried.** The 1.5B file is about 1 GB; **that it fits beside Whisper on the 8 GB Orin Nano Super has not been tried.**
+- Every layer of the model is on the GPU (`N_GPU_LAYERS = -1`). The 7B file is 4.7 GB; **that it fits beside Whisper on the 16 GB board has not been tried.** The 1.5B file is about 1 GB, and fits beside Whisper on the 8 GB Orin Nano Super: with both loaded the app holds 4.9 GB and 1.9 GB of the board's memory is left.
 - llama.cpp keeps what it has read of the last prompt and reads on from where the next one differs. The instructions are word for word the same every time and come first, so they are read once, when the model loads. Nothing that changes may be put before or inside them.
 
 The engine used to clear what llama.cpp keeps before every reply, because of garbage output after an interrupted reply (commit `68d73bad`). On the development machine 60 answers given after replies interrupted at different points were the same, word for word, as answers given with nothing kept. **On the board, look for `[speaker] Dropped degenerate output` in the log after interrupting a reply.**
+
+**The Jetson build of llama-cpp-python needs two things the engine does right after loading the model** (`_name_the_sequence` and `_wait_for_each_batch` in `aura/llm/engine.py`). Both were found on the Orin Nano with NVIDIA's build of 0.3.14, the only one on the `jp6/cu126` index; PyPI's build on the Mac needs neither and is not harmed by them.
+
+- llama-cpp-python clears llama.cpp's memory by asking for sequence -1. That build stops the whole process on it (`GGML_ASSERT` in `llama-kv-cache-unified.cpp`), which killed the app at the end of every boot. The engine has it ask for sequence 0, the only one there is.
+- That build starts on the next batch of a prompt while the GPU is still working on the one before, and what the model keeps of the prompt is spoilt from then on: every reply was the letter G until the token limit, and nothing was spoken (`[llm_engine] The reply reached 150 tokens; not spoken: 'GGGG...`). The engine has llama-cpp-python wait for the GPU (`llama_synchronize`) after each batch. With that, 72 replies in a row on the board, 12 of them after an interrupted reply, were all sound; without it 11 or more of 36 were not. **This holds only while `n_batch` is left at llama-cpp-python's 512**: a larger batch is split inside llama.cpp, where the engine cannot wait between the parts, and the garbage is back (tried with 4096).
 
 A reply that reaches `MAX_TOKENS` is cut by the model mid-sentence; the sentences before are spoken, the cut one is not, and the log says `[llm_engine] The reply reached 150 tokens; not spoken: ...`.
 
@@ -273,6 +280,19 @@ What is not done, or not known:
 - **Nothing here has run on a board.** How long the board's CPU takes to embed a long document is not known (the ingest is held to two cores at low priority, and says the time in its log), nor how much memory the embedding model takes there. On the Mac a process that has loaded it holds about 0.5 GB, and 0.7 GB after embedding a hundred passages; the ingest without it holds 35 MB. The app holds one for the search all the time. The ingest holds a second while it indexes and for a minute after, then goes back to 35 MB (measured on the Mac with the household documents: 677 MB, then 33 MB, the same process); the log says `[ingest] Starting again without the embedding model`. Loading it again for the next document took three seconds on the Mac.
 - A conversation ends five minutes after its last reply (`CONVERSATION_ENDS_AFTER_S` in `llm/client.py`); what is asked after that is neither searched for together with the earlier questions nor answered with them in view. The five minutes are a guess, not a measurement: there are no real conversations to measure yet.
 
+### The screen
+
+`gui/window.py` draws everything with QPainter on the processor, and drawing is what limits the animation on the board. Measured on the Orin Nano at 1080 by 1080: one frame of the boot screen takes 44 ms and one of the watch face 81 to 90 ms, nearly all of it Qt's antialiased lines. So the watch face cannot pass about 11 frames a second however often it is asked for.
+
+The boot screen is drawn five times a second (`BOOT_FRAME_MS`), and looks it. More often makes the boot longer, because the models that are loading wait while a frame is drawn (both are Python, which runs one at a time): on a boot from power on the boot screen stayed 40 s at 200 ms a frame and 64 s at 100 ms. A tap on the boot screen changes neither the rate nor the boot; with the enrollment conversation off there is nothing for it to skip. The log says what the screen managed:
+
+```bash
+ops/logs.sh unit aura4.service 300 | grep 'boot screen was drawn'
+# [window] The boot screen was drawn 175 times in 40 s (4 a second); the longest wait between two was 2.7 s
+```
+
+**Smooth animation needs the drawing moved to the GPU, which is not done.** Tried once on the board: the boot screen drawn through a `QOpenGLWidget` came out right at 12 ms a frame instead of 44; the watch face came out as one flat colour, so its drawing (blend modes, clip paths) has to be gone through page by page.
+
 ### Settings Priority
 
 1. `data/app_settings.json` (GUI selections, persisted by `state.py`)
@@ -301,7 +321,13 @@ ops/logs.sh unit aura4.service 500 | grep -e alsa_mic -e 'lost audio'
 # [listener] The microphone lost audio: the app did not read it in time
 ```
 
-The second line is expected only right after a transcription that took longer than the card keeps (in the simulation, every one). Anywhere else, something held the app up for over a second. Neither has been seen on a board yet. If the microphone stops answering (unplugged, say), the log says `[listener] The microphone cannot be read: ...` once, and the listener keeps trying.
+The second line is expected only right after a transcription that took longer than the card keeps (in the simulation, every one). Anywhere else, something held the app up for over a second. On the Orin Nano the card gave the 0.99 s, and the second line follows every transcription (Whisper takes 1.9 s there). If the microphone stops answering (unplugged, say), the log says `[listener] The microphone cannot be read: ...` once, and the listener keeps trying.
+
+**The loudspeaker** is the sound card named `UACDemoV10`, the puck's; on a board without it, the first USB sound card that plays and is not the microphone (`speaker_card` in `aura/core/config.py`, worked out when the app starts). Cards are named, never numbered: their numbers change from one boot to the next. The log says which card is used (`[speaker] Volume set to 75% (PCM of hw:CARD=...)`).
+
+Speech is brought to one loudness and multiplied by `TTS_GAIN` (4.7), which puts its loud syllables at 1.6 to 2.3 times full scale. `_hold_the_peaks` in `aura/speech/speaker.py` turns those moments down to fit, 5 ms at a time, instead of cutting their tops off, which was heard as distortion. **Nobody has listened to the result**; the numbers say no flat tops and about 1 dB less loudness. The recorded prompts in `assets/` were made with the old cut and still have flat tops in the files.
+
+**Aura sometimes takes her own voice for the user speaking over her and stops mid-answer.** On the Orin Nano, with a USB loudspeaker beside the microphone, 2 of 11 answers were cut that way (`[listener] BARGE-IN detected` with nobody speaking), both in the first minute after a cold boot. The rule (`BARGEIN_*` in `aura/speech/listener.py`) expects the microphone's echo cancellation to make her voice half as loud on channel 0 as on channel 1; the ratio measured while she spoke was 0.3 to 1.4, and the rule fires from 1.2. It has not been tuned.
 
 After the wake phrase, whatever Whisper is sure was said is answered, a single word included ("Yes.", "Stop.", "Thank you."). Whisper is given no prompt. What is not passed on (`why_not_answered` and the constants at the top of `aura/speech/listener.py`):
 

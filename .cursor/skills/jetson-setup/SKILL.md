@@ -10,7 +10,7 @@ Goal: `ops/status.sh` runs from the Mac with no password prompt, `setup/install_
 
 Steps marked **user** need a password typed into a real terminal. Ask the user to run them; do not attempt them yourself.
 
-`setup/install_board.sh` has not yet been run on a real board (see step 4). Treat its first run as a test of the script: read its output, do not assume it worked.
+`setup/install_board.sh` has been run on one board, an Orin Nano Super 8 GB with the 1.5B model, and never on an Orin NX. On any other board treat its first run as a test of the script: read its output, do not assume it worked.
 
 ## 1. Collect
 
@@ -57,7 +57,7 @@ It runs four stages and then a check:
 
 | Stage | What it does |
 |---|---|
-| `system` | apt packages; Whisper's GPU library (`libctranslate2.so`, checksum verified) into `/usr/local/lib`; Seeed's microphone tuning tool (`xvf_host` and two libraries, from one fixed commit, each checksum verified) into `/opt/xvf_host`, and a udev rule that lets the sound group open the microphone's USB device; adds the account to the sound, GPU and journal groups; installs a sudo rule limited to start/stop/restart of the two units and `systemctl poweroff` for shutdown by voice (checked with `visudo` before it is installed); installs a polkit rule letting the account change NetworkManager settings, for the Wi-Fi page; writes `/etc/gdm3/custom.conf` so this account is logged in at boot, which is what puts the window on the screen |
+| `system` | apt packages; Whisper's GPU library (`libctranslate2.so`, checksum verified) into `/usr/local/lib`; Seeed's microphone tuning tool (`xvf_host` and two libraries, from one fixed commit, each checksum verified) into `/opt/xvf_host`, and a udev rule that lets the sound group open the microphone's USB device; adds the account to the sound, GPU and journal groups; installs a sudo rule limited to start/stop/restart of the two units and `systemctl poweroff` for shutdown by voice (checked with `visudo` before it is installed); installs a polkit rule letting the account change NetworkManager settings, for the Wi-Fi page; writes `/etc/gdm3/custom.conf` so this account is logged in at boot, which is what puts the window on the screen; installs Aura's login session (`/usr/share/xsessions/aura.desktop`: a black screen and Openbox, no desktop), chooses it for the account, and moves aside the `~/.xsessionrc` NVIDIA paints its logo with (kept as `~/.xsessionrc.before-aura`); adds `quiet loglevel=0 systemd.show_status=false vt.global_cursor_default=0` to the `APPEND` line of `/boot/extlinux/extlinux.conf`, so the boot writes nothing on the screen (the file as it was is kept beside it as `extlinux.conf.before-aura`) |
 | `python` | builds `~/aura-env`; `llama-cpp-python`, `onnxruntime-gpu` and `ctranslate2` from NVIDIA's Jetson index and `torch` (CPU build) from PyTorch's index, all at fixed versions; the rest from PyPI; then checks every import and that the LLM and Whisper can use the GPU |
 | `models` | asks which LLM to install when a terminal is attached (7b, about 4.7 GB, for an Orin NX 16 GB; 1.5b, about 1 GB, for an Orin Nano Super 8 GB; with no terminal, 7b), checksum verified, then the wake word model (7 MB, checksum verified), Tesseract's data for English, which scanned PDFs are read with (4 MB, checksum verified, into `models/tessdata/`), and the Whisper, embedding and speech-detector models. The choice is written to `models/llm_model` and that is the file the app loads. Pass `--model 7b` or `--model 1.5b` to choose without a prompt |
 | `units` | fills in the unit templates for this account and folder, installs and enables them; does not start them. Three units: the two the app runs as, and `xvf3800-tuning.service`, which sends the microphone its settings once at each boot |
@@ -88,7 +88,7 @@ ops/logs.sh unit aura4.service 200
 
 Units being active does not show that the models loaded. Look in the log for `[whisper_engine] Model loaded` and `[llm_engine] Model loaded`.
 
-Check the LLM (CLAUDE.md, "LLM and RAG"). None of this has been run on a board; the settings were chosen on a Mac:
+Check the LLM (CLAUDE.md, "LLM and RAG"). The settings were chosen on a Mac. On an Orin Nano Super the 1.5B model loaded and answered; the 7B has not been on a board:
 
 ```bash
 ops/status.sh                                                               # free memory with both models loaded
@@ -97,7 +97,15 @@ ops/logs.sh unit aura4.service 400 | grep -e llm_engine -e llm_client -e degener
 
 - The model is loaded with every layer on the GPU. `[llm_engine] Failed to load` with an out-of-memory error, or very little free memory in `ops/status.sh`, means `N_GPU_LAYERS` in `aura/llm/engine.py` has to come down from -1 (it was 24 before; the rest then run on the CPU and the first word comes later).
 - What the model has read is kept from one question to the next. The user asks a long question ("tell me everything about ...") and, while it is being worked out, asks another; five times. `[speaker] Dropped degenerate output` or a nonsense answer after that means keeping it is not sound on this board; tell the user rather than working around it.
+- A reply that is one letter over and over (`[llm_engine] The reply reached 150 tokens; not spoken: 'GGGG...`) is the fault of NVIDIA's llama-cpp-python build that `_wait_for_each_batch` in `aura/llm/engine.py` is there for. If it comes back, `n_batch` or the build has changed.
 - Aura tells the time from the board's clock. Ask "what time is it" with the network unplugged since boot.
+
+Check the screen (CLAUDE.md, "What is on the screen from power on"). `--check` shows the settings are in place; only eyes show what the screen does. The user watches a boot from power on and says what appears: the NVIDIA logo of the firmware is expected, then a black screen, then Aura's boot screen. Kernel text, a second NVIDIA logo, a login screen or the Ubuntu desktop are faults.
+
+```bash
+ops/run_remote.sh 'pgrep -a openbox; pgrep -c gnome-shell'             # Openbox with boot/openbox.xml, and 0: no desktop is running
+ops/logs.sh unit aura4.service 300 | grep 'boot screen was drawn'      # how often, and the longest standstill
+```
 
 Check that the microphone took its settings. This has never been run against a real microphone, so read the output rather than trusting the exit code alone:
 
@@ -148,11 +156,11 @@ The app starts without these, but each one leaves a feature not working. Tell th
   5. Questions in one breath. The user says the phrase and a question without a pause ten times ("Hey Jarvis, what time is it"), then `ops/logs.sh unit aura4.service 500 | grep '\[mic\]'` shows what Whisper heard. If the first word of the question is missing or cut, raise `WAKE_LEAD_FRAMES` in `aura/speech/listener.py`; if the end of the phrase is in front of the question, lower it. Check again after the wake word model changes. On synthetic voices with the "Hey Jarvis" model, 8 frames gave 240 one-breath questions with no first word lost and no part of the phrase in front; in 3 of them the first word was misheard ("Watch is on my calendar").
 
   What is known without the board, from synthetic voices on a Mac (clean audio, not a room): at 0.5 the model heard 65 to 81 % of "Hey Jarvis" at ordinary levels (loudest sample 0.1 to 1.0) and woke on none of 17 passages of other speech (under 8 minutes in all), whose highest score was 0.26; at 0.3 it heard 89 to 100 %. Some similar-sounding phrases wake it at either value.
-- **Microphone capture level.** `boot/start_aura.sh` raises it with `amixer -c 1`, which assumes the microphone is sound card 1.
-- **Speaker.** The app plays to the sound card named `UACDemoV10` (`ALSA_PLAYBACK_DEVICE` in `aura/core/config.py`). Check the name on the board with `aplay -l`.
+- **Barge-in.** Aura stops when the user speaks over her, and on the Orin Nano she took her own voice for the user's in 2 of 11 answers (`[listener] BARGE-IN detected` in the log with nobody speaking; CLAUDE.md, "Audio Pipeline"). The thresholds (`BARGEIN_*` in `aura/speech/listener.py`) have to be set on the board with its loudspeaker: the user asks ten questions without speaking over her and the log should have no such line.
+- **Smooth animation.** The screen is drawn on the processor, five frames a second during the boot and eleven at most on the watch face (CLAUDE.md, "The screen").
 - **Bluetooth file transfer.** `aura/device/ble_server.py` runs `sudo btmgmt ...`. The old setup added a sudo rule for `/usr/bin/btmgmt` and started `bluetoothd` with `--experimental`. The USB adapter (TP-Link AX900 Nano) needs a driver first, and which one is not known until it is plugged into the board (`lsusb` gives its chipset).
-- **Power mode.** The old setup switched the board to its highest power mode (`nvpmodel -m 0`) and ran `jetson_clocks` at boot. The mode numbers are not the same on every JetPack release, so this waits for the board: `sudo nvpmodel -q` shows the current mode, and `/etc/nvpmodel.conf` lists the ones that board has. A separate daemon for battery-powered pucks, which dropped to the 25 W mode when the supply voltage sagged, was never installed by anything and was removed; it is in git history as `aura/boot/power_manager.py`.
-- **Boot screens.** Not needed for the app to work. Hiding the kernel's boot text is done by adding `quiet loglevel=0` to the `APPEND` line in `/boot/extlinux/extlinux.conf` and setting `mminit_loglevel=0` there. Hiding the NVIDIA logo needs UEFI firmware rebuilt from NVIDIA's source with the logo switched off, then flashed. The six guides written for this were removed with `docs/` (they told the reader to run scripts that no longer exist); they are in git history under `docs/` before the commit that removed the folder, and were never checked on JetPack 6.
+- **Power mode.** The Orin Nano Super the install was run on was in its 25 W mode afterwards (`sudo nvpmodel -q`); nothing sets it. The old setup switched the board to its highest power mode (`nvpmodel -m 0`) and ran `jetson_clocks` at boot. The mode numbers are not the same on every JetPack release, so this waits for the board: `sudo nvpmodel -q` shows the current mode, and `/etc/nvpmodel.conf` lists the ones that board has. A separate daemon for battery-powered pucks, which dropped to the 25 W mode when the supply voltage sagged, was never installed by anything and was removed; it is in git history as `aura/boot/power_manager.py`.
+- **The NVIDIA logo at power on.** The install hides the kernel's text and the desktop; the logo is drawn by the board's firmware before any of that. Hiding it needs UEFI firmware rebuilt from NVIDIA's source with the logo switched off, then flashed. The six guides written for this were removed with `docs/` (they told the reader to run scripts that no longer exist); they are in git history under `docs/` before the commit that removed the folder, and were never checked on JetPack 6.
 
 ## After a change to a unit template
 

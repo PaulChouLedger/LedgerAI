@@ -62,9 +62,10 @@ DEFAULT_LOOPS: List[LoopParams] = [
 # Drawing it more often makes the boot longer. One frame takes the Orin
 # Nano's processor about 45 ms, and while it is drawn the models that are
 # loading wait (drawing and loading are both Python, which runs one at a
-# time). Measured on the Orin Nano from power on to the end of the boot:
-# 40 s at 200 ms; 64 s at 100 ms, for nine frames a second. At 33 ms, on a
-# restart, 90 s, and the boot gave up on the LLM before it had loaded.
+# time). How long the boot screen stayed on the Orin Nano, on a boot from
+# power on: 40 s at 200 ms; 64 s at 100 ms, for nine frames a second. At
+# 33 ms, on a restart, 90 s, and the boot gave up on the LLM before it had
+# loaded.
 BOOT_FRAME_MS = 200
 
 
