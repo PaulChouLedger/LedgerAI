@@ -30,6 +30,7 @@ scratch/
 # Recordings of Olga's voice (128 MB): for training and trying voices on a
 # developer's machine; the board has no use for them
 /wavs/
+/train.txt
 
 # Model weights live only on the board
 models/
