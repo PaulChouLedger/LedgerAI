@@ -118,7 +118,7 @@ DRAWN = [(scene, mode) for scene in SCENES for mode in (("idle", "listening") if
 
 
 def test_the_looks_to_choose_from_are_among_the_scenes():
-    looks = ["Orb", "Clock", "Dials", "Halo", "Band", "Sheet", "Thread", "Lens", "Ring"]
+    looks = ["Orb", "Clock", "Dials", "Halo", "Band", "Sheet", "Thread", "Lens", "Ring", "HaloThread"]
     assert {"Face.qml"} | {f"Look{name}.qml" for name in looks} <= {p.name for p in SCENES}
     # The show goes through every one of them, in this order (their numbers).
     assert json.dumps(looks) in (UI / "scenes" / "Looks.qml").read_text()
