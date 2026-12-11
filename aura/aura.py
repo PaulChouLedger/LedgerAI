@@ -80,11 +80,13 @@ def main() -> int:
         # Voice pipeline
         from speech.listener import Listener
         from speech.speaker import Speaker
+        from speech.volume import Volume
         from llm.client import LLMClient
 
         llm_client = LLMClient()
         listener = Listener()
         speaker = Speaker()
+        Volume()        # the loudspeaker at the level the settings keep
 
         # Wire: transcript → voice command or LLM → speaker
         from dialog.conversation import Conversation

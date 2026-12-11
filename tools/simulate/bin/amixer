@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """The simulation's volume control: stands in for ALSA's `amixer`.
 
-The app's speaker (speech/speaker.py) sets the loudspeaker's volume by running
+The app sets the loudspeaker's volume (speech/volume.py) by running
 `amixer ... sset <control> <percent>%`. The simulation has no loudspeaker, so
-this program takes that command and does nothing, so the app's log reads as
-it does on the board. Any other command is an error.
+this program takes that command and keeps what it was told: a line for each
+level, "<control> <percent>%", in volume.txt in the folder $AURA_SIM_PLAYED
+names (the one the loudspeaker's stand-in keeps its sounds in). Any other
+command is an error.
 """
 
+import os
 import re
 import sys
+from pathlib import Path
 
 
 def main() -> int:
@@ -17,6 +21,9 @@ def main() -> int:
         arguments = arguments[2:]
     if len(arguments) != 3 or arguments[0] != "sset" or not re.fullmatch(r"\d+%", arguments[2]):
         sys.exit(f"amixer stand-in: `{' '.join(sys.argv[1:])}` is not a command the app is known to use")
+    if "AURA_SIM_PLAYED" in os.environ:
+        with open(Path(os.environ["AURA_SIM_PLAYED"]) / "volume.txt", "a") as levels:
+            levels.write(f"{arguments[1]} {arguments[2]}\n")
     return 0
 
 

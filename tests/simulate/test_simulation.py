@@ -304,19 +304,29 @@ def test_the_apps_speaker_runs_aplay_only_with_options_the_stand_in_knows():
     assert used and used <= known
 
 
-def test_the_volume_stand_in_takes_the_apps_command_and_no_other():
-    assert subprocess.run([str(AMIXER), "-D", "hw:CARD=UACDemoV10", "sset", "PCM", "76%"]).returncode == 0
-    assert subprocess.run([str(AMIXER), "sset", "Master", "50%"]).returncode == 0
+def test_the_volume_stand_in_takes_the_apps_command_and_no_other(tmp_path):
+    kept = {**os.environ, "AURA_SIM_PLAYED": str(tmp_path)}
+    assert subprocess.run([str(AMIXER), "-D", "hw:CARD=UACDemoV10", "sset", "PCM", "76%"], env=kept).returncode == 0
+    assert subprocess.run([str(AMIXER), "sset", "Master", "50%"], env=kept).returncode == 0
     for other in (["sget", "PCM"], ["-D", "hw:0", "sset", "PCM"], ["sset", "PCM", "loud"], []):
-        result = subprocess.run([str(AMIXER), *other], capture_output=True, text=True)
+        result = subprocess.run([str(AMIXER), *other], capture_output=True, text=True, env=kept)
         assert result.returncode != 0 and "not a command the app is known to use" in result.stderr
+    assert (tmp_path / "volume.txt").read_text() == "PCM 76%\nMaster 50%\n", "each level it was set to, and no other"
 
 
-def test_the_apps_speaker_runs_amixer_only_the_way_the_stand_in_knows():
-    commands = [node for node in ast.walk(ast.parse((REPO / "aura" / "speech" / "speaker.py").read_text()))
+def test_the_volume_stand_in_runs_where_nothing_is_kept(tmp_path):
+    nowhere = {name: value for name, value in os.environ.items() if name != "AURA_SIM_PLAYED"}
+    assert subprocess.run([str(AMIXER), "sset", "PCM", "50%"], env=nowhere, cwd=tmp_path).returncode == 0
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_app_runs_amixer_only_the_way_the_stand_in_knows():
+    commands = [node for path in (REPO / "aura").rglob("*.py") if "gui" not in path.parts
+                for node in ast.walk(ast.parse(path.read_text()))
                 if isinstance(node, ast.List) and node.elts
-                and isinstance(node.elts[0], ast.Constant) and node.elts[0].value == "amixer"]
-    assert commands, "the speaker no longer runs amixer; the stand-in can go"
+                and (isinstance(node.elts[0], ast.Constant) and node.elts[0].value == "amixer"       # by its name
+                     or isinstance(node.elts[0], ast.Attribute) and node.elts[0].attr == "_amixer")]   # by its path
+    assert len(commands) == 3, "the volume (speech/volume.py) and the boot's fades (boot/orchestrator.py)"
     for command in commands:
         arguments = [element.value if isinstance(element, ast.Constant)
                      else "40%" if isinstance(element, ast.JoinedStr) else "PCM" for element in command.elts[1:]]

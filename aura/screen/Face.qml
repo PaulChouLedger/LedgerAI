@@ -3,7 +3,8 @@
 // conversation: what the user said on the right, what Aura says on the left. While she starts it is her
 // name, and the ring as far round as she has come; when it closes, the name gives way to the clock. Told to
 // shut down, it is the seconds that are left, and the ring goes as they go. Asleep, and when the seconds are
-// over, it is dark.
+// over, it is dark. The settings control opens the settings in place of the clock and the conversation; the
+// ring stays, and goes on saying what she is doing.
 //
 // It draws what it is told and decides nothing: screen/face.py works out `mode`, `heard` and `answer` from
 // what the app does, and screen/screen.py sets them here and hears the taps. So it can be drawn in any state
@@ -36,11 +37,16 @@ Item {
     property real progress: 1                // how far round the ring is while she starts or shuts down, 0 to 1
     property string status: ""               // while she starts: what she is doing, in a few words
     property int seconds: 0                  // while she shuts down: the seconds that are left
+    property string page: ""                 // the page that is open over the face: "settings", or none
+    property int volume: 0                   // how loud the loudspeaker is set, 0 to 100, for the settings
     property string clock: "9:41"
     property string day: "Thursday 10 December"
     signal filesTapped()
     signal muteTapped()
     signal settingsTapped()
+    signal backTapped()                      // on a page: back to the face
+    signal volumeMoved(int level)            // on the settings
+    signal shutDownTapped()
     signal tapped()                          // anywhere on the face; asleep it wakes her, and while she shuts
                                              // down it calls that off (screen.py)
 
@@ -67,7 +73,8 @@ Item {
     readonly property bool booting: mode === "boot"
     readonly property bool leaving: mode === "shutdown"
     readonly property bool dark: mode === "asleep" || mode === "off"
-    readonly property bool talking: mode !== "rest" && !booting && !leaving && !dark
+    readonly property bool paged: page !== "" && !booting && !leaving && !dark
+    readonly property bool talking: mode !== "rest" && !booting && !leaving && !dark && !paged
     readonly property bool userShown: talking && (mode === "listening" || heard !== "")
     readonly property bool auraShown: talking && (mode === "thinking" || answer !== "")
     // 1 while she starts, 0 once she has: her name is there for its first half, the clock for its second.
@@ -76,6 +83,8 @@ Item {
     property real going: leaving ? 1 : 0
     // 1 while the face is dark.
     property real darkness: dark ? 1 : 0
+    // 1 while a page is open: the page in place of the clock and the controls.
+    property real paging: paged ? 1 : 0
     // How much of the ring is drawn: as much as she has come while she starts, as much as there is time left
     // while she shuts down, and all of it otherwise.
     property real drawnRound: booting || leaving ? progress : 1
@@ -90,6 +99,7 @@ Item {
     Behavior on starting { enabled: face.moving; NumberAnimation { duration: 900; easing.type: Easing.InOutCubic } }
     Behavior on going { enabled: face.moving; NumberAnimation { duration: 400; easing.type: Easing.InOutCubic } }
     Behavior on darkness { enabled: face.moving; NumberAnimation { duration: 1200; easing.type: Easing.InOutCubic } }
+    Behavior on paging { enabled: face.moving; NumberAnimation { duration: 300; easing.type: Easing.InOutCubic } }
     // At a quarter of the ring a second: it follows her smoothly, and catches up in a second with what came early.
     // While she shuts down, a tenth of the ring a second: it goes as the seconds go.
     Behavior on drawnRound { enabled: face.moving; SmoothedAnimation { velocity: face.leaving ? 0.1 : 0.25 } }
@@ -109,7 +119,7 @@ Item {
         anchors.fill: parent
         ColourField {
             anchors.fill: parent; t: face.t; reach: 1.25
-            strength: (0.08 + 0.3 * face.wake) * (1 - 0.7 * face.silenced) * (1 - 0.5 * face.starting * (1 - face.drawnRound))
+            strength: (0.08 + 0.3 * Math.max(face.wake, face.paging)) * (1 - 0.7 * face.silenced) * (1 - 0.5 * face.starting * (1 - face.drawnRound))
             groundTop: "#04050b"; groundBottom: "#000000"
         }
         // Where the ring will be, while she starts, and where it was, while she shuts down.
@@ -180,7 +190,7 @@ Item {
     // The time: large in the middle at rest, small at the top in a conversation.
     Item {
         anchors.fill: parent
-        visible: opacity > 0.01; opacity: (1 - Math.min(1, 2 * face.starting)) * (1 - face.going)
+        visible: opacity > 0.01; opacity: (1 - Math.min(1, 2 * face.starting)) * (1 - face.going) * (1 - face.paging)
         Type {
             anchors.horizontalCenter: parent.horizontalCenter; y: 236 - 144 * face.wake
             text: face.clock; size: 310 - 186 * face.wake; weight: 200; font.letterSpacing: -12 + 8 * face.wake
@@ -225,8 +235,9 @@ Item {
     // The controls, at rest and in a conversation. They come with the clock.
     Row {
         anchors.horizontalCenter: parent.horizontalCenter; y: 748; spacing: 48
-        visible: opacity > 0.01; opacity: (1 - Math.min(1, 2 * face.starting)) * (1 - face.going) * (1 - face.darkness)
-        enabled: !face.booting && !face.leaving && !face.dark
+        visible: opacity > 0.01
+        opacity: (1 - Math.min(1, 2 * face.starting)) * (1 - face.going) * (1 - face.darkness) * (1 - face.paging)
+        enabled: !face.booting && !face.leaving && !face.dark && !face.paged
         GlassButton {
             objectName: "files"; anchors.verticalCenter: parent.verticalCenter
             backdrop: backdrop; icon: "folder-open"; size: 104
@@ -242,6 +253,14 @@ Item {
             backdrop: backdrop; icon: "settings"; size: 104
             onTapped: face.settingsTapped()
         }
+    }
+    // A page comes in as the face goes, and is gone at once when it is closed: what is not seen is not tapped.
+    SettingsPage {
+        visible: opacity > 0.01; opacity: face.page === "settings" ? face.paging : 0
+        backdrop: backdrop; volume: face.volume
+        onVolumeMoved: (level) => face.volumeMoved(level)
+        onShutDownTapped: face.shutDownTapped()
+        onBackTapped: face.backTapped()
     }
     // Asleep, and when she has shut down: dark.
     Rectangle { anchors.fill: parent; color: "black"; visible: opacity > 0; opacity: face.darkness }

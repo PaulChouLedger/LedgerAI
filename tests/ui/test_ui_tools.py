@@ -138,16 +138,17 @@ def a_copy(tmp_path):
 
 def drawn(tmp_path, **shows):
     """Draw the face showing `shows`. Returns where look.py found each piece of glass, name -> (x, y, width,
-    height), and the words each bubble shows."""
+    height), and the words each bubble shows (of the volume, the level it shows)."""
     result = look(FACE, "--picture", tmp_path / "face.png", *(arg for name, value in shows.items() for arg in ("--set", f"{name}={value}")))
     assert result.returncode == 0, result.stdout + result.stderr
     found = {name: tuple(map(int, numbers.split(","))) for name, numbers in re.findall(r"(\w+): at \[([\d, -]+)\]", result.stdout)}
-    words = {name: ast.literal_eval(text) for name, text in re.findall(r"(\w+): .* shows ('.*'|\".*\")$", result.stdout, re.M)}
+    words = {name: ast.literal_eval(text) for name, text in re.findall(r"(\w+): .* shows ('.*'|\".*\"|\d+)$", result.stdout, re.M)}
     return found, words
 
 
 QUESTION, ANSWER = "Who is the plumber?", "The plumber is Dev Okafor, and you can reach him at 555 0177."
 CONTROLS = {"files", "mute", "settings"}
+SETTINGS = {"volume", "shutdown", "back"}       # the glass of the settings page
 # Every state of the face, and the glass that is on it then.
 STATES = {
     "at rest": ({}, CONTROLS),
@@ -165,6 +166,14 @@ STATES = {
     "starting, told more than the app would tell it": ({"mode": "boot", "progress": 0.6, "heard": QUESTION, "answer": ANSWER, "muted": "true"}, set()),
     "shutting down": ({"mode": "shutdown", "seconds": 7, "progress": 0.6}, set()),
     "shutting down, told more than the app would tell it": ({"mode": "shutdown", "seconds": 3, "progress": 0.2, "heard": QUESTION, "answer": ANSWER, "muted": "true"}, set()),
+    # A page takes the place of the clock, the controls and the conversation, whatever she is doing under it.
+    "the settings": ({"page": "settings", "volume": 75}, SETTINGS),
+    "the settings while she speaks": ({"page": "settings", "volume": 40, "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, SETTINGS),
+    "the settings with the microphone muted": ({"page": "settings", "volume": 100, "muted": "true"}, SETTINGS),
+    # There is no page while she starts or shuts down, whatever the face is told (asleep it is dark: below).
+    "starting, told to show a page": ({"mode": "boot", "progress": 0.3, "page": "settings"}, set()),
+    "shutting down, told to show a page": ({"mode": "shutdown", "seconds": 7, "progress": 0.6, "page": "settings"}, set()),
+    "a page the face does not have": ({"page": "weather"}, set()),
     # What the app would not ask for is drawn as rest all the same: no bubble without a conversation.
     "at rest with words left over": ({"mode": "rest", "heard": QUESTION, "answer": ANSWER}, CONTROLS),
 }
@@ -178,6 +187,7 @@ def test_every_state_of_the_face_is_drawn_whole_with_the_glass_that_belongs_to_i
     assert (tmp_path / "face.png").stat().st_size > 100_000
     assert words.get("heard", "") == (shows.get("heard", "") if "heard" in glass else "")
     assert words.get("answer", "") == (shows.get("answer", "") if "answer" in glass else "")
+    assert words.get("volume") == (shows["volume"] if "volume" in glass else None)
 
 
 DIFFER = r'''
@@ -208,7 +218,8 @@ def kept(tmp_path, name: str) -> Path:
 @needs_the_environment
 def test_the_states_of_the_face_look_different(tmp_path):
     """The ring is what tells listening from thinking from speaking when the words are the same."""
-    names = ("listening, the words written down", "thinking", "speaking", "after", "at rest", "muted", "starting", "shutting down")
+    names = ("listening, the words written down", "thinking", "speaking", "after", "at rest", "muted", "starting", "shutting down",
+             "the settings", "the settings while she speaks")
     pictures = []
     for name in names:
         drawn(tmp_path, **STATES[name][0])
@@ -238,6 +249,8 @@ print(json.dumps({"ring": ring, "inside_the_ring": max(across(a, range(436, 446)
                   "name": count(320, 478, 760, 537, 700), "above_the_name": count(280, 270, 800, 460, 700),
                   "under_the_name": count(300, 590, 780, 640, 300), "over_the_controls": count(300, 790, 780, 850, 300),
                   "left_of_a_number": count(290, 390, 350, 490, 700), "over_a_word": count(440, 262, 640, 352, 700),
+                  "under_the_title": count(300, 262, 780, 322, 700),
+                  "along_the_volume": [light(x, 348) for x in range(240, 850, 10)],
                   "anywhere": count(0, 0, 1080, 1080, 0)}))
 '''
 
@@ -321,9 +334,30 @@ def test_when_no_second_is_left_the_face_says_goodbye_in_place_of_a_number(tmp_p
 
 
 @needs_the_environment
+@pytest.mark.parametrize("level", [0, 5, 35, 75, 100])
+def test_the_volume_is_light_from_its_left_end_as_far_as_the_level(tmp_path, level):
+    """Looked at along a line near its top edge, clear of the icon and the figures, every ten pixels."""
+    along = measured(tmp_path, page="settings", volume=level)["along_the_volume"]
+    reaches = 180 + 7.2 * level
+    for x, light in zip(range(240, 850, 10), along):
+        if abs(x - reaches) > 6:
+            assert (light > 600) == (x < reaches), (x, light)
+
+
+@needs_the_environment
+def test_the_settings_take_the_place_of_the_clock_and_the_ring_stays(tmp_path):
+    at_rest, settings = measured(tmp_path), measured(tmp_path, page="settings", volume=0)
+    assert at_rest["under_the_title"] > 60 and settings["under_the_title"] == 0, "the clock's figures are gone"
+    assert min(settings["ring"]) > 60, "she is still there, all the way round"
+    listening = measured(tmp_path, page="settings", volume=0, mode="listening")
+    assert min(listening["ring"]) > min(settings["ring"]), "and the ring still says what she is doing"
+
+
+@needs_the_environment
 @pytest.mark.parametrize("mode", ["asleep", "off"])
 def test_asleep_and_when_she_has_shut_down_the_face_is_dark_whatever_else_it_is_told(tmp_path, mode):
-    dark = measured(tmp_path, mode=mode, heard=QUESTION, answer=ANSWER, level=0.9, muted="true", seconds=5, progress=0.5)
+    dark = measured(tmp_path, mode=mode, heard=QUESTION, answer=ANSWER, level=0.9, muted="true", seconds=5, progress=0.5,
+                    page="settings", volume=80)
     assert dark["anywhere"] == 0 and dark["glass"] == set()
 
 

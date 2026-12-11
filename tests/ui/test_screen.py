@@ -77,7 +77,6 @@ def after_the_events():
     tap(540, 830)                                # the mute control
     tap(540, 500)                                # no control
     tap(358, 830)                                # files
-    tap(722, 830)                                # settings
     QTimer.singleShot(300, after_a_tap)
 
 def after_a_tap():
@@ -142,7 +141,7 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
     ]
     assert result["level"] == 0.5
     assert result["shows"] == {"mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.5, "muted": False,
-                               "progress": 1.0, "status": "", "seconds": 0,
+                               "progress": 1.0, "status": "", "seconds": 0, "page": "", "volume": 75,
                                "clock": result["clock"][0], "day": result["clock"][1]}
 
 
@@ -186,7 +185,7 @@ def test_the_frames_are_counted_from_the_last_time_it_was_asked(result):
 
 def test_a_tap_on_the_mute_control_mutes_and_the_next_unmutes(result):
     """The tap goes on the bus, where the listener, the LLM client and the speaker hear it, and the face too.
-    A tap beside the controls, or on the two that open nothing yet, does nothing."""
+    A tap beside the controls, or on the one that opens nothing yet, does nothing."""
     assert result["toggled"] == [True]
     assert result["muted"] == [True, "rest", ""]
     assert result["toggled_again"] == [True, False] and result["unmuted"] is False
@@ -279,6 +278,210 @@ def test_when_the_seconds_are_over_the_face_is_dark_and_a_tap_does_nothing(away)
     assert away["off"]["said"][-1] == "Goodbye."
     assert away["still off"]["mode"] == "off"
     assert away["still off"]["heard"] == away["off"]["heard"] + ["sleep.wake"], "the tap put nothing on the bus"
+
+
+SETTINGS = r'''
+import json, os, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+folder = Path(sys.argv[3]).parent
+import core.config
+core.config.SETTINGS_FILE = folder / "app_settings.json"   # the settings of this run, not the repo's
+(folder / "amixer").write_text('#!/bin/sh\necho "$*" >> "$(dirname "$0")/asked"\n')
+(folder / "amixer").chmod(0o755)
+os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ['PATH']}"
+from PySide6.QtCore import QObject, QPointF, QTimer, Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
+from core.bus import bus
+from core.state import state
+from dialog import shutdown
+import screen.face
+from screen.screen import Screen
+from speech.volume import Volume
+
+class Speaker:
+    said = []
+    def enqueue(self, text): self.said.append(text)
+    def is_playing(self): return False
+    def interrupt(self): pass
+
+app = QGuiApplication([])
+state.load()
+state.volume = 60                               # what the user left it at
+volume = Volume()
+shutdown.Shutdown(Speaker())
+shutdown.SECOND_S = 30
+shown = Screen(side=540)
+face = shown.view.rootObject()
+slider = face.findChild(QObject, "volume")
+heard, result = [], {}
+for event in ("volume.set", "shutdown.begin", "shutdown.abort", "shutdown.called_off", "mute.toggled", "sleep.wake"):
+    bus.on(event, lambda event=event, **said: heard.append([event, *said.values()]))
+
+def at(x, y):                                   # a place on the face; the window is half the face's size
+    return (QPointF(x, y) / 2).toPoint()
+
+def step(steps):
+    if not steps:
+        print(json.dumps(result))
+        app.quit()
+        return
+    (what, *about), *rest = steps
+    if what == "the app says":
+        bus.emit(about[0], **(about[1] if len(about) > 1 else {}))
+    elif what == "the volume does not answer":
+        bus.off("volume.set", volume._on_set)
+    elif what == "a page stays":
+        screen.face.PAGE_STAYS_S = about[0]
+    elif what == "tap":                         # at one place, or at several one straight after the other
+        for place in (about if isinstance(about[0], list) else [about]):
+            QTest.mouseClick(shown.view, Qt.LeftButton, Qt.NoModifier, at(*place))
+        result["the page as the tap ends"] = face.property("page")
+    elif what == "drag":                        # along the volume, from one place to another, and let go
+        (x, y), to = about[0], about[1][0]
+        QTest.mousePress(shown.view, Qt.LeftButton, Qt.NoModifier, at(x, y))
+        for along in range(x, to, 12 if to > x else -12):
+            QTest.mouseMove(shown.view, at(along, y))
+        QTest.mouseMove(shown.view, at(*about[1]))
+        QTest.mouseRelease(shown.view, Qt.LeftButton, Qt.NoModifier, at(*about[1]))
+    elif what != "wait":
+        asked = folder / "asked"
+        result[what] = {"mode": face.property("mode"), "page": face.property("page"), "volume": face.property("volume"),
+                        "page_as_the_tap_ended": result.get("the page as the tap ends"),
+                        "slider": slider.property("shown"), "seconds": face.property("seconds"),
+                        "figures": [figures.property("text") for figures in slider.findChildren(QObject, "figures")],
+                        "light": slider.findChild(QObject, "light").property("width"),
+                        "heard": list(heard), "said": list(Speaker.said), "kept": state.volume,
+                        "card": asked.read_text().split()[-1] if asked.exists() else None}
+        heard.clear()
+    QTimer.singleShot(about[0] if what == "wait" else 300, lambda: step(rest))
+
+QTimer.singleShot(0, lambda: step(json.loads(sys.argv[2])))
+app.exec()
+'''
+THE_SETTINGS_CONTROL, BACK, SHUT_DOWN, BESIDE_THE_ROWS = (722, 830), (540, 830), (540, 538), (540, 680)
+
+
+def on_the_volume(level):
+    '''Where on the face the volume's glass shows `level`: it is 720 wide, from 180.'''
+    return 180 + round(7.2 * level), 390
+
+
+@pytest.fixture(scope="module")
+def settings(tmp_path_factory):
+    '''The screen with the app's volume and its count of the seconds to shutting down: the settings opened,
+    the volume moved, the page closed in each way there is, and a shutdown asked for from it.'''
+    ran = run(REPO / "aura", tmp_path_factory.mktemp("settings") / "face.png", script=SETTINGS, events=[
+        ["the app says", "boot.complete"], ["at rest"],
+        ["tap", *THE_SETTINGS_CONTROL], ["opened"],
+        ["tap", *on_the_volume(40)], ["tapped at 40"],
+        ["drag", on_the_volume(40), on_the_volume(80)], ["dragged to 80"],
+        ["drag", on_the_volume(80), (1010, 330)], ["dragged off its right end"],
+        ["drag", on_the_volume(98), (60, 390)], ["dragged off its left end"],
+        ["tap", *on_the_volume(23)], ["tapped between two steps"],
+        ["the app says", "volume.changed", {"level": 55}], ["told by the app"],
+        ["tap", *BESIDE_THE_ROWS], ["tapped beside the rows"],
+        ["tap", *BACK], ["back"],
+        # While the page comes (0.3 s) and when it has gone, what is going or gone is not tapped.
+        ["tap", THE_SETTINGS_CONTROL, BACK], ["tapped again as it opened"],
+        ["tap", BACK, on_the_volume(30)], ["tapped again as it closed"],
+        ["tap", *THE_SETTINGS_CONTROL], ["the app says", "listener.state", {"state": "listening"}], ["the wake phrase"],
+        ["the app says", "listener.state", {"state": "waiting"}],
+        ["tap", *THE_SETTINGS_CONTROL], ["tap", *SHUT_DOWN], ["shut down tapped"],
+        ["tap", *BESIDE_THE_ROWS], ["called off"],
+        # A page nobody touches closes; a drag along the volume and a tap beside it each keep it that much longer.
+        ["a page stays", 3], ["tap", *THE_SETTINGS_CONTROL], ["wait", 1800],
+        ["drag", on_the_volume(55), on_the_volume(70)], ["wait", 1800], ["kept open by a drag"],
+        ["tap", *BESIDE_THE_ROWS], ["wait", 1800], ["kept open by a tap"],
+        ["wait", 4000], ["left alone"],
+        ["the volume does not answer"], ["tap", *THE_SETTINGS_CONTROL], ["tap", *on_the_volume(35)], ["not answered"],
+    ])
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return json.loads(ran.stdout.splitlines()[-1])
+
+
+def test_the_settings_control_opens_the_settings_with_the_volume_as_the_user_left_it(settings):
+    assert settings["at rest"]["page"] == "" and settings["at rest"]["card"] == "60%"
+    opened = settings["opened"]
+    assert (opened["page"], opened["volume"], opened["slider"], opened["mode"]) == ("settings", 60, 60, "rest")
+    assert opened["page_as_the_tap_ended"] == "settings", "at the tap, not when the face is next looked at"
+    assert opened["heard"] == [], "opening it puts nothing on the bus"
+
+
+def test_a_tap_on_the_volume_sets_it_there_on_the_card_and_in_the_settings(settings):
+    tapped = settings["tapped at 40"]
+    assert tapped["heard"] == [["volume.set", 40]]
+    assert (tapped["volume"], tapped["slider"], tapped["card"], tapped["kept"]) == (40, 40, "40%", 40)
+
+
+def test_a_finger_dragged_along_the_volume_sets_each_step_it_comes_to(settings):
+    dragged = settings["dragged to 80"]
+    assert dragged["heard"] == [["volume.set", level] for level in range(45, 85, 5)]
+    assert (dragged["volume"], dragged["slider"], dragged["card"], dragged["kept"]) == (80, 80, "80%", 80)
+
+
+def test_a_finger_dragged_past_an_end_of_the_volume_leaves_it_at_that_end(settings):
+    right, left = settings["dragged off its right end"], settings["dragged off its left end"]
+    assert right["heard"][-1] == ["volume.set", 100] and (right["slider"], right["card"], right["kept"]) == (100, "100%", 100)
+    assert left["heard"][-1] == ["volume.set", 0] and (left["slider"], left["card"], left["kept"]) == (0, "0%", 0)
+    assert all(0 <= level <= 100 and level % 5 == 0 for _, level in right["heard"] + left["heard"])
+
+
+def test_the_volume_goes_in_steps_of_five(settings):
+    assert settings["tapped between two steps"]["heard"] == [["volume.set", 25]]
+    assert settings["tapped between two steps"]["slider"] == 25
+
+
+def test_the_volume_shows_a_level_the_app_set(settings):
+    told = settings["told by the app"]
+    assert (told["volume"], told["slider"], told["heard"]) == (55, 55, [])
+    assert told["figures"] == ["55%", "55%"] and round(told["light"]) == 396, "55 hundredths of its 720, in white on the dark part and dark on the light"
+
+
+def test_the_volume_is_where_the_finger_put_it_before_the_app_has_answered(settings):
+    """The app answers at once, a moment later. Here it never does, so that moment can be looked at."""
+    waiting = settings["not answered"]
+    assert waiting["heard"] == [["volume.set", 35]] and waiting["volume"] == 70, "the app has not said so"
+    assert waiting["slider"] == 35 and waiting["figures"] == ["35%", "35%"] and round(waiting["light"]) == 252
+
+
+def test_a_tap_beside_the_rows_of_the_settings_does_nothing(settings):
+    beside = settings["tapped beside the rows"]
+    assert (beside["page"], beside["heard"], beside["slider"]) == ("settings", [], 55)
+
+
+def test_back_closes_the_settings_and_taps_nothing_that_is_under_them(settings):
+    '''The back control is where the mute control is on the face.'''
+    assert settings["back"]["page"] == "" and settings["back"]["heard"] == []
+    assert settings["back"]["page_as_the_tap_ended"] == ""
+
+
+def test_while_the_settings_come_and_go_a_second_tap_does_nothing(settings):
+    """A finger that taps twice where the mute control is, which is where the back control comes."""
+    opening, closing = settings["tapped again as it opened"], settings["tapped again as it closed"]
+    assert (opening["page"], opening["heard"]) == ("settings", []), "the mute control, going, was not tapped"
+    assert (closing["page"], closing["heard"], closing["volume"]) == ("", [], 55), "nor the volume, going"
+
+
+def test_the_wake_phrase_closes_the_settings(settings):
+    assert (settings["the wake phrase"]["page"], settings["the wake phrase"]["mode"]) == ("", "listening")
+
+
+def test_shut_down_on_the_settings_begins_the_count_and_a_tap_calls_it_off(settings):
+    counting, called_off = settings["shut down tapped"], settings["called off"]
+    assert counting["heard"] == [["shutdown.begin"]], "the tap that began it did not call it off as well"
+    assert (counting["mode"], counting["seconds"], counting["page"]) == ("shutdown", 10, "")
+    assert counting["said"] == ["Shutting down in ten seconds. Tap the screen to cancel."]
+    assert sorted(called_off["heard"]) == [["shutdown.abort"], ["shutdown.called_off"]]
+    assert (called_off["mode"], called_off["page"]) == ("rest", ""), "the face is back, not the settings"
+
+
+def test_the_settings_close_by_themselves_unless_they_are_touched(settings):
+    assert settings["kept open by a drag"]["page"] == "settings", "3.6 s after it was opened, 1.8 s after the drag"
+    assert settings["kept open by a tap"]["page"] == "settings"
+    assert settings["kept open by a tap"]["heard"] == [], "the tap did nothing else"
+    assert settings["left alone"]["page"] == ""
 
 
 def test_a_screen_that_was_closed_no_longer_hears_the_app(result):

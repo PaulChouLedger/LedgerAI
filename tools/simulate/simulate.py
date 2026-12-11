@@ -619,8 +619,10 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
     from speech.listener import Listener
     from llm.client import LLMClient
     from speech.speaker import Speaker
+    from speech.volume import Volume
     from speech.wake_word import THRESHOLD
     llm_client, listener, speaker = LLMClient(), Listener(), Speaker()
+    Volume()
     Conversation(speaker, llm_client)
     Shutdown(speaker)
     speaker.start()

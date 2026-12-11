@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
 from screen import face as face_module      # noqa: E402
-from screen.face import BOOT_MARKS, BOOT_USUALLY_S, Face, clock, day    # noqa: E402
+from screen.face import BOOT_MARKS, BOOT_USUALLY_S, PAGE_STAYS_S, Face, clock, day    # noqa: E402
 
 QUESTION = "Who is the plumber?"
 
@@ -25,7 +25,7 @@ class Told:
 
     def __init__(self, started=True):
         self.now = 1000.0
-        self.face = Face(now=lambda: self.now)
+        self.face = Face(now=lambda: self.now, volume=75)
         if started:
             self.face.on("boot.complete")
 
@@ -76,6 +76,15 @@ class Told:
         shown = self.face.shows()
         return shown["mode"], shown["heard"], shown["answer"]
 
+    def opens(self, page="settings"):
+        """The user taps the control that opens a page."""
+        self.face.open(page)
+        return self
+
+    @property
+    def page(self):
+        return self.face.shows()["page"]
+
 
 @pytest.fixture
 def told():
@@ -88,14 +97,14 @@ def starting():
 
 
 AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": "",
-           "seconds": 0}
+           "seconds": 0, "page": "", "volume": 75}
 
 
 # --- While she starts -------------------------------------------------------------------
 
 def test_at_first_she_is_starting_and_the_ring_is_empty(starting):
     assert starting.face.shows() == {"mode": "boot", "heard": "", "answer": "", "level": 0.0, "muted": False,
-                                     "progress": 0.0, "status": "Starting", "seconds": 0}
+                                     "progress": 0.0, "status": "Starting", "seconds": 0, "page": "", "volume": 75}
 
 
 def test_the_ring_runs_at_the_pace_of_a_usual_start_and_waits_short_of_what_is_not_loaded(starting):
@@ -418,10 +427,114 @@ def test_while_she_starts_she_is_neither_put_to_sleep_nor_shut_down(starting):
     assert starting.on("boot.complete").face.shows() == AT_REST
 
 
+# --- The settings ----------------------------------------------------------------------
+
+def test_the_settings_open_over_the_face_and_close_when_the_user_goes_back(told):
+    assert told.opens().face.shows() == {**AT_REST, "page": "settings"}
+    told.face.back()
+    assert told.face.shows() == AT_REST
+
+
+def test_a_page_the_face_does_not_have_is_not_opened(told):
+    assert told.opens("files").page == "" and told.opens("").page == ""
+
+
+def test_the_settings_show_how_loud_the_loudspeaker_is_set_and_follow_it(told):
+    assert told.opens().face.shows()["volume"] == 75
+    assert told.on("volume.changed", level=40).face.shows()["volume"] == 40
+    told.face.back()
+    assert told.on("volume.changed", level=65).opens().face.shows()["volume"] == 65, "changed while the page was shut"
+
+
+def test_a_page_nobody_touches_closes_by_itself(told):
+    assert PAGE_STAYS_S == 30, "half a minute (CLAUDE.md says so)"
+    assert told.opens().wait(PAGE_STAYS_S - 0.5).page == "settings"
+    assert told.wait(0.5).face.shows() == AT_REST
+
+
+def test_a_page_that_is_touched_stays_that_much_longer(told):
+    told.opens().wait(PAGE_STAYS_S - 1)
+    told.face.touched()
+    assert told.wait(PAGE_STAYS_S - 1).page == "settings"
+    assert told.wait(1).page == ""
+
+
+def test_a_page_opened_again_stays_its_whole_time(told):
+    told.opens().wait(PAGE_STAYS_S - 1).face.back()
+    assert told.opens().wait(PAGE_STAYS_S - 1).page == "settings"
+
+
+def test_touching_the_face_with_no_page_open_changes_nothing(told):
+    told.face.touched()
+    assert told.wait(PAGE_STAYS_S).face.shows() == AT_REST
+
+
+def test_the_wake_phrase_closes_the_page_and_the_conversation_is_shown(told):
+    assert told.opens().wake_phrase().face.shows() == {**AT_REST, "mode": "listening"}
+    told.question().says("The plumber is Dev Okafor.")
+    assert (told.shows, told.page) == (("speaking", QUESTION, "The plumber is Dev Okafor."), "")
+
+
+def test_a_page_opened_while_she_answers_stays_and_the_answer_goes_on_underneath(told):
+    """The user turns her down while she speaks: nothing she does closes the page then."""
+    told.question().says("The plumber is Dev Okafor.").opens()
+    assert told.on("tts.sentence", text="His number is 555 0177.").on("tts.amplitude", level=0.4).page == "settings"
+    assert told.shows == ("speaking", QUESTION, "His number is 555 0177.") and told.face.shows()["level"] == 0.4
+    assert told.on("llm.finished").on("tts.finished").listener("waiting").page == "settings"
+    assert told.wait(8).face.shows() == {**AT_REST, "page": "settings"}, "the conversation has left the face under it"
+
+
+def test_the_listener_going_back_to_waiting_does_not_close_the_page(told):
+    """It says so whenever a recording came to nothing, and when the wake window is over."""
+    assert told.opens().listener("waiting").page == "settings"
+    assert told.listener("transcribing").page == "settings"
+
+
+def test_what_she_says_unasked_does_not_close_the_page(told):
+    assert told.opens().says("Shutdown cancelled.").on("tts.finished").page == "settings"
+
+
+def test_muted_the_listener_does_not_close_the_page(told):
+    """Muted, nothing the listener says is shown, so nothing takes the page's place."""
+    told.on("mute.toggled", muted=True).opens().wake_phrase()
+    assert told.face.shows() == {**AT_REST, "muted": True, "page": "settings"}
+
+
+def test_going_to_sleep_closes_the_page(told):
+    assert told.opens().on("sleep.begin").face.shows() == {**AT_REST, "mode": "asleep"}
+    assert told.on("sleep.wake").page == ""
+
+
+def test_shutting_down_closes_the_page_and_called_off_the_face_is_back_not_the_page(told):
+    counted(told.opens(), 10)
+    assert (told.shows[0], told.page) == ("shutdown", "")
+    assert told.on("shutdown.called_off").face.shows() == AT_REST
+
+
+def test_the_power_going_off_closes_the_page(told):
+    assert told.opens().on("shutdown.execute").face.shows() == {**AT_REST, "mode": "off", "progress": 0.0}
+
+
+@pytest.mark.parametrize("meanwhile", ["starting", "asleep", "shutting down", "off"])
+def test_no_page_opens_while_there_are_no_controls_on_the_face(meanwhile):
+    told = Told(started=meanwhile != "starting")
+    if meanwhile == "asleep":
+        told.on("sleep.begin")
+    elif meanwhile == "shutting down":
+        counted(told, 10)
+    elif meanwhile == "off":
+        told.on("shutdown.execute")
+    assert told.opens().page == ""
+    assert told.wait(1).page == ""
+
+
 def test_the_face_is_told_every_event_it_has_a_rule_for():
     source = (REPO / "aura" / "screen" / "face.py").read_text()
     import re
-    assert set(re.findall(r'event == "([a-z_.]+)"', source)) == set(face_module.EVENTS)
+    named = set(re.findall(r'event == "([a-z_.]+)"', source))
+    for several in re.findall(r"event in \(([^)]*)\)", source):
+        named |= set(re.findall(r'"([a-z_.]+)"', several))
+    assert named == set(face_module.EVENTS)
 
 
 def test_the_app_puts_every_event_the_face_is_told_on_the_bus():

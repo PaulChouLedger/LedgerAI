@@ -1,9 +1,9 @@
 """What the watch face shows, worked out from what the app does.
 
 The face (Face.qml) draws a mode and two texts. This module keeps them: it
-is told every event of the bus that matters and says what the face shows
-after it. No Qt here; screen.py hands it the events and sets what it says
-on the face.
+is told every event of the bus that matters, and what the user opened and
+closed on the screen, and says what the face shows after it. No Qt here;
+screen.py hands it the events and the taps and sets what it says on the face.
 
     mode        boot        she is starting: her name, and the ring as far
                             round as she has come
@@ -28,6 +28,13 @@ on the face.
                 be left of the time when the second that is running ends
     status      while she starts: what she is doing, in a few words
     seconds     while she shuts down: the seconds that are left
+    page        the page that is open over the face: "settings", or "" for none
+    volume      how loud the loudspeaker is set, 0 to 100, for the settings page
+
+A page is opened and closed by the user (open, back). It also closes by
+itself: when the wake phrase is heard, since what is said then is shown on
+the face; when she goes to sleep or is told to shut down; and when nobody
+has touched it for a while.
 """
 
 import time
@@ -37,6 +44,9 @@ import time
 # command, or a reply that failed).
 STAYS_AFTER_AN_ANSWER_S = 8.0
 STAYS_UNANSWERED_S = 3.0
+# How long a page stays open with nobody touching it.
+PAGE_STAYS_S = 30.0
+PAGES = ("settings",)
 
 # The ring while she starts. It runs at the pace of a usual start, stops just
 # short of each mark until the app says that what the mark stands for is
@@ -60,11 +70,13 @@ BOOT_SHORT_OF_A_MARK = 0.02
 EVENTS = ("boot.service_up", "boot.complete",
           "listener.state", "transcript.heard", "llm.started", "llm.finished",
           "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled",
-          "sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute")
+          "sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute",
+          "volume.changed")
 
 
 class Face:
-    def __init__(self, now=time.monotonic):
+    def __init__(self, now=time.monotonic, volume: int = 0):
+        """`volume` is the level the loudspeaker is set to as the screen starts."""
         self._now = now
         self.mode = "boot"
         self.heard = ""
@@ -74,6 +86,9 @@ class Face:
         self.progress = 0.0
         self.status = BOOT_MARKS[0][2]
         self.seconds = 0
+        self.page = ""
+        self.volume = volume
+        self._page_closes_at = 0.0  # when the page that is open closes, unless it is touched before
         self._loaded: set = set()   # the names of what the app has said is loaded
         self._ran_on_at = now()     # when the ring was last moved on
         self._working = False       # the LLM is working on a reply
@@ -84,15 +99,34 @@ class Face:
         """The properties of Face.qml and their values."""
         return {"mode": self.mode, "heard": self.heard, "answer": self.answer,
                 "level": self.level, "muted": self.muted,
-                "progress": round(self.progress, 4), "status": self.status, "seconds": self.seconds}
+                "progress": round(self.progress, 4), "status": self.status, "seconds": self.seconds,
+                "page": self.page, "volume": self.volume}
 
     def tick(self) -> None:
         """Called a few times a second: the ring runs on while she starts,
-        and the conversation leaves the face when it has stayed its time."""
+        the conversation leaves the face when it has stayed its time, and so
+        does a page nobody touches."""
         if self.mode == "boot":
             self._run_on()
         elif self.mode == "after" and self._now() >= self._rests_at:
             self._rest()
+        if self.page and self._now() >= self._page_closes_at:
+            self.page = ""
+
+    def open(self, page: str) -> None:
+        """The user tapped the control that opens `page`. There are no
+        controls while she starts, sleeps or shuts down."""
+        if page in PAGES and self.mode not in ("boot", "asleep", "shutdown", "off"):
+            self.page = page
+            self.touched()
+
+    def back(self) -> None:
+        """The user closed the page."""
+        self.page = ""
+
+    def touched(self) -> None:
+        """The user touched the page that is open: it stays."""
+        self._page_closes_at = self._now() + PAGE_STAYS_S
 
     def on(self, event: str, **said) -> None:
         if event == "tts.amplitude":
@@ -107,6 +141,12 @@ class Face:
                 self.level = 0.0
         elif event == "mute.toggled":
             self.muted = bool(said.get("muted"))
+        elif event == "volume.changed":
+            self.volume = int(said["level"])
+        # What takes the place of a page that is open.
+        if event in ("sleep.begin", "shutdown.tick", "shutdown.execute") or (
+                event == "listener.state" and said.get("state") == "listening" and not self.muted):
+            self.page = ""
 
         if self.mode == "boot":
             self._starting(event, said)

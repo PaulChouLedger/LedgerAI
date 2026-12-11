@@ -8,12 +8,17 @@ kept in step with the app.
 The app's parts say what they do on the bus, each from its own thread. The
 screen hears them there, carries each over to Qt's thread, has face.py work
 out what the face shows now, and sets that on the face. A tap goes the
-other way, onto the bus.
+other way: onto the bus, or to face.py when it opens or closes a page.
 
     listens: the events in face.EVENTS
     emits:   "mute.toggled"  muted=bool    the mute control was tapped
              "sleep.wake"                  the face was tapped while she slept
              "shutdown.abort"              the face was tapped while she counted the seconds to shutting down
+             "volume.set"    level=0..100  the volume was moved on the settings page
+             "shutdown.begin"              "Shut down" was tapped on the settings page
+
+Whatever hears these is run on Qt's thread, between two frames, and has to
+be done at once.
 """
 
 import os
@@ -31,6 +36,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtQuick import QQuickItem, QQuickView
 
 from core.bus import bus
+from core.state import state
 from screen.face import EVENTS, Face, clock, day
 
 HERE = Path(__file__).resolve().parent
@@ -43,7 +49,7 @@ class Screen(QObject):
 
     def __init__(self, side: int = 0):
         super().__init__()
-        self._face = Face()
+        self._face = Face(volume=state.volume)
         self._shown: dict = {}
         self._counted_from = time.monotonic()
 
@@ -56,6 +62,10 @@ class Screen(QObject):
         self._root: QQuickItem = self.view.rootObject()
         self._root.muteTapped.connect(lambda: bus.emit("mute.toggled", muted=not self._face.muted))
         self._root.tapped.connect(self._tapped)
+        self._root.settingsTapped.connect(lambda: self._turn(lambda: self._face.open("settings")))
+        self._root.backTapped.connect(lambda: self._turn(self._face.back))
+        self._root.volumeMoved.connect(self._volume_moved)
+        self._root.shutDownTapped.connect(lambda: bus.emit("shutdown.begin"))
 
         self._heard.connect(self._on_event)
         self._hears = {event: (lambda event=event, **said: self._heard.emit(event, said)) for event in EVENTS}
@@ -81,11 +91,22 @@ class Screen(QObject):
 
     def _tapped(self) -> None:
         """A tap anywhere on the face. It means something while the face is
-        dark with her asleep, and while it shows the seconds to shutting down."""
+        dark with her asleep, and while it shows the seconds to shutting
+        down; and a page that is tapped stays open."""
+        self._face.touched()
         if self._face.mode == "asleep":
             bus.emit("sleep.wake")
         elif self._face.mode == "shutdown":
             bus.emit("shutdown.abort")
+
+    def _turn(self, to) -> None:
+        """Open or close a page, as face.py has it."""
+        to()
+        self._show()
+
+    def _volume_moved(self, level: int) -> None:
+        self._face.touched()
+        bus.emit("volume.set", level=level)
 
     def _show(self) -> None:
         """Set on the face whatever is not what it shows already."""

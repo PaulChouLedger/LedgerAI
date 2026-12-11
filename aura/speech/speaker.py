@@ -37,7 +37,7 @@ from typing import Iterable, Iterator, Optional
 import numpy as np
 
 from core.bus import bus
-from core.config import ALSA_MIXER_DEVICE, ALSA_PLAYBACK_DEVICE, TTS_VOLUME, TTS_GAIN
+from core.config import ALSA_PLAYBACK_DEVICE, TTS_GAIN
 from core.state import state
 from core.diaglog import said as _diag_said
 from speech.in_words import written_out
@@ -375,25 +375,6 @@ class _PeakHolder:
         return ready
 
 
-def _set_volume() -> None:
-    """Set the loudspeaker to TTS_VOLUME. Done once, when the speaker starts;
-    the volume does not follow the room's noise."""
-    vol_pct = int(TTS_VOLUME * 100) if TTS_VOLUME <= 2.0 else int(TTS_VOLUME)
-    # The name of the sound card's volume control differs between cards
-    for ctrl in ("PCM", "Speaker", "Master"):
-        try:
-            subprocess.run(
-                ["amixer", "-D", ALSA_MIXER_DEVICE, "sset", ctrl, f"{vol_pct}%"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                check=True, timeout=2,
-            )
-            print(f"[speaker] Volume set to {vol_pct}% ({ctrl} of {ALSA_MIXER_DEVICE})")
-            return
-        except Exception:
-            continue
-    print(f"[speaker] The volume of {ALSA_MIXER_DEVICE} could not be set to {vol_pct}%: amixer took none of PCM, Speaker, Master")
-
-
 # ---------------------------------------------------------------------------
 # The voice: text to sound
 # ---------------------------------------------------------------------------
@@ -715,7 +696,6 @@ class Speaker:
             sound.end()
 
     def _play_sounds(self) -> None:
-        _set_volume()
         print(f"[speaker] Started (aplay -> {ALSA_PLAYBACK_DEVICE})")
         while (ready := self._to_play.get()) is not None:
             stops, asked_at, sound = ready

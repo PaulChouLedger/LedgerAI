@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.bus import bus
-from core.config import SETTINGS_FILE, DEFAULT_DOCK, MAX_DOCK_SLOTS
+from core.config import SETTINGS_FILE, DEFAULT_DOCK, MAX_DOCK_SLOTS, TTS_VOLUME
 
 
 class _State:
@@ -34,6 +34,7 @@ class _State:
         "active_user_name":                None,
         "boot_enrollment_done":            False,
         "color_scheme":                    None,       # None → use DEFAULT_COLOR_SCHEME
+        "volume":                          None,       # None → TTS_VOLUME
     }
 
     def __init__(self) -> None:
@@ -72,10 +73,14 @@ class _State:
     def _save(self) -> None:
         path = Path(SETTINGS_FILE)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w") as f:
+        # Written beside the file and put in its place whole, so the file is
+        # never half written, whoever reads it and whenever the power goes.
+        being_written = path.with_name(path.name + ".new")
+        with open(being_written, "w") as f:
             # Only persist non-None values
             out = {k: v for k, v in self._data.items() if v is not None}
             json.dump(out, f, indent=2)
+        os.replace(being_written, path)
 
     # ------------------------------------------------------------------
     # Generic getter / setter (drives the property helpers below)
@@ -132,6 +137,19 @@ class _State:
     @boot_enrollment_done.setter
     def boot_enrollment_done(self, v: bool) -> None:
         self.set("boot_enrollment_done", bool(v))
+
+    # ------------------------------------------------------------------
+    # How loud the loudspeaker is set, 0 to 100 (speech/volume.py sets it)
+    # ------------------------------------------------------------------
+
+    @property
+    def volume(self) -> int:
+        level = self.get("volume")
+        return round(TTS_VOLUME * 100) if level is None else int(level)
+
+    @volume.setter
+    def volume(self, level: int) -> None:
+        self.set("volume", max(0, min(100, int(level))))
 
     # ------------------------------------------------------------------
     # Color scheme

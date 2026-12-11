@@ -48,7 +48,6 @@ from core.config import (
     BOOT_SERVICE_TIMEOUT_S,
     BOOT_MIC_TIMEOUT_S,
     SAMPLE_RATE,
-    TTS_VOLUME,
     VOICE_ENROLLMENT_ENABLED,
 )
 from core.state import state
@@ -183,8 +182,8 @@ class BootOrchestrator:
     # ------------------------------------------------------------------
 
     def _set_system_volume(self) -> None:
-        """Set PulseAudio/ALSA volume from TTS_VOLUME before any audio plays."""
-        vol_pct = int(TTS_VOLUME * 100) if TTS_VOLUME <= 2.0 else int(TTS_VOLUME)
+        """Set PulseAudio/ALSA volume to the level kept in the settings before any audio plays."""
+        vol_pct = state.volume
         try:
             result = subprocess.run(
                 ["pactl", "get-default-sink"],
@@ -336,7 +335,7 @@ class BootOrchestrator:
         had_music = self._music_proc is not None
         if self._music_proc and self._music_proc.poll() is None:
             # Quick fade-out via hardware mixer
-            vol_pct = int(TTS_VOLUME * 100) if TTS_VOLUME <= 2.0 else int(TTS_VOLUME)
+            vol_pct = state.volume
             self._alsa_fade(from_pct=vol_pct, to_pct=0, steps=8, duration=0.5)
             # Now kill the silent process to release the device
             try:
@@ -367,7 +366,7 @@ class BootOrchestrator:
         self._alsa_set_vol(0)
         self._start_music()
         if self._music_proc and self._music_proc.poll() is None:
-            vol_pct = int(TTS_VOLUME * 100) if TTS_VOLUME <= 2.0 else int(TTS_VOLUME)
+            vol_pct = state.volume
             self._alsa_fade(from_pct=0, to_pct=vol_pct, steps=15, duration=1.5)
             print("[boot] Music unducked (faded in)")
         else:
@@ -403,7 +402,7 @@ class BootOrchestrator:
 
         # Duck music, play question, capture response
         self._duck_music()
-        vol_pct = int(TTS_VOLUME * 100) if TTS_VOLUME <= 2.0 else int(TTS_VOLUME)
+        vol_pct = state.volume
         self._alsa_set_vol(vol_pct)
 
         fname = os.path.basename(wav)
@@ -502,8 +501,7 @@ class BootOrchestrator:
         # Duck music for the line, play it, then bring music back up.
         try:
             self._duck_music()
-            from core.config import TTS_VOLUME
-            vol_pct = int(TTS_VOLUME * 100) if TTS_VOLUME <= 2.0 else int(TTS_VOLUME)
+            vol_pct = state.volume
             self._alsa_set_vol(vol_pct)
             self._mic.play_prompt(intro_wav)
             self._mic.wait_for_prompt(timeout=15.0)
@@ -552,7 +550,7 @@ class BootOrchestrator:
         self._duck_music()
 
         # Restore volume for prompt playback (duck faded to 0)
-        vol_pct = int(TTS_VOLUME * 100) if TTS_VOLUME <= 2.0 else int(TTS_VOLUME)
+        vol_pct = state.volume
         self._alsa_set_vol(vol_pct)
 
         # Play the prompt audio (or skip silently if the prompt has no

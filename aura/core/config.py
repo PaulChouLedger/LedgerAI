@@ -70,7 +70,7 @@ MIC_GAIN         = 3.0    # digital gain on captured audio (XVF3800 AGC handles 
 # ---------------------------------------------------------------------------
 # TTS
 # ---------------------------------------------------------------------------
-TTS_VOLUME   = 0.75   # ALSA volume (0.75 = 75%)
+TTS_VOLUME   = 0.75   # how loud the loudspeaker is set until the user sets it (0.75 = 75% of the card's volume control)
 TTS_GAIN     = 4.7    # digital gain applied to audio before playback
 # The voice itself (its program, its model, whose voice) is in speech/voice.py.
 
