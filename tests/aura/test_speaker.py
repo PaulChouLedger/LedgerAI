@@ -59,6 +59,7 @@ class App:
         self.pace = 0.0                                 # and over each second of its sound after that
         self.voice_at = VOICE_AT                        # how loud the voice is
         self.quiet_before_s = 0.0                       # the quiet the voice begins a sentence with
+        self.quiet_after_s = 0.0                        # and the quiet it ends one with
         self.fails_on = None                            # a text the voice cannot make
         self.breaks_off_after_s = None                  # the voice gives this much of a sentence and fails
         self.stops_for = {}                             # {seconds of sound: seconds}: having given so much, it gives nothing for so long
@@ -87,7 +88,8 @@ class App:
         time.sleep(self.making_s)
         if text == self.fails_on:
             raise RuntimeError("the voice model is gone")
-        sound = np.concatenate([np.zeros(int(RATE * self.quiet_before_s), dtype=np.float32), tone(text, self.voice_at)])
+        sound = np.concatenate([np.zeros(int(RATE * self.quiet_before_s), dtype=np.float32), tone(text, self.voice_at),
+                                np.zeros(int(RATE * self.quiet_after_s), dtype=np.float32)])
         piece = int(RATE * PIECE_S)
         try:
             for at in range(0, sound.size, piece):
@@ -222,6 +224,100 @@ def test_the_voice_is_given_a_sentence_whole_and_what_follows_it_is_silence(app)
     samples, said = played_samples(app), tone(sentence).size
     assert samples.size == said + int(RATE * app.module.END_SILENCE_S)
     assert samples[:said].any() and not samples[said:].any()
+
+
+# --- A long first sentence comes in two parts ---------------------------------------------
+
+FIRST_PART = "The plumber is Dev Okafor of Mill Lane,"
+THE_REST = "whose number is on the door of the fridge."
+
+
+def test_after_the_first_part_of_a_sentence_comes_a_commas_pause_and_after_a_sentence_all_of_the_voices_quiet(app):
+    """The voice ends whatever it is given with half a second of quiet. Played whole after a first part,
+    it would be a pause of 0.65 s in the middle of a sentence."""
+    app.quiet_after_s = 0.5
+    for text in (FIRST_PART, THE_REST):
+        app.speaker.enqueue(text)
+    app.wait()
+    assert app.made == [FIRST_PART, THE_REST], "the part is given to the voice with its comma, and no full stop"
+    part, rest = (np.frombuffer(sound.read_bytes(), dtype=np.int16) / 32767 for sound in sorted(app.folder.glob("*.pcm")))
+    pause = (part.size - tone(FIRST_PART).size) / RATE
+    assert pause == pytest.approx(app.module.PART_QUIET_S + app.module.END_SILENCE_S, abs=0.011) and 0.2 <= pause <= 0.3
+    said = tone(FIRST_PART).size
+    assert np.abs(part[:said]).max() > 0.1 and np.abs(part[said + int(RATE * 0.03):]).max() < 0.001, "and it is quiet"
+    assert rest.size == tone(THE_REST).size + int(RATE * (0.5 + app.module.END_SILENCE_S)), "a sentence ends as before"
+
+
+def test_the_first_part_of_a_short_answer_is_said_like_that_too(app):
+    """A text under WHOLE_UNDER characters is made whole before it is played."""
+    part = "As of last March,"
+    assert len(part) < app.module.WHOLE_UNDER
+    app.quiet_after_s = 0.5
+    app.speaker.enqueue(part)
+    app.wait()
+    assert app.made == [part]
+    assert played_samples(app).size == pytest.approx(tone(part).size + RATE * (app.module.PART_QUIET_S + app.module.END_SILENCE_S), abs=RATE * 0.011)
+
+
+def test_a_pause_in_the_middle_of_a_first_part_is_played_whole_and_as_it_comes(app):
+    """Only the quiet at the end is left out, and which quiet that is, is known when the voice has finished."""
+    module = app.module
+    word, pause, end = tone("Yes, on Tuesday"), np.zeros(int(RATE * 0.32), dtype=np.float32), np.zeros(int(RATE * 0.56), dtype=np.float32)
+    whole = np.concatenate([word, pause, word, end])
+    piece, given = int(RATE * PIECE_S), []
+
+    def voice():
+        for at in range(0, whole.size, piece):
+            yield whole[at:at + piece]
+            given.append((at + piece, sum(part.size for part in out)))
+
+    out = []
+    for part in module._to_its_last_sound(voice()):
+        out.append(part)
+    kept = word.size + pause.size + word.size + int(RATE * module.PART_QUIET_S)
+    assert np.array_equal(np.concatenate(out), whole[:kept])
+    in_the_pause = [(came, went) for came, went in given if word.size + int(RATE * module.PART_QUIET_S) <= came <= word.size + pause.size]
+    assert in_the_pause and all(went == word.size + int(RATE * module.PART_QUIET_S) for _, went in in_the_pause[:-1]), \
+        "of a quiet that may be the end, a comma's pause is given at once and the rest held back"
+    before_the_end = word.size + pause.size + word.size
+    assert all(came - went < pause.size for came, went in given if came <= before_the_end), "and no sound is held back"
+
+
+def test_the_voice_is_told_to_make_no_more_of_a_first_part_she_was_stopped_in(app):
+    part = SOME_SECONDS[:-1] + ","
+    app.pace = 1.0
+    app.speaker.enqueue(part)
+    app.wait_for_sound()
+    time.sleep(0.3)
+    app.speaker.interrupt()
+    time.sleep(0.4)
+    assert app.given_up == [part]
+
+
+def test_the_screen_is_told_a_sentence_said_in_two_parts_as_far_as_she_has_come_in_it(app):
+    """Each thing it is told takes the place of the one before in her bubble: told the rest alone,
+    it would show a sentence without its beginning."""
+    app.making_s = 0.2
+    for text in (FIRST_PART, THE_REST, "He comes on Tuesday."):
+        app.speaker.enqueue(text)
+    app.wait()
+    assert [text for _, text in app.sentences] == [FIRST_PART, f"{FIRST_PART} {THE_REST}", "He comes on Tuesday."]
+    first, second, _ = app.sounds()
+    assert abs(app.sentences[1][0] - second["started"]) < 0.25, "the whole sentence when the rest of it begins to sound"
+
+
+@pytest.mark.parametrize("what_ends_it", ["she is stopped", "the next reply begins"])
+def test_a_first_part_whose_sentence_never_came_is_not_the_beginning_of_the_next_answer(app, what_ends_it):
+    """A reply that is cancelled, or cut at its length, leaves a first part with no rest."""
+    app.speaker.enqueue(FIRST_PART)
+    app.wait()
+    if what_ends_it == "she is stopped":
+        app.speaker.interrupt()
+    else:
+        app.bus.emit("llm.started", text="And the electrician?")
+    app.speaker.enqueue("The electrician is Marta Lind.")
+    app.wait()
+    assert [text for _, text in app.sentences] == [FIRST_PART, "The electrician is Marta Lind."]
 
 
 # --- The sound is played as the voice makes it -----------------------------------------
@@ -636,6 +732,10 @@ def test_no_program_called_aplay_is_in_the_log_and_she_is_not_left_speaking(app,
     ('Yes', 'Yes.'),
     ('Is it?', 'Is it?'),
     ('She said: "call me after five."', 'She said: "call me after five."'),
+    # The first part of a long sentence goes on: no full stop after its comma.
+    ('The plumber is Dev Okafor,', 'The plumber is Dev Okafor,'),
+    ('Before the trip you need three things:', 'Before the trip you need three things:'),
+    ('It was serviced on 14 March 2027;', 'It was serviced on the fourteenth of March twenty twenty-seven;'),
     # Marks that are not read out.
     ('The password is **sunflower-42**.', 'The password is sunflower-forty-two.'),
     ('# Boiler\nIt is *off* <pause> now', 'Boiler It is off now.'),

@@ -11,12 +11,14 @@ made (on the board 0.5 to 1 s after the sentence was asked for). The next
 sentence is made while the one before it is played, so what lies between two
 sentences is the quiet the first one ends with.
 
-    listens: "llm.sentence"   text=str      a sentence of the reply
+    listens: "llm.sentence"   text=str      a sentence of the reply, or the first part of a long one (it ends in a comma)
+             "llm.started"                  a reply begins
              "mute.toggled"   muted=bool    muted: stop, and say nothing until unmuted
              "bargein"                      the user spoke over Aura: stop
     emits:   "tts.started"                  there is something to say; before its first sound
              "tts.finished"                 all of it has been said, or speech was stopped
-             "tts.sentence"   text=str      the sentence whose sound begins now, as it is written
+             "tts.sentence"   text=str      the sentence whose sound begins now, as it is written; of a
+                                            sentence said in two parts, as far as she has come in it
              "tts.amplitude"  level=float   how loud the sound being played is, 0 to 1
 
 Zero Qt imports.
@@ -64,6 +66,16 @@ APLAY_PATIENCE_S = 5.0
 # is 0.2 s later on average (0.36 s at most) and none ran out; with 0.5 s it is
 # 0.12 s later and four ran out, for 0.05 s at most.
 LEAD_S = 0.7
+
+# A long first sentence comes from the LLM in two parts (FIRST_PART_CHARS in
+# llm/engine.py), the first ending in a comma, a semicolon or a colon. The
+# voice ends whatever it is given with half a second of quiet (0.50 to 0.58 s
+# on four such parts), a comma as a full stop; inside a sentence it pauses 0.2
+# to 0.6 s at a comma. So of the quiet a part ends with, this much is played,
+# and with END_SILENCE_S the pause before the rest of the sentence is a
+# quarter of a second, if the rest has been made by then.
+PART_QUIET_S = 0.1
+_PART_ENDS = (",", ";", ":")
 
 # How much speech aplay has in hand, in samples (0.17 s). It begins to play
 # when it has been given this much, or all there is.
@@ -221,7 +233,9 @@ def spoken(text: str) -> str:
     text = _NUMBER_TO_COPY.sub(_digit_by_digit, text)
     text = written_out(_MONEY.sub(_in_words, text))
     text = " ".join(text.split())
-    if text and not re.search(r"[.!?][\"')\]]*$", text):
+    # The first part of a sentence (it ends in a comma) is left as it is: the
+    # voice says it as one that goes on.
+    if text and not text.endswith(_PART_ENDS) and not re.search(r"[.!?][\"')\]]*$", text):
         text += "."
     return "".join(_with_breaths(stretch) for stretch in re.split(r"(?<=[,;:.!?])", text))
 
@@ -582,13 +596,41 @@ def _from_its_first_sound(pieces: Iterable[np.ndarray]) -> Iterator[np.ndarray]:
             close()
 
 
+def _to_its_last_sound(pieces: Iterable[np.ndarray], quiet_s: float = PART_QUIET_S) -> Iterator[np.ndarray]:
+    """`pieces` without the quiet the voice ends with, but for `quiet_s` of
+    it. Quiet in the middle is given whole: its first `quiet_s` as it comes,
+    the rest when a sound has followed it."""
+    pieces, most = iter(pieces), int(SAMPLE_RATE * quiet_s)
+    try:
+        kept = np.zeros(0, dtype=np.float32)        # quiet that has come and is the end's, unless a sound follows it
+        quiet_given = 0                             # of the quiet since the last sound
+        for piece in pieces:
+            kept = np.concatenate([kept, piece])
+            voiced = _voiced_blocks(kept)
+            sound = (voiced[-1] + 1) * _VOICED_BLOCK if voiced.size else 0
+            if sound:
+                quiet_given = 0
+            quiet = min(kept.size - sound, most - quiet_given)
+            quiet_given += quiet
+            if sound + quiet:
+                yield kept[:sound + quiet]
+                kept = kept[sound + quiet:]
+    finally:
+        close = getattr(pieces, "close", None)              # tells the voice to make no more of it
+        if close:
+            close()
+
+
 def _speech(text: str) -> Iterator[np.ndarray]:
     """The sound of `text` as it is played, float32 at SAMPLE_RATE, piece by
     piece as the voice makes it: from the voice's first sound, made for the
     loudspeaker, and ending with END_SILENCE_S of silence. What lies between
     two sentences is the quiet the voice ends a sentence with (0.2 to 0.6 s),
-    turned down, and that silence."""
+    turned down, and that silence; after the first part of a sentence
+    (`text` ends in a comma), PART_QUIET_S of that quiet and that silence."""
     from_the_voice = _from_its_first_sound(voice.sound_of(text))
+    if text.endswith(_PART_ENDS):
+        from_the_voice = _to_its_last_sound(from_the_voice)
     try:
         pieces, scale = from_the_voice, 1.0
         if len(text) < WHOLE_UNDER:
@@ -728,8 +770,10 @@ class Speaker:
         self._waiting = 0               # things asked for since then that have not been played to their end
         self._aplay: Optional[subprocess.Popen] = None
         self._muted = False             # while muted nothing is said
+        self._sentence_so_far = ""      # the first part of a sentence, as written, until the rest of it is asked for
 
         bus.on("llm.sentence", lambda text="", **_kw: self.enqueue(text))
+        bus.on("llm.started", lambda **_kw: self._a_reply_begins())
         bus.on("mute.toggled", self._on_mute_toggled)
         bus.on("bargein", lambda **_kw: self.interrupt())
 
@@ -741,7 +785,12 @@ class Speaker:
         if _is_garbage(text):
             print(f"[speaker] Dropped degenerate output: {text[:50]!r}")
         elif any(character.isalnum() for character in text):
-            self._ask(text, shown=shown)
+            with self._lock:
+                # The screen shows a sentence said in two parts as far as she
+                # has come in it: its first part, then the whole of it.
+                shown = f"{self._sentence_so_far} {shown}".strip()
+                self._sentence_so_far = shown if shown.endswith(_PART_ENDS) else ""
+                self._ask(text, shown=shown)
 
     def enqueue_wav(self, wav_path: str) -> None:
         """Play a recording, after everything asked for before it."""
@@ -760,6 +809,7 @@ class Speaker:
         asked for until now is said."""
         with self._lock:
             self._stops += 1
+            self._sentence_so_far = ""
             if self._aplay is not None:
                 self._aplay.kill()
             if self._waiting:
@@ -781,6 +831,13 @@ class Speaker:
         self._threads = []
 
     # ----- Inside -----
+
+    def _a_reply_begins(self) -> None:
+        """A first part whose sentence the reply before never finished (it
+        was cancelled, or cut at its length) is not the beginning of this
+        reply's first sentence."""
+        with self._lock:
+            self._sentence_so_far = ""
 
     def _on_mute_toggled(self, muted: bool = False, **_kw) -> None:
         with self._lock:

@@ -397,6 +397,58 @@ def test_the_reply_is_given_in_whole_sentences(engine_module, reply, expected):
     assert sentences(engine_module, list(reply)) == expected
 
 
+@pytest.mark.parametrize("reply, expected", [
+    # a comma thirty characters in or further: the sentence comes in two parts
+    ("The plumber is Dev Okafor of Okafor and Sons, and his number is 555 0177. He comes on Tuesdays.",
+     ["The plumber is Dev Okafor of Okafor and Sons,", "and his number is 555 0177.", "He comes on Tuesdays."]),
+    # the first comma is too early to be worth it, the second is not
+    ("Before the trip to Lisbon, you need to renew Jonah's passport, and ask Priya to water the plants.",
+     ["Before the trip to Lisbon, you need to renew Jonah's passport,", "and ask Priya to water the plants."]),
+    # a semicolon and a colon end a part as a comma does
+    ("The boiler has locked after three attempts; press reset once.",
+     ["The boiler has locked after three attempts;", "press reset once."]),
+    ("You need three things for the jury service: the letter, your passport and a book.",
+     ["You need three things for the jury service:", "the letter, your passport and a book."]),
+    # a comma inside a number, a time or a date is not the end of a part
+    ("The deductible on the home insurance is 1,500 dollars for storm damage.",
+     ["The deductible on the home insurance is 1,500 dollars for storm damage."]),
+    ("The next residents' meeting is on 11 June, 2026 at 7:30 in the evening.",
+     ["The next residents' meeting is on 11 June, 2026 at 7:30 in the evening."]),
+    # a short sentence with a comma is given whole
+    ("On Tuesday, by seven. Bins go out the night before, if it is dry.",
+     ["On Tuesday, by seven.", "Bins go out the night before, if it is dry."]),
+    # only the first sentence: the later ones are written while she speaks
+    ("It is on Tuesday. The bins go out the night before that, if the weather is dry.",
+     ["It is on Tuesday.", "The bins go out the night before that, if the weather is dry."]),
+    # one part and the rest, however many commas the sentence has
+    ("The deductible on the home insurance is 750 dollars, except for storm damage, where it is more, and for subsidence.",
+     ["The deductible on the home insurance is 750 dollars,", "except for storm damage, where it is more, and for subsidence."]),
+])
+def test_a_long_first_sentence_is_given_in_two_parts_at_a_comma(engine_module, reply, expected):
+    """What the user waits for is the first thing said, and the model takes as long over a long first
+    sentence as the sentence is long."""
+    assert engine_module.FIRST_PART_CHARS == 30
+    assert sentences(engine_module, words(reply)) == expected
+    assert sentences(engine_module, [reply]) == expected, "however the model cuts it into pieces"
+    assert sentences(engine_module, list(reply)) == expected
+    assert " ".join(expected) == reply, "nothing of the reply is lost or added"
+
+
+def test_the_first_part_is_given_as_soon_as_the_word_after_its_comma_begins(engine_module):
+    """And not when the sentence is whole: the speaker starts on it while the model writes the rest."""
+    model = Model(words("The plumber is Dev Okafor of Okafor and Sons, and his number is 555 0177."))
+    reply = engine_with(engine_module, model).reply("Who is the plumber?", [])
+    assert next(reply) == "The plumber is Dev Okafor of Okafor and Sons,"
+    assert model.given == 10, "nine words and the first of the rest"
+    assert list(reply) == ["and his number is 555 0177."]
+
+
+def test_with_no_length_set_the_first_sentence_is_given_whole(engine_module, monkeypatch):
+    monkeypatch.setattr(engine_module, "FIRST_PART_CHARS", 0)
+    reply = "The plumber is Dev Okafor of Okafor and Sons, and his number is 555 0177."
+    assert sentences(engine_module, words(reply)) == [reply]
+
+
 def test_a_sentence_is_given_as_soon_as_the_next_one_begins(engine_module):
     """The speaker starts on the first sentence while the model writes the second."""
     model = Model(["On", " Tuesday.", " Bins", " go", " out", " by", " seven."])

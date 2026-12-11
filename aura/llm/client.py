@@ -2,8 +2,9 @@
 llm.client -- One reply at a time, from the LLM to the speaker.
 
 Asks the engine (llm/engine.py) for the reply to what the user said, puts
-each sentence on the bus as soon as the model has finished it, and keeps the
-last few turns so the model sees the conversation so far. A conversation
+each sentence on the bus as soon as the model has finished it (a long first
+sentence comes from the engine in two parts, the first ending in a comma),
+and keeps the last few turns so the model sees the conversation so far. A conversation
 ends when nothing has been asked for a while. The reply being generated can
 be cancelled.
 
@@ -113,7 +114,8 @@ class LLMClient:
                 if cancelled.is_set():
                     break
                 if not said:
-                    print(f"[llm_client] first sentence to TTS ({len(sentence)} chars)")
+                    part = ", as far as its first comma" if sentence.endswith((",", ";", ":")) else ""
+                    print(f"[llm_client] first sentence to TTS{part} ({len(sentence)} chars)")
                 said.append(sentence)
                 bus.emit("llm.sentence", text=sentence)
         except Exception as e:

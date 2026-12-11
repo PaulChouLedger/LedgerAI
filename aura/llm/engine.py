@@ -3,7 +3,8 @@ llm.engine -- The language model, inside the app's process.
 
 Loads the model with llama-cpp-python, builds the prompt for each question
 (the instructions, the time, the passages found in the user's documents and
-the turns so far) and gives the reply back one sentence at a time.
+the turns so far) and gives the reply back one sentence at a time, the
+first sentence in two parts when it is a long one with a comma in it.
 
 Whisper and the model share the GPU; core.gpu.gpu_lock keeps them apart.
 """
@@ -98,6 +99,36 @@ _SENTENCE_END = re.compile(r"[.!?]+[\"')\]]*(?=\s)|\n")
 # ... unless the full stop belongs to one of these
 _ABBREVIATIONS = ("mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "e.g", "i.e", "a.m", "p.m")
 
+# The reply's first sentence is given as far as a comma, semicolon or colon
+# when it has one this many characters in or further, and the rest of it
+# after: the user hears nothing until the first words are given, and the
+# model writes more slowly than the voice speaks only at the very start. Every
+# later sentence is written while the one before is spoken, and is given
+# whole. 0: the first sentence is given whole too.
+#
+# The model has to have written the rest of the sentence by the time the part
+# has been said, or she stops in the middle of it. A part of 25 to 37
+# characters took the voice 1.4 to 2.0 s to say (four of them); the 7B model
+# writes about forty characters a second on the Orin NX and the voice says
+# about sixteen, so the rest may be two and a half times as long as the part.
+# Of the 227 answers to the household questions, 29 have such a comma in their
+# first sentence: the part is 31 to 108 characters, what follows it 37 in the
+# middle and 98 at the most, and never twice the part. With 20 in place of 30
+# it is over twice the part in five. The speaker says a part as one that goes
+# on (speech/speaker.py, PART_QUIET_S).
+FIRST_PART_CHARS = 30
+# A part ends at , ; or : when a space and a word follow: "1,500 dollars",
+# "7:30" and "14 March, 2031" stay whole.
+_PART_END = re.compile(r"[,;:](?=\s+[^\W\d])")
+
+
+def _next_to_give(text: str, begun: bool) -> Optional[int]:
+    """Where what is given next of `text` ends, or None while there is
+    nothing whole to give: a sentence, or of a reply nothing has been given
+    of yet (`begun`), the first part of a long first sentence."""
+    part = None if begun else _first_part(text)
+    return _first_sentence(text) if part is None else part
+
 
 def chosen_model_file() -> str:
     """The file the install wrote into models/llm_model, or the NX model."""
@@ -122,6 +153,19 @@ def _first_sentence(text: str) -> Optional[int]:
         if text[end.start()] == "." and (word in _ABBREVIATIONS or (len(before) == 1 and word.isdigit())):
             continue
         return end.end()
+    return None
+
+
+def _first_part(text: str) -> Optional[int]:
+    """Where the first part of the first sentence of `text` ends, if that
+    sentence is to be given in two parts (FIRST_PART_CHARS); None if it is
+    not, or not yet. The part is only known once the word after it has begun."""
+    if not FIRST_PART_CHARS:
+        return None
+    sentence = _first_sentence(text)
+    for end in _PART_END.finditer(text, 0, len(text) if sentence is None else sentence):
+        if len(text[:end.end()].strip()) >= FIRST_PART_CHARS:
+            return end.end()
     return None
 
 
@@ -298,7 +342,8 @@ class LLMEngine:
         abort_event: Optional[threading.Event] = None,
     ) -> Iterator[str]:
         """The reply to `prompt`, one sentence at a time, each as soon as the
-        model has finished it.
+        model has finished it; a long first sentence in two parts, the first
+        as soon as the model has written it (FIRST_PART_CHARS).
 
         Args:
             prompt: what the user said
@@ -309,7 +354,7 @@ class LLMEngine:
         messages = _build_messages(_as_passages(self.find(prompt, earlier)), turn_history, prompt)
         print(f"[llm_engine] Replying: {len(turn_history)//2} turn(s) of history")
 
-        text, cut = "", False
+        text, cut, begun = "", False, False         # begun: something of the reply has been given
         with gpu_lock:
             chunks = self._llm.create_chat_completion(
                 messages=messages,
@@ -325,9 +370,10 @@ class LLMEngine:
                 choice = chunk["choices"][0]
                 text += choice["delta"].get("content") or ""
                 cut = choice["finish_reason"] == "length"
-                while (end := _first_sentence(text)) is not None:
+                while (end := _next_to_give(text, begun)) is not None:
                     sentence, text = text[:end].strip(), text[end:]
                     if sentence:
+                        begun = True
                         yield sentence
         if cut:
             print(f"[llm_engine] The reply reached {MAX_TOKENS} tokens; not spoken: {text.strip()!r}")

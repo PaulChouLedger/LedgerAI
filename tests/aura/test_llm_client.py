@@ -102,6 +102,26 @@ def test_a_reply_reaches_the_speaker_one_sentence_at_a_time(llm):
                           ("llm.finished", {})]
 
 
+def test_the_log_says_how_long_the_first_thing_for_the_speaker_is_and_whether_it_is_a_whole_sentence(llm, capsys):
+    """The wait for an answer is read from this line: when it was written, and how much the model had to write first."""
+    llm.replies("Who is the plumber?", ["The plumber is Dev Okafor of Mill Lane,", "whose number is on the fridge.", "He comes on Tuesday."])
+    llm.replies("When?", ["On Tuesday.", "At nine, if he is on time."])
+    llm.client.stream_chat("Who is the plumber?")
+    llm.client.stream_chat("When?")
+    assert [line for line in capsys.readouterr().out.splitlines() if "first sentence" in line] == [
+        "[llm_client] first sentence to TTS, as far as its first comma (39 chars)",
+        "[llm_client] first sentence to TTS (11 chars)"]
+
+
+def test_a_sentence_that_came_in_two_parts_is_remembered_as_one(llm):
+    llm.replies("Who is the plumber?", ["The plumber is Dev Okafor of Mill Lane,", "whose number is on the fridge.", "He comes on Tuesday."])
+    llm.replies("When?", ["On Tuesday."])
+    llm.client.stream_chat("Who is the plumber?")
+    llm.client.stream_chat("When?")
+    assert llm.engine.asked[1][1][-1] == {
+        "role": "assistant", "content": "The plumber is Dev Okafor of Mill Lane, whose number is on the fridge. He comes on Tuesday."}
+
+
 def test_the_next_question_is_given_the_turns_before_it(llm):
     llm.replies("When is the rubbish collected?", ["On Tuesday.", "Bins go out by seven."])
     llm.replies("And the recycling?", ["On Friday."])
