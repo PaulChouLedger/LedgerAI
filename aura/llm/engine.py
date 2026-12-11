@@ -17,6 +17,7 @@ from typing import Iterator, Optional
 
 from core.config import DATA_DIR, MODELS_DIR
 from core.gpu import gpu_lock
+from core.state import state
 from rag.search import Found, Search
 
 # The Orin NX 16 GB model. setup/install_board.sh asks which file to download
@@ -85,6 +86,12 @@ NO_PASSAGES = ("[Nothing was found in my documents for this. That matters only i
                "own life: unless you have already given it to me in this conversation, the only right answer is "
                "then that you did not find it in my documents. Do not work it out from what is usual.]")
 
+# What the model is told of the user when the app has their name. It comes
+# after the date and time; the instructions are the same words for every
+# question. The documents name people, so "When does my passport expire?" can
+# only be answered by a model that knows whose.
+USER = "The user is {name}."
+
 # A sentence ends at . ! or ? when a space follows ("1.5 bar" and "7.25" stay
 # whole), or at a line break.
 _SENTENCE_END = re.compile(r"[.!?]+[\"')\]]*(?=\s)|\n")
@@ -141,8 +148,9 @@ def _build_messages(passages: str, turn_history: list, prompt: str) -> list:
     """The chat messages for one reply. `passages` is the text found in the
     user's documents, or "" when nothing was found.
 
-    The system message is the instructions and the time. What the search
-    found goes in the last message, with what the user said; the "qwen" chat
+    The system message is the instructions, the time and, when the app has
+    their name, who the user is. What the search found goes in the last
+    message, with what the user said; the "qwen" chat
     format the model is loaded with drops every system message but the first.
     The order within that message was measured on the example documents:
 
@@ -155,8 +163,11 @@ def _build_messages(passages: str, turn_history: list, prompt: str) -> list:
       made the fact up; after the question it was all the model answered to,
       general knowledge included.
     """
+    now, name = _now(), state.active_user_name
+    if name:
+        now = f"{now} {USER.format(name=name)}"
     said = f"{prompt}\n\n{passages}" if passages else f"{NO_PASSAGES}\n\n{prompt}"
-    return [{"role": "system", "content": f"{INSTRUCTIONS}\n\n{_now()}"}, *turn_history,
+    return [{"role": "system", "content": f"{INSTRUCTIONS}\n\n{now}"}, *turn_history,
             {"role": "user", "content": said}]
 
 

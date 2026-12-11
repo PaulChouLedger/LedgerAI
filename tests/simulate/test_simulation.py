@@ -627,6 +627,7 @@ def test_the_hearing_scenario_has_its_sounds_and_says_what_must_come_of_each_ent
 TOOLS = ("simulate.py", "ask.py")
 REACHED_INTO = {
     "aura/core/config.py": ["DATA_DIR", "SETTINGS_FILE"],
+    "aura/core/state.py": ["_State.active_user_name"],
     "aura/speech/listener.py": ["_find_alsa_card"],
     "aura/speech/whisper_engine.py": ["DEVICE", "WhisperEngine.transcribe", "WhisperEngine.load", "whisper_engine"],
     "aura/speech/wake_word.py": ["WakeWord._score", "MODELS_DIR"],

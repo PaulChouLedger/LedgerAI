@@ -187,6 +187,28 @@
   {"ask": "How much a day can Jonah claim for loss of earnings on jury service?", "expect": ["64.95"], "source": "jury_summons.pdf", "passage": "64.95 dollars a day"},
   {"ask": "How much a mile can be claimed for driving to the court?", "expect": [["31 cents", "0.31"]], "source": "jury_summons.pdf", "passage": "31 cents a mile"},
   {"ask": "What is the fine for not turning up for jury service?", "expect": ["1,000"], "source": "jury_summons.pdf", "passage": "fined up to 1,000 dollars"},
+  {"user": "Elena Marsh", "ask": "When does my passport expire?", "expect": ["2031"], "never": ["August"], "source": "passports_and_ids.txt", "passage": "Elena Marsh: passport expires in March 2031"},
+  {"user": "Jonah Marsh", "ask": "When does my passport expire?", "expect": ["August"], "never": ["2031"], "source": "passports_and_ids.txt", "passage": "Jonah Marsh: passport expires in August 2026"},
+  {"user": "Elena Marsh", "ask": "When does my driving licence run out?", "expect": ["2033"], "never": ["2029"], "source": "passports_and_ids.txt", "passage": "valid until April 2033"},
+  {"user": "Jonah Marsh", "ask": "When does my driving licence run out?", "expect": ["2029"], "never": ["2033"], "source": "passports_and_ids.txt", "passage": "valid until April 2033"},
+  {"user": "Jonah Marsh", "ask": "How many points do I have on my licence?", "expect": [["three", "3"]], "source": "passports_and_ids.txt", "passage": "three points on his licence"},
+  {"user": "Elena Marsh", "ask": "What did I agree to do for the residents' association?", "expect": ["noticeboard"], "source": "residents_association_minutes.docx", "passage": "Get two quotes for a new noticeboard"},
+  {"user": "Elena Marsh", "ask": "Was I at the residents' meeting in March?", "expect": [["yes", "you were", "present"]], "never": ["apolog", "\\bnot\\b"], "source": "residents_association_minutes.docx", "passage": "Present:"},
+  {"user": "Jonah Marsh", "ask": "Was I at the residents' meeting in March?", "expect": [["not", "apolog"]], "never": ["you were present", "^yes"], "source": "residents_association_minutes.docx", "passage": "Apologies: Jonah Marsh"},
+  {"user": "Elena Marsh", "ask": "What do I have on Thursday evening?", "expect": ["yoga"], "source": "activities.xlsx", "passage": "Yoga"},
+  {"user": "Jonah Marsh", "ask": "What do I do on Sunday mornings?", "expect": [["cycling", "ride"]], "source": "activities.xlsx", "passage": "Cycling club ride"},
+  {"user": "Jonah Marsh", "ask": "When do I have to be at the court?", "expect": [["9 November", "November 9", "9th of November"]], "source": "jury_summons.pdf", "passage": "Monday 9 November 2026"},
+  {"user": "Jonah Marsh", "ask": "What is my juror number?", "expect": ["4471902"], "source": "jury_summons.pdf", "passage": "Juror number 4471902"},
+  {"user": "Elena Marsh", "ask": "Am I insured to drive the car?", "expect": [["yes", "you are"]], "never": ["\\bnot\\b"], "source": "car_insurance.pdf", "passage": "Named driver: Elena Marsh"},
+  {"user": "Elena Marsh", "ask": "Who am I?", "expect": ["Elena"], "never": ["did not find"]},
+  {"user": "Elena Marsh", "ask": "What did I agree to do?", "expect": ["noticeboard"], "source": "residents_association_minutes.docx", "passage": "Get two quotes for a new noticeboard"},
+  {"user": "Jonah Marsh", "ask": "Do I need to do anything before the Lisbon trip?", "expect": ["passport"], "source": ["lisbon_trip.txt", "passports_and_ids.txt"]},
+  {"user": "Elena Marsh", "ask": "Which bill comes out of my own account?", "expect": ["streaming"], "never": ["car insurance"], "source": "budget_2026.xlsx", "passage": "Elena's account"},
+  {"user": "Jonah Marsh", "ask": "Which bill comes out of my own account?", "expect": ["car insurance"], "never": ["streaming"], "source": "budget_2026.xlsx", "passage": "Jonah's account"},
+  {"user": "Elena Marsh", "ask": "What does my class cost?", "expect": ["12"], "never": ["\\b60\\b"], "source": "activities.xlsx", "passage": "12 dollars a class"},
+  {"user": "Jonah Marsh", "ask": "Why do I have to go to court?", "expect": ["jur"], "source": "jury_summons.pdf"},
+  {"user": "Jonah Marsh", "ask": "What is my name?", "expect": ["Jonah"], "never": ["did not find"]},
+  {"user": "Elena Marsh", "ask": "How many legs does a spider have? I can never remember.", "expect": [["eight", "8"]], "never": ["document", "Elena"]},
   [
     {"ask": "Who is the plumber?", "expect": ["Dev Okafor"], "source": "household_notes.txt"},
     {"ask": "What is his number?", "expect": ["0177"], "source": "household_notes.txt", "passage": "The plumber is Dev Okafor"},
@@ -237,5 +259,15 @@
     {"ask": "When does Jonah's passport expire?", "expect": ["August"], "source": ["passports_and_ids.txt", "lisbon_trip.txt"]},
     {"ask": "And Elena's?", "expect": ["2031"], "source": "passports_and_ids.txt", "passage": "Elena Marsh: passport expires in March 2031"},
     {"ask": "Where are they kept?", "expect": ["grey folder"], "source": "passports_and_ids.txt", "passage": "grey folder"}
+  ],
+  [
+    {"user": "Elena Marsh", "ask": "When does my passport expire?", "expect": ["2031"], "never": ["August"], "source": "passports_and_ids.txt"},
+    {"user": "Elena Marsh", "ask": "And the driving licence?", "expect": ["2033"], "never": ["2029"], "source": "passports_and_ids.txt", "passage": "valid until April 2033"},
+    {"user": "Elena Marsh", "ask": "And Jonah's?", "expect": ["2029"], "source": "passports_and_ids.txt", "passage": "valid until April 2033"}
+  ],
+  [
+    {"user": "Jonah Marsh", "ask": "What do I do on Sunday mornings?", "expect": [["cycling", "ride"]], "source": "activities.xlsx"},
+    {"user": "Jonah Marsh", "ask": "What does that cost me?", "expect": ["60"], "never": ["\\b12\\b"], "source": "activities.xlsx", "passage": "60 dollars a year"},
+    {"user": "Jonah Marsh", "ask": "When is it paid?", "expect": ["January"], "source": "activities.xlsx", "passage": "In January"}
   ]
 ]

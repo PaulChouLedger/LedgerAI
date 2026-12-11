@@ -62,7 +62,7 @@ tools/simulate/setup.sh /path/to/python3.10                    # once: environme
 .venv-sim/bin/python tools/simulate/simulate.py tools/simulate/example
 .venv-sim/bin/python tools/simulate/simulate.py tools/simulate/example --ask "Who is the electrician?"
 .venv-sim/bin/python tools/simulate/simulate.py tools/simulate/hearing    # what is heard, and what is not answered
-.venv-sim/bin/python tools/simulate/ask.py tools/simulate/household       # 199 questions about 20 documents, asked in text (eleven minutes)
+.venv-sim/bin/python tools/simulate/ask.py tools/simulate/household       # 227 questions about 20 documents, asked in text (thirteen minutes)
 .venv-sim/bin/python tools/simulate/ask.py tools/simulate/household --search   # the search alone (seconds)
 ```
 
@@ -72,14 +72,15 @@ A scenario is a folder with `documents/` (files as a user would upload them) and
 - **Stood in for:** the microphone (`room.py`, in place of the `alsaaudio` module), the loudspeaker and its volume control (`bin/aplay` and `bin/amixer`, first on PATH), and the user's voice (`user.py`: macOS `say`, voice Daniel, the one the stand-in "Hey Jarvis" model hears reliably). No screen and no boot sequence. Whisper runs on the CPU. The app's data folder is a new one in the output folder; the repo's `data/` is not touched.
 - **Times are the development machine's, not the board's.** They show where the time goes and whether a change made a stage faster or slower. On a Mac, Whisper on the CPU takes about six seconds a question; on the board it runs on the GPU.
 
-An entry of `questions.json` is `"ask"` (the wake phrase, a pause, the words), `"say"` (exactly the words, with `"then"` for a sound file that follows them) or `"wav"`, and may say what must come of it: `"hears"` (the transcript), `"expect"` (facts in the answer), `"never"` (what the answer must not say), `"not_found": true` (the answer says it is not in the documents), `"source"` and `"passage"` (the file and the words of a passage the search must find), or `"unanswered": true`. An entry that is a list is a conversation. The top of `simulate.py` describes each.
+An entry of `questions.json` is `"ask"` (the wake phrase, a pause, the words), `"say"` (exactly the words, with `"then"` for a sound file that follows them) or `"wav"`, and may say what must come of it: `"hears"` (the transcript), `"expect"` (facts in the answer), `"never"` (what the answer must not say), `"not_found": true` (the answer says it is not in the documents), `"source"` and `"passage"` (the file and the words of a passage the search must find), or `"unanswered": true`. For `ask.py` an entry may also say who asks: `"user": "Elena Marsh"` is the name the app has for the user while that question is asked. An entry that is a list is a conversation. The top of `simulate.py` describes each.
 
-The third scenario, `household`, is for `ask.py`, which asks in text: the documents go through the app's ingest, and each question goes to the app's LLM client, which searches the documents and has the model answer. No microphone, no Whisper and no speaker, so a question takes about three seconds, and a set large enough to measure the search and the answers with can be run. `household` is that set: 20 documents of one made-up household in every file type the device takes (`make_documents.py` writes the PDF, Word and Excel ones; one PDF has a table of six columns, and one is a scan, a picture of a letter), and 199 questions, 168 asked on their own and 10 conversations of follow-up questions. Most name the passage the search must find and the facts the answer must have; ten ask for something the documents do not have, which the answer must say; a few are general knowledge and small talk. Run it after changing `aura/rag/`, or the passage settings or the instructions in `aura/llm/engine.py`, and compare with the numbers under "Documents and search". Its options:
+The third scenario, `household`, is for `ask.py`, which asks in text: the documents go through the app's ingest, and each question goes to the app's LLM client, which searches the documents and has the model answer. No microphone, no Whisper and no speaker, so a question takes about three seconds, and a set large enough to measure the search and the answers with can be run. `household` is that set: 20 documents of one made-up household in every file type the device takes (`make_documents.py` writes the PDF, Word and Excel ones; one PDF has a table of six columns, and one is a scan, a picture of a letter), and 227 questions, 190 asked on their own and 12 conversations of follow-up questions. Most name the passage the search must find and the facts the answer must have; ten ask for something the documents do not have, which the answer must say; a few are general knowledge and small talk. Twenty-eight are asked as one of the two adults of the household ("When does my passport expire?", once as each of them), and the right answer depends on which; the others are asked with no name, as on a new device. Run it after changing `aura/rag/`, or the passage settings or the instructions in `aura/llm/engine.py`, and compare with the numbers under "Documents and search". Its options:
 
 ```bash
 ask.py tools/simulate/household --only 14,150                       # some entries
 ask.py tools/simulate/household --ask "Who is the plumber?" --ask "What is his number?"    # questions of your own, as one conversation
 ask.py tools/simulate/household --set llm.engine.PASSAGES=4         # another value of a constant of the app, for this run
+ask.py tools/simulate/household --user "Elena Marsh"                # the name the app has for the user, for the questions that give none
 ```
 
 Everything is kept in `scratch/ask/<time>/`: `report.json` and `app.log`. The answers differ a little from one run to the next (the model is not run at temperature 0), so a difference of two or three answers between two runs is not a finding.
@@ -192,11 +193,22 @@ The entry point is `aura/aura.py`. It orchestrates:
 
 What the model is given for a question (`_build_messages`), in this order:
 
-1. One system message: the instructions, then the date and time from the board's clock (so Aura tells the time; **whether the board's clock is right without a network has not been checked**). The "qwen" chat format the model is loaded with drops every system message but the first, so there is never a second.
+1. One system message: the instructions, then the date and time from the board's clock (so Aura tells the time; **whether the board's clock is right without a network has not been checked**), then who the user is, when the app has their name ("The user is Elena Marsh."; see "Who the user is" below). The "qwen" chat format the model is loaded with drops every system message but the first, so there is never a second.
 2. The last turns of the conversation.
 3. What the user said, followed by the passages the search found, each with the name of its file and the heading it stands under ("Documents and search" below says which passages). When the search found nothing, a note saying so comes before what the user said.
 
 The order was measured on the example documents and matters more than the wording. With the passages before the question, or in the system message, the model often read the wrong entry of a dated list or gave half an answer. With the nothing-found note in the system message it made facts up in follow-up questions; with the note after the question it answered general knowledge with "I did not find it in your documents". `tests/aura/test_llm_engine.py` holds the order.
+
+**Who the user is.** The documents name people ("Elena Marsh: passport expires in March 2031"), so "When does my passport expire?" has an answer only for a model that knows who is asking. The app has one name for the user, `active_user_name` in `data/app_settings.json`. With the voice enrollment off, the user types it at the bottom of the upload page, spelled the way the documents spell it; it holds from the next question on and over restarts, and an empty field takes it away. The model is told it with every question, after the date and time (`USER` in `aura/llm/engine.py`). The search is for what was said, without the name.
+
+Measured on 28 questions of the household set that are asked as Elena Marsh or as Jonah Marsh, several of them the same question with two right answers:
+
+- Without a name 15 of the 28 were answered as expected, with it 27 (two runs each, with the same result). With the first name alone, 26 (one run).
+- The one that is still wrong is a yes-or-no question: "Was I at the residents' meeting in March?" is answered "You were" for Jonah, whom the minutes list under apologies. Asked without the month, Elena, who was there, was told "You were not at the residents' meeting" and then that the minutes list her as present; the minutes also give the date of the next meeting.
+- The other 199 questions are answered as well with a name as without: 194 of them as expected when the whole set was asked as Elena Marsh (two runs), 192 with no name.
+- What was tried and did no better: more words ("You are speaking with Elena Marsh. When the user says "I", "me" or "my", that is Elena Marsh." got 11 of the first 14 questions, the one sentence 13); the name in front of the question ("Elena Marsh asks: ..."), after which the model spoke of the user by name in answers the name had no place in ("The registration of Elena Marsh's car is..."); telling the model only when the question has "I" or "my" in it (219 of the 227 against 220); and adding the name to what is searched for (of 14 vague questions such as "What did I agree to do?", 12 found their passage without the name and 11 with it).
+
+**It is one name, for whoever speaks.** Jonah asking a puck that has Elena's name is told when Elena's passport expires. Telling people apart needs the voice enrollment (`VOICE_ENROLLMENT_ENABLED`), which is off; it writes the same setting, with the name as Whisper heard it, which need not be how the documents spell it. With a name set, the welcome after the boot is the one for a returning user, and where that is made on the spot instead of taken from the recorded ones it says the name. **None of this has run on a board, and the name has only been typed in a browser on the Mac.**
 
 Two things make the first sentence come sooner than it did. Measured back to back on the development machine, from the question to the first sentence for the speaker: 5.5 s before and 2.3 s now when passages were found, 3.0 s before and 0.75 s now when none were.
 
@@ -218,7 +230,7 @@ What the 7B model gets wrong, as measured on the Mac (the 1.5B model gets more w
 - It says it did not find something that is in a passage it was given, when the question uses another word than the document: "the Wi-Fi password for visitors" (the notes say "guest"), "the claims number" (the policy says "claims line").
 - It gives half an answer: "Who is insured to drive the car?" gets the named driver and not the policy holder.
 - Given two passages with a number to ring, it takes the wrong one: "Someone has driven into the car. Who do I ring?" gets the breakdown service from the service log, not the insurer's claims line.
-- Aura does not know who is speaking. "What did I agree to do?" cannot be answered from minutes that name people.
+- A yes-or-no question about a person is answered before the passage is read right: "Was I at the residents' meeting in March?" gets yes for the one who sent apologies (see "Who the user is").
 - A single word that is not a question ("No.", "Sure.") is sometimes answered "I did not find it in your documents".
 - "Thanks." is answered "You're welcome" and then with what a passage says, whenever the search finds one for it: "You're welcome. Your annual energy statement is from Brightgrid Energy, account number...". With 18 documents the search found none; with 20, a passage scored 0.51 for it, just over the least a passage must score (`PASSAGE_MIN_SCORE`), and the more documents there are the oftener that will be. Adding "whatever the search found" to the instruction about small talk changed nothing (three runs), and a passage with an answer has scored as low as 0.52, so the least score cannot be raised to keep these out.
 - Sums with dates ("How many days until Christmas?") come out wrong.
@@ -259,7 +271,9 @@ Measured with `ask.py` on the household set (Mac, the 7B model, two runs with th
 | Now, with the 1.5B model (one run) | 162 of 162 | 165 of 183 | 0.8 s |
 | With two more documents, an energy statement with a wide table and a scanned letter, and 16 questions about them | 178 of 178 | 192 of 199 | 3.2 s |
 
-(When the first row was measured the follow-up questions did not yet name their passage, hence 142.) The six answers that are still wrong all had the passage; they are the first four kinds under "What the model gets wrong". In the last row all 16 new questions were answered as expected; the seven wrong are five of those six and "Thanks." twice, which the new documents brought (see there).
+| With 28 questions asked as one of two people, the app having that name | 203 of 203 | 219 of 227 | 3.1 s |
+
+(When the first row was measured the follow-up questions did not yet name their passage, hence 142.) The six answers that are still wrong all had the passage; they are the first four kinds under "What the model gets wrong". In the last row all 16 new questions were answered as expected; the seven wrong are five of those six and "Thanks." twice, which the new documents brought (see there). In the row after it they are the same seven and one of the 28 new questions ("Who the user is" under "LLM and RAG").
 
 **The 1.5B model answers four times as fast and makes things up.** Of the ten questions about something the documents do not have, it answered eight with a fact from a passage about something else ("Who is the gardener?": "The gardener is Dev Okafor, the plumber"; "When is my next dentist appointment?": the date of the residents' meeting); the 7B model did that for two. It also gave the wrong day for two lessons, and answered "Thanks." with the alarm code that the conversation had been about. The instructions and the passage settings were set with the 7B model and have not been tried another way for the 1.5B. Indexing the 18 documents takes four seconds on the Mac, the model's loading included, and a search 0.03 s.
 
@@ -431,7 +445,7 @@ Mac AuraConnect app
   → the app's search reads the index again; the passages go to the LLM with the next question
 ```
 
-The second way in is the upload page: a browser on the same network opens `https://<puck>:8080`, gives the device's password (any user name) and drops files. It takes the file types the ingest reads, up to 100 MB each, and each file appears in `data/input/` only once it is complete. Under the drop area the page lists every document on the device and what became of it: "being read...", "ready", or "cannot be read" with the reason ("there is no text in it", "it is damaged, or is not a .docx file"). It asks the device again every two seconds while a document is being read. The ingest is another process, so the page reads what became of a file from the index (`rag.index.listing`, which `aura.py` hands to the page). The page has been opened in a browser on the Mac against the real ingest; **it has not been opened on a phone**, and nothing on it removes a document. The password is made the first time the app starts and kept in `data/upload_password.txt` on the board (readable by the app's account only, never in git, never in the log):
+The second way in is the upload page: a browser on the same network opens `https://<puck>:8080`, gives the device's password (any user name) and drops files. It takes the file types the ingest reads, up to 100 MB each, and each file appears in `data/input/` only once it is complete. Under the drop area the page lists every document on the device and what became of it: "being read...", "ready", or "cannot be read" with the reason ("there is no text in it", "it is damaged, or is not a .docx file"). It asks the device again every two seconds while a document is being read. The ingest is another process, so the page reads what became of a file from the index (`rag.index.listing`, which `aura.py` hands to the page). The page has been opened in a browser on the Mac against the real ingest; **it has not been opened on a phone**, and nothing on it removes a document. At the bottom of the page is a field for the user's name ("Who the user is" under "LLM and RAG"); the log says that the name was set, not the name. The password is made the first time the app starts and kept in `data/upload_password.txt` on the board (readable by the app's account only, never in git, never in the log):
 
 ```bash
 ops/run_remote.sh 'cat data/upload_password.txt'    # read it; to choose your own, write it to that file and restart aura4.service
@@ -448,7 +462,7 @@ Deleting the two files and restarting `aura4.service` makes a new certificate (a
 ## Configuration Files
 
 - `.env` — for API keys only. The app reads none at present and nothing loads the file, so it is not needed.
-- `data/app_settings.json` — Runtime settings (TTS engine, wake word on/off)
+- `data/app_settings.json` — Runtime settings (TTS engine, wake word on/off, the user's name)
 - `data/upload_password.txt` — The upload page's password, on the board only
 - `data/upload_cert.pem`, `data/upload_key.pem` — The upload page's certificate and private key, on the board only
 

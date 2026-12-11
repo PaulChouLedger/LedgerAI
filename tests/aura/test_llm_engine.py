@@ -142,6 +142,41 @@ def test_every_prompt_starts_with_the_same_words_so_the_model_reads_them_once(en
     assert "{" not in engine_module.INSTRUCTIONS, "nothing is filled in"
 
 
+def test_without_a_name_the_model_is_told_nothing_of_the_user(engine_module, monkeypatch):
+    monkeypatch.setattr(engine_module, "_now", lambda: "Today is Thursday 10 December 2026. The time is 3:42 PM.")
+    assert engine_module.state.active_user_name is None
+    messages = ask(engine_module, "When does my passport expire?", [passage(PASSAGE)])
+    assert messages[0]["content"].endswith("The time is 3:42 PM.")
+    assert messages[1]["content"].startswith("When does my passport expire?\n\n")
+
+
+@pytest.mark.parametrize("said", ["When does my passport expire?", "And the driving licence?", "Hello."])
+def test_the_model_is_told_who_the_user_is_after_the_time(engine_module, monkeypatch, said):
+    """The documents name people, so "my passport" needs a name."""
+    monkeypatch.setattr(engine_module, "_now", lambda: "Today is Thursday 10 December 2026. The time is 3:42 PM.")
+    monkeypatch.setitem(engine_module.state._data, "active_user_name", "Elena Marsh")
+    system, *history, user = ask(engine_module, said, [passage(PASSAGE)], history=HISTORY)
+    assert system["content"] == (engine_module.INSTRUCTIONS + "\n\nToday is Thursday 10 December 2026. "
+                                 "The time is 3:42 PM. The user is Elena Marsh.")
+    assert history == HISTORY, "the turns before are as they were said"
+    assert user["content"].startswith(f"{said}\n\n[Found in my documents")
+    assert "Elena" not in user["content"], "what the user said is as they said it"
+
+
+def test_the_user_is_named_when_nothing_was_found_too(engine_module, monkeypatch):
+    monkeypatch.setitem(engine_module.state._data, "active_user_name", "Elena Marsh")
+    system, user = ask(engine_module, "Who am I?", [])
+    assert system["content"].endswith(" The user is Elena Marsh.")
+    assert user["content"] == engine_module.NO_PASSAGES + "\n\nWho am I?"
+
+
+def test_the_search_is_for_what_was_said_without_the_name(engine_module, monkeypatch):
+    monkeypatch.setitem(engine_module.state._data, "active_user_name", "Elena Marsh")
+    engine = engine_with(engine_module, Model(), [passage(PASSAGE)])
+    list(engine.reply("When does my passport expire?", []))
+    assert [question for question, *_ in engine._search.queries] == ["When does my passport expire?"]
+
+
 def test_passages_come_with_the_question_and_after_it(engine_module):
     """Measured on the example documents: with the passages before the
     question the model often read the wrong entry of a list, or gave part of

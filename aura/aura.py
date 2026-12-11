@@ -123,13 +123,14 @@ def main() -> int:
         print(f"[aura] household service: {'on' if config.HOUSEHOLD_SERVICE_ENABLED else 'off'}")
 
         # Start the upload page (HTTPS :8080, password → data/input/ → the
-        # ingest). It also shows what the ingest made of each document.
+        # ingest). It also shows what the ingest made of each document, and
+        # takes the user's name.
         # The voice app runs without it, so a failure here is reported and
         # start-up carries on.
         try:
             from device.upload import start as _start_upload
             from rag.index import listing
-            _start_upload(lambda: listing(config.DATA_DIR))
+            _start_upload(lambda: listing(config.DATA_DIR), state)
         except Exception as exc:
             print(f"[aura] upload page NOT started: {exc}")
 

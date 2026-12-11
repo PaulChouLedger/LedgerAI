@@ -7,8 +7,10 @@ the server presents it. The certificates are made by the server's own code,
 which needs the openssl program.
 
 What became of each document is told by the real ingest and index
-(aura/rag/), with a stand-in for the embedding model. The page's script is
-not run here: no test opens the page in a browser.
+(aura/rag/), with a stand-in for the embedding model. The user's name is kept
+by a stand-in for the app's settings, and in one test by the settings
+themselves (aura/core/state.py). The page's script is not run here: no test
+opens the page in a browser.
 """
 
 import ast
@@ -24,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -75,7 +78,8 @@ def another_devices_certificate(tmp_path_factory):
 def server(upload, data, certificate):
     tls = upload.tls_settings(certificate, certificate.with_name("upload_key.pem"))
     from rag.index import listing
-    running = upload.UploadServer(("127.0.0.1", 0), PASSWORD, data / "input", data, tls, lambda: listing(data))
+    running = upload.UploadServer(("127.0.0.1", 0), PASSWORD, data / "input", data, tls, lambda: listing(data),
+                                  types.SimpleNamespace(active_user_name=None))
     running.certificate = certificate
     thread = threading.Thread(target=running.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
@@ -509,7 +513,7 @@ def test_the_server_starts_without_looking_up_the_machines_name(upload, data, tm
     for function in ("getfqdn", "gethostbyaddr", "gethostbyname", "getaddrinfo"):
         monkeypatch.setattr(socket, function, no_lookups)
     tls = upload.tls_settings(tmp_path / "upload_cert.pem", tmp_path / "upload_key.pem")     # makes a certificate
-    upload.UploadServer(("0.0.0.0", 0), PASSWORD, data / "input", data, tls, list).server_close()
+    upload.UploadServer(("0.0.0.0", 0), PASSWORD, data / "input", data, tls, list, None).server_close()
 
 
 def test_other_addresses_are_not_found(server, tmp_path):
@@ -607,7 +611,130 @@ def test_the_page_asks_what_became_of_the_documents_and_says_it(upload):
 def test_aura_gives_the_page_the_ingests_own_account_of_the_documents():
     source = (REPO / "aura" / "aura.py").read_text()
     assert "from rag.index import listing" in source
-    assert "_start_upload(lambda: listing(config.DATA_DIR))" in source
+    assert "_start_upload(lambda: listing(config.DATA_DIR), state)" in source
+
+
+# --- the user's name ------------------------------------------------------------------
+
+def name_on_the_page(server, password=PASSWORD):
+    status, headers, body = request(server, "GET", "/user", password=password)
+    assert status == 200 and headers["Content-Type"] == "application/json"
+    return json.loads(body)["name"]
+
+
+def give_name(server, name, password=PASSWORD):
+    """Give the name as the page does; returns the status and the answer."""
+    status, _headers, body = request(server, "POST", "/user", body=json.dumps({"name": name}).encode(), password=password)
+    return status, json.loads(body)
+
+
+def test_there_is_no_name_until_one_is_given(server):
+    assert name_on_the_page(server) == ""
+
+
+@pytest.mark.parametrize("name", ["Elena Marsh", "Zoë Müller-Nyström", "O'Neill", "N" * 60])
+def test_a_name_given_is_kept_and_shown_again(server, upload, name):
+    assert upload.MAX_USER_NAME_CHARS == 60
+    assert give_name(server, name) == (200, {"name": name})
+    assert server.settings.active_user_name == name
+    assert name_on_the_page(server) == name
+
+
+def test_a_name_is_kept_on_one_line_without_space_around_it(server):
+    """It goes into what the model is told, as part of a sentence."""
+    assert give_name(server, "  Elena \n\tMarsh \r\n") == (200, {"name": "Elena Marsh"})
+    assert server.settings.active_user_name == "Elena Marsh"
+
+
+@pytest.mark.parametrize("nothing", ["", "   ", "\n"])
+def test_an_empty_name_takes_the_name_away(server, nothing):
+    give_name(server, "Elena Marsh")
+    assert give_name(server, nothing) == (200, {"name": ""})
+    assert server.settings.active_user_name is None
+    assert name_on_the_page(server) == ""
+
+
+@pytest.mark.parametrize("body, problem", [
+    (b"Elena Marsh", "bad name"),
+    (b'["Elena Marsh"]', "bad name"),
+    (b'"Elena Marsh"', "bad name"),
+    (b'{"nom": "Elena Marsh"}', "bad name"),
+    (b'{"name": 5}', "bad name"),
+    (b'{"name": null}', "bad name"),
+    (b'{"name": ["Elena", "Marsh"]}', "bad name"),
+    (b'{"name": "Elena\\u001b[2JMarsh"}', "bad name"),
+    (b'{"name": "Elena\\u0000"}', "bad name"),
+    (b'{"name": "\xff\xfe"}', "bad name"),
+    (b"", "bad name"),
+    (json.dumps({"name": "N" * 61}).encode(), "longer than 60 characters"),
+])
+def test_what_is_not_a_name_is_refused_and_the_name_stays(server, body, problem):
+    give_name(server, "Elena Marsh")
+    status, _headers, answer = request(server, "POST", "/user", body=body)
+    assert (status, json.loads(answer)) == (400, {"error": problem})
+    assert server.settings.active_user_name == "Elena Marsh"
+
+
+def test_a_long_request_for_a_name_is_refused_before_it_is_read(server, upload):
+    most = upload.MAX_USER_NAME_BYTES
+    padded = lambda size: json.dumps({"name": "Elena Marsh"}).encode().ljust(size)
+    assert request(server, "POST", "/user", body=padded(most))[0] == 200
+    answer = raw_request(server, (f"POST /user HTTP/1.1\r\nHost: puck\r\n{LOGIN}\r\n"
+                                  f"Content-Length: {most + 1}\r\n\r\n").encode())
+    assert answer.startswith(b"HTTP/1.0 413 "), answer[:80]
+
+
+@pytest.mark.parametrize("length_header", ["", "Content-Length: many\r\n", "Transfer-Encoding: chunked\r\n"])
+def test_a_name_that_does_not_state_its_size_is_refused(server, length_header):
+    answer = raw_request(server, (f"POST /user HTTP/1.1\r\nHost: puck\r\n{LOGIN}\r\n{length_header}\r\n").encode()
+                         + b'{"name": "Elena Marsh"}')
+    assert answer.startswith(b"HTTP/1.0 411 "), answer[:80]
+    assert server.settings.active_user_name is None
+
+
+def test_the_name_is_neither_given_nor_taken_without_the_password(server):
+    give_name(server, "Elena Marsh")
+    for password in (None, "wrong"):
+        status, _headers, body = request(server, "GET", "/user", password=password)
+        assert status == 401 and b"Elena" not in body
+        assert give_name(server, "Somebody Else", password=password)[0] == 401
+    assert server.settings.active_user_name == "Elena Marsh"
+
+
+def test_the_log_says_that_the_name_changed_and_not_the_name(server, capsys):
+    give_name(server, "Elena Marsh")
+    give_name(server, "")
+    assert capsys.readouterr().out == "[upload] The user's name was set\n[upload] The user's name was taken away\n"
+
+
+def test_the_name_is_kept_in_the_apps_settings(server, tmp_path, monkeypatch):
+    """With the app's own settings in place of the stand-in: the name is in
+    the settings file, which the app reads when it starts, and is taken out
+    of it again."""
+    from core import state as module
+    monkeypatch.setattr(module, "SETTINGS_FILE", tmp_path / "app_settings.json")
+    settings = module._State()
+    settings.load()
+    server.settings = settings
+    assert name_on_the_page(server) == ""
+
+    give_name(server, "Elena Marsh")
+    assert json.loads((tmp_path / "app_settings.json").read_text())["active_user_name"] == "Elena Marsh"
+    after_a_restart = module._State()
+    after_a_restart.load()
+    assert after_a_restart.active_user_name == "Elena Marsh"
+
+    give_name(server, "")
+    assert "active_user_name" not in json.loads((tmp_path / "app_settings.json").read_text())
+    assert name_on_the_page(server) == ""
+
+
+def test_the_page_shows_the_name_and_sends_a_new_one(upload):
+    page = upload.page_html()
+    assert '<input type="text" id="name" maxlength="60" autocomplete="off">' in page
+    assert "fetch(location.origin + '/user').then(r => r.json()).then(j => { who.value = j.name; });" in page
+    assert "fetch(location.origin + '/user', { method: 'POST', body: JSON.stringify({ name: who.value }) })" in page
+    assert "__" not in page, "every placeholder was filled in"
 
 
 # --- where the password comes from -----------------------------------------------
@@ -658,7 +785,7 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
     real_server = upload.UploadServer
     monkeypatch.setattr(upload, "UploadServer", lambda *args: made.append(real_server(*args)) or made[-1])
 
-    upload.start(lambda: [{"name": "notes.txt", "passages": 1}])
+    upload.start(lambda: [{"name": "notes.txt", "passages": 1}], types.SimpleNamespace(active_user_name="Elena Marsh"))
     try:
         made[0].certificate = data / "upload_cert.pem"
         password = (data / "upload_password.txt").read_text().strip()
@@ -666,6 +793,7 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
         assert request(made[0], "POST", "/upload?name=notes.txt", body=b"hello", password=password)[0] == 200
         assert json.loads(request(made[0], "GET", "/documents", password=password)[2]) == {
             "documents": [{"name": "notes.txt", "passages": 1}]}
+        assert json.loads(request(made[0], "GET", "/user", password=password)[2]) == {"name": "Elena Marsh"}
         assert files_under(data) == ["input/notes.txt", "upload_cert.pem", "upload_key.pem", "upload_password.txt"]
         log = capsys.readouterr().out
         assert "upload_password.txt" in log and password not in log

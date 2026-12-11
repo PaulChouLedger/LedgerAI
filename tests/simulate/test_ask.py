@@ -18,6 +18,7 @@ Limit: that ask.py runs against the app is only shown by running it.
 
 import importlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -69,7 +70,8 @@ FOUND = {"search_s": 0.021, "found": [
 
 
 def result(ask, question: dict, answer: str | None, passages=FOUND) -> dict:
-    record = {"number": "7", "asked": question["ask"], "asked_at": 1000.0, "passages": passages}
+    record = {"number": "7", "asked": question["ask"], "user": question.get("user"), "asked_at": 1000.0,
+              "passages": passages}
     if answer is not None:
         record["answer"] = {"text": answer, "first_sentence_s": 1.2, "finished_s": 2.0}
     record["search_checks"] = ask.simulate.checks(question, record, answered=False)
@@ -87,6 +89,14 @@ def test_a_question_that_came_out_right_takes_one_line(ask):
         '     7  ok      "What day is the rubbish collected?"  ->  0.61 household_notes.txt, 0.44 garden_notes.txt')
     nothing = {"search_s": 0.02, "found": []}
     assert ask.describe(result(ask, {"ask": "Hello."}, None, nothing), whole=False).endswith("->  nothing found")
+
+
+def test_the_report_says_who_asked(ask):
+    passport = {"ask": "When does my passport expire?", "user": "Elena Marsh", "expect": ["2031"]}
+    assert ask.describe(result(ask, passport, "In March 2031."), whole=False) == (
+        '     7  ok      "When does my passport expire?" (asked by Elena Marsh)  ->  "In March 2031."')
+    assert ask.describe(result(ask, passport, "In August 2026."), whole=False).splitlines()[0] == (
+        '     7  FAILED  "When does my passport expire?" (asked by Elena Marsh)')
 
 
 def test_a_question_that_did_not_is_shown_whole(ask):
@@ -177,13 +187,28 @@ def test_the_household_questions_name_files_and_words_the_documents_have(ask):
 
 def test_every_household_question_says_what_must_come_of_it(ask):
     for question in household():
-        assert set(question) <= {"ask", "expect", "never", "not_found", "source", "passage"}, question["ask"]
+        assert set(question) <= {"ask", "expect", "never", "not_found", "source", "passage", "user"}, question["ask"]
         assert question["ask"] and (question.get("expect") or question.get("never") or question.get("not_found")), question["ask"]
         if question.get("not_found"):
             assert not sources(question) and "passage" not in question and "expect" not in question, question["ask"]
     kinds = json.loads((HOUSEHOLD / "questions.json").read_text())
     assert sum(isinstance(entry, list) for entry in kinds) >= 8, "conversations with follow-up questions"
     assert sum(bool(question.get("not_found")) for question in household()) >= 8, "questions the documents do not answer"
+
+
+def test_the_household_asks_the_same_question_as_two_people_with_two_answers(ask):
+    """"When does my passport expire?" has an answer only for a known user,
+    and another one for another user."""
+    as_asked = {}
+    for question in household():
+        if "user" in question:
+            as_asked.setdefault(question["ask"], {})[question["user"]] = question
+    assert len({user for people in as_asked.values() for user in people}) == 2
+    twice = [people for people in as_asked.values() if len(people) == 2]
+    assert len(twice) >= 3
+    for one, other in (people.values() for people in twice):
+        assert re.search(r"\b(I|my|me)\b", one["ask"]), one["ask"]
+        assert one["expect"] != other["expect"], one["ask"]
 
 
 def test_the_generated_documents_are_what_the_script_writes(ask, tmp_path):

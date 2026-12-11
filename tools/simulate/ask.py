@@ -26,6 +26,13 @@ Every other question starts a conversation of its own. Entries are numbered
 from 1, the questions of a conversation 150.1, 150.2 and so on; --only asks
 the entries with these numbers.
 
+The app is told who the user is by a name in its settings (the upload page
+sets it on the device), and the model is told it with each question. Here a
+question's "user" is that name while it is asked, so the same "When does my
+passport expire?" can be asked as two people; --user gives the name for the
+questions that have none. Without either the app has no name, as on a new
+device.
+
 To try another value of one of the app's settings without editing its file,
 --set gives a constant of a module of the app a value for this run (the
 value is JSON), before the documents are indexed:
@@ -67,13 +74,14 @@ def describe(result: dict, whole: bool) -> str:
     """One question's result as lines of the report: one line if it came out
     as expected, everything if it did not or `whole` is set."""
     answer = result.get("answer")
+    asked = f'"{result["asked"]}"' + (f' (asked by {result["user"]})' if result["user"] else "")
     wrong = [check for check in result["checks"] if not check["ok"]]
     if not wrong and not whole:
         said = f'"{answer["text"]}"' if answer else ", ".join(
             f"{passage['score']:.2f} {passage['file']}" for passage in result["passages"]["found"]) or "nothing found"
-        return f'{result["number"]:>6}  ok      "{result["asked"]}"  ->  {said}'
+        return f'{result["number"]:>6}  ok      {asked}  ->  {said}'
 
-    lines = [f'{result["number"]:>6}  {"FAILED" if wrong else "      "}  "{result["asked"]}"']
+    lines = [f'{result["number"]:>6}  {"FAILED" if wrong else "      "}  {asked}']
     passages = result["passages"]
     if passages is None:
         lines.append("            the documents were not searched")
@@ -128,11 +136,12 @@ def set_constants(settings: list[str]) -> dict:
 
 
 def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered: bool, whole: bool,
-        settings: list[str]) -> dict:
+        settings: list[str], user: str | None) -> dict:
     """Index the scenario's documents and ask the questions."""
     data = out / "data"
     simulate.use_data_folder(data)
     from core.bus import bus
+    from core.state import state
     from llm.client import LLMClient
     from llm.engine import llm_engine
     from llm.engine import LLMEngine
@@ -163,6 +172,7 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
             client, earlier = LLMClient(), []
         searches.clear()
         sentences.clear()
+        state.active_user_name = name = question.get("user", user)
         asked_at = time.time()
         if answered:
             client.stream_chat(question["ask"])
@@ -171,7 +181,8 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
         finished_at = time.time()
         earlier.append(question["ask"])
 
-        result: dict = {"number": number, "asked": question["ask"], "asked_at": asked_at, "passages": None}
+        result: dict = {"number": number, "asked": question["ask"], "user": name, "asked_at": asked_at,
+                        "passages": None}
         if searches:
             start, end, found = searches[0]
             result["passages"] = {"search_s": round(end - start, 3), "found": simulate.passages_found(found)}
@@ -195,6 +206,7 @@ def main() -> int:
     parser.add_argument("--only", metavar="N,N", help="ask only the entries with these numbers")
     parser.add_argument("--set", action="append", default=[], metavar="MODULE.NAME=VALUE",
                         help="for this run, give a constant of the app this value (JSON)")
+    parser.add_argument("--user", metavar="NAME", help="the name the app has for the user, for the questions that give none")
     parser.add_argument("--out", type=Path, help="folder for the report (must not exist)")
     arguments = parser.parse_args()
 
@@ -208,7 +220,7 @@ def main() -> int:
     tell(f"Output: {out}\nTimes are this machine's, not the board's.\n")
     with simulate.app_output_in(out):
         report = run(arguments.scenario.resolve(), asked, out, answered=not arguments.search,
-                     whole=bool(arguments.ask), settings=arguments.set)
+                     whole=bool(arguments.ask), settings=arguments.set, user=arguments.user)
 
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     wrong = [result["number"] for result in report["questions"] if not all(check["ok"] for check in result["checks"])]

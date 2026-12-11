@@ -44,6 +44,7 @@ and optionally what must come of it:
     "source": "household_notes.txt" a passage from this file was found (a list: from one of these)
     "passage": "is 750 dollars"     these words, as the document has them, are in a passage that was found
     "unanswered": true              nothing is passed on to be answered
+    "user": "Elena Marsh"           ask.py only: the name the app has for the user while this is asked
 
 An entry that is itself a list is a conversation of several questions. Here
 that makes no difference; ask.py, which asks in text, starts each one afresh.
