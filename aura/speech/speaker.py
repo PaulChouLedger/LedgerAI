@@ -13,7 +13,6 @@ Zero Qt imports.
 
 from __future__ import annotations
 
-import glob as _glob
 import os
 
 # Read by torch when it is imported: torch.load then accepts checkpoints
@@ -21,7 +20,6 @@ import os
 os.environ["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = "1"
 
 import queue
-import random
 import re
 import subprocess
 import threading
@@ -34,7 +32,7 @@ import numpy as np
 
 from core.bus import bus
 from core.config import (
-    ALSA_MIXER_DEVICE, DATA_DIR, WORKSPACE_ROOT, TTS_VOLUME, TTS_GAIN,
+    ALSA_MIXER_DEVICE, DATA_DIR, TTS_VOLUME, TTS_GAIN,
     PIPER_MODEL_PATH, PIPER_SAMPLE_RATE, PIPER_LENGTH_SCALE,
     PIPER_NOISE_SCALE, PIPER_NOISE_W,
 )
@@ -267,17 +265,6 @@ def _warm_opener_cache():
     print(f"[speaker] Cached {len(_opener_cache)} opener PCMs in {elapsed:.0f}ms ({synthesized} synthesized, {len(_opener_cache) - synthesized} from disk)")
 
 
-# ---------------------------------------------------------------------------
-# Verbal filler WAVs — pre-generated static files (assets/thinking_fillers/)
-# ---------------------------------------------------------------------------
-
-# These are pre-synthesized with the current Piper voice model and committed
-# to the repo. No boot-time synthesis needed.
-_verbal_filler_wavs: list[str] = sorted(
-    _glob.glob(str(WORKSPACE_ROOT / "assets" / "thinking_fillers" / "verbal_*.wav"))
-)
-
-
 def _get_cached_opener(clause: str) -> Optional[np.ndarray]:
     """If clause starts with a cached opener, return its pre-synth PCM.
 
@@ -453,13 +440,8 @@ class Speaker:
       - Single worker thread pulls from a unified queue
       - For text: synthesizes each clause via Piper, plays via aplay --
         clause N+1 synthesizes while N plays
-      - For WAV files: plays via aplay (thinking fillers, tour, briefings)
+      - For WAV files: plays via aplay (the recorded prompts of the boot and the tour)
     """
-
-    # Pre-generated thinking fillers (loaded once at import)
-    _THINKING_DIR = WORKSPACE_ROOT / "assets" / "thinking_fillers"
-    _thinking_wavs: list[str] = sorted(_glob.glob(str(_THINKING_DIR / "think_*.wav")))
-    _breath_wavs: list[str] = sorted(_glob.glob(str(_THINKING_DIR / "breath_*.wav")))
 
     def __init__(self) -> None:
         # Unified work queue: items are (_SENTINEL_WAV, path) or (_SENTINEL_TEXT, (text, style))
@@ -558,53 +540,6 @@ class Speaker:
             self._work_q.put((_SENTINEL_WAV, wav_path))
         else:
             print(f"[speaker] Pre-synth WAV not found: {wav_path}")
-
-    # Minimum filler size (~3s at 48kHz stereo 16-bit ~ 150kB).
-    # Shorter ones tend to be terse single words ("So", "Well") that sound awkward.
-    _MIN_FILLER_BYTES = 30000  # Piper 22kHz fillers are ~90-100KB; old threshold excluded them
-
-    # Words that signal a complex query needing longer think time
-    _COMPLEX_SIGNALS = re.compile(
-        r'\b(how|why|explain|compare|difference|recipe|steps?|instructions?'
-        r'|history|describe|analyze|what happens|tell me about)\b', re.I
-    )
-
-    def _estimate_complexity(self, query: str) -> str:
-        """Estimate if a query is quick or complex based on simple heuristics.
-
-        Returns 'quick' (breath filler) or 'complex' (verbal filler).
-        """
-        words = query.split()
-        # Very short queries (1-4 words) are almost always quick
-        if len(words) <= 4:
-            return "quick"
-        # Long queries or those with complex signal words need more time
-        if len(words) >= 10 or self._COMPLEX_SIGNALS.search(query):
-            return "complex"
-        return "quick"
-
-    def play_breath_backchannel(self, query: str = ""):
-        """Play breath + verbal acknowledgment combo, like a human gathering thoughts.
-
-        Always starts with a short breath intake, then:
-        - Quick queries: just the breath (~0.5-1.5s total)
-        - Complex queries: breath + verbal filler (~2-4s total)
-          e.g. *inhale* "hmm, let me think..."
-        """
-        if self._muted:
-            return
-        # Always play a breath first
-        if self._breath_wavs:
-            wav = random.choice(self._breath_wavs)
-            print(f"[speaker] Breath: {os.path.basename(wav)}")
-            self._work_q.put((_SENTINEL_WAV, wav))
-
-        # For complex queries, follow with a verbal filler
-        complexity = self._estimate_complexity(query) if query else "quick"
-        if complexity == "complex" and _verbal_filler_wavs:
-            filler = random.choice(_verbal_filler_wavs)
-            print(f"[speaker] + verbal filler: {os.path.basename(filler)}")
-            self._work_q.put((_SENTINEL_WAV, filler))
 
     # ----- Control -----
 

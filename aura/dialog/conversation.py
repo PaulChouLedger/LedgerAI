@@ -99,8 +99,8 @@ class Conversation:
             print(f"[conversation] Backchannel during speech, not interrupting: \"{text}\"")
             return  # Don't start a new LLM response for backchannel
 
-        # Breath backchannel — longer for complex queries to mask LLM think time
-        speaker.play_breath_backchannel(text)
+        # Nothing is said while the answer is worked out: the first thing the
+        # user hears is its first sentence.
         threading.Thread(
             target=llm_client.stream_chat,
             args=(text,),

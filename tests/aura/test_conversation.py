@@ -16,13 +16,13 @@ REPO = Path(__file__).resolve().parents[2]
 
 class Speaker:
     def __init__(self):
-        self.said, self.breaths, self.interrupted, self.playing = [], [], 0, False
+        self.said, self.played, self.interrupted, self.playing = [], [], 0, False
 
     def enqueue(self, text, style="neutral"):
         self.said.append(text)
 
-    def play_breath_backchannel(self, query=""):
-        self.breaths.append(query)
+    def enqueue_wav(self, wav_path):
+        self.played.append(wav_path)
 
     def is_playing(self):
         return self.playing
@@ -79,11 +79,17 @@ def app(monkeypatch):
     bus.clear()
 
 
-def test_a_question_goes_to_the_llm_after_a_breath(app):
-    app.hears("What is the deductible on my home insurance?")
-    assert app.asked_the_llm() == ["What is the deductible on my home insurance?"]
-    assert app.speaker.breaths == ["What is the deductible on my home insurance?"]
-    assert app.speaker.said == [] and app.events == []
+@pytest.mark.parametrize("said", [
+    "What is the deductible on my home insurance?",
+    "Name the primary colors.",
+    "Explain how the boiler's pressure is set and why it drops over the winter months.",
+])
+def test_a_question_goes_to_the_llm_and_nothing_is_said_while_it_is_answered(app, said):
+    """No "Give me a second", no "This is a tough one": the first thing the
+    user hears is the answer."""
+    app.hears(said)
+    assert app.asked_the_llm() == [said]
+    assert app.speaker.said == [] and app.speaker.played == [] and app.events == []
 
 
 def test_a_request_still_being_answered_is_cancelled_before_the_next_one_starts(app):
@@ -101,7 +107,7 @@ def test_a_voice_command_is_answered_without_the_llm(app, said, reply, event):
     app.hears(said)
     assert app.speaker.said == [reply]
     assert app.events == [event]
-    assert app.asked_the_llm() == [] and app.speaker.breaths == []
+    assert app.asked_the_llm() == []
 
 
 STOP = ["Stop.", "stop", "Quiet.", "Be quiet.", "Stop it.", "Stop that, please.", "Okay, stop.",
@@ -114,13 +120,13 @@ def test_stop_cuts_off_the_answer_being_spoken_and_says_nothing(app, said):
     app.hears(said)
     assert app.speaker.interrupted == 1 and app.llm.aborted == 1
     assert app.speaker.said == [], "the silence is the reply"
-    assert app.events == [] and app.asked_the_llm() == [] and app.speaker.breaths == []
+    assert app.events == [] and app.asked_the_llm() == []
 
 
 @pytest.mark.parametrize("said", ["Stop.", "Be quiet."])
 def test_stop_cancels_the_answer_still_being_worked_out(app, said):
     """Before the first sentence is spoken. The speaker is emptied as well:
-    the breath that fills the wait may be in its queue."""
+    a sentence the model has finished may be in its queue."""
     app.llm.replying = True
     app.hears(said)
     assert app.llm.aborted == 1 and app.speaker.interrupted == 1
@@ -170,7 +176,7 @@ def test_nothing_is_done_with_what_is_heard_while_muted(app):
     app.hears("Aura, shut down.")
     app.hears("What is on my calendar tomorrow?")
     assert app.asked_the_llm() == [] and app.speaker.said == [] and app.events == []
-    assert app.llm.aborted == 0 and app.speaker.breaths == []
+    assert app.llm.aborted == 0 and app.speaker.played == []
 
 
 def test_unmuting_brings_the_conversation_back(app):
@@ -199,7 +205,7 @@ def test_a_word_of_agreement_does_not_cut_off_the_answer_being_spoken(app, said)
     app.speaker.playing = True
     app.hears(said)
     assert app.speaker.interrupted == 0
-    assert app.asked_the_llm() == [] and app.speaker.breaths == []
+    assert app.asked_the_llm() == [] and app.speaker.said == []
 
 
 def test_a_word_of_agreement_in_silence_is_answered(app):
@@ -209,7 +215,7 @@ def test_a_word_of_agreement_in_silence_is_answered(app):
 
 def test_an_empty_transcript_does_nothing(app):
     app.hears("")
-    assert app.asked_the_llm() == [] and app.llm.aborted == 0 and app.speaker.breaths == []
+    assert app.asked_the_llm() == [] and app.llm.aborted == 0 and app.speaker.said == []
 
 
 def test_talking_keeps_the_window_without_the_wake_word_open(app, monkeypatch):

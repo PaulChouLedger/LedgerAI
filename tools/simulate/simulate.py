@@ -310,7 +310,7 @@ def measure(question: dict, utterance: user.Utterance, said_at: float, until: fl
                         "finished_s": after_question(when("llm.finished"))}
     result["commands"] = [event for _, event, _ in events if event in ("shutdown.begin", "sleep.begin")]
 
-    # Speech: sounds made on the spot are words; sounds from files are breaths and fillers.
+    # Speech: sounds made on the spot are words; a sound from a file is a recording, not part of the answer.
     played = [sound for sound in sounds if said_at <= sound["started"] < until]
     words = [sound for sound in played if sound["file"] is None]
     result["speech"] = {"first_sound_s": after_question(played[0]["started"] if played else None),
