@@ -26,12 +26,17 @@ RATE = 22050
 CHARACTER_S = 0.02                  # the stand-in voice takes this long over each character
 
 
+def tone(text: str) -> np.ndarray:
+    t = np.arange(int(RATE * CHARACTER_S * len(text))) / RATE
+    return (0.1 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+
+
 class App:
     """The speaker with what the test needs to see of it."""
 
     def __init__(self, module, folder: Path):
         self.module, self.folder = module, folder
-        self.making_s = 0.0                             # how long the voice takes to make a piece of a sentence
+        self.making_s = 0.0                             # how long the voice takes to make a sentence
         self.fails_on = None                            # a text the voice cannot make
         self.made: list[str] = []
         self.events: list[tuple[float, str]] = []
@@ -46,13 +51,13 @@ class App:
         self.speaker = module.Speaker()
         self.speaker.start()
 
-    def voice(self, text: str) -> np.ndarray:
+    def voice(self, text: str) -> list[np.ndarray]:
+        """A tone for each sentence of the text, as Piper gives a sound for each."""
         self.made.append(text)
         time.sleep(self.making_s)
         if text == self.fails_on:
             raise RuntimeError("the voice model is gone")
-        t = np.arange(int(RATE * CHARACTER_S * len(text))) / RATE
-        return (0.1 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+        return [tone(sentence) for sentence in re.split(r"(?<=[.!?])\s+", text)]
 
     def sounds(self) -> list[dict]:
         """What the loudspeaker played, in order: when each sound began, how
@@ -82,9 +87,9 @@ class App:
 
 
 def seconds_of(sentence: str, module) -> float:
-    """How long the sound of a one-piece sentence is: the voice's tone, the
-    pause after its last mark, and the silence the speaker ends it with."""
-    return (int(RATE * CHARACTER_S * len(sentence)) + int(RATE * module._PAUSE_DURATIONS[sentence[-1]])
+    """How long the sound of a sentence is: the voice's tone, the pause
+    after its last mark, and the silence the speaker ends it with."""
+    return (int(RATE * CHARACTER_S * len(sentence)) + int(RATE * module._PAUSE_AFTER[sentence[-1]])
             + int(RATE * module.END_SILENCE_S)) / RATE
 
 
@@ -100,7 +105,7 @@ def app(monkeypatch, tmp_path):
     from speech import speaker as module
     monkeypatch.setattr(module, "_diag_said", lambda *_args: None)         # it writes to /tmp
     app = App(module, played)
-    monkeypatch.setattr(module, "_piper_synthesize_raw", app.voice)
+    monkeypatch.setattr(module, "_piper_sentences", app.voice)
     yield app
     threads = list(app.speaker._threads)
     app.speaker.stop()
@@ -157,26 +162,51 @@ def test_the_next_sentence_is_made_while_the_one_before_is_played(app):
         assert -0.05 < between < 0.35, f"{between:.2f} s between two sentences"
 
 
-def test_a_sentence_is_its_pieces_each_followed_by_its_pause(app):
-    app.speaker.enqueue("One, two; three.")
+def played_samples(app) -> np.ndarray:
+    [sound] = app.folder.glob("*.pcm")
+    return np.frombuffer(sound.read_bytes(), dtype=np.int16) / 32767
+
+
+def test_the_voice_is_given_a_sentence_whole_and_what_follows_it_is_silence(app):
+    """Given a sentence in pieces, cut at its commas, the voice began again
+    at each; and the pauses were noise, heard as a hiss after every phrase."""
+    sentence = "One, two; three: four \u2014 five?"
+    app.speaker.enqueue(sentence)
     app.wait()
-    assert app.made == ["One,", "two;", "three."]
-    pauses = app.module._PAUSE_DURATIONS
-    expected = sum(int(RATE * CHARACTER_S * len(piece)) + int(RATE * pauses[piece[-1]]) for piece in app.made)
-    [sound] = app.sounds()
-    assert sound["seconds"] == (expected + int(RATE * app.module.END_SILENCE_S)) / RATE
+    assert app.made == [sentence]
+    samples, said = played_samples(app), tone(sentence).size
+    pause = int(RATE * app.module._PAUSE_AFTER["?"]) + int(RATE * app.module.END_SILENCE_S)
+    assert samples.size == said + pause
+    assert samples[:said].any() and not samples[said:].any()
+
+
+def test_text_of_several_sentences_has_a_pause_after_each(app):
+    app.speaker.enqueue("It is ready. Shall I read it to you?")
+    app.wait()
+    first, second = tone("It is ready.").size, tone("Shall I read it to you?").size
+    between, after = (int(RATE * app.module._PAUSE_AFTER[mark]) for mark in ".?")
+    samples = played_samples(app)
+    assert samples.size == first + between + second + after + int(RATE * app.module.END_SILENCE_S)
+    assert not samples[first:first + between].any() and samples[first + between:first + between + second].any()
 
 
 def test_the_speech_is_brought_to_the_loudness_speech_is_given(app):
     """tests/aura/test_speaker_level.py has what happens to its loudest moments."""
-    app.speaker.enqueue("A sentence to be heard across the room.")
+    sentence = "A sentence to be heard across the room."
+    app.speaker.enqueue(sentence)
     app.wait()
-    [about] = app.folder.glob("*.pcm")
-    samples = np.frombuffer(about.read_bytes(), dtype=np.int16) / 32767
-    silence = int(RATE * app.module.END_SILENCE_S)
-    loudness = float(np.sqrt(np.mean(samples[:-silence] ** 2)))
+    samples, said = played_samples(app), tone(sentence).size
+    loudness = float(np.sqrt(np.mean(samples[:said] ** 2)))
     assert loudness == pytest.approx(app.module._TARGET_RMS * app.module.TTS_GAIN, rel=0.01)
-    assert not samples[-silence:].any(), "it ends with silence"
+
+
+def test_a_short_sentence_is_as_loud_as_a_long_one(app):
+    """The loudness is set from the speech alone, not from the speech and
+    the silence it ends with, which is most of a short sentence's sound."""
+    app.speaker.enqueue("Yes.")
+    app.wait()
+    loudness = float(np.sqrt(np.mean(played_samples(app)[:tone("Yes.").size] ** 2)))
+    assert loudness == pytest.approx(app.module._TARGET_RMS * app.module.TTS_GAIN, rel=0.02)
 
 
 def test_a_recording_is_played_from_its_file_in_its_turn(app, tmp_path):
@@ -448,11 +478,13 @@ def test_the_text_as_the_voice_is_given_it(app, written, given):
 
 def test_the_boots_lines_are_written_to_a_file_as_they_would_be_said(app, tmp_path):
     took_ms = app.module._synth_to_file("Welcome back, Dr. Marsh", "warm", str(tmp_path / "line.wav"))
-    assert app.made == ["Welcome back,", "Doctor Marsh."] and took_ms > 0
+    assert app.made == ["Welcome back, Doctor Marsh."] and took_ms > 0
     with wave.open(str(tmp_path / "line.wav")) as file:
         assert (file.getframerate(), file.getnchannels(), file.getsampwidth()) == (RATE, 1, 2)
         samples = np.frombuffer(file.readframes(file.getnframes()), dtype=np.int16) / 32767
-    assert float(np.sqrt(np.mean(samples ** 2))) == pytest.approx(app.module._TARGET_RMS * app.module.TTS_GAIN, rel=0.01)
+    said = tone("Welcome back, Doctor Marsh.").size
+    assert float(np.sqrt(np.mean(samples[:said] ** 2))) == pytest.approx(app.module._TARGET_RMS * app.module.TTS_GAIN, rel=0.01)
+    assert samples.size == said + int(RATE * app.module._PAUSE_AFTER["."]) and not samples[said:].any()
 
 
 # --- Loading the voice ----------------------------------------------------------------

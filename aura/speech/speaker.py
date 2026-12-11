@@ -206,37 +206,30 @@ def warm_local_tts_background() -> None:
     threading.Thread(target=load, daemon=True, name="tts-local-warm").start()
 
 
-def _piper_synthesize_raw(text: str) -> np.ndarray:
-    """The sound of `text` as Piper makes it, float32."""
+def _piper_sentences(text: str) -> list[np.ndarray]:
+    """The sound of `text` as Piper makes it, float32: one sound for each
+    sentence Piper finds in it."""
     voice = _get_piper()
-    parts = [chunk.audio_float_array for chunk in voice.synthesize(text, syn_config=_piper_synth_config)]
-    return np.concatenate(parts) if parts else np.array([], dtype=np.float32)
+    return [chunk.audio_float_array for chunk in voice.synthesize(text, syn_config=_piper_synth_config)]
 
 
-# A sentence is made in pieces, cut after each of these marks when a space
-# follows, and each piece is followed by a pause of this many seconds.
-_PAUSE_DURATIONS = {
-    '.': 0.35, '!': 0.35, '?': 0.40,
-    ';': 0.30, ':': 0.25,
-    ',': 0.15, '\u2014': 0.25, '\u2013': 0.20,
-}
-_PAUSE_OTHERWISE = 0.08
-_PUNCT_SPLIT_RE = re.compile(r'(?<=[.!?;:,\u2014\u2013])\s+')
+# Piper is given a sentence whole, and the pauses inside it are the voice's
+# own. (It used to be given a sentence in pieces, cut at every comma, so the
+# voice began again at each one; and every pause was filled with noise, which
+# at the loudness speech is given lay 35 dB under the speech and was heard as
+# a hiss after every phrase.)
+#
+# The silence a sentence ends with, in seconds, by its last mark.
+_PAUSE_AFTER = {'.': 0.35, '!': 0.35, '?': 0.40}
+_LAST_MARK = re.compile(r"([.!?])[\"')\]]*$")
 
-# Each piece fades in and out over this long, so that there is no click
-# where it meets its pause.
+# A sentence's sound fades in and out over this long, so that there is no
+# click where it meets the silence.
 _XFADE_SAMPLES = int(PIPER_SAMPLE_RATE * 0.012)
 
 
-def _pause(seconds: float) -> np.ndarray:
-    """A pause: very quiet noise that fades in and out, not digital silence."""
-    samples = int(PIPER_SAMPLE_RATE * seconds)
-    noise = np.random.randn(samples).astype(np.float32) * 0.002
-    fade = min(samples // 4, _XFADE_SAMPLES * 2)
-    if fade > 0:
-        noise[:fade] *= np.linspace(0, 1, fade, dtype=np.float32)
-        noise[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
-    return noise
+def _silence(seconds: float) -> np.ndarray:
+    return np.zeros(int(PIPER_SAMPLE_RATE * seconds), dtype=np.float32)
 
 
 def _faded(audio: np.ndarray) -> np.ndarray:
@@ -249,12 +242,20 @@ def _faded(audio: np.ndarray) -> np.ndarray:
 
 
 def _piper_synthesize(text: str) -> np.ndarray:
-    """The sound of `text`, float32: its pieces with a pause after each."""
+    """The sound of `text`, float32, at the loudness speech is given and
+    ending with its pause. Text of several sentences has a pause after each."""
+    sounds = [_faded(sound) for sound in _piper_sentences(text.strip()) if sound.size]
+    if not sounds:
+        return np.array([], dtype=np.float32)
+    # The loudness is set from the speech alone: with the silence counted in,
+    # a short sentence would be made louder than a long one.
+    speech = _normalize_audio(np.concatenate(sounds))
+    last = _LAST_MARK.search(text.strip())
     parts = []
-    for piece in _PUNCT_SPLIT_RE.split(text.strip()):
-        if piece:
-            parts += [_faded(_piper_synthesize_raw(piece)), _pause(_PAUSE_DURATIONS.get(piece[-1], _PAUSE_OTHERWISE))]
-    return np.concatenate(parts) if parts else np.array([], dtype=np.float32)
+    for sound in np.split(speech, np.cumsum([sound.size for sound in sounds])[:-1]):
+        parts += [sound, _silence(_PAUSE_AFTER["."])]
+    parts[-1] = _silence(_PAUSE_AFTER[last.group(1)] if last else _PAUSE_AFTER["."])
+    return np.concatenate(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +351,7 @@ def _levels(samples: np.ndarray, rate: int) -> np.ndarray:
 def _speech(text: str) -> _Sound:
     """The sound of `text`, at the loudness speech is given."""
     began = time.perf_counter()
-    audio = _normalize_audio(_piper_synthesize(text))
+    audio = _piper_synthesize(text)
     if audio.size == 0:
         raise ValueError("Piper made no sound of it")
     silence = np.zeros(int(PIPER_SAMPLE_RATE * END_SILENCE_S), dtype=np.int16)
@@ -376,7 +377,7 @@ def _synth_to_file(text: str, style: str, out_path: str) -> float:
     text = spoken(text)
     if not text:
         return 0.0
-    audio = _normalize_audio(_piper_synthesize(text))
+    audio = _piper_synthesize(text)
     with wave.open(out_path, "wb") as file:
         file.setnchannels(1)
         file.setsampwidth(2)
