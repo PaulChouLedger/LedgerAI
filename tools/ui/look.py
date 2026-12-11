@@ -1,0 +1,198 @@
+"""Draw one of the trial screens in tools/ui/scenes/ with the GPU: save a picture of it, or show
+it full screen and say how fast it was drawn.
+
+    look.py SCENE.qml --picture OUT.png [--at SECONDS]   one frame; no window appears
+    look.py SCENE.qml --run SECONDS [--picture OUT.png]  full screen for that long, then the numbers
+    look.py SCENE.qml --run SECONDS --still              the same with the scene's own movement stopped
+
+Run it with the environment tools/ui/setup.sh makes:
+
+    .venv-ui/bin/python tools/ui/look.py tools/ui/scenes/Face.qml --picture scratch/face.png
+    ops/run_remote.sh '.venv-ui/bin/python tools/ui/look.py tools/ui/scenes/Face.qml --run 20'   # on the board's screen
+
+A scene is an Item of 1080 by 1080 with two properties this tool sets: `t`, the seconds its
+movement has run, and `moving`. It may import LiquidGlass and AuraKit, the two folders beside
+this file.
+
+Both ways it exits 1 if the scene was not drawn whole:
+
+- Qt warned about the scene (an icon or a font that is not there, a property that does not exist);
+- a piece of glass was not drawn: the picture must come from the GPU (Qt's software renderer
+  leaves glass out without a word), no shader may have failed to compile, and hiding the glass
+  must change the pixels where it was. That last check cannot tell the glass from what stands on
+  it, so it shows the glass is there, not that it is right.
+
+On the board the NVIDIA driver waits for the screen's next refresh in a busy loop unless told
+otherwise: the trial face took a whole processor core that way and a fifth of one with
+__GL_YIELD=USLEEP, at the same 60 frames a second. This tool sets it; the app will have to.
+"""
+import argparse
+import os
+import resource
+import sys
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def use_the_boards_screen() -> None:
+    """Over SSH there is no DISPLAY; the board has one screen, and the login session holds its key."""
+    if not sys.platform.startswith("linux"):
+        return
+    os.environ.setdefault("__GL_YIELD", "USLEEP")
+    if "DISPLAY" not in os.environ:
+        os.environ["DISPLAY"] = ":0"
+        key = Path(f"/run/user/{os.getuid()}/gdm/Xauthority")
+        if key.exists():
+            os.environ.setdefault("XAUTHORITY", str(key))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("scene")
+    ap.add_argument("--picture", help="save what was drawn (.png or .jpg)")
+    ap.add_argument("--at", type=float, default=7.0, help="the scene's time in the picture, seconds")
+    ap.add_argument("--run", type=float, help="show it full screen for this many seconds and measure")
+    ap.add_argument("--still", action="store_true", help="with --run: stop the scene's movement")
+    a = ap.parse_args()
+    if a.run is None and not a.picture:
+        ap.error("give --picture, --run, or both")
+    use_the_boards_screen()
+    sys.stdout.reconfigure(line_buffering=True)
+
+    from PySide6.QtCore import QObject, QTimer, QUrl, Qt
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQuick import QQuickView, QSGRendererInterface
+
+    app = QGuiApplication(sys.argv[:1])
+    view = QQuickView()
+    view.engine().addImportPath(str(HERE))
+    view.setColor("black")
+    warnings = []
+    view.engine().warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+    view.setSource(QUrl.fromLocalFile(str(Path(a.scene).resolve())))
+    if view.status() != QQuickView.Ready:
+        for error in view.errors():
+            print(error.toString(), file=sys.stderr)
+        return 1
+    root = view.rootObject()
+    glass = [o for o in root.findChildren(QObject) if o.property("shaderStatus") is not None]
+
+    def mean_difference(a_image, b_image, x, y, w, h) -> float:
+        total, n = 0, 0
+        for j in range(max(y, 0), min(y + h, a_image.height()), 3):
+            for i in range(max(x, 0), min(x + w, a_image.width()), 3):
+                p, q = a_image.pixelColor(i, j), b_image.pixelColor(i, j)
+                total += abs(p.red() - q.red()) + abs(p.green() - q.green()) + abs(p.blue() - q.blue())
+                n += 3
+        return total / n if n else 0.0
+
+    def the_glass_was_drawn() -> "tuple[bool, object]":
+        """Grab the scene with its glass and without, and compare. Returns (drawn whole, the picture with)."""
+        ok = True
+        api = view.rendererInterface().graphicsApi()
+        if api == QSGRendererInterface.GraphicsApi.Software:
+            print("NOT DRAWN: Qt is drawing in software here, which leaves glass out")
+            ok = False
+        root.setProperty("moving", False)
+        with_glass = view.grabWindow()
+        for g in glass:
+            g.setProperty("visible", False)
+        without = view.grabWindow()
+        for g in glass:
+            g.setProperty("visible", True)
+        scale = with_glass.width() / max(root.property("width"), 1)
+        for g in glass:
+            name = g.objectName() or "glass"
+            if g.property("shaderStatus") == 2:
+                print(f"NOT DRAWN: {name}: its shader did not compile: {g.property('shaderLog')}")
+                ok = False
+                continue
+            area = [int(g.property(k) * scale) for k in ("x", "y", "width", "height")]
+            differs = mean_difference(with_glass, without, *area)
+            if differs < 3:
+                print(f"NOT DRAWN: {name}: the pixels under it are the same with it and without")
+                ok = False
+        if ok:
+            print(f"{len(glass)} piece(s) of glass drawn with {api.name}")
+        for warning in warnings:
+            print(f"NOT RIGHT: {warning}")
+        return ok and not warnings, with_glass
+
+    def save(image) -> bool:
+        if not a.picture:
+            return True
+        Path(a.picture).parent.mkdir(parents=True, exist_ok=True)
+        saved = image.save(a.picture)
+        print(f"saved {a.picture} ({image.width()} x {image.height()})" if saved else f"could not save {a.picture}")
+        return saved
+
+    if a.run is None:
+        root.setProperty("moving", False)
+        root.setProperty("t", a.at)
+
+        def picture():
+            ok, image = the_glass_was_drawn()
+            app.exit(0 if save(image) and ok else 1)
+
+        QTimer.singleShot(300, picture)
+        return app.exec()
+
+    # Counted on the thread that draws, as each frame goes to the screen.
+    stamps = []
+
+    def frame_shown():
+        stamps.append(time.monotonic())
+
+    view.frameSwapped.connect(frame_shown, Qt.DirectConnection)
+    if a.still:
+        root.setProperty("moving", False)
+    view.setFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+    view.showFullScreen()
+    began = []
+
+    def begin():
+        began.append((time.monotonic(), resource.getrusage(resource.RUSAGE_SELF)))
+
+    def end():
+        (t0, r0), t1, r1 = began[0], time.monotonic(), resource.getrusage(resource.RUSAGE_SELF)
+        took = t1 - t0
+        frames = [s for s in stamps if t0 <= s <= t1]
+        gaps = sorted(b - a_ for a_, b in zip(frames, frames[1:]))
+        print(f"window {view.width()} x {view.height()}; {len(frames)} frames in {took:.1f} s: {len(frames) / took:.1f} a second")
+        if gaps:
+            print(f"between two frames: {1000 * gaps[len(gaps) // 2]:.1f} ms in the middle, "
+                  f"under {1000 * gaps[int(len(gaps) * 0.99)]:.1f} ms for 99 of 100, {1000 * gaps[-1]:.1f} ms at the longest")
+        each = [0] * (int(took) + 1)
+        for s in frames:
+            each[int(s - t0)] += 1
+        print("frames in each second:", " ".join(str(n) for n in each[:int(took)]))
+        cpu = (r1.ru_utime + r1.ru_stime) - (r0.ru_utime + r0.ru_stime)
+        print(f"processor: {100 * cpu / took:.0f} % of one core")
+        most = r1.ru_maxrss / (1 << 20 if sys.platform == "darwin" else 1 << 10)     # bytes on a Mac, kilobytes on Linux
+        print(f"memory: {most:.0f} MB at the most")
+        # Stop counting, and let a count that is under way finish, before the pictures are taken:
+        # taking one waits for the drawing thread, which would be waiting for this one to let it count.
+        view.frameSwapped.disconnect(frame_shown)
+        QTimer.singleShot(300, check)
+
+    def check():
+        ok, image = the_glass_was_drawn()
+        app.exit(0 if save(image) and ok else 1)
+
+    def gave_up():
+        print("look: the scene did not finish; given up", flush=True)
+        os._exit(2)
+
+    QTimer.singleShot(2000, begin)                       # the first frames compile the shaders
+    QTimer.singleShot(int(2000 + a.run * 1000), end)
+    watchdog = threading.Timer(a.run + 40, gave_up)
+    watchdog.daemon = True
+    watchdog.start()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

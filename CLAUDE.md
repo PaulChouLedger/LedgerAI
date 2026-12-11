@@ -40,7 +40,7 @@ The `ops/` scripts and the install script have their own tests (`tests/ops/`, `t
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install pytest numpy "pymupdf==1.28.2" python-docx openpyxl   # once per machine
-.venv/bin/python -m pytest       # runs tests/ops, tests/aura, tests/setup and tests/simulate (see pytest.ini)
+.venv/bin/python -m pytest       # runs tests/ops, tests/aura, tests/setup, tests/simulate and tests/ui (see pytest.ini)
 ```
 
 PyMuPDF is named at the version the board's Python gets. On a newer Python, pip would pick a newer PyMuPDF that brings a dozen packages the tests have no use for.
@@ -133,9 +133,9 @@ data/                   # Runtime state, settings, voice profiles; almost all of
 assets/                 # Media: boot prompts, voice samples, thinking fillers, logos
 voices/                 # Voice model files (Piper ONNX)
 setup/                  # install_board.sh (new-board install), the lists it installs from, units/ (the systemd unit templates) and session/ (the login session's template)
-tools/                  # simulate/ runs the voice pipeline on a development machine, and asks question sets in text; generators for the audio in assets/ and data/voicelines/; clone_factory/ copies a finished puck's disk
+tools/                  # simulate/ runs the voice pipeline on a development machine, and asks question sets in text; generators for the audio in assets/ and data/voicelines/; clone_factory/ copies a finished puck's disk; ui/ draws trial screens with Qt Quick and the GPU ("The screen")
 boot/                   # start_aura.sh (systemd entry point), tune_xvf3800.py (microphone settings, once per boot), aura_session.sh and openbox.xml (the login session the app's window is shown in)
-tests/                  # ops/, aura/, setup/, simulate/: tests that run on a development machine
+tests/                  # ops/, aura/, setup/, simulate/, ui/: tests that run on a development machine
 ```
 
 ## Architecture
@@ -292,6 +292,31 @@ ops/logs.sh unit aura4.service 300 | grep 'boot screen was drawn'
 ```
 
 **Smooth animation needs the drawing moved to the GPU, which is not done.** Tried once on the board: the boot screen drawn through a `QOpenGLWidget` came out right at 12 ms a frame instead of 44; the watch face came out as one flat colour, so its drawing (blend modes, clip paths) has to be gone through page by page.
+
+**A screen drawn by the GPU has been tried beside the app, and holds 60 frames a second.** `tools/ui/` draws trial screens with Qt Quick (Qt 6, through PySide6) in a process and an environment of its own; the app uses none of it. The trial face (`tools/ui/scenes/Face.qml`: colour that moves, three pieces of glass that bend it, one of them moving, type and icons) was shown on the Orin Nano over the running app:
+
+| While the face was shown | Frames in each second | Longest wait between two | Processor |
+|---|---|---|---|
+| a spoken question transcribed and answered | 60 or 61, every second of 30 | 24 ms | 18 % of one core |
+| the app restarted, Whisper and the LLM loading | 60 or 61, every second of 60 | 28 ms | 18 % |
+
+The process held 180 MB. The app's boot took 38.6 s with the face drawn over it and 39.7 s without; Whisper took 2.1 s for the question with it and 1.9 s without (one go each). Two things it needs: the picture is drawn with the board's OpenGL driver on the X session the app already has, and `__GL_YIELD=USLEEP` must be set, or the driver waits for the screen in a busy loop and takes a whole core (101 %) for the same frames. For comparison, the app's own process takes 1.6 to 1.8 cores at rest (two goes of ten seconds), its main thread, which draws the face, about half of one in the one look taken; where the rest goes has not been looked at.
+
+```bash
+tools/ui/setup.sh /path/to/python3.10        # once per machine: .venv-ui, with PySide6 6.8.0.2 (on the board: ops/run_remote.sh tools/ui/setup.sh)
+.venv-ui/bin/python tools/ui/look.py tools/ui/scenes/Face.qml --picture scratch/ui/face.png     # one frame, no window
+ops/run_remote.sh '.venv-ui/bin/python tools/ui/look.py tools/ui/scenes/Face.qml --run 20'      # on the board's screen, with the numbers
+```
+
+`look.py` exits 1 if Qt warned about the scene or a piece of glass was not drawn. What is in `tools/ui/`, and from where (`tools/ui/THIRD_PARTY.txt` has the versions and licences):
+
+- `LiquidGlass/`: the glass, a Qt Quick shader from `shayann07/liquidglass` (Apache-2.0), unchanged. `GlassSurface { backdrop: ... }` bends and tints whatever item it is given. Its shaders are in git compiled (`.qsb`); after changing one, `tools/ui/setup.sh --shaders` on a development machine.
+- `AuraKit/`: `Type` (text in Inter, SIL Open Font License) and `Icon` (Lucide's icons, ISC, in any colour). **Nothing of Apple's is in it or may be**: the San Francisco fonts and SF Symbols are licensed for Apple's own platforms. The look can be aimed at; the type and the icons have to be others.
+- PySide6 at 6.8.0.2, the newest pip offers the board (later ones need a newer glibc than JetPack 6 has), and only `PySide6-Essentials`: a scene may import QtQuick, its Shapes, Effects and Layouts, and the two folders above (`tests/ui/` holds that).
+
+**Not done: the app's screen is still `aura/gui`, in PyQt5.** PyQt5 and PySide6 cannot be loaded into one process, so `aura/gui` and the Qt parts of `aura.py` would move together, and PySide6 would go on the install lists then. PyQt5 is under the GPL (or Riverbank's commercial licence) and PySide6 under the LGPL; which of them a device that is sold can ship is a question for whoever decides that, and it has not been asked. Not tried: Qt Quick inside the app's process, touch, more than one page, and whether the face looks right on the panel itself (the pictures are read back from the board's memory, not seen on the screen).
+
+**The panel has shown a plain blue instead of the picture, for an hour at least, and why is not known.** On 10 December it showed blue in three films made between 18:50 and 19:41, the first 94 seconds after a restart of the board from the Mac (`sudo reboot`); in two films before that restart it showed the app. All that time the board was sending the picture: the X server had the panel connected at 1080 by 1080, nothing was unplugged or plugged according to its log, and what was read back from its memory was the watch face. The app went on hearing and answering. The board's display port is a DisplayPort and the panel takes HDMI, so there is an adapter or a converting cable between them. **Not known: whether the blue came with that restart, and whether the panel shows a picture after every start from power on.** Not tried while someone watched: switching the signal off and on (`xset dpms force off`, then `on`, then `xset -dpms`), pulling the HDMI plug and putting it back.
 
 ### Settings Priority
 

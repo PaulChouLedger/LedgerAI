@@ -1,0 +1,22 @@
+What in tools/ui/ was written by others, where it came from, and under which licence.
+Nothing here is Apple's: no font, symbol, image or code. Apple licenses the San Francisco
+fonts and SF Symbols for use on its own platforms only, so they cannot go on this device.
+
+LiquidGlass/   github.com/shayann07/liquidglass, folder ports/qt, commit
+               9effb52bcb9d36e8048666b935f9d4ac46b99b47 (19 November 2026). Apache-2.0;
+               LiquidGlass/LICENSE and LiquidGlass/NOTICE are that folder's own.
+               Unchanged. The two .qsb files in LiquidGlass/shaders/ are the .frag and
+               .vert beside them compiled by `tools/ui/setup.sh --shaders`.
+
+AuraKit/fonts/InterVariable.ttf
+               github.com/rsms/inter, release v4.1. SIL Open Font License 1.1
+               (AuraKit/fonts/LICENSE.txt). Unchanged.
+
+AuraKit/icons/*.svg
+               github.com/lucide-icons/lucide, release 1.89.0. ISC, and MIT for the icons
+               that come from Feather (AuraKit/icons/LICENSE). Unchanged. To add one:
+               curl -L -o AuraKit/icons/NAME.svg \
+                 https://raw.githubusercontent.com/lucide-icons/lucide/1.89.0/icons/NAME.svg
+
+The tool itself runs on PySide6 (Qt for Python, LGPL-3.0), which setup.sh installs from
+PyPI into .venv-ui and which is not in this repository.

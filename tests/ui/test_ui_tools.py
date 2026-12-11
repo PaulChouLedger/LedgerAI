@@ -1,0 +1,139 @@
+"""Tests of tools/ui/: the trial screens drawn with Qt Quick, and what they are drawn with.
+
+Most read the files. The last three draw the trial face for real, with the GPU of the machine
+the tests run on, and are skipped where tools/ui/setup.sh has not made .venv-ui.
+
+Limit: nothing here shows what a screen looks like on the board or how fast it is drawn there.
+`ops/run_remote.sh '.venv-ui/bin/python tools/ui/look.py tools/ui/scenes/Face.qml --run 20'` does.
+"""
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+UI = REPO / "tools" / "ui"
+SHADERS = UI / "LiquidGlass" / "shaders"
+PYTHON = REPO / ".venv-ui" / "bin" / "python"
+
+# What PySide6-Essentials has, which is all the board gets. A module from PySide6-Addons
+# (Qt5Compat.GraphicalEffects, QtQuick3D, QtCharts) would draw on a Mac and fail on the board.
+MAY_IMPORT = {"QtQuick", "QtQuick.Shapes", "QtQuick.Effects", "QtQuick.Layouts", "LiquidGlass", "AuraKit"}
+
+
+def qml_files():
+    return sorted(p for folder in ("scenes", "AuraKit") for p in (UI / folder).rglob("*.qml"))
+
+
+def test_the_compiled_shaders_were_made_from_the_shaders_beside_them():
+    """Qt loads the .qsb files; a change to a .frag or .vert shows only after `setup.sh --shaders`."""
+    compiled_from = dict(reversed(line.split()) for line in (SHADERS / "compiled_from.sha256").read_text().splitlines())
+    sources = sorted(p.name for p in SHADERS.iterdir() if p.suffix in (".frag", ".vert"))
+    assert sorted(compiled_from) == sources
+    for name in sources:
+        assert hashlib.sha256((SHADERS / name).read_bytes()).hexdigest() == compiled_from[name], \
+            f"{name} was changed and not compiled again: tools/ui/setup.sh --shaders"
+        assert (SHADERS / f"{name}.qsb").stat().st_size > 1000
+
+
+def test_the_glass_asks_for_the_compiled_shaders_that_are_there():
+    asked = re.findall(r'(?:vertex|fragment)Shader:\s*"([^"]+)"', (UI / "LiquidGlass" / "GlassEffect.qml").read_text())
+    assert len(asked) == 2
+    for path in asked:
+        assert (UI / "LiquidGlass" / path).is_file()
+
+
+@pytest.mark.parametrize("module", ["LiquidGlass", "AuraKit"])
+def test_every_component_a_module_lists_has_its_file(module):
+    lines = (UI / module / "qmldir").read_text().splitlines()
+    assert lines[0] == f"module {module}"
+    files = [line.split()[2] for line in lines[1:] if line.strip()]
+    assert files
+    for name in files:
+        assert (UI / module / name).is_file()
+
+
+def test_the_screens_import_only_what_the_board_gets():
+    assert qml_files()
+    for path in qml_files():
+        imports = set(re.findall(r"^import\s+([A-Za-z0-9_.]+)", path.read_text(), re.M))
+        assert imports <= MAY_IMPORT, f"{path.relative_to(REPO)} imports {sorted(imports - MAY_IMPORT)}"
+
+
+def test_every_icon_a_screen_names_is_in_the_kit():
+    icons = {p.stem for p in (UI / "AuraKit" / "icons").glob("*.svg")}
+    text = (UI / "scenes" / "Face.qml").read_text()
+    named = set(re.findall(r'Icon\s*\{[^}]*?name:\s*"([a-z0-9-]+)"', text))
+    named |= set(re.findall(r'"([a-z0-9-]+)"', re.search(r"model:\s*\[([^\]]*)\]\s*\n\s*Rectangle", text).group(1)))
+    assert {"calendar", "mic", "house"} <= named
+    assert named <= icons, f"not in AuraKit/icons: {sorted(named - icons)}"
+
+
+def test_what_others_wrote_is_named_with_its_source_and_its_licence():
+    listed = (UI / "THIRD_PARTY.txt").read_text()
+    for source in ("github.com/shayann07/liquidglass", "github.com/rsms/inter", "github.com/lucide-icons/lucide"):
+        assert source in listed
+    assert re.search(r"commit\s+[0-9a-f]{40}", listed)
+    assert "Apache License" in (UI / "LiquidGlass" / "LICENSE").read_text()
+    assert (UI / "LiquidGlass" / "NOTICE").is_file()
+    assert "SIL Open Font License" in (UI / "AuraKit" / "fonts" / "LICENSE.txt").read_text()
+    assert "ISC License" in (UI / "AuraKit" / "icons" / "LICENSE").read_text()
+
+
+def test_nothing_of_apples_is_in_the_kit():
+    """The look may be like iOS; Apple's fonts and symbols are licensed for Apple's platforms only."""
+    for path in qml_files():
+        assert not re.search(r"SF Pro|SF Compact|San Francisco|SFSymbol|\.SF NS|Helvetica Neue", path.read_text()), path.name
+    assert [p.name for p in (UI / "AuraKit" / "fonts").glob("*.ttf")] == ["InterVariable.ttf"]
+
+
+def test_the_app_does_not_use_any_of_this_yet():
+    """PySide6 is not on the board's install lists; the app's screen is still PyQt5 (aura/gui)."""
+    for path in (REPO / "aura").rglob("*.py"):
+        assert "PySide6" not in path.read_text(errors="replace"), path.relative_to(REPO)
+    assert "PySide6" not in (REPO / "setup" / "requirements-board.txt").read_text()
+
+
+# --- drawn for real -------------------------------------------------------------------
+
+def look(*args, ui=UI):
+    return subprocess.run([str(PYTHON), str(ui / "look.py"), *map(str, args)], capture_output=True, text=True, timeout=120)
+
+
+needs_the_environment = pytest.mark.skipif(
+    not PYTHON.exists() or (sys.platform.startswith("linux") and "DISPLAY" not in os.environ),
+    reason="tools/ui/setup.sh has not been run here, or there is no screen to draw on")
+
+
+@needs_the_environment
+def test_the_trial_face_is_drawn_with_all_its_glass(tmp_path):
+    result = look(UI / "scenes" / "Face.qml", "--picture", tmp_path / "face.png")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "3 piece(s) of glass drawn" in result.stdout
+    assert (tmp_path / "face.png").stat().st_size > 100_000
+
+
+@needs_the_environment
+def test_glass_that_is_not_drawn_is_reported(tmp_path):
+    ui = tmp_path / "ui"
+    shutil.copytree(UI, ui)
+    for compiled in (ui / "LiquidGlass" / "shaders").glob("*.qsb"):
+        compiled.unlink()
+    result = look(ui / "scenes" / "Face.qml", "--picture", tmp_path / "face.png", ui=ui)
+    assert result.returncode == 1
+    assert "NOT DRAWN: dock" in result.stdout
+
+
+@needs_the_environment
+def test_an_icon_that_is_not_there_is_reported(tmp_path):
+    ui = tmp_path / "ui"
+    shutil.copytree(UI, ui)
+    (ui / "AuraKit" / "icons" / "calendar.svg").unlink()
+    result = look(ui / "scenes" / "Face.qml", "--picture", tmp_path / "face.png", ui=ui)
+    assert result.returncode == 1
+    assert "NOT RIGHT" in result.stdout and "calendar.svg" in result.stdout

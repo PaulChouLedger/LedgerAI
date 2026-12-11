@@ -12,6 +12,7 @@
 .idea/
 .venv/
 .venv-sim/
+.venv-ui/
 .DS_Store
 
 # Secrets stay on the machine they were created on
