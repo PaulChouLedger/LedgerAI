@@ -200,6 +200,12 @@ esac
     "ldconfig": """
 echo "ldconfig $*" >> "$FAKE_STATE/calls.log"
 """,
+    # Says the board's power mode the way NVIDIA's tool does, when the test has given it one.
+    "nvpmodel": """
+[ "$1" = "-q" ] && [ -e "$FAKE_STATE/power_mode" ] || exit 1
+echo "NV Power Mode: $(cat "$FAKE_STATE/power_mode")"
+echo 2
+""",
     # The accounts service: keeps the session the account is logged in to.
     "busctl": """
 case "$1" in
@@ -258,6 +264,11 @@ class Board:
         (self.etc / "nv_tegra_release").write_text(
             "# R36 (release), REVISION: 4.3, GCID: 38968081, BOARD: generic, EABI: aarch64, DATE: Wed Jan  8 01:49:37 UTC 2025\n"
         )
+        # Six processor cores, all switched on, as the kernel lists them.
+        self.cpu = self.etc / "cpu"
+        self.cpu.mkdir()
+        (self.cpu / "present").write_text("0-5\n")
+        (self.cpu / "online").write_text("0-5\n")
 
         self.venv = self.home / "aura-env"
         self.units_dir = self.etc / "systemd"
@@ -295,6 +306,7 @@ class Board:
             source "{self.repo}/setup/install_board.sh"
             L4T_RELEASE_FILE="{self.etc}/nv_tegra_release"
             CUDA_DIR="{self.etc}/cuda"
+            CPU_DIR="{self.cpu}"
             SYSTEMD_DIR="{self.units_dir}"
             SUDOERS_FILE="{self.sudoers}"
             POLKIT_FILE="{self.polkit}"
@@ -540,6 +552,8 @@ def test_running_it_again_downloads_and_creates_nothing_twice(board):
     (lambda b: (b.etc / "nv_tegra_release").write_text("# R35 (release), REVISION: 4.1\n"), "L4T R35"),
     (lambda b: (b.etc / "cuda").rmdir(), "nvidia-jetpack"),
     (lambda b: b.flag("python_version", "3.8\n"), "Python 3.10"),
+    (lambda b: cores(b, present="0-7", online="0-3"), "4 of the 8 processor cores are switched off"),
+    (lambda b: cores(b, present="0-7", online="0-3,6"), "3 of the 8 processor cores are switched off"),
 ])
 def test_refuses_an_unsuitable_machine_without_changing_it(board, change, said):
     change(board)
@@ -550,6 +564,41 @@ def test_refuses_an_unsuitable_machine_without_changing_it(board, change, said):
         assert "Nothing was changed." in result.stderr
     assert board.changes() == []
     assert not board.log.exists() and not board.venv.exists()
+
+
+def cores(board, present: str, online: str) -> None:
+    (board.cpu / "present").write_text(present + "\n")
+    (board.cpu / "online").write_text(online + "\n")
+
+
+def test_cores_that_a_power_mode_switched_off_are_named_with_the_mode_and_the_way_out(board):
+    """A new Orin NX is in its 15 W mode, with four of eight cores on. NVIDIA's onnxruntime
+    then damages the memory of the process that imports it, and the environment check dies."""
+    cores(board, present="0-7", online="0-3")
+    board.flag("power_mode", "15W\n")
+    result = board.run()
+    assert result.returncode == 1
+    assert "4 of the 8 processor cores are switched off (power mode 15W)" in result.stderr
+    assert "sudo nvpmodel -m" in result.stderr and "/etc/nvpmodel.conf" in result.stderr
+    assert board.changes() == []
+
+    check = board.run("--check")
+    assert check.returncode == 1
+    assert "MISSING  4 of the 8 processor cores are switched off (power mode 15W)" in check.stdout
+    assert "every processor core on" not in check.stdout
+
+    # With every core on, the install goes ahead and the check says so.
+    cores(board, present="0-7", online="0-7")
+    result = board.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "every processor core on" in result.stdout
+
+
+def test_a_machine_that_does_not_list_its_cores_is_not_refused_for_it(board):
+    for name in ("present", "online"):
+        (board.cpu / name).unlink()
+    result = board.run()
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_refuses_on_this_machine_without_any_stand_in(tmp_path):

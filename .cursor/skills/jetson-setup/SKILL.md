@@ -10,7 +10,9 @@ Goal: `ops/status.sh` runs from the Mac with no password prompt, `setup/install_
 
 Steps marked **user** need a password typed into a real terminal. Ask the user to run them; do not attempt them yourself.
 
-`setup/install_board.sh` has been run on one board, an Orin Nano Super 8 GB with the 1.5B model, and never on an Orin NX. On any other board treat its first run as a test of the script: read its output, do not assume it worked.
+`setup/install_board.sh` has been run on two boards: an Orin Nano Super 8 GB with the 1.5B model and an Orin NX 16 GB with the 7B (CLAUDE.md, "New board", has what the NX did). On any other board treat its first run as a test of the script: read its output, do not assume it worked.
+
+Every command below is for the board in `ops/jetson.conf` (the `jetson` alias). For a second board, give it an alias of its own and a config file that names it, as `ops/jetson-nx.conf` does, and put `OPS_CONF=ops/<file>` in front of each `ops/` script.
 
 ## 1. Collect
 
@@ -46,6 +48,8 @@ ops/deploy.sh          # creates ~/LedgerAI on the board (JETSON_REMOTE_DIR in o
 ```
 
 ## 4. Install (user)
+
+First the power mode: `ssh jetson 'nvpmodel -q; cat /sys/devices/system/cpu/online /sys/devices/system/cpu/present'`. The install refuses a board with a processor core switched off, because NVIDIA's onnxruntime damages the memory of the process that imports it then, and a new Orin NX has four of its eight off (its 15 W mode). `/etc/nvpmodel.conf` on the board lists its modes with the cores each has on (`CPU_ONLINE`); which one is the user's to say, since it decides how hot the puck runs. `ssh -t jetson sudo nvpmodel -m NUMBER` sets it and asks to restart the board (**user**).
 
 The script asks for the sudo password, and which language model to install, so it needs a real terminal (`-t`). Press Enter for the Orin NX 7B model, or choose 1.5b for an Orin Nano Super. `--model 7b` or `--model 1.5b` skips the question.
 
@@ -160,7 +164,7 @@ The app starts without these, but each one leaves a feature not working. Tell th
 - **Smooth animation.** The screen is drawn on the processor, five frames a second during the boot and eleven at most on the watch face. A trial screen drawn by the GPU with Qt Quick held 60 on this board, beside the app (`tools/ui/`); the app's screen has not been moved to it (CLAUDE.md, "The screen").
 - **The panel going blue or black.** Seen on the Orin Nano twice, after a restart of the board and after the signal was switched off and on, while the board went on sending the picture and the app went on answering; pulling the panel's USB-C plug (its power) and putting it back brought the picture back (CLAUDE.md, "The screen"). So when the panel is dark and the app answers, do that first. Still to be done with someone watching the panel: restart the board (`ssh -t jetson sudo reboot`) and see whether the picture comes back by itself; start it from power off a few times; leave it running for an hour. If a restart always leaves the panel dark, the board has to give the panel its power back by itself after each start, and whether it can is not known (CLAUDE.md has what was tried).
 - **Bluetooth file transfer.** `aura/device/ble_server.py` runs `sudo btmgmt ...`. The old setup added a sudo rule for `/usr/bin/btmgmt` and started `bluetoothd` with `--experimental`. The USB adapter (TP-Link AX900 Nano) needs a driver first, and which one is not known until it is plugged into the board (`lsusb` gives its chipset).
-- **Power mode.** The Orin Nano Super the install was run on was in its 25 W mode afterwards (`sudo nvpmodel -q`); nothing sets it. The old setup switched the board to its highest power mode (`nvpmodel -m 0`) and ran `jetson_clocks` at boot. The mode numbers are not the same on every JetPack release, so this waits for the board: `sudo nvpmodel -q` shows the current mode, and `/etc/nvpmodel.conf` lists the ones that board has. A separate daemon for battery-powered pucks, which dropped to the 25 W mode when the supply voltage sagged, was never installed by anything and was removed; it is in git history as `aura/boot/power_manager.py`.
+- **Power mode.** Nothing sets it; step 4 has the one thing the install asks of it. The Orin Nano Super is in its 25 W mode, as it came. The Orin NX came in its 15 W mode and was put in MAXN (`nvpmodel -m 0`) on 11 December, because the user asked for the most it has; the 40 W mode is only on a board flashed with the Super configuration, which this one was not (CLAUDE.md, "New board"). The old setup also ran `jetson_clocks` at boot; nothing does now. The mode numbers are not the same on every board and JetPack release: `nvpmodel -q` shows the current mode, and `/etc/nvpmodel.conf` lists the ones that board has. A separate daemon for battery-powered pucks, which dropped to the 25 W mode when the supply voltage sagged, was never installed by anything and was removed; it is in git history as `aura/boot/power_manager.py`.
 - **The NVIDIA logo at power on.** The install hides the kernel's text and the desktop; the logo is drawn by the board's firmware before any of that. Hiding it needs UEFI firmware rebuilt from NVIDIA's source with the logo switched off, then flashed. The six guides written for this were removed with `docs/` (they told the reader to run scripts that no longer exist); they are in git history under `docs/` before the commit that removed the folder, and were never checked on JetPack 6.
 
 ## After a change to a unit template

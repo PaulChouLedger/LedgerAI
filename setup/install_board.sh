@@ -41,6 +41,18 @@ SUPPORTED_PYTHON=3.10
 # always include.
 CUDA_DIR="/usr/local/cuda-12.6"
 
+# Where the kernel lists the board's processor cores: "present" has all of
+# them and "online" those that are switched on ("0-7" and "0-3"). A power mode
+# may switch some off: a new Orin NX starts in its 15 W mode, with four of its
+# eight on. NVIDIA's onnxruntime (the wake word runs on it) then damages the
+# memory of the process that imports it. Seen on the Orin NX on 11 December:
+# the environment check ended with "free(): invalid next size" and the python
+# stage failed, with nothing missing. A Python that did nothing but import
+# onnxruntime ended so with two, three or four cores off, whichever they were,
+# every time; with one off or none it did not.
+CPU_DIR="/sys/devices/system/cpu"
+POWER_MODES_FILE="/etc/nvpmodel.conf"
+
 # The LLM engine and onnxruntime: NVIDIA's Jetson builds. PyPI has packages
 # with the same names that run on the CPU only, so these are installed from
 # the Jetson index alone and their versions are fixed.
@@ -517,6 +529,21 @@ free_gb() {
     df -Pk "$HOME" 2>/dev/null | awk 'NR==2 { printf "%d", $4 / 1024 / 1024 }'
 }
 
+# How many processor cores the kernel's list in file $1 names ("0-3,6" is 5).
+# Prints nothing when there is no such file.
+cores_in() {
+    [ -r "$1" ] || return 0
+    awk -F, 'NR == 1 { n = 0
+                       for (i = 1; i <= NF; i++) { last = split($i, range, "-"); n += range[last] - range[1] + 1 }
+                       print n }' "$1"
+}
+
+# The power mode the board is in ("15W"), or nothing when it cannot be asked.
+power_mode() {
+    command -v nvpmodel >/dev/null 2>&1 || return 0
+    nvpmodel -q 2>/dev/null | sed -n 's/^NV Power Mode: *//p' | head -1
+}
+
 # Print one line per problem that makes this machine unsuitable. Prints nothing when all is well.
 preflight_problems() {
     [ "$(id -u)" -ne 0 ] || echo "running as root; run it as the account the app will run under"
@@ -534,6 +561,13 @@ preflight_problems() {
     [ "$py" = "$SUPPORTED_PYTHON" ] || echo "python3 is ${py:-not installed}; the Jetson packages need Python $SUPPORTED_PYTHON"
     free="$(free_gb)"
     [ "${free:-0}" -ge "$MIN_FREE_GB" ] || echo "only ${free:-0} GB free in $HOME; at least $MIN_FREE_GB GB is needed"
+    local present on mode
+    present="$(cores_in "$CPU_DIR/present")"
+    on="$(cores_in "$CPU_DIR/online")"
+    if [ -n "$present" ] && [ -n "$on" ] && [ "$on" -lt "$present" ]; then
+        mode="$(power_mode)"
+        echo "$((present - on)) of the $present processor cores are switched off${mode:+ (power mode $mode)}, and the wake word's engine damages the memory of whatever loads it then; choose a power mode that has every core on (sudo nvpmodel -m NUMBER; $POWER_MODES_FILE lists the modes)"
+    fi
 }
 
 require_preflight() {
@@ -910,7 +944,7 @@ run_check() {
         echo "$problems" | sed 's/^/MISSING  /'
         missing=1
     else
-        echo "ok       Jetson with L4T R$SUPPORTED_L4T_MAJOR, Python $SUPPORTED_PYTHON, $(free_gb) GB free"
+        echo "ok       Jetson with L4T R$SUPPORTED_L4T_MAJOR, Python $SUPPORTED_PYTHON, every processor core on, $(free_gb) GB free"
     fi
     echo "         account $(id -un), repo $AURA_REPO_DIR, environment $AURA_VENV_DIR"
 
