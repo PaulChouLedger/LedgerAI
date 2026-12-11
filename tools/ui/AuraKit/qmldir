@@ -1,3 +1,7 @@
 module AuraKit
 Icon 1.0 Icon.qml
 Type 1.0 Type.qml
+ColourField 1.0 ColourField.qml
+RoundScreen 1.0 RoundScreen.qml
+GlassButton 1.0 GlassButton.qml
+Halo 1.0 Halo.qml

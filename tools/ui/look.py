@@ -4,6 +4,7 @@ it full screen and say how fast it was drawn.
     look.py SCENE.qml --picture OUT.png [--at SECONDS]   one frame; no window appears
     look.py SCENE.qml --run SECONDS [--picture OUT.png]  full screen for that long, then the numbers
     look.py SCENE.qml --run SECONDS --still              the same with the scene's own movement stopped
+    look.py SCENE.qml --picture OUT.png --set mode=listening    with a property of the scene set
 
 Run it with the environment tools/ui/setup.sh makes:
 
@@ -56,6 +57,8 @@ def main() -> int:
     ap.add_argument("--at", type=float, default=7.0, help="the scene's time in the picture, seconds")
     ap.add_argument("--run", type=float, help="show it full screen for this many seconds and measure")
     ap.add_argument("--still", action="store_true", help="with --run: stop the scene's movement")
+    ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
+                    help="a property of the scene, e.g. --set mode=listening (may be given more than once)")
     a = ap.parse_args()
     if a.run is None and not a.picture:
         ap.error("give --picture, --run, or both")
@@ -78,6 +81,12 @@ def main() -> int:
             print(error.toString(), file=sys.stderr)
         return 1
     root = view.rootObject()
+    for setting in a.set:
+        name, _, value = setting.partition("=")
+        if root.property(name) is None:
+            print(f"look: the scene has no property {name!r}", file=sys.stderr)
+            return 1
+        root.setProperty(name, type(root.property(name))(value) if not isinstance(root.property(name), bool) else value == "true")
     glass = [o for o in root.findChildren(QObject) if o.property("shaderStatus") is not None]
 
     def mean_difference(a_image, b_image, x, y, w, h) -> float:
@@ -97,14 +106,15 @@ def main() -> int:
             print("NOT DRAWN: Qt is drawing in software here, which leaves glass out")
             ok = False
         root.setProperty("moving", False)
+        shown = [g for g in glass if g.property("visible") and g.property("opacity") > 0.5]
         with_glass = view.grabWindow()
-        for g in glass:
+        for g in shown:
             g.setProperty("visible", False)
         without = view.grabWindow()
-        for g in glass:
+        for g in shown:
             g.setProperty("visible", True)
         scale = with_glass.width() / max(root.property("width"), 1)
-        for g in glass:
+        for g in shown:
             name = g.objectName() or "glass"
             if g.property("shaderStatus") == 2:
                 print(f"NOT DRAWN: {name}: its shader did not compile: {g.property('shaderLog')}")
@@ -116,7 +126,7 @@ def main() -> int:
                 print(f"NOT DRAWN: {name}: the pixels under it are the same with it and without")
                 ok = False
         if ok:
-            print(f"{len(glass)} piece(s) of glass drawn with {api.name}")
+            print(f"{len(shown)} piece(s) of glass drawn with {api.name}")
         for warning in warnings:
             print(f"NOT RIGHT: {warning}")
         return ok and not warnings, with_glass

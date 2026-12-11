@@ -66,11 +66,12 @@ def test_the_screens_import_only_what_the_board_gets():
 
 
 def test_every_icon_a_screen_names_is_in_the_kit():
+    """Those named outright. One that comes from a list is caught when the screen is drawn (below)."""
     icons = {p.stem for p in (UI / "AuraKit" / "icons").glob("*.svg")}
-    text = (UI / "scenes" / "Face.qml").read_text()
-    named = set(re.findall(r'Icon\s*\{[^}]*?name:\s*"([a-z0-9-]+)"', text))
-    named |= set(re.findall(r'"([a-z0-9-]+)"', re.search(r"model:\s*\[([^\]]*)\]\s*\n\s*Rectangle", text).group(1)))
-    assert {"calendar", "mic", "house"} <= named
+    named = set()
+    for path in qml_files():
+        named |= set(re.findall(r'\b(?:name|icon):\s*"([a-z0-9-]+)"', path.read_text()))
+    assert {"calendar", "mic", "mic-off", "settings"} <= named
     assert named <= icons, f"not in AuraKit/icons: {sorted(named - icons)}"
 
 
@@ -110,12 +111,35 @@ needs_the_environment = pytest.mark.skipif(
     reason="tools/ui/setup.sh has not been run here, or there is no screen to draw on")
 
 
+SCENES = sorted((UI / "scenes").glob("*.qml"))
+# Each look for the watch face is drawn at rest and while Aura listens.
+DRAWN = [(scene, mode) for scene in SCENES for mode in (("idle", "listening") if scene.name.startswith("Look") else ("",))]
+
+
+def test_the_looks_to_choose_from_are_among_the_scenes():
+    assert {"Face.qml", "LookOrb.qml", "LookClock.qml", "LookDials.qml", "LookHalo.qml"} <= {p.name for p in SCENES}
+
+
 @needs_the_environment
-def test_the_trial_face_is_drawn_with_all_its_glass(tmp_path):
-    result = look(UI / "scenes" / "Face.qml", "--picture", tmp_path / "face.png")
+@pytest.mark.parametrize("scene,mode", DRAWN, ids=[f"{s.stem}{'-' + m if m else ''}" for s, m in DRAWN])
+def test_every_scene_is_drawn_whole(tmp_path, scene, mode):
+    result = look(scene, "--picture", tmp_path / "scene.png", *(["--set", f"mode={mode}"] if mode else []))
     assert result.returncode == 0, result.stdout + result.stderr
+    # At rest the Halo look shows no glass; every look shows some while Aura listens.
+    assert re.search(r"\d piece\(s\) of glass drawn" if mode == "idle" else r"[1-9] piece\(s\) of glass drawn", result.stdout), result.stdout
+    assert (tmp_path / "scene.png").stat().st_size > 100_000
+
+
+@needs_the_environment
+def test_the_trial_face_has_its_three_pieces_of_glass(tmp_path):
+    result = look(UI / "scenes" / "Face.qml", "--picture", tmp_path / "face.png")
     assert "3 piece(s) of glass drawn" in result.stdout
-    assert (tmp_path / "face.png").stat().st_size > 100_000
+
+
+@needs_the_environment
+def test_a_property_the_scene_does_not_have_is_refused(tmp_path):
+    result = look(UI / "scenes" / "LookOrb.qml", "--picture", tmp_path / "x.png", "--set", "mood=listening")
+    assert result.returncode == 1 and "no property 'mood'" in result.stderr
 
 
 @needs_the_environment

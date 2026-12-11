@@ -308,7 +308,9 @@ tools/ui/setup.sh /path/to/python3.10        # once per machine: .venv-ui, with 
 ops/run_remote.sh '.venv-ui/bin/python tools/ui/look.py tools/ui/scenes/Face.qml --run 20'      # on the board's screen, with the numbers
 ```
 
-`look.py` exits 1 if Qt warned about the scene or a piece of glass was not drawn. What is in `tools/ui/`, and from where (`tools/ui/THIRD_PARTY.txt` has the versions and licences):
+`look.py` exits 1 if Qt warned about the scene or a piece of glass was not drawn. `--set mode=listening` sets a property of the scene.
+
+`tools/ui/scenes/Look*.qml` are four looks for the watch face, drawn to choose a direction from, each at rest and while Aura listens: `LookOrb` (Aura as a ball of glass in the middle, the time small), `LookClock` (the time large over colour, what was heard on a strip of glass), `LookDials` (the present layout, a centre and four dials at the rim, in glass) and `LookHalo` (a dark face with the time, Aura as a ring of light at the edge; no glass until she listens). They are pictures of one page with made-up words on them, not screens that work. Once one is chosen the others go. What is in `tools/ui/`, and from where (`tools/ui/THIRD_PARTY.txt` has the versions and licences):
 
 - `LiquidGlass/`: the glass, a Qt Quick shader from `shayann07/liquidglass` (Apache-2.0), unchanged. `GlassSurface { backdrop: ... }` bends and tints whatever item it is given. Its shaders are in git compiled (`.qsb`); after changing one, `tools/ui/setup.sh --shaders` on a development machine.
 - `AuraKit/`: `Type` (text in Inter, SIL Open Font License) and `Icon` (Lucide's icons, ISC, in any colour). **Nothing of Apple's is in it or may be**: the San Francisco fonts and SF Symbols are licensed for Apple's own platforms. The look can be aimed at; the type and the icons have to be others.
