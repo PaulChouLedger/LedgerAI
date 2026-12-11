@@ -147,7 +147,8 @@ def main() -> int:
                 continue
             differs = mean_difference(with_glass, without, *area)
             if os.environ.get("LOOK_SAYS_MORE"):
-                print(f"   {name}: at {area}, differs by {differs:.1f} levels")
+                words = g.property("shown")              # a SpeechBubble's: its words as it shows them
+                print(f"   {name}: at {area}, differs by {differs:.1f} levels" + (f", shows {words!r}" if words is not None else ""))
             if differs < 3:
                 print(f"NOT DRAWN: {name}: the pixels under it are the same with it and without")
                 ok = False

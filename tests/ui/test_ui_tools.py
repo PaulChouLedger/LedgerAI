@@ -1,11 +1,12 @@
 """Tests of tools/ui/: the trial screens drawn with Qt Quick, and what they are drawn with.
 
-Most read the files. The last three draw the trial face for real, with the GPU of the machine
-the tests run on, and are skipped where tools/ui/setup.sh has not made .venv-ui.
+Most read the files. Those marked `needs_the_environment` draw a scene for real, with the GPU of the
+machine the tests run on, and are skipped where tools/ui/setup.sh has not made .venv-ui.
 
 Limit: nothing here shows what a screen looks like on the board or how fast it is drawn there.
 `ops/run_remote.sh '.venv-ui/bin/python tools/ui/look.py tools/ui/scenes/Face.qml --run 20'` does.
 """
+import ast
 import hashlib
 import math
 import os
@@ -178,7 +179,7 @@ SAID = {
     "far too much": ("Someone has driven into the car outside the house this morning and I need to know who to ring "
                      "first, the insurer or the breakdown service, and whether the policy covers a hire car while "
                      "ours is being repaired, and for how long, and what it costs."),
-    "one word with no end": "Supercalifragilisticexpialidocious" * 6,
+    "one word with no end": "Supercalifragilisticexpialidocious" * 12,
 }
 
 
@@ -192,6 +193,16 @@ def boxes(said, tmp_path):
     found = {name: tuple(map(int, numbers.split(","))) for name, numbers in re.findall(r"(\w+): at \[([\d, -]+)\]", result.stdout)}
     assert {"heard", "answer", "mute"} <= set(found), result.stdout
     return found
+
+
+def shown(said, tmp_path):
+    """The words of what was said as the bubble of the chosen look shows them."""
+    result = subprocess.run(
+        [str(PYTHON), str(UI / "look.py"), str(UI / "scenes" / "LookHaloThread.qml"), "--picture", str(tmp_path / "said.png"),
+         "--set", "mode=listening", "--set", f"heard={said}"],
+        capture_output=True, text=True, timeout=120, env={**os.environ, "LOOK_SAYS_MORE": "1"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    return ast.literal_eval(re.search(r"heard: .* shows ('.*'|\".*\")$", result.stdout, re.M).group(1))
 
 
 @needs_the_environment
@@ -216,6 +227,33 @@ def test_the_bubble_is_as_large_as_what_was_said_needs(tmp_path):
     assert word[2] < question[2] < long_question[2], "wider for more words"
     assert word[3] == question[3] < long_question[3], "one line, one line, more lines"
     assert word[0] + word[2] == question[0] + question[2] == long_question[0] + long_question[2], "its right edge stays where it is"
+
+
+@needs_the_environment
+@pytest.mark.parametrize("name", ["a word", "a question", "a long question"])
+def test_words_that_fit_the_bubble_are_shown_whole(tmp_path, name):
+    assert shown(SAID[name], tmp_path) == SAID[name]
+
+
+@needs_the_environment
+def test_of_too_many_words_the_bubble_shows_the_latest(tmp_path):
+    """What was said last is what the user is waiting to see, so the beginning is what is left out."""
+    said = SAID["far too much"]
+    words = shown(said, tmp_path)
+    assert words.startswith("\u2026") and words.endswith("and what it costs.")
+    kept = words[1:]
+    assert said.endswith(" " + kept), "it begins with a whole word"
+    assert len(kept) > len(said) / 2, "and leaves out no more than it must: most of this fits"
+    # More words still, and the end is still what is shown.
+    longer = shown("Good morning. " * 30 + said, tmp_path)
+    assert longer.startswith("\u2026") and longer.endswith("and what it costs.") and "Good morning" not in longer
+
+
+@needs_the_environment
+def test_one_word_too_long_for_the_bubble_is_shown_from_where_it_fits(tmp_path):
+    said = SAID["one word with no end"]
+    words = shown(said, tmp_path)
+    assert words.startswith("\u2026") and said.endswith(words[1:]) and len(words) > 150
 
 
 @needs_the_environment
