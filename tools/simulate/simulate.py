@@ -331,12 +331,14 @@ def measure(question: dict, utterance: user.Utterance, said_at: float, until: fl
     else:
         start, end, (text, log_prob, _) = [run for run in runs if run[1] <= transcript_at][-1]
         result["transcript"] = {"text": text, "whisper_s": round(end - start, 2), "log_prob": round(log_prob, 2),
-                                "ready_s": after_question(transcript_at)}
+                                "begun_s": after_question(start), "ready_s": after_question(transcript_at)}
         # The recording that was transcribed ended when the speech detector
-        # let go; its length says where it began.
+        # let go, which is after Whisper was begun on it (the listener begins
+        # Whisper in the silence that may be the end); its length says where
+        # it began.
         recorded = next(values["audio"] for _, event, values in events if event == "audio.captured")
         stopped_at = [at for at, event, values in events
-                      if event == "listener.vad" and not values["active"] and at <= start][-1]
+                      if event == "listener.vad" and not values["active"] and at <= transcript_at][-1]
         result["recording"] = {"length_s": round(len(recorded) / RATE, 2), "ended_s": after_question(stopped_at)}
         if utterance.question_starts_s is not None:
             result["recording"]["began_before_question_s"] = round(
@@ -490,7 +492,8 @@ def describe(number: int, result: dict) -> str:
     began = (f"from {seconds(recording['began_before_question_s'])} before the question "
              if "began_before_question_s" in recording else "")
     line("recording", f"{seconds(recording['length_s'])}, {began}to {seconds(recording['ended_s'])} after the last word")
-    line("transcript", f'"{transcript["text"]}" (Whisper took {seconds(transcript["whisper_s"])})')
+    line("transcript", f'"{transcript["text"]}" (Whisper took {seconds(transcript["whisper_s"])}, '
+                       f'begun {seconds(transcript["begun_s"])} after the last word)')
 
     passages = result["passages"]
     if passages is None:

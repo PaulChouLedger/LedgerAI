@@ -3,8 +3,10 @@ speech.listener -- The microphone, from waiting for the wake phrase to a transcr
 
 One thread reads the microphone. It waits for the wake phrase, records what
 is said next until the speaker falls silent, has Whisper write it down, and
-passes on what is to be answered. While Aura speaks it listens only for the
-user speaking over her. No Qt.
+passes on what is to be answered. Whisper works on a thread of its own and
+is begun before the recording is over, in the silence that may be its end.
+While Aura speaks the listener listens only for the user speaking over her.
+No Qt.
 
 Bus events:
     emits:  "transcript.ready"  text         what was said, to be answered
@@ -21,6 +23,7 @@ Bus events:
 from __future__ import annotations
 
 import collections
+import concurrent.futures
 import re
 import time
 import threading
@@ -67,6 +70,13 @@ VAD_SILENCE_THRESH  = 0.10
 # 0.5: "What is the deductible ... on my home insurance?" with 0.8 s between
 # the halves was answered as "What is the deductible?".
 SILENCE_TIMEOUT     = 0.8
+# Whisper is begun on what has been recorded when the speaker has been silent
+# this long, and the listener goes on listening. If the silence lasts the
+# SILENCE_TIMEOUT, that transcript is the recording's, and it is there this
+# much of the difference sooner; if the speaker goes on, it is dropped and
+# Whisper is begun again in the next silence. So what Whisper hears of a
+# recording ends this long into the silence, not SILENCE_TIMEOUT into it.
+WHISPER_BEGINS_AFTER_S = 0.3
 MAX_RECORD_S        = 15.0                          # a recording is cut off here
 # A recording starts this long before the speech detector is sure, so the
 # first word is whole. The detector needs about 100 ms of speech to be sure.
@@ -79,9 +89,10 @@ MIN_SPEECH_S        = 0.1
 MIN_RMS_TO_RECORD   = 0.001                         # very low for cross-device audio
 
 # Logged when the card threw away audio the app had not read yet (see
-# BUFFER_S in alsa_mic.py). Whisper runs on this thread, so a transcription
-# that takes longer than the card keeps ends with this line; anywhere else it
-# means something held the app up, and a word may be missing from a recording.
+# BUFFER_S in alsa_mic.py). The listener's thread waits for Whisper once the
+# recording is over, so a wait longer than the card keeps ends with this line;
+# anywhere else it means something held the app up, and a word may be missing
+# from a recording.
 LOST_AUDIO = "[listener] The microphone lost audio: the app did not read it in time"
 
 # Advanced filter thresholds (calibrated for XVF3800 + beamforming)
@@ -332,6 +343,9 @@ class Listener:
         self._tts_started = 0.0
         self._bargein_frames = 0               # frames in a row that sounded like the user over Aura
         self._echo_gate_logged = 0.0
+        # Whisper's thread: one, so what it is given is transcribed in turn,
+        # and the microphone is read on while it works.
+        self._whisper = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="listener-whisper")
 
         bus.on("tts.started", self._on_tts_start)
         bus.on("tts.finished", self._on_tts_end)
@@ -515,11 +529,11 @@ class Listener:
             bus.emit("listener.state", state="listening")
             bus.emit("listener.vad", active=True)
             print(f"[listener] Recording started (vad={speech:.3f}, rms={level:.4f})")
-            frames, spoke_s = self._record(stream, vad, list(recent))
+            frames, spoke_s, begun = self._record(stream, vad, list(recent))
             recent.clear()
             bus.emit("listener.vad", active=False)
 
-            text = self._transcript(frames, spoke_s)
+            text = self._transcript(frames, spoke_s, begun)
             vad.reset_states()
             if text and self._muted:
                 # Muted while Whisper ran
@@ -566,13 +580,17 @@ class Listener:
             print(f"[listener] Echo gate (vad={speech:.2f}, rms0={level:.4f}, "
                   f"ratio={ratio:.2f}, cnt={self._bargein_frames})")
 
-    def _record(self, stream, vad, frames: list) -> tuple[list, float]:
+    def _record(self, stream, vad, frames: list) -> tuple[list, float, Optional[concurrent.futures.Future]]:
         """Add what the microphone hears to `frames` until the speaker has
         been silent for SILENCE_TIMEOUT. Returns the frames (none if the
-        microphone was muted meanwhile) and how long the sound lasted, in
-        seconds: from now to the start of the silence that ended it."""
+        microphone was muted meanwhile), how long the sound lasted, in
+        seconds (from now to the start of the silence that ended it), and
+        Whisper's work on the recording, if it was begun in that silence."""
         started = time.time()
         silent_since: Optional[float] = None
+        # Whisper's work on the frames so far, begun in the silence there is
+        # now. False: there is nothing in them to give it. None: not looked at.
+        begun = None
         aura_stopped = False
         while not self._stop.is_set():
             if self._muted:
@@ -601,36 +619,66 @@ class Listener:
                 print(f"[listener] Recording hit {MAX_RECORD_S}s cap — stopping")
                 break
             if speech >= VAD_SILENCE_THRESH:
+                if begun:
+                    # Not the end after all. Whisper cannot be stopped at its
+                    # work; what it makes of the first part is not used.
+                    print(f"[listener] The speaker went on after {time.time() - silent_since:.1f} s of silence; "
+                          "what Whisper was begun on is dropped")
+                    begun.cancel()
+                begun = None
                 silent_since = None
             elif silent_since is None:
                 silent_since = time.time()
             elif time.time() - silent_since >= SILENCE_TIMEOUT:
                 break
+            elif begun is None and time.time() - silent_since >= WHISPER_BEGINS_AFTER_S:
+                begun = self._begin_whisper(frames, silent_since - started)
 
         ended = time.time()
         spoke_s = (silent_since or ended) - started
         print(f"[listener] Recording ended: {ended - started:.1f}s, {len(frames)} frames")
-        return frames, spoke_s
+        if begun and not frames:
+            begun.cancel()
+        return frames, spoke_s, begun if begun and frames else None
 
-    def _transcript(self, frames: list, spoke_s: float) -> Optional[str]:
-        """What was said in a recording, if it is to be answered. If not, the log says why."""
+    def _not_for_whisper(self, frames: list, spoke_s: float) -> Optional[str]:
+        """Why a recording is not given to Whisper, as the log says it; None if it is."""
+        if spoke_s < MIN_SPEECH_S:
+            return f"Rejected (too short): {spoke_s:.2f}s of sound < {MIN_SPEECH_S}s"
+        level = _rms(_channel(np.concatenate(frames)))
+        if level < MIN_RMS_TO_RECORD:
+            return f"Rejected (too quiet): rms={level:.4f} < {MIN_RMS_TO_RECORD}"
+        if self._playing or state.playing:
+            return "TTS active after recording — discarding"
+        return None
+
+    def _begin_whisper(self, frames: list, spoke_s: float):
+        """Have Whisper begin on the frames recorded so far, on its own
+        thread, while this one goes on reading the microphone. False if they
+        are not for Whisper (`_transcript` says why when the recording is
+        over)."""
+        if self._not_for_whisper(frames, spoke_s):
+            return False
+        return self._whisper.submit(transcribe, _voice(np.concatenate(frames)))
+
+    def _transcript(self, frames: list, spoke_s: float, begun: Optional[concurrent.futures.Future] = None) -> Optional[str]:
+        """What was said in a recording, if it is to be answered. If not, the
+        log says why. `begun` is Whisper's work on the recording, where it was
+        begun before the recording was over."""
         if not frames:
             return None
-        if spoke_s < MIN_SPEECH_S:
-            print(f"[listener] Rejected (too short): {spoke_s:.2f}s of sound < {MIN_SPEECH_S}s")
-            return None
-        recording = np.concatenate(frames)
-        level = _rms(_channel(recording))
-        if level < MIN_RMS_TO_RECORD:
-            print(f"[listener] Rejected (too quiet): rms={level:.4f} < {MIN_RMS_TO_RECORD}")
-            return None
-        if self._playing or state.playing:
-            print("[listener] TTS active after recording — discarding")
+        why_not = self._not_for_whisper(frames, spoke_s)
+        if why_not:
+            print(f"[listener] {why_not}")
+            if begun:
+                begun.cancel()
             return None
 
         bus.emit("listener.state", state="transcribing")
-        audio = _voice(recording)
-        text, avg_log_prob, no_speech_prob = transcribe(audio)
+        audio = _voice(np.concatenate(frames))
+        # Whisper has the recording already, as far as the silence that ended
+        # it, or is given it now; this thread waits for the transcript.
+        text, avg_log_prob, no_speech_prob = begun.result() if begun else transcribe(audio)
         if not text:
             return None
         why_not = why_not_answered(text, avg_log_prob, no_speech_prob)

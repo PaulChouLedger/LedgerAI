@@ -4,7 +4,10 @@ And what becomes of it: which transcripts are passed on to be answered.
 These tests run the listener's real loop (aura/speech/listener.py) on scripted
 microphone frames. The stand-ins are the microphone, the speech detector
 (loud frame = speech), the wake word (it is told at which frame to wake),
-Whisper (it keeps what it is handed and answers what the test says) and the clock (it advances with the
+Whisper (it keeps what it is handed and answers what the test says), the
+thread Whisper works on (what it is given is transcribed when the listener
+asks for the transcript, so a test reads the same every time; the tests of
+that thread itself run it for real) and the clock (it advances with the
 audio, so 20 seconds of audio take no time). Each frame carries its number
 in the first sample of the microphone's speech channel and nowhere else, so
 a test can say exactly which frames were recorded, and a listener that took
@@ -13,6 +16,7 @@ the other channel would record frame 0 over and over.
 
 import importlib
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -64,12 +68,18 @@ def frame_number(samples, gain):
     return int(round(float(samples[0]) * 32768 / gain))
 
 
+def frame_numbers(audio, gain):
+    assert len(audio) % FRAME == 0
+    return [frame_number(audio[start:], gain) for start in range(0, len(audio), FRAME)]
+
+
 EVENTS = ("transcript.heard", "transcript.ready", "bargein", "listener.state", "listener.vad")
 
 
 def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, aura_speaks=(), muted=(), lost_before=(),
         whisper_says=(), muted_while_whisper_runs=False, emitted=None, events=EVENTS[:2], user_over_aura=(),
-        wake_word=None, conversation_until_frame=0, unreadable=()):
+        wake_word=None, conversation_until_frame=0, unreadable=(), whole=None, begun=None, whisper_thread=False,
+        whisper_works_until_frame=0):
     """Feed `frames` microphone frames to the listener's loop.
 
     speech       frame numbers that are loud
@@ -86,10 +96,19 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
     wake_word    a wake word to use in place of the stand-in
     unreadable   frame numbers at which reading the microphone fails
     conversation_until_frame  the app has asked a question and listens without the wake phrase until this frame
-    Returns the list of recordings handed to Whisper, each a list of frame numbers.
+    whole        a list that is given every recording from its first frame to its last, as frame numbers
+    begun        a list that is given what Whisper was begun on before a recording was over, the ones
+                 the listener then dropped included
+    whisper_thread  Whisper works on the listener's real thread for it, not on the stand-in
+    whisper_works_until_frame  with that thread: Whisper is not done with a recording until the
+                 microphone has been read as far as this frame
+    Returns the list of recordings Whisper transcribed, each a list of frame numbers. A recording Whisper
+    was begun on early is in it as far as Whisper was given it: up to WHISPER_BEGINS_AFTER_S into the
+    silence that ended it. (With `whisper_thread`, what the listener dropped is in the list too.)
     """
     listener = module.Listener()
     position = [0]
+    read_so_far = threading.Condition()
 
     class Clock:
         now = 1_000_000.0
@@ -105,7 +124,9 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
 
         def read(self, count):
             number = position[0]
-            position[0] += 1
+            with read_so_far:
+                position[0] += 1
+                read_so_far.notify_all()
             Clock.now += count / 16000
             if number >= frames:
                 listener._stop.set()
@@ -131,11 +152,43 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
     recordings = []
     answers = list(whisper_says)
 
+    at_work = threading.Event()
+
     def transcribe(audio, sr=16000):
-        assert len(audio) % FRAME == 0
-        recordings.append([frame_number(audio[start:], module.MIC_GAIN) for start in range(0, len(audio), FRAME)])
+        recordings.append(frame_numbers(audio, module.MIC_GAIN))
+        at_work.set()
+        with read_so_far:
+            assert read_so_far.wait_for(lambda: position[0] > whisper_works_until_frame, timeout=5), \
+                "the microphone was not read while Whisper worked"
         listener._muted = muted_while_whisper_runs
         return answers.pop(0) if answers else ("", 0.0, 0.0)
+
+    class WhenAskedFor:
+        """Stands in for Whisper's thread."""
+
+        def submit(self, function, audio):
+            if begun is not None:
+                begun.append(frame_numbers(audio, module.MIC_GAIN))
+            return types.SimpleNamespace(result=lambda: function(audio), cancel=lambda: True)
+
+    if not whisper_thread:
+        listener._whisper = WhenAskedFor()
+    else:
+        # The real thread, and the microphone is not read on until it has taken up what it was given:
+        # as on the board, where it does so within a frame, and so that a test reads the same every time.
+        hand_over = listener._whisper.submit
+
+        def submit(function, audio):
+            at_work.clear()
+            handed_over = hand_over(function, audio)
+            assert at_work.wait(timeout=5), "Whisper's thread did not take up the recording"
+            return handed_over
+
+        listener._whisper.submit = submit
+    if whole is not None:
+        transcript = listener._transcript
+        listener._transcript = lambda frames, *more: (
+            whole.append([int(frame[0, module.MIC_CHANNEL]) for frame in frames]), transcript(frames, *more))[1]
 
     def note(name):
         return lambda **values: emitted.append((name, next((values[key] for key in ("text", "state", "active")
@@ -159,6 +212,8 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
     finally:
         for name, handler in handlers.items():
             module.bus.off(name, handler)
+        if whisper_thread:
+            listener._whisper.shutdown(wait=True)
     return recordings
 
 
@@ -237,7 +292,9 @@ def test_a_wake_just_as_the_first_one_runs_out_reaches_no_further_back_either(li
 
 def test_with_the_wake_word_off_one_recording_does_not_reach_back_into_the_last(listener_module, monkeypatch):
     first, second = frames_between(20, 80), frames_between(110, 170)
-    one, two = run(listener_module, monkeypatch, frames=300, wake_word_on=False, speech=first | second)
+    whole = []
+    run(listener_module, monkeypatch, frames=300, wake_word_on=False, speech=first | second, whole=whole)
+    one, two = whole
     assert first <= set(one) and second <= set(two)
     assert two[0] == one[-1] + 1, "the second starts with the first frame after the first"
     assert two == list(range(two[0], two[-1] + 1))
@@ -313,7 +370,9 @@ def test_a_recording_ends_eight_tenths_of_a_second_after_the_last_word(listener_
     module = listener_module
     assert module.SILENCE_TIMEOUT == 0.8
     question, said_later = frames_between(100, 160), frames_between(200, 260)
-    recording, later = run(module, monkeypatch, frames=400, wake_at={20}, speech=question | said_later)
+    whole = []
+    run(module, monkeypatch, frames=400, wake_at={20}, speech=question | said_later, whole=whole)
+    recording, later = whole
     assert 0.8 <= (recording[-1] - 160) * FRAME / 16000 <= 0.9
     assert said_later <= set(later), "said over a second later: a recording of its own"
 
@@ -340,6 +399,102 @@ def test_a_recording_is_cut_off_at_fifteen_seconds(listener_module, monkeypatch)
     twenty_seconds = frames_between(100, 100 + 20 * 16000 // FRAME)
     recording = run(module, monkeypatch, frames=900, wake_at={20}, speech=twenty_seconds)[0]
     assert 14.9 <= (recording[-1] - 100) * FRAME / 16000 <= 15.2
+
+
+# ── Whisper is begun before the recording is over ─────────────────────────────
+
+def test_whisper_is_begun_three_tenths_of_a_second_into_the_silence_and_the_recording_goes_on(listener_module, monkeypatch):
+    """The answer comes sooner by the rest of the wait for silence, half a second, and a pause inside a
+    question is waited out as before."""
+    module = listener_module
+    assert (module.WHISPER_BEGINS_AFTER_S, module.SILENCE_TIMEOUT) == (0.3, 0.8)
+    question = frames_between(100, 160)
+    begun, whole, emitted = [], [], []
+    captured = []
+    module.bus.on("audio.captured", keep := lambda audio, **_: captured.append(frame_numbers(audio, module.MIC_GAIN)))
+    try:
+        [transcribed] = run(module, monkeypatch, frames=400, wake_at={20}, speech=question, begun=begun, whole=whole,
+                            whisper_says=[("Who is the plumber?", -0.24, 0.0)], emitted=emitted)
+    finally:
+        module.bus.off("audio.captured", keep)
+    assert begun == [transcribed], "the transcript is of what Whisper was begun on, and Whisper is not run again"
+    assert question <= set(transcribed) and transcribed[0] == whole[0][0]
+    assert 0.3 <= (transcribed[-1] - 160) * FRAME / 16000 <= 0.4
+    assert 0.45 <= (whole[0][-1] - transcribed[-1]) * FRAME / 16000 <= 0.55, "begun half a second before the recording ends"
+    assert ("transcript.ready", "Who is the plumber?") in emitted
+    assert captured == whole, "what is kept of the recording is all of it"
+
+
+def test_whisper_works_while_the_microphone_is_read_on(listener_module, monkeypatch):
+    """On a thread of its own. Here it is not done until the microphone has been read to the recording's
+    end: a listener that waited for it where it began it would wait for ever."""
+    question = frames_between(100, 160)
+    whole, emitted = [], []
+    [transcribed] = run(listener_module, monkeypatch, frames=400, wake_at={20}, speech=question, whole=whole,
+                        whisper_thread=True, whisper_works_until_frame=185,
+                        whisper_says=[("Who is the plumber?", -0.24, 0.0)], emitted=emitted)
+    assert transcribed[-1] < 175 < 185 <= whole[0][-1]
+    assert emitted == [("transcript.heard", "Who is the plumber?"), ("transcript.ready", "Who is the plumber?")]
+
+
+def test_when_the_speaker_goes_on_what_whisper_was_begun_on_is_dropped(listener_module, monkeypatch, capsys):
+    """A pause of half a second inside a question: Whisper is begun in it, the speaker goes on, and the
+    transcript that is passed on is of the whole question, begun in the silence after it."""
+    first_half, second_half = frames_between(100, 130), frames_between(147, 190)      # 16 frames between: 0.5 s
+    begun, emitted = [], []
+    [transcribed] = run(listener_module, monkeypatch, frames=400, wake_at={20}, speech=first_half | second_half,
+                        begun=begun, emitted=emitted, whisper_says=[("What is the deductible on my home insurance?", -0.2, 0.0)])
+    in_the_pause, after_the_question = begun
+    assert first_half <= set(in_the_pause) and not second_half & set(in_the_pause)
+    assert after_the_question == transcribed and first_half | second_half <= set(transcribed)
+    assert emitted == [("transcript.heard", "What is the deductible on my home insurance?"),
+                       ("transcript.ready", "What is the deductible on my home insurance?")]
+    assert capsys.readouterr().out.count("[listener] The speaker went on after 0.5 s of silence") == 1
+
+
+def test_a_transcript_whisper_finishes_after_the_speaker_went_on_is_not_passed_on(listener_module, monkeypatch):
+    """With Whisper's real thread: it cannot be stopped at its work, so it writes down the first half as
+    well, and only what it makes of the whole question is answered."""
+    first_half, second_half = frames_between(100, 130), frames_between(147, 190)
+    emitted = []
+    of_the_half, of_the_whole = run(
+        listener_module, monkeypatch, frames=400, wake_at={20}, speech=first_half | second_half, whisper_thread=True,
+        whisper_says=[("What is the deductible?", -0.2, 0.0), ("What is the deductible on my home insurance?", -0.2, 0.0)],
+        emitted=emitted)
+    assert not second_half & set(of_the_half) and second_half <= set(of_the_whole)
+    assert emitted == [("transcript.heard", "What is the deductible on my home insurance?"),
+                       ("transcript.ready", "What is the deductible on my home insurance?")]
+
+
+def test_a_pause_shorter_than_three_tenths_of_a_second_does_not_begin_whisper(listener_module, monkeypatch):
+    """Between two words there is often a fifth of a second; Whisper is busy for over a second once begun."""
+    first_half, second_half = frames_between(100, 130), frames_between(139, 190)       # 8 frames between: 0.26 s
+    begun = []
+    [transcribed] = run(listener_module, monkeypatch, frames=400, wake_at={20}, speech=first_half | second_half, begun=begun)
+    assert begun == [transcribed] and first_half | second_half <= set(transcribed)
+
+
+def test_whisper_is_not_begun_on_a_sound_too_short_to_be_a_word(listener_module, monkeypatch, capsys):
+    """What would be rejected when the recording is over does not keep Whisper busy before."""
+    begun = []
+    assert run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=frames_between(100, 103), begun=begun) == []
+    assert begun == []
+    assert "Rejected (too short)" in capsys.readouterr().out
+
+
+def test_a_recording_cut_off_at_fifteen_seconds_is_given_to_whisper_then(listener_module, monkeypatch):
+    """No silence in it for Whisper to be begun in."""
+    begun = []
+    [recording] = run(listener_module, monkeypatch, frames=900, wake_at={20}, begun=begun,
+                      speech=frames_between(100, 100 + 20 * 16000 // FRAME))
+    assert begun == [] and 14.9 <= (recording[-1] - 100) * FRAME / 16000 <= 15.2
+
+
+def test_muting_after_whisper_was_begun_throws_the_recording_away(listener_module, monkeypatch):
+    emitted, begun = [], []
+    assert run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=frames_between(100, 160), begun=begun,
+               muted=frames_between(175, 200), whisper_says=[("Who is the plumber?", -0.24, 0.0)], emitted=emitted) == []
+    assert len(begun) == 1 and emitted == []
 
 
 def test_audio_the_card_lost_is_reported_in_the_log(listener_module, monkeypatch, capsys):
@@ -552,8 +707,9 @@ def test_a_question_from_aura_that_nobody_answers_does_not_leave_the_recorder_op
 def test_after_a_recording_one_loud_frame_does_not_start_the_next(listener_module, monkeypatch):
     """Each recording needs the speech detector to be sure again."""
     said = dict(frames=300, wake_word_on=False)
-    [first] = run(listener_module, monkeypatch, **said, speech=frames_between(20, 80))
-    click, emitted = {first[-1] + 1}, []
+    whole = []
+    [first] = run(listener_module, monkeypatch, **said, speech=frames_between(20, 80), whole=whole)
+    click, emitted = {whole[0][-1] + 1}, []
     assert run(listener_module, monkeypatch, **said, speech=frames_between(20, 80) | click, emitted=emitted,
                events=EVENTS) == [first]
     assert emitted.count(("listener.vad", True)) == 1

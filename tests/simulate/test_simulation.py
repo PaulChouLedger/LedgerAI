@@ -464,7 +464,7 @@ def test_each_stage_of_a_question_is_measured_from_what_the_app_did(sim):
     assert result["wake_word"] == {"heard": True, "score": 0.8, "after_phrase_s": 0.1}
     assert result["recording"] == {"length_s": 3.2, "ended_s": 0.6, "began_before_question_s": 0.2}
     assert result["transcript"] == {"text": "What day is the rubbish collected?", "whisper_s": 0.8,
-                                    "log_prob": -0.2, "ready_s": 1.44}
+                                    "log_prob": -0.2, "begun_s": 0.62, "ready_s": 1.44}
     assert result["passages"] == {"search_s": 0.1, "found_s": 1.6, "found": [
         {"file": "household_notes.txt", "score": 0.61, "text": "Bins Rubbish is collected on Tuesday morning."}]}
     assert result["answer"] == {"text": "It is collected on Tuesday. Bins go out by seven.",
@@ -476,6 +476,19 @@ def test_each_stage_of_a_question_is_measured_from_what_the_app_did(sim):
     assert result["checks"] == [{"what": 'the answer says "Tuesday"', "ok": True},
                                 {"what": "a passage from household_notes.txt was found", "ok": True}]
     assert sim.simulate.failed([result]) == []
+
+
+def test_a_transcript_whisper_was_begun_on_before_the_recording_ended_is_measured(sim):
+    """The listener begins Whisper in the silence that may be the end of the question, and drops what it
+    made of a first part when the speaker goes on: the recording's end is still the speech detector's,
+    and the transcript is of the run that ended last."""
+    result = one_question(sim, transcriptions=lambda runs: [
+        (1002.5, 1003.3, ("What day", -0.4, 0.0)),                                          # in a pause; dropped
+        (1004.12, 1004.92, ("What day is the rubbish collected?", -0.2, 0.0))])             # 0.48 s before the end
+    assert result["recording"] == {"length_s": 3.2, "ended_s": 0.6, "began_before_question_s": 0.2}
+    assert result["transcript"] == {"text": "What day is the rubbish collected?", "whisper_s": 0.8,
+                                    "log_prob": -0.2, "begun_s": 0.12, "ready_s": 1.44}
+    assert "(Whisper took 0.80 s, begun 0.12 s after the last word)" in sim.simulate.describe(1, result)
 
 
 def test_an_answer_without_the_expected_fact_fails_even_when_the_passage_was_found(sim):
