@@ -369,6 +369,27 @@ After the wake phrase, whatever Whisper is sure was said is answered, a single w
 
 A recording ends when the speaker has been silent for 0.8 s (`SILENCE_TIMEOUT`). Every answer waits that long, and a longer pause inside a question cuts it in two: only the first part is answered. In the simulation a pause of up to 0.9 s was kept whole and one of a second was not.
 
+**How long the user waits for an answer**, from the end of the question to the answer's first word, with nothing said in between. On the Orin Nano with the 1.5B model, five questions played through the puck's own loudspeaker, no documents on the board: 4.8, 5.2 and 5.3 s when the answer's first sentence was short ("The capital of France is Paris."), 7.6 and 8.3 s when it was long (170 characters). Where it went:
+
+| | Short first sentence | Long first sentence |
+|---|---|---|
+| Until the listener takes the question for finished (`SILENCE_TIMEOUT`) | 0.9 to 1.0 s | 0.9 to 1.1 s |
+| Whisper | 2.0 s | 2.0 to 2.1 s |
+| Until the model has finished its first sentence | 0.9 to 1.4 s | 2.8 to 2.9 s |
+| Until Piper has made that sentence into sound | 0.9 to 1.2 s | 1.7 to 2.4 s |
+
+The last two grow with the first sentence: the model has to finish it before the speaker gets it, and Piper makes the whole of it before any of it is played. **Not measured: the Orin NX with the 7B model, and a question that brings passages.** Until that is known nothing covers the wait. The recorded phrases that did were removed (`dialog/conversation.py` above); with one, the phrase began about two seconds after the recording ended, and the answer began later than it does now, because it waits its turn behind the phrase (in the one question timed, 1.9 s after its first sentence was ready instead of 0.9 to 1.2 s). The times are in the log:
+
+```bash
+ops/run_remote.sh "journalctl -u aura4.service -n 300 --no-pager -o short-precise | grep -e 'Recording ended' -e 'whisper_engine.*s audio' -e 'first sentence' -e 'Direct PCM'"
+# 21:41:40.345 [listener] Recording ended: 2.7s, 100 frames
+# 21:41:42.377 [whisper_engine] 'What is the capital of France?' (1.88s, 3.2s audio, conf=-0.25, nsp=0.01)
+# 21:41:43.230 [llm_client] first sentence to TTS (31 chars)
+# 21:41:47.100 [speaker] Direct PCM: 3859ms total, 2695ms audio, first=903ms, 1 clauses -> "The capital of France is Paris."
+```
+
+The question ended 0.9 to 1.1 s before `Recording ended`. The first word sounded at the time of the first `Direct PCM` line, less its `total`, plus its `first`: here 21:41:44.1, which is 4.8 s after the question ended.
+
 A rejection leaves the 8 seconds after the wake phrase running, so a door closing before the question does not cost the question. Every rejection is in the log with its reason and the text (`[listener] Rejected (...)`). These rules were set in the simulation, with synthetic voices and sounds; another voice in the room (a television) is answered like the user's. They have to be checked against the board's log once there is a real microphone.
 
 ### Wake word
