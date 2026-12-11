@@ -18,7 +18,7 @@ class Speaker:
     def __init__(self):
         self.said, self.played, self.interrupted, self.playing = [], [], 0, False
 
-    def enqueue(self, text, style="neutral"):
+    def enqueue(self, text):
         self.said.append(text)
 
     def enqueue_wav(self, wav_path):
@@ -196,15 +196,16 @@ def test_while_the_screen_sleeps_speech_only_wakes_it(app):
 def test_a_new_question_cuts_off_the_answer_being_spoken(app):
     app.speaker.playing = True
     app.hears("Actually, what about the lease?")
-    assert app.speaker.interrupted == 1
+    assert app.speaker.interrupted == 1 and app.llm.aborted == 1
     assert app.asked_the_llm() == ["Actually, what about the lease?"]
 
 
 @pytest.mark.parametrize("said", ["Yeah.", "Mm-hmm.", "Okay"])
 def test_a_word_of_agreement_does_not_cut_off_the_answer_being_spoken(app, said):
+    """Nor the rest of it, which the LLM is still writing."""
     app.speaker.playing = True
     app.hears(said)
-    assert app.speaker.interrupted == 0
+    assert app.speaker.interrupted == 0 and app.llm.aborted == 0
     assert app.asked_the_llm() == [] and app.speaker.said == []
 
 

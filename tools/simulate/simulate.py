@@ -316,7 +316,11 @@ def measure(question: dict, utterance: user.Utterance, said_at: float, until: fl
     words = [sound for sound in played if sound["file"] is None]
     result["speech"] = {"first_sound_s": after_question(played[0]["started"] if played else None),
                         "first_words_s": after_question(words[0]["started"] if words else None),
-                        "length_s": round(sum(sound["seconds"] for sound in words), 2)}
+                        "length_s": round(sum(sound["seconds"] for sound in words), 2),
+                        # from the end of one sentence's sound to the start of the next one's
+                        "between_sentences_s": [round(after["started"] - before["started"] - before["seconds"], 2)
+                                                for before, after in zip(words, words[1:])],
+                        "ended_s": after_question(words[-1]["started"] + words[-1]["seconds"] if words else None)}
     result["_spoken"] = words
 
     result["asked_at"] = said_at
@@ -443,7 +447,10 @@ def describe(number: int, result: dict) -> str:
     line("answer", f'"{answer["text"]}"' if answer["text"] else "none from the LLM")
     for command in result["commands"]:
         line("command", command)
-    line("speech", f"{seconds(speech['length_s'])} of words" if speech["length_s"] else "no words")
+    between = speech["between_sentences_s"]
+    line("speech", "no words" if not speech["length_s"] else f"{seconds(speech['length_s'])} of words"
+         + (f" in {len(between) + 1} sentences, {seconds(max(between))} at most from one to the next" if between else "")
+         + f", over {seconds(speech['ended_s'])} after the question ended")
     line("timeline", "after the question ended: "
          + f"recorded {seconds(recording['ended_s'])}, transcribed {seconds(transcript['ready_s'])}, "
          + f"first sound {seconds(speech['first_sound_s'])}, "

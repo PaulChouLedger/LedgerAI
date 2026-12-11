@@ -23,8 +23,6 @@ MAY_READ: dict[str, str] = {}
 MAY_SET = {
     # Qt needs a display when aura.py is started by hand over SSH.
     ("aura/aura.py", "DISPLAY"),
-    # Read by torch at import.
-    ("aura/speech/speaker.py", "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"),
 }
 
 

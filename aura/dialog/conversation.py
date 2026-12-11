@@ -86,18 +86,19 @@ class Conversation:
                 speaker.enqueue("Got it, I'll keep quiet.")
             return
 
-        # Cancel any in-flight LLM request
-        llm_client.abort()
+        # A word or two heard while Aura is speaking ("yeah", "mm-hmm", "ok")
+        # is not a question: she goes on, with what she is saying and with
+        # the rest of the reply.
+        if speaker.is_playing() and len(text.split()) <= 2 and len(text) < 15:
+            print(f"[conversation] Backchannel during speech, not interrupting: \"{text}\"")
+            return
 
-        # Only interrupt speech if user said something substantial.
-        # Short backchannel ("yeah", "mmhmm", "ok") shouldn't cut Aura off.
-        backchannel = len(text.split()) <= 2 and len(text) < 15
-        if speaker.is_playing() and not backchannel:
+        # Anything else is the next question: the reply being worked out and
+        # the one being spoken end here.
+        llm_client.abort()
+        if speaker.is_playing():
             speaker.interrupt()
             print(f"[conversation] Interrupted speech for: \"{text[:60]}\"")
-        elif speaker.is_playing() and backchannel:
-            print(f"[conversation] Backchannel during speech, not interrupting: \"{text}\"")
-            return  # Don't start a new LLM response for backchannel
 
         # Nothing is said while the answer is worked out: the first thing the
         # user hears is its first sentence.

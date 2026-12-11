@@ -207,11 +207,11 @@ def main() -> int:
                     if BootOrchestrator.tour_wavs_ready():
                         speaker.enqueue_wav(BootOrchestrator.tour_wav_path(i))
                     else:
-                        speaker.enqueue(line[0], style=line[1])
+                        speaker.enqueue(line[0])
                     # Wait for the WAV to start playing
                     _time.sleep(0.5)
-                    # Wait for playback to finish (state.playing is True while aplay runs)
-                    while state.playing or not speaker._wav_q.empty() or not speaker._sentence_q.empty():
+                    # Wait until it has been said
+                    while speaker.is_playing():
                         _time.sleep(0.2)
                     _time.sleep(0.6)  # brief pause between tour steps
                 # Clear highlight after tour

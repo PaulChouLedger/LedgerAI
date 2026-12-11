@@ -412,7 +412,8 @@ def test_each_stage_of_a_question_is_measured_from_what_the_app_did(sim):
         {"file": "household_notes.txt", "score": 0.61, "text": "Bins Rubbish is collected on Tuesday morning."}]}
     assert result["answer"] == {"text": "It is collected on Tuesday. Bins go out by seven.",
                                 "first_sentence_s": 2.9, "finished_s": 3.2}
-    assert result["speech"] == {"first_sound_s": 1.5, "first_words_s": 3.1, "length_s": 3.5}
+    assert result["speech"] == {"first_sound_s": 1.5, "first_words_s": 3.1, "length_s": 3.5,
+                                "between_sentences_s": [0.1], "ended_s": 6.7}
     assert [sound["pcm"] for sound in result["_spoken"]] == [b"one", b"two"], "the breath is not part of the answer"
     assert len(result["_recorded"]) == int(3.2 * 16000)
     assert result["checks"] == [{"what": 'the answer says "Tuesday"', "ok": True},
@@ -507,6 +508,8 @@ def test_the_report_of_a_question_names_every_stage(sim):
     assert "household_notes.txt: Bins Rubbish is collected on Tuesday morning." in text
     assert ("recorded 0.60 s, transcribed 1.44 s, first sound 1.50 s, passages 1.60 s, "
             "first sentence 2.90 s, first words 3.10 s") in text
+    assert ("3.50 s of words in 2 sentences, 0.10 s at most from one to the next, "
+            "over 6.70 s after the question ended") in text
 
 
 def test_the_app_log_gives_each_line_its_time(sim, tmp_path):

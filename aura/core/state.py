@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import os
 import threading
-import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -42,8 +41,6 @@ class _State:
         self._lock = threading.Lock()
         self._data: Dict[str, Any] = {}
         # Runtime-only (not persisted)
-        self._playing = False
-        self._playing_since: Optional[float] = None
         self._shutdown = False
         self._restart_listener = False
         self._last_response_question = False
@@ -216,21 +213,9 @@ class _State:
     # Runtime-only flags (NOT persisted)
     # ------------------------------------------------------------------
 
-    @property
-    def playing(self) -> bool:
-        # Watchdog: force-clear if stuck > 15 s
-        if self._playing and self._playing_since:
-            if (time.time() - self._playing_since) > 15.0:
-                self._playing = False
-                self._playing_since = None
-                bus.emit("tts.finished")
-        return self._playing
-
-    @playing.setter
-    def playing(self, v: bool) -> None:
-        self._playing = v
-        self._playing_since = time.time() if v else None
-        bus.emit("tts.started" if v else "tts.finished")
+    # Aura has something to say or is saying it. Set by the speaker, which
+    # puts "tts.started" and "tts.finished" on the bus as it does.
+    playing = False
 
     @property
     def shutdown_requested(self) -> bool:
