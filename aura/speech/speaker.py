@@ -363,6 +363,11 @@ def _set_volume() -> None:
 # TTS_GAIN (default 4.0) is applied on top for final output level.
 _TARGET_RMS = 0.05
 
+# The loudest a sample may be, of full scale, and the stretch of speech that
+# is turned down together around one that would be louder.
+_PEAK = 0.95
+_PEAK_BLOCK_S = 0.005
+
 
 def _normalize_audio(audio_np: np.ndarray) -> np.ndarray:
     """Normalize audio to a consistent RMS level, then apply TTS_GAIN."""
@@ -372,8 +377,32 @@ def _normalize_audio(audio_np: np.ndarray) -> np.ndarray:
     if rms < 1e-8:
         return audio_np
     gain = (_TARGET_RMS / rms) * TTS_GAIN
-    audio_np = audio_np * gain
-    return np.clip(audio_np, -1.0, 1.0)
+    return _hold_the_peaks(audio_np * gain)
+
+
+def _hold_the_peaks(audio_np: np.ndarray, rate: int = PIPER_SAMPLE_RATE) -> np.ndarray:
+    """Turn the loudest moments down far enough to fit, and leave the rest.
+
+    At TTS_GAIN the loud syllables of a sentence reach 1.6 to 2.3 times full
+    scale (measured on the board's voice). They used to be cut off flat at
+    full scale, which is heard as distortion. Here each 5 ms of the speech
+    is turned down by what its loudest sample needs, or what a neighbour up
+    to 10 ms away needs if that is more, and the change is spread evenly
+    from one 5 ms to the next, so the shape of the wave is kept.
+    """
+    if float(np.abs(audio_np).max()) <= _PEAK:
+        return audio_np
+    block = max(1, int(rate * _PEAK_BLOCK_S))
+    blocks = -(-audio_np.size // block)
+    loudest = np.abs(np.pad(audio_np, (0, blocks * block - audio_np.size))).reshape(blocks, block).max(axis=1)
+    needed = np.minimum(1.0, _PEAK / np.maximum(loudest, 1e-9))
+    # A sample gets a gain between its own block's and a neighbour's. Both
+    # are the least needed over two blocks either side, so neither is more
+    # than the sample's own block needs.
+    around = np.pad(needed, 2, constant_values=1.0)
+    least = np.min([around[i:i + blocks] for i in range(5)], axis=0)
+    middles = np.arange(blocks) * block + block / 2
+    return audio_np * np.interp(np.arange(audio_np.size), middles, least).astype(audio_np.dtype)
 
 
 # ---------------------------------------------------------------------------
