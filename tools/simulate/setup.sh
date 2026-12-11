@@ -76,6 +76,9 @@ echo "LLM: $(board_setting LLM_MODEL_FILE)"
 fetch_verified "$(board_setting LLM_MODEL_URL)" "$(board_setting LLM_MODEL_SHA256)" "$MODELS_DIR/$(board_setting LLM_MODEL_FILE)"
 echo "Wake word model: $(board_setting WAKE_WORD_MODEL_FILE)"
 fetch_verified "$(board_setting WAKE_WORD_MODEL_URL)" "$(board_setting WAKE_WORD_MODEL_SHA256)" "$MODELS_DIR/$(board_setting WAKE_WORD_MODEL_FILE)"
+echo "Text recognition data: $(board_setting OCR_DATA_FILE)"
+mkdir -p "$(dirname "$MODELS_DIR/$(board_setting OCR_DATA_FILE)")"
+fetch_verified "$(board_setting OCR_DATA_URL)" "$(board_setting OCR_DATA_SHA256)" "$MODELS_DIR/$(board_setting OCR_DATA_FILE)"
 
 echo "Whisper model: $(board_setting WHISPER_MODEL)"
 "$ENV_DIR/bin/python" -c '

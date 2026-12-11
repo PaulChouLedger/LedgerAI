@@ -9,7 +9,9 @@ again after changing the content below; the files it writes are committed.
 
 The PDFs are made the way a document from an insurer or a manufacturer looks
 to the ingest: lines wrapped to the page, a title line at the top and a page
-number at the bottom of every page, and a table.
+number at the bottom of every page, and a table. The energy statement has a
+table of six columns, mostly numbers. The jury summons is a scan: its page
+is a picture, a little crooked and grainy, with no text in the file.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import html
 from pathlib import Path
 
 import docx
+import numpy
 import openpyxl
 import pymupdf
 
@@ -210,8 +213,80 @@ The boiler must be serviced every twelve months by a registered gas engineer. Th
 Calder Heating helpline: 555 0148, Monday to Saturday, eight in the morning to six in the evening. If you smell gas, do not use the helpline: leave the house and call the gas emergency number.
 """)
 
+ENERGY_STATEMENT = ("Brightgrid Energy - Annual statement 2025", """
+# Your annual energy statement
+
+Brightgrid Energy. Account number 7714 2096. For Jonah and Elena Marsh, 18 Alder Lane, Fairhaven. This statement is for the year from 1 January 2025 to 31 December 2025.
+
+# The year in short
+
+In 2025 you used 3,480 kilowatt hours of electricity, which cost 861 dollars, and 11,950 kilowatt hours of gas, which cost 723 dollars. That is 1,584 dollars in all. Your direct debit of 132 dollars a month paid for exactly that, so there is nothing more to pay and the direct debit stays as it is.
+
+You used 6 percent less gas than in 2024 and about the same electricity.
+
+# Month by month
+
+| Month | Electricity used in kilowatt hours | Electricity cost in dollars | Gas used in kilowatt hours | Gas cost in dollars | Total in dollars |
+| January 2025 | 340 | 84 | 2,150 | 122 | 206 |
+| February 2025 | 310 | 77 | 1,890 | 109 | 186 |
+| March 2025 | 300 | 74 | 1,520 | 89 | 163 |
+| April 2025 | 270 | 67 | 980 | 60 | 127 |
+| May 2025 | 260 | 64 | 520 | 35 | 99 |
+| June 2025 | 240 | 60 | 260 | 20 | 80 |
+| July 2025 | 250 | 62 | 190 | 16 | 78 |
+| August 2025 | 255 | 63 | 180 | 16 | 79 |
+| September 2025 | 265 | 66 | 340 | 24 | 90 |
+| October 2025 | 290 | 72 | 890 | 54 | 126 |
+| November 2025 | 330 | 81 | 1,480 | 86 | 167 |
+| December 2025 | 370 | 91 | 1,550 | 92 | 183 |
+
+# Your meters
+
+| Meter | Serial number | Reading on 1 January 2025 | Reading on 31 December 2025 |
+| Electricity | E19K 44071 | 41,206 | 44,686 |
+| Gas | G4 802213 | 8,914 | 10,001 |
+
+The electricity meter counts kilowatt hours and the gas meter counts cubic metres.
+
+# Questions about this statement
+
+Call Brightgrid Energy on 0800 555 0173, Monday to Friday, eight in the morning to eight in the evening, and have the account number ready.
+""")
+
+JURY_SUMMONS = ("Fairhaven Crown Court - Jury Central Summoning Office", """
+# Jury summons
+
+Mr Jonah Marsh, 18 Alder Lane, Fairhaven. Juror number 4471902. Date of this letter: 3 September 2026.
+
+You are summoned to serve as a juror at Fairhaven Crown Court, 4 Assize Road, Fairhaven. You must come on Monday 9 November 2026 at a quarter past nine in the morning and report to the jury office on the first floor.
+
+# How long it lasts
+
+Jury service usually lasts up to ten working days. If a trial is expected to go on for longer, the judge will say so before it starts.
+
+# What to bring
+
+Bring this letter and your passport or driving licence. You may bring a book and your lunch. Mobile telephones must be switched off in the courtroom.
+
+# If you cannot come
+
+You can ask once for your service to be moved to another date in the next twelve months. Write to the summoning office or telephone 555 0136 before 12 October 2026 and give the dates when you could come. If you do not reply and do not come, you can be fined up to 1,000 dollars.
+
+# What you can claim
+
+| What | The most you can claim |
+| Loss of earnings, first ten days | 64.95 dollars a day |
+| Travel by car | 31 cents a mile |
+| Food and drink | 5.71 dollars a day |
+
+Send the claim form to the court within fourteen days of your last day there.
+""")
+
 PDFS = {"home_insurance_policy.pdf": HOME_INSURANCE, "car_insurance.pdf": CAR_INSURANCE,
-        "boiler_manual.pdf": BOILER_MANUAL}
+        "boiler_manual.pdf": BOILER_MANUAL, "energy_statement_2025.pdf": ENERGY_STATEMENT,
+        "jury_summons.pdf": JURY_SUMMONS}
+# These are scans: written like the others, then each page is replaced by a picture of it.
+SCANS = ["jury_summons.pdf"]
 
 # ── Word documents ───────────────────────────────────────────────────────────
 # ("h", text) is a heading, ("p", text) a paragraph, ("table", rows) a table
@@ -379,6 +454,29 @@ def write_pdf(path: Path, title: str, text: str) -> None:
     unnumbered.unlink()
 
 
+def as_scan(path: Path) -> None:
+    """Replace each page of the PDF at `path` by a picture of it, as an
+    office scanner would give it: 200 dots per inch, grey, a little crooked,
+    the paper not quite white, grain, and saved as a JPEG. The file then has
+    no text in it. The same every time it is made."""
+    grain = numpy.random.default_rng(7)
+    scan = pymupdf.open()
+    with pymupdf.open(path) as document:
+        for number in range(len(document)):
+            size = document[number].rect
+            sheet = pymupdf.open().new_page(width=size.width, height=size.height)
+            sheet.show_pdf_page(sheet.rect, document, number, rotate=0.6)
+            picture = sheet.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY)
+            grey = numpy.frombuffer(picture.samples, numpy.uint8).reshape(picture.height, picture.width)
+            grey = 235 - (255 - grey.astype(numpy.float32)) * 0.85 + grain.normal(0, 6, grey.shape)
+            picture = pymupdf.Pixmap(pymupdf.csGRAY, picture.width, picture.height,
+                                     numpy.clip(grey, 0, 255).astype(numpy.uint8).tobytes(), False)
+            scan.new_page(width=size.width, height=size.height).insert_image(
+                size, stream=picture.tobytes("jpeg", jpg_quality=60))
+    scan.save(path, garbage=4, deflate=True)
+    scan.close()
+
+
 def write_word(path: Path, content: list) -> None:
     document = docx.Document()
     for number, (kind, value) in enumerate(content):
@@ -408,6 +506,8 @@ def write_workbook(path: Path, sheets: dict) -> None:
 if __name__ == "__main__":
     for name, (title, text) in PDFS.items():
         write_pdf(DOCUMENTS / name, title, text)
+    for name in SCANS:
+        as_scan(DOCUMENTS / name)
     for name, content in WORD.items():
         write_word(DOCUMENTS / name, content)
     for name, sheets in WORKBOOKS.items():

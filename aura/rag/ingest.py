@@ -15,7 +15,7 @@ index again whenever it has changed.
 
 A file is read once it has stayed the same from one look to the next, so
 one that is still being written is left alone until it is whole. A file
-nothing can be made of (a scanned PDF, a kind that is not read) is noted in
+nothing can be made of (a PDF that needs a password, a kind that is not read) is noted in
 the index with the reason, said once in the log, and tried again only when
 it changes.
 
@@ -28,7 +28,7 @@ given up a minute after the last file: the ingest then starts itself again,
 without it (see MODEL_KEPT_S).
 
     [ingest] Indexed lisbon_trip.txt: 2 passages in 0.4 s
-    [ingest] Cannot use scan.pdf: there is no text in it (a scan?)
+    [ingest] Cannot use holiday_photos.pdf: there is no text in it
     [ingest] Cannot use letter.docx: it is damaged, or is not a .docx file (BadZipFile: File is not a zip file)
     [ingest] Forgot old_policy.pdf
     [ingest] The index has 96 passages of 18 documents

@@ -6,7 +6,8 @@ this for you (`setup/install_board.sh --check`); by hand it is:
 
     ~/aura-env/bin/python setup/check_board_env.py
     ~/aura-env/bin/python setup/check_board_env.py --models \\
-        --llm-file <path> --wake-word-file <path> --whisper-model <name> --embedding-model <name>
+        --llm-file <path> --wake-word-file <path> --ocr-data-file <path>
+        --whisper-model <name> --embedding-model <name>
 
 One line is printed per item:
 
@@ -25,6 +26,7 @@ import importlib.metadata
 import io
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 # Every third-party module the code on the board imports, and where the
@@ -177,7 +179,7 @@ def sha256_of(path):
 
 
 def check_model_file(report, kind, path, expected_sha256):
-    """kind is "LLM" or "wake word"."""
+    """kind is "LLM", "wake word" or "text recognition"."""
     item = f"{kind} model file {Path(path).name}"
     if not os.path.isfile(path):
         report.fail(item, f"not found at {path}")
@@ -260,6 +262,34 @@ def check_voice(report, repo_root):
         report.fail("Piper voice", f"no .onnx file in {repo_root / 'voices'}")
 
 
+def check_text_recognition_runs(report, path, repo_root):
+    """Has the ingest read a PDF whose one page is a picture of a line of text."""
+    item = "text recognition runs"
+    if not os.path.isfile(path):
+        return  # already reported by check_model_file
+    words = "The alarm code is 2749."
+    sys.path.insert(0, str(repo_root / "aura"))
+    try:
+        import pymupdf
+        from rag import documents
+        with tempfile.TemporaryDirectory() as folder, pymupdf.open() as typed, pymupdf.open() as scan:
+            typed.new_page().insert_text((72, 100), words, fontsize=14)
+            page = scan.new_page()
+            page.insert_image(page.rect, pixmap=typed[0].get_pixmap(dpi=150))
+            scan.save(Path(folder) / "scan.pdf")
+            with contextlib.redirect_stdout(io.StringIO()):
+                read = " ".join(passage.text for passage in documents.passages(Path(folder) / "scan.pdf"))
+    except Exception as error:
+        report.fail(item, short(error))
+        return
+    finally:
+        sys.path.pop(0)
+    if read == words:
+        report.ok(item)
+    else:
+        report.fail(item, f"it read {read!r} in a picture of {words!r}")
+
+
 def embedding_repo_id(name):
     return name if "/" in name else f"sentence-transformers/{name}"
 
@@ -271,6 +301,8 @@ def main(argv=None):
     parser.add_argument("--llm-sha256", default="", help="expected SHA-256 of the LLM model file")
     parser.add_argument("--wake-word-file", help="path of the wake word model file")
     parser.add_argument("--wake-word-sha256", default="", help="expected SHA-256 of the wake word model file")
+    parser.add_argument("--ocr-data-file", help="path of Tesseract's data file, which scanned PDFs are read with")
+    parser.add_argument("--ocr-data-sha256", default="", help="expected SHA-256 of Tesseract's data file")
     parser.add_argument("--whisper-model", help="Hugging Face name of the Whisper model")
     parser.add_argument("--embedding-model", help="name of the sentence-transformers model")
     args = parser.parse_args(argv)
@@ -286,12 +318,14 @@ def main(argv=None):
     check_piper_api(report)
 
     if args.models:
-        if not (args.llm_file and args.wake_word_file and args.whisper_model and args.embedding_model):
-            parser.error("--models needs --llm-file, --wake-word-file, --whisper-model and --embedding-model")
+        if not (args.llm_file and args.wake_word_file and args.ocr_data_file and args.whisper_model and args.embedding_model):
+            parser.error("--models needs --llm-file, --wake-word-file, --ocr-data-file, --whisper-model and --embedding-model")
         repo_root = Path(__file__).resolve().parents[1]
         check_model_file(report, "LLM", args.llm_file, args.llm_sha256)
         check_model_file(report, "wake word", args.wake_word_file, args.wake_word_sha256)
         check_wake_word_runs(report, args.wake_word_file, repo_root)
+        check_model_file(report, "text recognition", args.ocr_data_file, args.ocr_data_sha256)
+        check_text_recognition_runs(report, args.ocr_data_file, repo_root)
         check_whisper_cached(report, args.whisper_model)
         check_hub_model(report, "embedding model", embedding_repo_id(args.embedding_model))
         check_silero(report)

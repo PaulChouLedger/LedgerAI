@@ -38,6 +38,7 @@ JETSON_INDEX_HOST = "https://pypi.jetson-ai-lab.io/"
 TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 MODEL_BYTES = b"stand-in for the LLM model file\n"
 WAKE_WORD_BYTES = b"stand-in for the wake word model file\n"
+OCR_DATA_BYTES = b"stand-in for Tesseract's data file\n"
 LIBRARY_BYTES = b"stand-in for libctranslate2.so\n"
 MIC_TOOL_FILES = ["xvf_host", "libcommand_map.so", "libdevice_usb.so"]
 
@@ -174,6 +175,7 @@ case "$url" in
   *.tar.gz) cat "$FAKE_STATE/library_tarball" > "$out" ;;
   */host_control/jetson/*) cat "$FAKE_STATE/mic_tool/$(basename "$url")" > "$out" ;;
   *.onnx) cat "$FAKE_STATE/wake_word_model" > "$out" ;;
+  *.traineddata) cat "$FAKE_STATE/ocr_data" > "$out" ;;
   *) cat "$FAKE_STATE/download_content" > "$out" ;;
 esac
 """,
@@ -224,6 +226,7 @@ class Board:
         (self.state / "groups").write_text("audio\nvideo\nsystemd-journal\n")
         (self.state / "download_content").write_bytes(MODEL_BYTES)
         (self.state / "wake_word_model").write_bytes(WAKE_WORD_BYTES)
+        (self.state / "ocr_data").write_bytes(OCR_DATA_BYTES)
         self.library_name = f"libctranslate2.so.{setting('CTRANSLATE2_VERSION')}"
         self.tarball = library_tarball(f"./lib/{self.library_name}")
         (self.state / "library_tarball").write_bytes(self.tarball)
@@ -248,6 +251,7 @@ class Board:
         self.library = self.lib_dir / self.library_name
         self.model = self.repo / "models" / setting("LLM_MODEL_FILE")
         self.wake_word_model = self.repo / "models" / setting("WAKE_WORD_MODEL_FILE")
+        self.ocr_data = self.repo / "models" / setting("OCR_DATA_FILE")
         self.log = self.home / "aura-install.log"
 
     def flag(self, name: str, text: str = "") -> None:
@@ -275,6 +279,7 @@ class Board:
             LLM_MODEL_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
             LLM_MODEL_NANO_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
             WAKE_WORD_MODEL_SHA256="{hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}"
+            OCR_DATA_SHA256="{hashlib.sha256(OCR_DATA_BYTES).hexdigest()}"
             main "$@"
         """
         env = {
@@ -352,9 +357,10 @@ def test_full_install_on_a_new_board(board):
 
     assert board.model.read_bytes() == MODEL_BYTES
     assert board.wake_word_model.read_bytes() == WAKE_WORD_BYTES
+    assert board.ocr_data.read_bytes() == OCR_DATA_BYTES
     assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == setting("LLM_MODEL_FILE")
-    assert sorted(path.name for path in board.model.parent.iterdir()) == \
-        sorted([board.model.name, board.wake_word_model.name, setting("LLM_CHOICE_NAME")])
+    assert sorted(str(path.relative_to(board.model.parent)) for path in board.model.parent.rglob("*") if path.is_file()) == \
+        sorted([board.model.name, board.wake_word_model.name, setting("OCR_DATA_FILE"), setting("LLM_CHOICE_NAME")])
     assert (board.venv / "installed-versions.txt").read_text() == "stand-in==1.0\n"
     assert "Stage system" in board.log.read_text()
 
@@ -574,6 +580,22 @@ def test_a_wake_word_model_with_the_wrong_checksum_is_not_used(board):
     (board.wake_word_model.parent / (board.wake_word_model.name + ".part")).unlink()
     assert board.run("--stage", "models").returncode == 0
     assert board.wake_word_model.read_bytes() == WAKE_WORD_BYTES
+
+
+def test_text_recognition_data_with_the_wrong_checksum_is_not_used(board):
+    board.flag("ocr_data", "an error page, not the data\n")
+    result = board.run()
+    assert result.returncode == 1
+    assert "does not have the expected checksum" in result.stdout
+    assert "Stage models FAILED" in result.stdout
+    assert not board.ocr_data.exists()
+    assert not board.units_dir.exists()
+
+    # With the right file on offer, repeating the stage puts it in place.
+    board.flag("ocr_data", OCR_DATA_BYTES.decode())
+    (board.ocr_data.parent / (board.ocr_data.name + ".part")).unlink()
+    assert board.run("--stage", "models").returncode == 0
+    assert board.ocr_data.read_bytes() == OCR_DATA_BYTES
 
 
 def test_a_library_tarball_with_the_wrong_checksum_is_not_installed(board):
@@ -799,6 +821,7 @@ def test_check_is_told_which_model_files_to_verify(board):
         assert f"--llm-file {board.model} --llm-sha256 {hashlib.sha256(MODEL_BYTES).hexdigest()}" in call
         assert (f"--wake-word-file {board.wake_word_model} "
                 f"--wake-word-sha256 {hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}") in call
+        assert f"--ocr-data-file {board.ocr_data} --ocr-data-sha256 {hashlib.sha256(OCR_DATA_BYTES).hexdigest()}" in call
 
 
 def test_check_says_whether_the_microphone_is_plugged_in(board):
@@ -1217,6 +1240,12 @@ def test_model_names_are_the_ones_the_app_loads():
     assert re.fullmatch(r"https://github\.com/livekit/livekit-wakeword/releases/download/v[0-9.]+/"
                         + re.escape(setting("WAKE_WORD_MODEL_FILE")), setting("WAKE_WORD_MODEL_URL"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("WAKE_WORD_MODEL_SHA256"))
+    # Tesseract's data: where the reader of documents looks for it, and from one tag of Tesseract's repository
+    folder, language = setting("OCR_DATA_FILE").split("/")
+    assert constant("aura/rag/documents.py", r'^TESSDATA_DIR = Path\(__file__\)\.resolve\(\)\.parents\[2\] / "models" / "([^"]+)"$') == {folder}
+    assert f'TESSDATA_DIR / "{language}"' in (REPO / "aura/rag/documents.py").read_text()
+    assert re.fullmatch(r"https://github\.com/tesseract-ocr/tessdata_fast/raw/[0-9.]+/" + re.escape(language), setting("OCR_DATA_URL"))
+    assert re.fullmatch(r"[0-9a-f]{64}", setting("OCR_DATA_SHA256"))
     assert constant("aura/rag/index.py", r'^EMBEDDING_MODEL\s*=\s*"([^"]+)"') == {setting("EMBEDDING_MODEL")}
     # the one place the embedding model is loaded
     loaded = [path.name for path in (REPO / "aura").rglob("*.py") if "SentenceTransformer(" in path.read_text()]
@@ -1246,7 +1275,7 @@ def test_environment_check_names_what_is_missing_and_fails(tmp_path):
     # -S -I: no site-packages, so every third-party import is missing whatever this machine has installed.
     result = subprocess.run(
         [sys.executable, "-S", "-I", str(CHECK_ENV), "--models", "--llm-file", str(tmp_path / "none.gguf"),
-         "--wake-word-file", str(tmp_path / "none.onnx"),
+         "--wake-word-file", str(tmp_path / "none.onnx"), "--ocr-data-file", str(tmp_path / "none.traineddata"),
          "--whisper-model", "some/whisper", "--embedding-model", "some-embedder"],
         capture_output=True, text=True, timeout=60, env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
     assert result.returncode == 1
@@ -1259,6 +1288,7 @@ def test_environment_check_names_what_is_missing_and_fails(tmp_path):
     assert "MISSING  Whisper can use the GPU" in out
     assert "MISSING  LLM model file none.gguf: not found" in out
     assert "MISSING  wake word model file none.onnx: not found" in out
+    assert "MISSING  text recognition model file none.traineddata: not found" in out
     assert "MISSING  Whisper model: some/whisper is not in the local cache" in out
     assert "MISSING  embedding model: sentence-transformers/some-embedder is not in the local cache" in out
     assert "MISSING  speech detector (Silero VAD)" in out

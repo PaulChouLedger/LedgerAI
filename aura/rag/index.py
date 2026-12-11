@@ -64,7 +64,7 @@ def listing(data_dir: Path) -> list[dict]:
     order of their names, for the upload page to show:
 
         {"name": "notes.txt", "passages": 12}       it can be asked about
-        {"name": "scan.pdf", "error": "..."}        nothing could be made of it, and why
+        {"name": "locked.pdf", "error": "..."}      nothing could be made of it, and why
         {"name": "policy.pdf"}                      the ingest has not read it yet, as it is now
     """
     index = Index.load(index_file(data_dir))

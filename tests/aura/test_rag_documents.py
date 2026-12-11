@@ -7,9 +7,15 @@ the test environment needs those three.
 
 Run:  .venv/bin/python -m pytest tests/aura/test_rag_documents.py -q
 
-Limit: the PDFs are made by PyMuPDF, so they are tidy. What a scanner, a
-bank or a word processor writes into a PDF differs, and only such files
-show how well those are read.
+A page that is a picture is read by Tesseract, which is inside PyMuPDF and
+needs its data file for English, models/tessdata/eng.traineddata
+(tools/simulate/setup.sh downloads it). Where that file is, the tests at the
+end read scans with it; where it is not, they are skipped, and the tests
+before them, which stand in for Tesseract, still run.
+
+Limit: the PDFs are made by PyMuPDF, so they are tidy, and the scans are
+pictures of those. What a scanner, a bank or a word processor writes into a
+PDF differs, and only such files show how well those are read.
 """
 
 import datetime
@@ -26,6 +32,9 @@ from rag import documents                      # noqa: E402
 from rag.documents import Passage, Unreadable  # noqa: E402
 
 HOUSEHOLD = REPO / "tools" / "simulate" / "household"
+# Whether Tesseract's data is on this machine, and the household documents that are not read without it.
+TESSERACT = (documents.TESSDATA_DIR / "eng.traineddata").exists()
+SCANS = ["jury_summons.pdf"]
 
 
 def written(tmp_path: Path, name: str, text: str) -> Path:
@@ -198,7 +207,8 @@ def pdf(path: Path, html: str, title: str = "", pages_numbered: bool = False, he
     its h1 headings, which are larger than the body and bold."""
     import pymupdf
     page = pymupdf.Rect(0, 0, 300, 260)
-    story = pymupdf.Story(html=html, user_css="body { font-size: 10px; } h1 { font-size: 14px; %s }" % heading)
+    story = pymupdf.Story(html=html, user_css="body { font-size: 10px; } h1 { font-size: 14px; %s } "
+                                              "td { padding: 2px; border: 0.5px solid #777; }" % heading)
     unnumbered = path.with_suffix(".tmp.pdf")
     writer = pymupdf.DocumentWriter(str(unnumbered))
     more = True
@@ -292,16 +302,427 @@ def test_a_word_a_pdf_broke_at_the_end_of_a_line_is_whole_again(tmp_path):
         Passage("", "You pay the first 500 dollars: the deductible. Cover starts in mid- March.")]
 
 
-def test_a_scanned_pdf_is_refused(tmp_path):
+# --- PDF: tables -----------------------------------------------------------------
+
+def test_each_row_of_a_table_in_a_pdf_names_its_columns(tmp_path):
+    html = ("<h1>What is included</h1><table>"
+            "<tr><td>Cover</td><td>Included</td><td>Limit</td></tr>"
+            "<tr><td>Damage to the car</td><td>yes</td><td>market value</td></tr>"
+            "<tr><td>Breakdown and roadside assistance</td><td>no</td><td></td></tr></table>"
+            "<p>Breakdown cover is not part of this policy.</p>")
+    assert documents.passages(pdf(tmp_path / "car.pdf", html)) == [
+        Passage("What is included", "Cover: Damage to the car; Included: yes; Limit: market value\n"
+                                    "Cover: Breakdown and roadside assistance; Included: no\n"
+                                    "Breakdown cover is not part of this policy.")]
+
+
+def test_a_table_of_two_columns_in_a_pdf_is_read_as_names_and_what_belongs_to_them(tmp_path):
+    html = ("<h1>Technical data</h1><table><tr><td>Heat output</td><td>24 kilowatts</td></tr>"
+            "<tr><td>Fuel</td><td>natural gas</td></tr><tr><td>Notes</td><td></td></tr></table>")
+    assert documents.passages(pdf(tmp_path / "boiler.pdf", html)) == [
+        Passage("Technical data", "Heat output: 24 kilowatts\nFuel: natural gas\nNotes")]
+
+
+def ruled(page, top: float, rows: list[list[str]], widths: tuple = (40, 90, 110)) -> None:
+    """Draws a table on `page` from `top` down: every cell with lines around it."""
+    for number, cells in enumerate(rows):
+        left = 30
+        for cell, width in zip(cells, widths):
+            page.draw_rect((left, top + 16 * number, left + width, top + 16 * number + 16), width=0.5)
+            page.insert_text((left + 3, top + 16 * number + 11), cell, fontsize=9)
+            left += width
+
+
+CODES = [["Code", "What it means", "What to do"], ["F1", "Low pressure", "Top the pressure up"], ["F2", "No flame", "Press reset"]]
+MORE_CODES = [["F5", "Overheated", "Wait thirty minutes"], ["F7", "Fan fault", "Call an engineer"]]
+CODES_READ = ["Code: F1; What it means: Low pressure; What to do: Top the pressure up",
+              "Code: F2; What it means: No flame; What to do: Press reset"]
+MORE_CODES_READ = ["Code: F5; What it means: Overheated; What to do: Wait thirty minutes",
+                   "Code: F7; What it means: Fan fault; What to do: Call an engineer"]
+
+
+def two_pages(path: Path, second: list[list[str]], widths: tuple = (40, 90, 110), before: str = "") -> Path:
+    """A PDF with the CODES table at the foot of its first page and the table
+    `second` at the top of the next one, after the line `before` if there is
+    one. Both pages have a running title and a page number."""
     import pymupdf
-    document = pymupdf.open()
-    page = document.new_page()
-    picture = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 40, 40))
-    picture.clear_with(200)
-    page.insert_image(page.rect, pixmap=picture)
-    document.save(tmp_path / "scan.pdf")
-    with pytest.raises(Unreadable, match=r"there is no text in it \(a scan\?\)"):
-        documents.passages(tmp_path / "scan.pdf")
+    with pymupdf.open() as document:
+        for number in (1, 2):
+            page = document.new_page(width=300, height=260)
+            page.insert_text((30, 20), "Calder Heating - User guide", fontsize=8)
+            page.insert_text((30, 250), f"Page {number} of 2", fontsize=8)
+        document[0].insert_text((30, 60), "When something is wrong the display shows a code.", fontsize=9)
+        ruled(document[0], 170, CODES)
+        if before:
+            document[1].insert_text((30, 50), before, fontsize=9)
+        ruled(document[1], 60, second, widths)
+        document[1].insert_text((30, 200), "If a code comes back, call an engineer.", fontsize=9)
+        document.save(path)
+    return path
+
+
+def test_a_table_that_goes_on_over_the_page_is_one_table(tmp_path):
+    assert documents.passages(two_pages(tmp_path / "boiler.pdf", MORE_CODES)) == [Passage("", "\n".join([
+        "When something is wrong the display shows a code.", *CODES_READ, *MORE_CODES_READ,
+        "If a code comes back, call an engineer."]))]
+
+
+def test_the_names_of_the_columns_said_again_on_the_next_page_are_not_a_row(tmp_path):
+    found = documents.passages(two_pages(tmp_path / "boiler.pdf", [CODES[0]] + MORE_CODES))
+    assert found[0].text.split("\n")[1:-1] == CODES_READ + MORE_CODES_READ
+
+
+def test_a_table_on_the_next_page_with_other_columns_is_another_table(tmp_path):
+    parts = [["Part", "Number", "Price", "In stock"], ["Fan", "CA-204", "85 dollars", "yes"]]
+    found = documents.passages(two_pages(tmp_path / "boiler.pdf", parts, widths=(50, 60, 70, 60)))
+    assert found[0].text.split("\n")[1:-1] == CODES_READ + ["Part: Fan; Number: CA-204; Price: 85 dollars; In stock: yes"]
+
+
+def test_a_table_after_other_text_on_the_next_page_is_another_table(tmp_path):
+    parts = [["Part", "Number", "Price"], ["Fan", "CA-204", "85 dollars"]]
+    found = documents.passages(two_pages(tmp_path / "boiler.pdf", parts, before="Parts you can order yourself:"))
+    assert found[0].text.split("\n")[1:-1] == CODES_READ + ["Parts you can order yourself:", "Part: Fan; Number: CA-204; Price: 85 dollars"]
+
+
+def test_boxes_that_are_not_a_table_are_read_as_the_text_in_them(tmp_path):
+    import pymupdf
+    with pymupdf.open() as document:
+        page = document.new_page(width=300, height=260)
+        page.draw_rect((25, 45, 280, 85), width=0.5)                        # a box around a paragraph
+        page.insert_text((30, 60), "If you smell gas, leave the house\nand call 0800 555 0111.", fontsize=9)
+        ruled(page, 120, [["Helpline", "555 0148", "Monday to Saturday"]])  # one row: nothing names its columns
+        document.save(tmp_path / "boiler.pdf")
+    assert documents.passages(tmp_path / "boiler.pdf") == [
+        Passage("", "If you smell gas, leave the house and call 0800 555 0111.\nHelpline 555 0148 Monday to Saturday")]
+
+
+def test_two_tables_on_one_page_are_two_tables(tmp_path):
+    import pymupdf
+    with pymupdf.open() as document:
+        page = document.new_page(width=300, height=260)
+        ruled(page, 50, CODES)
+        ruled(page, 130, [["Part", "Number", "Price"], ["Fan", "CA-204", "85 dollars"]])
+        document.save(tmp_path / "boiler.pdf")
+    assert documents.passages(tmp_path / "boiler.pdf") == [
+        Passage("", "\n".join(CODES_READ + ["Part: Fan; Number: CA-204; Price: 85 dollars"]))]
+
+
+def test_a_title_that_changes_sides_from_page_to_page_is_left_out_too(tmp_path):
+    import pymupdf
+    with pymupdf.open() as document:
+        for number in range(1, 5):
+            page = document.new_page(width=300, height=260)
+            page.insert_text((30 if number % 2 else 180, 20), "Northgate Mutual", fontsize=8)
+            page.insert_text((30, 120), f"Section {number} says what is covered.", fontsize=9)
+        document.save(tmp_path / "policy.pdf")
+    assert documents.passages(tmp_path / "policy.pdf") == [
+        Passage("", "\n".join(f"Section {number} says what is covered." for number in range(1, 5)))]
+
+
+def test_a_pdf_that_needs_a_password_is_refused_with_the_reason(tmp_path):
+    import pymupdf
+    with pymupdf.open() as document:
+        document.new_page().insert_text((72, 72), "The code is 2749.")
+        document.save(tmp_path / "locked.pdf", encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="open sesame", owner_pw="owner")
+    with pytest.raises(Unreadable, match="^it is protected by a password$"):
+        documents.passages(tmp_path / "locked.pdf")
+
+
+# --- PDF: pages that are pictures --------------------------------------------------
+
+def as_pictures(path: Path, pages: tuple = ()) -> Path:
+    """The PDF at `path` with a picture of each page in place of the page
+    (only the pages numbered in `pages`, from 0, if any are given), as a
+    scanner writes it. The PDF as it was is kept beside it, "<name>.typed.pdf"."""
+    import pymupdf
+    typed = path.with_suffix(".typed.pdf")
+    path.rename(typed)
+    with pymupdf.open(typed) as document, pymupdf.open() as scan:
+        for number, page in enumerate(document):
+            if pages and number not in pages:
+                scan.insert_pdf(document, from_page=number, to_page=number)
+            else:
+                scan.new_page(width=page.rect.width, height=page.rect.height).insert_image(
+                    page.rect, pixmap=page.get_pixmap(dpi=100))
+        scan.save(path)
+    return path
+
+
+@pytest.fixture()
+def recognised(monkeypatch):
+    """Stands in for Tesseract: a page that is a picture is "read" from the
+    PDF it is a picture of. The numbers of the pages asked for are returned."""
+    import pymupdf
+    asked = []
+
+    def read(page, flags):
+        asked.append(page.number)
+        with pymupdf.open(Path(page.parent.name).with_suffix(".typed.pdf")) as typed:
+            return typed[page.number].get_text("dict", flags=flags)["blocks"]
+
+    monkeypatch.setattr(documents, "_recognised", read)
+    return asked
+
+
+def test_a_pdf_whose_pages_are_pictures_is_read_with_the_text_recognition(tmp_path, recognised, capsys):
+    scan = as_pictures(pdf(tmp_path / "policy.pdf", POLICY))
+    assert documents.passages(scan) == [
+        Passage("1. Buildings", "We insure the house itself, the garage and the shed. The most we will pay to rebuild "
+                                "the house is 420,000 dollars.\nFences are not covered against storm damage."),
+        Passage("2. What you pay", "The deductible is 750 dollars for every claim, except storm damage, where it is "
+                                   "1,500 dollars."),
+    ]
+    assert recognised == [0]
+    assert capsys.readouterr().out == "[documents] policy.pdf: 1 of 1 pages are pictures; their text was read with Tesseract\n"
+
+
+def test_only_the_pages_that_are_pictures_are_recognised(tmp_path, recognised, capsys):
+    paragraphs = [f"Paragraph {number} of the policy says what is covered and what is not, in a few plain words." for number in range(1, 13)]
+    path = pdf(tmp_path / "policy.pdf", "<h1>Cover</h1>" + "".join(f"<p>{text}</p>" for text in paragraphs),
+               title="Northgate Mutual - Home policy", pages_numbered=True)
+    assert pages_of(path) == 3
+    said = "\n".join(passage.text for passage in documents.passages(as_pictures(path, pages=(0, 2))))
+    assert said.split("\n") == paragraphs, "every paragraph once, in order, and what is repeated on the pages left out"
+    assert recognised == [0, 2]
+    assert "2 of 3 pages are pictures" in capsys.readouterr().out
+
+
+def test_a_page_with_a_picture_and_text_of_its_own_is_read_as_it_is(tmp_path, recognised, capsys):
+    import pymupdf
+    text = ("The boiler must be serviced every twelve months by a registered gas engineer, or the warranty ends. "
+            "A service takes about an hour.")
+    assert len(text) >= documents.SCAN_TEXT_CHARS
+    path = pdf(tmp_path / "boiler.pdf", f"<p>{text}</p>")
+    with pymupdf.open(path) as document:
+        logo = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 40))
+        logo.clear_with(90)
+        document[0].insert_image((220, 5, 260, 45), pixmap=logo)
+        document.save(tmp_path / "with_logo.pdf")
+    assert documents.passages(tmp_path / "with_logo.pdf") == [Passage("", text)]
+    assert recognised == [] and capsys.readouterr().out == ""
+
+
+def test_a_scanner_s_few_words_on_a_page_do_not_make_it_a_page_of_text(tmp_path, recognised):
+    import pymupdf
+    scan = as_pictures(pdf(tmp_path / "policy.pdf", POLICY))
+    with pymupdf.open(scan) as document:
+        document[0].insert_text((30, 255), "Scanned by OfficeScan 3", fontsize=6)
+        document.save(tmp_path / "stamped.pdf")
+    (tmp_path / "policy.typed.pdf").rename(tmp_path / "stamped.typed.pdf")
+    assert [passage.heading for passage in documents.passages(tmp_path / "stamped.pdf")] == ["1. Buildings", "2. What you pay"]
+    assert recognised == [0]
+
+
+def blocks_of(*texts: str) -> list[dict]:
+    """Blocks as Tesseract gives them: each of `texts` a block, a line of the
+    text a line of the block, 48 letters to the width of the page, and the
+    size of the type a guess."""
+    return [{"bbox": (40, 60 + 40 * number, 40 + 5 * min(max(len(line) for line in text.split("\n")), 48), 90 + 40 * number),
+             "lines": [{"spans": [{"text": line, "size": 9 + 4.5 * (number % 2), "flags": 0}]} for line in text.split("\n")]}
+            for number, text in enumerate(texts)]
+
+
+@pytest.mark.parametrize("line, is_heading", [
+    ("Deductibles", True),
+    ("1. Your policy at a glance", True),
+    ("What is included", True),
+    ("You pay the first 500 dollars.", False),
+    ("Cover | Included | Limit", False),            # what is left of a row of a table
+    ("then press reset", False),                    # the end of a sentence, set apart
+    ("_ then press reset", False),
+    ("Calder Heating helpline:", False),
+    ("The deductible on this policy is 500 dollars for every claim for damage, fire or theft", False),
+    ("Send the claim form to the court within fourteen", False),      # from side to side: the first line of a paragraph
+    ("Fire and\ntheft", False),                     # two lines
+])
+def test_on_a_page_that_is_a_picture_a_heading_is_told_by_its_words(tmp_path, monkeypatch, line, is_heading):
+    scan = as_pictures(pdf(tmp_path / "car.pdf", "<p>.</p>"))
+    first = "Harbour Line Insurance. Policy number HL-20-883154."
+    monkeypatch.setattr(documents, "_recognised", lambda page, flags: blocks_of(first, line, "It is paid monthly."))
+    said = " ".join(line.replace("|", " ").split())
+    assert documents.passages(scan) == ([Passage("", first), Passage(said, "It is paid monthly.")] if is_heading
+                                        else [Passage("", f"{first}\n{said}\nIt is paid monthly.")])
+
+
+def test_the_size_of_type_guessed_on_a_picture_does_not_change_what_a_heading_is_on_the_other_pages(tmp_path, monkeypatch):
+    import pymupdf
+    path = pdf(tmp_path / "policy.pdf", POLICY, heading="font-weight: normal;")       # its headings are told by their size alone
+    with pymupdf.open(path) as document:
+        page = document.new_page()
+        page.insert_image(page.rect, pixmap=document[0].get_pixmap(dpi=50))
+        document.save(tmp_path / "with_scan.pdf")
+    more = " ".join(["The agent wrote this page by hand and it was scanned."] * 12)      # most of the document, in "large type"
+    monkeypatch.setattr(documents, "_recognised", lambda page, flags: blocks_of("Notes.", more))
+    assert [passage.heading for passage in documents.passages(tmp_path / "with_scan.pdf")][:2] == ["1. Buildings", "2. What you pay"]
+
+
+def test_a_pdf_of_pictures_with_no_words_in_them_is_refused(tmp_path, monkeypatch):
+    scan = as_pictures(pdf(tmp_path / "photo.pdf", "<p>.</p>"))
+    monkeypatch.setattr(documents, "_recognised", lambda page, flags: [])
+    with pytest.raises(Unreadable, match="^there is no text in it$"):
+        documents.passages(scan)
+
+
+def test_a_scan_is_refused_with_the_reason_where_the_text_recognition_is_not_installed(tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "TESSDATA_DIR", tmp_path / "tessdata")
+    with pytest.raises(Unreadable, match="^it is a scan, and the text recognition is not installed$"):
+        documents.passages(as_pictures(pdf(tmp_path / "policy.pdf", POLICY)))
+
+
+def page_with_rules(crooked: float = 0.0, grain: float = 0.0, ink: int = 40):
+    """A picture of a page, 600 by 500 dots: paper at 230, three words of
+    text, and a box ruled around them with a line across it and one down."""
+    import numpy
+    page = numpy.full((500, 600), 230.0)
+    words = numpy.zeros(page.shape, bool)
+    for left in (80, 200, 320):                       # a "word": strokes no longer than a letter is wide
+        for stroke in range(0, 60, 9):
+            words[150:175, left + stroke:left + stroke + 4] = True
+            words[150:154, left + stroke:left + stroke + 9] = True
+    rules = numpy.zeros(page.shape, bool)
+    across = numpy.arange(600)
+    for top in (100, 200, 300):
+        rows = (top + (across - 50) * numpy.tan(numpy.radians(crooked))).round().astype(int)
+        for thick in range(3):
+            rules[rows[50:550] + thick, across[50:550]] = True
+    for left in (50, 300, 547):
+        rules[100:303, left:left + 3] = True
+    page[words] = 40
+    page[rules] = ink
+    if grain:
+        page += numpy.random.default_rng(3).normal(0, grain, page.shape)
+    return numpy.clip(page, 0, 255).astype(numpy.uint8), words, rules
+
+
+@pytest.mark.parametrize("crooked, grain, ink", [(0.0, 0.0, 40), (0.6, 6.0, 60), (1.5, 14.0, 150)])
+def test_the_lines_ruled_on_a_page_are_taken_out_of_its_picture_and_the_words_are_left(crooked, grain, ink):
+    page, words, rules = page_with_rules(crooked, grain, ink)
+    clean = documents._without_rules(page)
+    assert clean.shape == page.shape and clean.dtype == page.dtype
+    assert (clean[rules & ~words] > 200).mean() > 0.97, "the rules are the colour of the paper"
+    near = rules.copy()                               # a rule, or within five dots of one
+    for by in range(1, 6):
+        near[by:] |= rules[:-by]
+        near[:-by] |= rules[by:]
+    for by in range(1, 6):
+        near[:, by:] |= near[:, :-by].copy()
+        near[:, :-by] |= near[:, by:].copy()
+    assert (clean == page)[~near].all(), "the words and the rest of the page are as they were"
+
+
+def test_a_line_shorter_than_a_rule_is_left_in_the_picture():
+    import numpy
+    page = numpy.full((300, 400), 230, numpy.uint8)
+    page[100:103, 50:50 + documents.RULE_DOTS - 5] = 40         # a long dash, the stroke of a letter in a headline
+    page[150:150 + documents.RULE_DOTS - 5, 200:203] = 40
+    assert (documents._without_rules(page) == page).all()
+    page[100:103, 50:50 + documents.RULE_DOTS] = 40
+    page[150:150 + documents.RULE_DOTS, 200:203] = 40
+    assert (documents._without_rules(page) > 200).all()
+
+
+def test_a_line_that_runs_to_the_edge_of_the_picture_is_taken_out_too():
+    import numpy
+    page = numpy.full((documents.RULE_DOTS, 400), 230, numpy.uint8)       # no taller than a rule is long
+    page[40:42, :] = 40
+    page[:, 0:2] = 40
+    page[:, 398:400] = 40
+    assert (documents._without_rules(page) > 200).all()
+    for height in (documents.RULE_DOTS - 5, 20):                          # too low for a rule to run down it
+        low = numpy.full((height, 400), 230, numpy.uint8)
+        low[:, 100:102] = 40
+        assert (documents._without_rules(low) == low).all()
+
+
+# --- PDF: scans, read by Tesseract --------------------------------------------------
+
+tesseract = pytest.mark.skipif(not TESSERACT, reason="Tesseract's data is not in models/tessdata (tools/simulate/setup.sh downloads it)")
+
+
+@tesseract
+def test_tesseract_reads_a_scan(tmp_path, capsys):
+    sys.path.insert(0, str(HOUSEHOLD))
+    from make_documents import as_scan
+    html = ("<h1>What you can claim</h1><p>You can claim what jury service costs you, up to the amounts below.</p><table>"
+            "<tr><td>What</td><td>The most you can claim</td></tr>"
+            "<tr><td>Loss of earnings</td><td>64.95 dollars a day</td></tr>"
+            "<tr><td>Travel by car</td><td>31 cents a mile</td></tr></table>"
+            "<p>Send the claim form to the court within fourteen days.</p>")
+    scan = pdf(tmp_path / "summons.pdf", html)
+    as_scan(scan)
+    (passage,) = documents.passages(scan)
+    assert passage.heading == "What you can claim"
+    said = " ".join(passage.text.split())
+    for line in ("You can claim what jury service costs you, up to the amounts below.", "What The most you can claim",
+                 "Loss of earnings 64.95 dollars a day", "Travel by car 31 cents a mile",
+                 "Send the claim form to the court within fourteen days."):
+        assert line in said
+    assert capsys.readouterr().out == "[documents] summons.pdf: 1 of 1 pages are pictures; their text was read with Tesseract\n"
+
+
+@tesseract
+def test_tesseract_says_where_on_the_page_the_words_are(tmp_path):
+    """So that what is repeated at the top and the bottom of the pages is left out of a scan too."""
+    paragraphs = [f"Paragraph {number} of the policy says what is covered and what is not, in a few plain words." for number in range(1, 13)]
+    path = pdf(tmp_path / "policy.pdf", "<h1>Cover</h1>" + "".join(f"<p>{text}</p>" for text in paragraphs),
+               title="Northgate Mutual - Home policy", pages_numbered=True)
+    found = documents.passages(as_pictures(path))
+    assert {passage.heading for passage in found} == {"Cover"}
+    assert " ".join(" ".join(passage.text for passage in found).split()) == " ".join(paragraphs)
+
+
+@tesseract
+def test_tesseract_loses_words_in_a_table_whose_lines_are_left_in_the_picture(tmp_path, monkeypatch):
+    """What taking the rules out is for. If this fails, Tesseract has learnt
+    to read ruled tables and _without_rules can go."""
+    monkeypatch.setattr(documents, "_without_rules", lambda grey: grey)
+    read = " ".join(passage.text for passage in documents.passages(HOUSEHOLD / "documents" / "jury_summons.pdf"))
+    assert "You are summoned to serve as a juror at Fairhaven Crown Court" in read
+    assert "Travel by car 31 cents a mile" not in read
+
+
+# --- the install's check that the text recognition runs (setup/check_board_env.py) ---------
+
+@pytest.fixture()
+def board_check():
+    sys.path.insert(0, str(REPO / "setup"))
+    try:
+        import check_board_env
+    finally:
+        sys.path.pop(0)
+    return check_board_env
+
+
+@tesseract
+def test_the_board_check_reads_a_picture_of_a_line_of_text(board_check, capsys):
+    report = board_check.Report()
+    board_check.check_text_recognition_runs(report, str(documents.TESSDATA_DIR / "eng.traineddata"), REPO)
+    assert report.missing == 0
+    assert capsys.readouterr().out == "ok       text recognition runs\n"
+
+
+def test_the_board_check_fails_when_the_picture_is_read_wrong(board_check, monkeypatch, capsys):
+    monkeypatch.setattr(documents, "_recognised", lambda page, flags: blocks_of("The alarm code is 2149."))
+    report = board_check.Report()
+    board_check.check_text_recognition_runs(report, __file__, REPO)
+    assert report.missing == 1
+    assert capsys.readouterr().out == ("MISSING  text recognition runs: it read 'The alarm code is 2149.' "
+                                       "in a picture of 'The alarm code is 2749.'\n")
+
+
+def test_the_board_check_fails_with_the_reason_when_the_picture_cannot_be_read(board_check, monkeypatch, tmp_path, capsys):
+    (tmp_path / "eng.traineddata").write_bytes(b"an error page, not Tesseract's data\n")
+    monkeypatch.setattr(documents, "TESSDATA_DIR", tmp_path)
+    report = board_check.Report()
+    board_check.check_text_recognition_runs(report, str(tmp_path / "eng.traineddata"), REPO)
+    assert report.missing == 1
+    assert capsys.readouterr().out.startswith("MISSING  text recognition runs: Unreadable: it is damaged, or is not a .pdf file")
+
+
+def test_the_board_check_says_nothing_more_of_data_that_is_not_there(board_check, tmp_path, capsys):
+    report = board_check.Report()
+    board_check.check_text_recognition_runs(report, str(tmp_path / "eng.traineddata"), REPO)
+    assert report.missing == 0 and capsys.readouterr().out == ""
 
 
 # --- Word ----------------------------------------------------------------------
@@ -368,26 +789,33 @@ def test_each_sheet_of_a_workbook_is_a_section_and_each_row_names_its_columns(tm
 
 # --- the household scenario ----------------------------------------------------
 
+def household_documents() -> list[Path]:
+    """The documents of the household; without Tesseract's data, all but the scans."""
+    return [path for path in sorted((HOUSEHOLD / "documents").iterdir()) if TESSERACT or path.name not in SCANS]
+
+
 def test_every_fact_the_household_questions_ask_for_survives_the_reading():
     """Each question names words that a found passage must have. They are in
     a passage of the file as it is read, whole: not cut in two, not lost in a table."""
     sys.path.insert(0, str(REPO / "tools" / "simulate"))
     from simulate import plain
     read = {path.name: [plain(f"{passage.heading} {passage.text}") for passage in documents.passages(path)]
-            for path in (HOUSEHOLD / "documents").iterdir()}
-    assert len(read) == 18 and all(read.values())
+            for path in household_documents()}
+    assert len(read) == 20 - len(SCANS) * (not TESSERACT) and all(read.values())
     entries = json.loads((HOUSEHOLD / "questions.json").read_text())
     asked = 0
     for question in (question for entry in entries for question in (entry if isinstance(entry, list) else [entry])):
         if "passage" in question:
             files = question["source"] if isinstance(question["source"], list) else [question["source"]]
+            if not all(file in read for file in files):
+                continue
             assert any(plain(question["passage"]) in passage for file in files for passage in read[file]), question["ask"]
             asked += 1
     assert asked >= 130
 
 
 def test_the_household_documents_are_cut_within_the_limit():
-    for path in (HOUSEHOLD / "documents").iterdir():
+    for path in household_documents():
         found = documents.passages(path)
         assert all(0 < len(passage.text) <= documents.PASSAGE_CHARS for passage in found), path.name
         assert all(passage.text == passage.text.strip() and "\n\n" not in passage.text for passage in found), path.name

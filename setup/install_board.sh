@@ -95,6 +95,12 @@ EMBEDDING_MODEL="BAAI/bge-small-en-v1.5"
 WAKE_WORD_MODEL_FILE="hey_jarvis.onnx"
 WAKE_WORD_MODEL_URL="https://github.com/livekit/livekit-wakeword/releases/download/v2.1.4/hey_jarvis.onnx"
 WAKE_WORD_MODEL_SHA256="8b554c50809888ac14f67fa21acc3bd85e58f5678ee4f2be5d0041f9a2e62843"
+# What a scanned PDF is read with: Tesseract is inside PyMuPDF and needs its
+# data for English, one file of tessdata_fast (Apache-2.0) at one tag. The
+# file's place under models/ is where aura/rag/documents.py looks for it.
+OCR_DATA_FILE="tessdata/eng.traineddata"
+OCR_DATA_URL="https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/eng.traineddata"
+OCR_DATA_SHA256="7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
 
 # System packages (Ubuntu names).
 APT_PACKAGES="
@@ -806,6 +812,10 @@ torch.hub.load("snakers4/silero-vad", "silero_vad", onnx=False, trust_repo=True)
 
     note "Wake word model: $WAKE_WORD_MODEL_FILE"
     fetch_verified "$WAKE_WORD_MODEL_URL" "$WAKE_WORD_MODEL_SHA256" "$MODELS_DIR/$WAKE_WORD_MODEL_FILE"
+
+    note "Text recognition data: $OCR_DATA_FILE"
+    mkdir -p "$(dirname "$MODELS_DIR/$OCR_DATA_FILE")"
+    fetch_verified "$OCR_DATA_URL" "$OCR_DATA_SHA256" "$MODELS_DIR/$OCR_DATA_FILE"
 }
 
 # ----------------------------------------------------------------------------
@@ -908,6 +918,7 @@ run_check() {
         "$VENV_PYTHON" "$AURA_REPO_DIR/setup/check_board_env.py" --models \
             --llm-file "$MODELS_DIR/$LLM_SELECTED_FILE" --llm-sha256 "$LLM_SELECTED_SHA256" \
             --wake-word-file "$MODELS_DIR/$WAKE_WORD_MODEL_FILE" --wake-word-sha256 "$WAKE_WORD_MODEL_SHA256" \
+            --ocr-data-file "$MODELS_DIR/$OCR_DATA_FILE" --ocr-data-sha256 "$OCR_DATA_SHA256" \
             --whisper-model "$WHISPER_MODEL" --embedding-model "$EMBEDDING_MODEL" || missing=1
     else
         echo "MISSING  no Python environment at $AURA_VENV_DIR"

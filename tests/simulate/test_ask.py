@@ -122,10 +122,22 @@ def test_the_summary_counts_the_search_and_the_answers_apart(ask):
 
 # --- the household scenario -----------------------------------------------------
 
+def made_by():
+    """tools/simulate/household/make_documents.py, which writes the PDF, Word and Excel documents."""
+    sys.path.insert(0, str(HOUSEHOLD))
+    try:
+        return importlib.import_module("make_documents")
+    finally:
+        sys.path.pop(0)
+
+
 def text_of(path: Path) -> str:
-    """Everything written in a document."""
+    """Everything written in a document. A scan has pictures of its pages
+    and no text: for one of the household's, what the pictures are of."""
     if path.suffix == ".pdf":
         import pymupdf
+        if path.parent == HOUSEHOLD / "documents" and path.name in made_by().SCANS:
+            return made_by().PDFS[path.name][1]
         with pymupdf.open(path) as document:
             return " ".join(page.get_text() for page in document)
     if path.suffix == ".docx":
@@ -174,18 +186,25 @@ def test_every_household_question_says_what_must_come_of_it(ask):
     assert sum(bool(question.get("not_found")) for question in household()) >= 8, "questions the documents do not answer"
 
 
-def test_the_generated_documents_are_what_the_script_writes(ask, tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(HOUSEHOLD))
-    monkeypatch.delitem(sys.modules, "make_documents", raising=False)
-    make = importlib.import_module("make_documents")
+def test_the_generated_documents_are_what_the_script_writes(ask, tmp_path):
+    import pymupdf
+    make = made_by()
     for name, (title, text) in make.PDFS.items():
         make.write_pdf(tmp_path / name, title, text)
+    for name in make.SCANS:
+        with pymupdf.open(tmp_path / name) as typed:
+            pages = len(typed)
+        make.as_scan(tmp_path / name)
+        # a scan is a picture of each page and no text, the one in the repo too
+        for scan in (tmp_path / name, HOUSEHOLD / "documents" / name):
+            with pymupdf.open(scan) as document:
+                assert [(len(page.get_images()), page.get_text()) for page in document] == [(1, "")] * pages, scan
     for name, content in make.WORD.items():
         make.write_word(tmp_path / name, content)
     for name, sheets in make.WORKBOOKS.items():
         make.write_workbook(tmp_path / name, sheets)
     written = sorted(path.name for path in tmp_path.iterdir())
     assert written == sorted(path.name for path in (HOUSEHOLD / "documents").iterdir()
-                             if path.suffix in (".pdf", ".docx", ".xlsx")) and len(written) == 7
-    for name in written:
+                             if path.suffix in (".pdf", ".docx", ".xlsx")) and len(written) == 9
+    for name in set(written) - set(make.SCANS):
         assert text_of(tmp_path / name) == text_of(HOUSEHOLD / "documents" / name), name

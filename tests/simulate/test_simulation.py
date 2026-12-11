@@ -701,7 +701,8 @@ def test_the_simulations_own_environment_is_not_committed_or_deployed():
 
 # --- setup.sh ---------------------------------------------------------------------
 
-MODEL_BYTES = {"LLM_MODEL": b"stand-in for the LLM file\n", "WAKE_WORD_MODEL": b"stand-in for the wake word model\n"}
+MODEL_BYTES = {"LLM_MODEL": b"stand-in for the LLM file\n", "WAKE_WORD_MODEL": b"stand-in for the wake word model\n",
+               "OCR_DATA": b"stand-in for Tesseract's data\n"}
 
 FAKE_PYTHON = r"""#!/bin/sh
 # Stands in for python3.10 and for the environment's python: notes what it is asked to do.
@@ -803,9 +804,9 @@ def test_setup_puts_the_boards_models_where_the_app_reads_them(machine):
 
 def test_setup_run_again_downloads_no_model_twice(machine):
     assert machine.run().returncode == 0
-    assert len(machine.calls("curl")) == 2
+    assert len(machine.calls("curl")) == len(MODEL_BYTES)
     assert machine.run().returncode == 0
-    assert len(machine.calls("curl")) == 2
+    assert len(machine.calls("curl")) == len(MODEL_BYTES)
     assert len(machine.calls("python -m venv")) == 1
 
 

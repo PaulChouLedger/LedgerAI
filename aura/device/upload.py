@@ -5,7 +5,7 @@ A browser on the same network opens https://<puck>:8080, gives the device's
 password and drops files. Each file is saved to data/input/, where the ingest
 service (aura-ingest) picks it up. Under the drop area the page lists every
 document on the device and what became of it: being read, ready to be asked
-about, or that it cannot be read and why (a scan without text, say). What
+about, or that it cannot be read and why (it needs a password, say). What
 became of them is the ingest's to know; the page is given a function that
 tells it (rag.index.listing, by aura.py).
 
