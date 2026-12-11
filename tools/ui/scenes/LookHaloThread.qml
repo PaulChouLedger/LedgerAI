@@ -1,5 +1,6 @@
-// Look 10, "HaloThread": the Halo look with Thread's conversation on it. A dark face, Aura a ring of light at the
-// edge that pulses while she listens, a small clock, what was said and her answer as two bubbles, and the controls.
+// Look 10, "HaloThread": at rest the Halo look, a dark face with the time large and Aura a thin ring of light at
+// the edge, with the controls added. While she listens the ring thickens and pulses, the clock goes small, and
+// Thread's conversation takes the middle: what was said in one bubble, moving dots in hers.
 import QtQuick
 import LiquidGlass
 import AuraKit
@@ -13,7 +14,6 @@ Item {
     property string clock: "9:41"
     property string day: "Thursday 10 December"
     property string heard: "Who is the plumber?"
-    property string answer: "The plumber is Dev Okafor. His number is 555 0177."
     readonly property bool awake: mode !== "idle"
     property real wake: awake ? 1 : 0
     Behavior on wake { NumberAnimation { duration: 450; easing.type: Easing.OutCubic } }
@@ -34,29 +34,31 @@ Item {
         }
     }
 
-    Type { anchors.horizontalCenter: parent.horizontalCenter; y: 92; text: face.clock; size: 124; weight: 200; font.letterSpacing: -4 }
-    Type { anchors.horizontalCenter: parent.horizontalCenter; y: 240; text: face.day; size: 30; weight: 500; color: Qt.rgba(1, 1, 1, 0.55) }
+    // The time: large in the middle at rest, small at the top while she listens.
+    Type {
+        anchors.horizontalCenter: parent.horizontalCenter; y: 236 - 144 * face.wake
+        text: face.clock; size: 310 - 186 * face.wake; weight: 200; font.letterSpacing: -12 + 8 * face.wake
+    }
+    Type {
+        anchors.horizontalCenter: parent.horizontalCenter; y: 584 - 344 * face.wake
+        text: face.day; size: 40 - 10 * face.wake; weight: 500; color: Qt.rgba(1, 1, 1, 0.6)
+    }
 
     // What was said: light glass, on the right.
     GlassSurface {
         objectName: "heard"
+        visible: face.wake > 0.01; opacity: face.wake
         backdrop: backdrop; backdropColor: "black"; dark: false; radius: 56
-        width: said.width + 96; height: 112; x: 950 - width; y: 318
+        width: said.width + 96; height: 112; x: 950 - width; y: 318 + 40 * (1 - face.wake)
         Type { id: said; anchors.centerIn: parent; text: face.heard; size: 44; weight: 600; color: "#101326" }
     }
-    // Aura's answer: dark glass, on the left. While she listens the answer is still to come, and the dots move.
+    // Aura's answer is still to come: dark glass on the left, with dots that move.
     GlassSurface {
         objectName: "answer"
+        visible: face.wake > 0.01; opacity: face.wake
         backdrop: backdrop; backdropColor: "black"; dark: true; radius: 56
-        x: 130; y: 462; width: face.awake ? 220 : 690; height: face.awake ? 112 : reply.height + 64
-        Type {
-            id: reply
-            visible: !face.awake
-            x: 48; y: 32; width: 594; wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight
-            text: face.answer; size: 44; weight: 500
-        }
+        x: 130; y: 462 + 40 * (1 - face.wake); width: 220; height: 112
         Row {
-            visible: face.awake
             anchors.centerIn: parent; spacing: 18
             Repeater {
                 model: 3
@@ -69,6 +71,7 @@ Item {
         }
     }
 
+    // The controls, at rest and while she listens.
     Row {
         anchors.horizontalCenter: parent.horizontalCenter; y: 748; spacing: 48
         GlassButton { objectName: "files"; anchors.verticalCenter: parent.verticalCenter; backdrop: backdrop; icon: "folder-open"; size: 104 }
