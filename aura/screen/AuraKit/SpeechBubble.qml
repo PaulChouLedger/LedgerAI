@@ -4,7 +4,7 @@
 // (With `keepsTheEnd` off it is the first that are shown, before an ellipsis: a sentence Aura is saying is read
 // from its beginning.) So the bubble never grows past `widest` by `tallest`, whatever it is given.
 // Without words it shows three dots that move: the words are still to come.
-//     SpeechBubble { backdrop: field; words: "Who is the plumber?"; pale: true; x: 950 - width; y: 318 }
+//     SpeechBubble { backdrop: field; words: "Who is the plumber?"; pale: true; x: 130; y: 318 }
 import QtQuick
 import LiquidGlass
 

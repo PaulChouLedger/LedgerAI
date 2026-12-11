@@ -1,6 +1,6 @@
 // The watch face. At rest: a dark face with the time large, Aura a thin ring of light at the edge, and the
 // controls. In a conversation the ring thickens, the clock goes small to the top, and the middle is the
-// conversation: what the user said on the right, what Aura says on the left. While she starts it is her
+// conversation: what the user said on the left, what Aura says on the right. While she starts it is her
 // name, and the ring as far round as she has come; when it closes, the name gives way to the clock. Told to
 // shut down, it is the seconds that are left, and the ring goes as they go. Asleep, and when the seconds are
 // over, it is dark. The settings control opens the settings in place of the clock and the conversation, and
@@ -239,7 +239,7 @@ Item {
     readonly property real roomTo: 724
     readonly property real between: 24
 
-    // What the user said: pale glass, on the right. Dots until the words have been written down.
+    // What the user said: pale glass, on the left. Dots until the words have been written down.
     SpeechBubble {
         id: user
         objectName: "heard"
@@ -248,9 +248,9 @@ Item {
         backdrop: backdrop; pale: true; t: face.t
         words: face.heard
         widest: 716; tallest: face.answer !== "" ? 142 : 250
-        x: 950 - width; y: face.roomFrom + 40 * (1 - face.wake)
+        x: 130; y: face.roomFrom + 40 * (1 - face.wake)
     }
-    // What Aura says: dark glass, on the left, under what the user said. Dots until her first words.
+    // What Aura says: dark glass, on the right, under what the user said. Dots until her first words.
     SpeechBubble {
         id: aura
         objectName: "answer"
@@ -260,7 +260,7 @@ Item {
         backdrop: backdrop; t: face.t
         words: face.answer; keepsTheEnd: false
         widest: 716; tallest: face.roomTo - from
-        x: 130; y: from + 40 * (1 - face.wake)
+        x: 950 - width; y: from + 40 * (1 - face.wake)
     }
 
     // The controls, at rest and in a conversation. They come with the clock.

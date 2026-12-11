@@ -541,10 +541,10 @@ def test_the_bubble_is_as_large_as_what_was_said_needs(tmp_path):
                                      for name in ("a word", "a question", "a long question"))
     assert word[2] < question[2] < long_question[2], "wider for more words"
     assert word[3] == question[3] < long_question[3], "one line, one line, more lines"
-    assert word[0] + word[2] == question[0] + question[2] == long_question[0] + long_question[2], "its right edge stays where it is"
-    # Aura's begins at the left and grows to the right.
+    assert word[0] == question[0] == long_question[0] == 130, "it begins at the left and grows to the right"
+    # Aura's is on the right: its right edge stays where it is, as far from the middle as the other's left edge.
     short, sentence = (drawn(tmp_path, mode="speaking", answer=ANSWERED[name])[0]["answer"] for name in ("a word", "a sentence"))
-    assert short[0] == sentence[0] == 130 and short[2] < sentence[2] and short[3] < sentence[3]
+    assert short[0] + short[2] == sentence[0] + sentence[2] == 950 and short[2] < sentence[2] and short[3] < sentence[3]
 
 
 @needs_the_environment
