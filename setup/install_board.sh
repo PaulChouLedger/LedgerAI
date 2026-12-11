@@ -67,10 +67,10 @@ TORCH_PACKAGE="torch==2.14.1"
 
 NUMPY_REQUIREMENT="numpy>=1.24,<2"
 
-# Installed without their dependencies: each asks for the CPU build of
-# onnxruntime, which must not sit next to the Jetson one. Their other
+# Installed without its dependencies: it asks for the CPU build of
+# onnxruntime, which must not sit next to the Jetson one. Its other
 # dependencies are in setup/requirements-board.txt.
-NO_DEPS_PACKAGES="faster-whisper piper-tts"
+NO_DEPS_PACKAGES="faster-whisper"
 
 # Installed if possible; the app runs without them (see setup/check_board_env.py).
 OPTIONAL_PACKAGES="resemblyzer"
@@ -101,6 +101,32 @@ WAKE_WORD_MODEL_SHA256="8b554c50809888ac14f67fa21acc3bd85e58f5678ee4f2be5d0041f9
 OCR_DATA_FILE="tessdata/eng.traineddata"
 OCR_DATA_URL="https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/eng.traineddata"
 OCR_DATA_SHA256="7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+# The voice: Pocket TTS, from Kyutai. It is not a Python package: Kyutai's
+# own program runs the model (aura/speech/voice.py starts it), and on the
+# board it makes speech eight times as fast as Kyutai's Python package.
+# Two things go in models/$VOICE_DIR_NAME, where the app looks for them:
+#   - the program (MIT), from one release of Kyutai's repository. A build is
+#     "platform:checksum of the archive:checksum of the program in it". The
+#     board's is VOICE_PROGRAM_BUILD; the two for a Mac are what
+#     tools/simulate/setup.sh installs, so the simulation runs the same
+#     program at the same version.
+#   - the model and its tokenizer (CC BY 4.0), each at one commit of the
+#     repository Kyutai gives them from without an account.
+# The config that names those two files, and the file with whose voice it
+# speaks, come with the repo, in voices/.
+VOICE_DIR_NAME="pocket-tts"
+VOICE_PROGRAM_FILE="pocket-tts"
+VOICE_PROGRAM_RELEASE="https://github.com/kyutai-labs/pocket-tts/releases/download/v4.0.1"
+VOICE_PROGRAM_ARCHIVE="pocket-tts-3.3.0"
+VOICE_PROGRAM_BUILD="aarch64-unknown-linux-gnu:2b9a727bffd86ea6d73370d675cbd91a7db118f11b7f5a60343c2d5da12b187a:824bc8b41dd6421a567c7cdd557adc3b4472135843cb70ce0272a0176c80973d"
+VOICE_PROGRAM_BUILD_MAC_ARM="aarch64-apple-darwin:ee9ca6c7c000ee72c5846e3a8ba01d08f56636d94a614d2259c3f12b8fd69afa:447d95181e133b3fda268d248126041722cf1bdf767093f44f2a0d047ab192be"
+VOICE_PROGRAM_BUILD_MAC_INTEL="x86_64-apple-darwin:f04baa94d4fc47a689cc9f11ca2b0ba869dc002f9e78e15d387c6ecaeb1d654b:699115fbf1b17a6c0bc3134e38d03c8c6c9b25aec31ec0414de8846512c00a93"
+VOICE_MODEL_FILE="model.safetensors"
+VOICE_MODEL_URL="https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/a7056f505a4a8ca72d8b5fb1440071d6f1a35739/languages/english/model.safetensors"
+VOICE_MODEL_SHA256="4c56cbd171c63e8a26ea61f5d48b8a0cd8f3c51f4652c0ab9a19bfcced8c931d"
+VOICE_TOKENIZER_FILE="tokenizer.json"
+VOICE_TOKENIZER_URL="https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/00eac05ed3d16bdc3f6b5d598874019c34a89214/languages/english/tokenizer.json"
+VOICE_TOKENIZER_SHA256="f498428e1eafee50492f7be13dc9bfafcfc12e508cd0eb1b01c92ecd5d8c6687"
 
 # System packages (Ubuntu names).
 APT_PACKAGES="
@@ -577,6 +603,36 @@ install_mic_tool() {
     note "Installed $MIC_UDEV_FILE (the $MIC_GROUP group may send settings to the microphone)"
 }
 
+# Put the voice's program and its model in models/$VOICE_DIR_NAME. Needs no
+# sudo: the program runs from there as the app's account.
+install_voice() {
+    local dir="$MODELS_DIR/$VOICE_DIR_NAME" platform archive_sha256 program_sha256 archive work
+    IFS=: read -r platform archive_sha256 program_sha256 <<< "$VOICE_PROGRAM_BUILD"
+    mkdir -p "$dir"
+
+    if [ -x "$dir/$VOICE_PROGRAM_FILE" ] && sha256_matches "$dir/$VOICE_PROGRAM_FILE" "$program_sha256"; then
+        note "The voice's program is already in place: $dir/$VOICE_PROGRAM_FILE"
+    else
+        archive="$VOICE_PROGRAM_ARCHIVE-$platform"
+        note "The voice's program: $archive"
+        work="$(mktemp -d)"
+        fetch_verified "$VOICE_PROGRAM_RELEASE/$archive.tar.gz" "$archive_sha256" "$work/$archive.tar.gz"
+        tar -xzf "$work/$archive.tar.gz" -C "$work"
+        sha256_matches "$work/$archive/$VOICE_PROGRAM_FILE" "$program_sha256" \
+            || die "the program in $archive.tar.gz does not have the expected checksum"
+        # Its licence stays beside it.
+        cp "$work/$archive/LICENSE" "$dir/LICENSE"
+        cp "$work/$archive/$VOICE_PROGRAM_FILE" "$dir/$VOICE_PROGRAM_FILE.part"
+        chmod 755 "$dir/$VOICE_PROGRAM_FILE.part"
+        mv "$dir/$VOICE_PROGRAM_FILE.part" "$dir/$VOICE_PROGRAM_FILE"
+        rm -rf "$work"
+    fi
+
+    note "The voice's model: $VOICE_MODEL_FILE and $VOICE_TOKENIZER_FILE"
+    fetch_verified "$VOICE_MODEL_URL" "$VOICE_MODEL_SHA256" "$dir/$VOICE_MODEL_FILE"
+    fetch_verified "$VOICE_TOKENIZER_URL" "$VOICE_TOKENIZER_SHA256" "$dir/$VOICE_TOKENIZER_FILE"
+}
+
 stage_system() {
     say "Stage system: packages, Whisper's GPU library, the microphone's tuning tool, groups, the sudo, polkit and udev rules, automatic login to Aura's session, and a boot without text (asks for the sudo password)"
     sudo apt-get update
@@ -816,6 +872,8 @@ torch.hub.load("snakers4/silero-vad", "silero_vad", onnx=False, trust_repo=True)
     note "Text recognition data: $OCR_DATA_FILE"
     mkdir -p "$(dirname "$MODELS_DIR/$OCR_DATA_FILE")"
     fetch_verified "$OCR_DATA_URL" "$OCR_DATA_SHA256" "$MODELS_DIR/$OCR_DATA_FILE"
+
+    install_voice
 }
 
 # ----------------------------------------------------------------------------
@@ -919,6 +977,9 @@ run_check() {
             --llm-file "$MODELS_DIR/$LLM_SELECTED_FILE" --llm-sha256 "$LLM_SELECTED_SHA256" \
             --wake-word-file "$MODELS_DIR/$WAKE_WORD_MODEL_FILE" --wake-word-sha256 "$WAKE_WORD_MODEL_SHA256" \
             --ocr-data-file "$MODELS_DIR/$OCR_DATA_FILE" --ocr-data-sha256 "$OCR_DATA_SHA256" \
+            --voice-program "$MODELS_DIR/$VOICE_DIR_NAME/$VOICE_PROGRAM_FILE" --voice-program-sha256 "${VOICE_PROGRAM_BUILD##*:}" \
+            --voice-model "$MODELS_DIR/$VOICE_DIR_NAME/$VOICE_MODEL_FILE" --voice-model-sha256 "$VOICE_MODEL_SHA256" \
+            --voice-tokenizer "$MODELS_DIR/$VOICE_DIR_NAME/$VOICE_TOKENIZER_FILE" --voice-tokenizer-sha256 "$VOICE_TOKENIZER_SHA256" \
             --whisper-model "$WHISPER_MODEL" --embedding-model "$EMBEDDING_MODEL" || missing=1
     else
         echo "MISSING  no Python environment at $AURA_VENV_DIR"

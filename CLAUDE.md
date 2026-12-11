@@ -21,7 +21,7 @@ sudo systemctl status aura-ingest.service
 All services run natively via Python virtualenv (`~/aura-env`). No containers. On a new board that environment, the system packages, the models, the microphone's tuning tool and the systemd units are set up by `setup/install_board.sh` (see "New board" below).
 
 **Persistent systemd units on each puck:**
-- `aura4.service` — runs `boot/start_aura.sh` → `aura.py` (Whisper + LLM in-process)
+- `aura4.service` — runs `boot/start_aura.sh` → `aura.py` (Whisper + LLM in-process; the app starts the voice's program beside itself, see "Speech out")
 - `aura-ingest.service` — runs `aura/rag/ingest.py`, which keeps the index of the user's documents in step with `data/input/`, whether or not `aura.py` is running
 
 A third unit, `xvf3800-tuning.service`, runs once at each boot before `aura4.service` and exits: `boot/tune_xvf3800.py` sends the XVF3800 its settings (automatic gain control, echo cancellation, LEDs off), which the microphone forgets when it loses power. It uses Seeed's `xvf_host` tool in `/opt/xvf_host` and runs as the app's account, not root.
@@ -71,7 +71,7 @@ tools/simulate/setup.sh /path/to/python3.10                    # once: environme
 
 A scenario is a folder with `documents/` (files as a user would upload them) and `questions.json` (each question, the facts its answer must contain, and the file a passage must come from). Three are spoken: `example` asks about its documents, `commands` tells her to sleep and to shut down (below), and `hearing` says things the ways people say them (a question in one breath with the wake phrase, single words, a long question, a question with a pause in it, a question without the phrase, a hum and music after the phrase) and checks the transcript of each, or that nothing was answered. The simulation indexes the documents with the app's ingest, loads the models as the boot does, starts the app's listener, conversation, LLM client and speaker, and says each question to the microphone, wake phrase first. Per question it reports the wake word, the recording, the transcript, the passages found, the answer and the speech (how long the words last, and the longest silence from one sentence to the next), with a timeline, and checks the answer. It exits 1 if a question was not answered as expected. Everything is kept in `scratch/simulate/<time>/`: `report.json`, `app.log` (what the app printed, with times) and the audio of each question, recording and answer.
 
-- **Real:** every model (wake word, speech detector, Whisper, embedding model, LLM, Piper) and all the app's code from reading the microphone to running `aplay`. `setup.sh` reads the engine versions, model names, addresses and checksums from `setup/install_board.sh` and the other packages from `setup/requirements-board.txt`, so the simulation runs what the board runs.
+- **Real:** every model (wake word, speech detector, Whisper, embedding model, LLM, the voice) and all the app's code from reading the microphone to running `aplay`. The voice's program is Kyutai's build for the Mac of the version the board has, in `models/pocket-tts/`. `setup.sh` reads the engine versions, model names, addresses and checksums from `setup/install_board.sh` and the other packages from `setup/requirements-board.txt`, so the simulation runs what the board runs.
 - **Stood in for:** the microphone (`room.py`, in place of the `alsaaudio` module), the loudspeaker and its volume control (`bin/aplay` and `bin/amixer`, first on PATH), and the user's voice (`user.py`: macOS `say`, voice Daniel, the one the stand-in "Hey Jarvis" model hears reliably). No boot sequence (the simulation loads the models itself, and says on the bus what the boot says as each is loaded and when all are, `boot.service_up` and `boot.complete`), and no screen unless `--screen` is given: then the new screen (`aura/screen/`, not the one the app shows today) is in a window, in the simulation's process as it would be in the app's, the report says how smoothly it was drawn, and pictures of it are kept: two of its start (`0_screen_1_starting.png`, `0_screen_2_started.png`) one at each step of each question (`N_screen_1_listening.png`, `_2_thinking`, `_3_speaking`, `_4_after`), and one of each thing a command does to it (`_5_asleep`, `_6_woken`, `_7_shutting_down`, `_8_called_off`, `_9_off`). Whisper runs on the CPU. The app's data folder is a new one in the output folder; the repo's `data/` is not touched.
 - **Times are the development machine's, not the board's.** They show where the time goes and whether a change made a stage faster or slower. On a Mac, Whisper on the CPU takes about six seconds a question; on the board it runs on the GPU.
 
@@ -110,7 +110,7 @@ ssh -t jetson LedgerAI/setup/install_board.sh --stage python   # repeat one stag
 
 It needs JetPack 6.1 or 6.2 with the JetPack components (CUDA 12.6) and refuses anything else. Besides the packages, models and units it sets up the login and the screen ("What is on the screen from power on" above) and installs Seeed's microphone tuning tool (`xvf_host`, from one fixed commit of Seeed's repository, each file checksum verified) with a udev rule that lets the account use it, and two permissions the app needs: a sudo rule for `systemctl poweroff` (shutdown by voice) and a polkit rule for NetworkManager (the Wi-Fi page). What it does not set up yet is listed in the `jetson-setup` skill under "Not covered by the install script". What it installs is listed in three places, and `tests/setup/` fails if they disagree with the code:
 
-- the settings at the top of `setup/install_board.sh`: apt packages; the packages that must not come from PyPI, at fixed versions (`llama-cpp-python`, `onnxruntime-gpu` and `ctranslate2` from NVIDIA's Jetson index because PyPI's builds are CPU-only; `torch` as the CPU build from PyTorch's index because the app uses it on the CPU only); Whisper's GPU library `libctranslate2.so`, which the Jetson `ctranslate2` package needs and does not contain; the model names, and the address and checksum of the LLM file, of the wake word model and of Tesseract's data for English (`models/tessdata/eng.traineddata`, which a scanned PDF is read with);
+- the settings at the top of `setup/install_board.sh`: apt packages; the packages that must not come from PyPI, at fixed versions (`llama-cpp-python`, `onnxruntime-gpu` and `ctranslate2` from NVIDIA's Jetson index because PyPI's builds are CPU-only; `torch` as the CPU build from PyTorch's index because the app uses it on the CPU only); Whisper's GPU library `libctranslate2.so`, which the Jetson `ctranslate2` package needs and does not contain; the model names, and the address and checksum of the LLM file, of the wake word model and of Tesseract's data for English (`models/tessdata/eng.traineddata`, which a scanned PDF is read with); and the voice (`VOICE_...`): Kyutai's program from one release, the model and its tokenizer, each with its address and checksum, which go in `models/pocket-tts/`;
 - `setup/requirements-board.txt`: everything that comes from PyPI;
 - `setup/check_board_env.py`: every third-party module the device code imports, checked after the install and by `--check`.
 
@@ -125,7 +125,7 @@ The board runs the code that `ops/deploy.sh` last copied to it. Nothing on the b
 ```
 aura/                   # The application (entry point: aura.py, which starts things and wires them together)
   core/                 # bus, state, config, the GPU lock, memlog and diaglog (the two log helpers)
-  speech/               # in: listener, alsa_mic, wake_word, whisper_engine; out: speaker, voicelines
+  speech/               # in: listener, alsa_mic, wake_word, whisper_engine; out: speaker, voice (the voice's program), in_words (numbers in words), voicelines
   llm/                  # engine (model, prompt, the reply in sentences), client (one reply at a time, the conversation so far)
   rag/                  # documents (reads a file, cuts it into passages), index (the index file, the embedding model), ingest (run by aura-ingest.service), search
   dialog/               # conversation (what happens to each transcript), intents (voice commands), shutdown (the ten seconds before the power goes), household
@@ -134,11 +134,11 @@ aura/                   # The application (entry point: aura.py, which starts th
   boot/                 # orchestrator, enrollment, voice capture
   device/               # upload (the upload page), ble_server (Bluetooth transfers), system_monitor, health
 
-models/                 # The LLM model file; on the board only, never in git
+models/                 # The LLM model file, and the voice's program and model (pocket-tts/); on the board only, never in git
 
 data/                   # Runtime state, settings, voice profiles; almost all of it exists on the board only
 assets/                 # Media: boot prompts, voice samples
-voices/                 # Voice model files (Piper ONNX)
+voices/                 # Whose voice Aura speaks with (aura_olga.safetensors) and the config the voice's program is given; the Piper voice of before is still here, unused
 setup/                  # install_board.sh (new-board install), the lists it installs from, units/ (the systemd unit templates) and session/ (the login session's template)
 tools/                  # simulate/ runs the voice pipeline on a development machine, and asks question sets in text; generators for the audio in assets/ and data/voicelines/; clone_factory/ copies a finished puck's disk; ui/ draws one of the screens in aura/screen/ without the app ("The screen")
 boot/                   # start_aura.sh (systemd entry point), tune_xvf3800.py (microphone settings, once per boot), aura_session.sh and openbox.xml (the login session the app's window is shown in)
@@ -155,6 +155,7 @@ tests/                  # ops/, aura/, setup/, simulate/, ui/: tests that run on
 | Whisper STT (faster-whisper) | **In-process** inside `aura.py` (GPU, int8) | — | No HTTP endpoint |
 | Document ingest (`rag/ingest.py`) | `aura-ingest.service` (systemd, independent) | — | Looks at `data/input/` every two seconds and keeps the index, `data/embeddings/index.npz`, in step with it |
 | BLE GATT server (`device/ble_server.py`) | On-demand subprocess from watchface AuraConnect page | — | Receives files from Mac AuraConnect app, drops them in `data/input/` for ingest |
+| The voice (Pocket TTS, run by Kyutai's `pocket-tts` program; `speech/voice.py`) | A process of its own, started by `aura.py` at boot and ended with it | a free port, on 127.0.0.1 only | Keeps the voice's model loaded, on the CPU; the speaker asks it for the sound of each sentence |
 | Upload page (`device/upload.py`) | Thread inside `aura.py` | 8080 (HTTPS) | Web page for sending documents from a browser on the same network; encrypted, needs the device's password; saves to `data/input/` for ingest |
 
 `aura.py` shares the CUDA context across LLM + Whisper (unified memory on Jetson). Nothing on the boot path names an account or a fixed folder. The model file is read from `models/` (`MODELS_DIR` in `core/config.py`), the RAG index and the settings file from the repo's `data/` folder, and `boot/paths.sh` works out the repo folder and the Python environment for the boot script. Everything runs natively — no Docker.
@@ -182,7 +183,7 @@ The entry point is `aura/aura.py`. It orchestrates:
 
 - **`speech/listener.py`** — Continuous audio capture from XVF3800 through ALSA (`speech/alsa_mic.py`), the wake word, Silero VAD, and direct in-process call to Whisper for transcription.
 - **`speech/wake_word.py`** — Hears the wake phrase: runs one LiveKit WakeWord model with onnxruntime on the CPU (see "Wake word" below).
-- **`speech/speaker.py`** — Says each sentence of an answer: Piper makes it into sound, `aplay` plays it, and the next sentence is made meanwhile. It is also what says whether Aura is speaking (`tts.started`, `tts.finished`) and what stops her (see "Speech out" below).
+- **`speech/speaker.py`** — Says each sentence of an answer: the voice makes it into sound, `aplay` plays the sound as it is made, and the next sentence is made meanwhile. It is also what says whether Aura is speaking (`tts.started`, `tts.finished`) and what stops her (see "Speech out" below).
 - **`dialog/conversation.py`** — What happens to each transcript: a voice command (shut down, sleep, stop) is carried out on the spot, anything else goes to the LLM. No Qt; `aura.py` only constructs it. The commands are in `dialog/intents.py`. It also keeps whether she is asleep ("go to sleep", "good night"): the screen goes dark (`sleep.begin`) and the microphone listens on. The next thing said to her after the wake phrase wakes her, and so does a tap on the screen (`sleep.wake`, from here or from the screen); she says "Good morning. I'm here." **What was said to wake her is not answered**, as before; it has to be asked again. "Stop." or "Quiet." alone (and "be quiet", "stop talking") cancels the answer being worked out and the one being spoken, and nothing is said; inside a sentence the words are not a command. Shutting down takes Aura's name or a whole phrase ("Aura, shut down", "turn yourself off"). While Aura is speaking the listener does not listen for the wake phrase, so "stop" reaches her only before she starts; stopping her mid-sentence was left to speaking over her (the `bargein` event), which is switched off ("Audio Pipeline" says why), so for now nothing stops her mid-sentence. Nothing is said while an answer is worked out. The recorded phrases that used to fill the wait ("Give me a second.", "Yeah, cool, so.", "This is a tough one.") were picked at random, so they often did not fit the question, and they are gone, code and recordings; the first thing the user hears is the answer's first sentence.
 - **`dialog/shutdown.py`** — The ten seconds between being told to shut down (`shutdown.begin`, from the conversation) and the power going off. It says how many seconds are left, at the start and as each ends (`shutdown.tick`, with `secs_left` and `of`), so whichever screen is shown has only to draw them. Each second ends when it is due by the clock, whatever those who hear of it take over it: waited for one after the other, the ten took 11.5 s in the simulation, and now take 10.2 s. She says one sentence at the start ("Shutting down in ten seconds. Tap the screen to cancel.") and "Goodbye." when they are over; when that has been said, or after 5 s (`GOODBYE_PATIENCE_S`), it says `shutdown.execute` and `aura.py` powers the board off. A tap on the screen meanwhile (`shutdown.abort`, from the screen) calls it off: `shutdown.called_off`, she is stopped mid-sentence and says "Shutdown cancelled.". **Only a tap calls it off; saying "stop" does not.** Until 11 December she said "Initiating shutdown." and then a number each second, the old screen counted, and `aura.py` did the talking. The numbers could not keep up: with Piper on the Mac "ten" began 2.1 s after the start and each number 1.2 to 1.3 s after the one before, so when the ten seconds were over she was at "four", and the app quit before "Goodbye.". The one sentence ends 4.5 s after the start, and "Goodbye." (1.3 s) is heard before the power goes. **Not run on a board, and not with the old screen at all** (PyQt5 is not on the Mac): `gui/shutdown_overlay.py` now only draws, from `shutdown.begin` and its own clock, and puts the tap on the bus.
 - **`llm/client.py`** — One reply at a time: asks the engine for the reply to what was said, puts each sentence on the bus for the speaker (`llm.sentence`) as soon as the model has finished it, keeps the last four turns for the model to see (`MAX_TURNS`) until nothing has been asked for five minutes (`CONVERSATION_ENDS_AFTER_S`), and cancels the reply when told to. The log lines of `llm/engine.py` and `llm/client.py` start with `[llm_engine]` and `[llm_client]`.
@@ -220,7 +221,7 @@ Measured on 28 questions of the household set that are asked as Elena Marsh or a
 
 Two things make the first sentence come sooner than it did. Measured back to back on the development machine, from the question to the first sentence for the speaker: 5.5 s before and 2.3 s now when passages were found, 3.0 s before and 0.75 s now when none were.
 
-- Every layer of the model is on the GPU (`N_GPU_LAYERS = -1`). The 7B file is 4.7 GB; **that it fits beside Whisper on the 16 GB board has not been tried.** The 1.5B file is about 1 GB, and fits beside Whisper on the 8 GB Orin Nano Super: with both loaded the app holds 4.9 GB and 1.9 GB of the board's memory is left.
+- Every layer of the model is on the GPU (`N_GPU_LAYERS = -1`). The 7B file is 4.7 GB; **that it fits beside Whisper on the 16 GB board has not been tried.** The 1.5B file is about 1 GB, and fits beside Whisper on the 8 GB Orin Nano Super: with both loaded the app held 4.9 GB and 1.9 GB of the board's memory was left. Since 11 December the voice is a program beside the app ("Speech out"): the app holds 4.4 GB, the voice's program 0.4 to 0.6 GB, and 2.3 GB is left.
 - llama.cpp keeps what it has read of the last prompt and reads on from where the next one differs. The instructions are word for word the same every time and come first, so they are read once, when the model loads. Nothing that changes may be put before or inside them.
 
 The engine used to clear what llama.cpp keeps before every reply, because of garbage output after an interrupted reply (commit `68d73bad`). On the development machine 60 answers given after replies interrupted at different points were the same, word for word, as answers given with nothing kept. **On the board, look for `[speaker] Dropped degenerate output` in the log after interrupting a reply.**
@@ -299,7 +300,7 @@ What is not done, or not known:
 - **Scans were tried only as pictures made from the household PDFs**: three kinds, from clean at 300 dots per inch to 150 dots, 1.5 degrees crooked, grainy and heavily compressed. Of 5,109 words of running text 8 were lost. Next to ruled lines Tesseract loses words, 179 of the 573 in the cells of tables; with the lines taken out of the picture first (`_without_rules` in `documents.py`) it lost 9. A row of a table in a scan is a line of text, without the names of the columns, and a heading is told by its words (one short line that begins with a capital or a number), since the size of type is a guess there. Tesseract's data is the "fast" set for English, 4 MB; the "best" set was ten times slower and no more accurate on these. A page took 0.7 s on the Mac. **Not tried: a real scan, a phone's photo of a page (shadow, perspective), and the board, where a long scan may take minutes**; the upload page says "being read" for as long. Not read at all: handwriting, a page scanned sideways or upside down, a language other than English, and a picture that is not in a PDF (`.jpg`, `.png`).
 - **The old `.xls` and `.doc` formats are not read.** For every file that is refused the log says why, and the upload page says so under the file's name. A file that came by Bluetooth is listed on the page too; the AuraConnect app is not told.
 - **The documents are one made-up household's, written for this.** Real files (a bank's PDF, a long contract) have to be tried, and a real user's questions.
-- **Nothing here has run on a board.** How long the board's CPU takes to embed a long document is not known (the ingest is held to two cores at low priority, and says the time in its log), nor how much memory the embedding model takes there. On the Mac a process that has loaded it holds about 0.5 GB, and 0.7 GB after embedding a hundred passages; the ingest without it holds 35 MB. The app holds one for the search all the time. The ingest holds a second while it indexes and for a minute after, then goes back to 35 MB (measured on the Mac with the household documents: 677 MB, then 33 MB, the same process); the log says `[ingest] Starting again without the embedding model`. Loading it again for the next document took three seconds on the Mac.
+- **On a board it has run once**, on the Orin Nano on 11 December, with the 20 household documents and 16 spoken questions (they were taken off again after). The ingest read and embedded the 20 in 45 s: 0.6 to 4.4 s a file, 4.8 s for the scanned letter of one page, and 12.5 s for the first, the embedding model's loading included; 111 passages, as on the Mac, where it takes four seconds. **A search took 1.4 s there, against 0.03 s on the Mac**, and a question that follows others is searched for twice ("How long the user waits" under "Audio Pipeline"); why has not been looked at. How long the board's CPU takes to embed a long document is still not known (the ingest is held to two cores at low priority, and says the time in its log), nor how much memory the embedding model takes there. On the Mac a process that has loaded it holds about 0.5 GB, and 0.7 GB after embedding a hundred passages; the ingest without it holds 35 MB. The app holds one for the search all the time. The ingest holds a second while it indexes and for a minute after, then goes back to 35 MB (measured on the Mac with the household documents: 677 MB, then 33 MB, the same process); the log says `[ingest] Starting again without the embedding model`. Loading it again for the next document took three seconds on the Mac.
 - A conversation ends five minutes after its last reply (`CONVERSATION_ENDS_AFTER_S` in `llm/client.py`); what is asked after that is neither searched for together with the earlier questions nor answered with them in view. The five minutes are a guess, not a measurement: there are no real conversations to measure yet.
 
 ### The screen
@@ -312,6 +313,15 @@ The boot screen is drawn five times a second (`BOOT_FRAME_MS`), and looks it. Mo
 ops/logs.sh unit aura4.service 300 | grep 'boot screen was drawn'
 # [window] The boot screen was drawn 175 times in 40 s (4 a second); the longest wait between two was 2.7 s
 ```
+
+**In about half of the app's starts the board's disk leaves one read unanswered for 30 s, and the start takes that much longer.** On 11 December `aura4.service` was started 17 times on the Orin Nano (restarts, none from power on). In 8 of them the kernel's log has `nvme nvme0: I/O ... timeout, completion polled`, each time while Whisper or the LLM was loading: that model then took 33 to 62 s to load instead of 3 to 17 s, and the boot screen stayed 62 to 75 s instead of 32 to 47 s.
+
+```bash
+ops/run_remote.sh "journalctl -k --no-pager | grep 'nvme.*timeout'"
+ops/logs.sh unit aura4.service 300 | grep -e 'Model loaded in' -e '\[boot\] Complete'
+```
+
+It happened with the voice the app had before that day (1 of 5 starts) and with the one it has now (7 of 12), which is too few to say whether the voice changes how often; without a timeout the starts took 38 to 45 s before and 32 to 47 s now. Read on its own with the app at rest, the LLM's file took 0.8 s nine times out of nine. The disk's interrupts are handled by threads (`nvme.use_threaded_interrupts=1` is on the kernel's command line), and its power saving is as the kernel sets it (`default_ps_max_latency_us` 100000). **Not tried: the disk's power saving switched off (`nvme_core.default_ps_max_latency_us=0` on the kernel's command line), another disk, and a start from power on.** The 64 s at 100 ms a frame above was one start, measured before this was known, and may have been such a start and not the frames.
 
 **Smooth animation needs the drawing moved to the GPU, which is not done.** Tried once on the board: the boot screen drawn through a `QOpenGLWidget` came out right at 12 ms a frame instead of 44; the watch face came out as one flat colour, so its drawing (blend modes, clip paths) has to be gone through page by page.
 
@@ -344,7 +354,7 @@ ops/run_remote.sh '.venv-ui/bin/python tools/ui/look.py aura/screen/Face.qml --r
   | waits for the wake phrase | `rest` |
   | has heard the wake phrase (`listener.state` listening) | `listening`: the user's bubble with three dots that move, then the words, once Whisper has written them (`transcript.heard`) |
   | works on the answer (`llm.started`) | `thinking`: Aura's bubble with the dots, until her first sentence sounds |
-  | says a sentence (`tts.sentence`) | `speaking`: the sentence in her bubble, as the model wrote it and not as Piper is given it; each sentence takes the place of the one before |
+  | says a sentence (`tts.sentence`) | `speaking`: the sentence in her bubble, as the model wrote it and not as the voice is given it; each sentence takes the place of the one before |
   | has finished (`tts.finished`) | `after`: the conversation stays for 8 s (`STAYS_AFTER_AN_ANSWER_S`), or 3 s if nothing was said in answer (a command, a reply that came to nothing), then `rest` |
   | was told to sleep (`sleep.begin`) | `asleep`: black, whatever is heard or said, until `sleep.wake` |
   | counts the seconds to shutting down (`shutdown.tick`) | `shutdown`: the seconds left (`seconds`), and the ring at where it will be when the second that has begun is over (`progress`, 0.9 at ten seconds and nothing at one; the face moves it there at a tenth of the ring a second). What she says meanwhile moves the ring and is not shown. Only `shutdown.called_off` ends it, with the face at rest and "Shutdown cancelled." in her bubble |
@@ -354,7 +364,7 @@ ops/run_remote.sh '.venv-ui/bin/python tools/ui/look.py aura/screen/Face.qml --r
 
   | Loaded | The ring is then at | Under her name until then |
   |---|---|---|
-  | the voice (Piper) | 0.14 | "Starting" |
+  | the voice | 0.14 | "Starting" |
   | Whisper | 0.50 | "Getting ready to listen" |
   | the LLM | 0.94 | "Getting ready to answer" |
   | everything (`boot.complete`) | 1, and the face comes up | "Almost ready" |
@@ -413,7 +423,7 @@ XVF3800 USB mic → ALSA capture (alsa_mic.py, read by listener.py)
   → WAV bytes → in-process Whisper (faster-whisper, GPU int8)
   → Transcript text → in-process LLM (llama.cpp; 7B on the NX, or 1.5B if chosen at install)
   → Streamed sentence tokens → speaker.py
-  → Piper TTS → aplay (ALSA)
+  → Pocket TTS (voice.py; Kyutai's program beside the app, on the CPU) → aplay (ALSA), each sentence played while it is being made
 ```
 
 One thread reads the microphone and does everything up to the transcript, Whisper included. The sound card is asked to keep a second of unread audio (`BUFFER_S` in `aura/speech/alsa_mic.py`), so a busy moment anywhere in the app delays the listener instead of cutting a hole in a question; ALSA's default is an eighth of a second. The log says what the card gave and whenever audio was lost all the same:
@@ -428,7 +438,7 @@ The second line is expected only right after a transcription that took longer th
 
 **The loudspeaker** is the sound card named `UACDemoV10`, the puck's; on a board without it, the first USB sound card that plays and is not the microphone (`speaker_card` in `aura/core/config.py`, worked out when the app starts). Cards are named, never numbered: their numbers change from one boot to the next. The log says which card is used (`[speaker] Volume set to 75% (PCM of hw:CARD=...)`).
 
-Speech is brought to one loudness and multiplied by `TTS_GAIN` (4.7), which puts its loud syllables at 1.6 to 2.3 times full scale. `_hold_the_peaks` in `aura/speech/speaker.py` turns those moments down to fit, 5 ms at a time, instead of cutting their tops off, which was heard as distortion. **Nobody has listened to the result**; the numbers say no flat tops and about 1 dB less loudness. The recorded prompts in `assets/` were made with the old cut and still have flat tops in the files.
+Speech is brought to one loudness ("Speech out" says how, for a sentence that is played while it is made) and multiplied by `TTS_GAIN` (4.7), which puts its loud syllables at 1.4 to 2.3 times full scale. `_hold_the_peaks` in `aura/speech/speaker.py` turns those moments down to fit, 5 ms at a time, instead of cutting their tops off, which was heard as distortion. **Nobody has listened to the result**; the numbers say no flat tops and, measured with the voice before this one, about 1 dB less loudness. The recorded prompts in `assets/` were made with the old cut and still have flat tops in the files.
 
 **Speaking over Aura does not stop her; that is switched off** (`BARGEIN_ENABLED` in `aura/speech/listener.py`). On the Orin Nano she took her own voice for the user's and stopped mid-answer, 2 of 11 answers in one count and at least twice more after (`[listener] BARGE-IN detected` with nobody speaking). An answer is now stopped by nothing but its end; "Stop." reaches her only before she starts.
 
@@ -443,47 +453,130 @@ After the wake phrase, whatever Whisper is sure was said is answered, a single w
 
 A recording ends when the speaker has been silent for 0.8 s (`SILENCE_TIMEOUT`). Every answer waits that long, and a longer pause inside a question cuts it in two: only the first part is answered. In the simulation a pause of up to 0.9 s was kept whole and one of a second was not.
 
-**How long the user waits for an answer**, from the end of the question to the answer's first word, with nothing said in between. On the Orin Nano with the 1.5B model, five questions played through the puck's own loudspeaker, no documents on the board: 4.8, 5.2 and 5.3 s when the answer's first sentence was short ("The capital of France is Paris."), 7.6 and 8.3 s when it was long (170 characters). Where it went:
+**How long the user waits for an answer**, from the end of the question to the answer's first word, with nothing said in between. On the Orin Nano with the 1.5B model and the voice of "Speech out", on 11 December, questions played through the puck's own loudspeaker:
 
-| | Short first sentence | Long first sentence |
-|---|---|---|
-| Until the listener takes the question for finished (`SILENCE_TIMEOUT`) | 0.9 to 1.0 s | 0.9 to 1.1 s |
-| Whisper | 2.0 s | 2.0 to 2.1 s |
-| Until the model has finished its first sentence | 0.9 to 1.4 s | 2.8 to 2.9 s |
-| Until Piper has made that sentence into sound | 0.9 to 1.2 s | 1.7 to 2.4 s |
+- **With no documents on the board**, "What is the capital of France?" was answered after 4.6 s (asked once). With the voice before (Piper) the same question took 4.8, 5.2 and 5.3 s, and one whose answer began with a long sentence (170 characters) 7.6 and 8.3 s.
+- **With the 20 household documents on the board**, eight questions asked twice each waited 7.2 to 10.3 s. Where it went:
 
-The last two grow with the first sentence: the model has to finish it before the speaker gets it, and Piper makes the whole of it before any of it is played. **Not measured: the Orin NX with the 7B model, and a question that brings passages.** Until that is known nothing covers the wait. The recorded phrases that did were removed (`dialog/conversation.py` above); with one, the phrase began about two seconds after the recording ended, and the answer began later than it does now, because it waits its turn behind the phrase (in the one question timed, 1.9 s after its first sentence was ready instead of 0.9 to 1.2 s). The times are in the log:
+| | |
+|---|---|
+| Until the listener takes the question for finished (`SILENCE_TIMEOUT`) | 1.0 to 1.3 s (once 2.9 s: the recording went on after the question) |
+| Whisper | 1.9 to 2.1 s |
+| The search for passages | 1.4 s for the first question, 1.9 to 2.9 s for the fifteen that followed another |
+| Until the model has finished its first sentence (31 to 191 characters) | 1.2 to 4.2 s |
+| Until the voice's first sound is played | 0.46 to 1.02 s, 0.64 s in the middle |
+
+**The search takes 1.4 s on the board for a question, and twice that for one that follows others** (it is then searched for a second time, together with the questions before it). On the Mac a search takes 0.03 s. Until that day nothing had been asked on the board with documents on it, so the time was not known; why it is so long has not been looked at. The embedding model runs on the CPU inside the app, which takes 1.7 of the board's six cores at rest.
+
+The model has to finish its first sentence before the speaker gets it, so that row grows with the sentence. The voice's row does not: it plays a sentence while it is still making it (Piper made the whole first, 0.9 to 1.2 s for a short sentence and 1.7 to 2.4 s for a long one). **Not measured: the Orin NX with the 7B model.** Nothing covers the wait. The recorded phrases that did were removed (`dialog/conversation.py` above); with one, the phrase began about two seconds after the recording ended, and the answer began later than without, because it waits its turn behind the phrase. The times are in the log:
 
 ```bash
-ops/run_remote.sh "journalctl -u aura4.service -n 300 --no-pager -o short-precise | grep -e 'Recording ended' -e 'whisper_engine.*s audio' -e 'first sentence' -e 'Saying'"
-# 21:41:40.345 [listener] Recording ended: 2.7s, 100 frames
-# 21:41:42.377 [whisper_engine] 'What is the capital of France?' (1.88s, 3.2s audio, conf=-0.25, nsp=0.01)
-# 21:41:43.230 [llm_client] first sentence to TTS (31 chars)
-# 21:41:44.144 [speaker] Saying 2.8 s, made in 0.90 s, begun 0.91 s after it was asked for: "The capital of France is Paris."
+ops/run_remote.sh "journalctl -u aura4.service -n 300 --no-pager -o short-precise | grep -e 'Recording ended' -e 'whisper_engine.*s audio' -e Passages -e 'first sentence' -e 'Saying'"
+# 10:54:40.467 [listener] Recording ended: 3.2s, 106 frames
+# 10:54:42.524 [whisper_engine] 'What is the capital of France?' (1.88s, 3.4s audio, conf=-0.33, nsp=0.06)
+# 10:54:45.413 [llm_engine] Passages: lisbon_trip.txt 0.50, edinburgh_weekend.md 0.62, edinburgh_weekend.md 0.60
+# 10:54:46.715 [llm_client] first sentence to TTS (31 chars)
+# 10:54:47.175 [speaker] Saying "The capital of France is Paris.", begun 0.46 s after it was asked for
 ```
 
-The question ended 0.9 to 1.1 s before `Recording ended`. The first word sounds when the first `Saying` line is written, which is when `aplay` is started: here 21:41:44.1, which is 4.8 s after the question ended. The first three lines are the board's. The fourth is how the speaker writes it since it was rewritten ("Speech out" below), filled in with what the board's log gave for that sentence in the old form (`Direct PCM: 3859ms total, 2695ms audio, first=903ms`, written at 21:41:47.100); **the board has not run the new speaker.**
+The question ended 1.0 to 1.3 s before `Recording ended`. The first word sounds when the first `Saying` line is written, which is when `aplay` is started with the beginning of the sentence: here 10:54:47.2, which is 7.9 s after the question ended. (The question followed others, and the search found it three passages about the trips.)
 
 A rejection leaves the 8 seconds after the wake phrase running, so a door closing before the question does not cost the question. Every rejection is in the log with its reason and the text (`[listener] Rejected (...)`). These rules were set in the simulation, with synthetic voices and sounds; another voice in the room (a television) is answered like the user's. They have to be checked against the board's log once there is a real microphone.
 
 ### Speech out
 
-`aura/speech/speaker.py` has two threads. One makes the sound of each sentence, in the order they were asked for; the other plays the sounds, one `aplay` for each. So the next sentence is made while the one before it is played. Before, one thread did both, a sentence was made only when the one before had been played to its end, and every sentence was followed by a silence as long as Piper took over the next.
+**Aura speaks with Pocket TTS, in Olga's voice, since 11 December.** Pocket TTS (Kyutai; a model of 100 million parameters, on the CPU, 24 kHz) speaks with a voice copied from a recording. The user heard Olga's voice copied by it beside the voice the app had until then (Piper, trained on her recordings) and called it significantly better; that was on files made on the Mac. **What the puck now says has been measured and written down again by Whisper, and nobody has listened to it.**
 
-Measured on the Mac with the simulation's loudspeaker, on 12 answers of two to four sentences from the household set, with Piper held to the speed the Orin Nano makes speech at (0.33 s for a second of speech):
+`aura/speech/voice.py` runs the model with Kyutai's own program, `pocket-tts` (Rust, no Python). The app starts it once, at boot, as a server that answers on this machine alone; it keeps the model loaded, is asked for the sound of each sentence (`POST /tts`), and gives the sound while it is still making the rest. The model is run in 8-bit numbers (`EIGHT_BIT`), as the user said to. If the program ends, the log says so and it is started again for the next sentence. What it is made of:
 
-| | Before | Now |
+- **`models/pocket-tts/`**, on the board only: the program (version 3.3.0, from release v4.0.1 of `kyutai-labs/pocket-tts`), its licence, and the model's two files, `model.safetensors` and `tokenizer.json`, from `kyutai/pocket-tts-without-voice-cloning` on Hugging Face, which asks for no account. The install script fetches each and checks its checksum, and `--check` has the program say a word.
+- **`voices/aura_olga.safetensors`**, in git (14.5 MB): Olga's voice, as the model keeps it. It was made once, on the Mac, from 24 seconds of her recordings (`pocket-tts export-voice`), with the model that can copy a voice, which Kyutai gives only to a Hugging Face account that has accepted its terms (the user's). The file fits this model only. The model on the board cannot copy a voice; it speaks with a file that was made.
+- **`voices/pocket-tts.yaml`**, in git: Kyutai's config for the model, with the two files named by their names alone. The program is run in `models/pocket-tts/` and told not to look on the network (`HF_HUB_OFFLINE`), so nothing is fetched when the app runs.
+- **The licences.** The model is CC BY 4.0, which asks for Kyutai to be named; nothing the device shows or comes with names anyone yet, and Kyutai is named only here and in `setup/install_board.sh`. The program is MIT, and its `LICENSE` is beside it. Kyutai's terms forbid copying a voice without the speaker's consent: the user has said that Olga consented to this use of her voice and was paid for it (11 December).
+- **Piper is no longer used.** Its voice file is still in `voices/` (`aura_olga_29999.onnx`), so going back is a revert of one commit; `piper-tts` is off the install lists, and a board installed before still has it in its environment, unused.
+
+`aura/speech/speaker.py` has two threads. One has the voice make the sound of each sentence, in the order they were asked for; the other plays the sounds, one `aplay` for each, and gives `aplay` a sentence's sound as it is made. So the first word of a sentence is heard before the voice has finished the sentence, and the next sentence is made while the one before it is played.
+
+Measured on the Orin Nano on 11 December while the app answered 16 spoken questions (the 1.5B model, 20 documents; 29 sentences, 169 s of speech). The middle column is the Piper speaker on the same board, measured earlier:
+
+| | Piper | Pocket TTS |
 |---|---|---|
-| Silence between two sentences | 1.35 to 3.59 s, 1.96 s in the middle | 0.61 to 0.71 s, 0.63 s in the middle |
-| The 12 answers, 145 s of speech | 188 s | 163 s |
-| `tts.started` and `tts.finished` | twice each for every sentence | once each for an answer |
-| From a first sentence being asked for to its first sound | 1.5 s in the middle | the same |
+| From a first sentence being asked for to its first sound | 0.9 to 1.2 s for a short sentence, 1.7 to 2.4 s for a long one | 0.46 to 1.02 s, 0.64 s in the middle, whatever its length |
+| Making a second of speech | 0.17 to 0.18 s, with the app at rest | 0.28 to 0.40 s, 0.31 s over all, most of it while the LLM wrote the rest of the answer |
+| From the end of one sentence's `aplay` to the start of the next one's | not measured | 0.00 to 0.06 s |
+| Sentences in which the loudspeaker ran out of sound | | none of the 29 |
+| Memory | 386 MB, in a process of its own | the program 423 to 564 MB (613 MB at the most); the app's process 4.4 GB; 2.3 GB of the board's memory left |
 
-What is left between two sentences is the pause the first ends with (0.35 s after a full stop, `_PAUSE_AFTER`), 0.15 s of silence so that the sound card has played the last syllable before `aplay` closes it (`END_SILENCE_S`), the quiet at the ends of what Piper makes, and `aplay` starting. That last took 0.06 s with the stand-in on its own, and 0.2 to 0.3 s in the simulation, where the stand-in (a Python program) starts while the model is still writing; **how long the board's `aplay` and sound card take is not known**, and it is paid between every two sentences. The first sentence comes no sooner than it did: Piper makes the whole of it before any of it is played. Playing it piece by piece as Piper makes it would bring the first word sooner and is not done, because a sentence's loudness is set from the whole of it.
+At boot the program starts in 0.8 to 1.2 s and has said its first word 1.2 to 1.4 s after it was asked for (`[voice] Started in ...`, `[speaker] The voice is ready (...)`); the welcome, 3.1 s of speech, was made in 0.9 s. If the program or the model is missing, the log says which file (`[speaker] The voice could not be started: ...`) and the app runs without a voice.
 
-**Piper is given a sentence whole, and a pause is silence.** Until 11 December a sentence was cut at every comma and each piece was made on its own, so the voice began again at each comma. And every pause, after each piece and at the end of the sentence, was filled with noise, which at the loudness speech is given lay 35 dB under the speech (measured in what the speaker makes of three sentences, on the Mac): a hiss after every phrase, which the user heard on the puck as static after she had spoken. The pauses inside a sentence are now the voice's own, and the sentence ends with silence. Its loudness is set from the speech alone; with the silence counted in, "Yes." would be made louder than a long sentence. What still has the hiss in it: the recorded prompts in `assets/` and the lines in `data/voicelines/`, which were made the old way. **The voice is run slower and less steadily than it was trained** (`PIPER_LENGTH_SCALE` 1.2, `PIPER_NOISE_SCALE` 0.85 and `PIPER_NOISE_W` 0.9 in `core/config.py`; the voice's own file says 1, 0.667 and 0.8). A sentence of 6.5 s at the voice's own settings lasts 7.6 s at the app's. Which of the two sounds better is for a listener to say, and has not been said. The Orin Nano has run this speaker since 11 December; whether the static is gone there has not been said either.
+**The program gives its sound in lumps, so a sentence begins 0.2 s later than it could** (`LEAD_S`, 0.7 s). The program works out the sound from what it has made so far while it makes more. On the board the first of a sentence's sound was 0.03 to 0.4 s long; then nothing came for up to 0.86 s (0.46 s in the middle of 27 sentences); then a second or two at once. Played from the first lump, 9 of the 27 sentences ran out of sound before the second came, for up to 0.22 s: a word begun and broken off. The program has no setting for this. So a sentence begins to play when the sound there is of it and the time since its first sound came add up to 0.7 s. On those 27 that is 0.2 s later on average (0.36 s at the most) and none ran out; with 0.5 s it is 0.12 s later and four ran out, for 0.05 s at the most. The 29 sentences of the table were said with 0.7 s. When the voice falls behind all the same, the `Said` line of that sentence says for how long. The speaker works that out from what it had given `aplay` at each moment, because `aplay` does not say so itself when it plays to `plughw` (tried on the board).
 
-**Another voice model, Pocket TTS, is fast enough on the board when Kyutai's own program runs it, and not when its Python package does.** The user heard Olga's voice copied by it beside the Piper voice and called it significantly better. Pocket TTS (Kyutai, 100 million parameters, on the CPU, 24 kHz) gives its sound in pieces of 80 ms as it makes them, and can copy a voice from a recording. On the Orin Nano on 11 December, with the app running beside it, over four sentences of 2 to 12 s:
+**A sentence too long for the voice is given a comma** (`BREATH_CHARS`, 130 characters, in `spoken()`). The model is made for up to 50 of its tokens at a time. The program says a text sentence by sentence, and cuts a sentence of more than 50 tokens at its commas, semicolons and colons; where it finds none it says the whole, and loses its way. Measured on the Mac on sentences without a comma, written down again by Whisper: 65 tokens (198 characters) were said whole; of 90 (302 characters), 8 of the 61 words were lost or said twice; 139 became 48 seconds of sounds that are not words. The sentences of the household answers have 0.25 to 0.43 tokens a character, and 8 of 257 have more than 50 tokens, all but one with a comma in them. So a stretch of more than 130 characters without one of those marks gets a comma, before a word a speaker would take a breath at ("and", "which", "at") and as near its middle as there is one. Two things are left:
+
+- Where the program cuts a sentence, the quiet at the cut is 0.58 to 0.68 s; where the voice itself pauses at a comma it is 0.3 to 0.4 s. **Nobody has listened to whether that is heard as a break.**
+- A stretch of 50 to 55 tokens still reaches the program whole. It is said (65 were, in the trial), and the log has `[voice] pocket-tts: WARNING: Chunk has 51 tokens (max 50), generation may skip words`.
+
+**How loud a sentence is** can no longer be set from the whole of it, since its beginning is played before its end is made. A sentence of 30 characters or more is multiplied by one figure, the same for every sentence: the one that brings the level this voice speaks at (`VOICE_LEVEL`) to the level speech is given, times `TTS_GAIN`. The level was measured on the answers to the household questions, 247 sentences: 214 came within 1.5 dB of the one in the middle and all within 3 dB, and that is how far the loudness of two sentences can now differ. A shorter text ("Okay.", "Hello!") is made whole before it is played and set from the whole (`WHOLE_UNDER`), because the voice says a word or two at any level: "Okay." came 9 dB under the others and "Hello!" 8 dB over. Such a text lasts under two seconds and is made in half a second on the board. The loudest moments are turned down as before ("Audio Pipeline"), now piece by piece as the sound comes (`_PeakHolder`), with the same result as on the whole sentence; `tests/aura/test_speaker_level.py` holds that. **`VOICE_LEVEL` belongs to the voice's file**: another voice, or this one made again, has to be measured again.
+
+**What lies between two sentences** is the quiet the voice ends a sentence with (0.2 to 0.6 s) and 0.15 s of silence, so that the sound card has played the last syllable before `aplay` closes it (`END_SILENCE_S`). The quiet the voice begins a sentence with (0.3 to 0.9 s) is left out. This voice's quiet lies 55 dB under its speech. The static the user heard on the puck after each phrase was noise the Piper speaker filled its pauses with, 35 dB under the speech; that was taken out of the Piper speaker on 11 December, hours before the voice was changed, and **whether the puck is free of it now has not been said by anyone who heard it.** The recorded prompts in `assets/` and the lines in `data/voicelines/` were made the old way, with the Piper voice and the noise. None of them is played as the app is set up today: the prompts and the tour belong to the enrollment conversation, which is off, and there are no recorded lines on the board, so the boot's two lines (the introduction and the welcome) are made by the voice at each boot. `tools/regenerate_all_wavs.py` makes the recordings again in this voice; it has not been run.
+
+**What the voice is given** is the sentence with words in place of what it reads wrongly (`spoken()` in `speaker.py`, with the rules above it). Pocket TTS reads words well and digits badly: "180 pounds" came out as "80 pounds", "4471902" lost a digit, and "$1,250.75" was said "150.75". Written in words, every one of them came out right. So no digit reaches the voice; `aura/speech/in_words.py` writes out every number, and how a number is written decides what it is said as:
+
+| Written | The voice is given |
+|---|---|
+| "180 pounds", "61,480 miles" | "one hundred and eighty pounds", "sixty-one thousand four hundred and eighty miles" |
+| "$1,250.75", "£84.50" | "one thousand two hundred and fifty dollars and seventy-five cents", "eighty-four pounds and fifty pence" |
+| "14 March 2031", "2026-11-09" | "the fourteenth of March twenty thirty-one", "the ninth of November twenty twenty-six" |
+| "7:05", "9:00", "5:00 pm" | "seven oh five", "nine o'clock", "five pm" |
+| "020 7946 0143" | "zero two zero, seven nine four six, zero one four three" |
+| "HL-20-883154", "RA-22017" | "H L, two zero, eight eight three one five four", "R A, two two zero one seven" |
+| "The alarm code is 2749" | "The alarm code is two seven four nine" |
+| "SW1A 1AA" | "S W one A, one A A" |
+| "5%", "3.5", "3/4", "10-12 people" | "five percent", "three point five", "three quarters", "ten to twelve people" |
+| "1500 kWh", "2 m" | "fifteen hundred kilowatt hours", "two meters" |
+| "Dr. Patel", "Ms. Arden", "8 a.m. and" | "Doctor Patel", "Miz Arden", "eight am and" |
+
+A number is said digit by digit when it has seven digits or more and no comma or point (a telephone or account number), when it follows capital letters and has three or more (a policy or membership number; not "M25" or "Q4-2025"), or when it follows the word "code", "PIN" or "combination". Four digits from 1100 to 2099 are a year ("twenty twenty-seven") unless an amount's word follows them. The words for the titles and "a.m." were found with Piper, which read "Dr. Patel" as two sentences; this voice reads them right as they are written and as they are given.
+
+The answers of one run of the household set were given to the voice as the speaker gives them, a sentence at a time, and written down again by Whisper (on the Mac; 208 answers, 246 sentences, 19 minutes of speech). Of the 214 facts those answers have, 171 were written down as the documents write them. Of the other 43, 25 are numbers, and every one was heard as the number it is, written another way ("5550177", "447-1902", "the 9th of November", "$9", "7.05 a.m."). The other 18 are words Whisper spells another way: twelve names ("Okafor" as "Okapur", "Elena" as "Alina", "Sintra" as "Cintra"), "grey" as "gray", "noticeboard" as two words. **So no number was lost or changed. Whether the names are said right, Whisper cannot tell, and nobody has listened.**
+
+What is not done, or not known:
+
+- **Nobody has listened to any of it.** The pauses between the groups of a number, "Miz", "seven oh five" and where the commas go in a long sentence are choices made from what Whisper wrote down.
+- A code of four digits without the word before it ("It is 2749") is said as a quantity or a year. It cannot be told from one.
+- A date written with slashes is said as three numbers ("14/03/2027": "fourteen, three, twenty twenty-seven").
+- A measure before the thing it measures keeps its plural: "A 24 kW boiler" is given as "A twenty-four kilowatts boiler", and "A $3.5 million house" as "A three point five million dollars house".
+- "Flight BA 2490" is said as a quantity ("two thousand four hundred and ninety"), and "No. 7" and "St." are given as written.
+- When the LLM fails (`llm.error`, with `[llm_client] Generation error` in the log), nothing is said, and nothing listens to that event: the user hears no answer and is not told why.
+- The recorded prompts in `assets/` are played as they are, each by its own `aplay`.
+- The program works with four threads on the board's six cores (its own choice), while the LLM writes the next sentence. What each costs the other was not measured apart from the times above.
+
+**Whether Aura is speaking** is one thing: something has been asked for and has not been played to its end. `speaker.is_playing()`, `state.playing` and the two events all say that. `tts.started` goes on the bus when a sentence is asked for and nothing else is waiting, before the voice begins, so the listener has stopped listening before the first sound; `tts.finished` when the last sound has ended, or when she is stopped. `tts.sentence` goes on the bus as the sound of each sentence begins, with the sentence as the model wrote it (not as the voice is given it), for the new screen to show. An answer whose next sentence is asked for before the one before has ended is one `tts.started` and one `tts.finished`. `core/state.py` used to put `tts.finished` on the bus by itself once she had been speaking for 15 seconds, which is shorter than many answers; that is gone. What it was there for is done where it can be known: an `aplay` that is still running 5 s after its sound should have ended is killed (`APLAY_PATIENCE_S`), with a line in the log, so a sound card that has stopped taking sound does not leave her speaking and the listener deaf.
+
+**Stopping her** (`Speaker.interrupt()`: the mute button, a new question or "Stop." that arrives while she speaks, and the `bargein` event if it is switched on again) ends the sound, drops everything asked for until then, tells the voice's program to make no more of the sentence it is on, and leaves her ready for what is asked next. Measured with the Piper speaker on the Mac by muting four seconds into an answer, six times: the sentence went on for 0.10 to 0.11 s. A word or two that reaches the conversation while she speaks ("yeah", "ok") is not taken for a question and she goes on, with the sentence and with the rest of the reply.
+
+In the log:
+
+```bash
+ops/logs.sh unit aura4.service 300 | grep -e '\[speaker\]' -e '\[voice\]'
+# [voice] Started in 1.1 s: pocket-tts with aura_olga.safetensors, 8-bit, on port 41873 of this machine alone
+# [speaker] The voice is ready (1.4 s)
+# [speaker] Saying "The capital of France is Paris.", begun 0.46 s after it was asked for
+# [speaker] Said 2.4 s, made in 0.74 s
+# [speaker] Said 6.4 s, made in 2.21 s; the voice fell behind, and the loudspeaker had nothing to play for 0.12 s
+# [speaker] Cannot say 'The boiler is in the kitchen.': ...        the voice failed on a sentence; the rest of the answer is said
+# [speaker] The voice broke off after 1.2 s of 'The boiler ...': ...   what there was of the sentence is played
+# [voice] The program ended (exit 1); it is started again for the next sentence. It wrote last: ...
+# [speaker] aplay failed (exit 1): ...                            with what aplay wrote about it
+# [speaker] aplay was still running 5 s after the sound should have ended; killed
+# [speaker] Dropped degenerate output: 'GGGGGGGGGGGG'
+```
+
+A sentence that is `made in` longer than it lasts is one the voice could not keep up with.
+
+**How it was tried, and what it is tested with.** `tests/aura/test_voice.py` runs `voice.py` against a stand-in for the program (a small server that gives sound in pieces, late, or not at all); `tests/aura/test_speaker.py` runs the speaker with a stand-in for the voice and the simulation's loudspeaker, which now begins to play as `aplay` does, when it has been given as much as its buffer holds or all there is; `tests/aura/test_in_words.py` holds the numbers. The simulation runs the real program. **The speaker's tests of timing fail on a Mac whose timers macOS has slowed** (a process started from an editor's agent while the user works in another window: `time.sleep(0.02)` took 0.09 s on 11 December; "The screen" has the same finding). They pass on the board (`~/tts-trial/venv/bin/python -m pytest tests/aura/test_speaker.py` in a copy of the repo there), and on a Mac that is not slowed.
+
+**Why Kyutai's program and not its Python package.** Measured on the Orin Nano on 11 December, with the app running beside it, over four sentences of 2 to 12 s, each program alone:
 
 | | For each second of speech | First sound ready after | Memory, in a process of its own |
 |---|---|---|---|
@@ -493,58 +586,14 @@ What is left between two sentences is the pause the first ends with (0.35 s afte
 | Kyutai's `pocket-tts` program 3.3.0 (Rust, no Python), as a server, 32-bit | 0.39 to 0.42 s | 0.13 to 0.19 s | 524 MB |
 | the same, 8-bit (`--quantize`) | 0.29 to 0.34 s | 0.14 to 0.35 s | 402 MB |
 
-With the Python package the first sound comes soon and the rest comes slower than it is played; more threads changed nothing with the 32-bit model. Kyutai's program is the file `pocket-tts-3.3.0-aarch64-unknown-linux-gnu.tar.gz` of the project's release v4.0.1 (8 MB, its checksum compared with the release's list). Started as `pocket-tts serve --default-voice <Olga's voice file> --quantize`, it keeps the model loaded and answers `POST /tts` on localhost with the sound as it is made, and every sentence stayed ahead of a loudspeaker that begins with the first sound. So the first sound of a sentence would come 0.3 to 1.9 s sooner than Piper's, which makes the whole sentence first. What it has left over, in 8-bit, with other programs keeping more of the board's six cores busy (the app at rest takes 1.7 of them): with two more busy, 0.52 to 0.56 s for a second of speech; with four more, 0.72 to 0.87 s, and the longest sentence fell 0.07 s behind the loudspeaker once. The board's processor ran at 1.34 GHz, the most the 25 W power mode allows. **Not tried: the app using it (see below), an answer being worked out by the LLM at the same moment, the GPU, another power mode, and the smaller English models the program also has** (`--language english_18m_2026-10`). The trial is in `~/tts-trial` on the board (1 GB, outside the repo and the app's environment); `tts-trial/play.sh 0` plays a sentence on the puck's loudspeaker as Piper says it and then as Pocket TTS does, at one loudness (`play.sh 0 pocket_rs_olga_a_q8` for what the program made on the board in 8-bit, `pocket_rs_olga_a_f32` in 32-bit, `pocket_olga_a` for what the Python package made on the Mac).
+With the Python package the first sound comes soon and the rest comes slower than it is played; more threads changed nothing with the 32-bit model. What the program has left over, in 8-bit, with other programs keeping more of the board's six cores busy (the app at rest takes 1.7 of them): with two more busy, 0.52 to 0.56 s for a second of speech; with four more, 0.72 to 0.87 s. The board's processor ran at 1.34 GHz, the most the 25 W power mode allows. **Not tried: the GPU, another power mode, and the smaller English models the program also has** (`--language english_18m_2026-10`). The trial is in `~/tts-trial` on the board (1 GB, outside the repo and the app's environment); `tts-trial/play.sh 0` plays a sentence on the puck's loudspeaker as Piper says it and then as Pocket TTS does, at one loudness.
 
-**Pocket TTS copies Olga's voice from a few seconds of her recordings, and gets numbers wrong.** Made on the Mac, with the model Kyutai gives only to a Hugging Face account that has accepted its terms (the user's), from three references of 13, 24 and 32 seconds, each several of her clips joined. Nobody's ears are in what follows; the user has the files and has not yet said how they sound.
+**How well the copy is Olga's voice**, by measurement only. Three copies were made on the Mac from references of 24, 32 and 13 seconds, each several of her clips joined; the app's is the first, the one the user heard.
 
-- **Whose voice it is**, by the speaker embedding the app's enrollment uses (resemblyzer; 1 is the same voice), against 200 of her recordings: 100 others of her recordings 0.86, the three copies 0.85 to 0.86, the Piper voice 0.77, Pocket TTS's own voice Alba 0.58, Kokoro's Heart 0.66. The measure hears the sound of a recording as well as the speaker, so it says the copies are hers, not how good they are.
-- **The words**, written down again by Whisper: "180 pounds" came out as "80 pounds" in all three copies and in two more sentences, and right when written "one hundred and eighty pounds". "4471902" lost a digit and "020 7946 0143" lost one. Pocket TTS's own voice read "180" right and got "2749" and "$1,250.75" wrong. Piper, given the same sentences through `spoken()`, read every number right. Kyutai's program on the board gets the same numbers wrong, in 32-bit and in 8-bit. Written in words, or digit by digit with spaces between ("4 4 7 1 9 0 2", which is how `spoken()` already writes telephone numbers and codes), every one came out right: "one hundred and eighty", "two seven four nine", "one thousand two hundred and fifty dollars and seventy-five cents", "the fourteenth of March twenty twenty-seven". So Pocket TTS needs quantities, amounts and years written out in words before it is given them, which `spoken()` does not do yet.
-- **What the program made on the board** is hers by the same measure, 0.80 to 0.84 in 32-bit and 0.81 to 0.84 in 8-bit, and Whisper wrote down the four sentences as they were given but for the 180 pounds. Whether 8-bit sounds worse than 32-bit is for a listener to say.
+- **Whose voice it is**, by the speaker embedding the app's enrollment uses (resemblyzer; 1 is the same voice), against 200 of her recordings: 100 others of her recordings 0.86, the three copies 0.85 to 0.86, the Piper voice 0.77, Pocket TTS's own voice Alba 0.58, Kokoro's Heart 0.66. What the program made on the board scored 0.80 to 0.84 in 32-bit and 0.81 to 0.84 in 8-bit. The measure hears the sound of a recording as well as the speaker, so it says the copies are hers, not how good they are.
+- **Whether 8-bit sounds worse than 32-bit** is for a listener to say. The user was given both as the board made them and said to go on with 8-bit.
 
-**The app does not use Pocket TTS; its voice is still Piper.** What using it would take: the speaker starting the program and asking it for each sentence, and playing the sound as it arrives (the loudness of a sentence is now set from the whole of it, which cannot be done to sound that is already playing); numbers in words; the program, the model's file and Olga's voice file on the install lists (the board fetched the model from `kyutai/pocket-tts-without-voice-cloning` on Hugging Face, which asks for no account, and a voice file made elsewhere works with it; copying a voice from a recording is what needs the account, and is done once, on a developer's machine); the licences (the model is CC BY 4.0, which asks for Kyutai to be named, and its terms forbid copying a voice without the speaker's consent); and the simulation, which can run the same program's macOS build.
-
-**Olga's recordings are 60 sentences.** `wavs/` (on a developer's machine only; git and the deploy leave it out, with its list `train.txt`) has 1,500 clips, 50 minutes, 22 kHz: 60 different sentences of 2 to 9 words, each said about 25 times ("Translate this sentence into French" 43 times); 250 of the clips have "Please," in front. If the Piper voice was trained on these, it has never heard a sentence as long as the ones it is given to say; whether it was is not written down anywhere in the repo.
-
-**Whether Aura is speaking** is one thing now: something has been asked for and has not been played to its end. `speaker.is_playing()`, `state.playing` and the two events all say that. `tts.started` goes on the bus when a sentence is asked for and nothing else is waiting, before Piper begins, so the listener has stopped listening before the first sound; `tts.finished` when the last sound has ended, or when she is stopped. `tts.sentence` goes on the bus as the sound of each sentence begins, with the sentence as the model wrote it (not as Piper is given it), for the new screen to show. An answer whose next sentence is asked for before the one before has ended is one `tts.started` and one `tts.finished`. Before, the listener was told she had finished after every sentence. `core/state.py` used to put `tts.finished` on the bus by itself once she had been speaking for 15 seconds, which is shorter than many answers; that is gone. What it was there for is done where it can be known: an `aplay` that is still running 5 s after its sound should have ended is killed (`APLAY_PATIENCE_S`), with a line in the log, so a sound card that has stopped taking sound does not leave her speaking and the listener deaf.
-
-**Stopping her** (`Speaker.interrupt()`: the mute button, a new question or "Stop." that arrives while she speaks, and the `bargein` event if it is switched on again) ends the sound, drops everything asked for until then, and leaves her ready for what is asked next. Measured by muting four seconds into an answer, six times each: before, the sentence went on for 0.8, 1.1 and 4.6 s in three of the six; now for 0.10 to 0.11 s in all six. A word or two that reaches the conversation while she speaks ("yeah", "ok") is not taken for a question and she goes on, with the sentence and with the rest of the reply; before, it cancelled the rest of the reply and she finished the sentence she was on.
-
-**What Piper is given** is the sentence with words in place of what Piper reads wrongly (`spoken()`, with the rules above it). Each row was read from the sounds Piper makes of the text (`PiperVoice.phonemize`), which is exact, and not by ear:
-
-| Written | Piper said | Piper is given |
-|---|---|---|
-| "Turn right." (also "okay", "all right" at the end) | "Turn." The old speaker took the last word for a filler and removed it | the sentence as written |
-| "Dr. Patel", "Ms. Arden" | "Doctor." and "Patel" as two sentences; "em ess Arden" | "Doctor Patel", "Miz Arden" (and Mister, Missus, Professor) |
-| "8 a.m. and" | "eight a", a pause, "m and" | "8 am and" |
-| "020 7946 0143" | "zero twenty, seven thousand nine hundred forty-six, zero one four three" | every digit, with a pause between the groups |
-| "HL-20-883154" | "H L twenty dash eight hundred eighty-three thousand one hundred fifty-four" | "H L", then every digit |
-| "$1,250.75", "£84.50" | "dollar one thousand two hundred fifty point seven five" | "1,250 dollars and 75 cents", "84 pounds and 50 pence" |
-| "5:00 pm", "9:00", "7:05" | "five zero zero pm", "seven zero five" | "5 pm", "9 o'clock", "7 oh 5" |
-
-A number is said digit by digit when it has seven digits or more and no comma or point (a telephone or account number), or when it follows capital letters and has three or more (a policy or membership number; not "M25" or "Q4-2025"). 38 of the 227 answers of the household set are given to Piper differently than before, most of them for a telephone number or a time on the hour.
-
-The household answers were also spoken by the new speaker and written down again by Whisper: of 217 facts in 211 answers, 195 were heard. The 22 that were not are 17 names Whisper spells another way ("Reyes" as "Rays"), "grey" written "gray" twice, two answers about the clock, and the membership number, before the rule for codes. **That shows nothing was lost; it does not show that the numbers are easier to follow.** On the 38 changed answers Whisper wrote down 22 of the 25 long numbers from the old speech and 24 from the new, which is no difference: it knows what a telephone number looks like.
-
-What is not done, or not known:
-
-- **Nobody has listened to any of it, and none of it has run on a board.** The pauses between the groups of a number, "Miz", and "7 oh 5" are choices made from the phonemes.
-- A code of four to six digits without letters ("The alarm code is 2749") is said as a quantity, "two thousand seven hundred forty-nine". It cannot be told from a year or an amount.
-- A date written with slashes is read with "slash", and "$3.5 million", "No. 7" and "St." are given to Piper as written.
-- When the LLM fails (`llm.error`, with `[llm_client] Generation error` in the log), nothing is said, and nothing listens to that event: the user hears no answer and is not told why.
-- The recorded prompts in `assets/` are played as they are, each by its own `aplay`.
-
-In the log:
-
-```bash
-ops/logs.sh unit aura4.service 300 | grep '\[speaker\]'
-# [speaker] Saying 2.8 s, made in 0.90 s, begun 0.91 s after it was asked for: "The capital of France is Paris."
-# [speaker] Cannot say 'The boiler is in the kitchen.': ...        the voice failed on a sentence; the rest of the answer is said
-# [speaker] aplay failed (exit 1): ...                            with what aplay wrote about it
-# [speaker] aplay was still running 5 s after the sound should have ended; killed
-# [speaker] Dropped degenerate output: 'GGGGGGGGGGGG'
-```
-
-A sentence that is `made in` longer than the one before it lasts is one the user waits for in silence.
+**Olga's recordings are 60 sentences.** `wavs/` (on a developer's machine only; git and the deploy leave it out, with its list `train.txt`) has 1,500 clips, 50 minutes, 22 kHz: 60 different sentences of 2 to 9 words, each said about 25 times ("Translate this sentence into French" 43 times); 250 of the clips have "Please," in front. If the Piper voice was trained on these, it had never heard a sentence as long as the ones it was given to say; whether it was is not written down anywhere in the repo.
 
 ### Wake word
 
@@ -602,7 +651,7 @@ Deleting the two files and restarting `aura4.service` makes a new certificate (a
 ## Configuration Files
 
 - `.env` — for API keys only. The app reads none at present and nothing loads the file, so it is not needed.
-- `data/app_settings.json` — Runtime settings (TTS engine, wake word on/off, the user's name)
+- `data/app_settings.json` — Runtime settings (wake word on/off, the user's name)
 - `data/upload_password.txt` — The upload page's password, on the board only
 - `data/upload_cert.pem`, `data/upload_key.pem` — The upload page's certificate and private key, on the board only
 

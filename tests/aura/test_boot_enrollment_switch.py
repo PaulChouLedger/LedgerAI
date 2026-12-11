@@ -85,7 +85,7 @@ class Boot:
             "llm.engine": types.SimpleNamespace(llm_engine=self.llm),
             "speech.speaker": types.SimpleNamespace(
                 warm_local_tts_background=lambda: None, _local_tts_ready=ready,
-                _get_piper=lambda: object(), _synth_to_file=lambda text, style, path: 1.0),
+                voice=types.SimpleNamespace(is_running=lambda: True), _synth_to_file=lambda text, style, path: 1.0),
             "speech.voicelines": types.SimpleNamespace(
                 random_voiceline=lambda category: (f"/x/{category}.wav", "Hi.", "warm"),
                 category_size=lambda category: 1),

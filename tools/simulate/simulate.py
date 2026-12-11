@@ -16,8 +16,9 @@ answer and the speech, with the time each took, and checks the answer against
 what the scenario expects.
 
 Real: every model (wake word, speech detector, Whisper, embedding model, LLM,
-Piper) at the board's versions, and all the app's code from reading the
-microphone to running `aplay`.
+the voice) at the board's versions, and all the app's code from reading the
+microphone to running `aplay`. The voice's program is the board's at the
+same version, built for this machine.
 
 Stood in for: the microphone (room.py), the loudspeaker (bin/aplay) and the
 user's voice (user.py). Whisper runs on the CPU. The
@@ -589,13 +590,14 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
     # says it.
     from core.bus import bus
     from speech import speaker as speaker_module
+    from speech.voice import voice
     from llm.engine import llm_engine
     from speech.whisper_engine import whisper_engine
     report["models"] = {}
     def load_voice() -> bool:
         speaker_module.warm_local_tts_background()
         speaker_module._local_tts_ready.wait()
-        return speaker_module._piper_voice is not None
+        return voice.is_running()
 
     for name, load in (("Whisper", whisper_engine.load), ("LLM", llm_engine.load), ("voice", load_voice)):
         began = time.time()

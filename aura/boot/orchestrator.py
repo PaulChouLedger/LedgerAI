@@ -474,7 +474,7 @@ class BootOrchestrator:
 
     def _play_boot_intro(self) -> None:
         """Speak the fixed intro line while the boot-progress screen is
-        visible. Waits up to 10 s for Piper to warm; if Piper isn't
+        visible. Waits up to 10 s for the voice to start; if it isn't
         ready by then we silently skip rather than block the rest of
         boot.
         """
@@ -484,7 +484,7 @@ class BootOrchestrator:
         while time.time() < deadline and not _local_tts_ready.is_set():
             time.sleep(0.2)
         if not _local_tts_ready.is_set():
-            print("[boot] Piper not ready in 10 s — skipping boot intro line")
+            print("[boot] The voice was not ready in 10 s — skipping boot intro line")
             return
 
         intro_text = (
@@ -730,7 +730,7 @@ class BootOrchestrator:
         )
 
     def _warmup_tts(self) -> None:
-        """Load Kokoro TTS and generate tour WAVs if missing.
+        """Wait for the voice and generate tour WAVs if missing.
 
         Runs on a background thread. Tour WAVs are permanent static assets —
         generated exactly once on first-ever boot, then reused forever.
@@ -738,11 +738,12 @@ class BootOrchestrator:
         try:
             import speech.speaker as _spk
 
-            memlog.delta("TTS warmup: before model load")
-            print("[boot] TTS warmup: loading Piper...")
-            _spk._get_piper()
-            print("[boot] TTS model loaded: Piper")
-            memlog.delta("TTS warmup: model loaded")
+            # The voice's program is being started (warm_local_tts_background,
+            # in _run); it is a process of its own, so its memory is not the app's.
+            _spk._local_tts_ready.wait()
+            if not _spk.voice.is_running():
+                raise RuntimeError("the voice did not start; the [speaker] line above says why")
+            print("[boot] TTS warmup: the voice is ready")
 
             # Tour WAVs are permanent static assets — generate ONCE, reuse forever
             if self.tour_wavs_ready():
@@ -831,7 +832,7 @@ class BootOrchestrator:
         self._start_music()
 
         # ── Boot intro line — plays DURING the progress screen ──────
-        # Synthesise the fixed intro the moment Piper is warm, then
+        # Synthesise the fixed intro the moment the voice is ready, then
         # duck the music and play it. This way the user hears Aura
         # introduce herself while the AURAVISION boot loader is still
         # visible (loading bar still climbing) instead of the line
@@ -1028,11 +1029,10 @@ class BootOrchestrator:
     # ------------------------------------------------------------------
 
     def _speak(self, text: str, style: str = "warm") -> None:
-        """Synthesize text with Piper and play it through the boot mic.
+        """Synthesize text with the voice and play it through the boot mic.
 
-        `style` controls Piper voice expressiveness — varies per
-        utterance via the conversation engine so Aura doesn't sound
-        monotone.
+        `style` is what the conversation engine gives each utterance; it
+        was for an earlier voice, and this one does nothing with it.
         """
         from speech.speaker import _synth_to_file
         tmp_wav = "/tmp/aura_boot_speak.wav"

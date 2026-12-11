@@ -72,13 +72,7 @@ MIC_GAIN         = 3.0    # digital gain on captured audio (XVF3800 AGC handles 
 # ---------------------------------------------------------------------------
 TTS_VOLUME   = 0.75   # ALSA volume (0.75 = 75%)
 TTS_GAIN     = 4.7    # digital gain applied to audio before playback
-
-# Piper TTS (VITS-based, ~63MB ONNX, <1s synthesis on CPU)
-PIPER_MODEL_PATH   = WORKSPACE_ROOT / "voices" / "aura_olga_29999.onnx"
-PIPER_SAMPLE_RATE  = 22050
-PIPER_LENGTH_SCALE = 1.20
-PIPER_NOISE_SCALE  = 0.85
-PIPER_NOISE_W      = 0.9
+# The voice itself (its program, its model, whose voice) is in speech/voice.py.
 
 # ---------------------------------------------------------------------------
 # Color schemes  (runtime-switchable watch face themes)

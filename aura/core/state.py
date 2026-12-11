@@ -6,8 +6,8 @@ coupling.  Settings are saved to data/app_settings.json automatically.
 
 Usage:
     from core.state import state
-    engine = state.tts_engine        # read
-    state.tts_engine = "piper"       # write  (auto-saves + emits "state.tts_engine")
+    name = state.active_user_name            # read
+    state.active_user_name = "Elena Marsh"   # write  (auto-saves + emits "state.active_user_name")
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ class _State:
     _FIELDS = {
         # field_name: default_value
         "wake_word_enabled":               True,
-        "tts_engine":                      "piper",
         "dock":                            None,       # None → use DEFAULT_DOCK
         # Boot / voice enrollment
         "active_user_id":                  None,
@@ -97,15 +96,6 @@ class _State:
     # ------------------------------------------------------------------
     # Typed properties  (IDE-friendly, validated)
     # ------------------------------------------------------------------
-
-    @property
-    def tts_engine(self) -> str:
-        return self.get("tts_engine", "piper")
-
-    @tts_engine.setter
-    def tts_engine(self, v: str) -> None:
-        if v in ("piper",):
-            self.set("tts_engine", v)
 
     @property
     def wake_word_enabled(self) -> bool:

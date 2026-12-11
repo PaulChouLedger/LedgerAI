@@ -39,7 +39,7 @@ def main() -> int:
 
     # 1. Load persisted settings
     state.load()
-    print(f"[aura] settings loaded  (tts={state.tts_engine})")
+    print("[aura] settings loaded")
     print(f"[aura] dock: {state.dock}")
 
     # 2. Qt application (create early so window can render during boot)
@@ -169,7 +169,7 @@ def main() -> int:
         else:
             # Orchestrator's pre-bake didn't land. Try the random voiceline
             # pool first (no LLM, no synth -- just pick a WAV) before
-            # falling back to live Piper synthesis.
+            # falling back to having the voice make it now.
             name = state.active_user_name or "friend"
             played = False
             if not is_first:

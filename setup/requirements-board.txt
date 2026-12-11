@@ -7,9 +7,11 @@
 #     Jetson index. PyPI's builds of these run on the CPU only.
 #   - torch comes from PyTorch's CPU index. PyPI's build brings several GB of
 #     CUDA libraries the Jetson cannot use.
-#   - faster-whisper and piper-tts are installed without their dependencies,
-#     because each asks for the CPU build of onnxruntime, which must not sit
-#     next to the Jetson one. Their other dependencies are below.
+#   - faster-whisper is installed without its dependencies, because it asks
+#     for the CPU build of onnxruntime, which must not sit next to the Jetson
+#     one. Its other dependencies are below.
+#   - The voice (Pocket TTS) is not a Python package: the install script
+#     puts Kyutai's program and its model in models/pocket-tts/.
 #   - PyQt5 comes from apt (python3-pyqt5).
 #
 # Versions are left to pip, which picks the newest release that supports the
@@ -46,6 +48,3 @@ huggingface-hub
 tokenizers
 av
 tqdm
-
-# Dependency of piper-tts (besides onnxruntime)
-pathvalidate

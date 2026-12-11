@@ -1,1 +1,1 @@
-# speech — microphone, wake word, Whisper and Piper (no Qt imports allowed)
+# speech — microphone, wake word, Whisper and the voice (no Qt imports allowed)

@@ -23,11 +23,13 @@ it does (tools/simulate/setup.sh, then simulate.py tools/simulate/example).
 import ast
 import hashlib
 import importlib
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import time
 import wave
 from pathlib import Path
@@ -221,8 +223,7 @@ def test_a_silence_between_two_sounds_is_as_long_as_the_wait_for_the_second(tmp_
 
 def test_speech_piped_in_is_kept_with_the_time_its_first_sound_arrived(tmp_path):
     samples = (tone(0.2, rate=22050) * 32767).astype(np.int16).tobytes()
-    process = aplay(tmp_path, "-D", "dev", "-f", "S16_LE", "-r", "22050", "-c", "1", "--buffer-size", "4096",
-                    stdin=subprocess.PIPE)
+    process = aplay(tmp_path, "-D", "dev", "-f", "S16_LE", "-r", "22050", "-c", "1", stdin=subprocess.PIPE)
     time.sleep(0.3)                                       # the app is still making the first clause
     sent = time.time()
     process.stdin.write(samples[:4000])
@@ -236,6 +237,40 @@ def test_speech_piped_in_is_kept_with_the_time_its_first_sound_arrived(tmp_path)
     assert about["file"] is None and about["rate"] == 22050
     assert sent <= about["started"] < sent + 0.1, "the sound starts when its first samples arrive"
     assert time.time() - sent >= 0.2
+
+
+def test_speech_begins_when_the_player_has_been_given_as_much_as_its_buffer_holds(tmp_path):
+    """aplay does not play the first samples it is given: it waits until its
+    buffer is full. Speech that is made while it is played begins that much later."""
+    samples = (tone(1.0, rate=24000) * 32767).astype(np.int16).tobytes()
+    process = aplay(tmp_path, "-D", "dev", "-f", "S16_LE", "-r", "24000", "-c", "1", "--buffer-size", "4096",
+                    stdin=subprocess.PIPE)
+    process.stdin.write(samples[:4000])                   # 2000 samples: under the 4096 of the buffer
+    process.stdin.flush()
+    time.sleep(0.4)
+    assert played(tmp_path) == [], "nothing has sounded yet"
+    filled = time.time()
+    process.stdin.write(samples[4000:])
+    process.stdin.close()
+    assert process.wait() == 0
+    [(about, pcm)] = played(tmp_path)
+    assert pcm == samples
+    assert filled <= about["started"] < filled + 0.1
+    assert 1.0 <= time.time() - filled < 1.2, "from then on it takes as long as the sound lasts"
+
+
+def test_a_sound_shorter_than_the_players_buffer_is_played_when_it_ends(tmp_path):
+    samples = (tone(0.1, rate=24000) * 32767).astype(np.int16).tobytes()
+    process = aplay(tmp_path, "-D", "dev", "-f", "S16_LE", "-r", "24000", "-c", "1", "--buffer-size", "4096",
+                    stdin=subprocess.PIPE)
+    process.stdin.write(samples)
+    process.stdin.flush()
+    time.sleep(0.3)
+    assert played(tmp_path) == []
+    process.stdin.close()
+    assert process.wait() == 0
+    [(about, pcm)] = played(tmp_path)
+    assert pcm == samples
 
 
 def test_speech_cut_off_by_killing_the_player_keeps_what_was_played(tmp_path):
@@ -794,7 +829,8 @@ REACHED_INTO = {
     "aura/speech/wake_word.py": ["WakeWord._score", "MODELS_DIR"],
     "aura/llm/engine.py": ["LLMEngine.load", "LLMEngine.load_search", "LLMEngine.find", "llm_engine"],
     "aura/llm/client.py": ["LLMClient.stream_chat"],
-    "aura/speech/speaker.py": ["warm_local_tts_background", "_local_tts_ready", "_piper_voice"],
+    "aura/speech/speaker.py": ["warm_local_tts_background", "_local_tts_ready"],
+    "aura/speech/voice.py": ["Voice.is_running", "voice"],
     "aura/rag/ingest.py": ["Ingest.sync", "Ingest.passages", "Ingest.unreadable"],
 }
 
@@ -904,7 +940,18 @@ def test_the_simulations_own_environment_is_not_committed_or_deployed():
 # --- setup.sh ---------------------------------------------------------------------
 
 MODEL_BYTES = {"LLM_MODEL": b"stand-in for the LLM file\n", "WAKE_WORD_MODEL": b"stand-in for the wake word model\n",
-               "OCR_DATA": b"stand-in for Tesseract's data\n"}
+               "OCR_DATA": b"stand-in for Tesseract's data\n", "VOICE_MODEL": b"stand-in for the voice's model\n",
+               "VOICE_TOKENIZER": b"stand-in for its tokenizer\n"}
+VOICE_PROGRAM_BYTES = b"#!/bin/sh\necho stand-in for the voice's program\n"
+# The machines the voice's program is published for, by what `uname -sm` says, and the setting with that build.
+VOICE_BUILDS = {"Darwin arm64": "VOICE_PROGRAM_BUILD_MAC_ARM", "Darwin x86_64": "VOICE_PROGRAM_BUILD_MAC_INTEL",
+                "Linux aarch64": "VOICE_PROGRAM_BUILD"}
+DOWNLOADS = len(MODEL_BYTES) + 1        # each model file, and the archive with the voice's program
+
+FAKE_UNAME = r"""#!/bin/sh
+# Stands in for uname: this machine is the one the test says.
+if [ "$1" = "-sm" ]; then echo "${SIM_MACHINE:-Darwin arm64}"; else exec /usr/bin/uname "$@"; fi
+"""
 
 FAKE_PYTHON = r"""#!/bin/sh
 # Stands in for python3.10 and for the environment's python: notes what it is asked to do.
@@ -953,8 +1000,21 @@ class Machine:
             script = re.sub(rf'^{name}_SHA256=".*"$', f'{name}_SHA256="{hashlib.sha256(content).hexdigest()}"',
                             script, flags=re.M)
             (self.files / Path(setting(f"{name}_URL")).name).write_bytes(content)
+        # The voice's program: an archive laid out like Kyutai's for each machine, the same stand-in program in each.
+        for build in VOICE_BUILDS.values():
+            folder = f"{setting('VOICE_PROGRAM_ARCHIVE')}-{setting(build).split(':')[0]}"
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+                for name, content, mode in ((setting("VOICE_PROGRAM_FILE"), VOICE_PROGRAM_BYTES, 0o755), ("LICENSE", b"MIT\n", 0o644)):
+                    info = tarfile.TarInfo(f"{folder}/{name}")
+                    info.size, info.mode = len(content), mode
+                    tar.addfile(info, io.BytesIO(content))
+            (self.files / f"{folder}.tar.gz").write_bytes(buffer.getvalue())
+            checksums = f"{hashlib.sha256(buffer.getvalue()).hexdigest()}:{hashlib.sha256(VOICE_PROGRAM_BYTES).hexdigest()}"
+            script = re.sub(rf'^{build}="([^:]+):.*"$', rf'{build}="\1:{checksums}"', script, flags=re.M)
         (self.root / "setup" / "install_board.sh").write_text(script)
-        for name, text in (("python3.10", FAKE_PYTHON), ("curl", FAKE_CURL)):
+        self.voice_dir = self.root / "models" / setting("VOICE_DIR_NAME")
+        for name, text in (("python3.10", FAKE_PYTHON), ("curl", FAKE_CURL), ("uname", FAKE_UNAME)):
             (bin_dir / name).write_text(text)
             (bin_dir / name).chmod(0o755)
         self.env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
@@ -997,7 +1057,8 @@ def test_setup_installs_the_boards_engines_at_the_boards_versions(machine):
 def test_setup_puts_the_boards_models_where_the_app_reads_them(machine):
     assert machine.run().returncode == 0
     for name, content in MODEL_BYTES.items():
-        assert (machine.root / "models" / setting(f"{name}_FILE")).read_bytes() == content
+        folder = machine.voice_dir if name.startswith("VOICE") else machine.root / "models"
+        assert (folder / setting(f"{name}_FILE")).read_bytes() == content
     downloads = " ".join(machine.calls("python -c"))
     for name in ("WHISPER_MODEL", "EMBEDDING_MODEL"):
         assert setting(name) in downloads
@@ -1006,9 +1067,9 @@ def test_setup_puts_the_boards_models_where_the_app_reads_them(machine):
 
 def test_setup_run_again_downloads_no_model_twice(machine):
     assert machine.run().returncode == 0
-    assert len(machine.calls("curl")) == len(MODEL_BYTES)
+    assert len(machine.calls("curl")) == DOWNLOADS
     assert machine.run().returncode == 0
-    assert len(machine.calls("curl")) == len(MODEL_BYTES)
+    assert len(machine.calls("curl")) == DOWNLOADS
     assert len(machine.calls("python -m venv")) == 1
 
 
@@ -1023,6 +1084,32 @@ def test_a_model_with_the_wrong_checksum_is_not_kept(machine):
     result = machine.run()
     assert result.returncode != 0 and "checksum" in result.stderr
     assert not (machine.root / "models" / setting("LLM_MODEL_FILE")).exists()
+
+
+@pytest.mark.parametrize("machine_is", sorted(VOICE_BUILDS))
+def test_setup_installs_the_voices_program_at_the_boards_version_built_for_this_machine(machine, machine_is):
+    """The board's own build does not run on a Mac. The release is the board's."""
+    result = machine.run(SIM_MACHINE=machine_is)
+    assert result.returncode == 0, result.stderr
+    program = machine.voice_dir / setting("VOICE_PROGRAM_FILE")
+    assert program.read_bytes() == VOICE_PROGRAM_BYTES and os.access(program, os.X_OK)
+    assert (machine.voice_dir / "LICENSE").read_text() == "MIT\n"
+    platform = setting(VOICE_BUILDS[machine_is]).split(":")[0]
+    [fetched] = [call for call in machine.calls("curl") if ".tar.gz" in call]
+    assert fetched.endswith(f"{setting('VOICE_PROGRAM_RELEASE')}/{setting('VOICE_PROGRAM_ARCHIVE')}-{platform}.tar.gz")
+
+
+def test_setup_says_so_on_a_machine_the_voices_program_is_not_published_for(machine):
+    result = machine.run(SIM_MACHINE="Linux riscv64")
+    assert result.returncode != 0 and "no build of the voice's program for this machine (Linux riscv64)" in result.stderr
+
+
+def test_a_voice_program_other_than_the_expected_one_is_not_kept(machine):
+    script = machine.root / "setup" / "install_board.sh"
+    script.write_text(re.sub(r'^(VOICE_PROGRAM_BUILD_MAC_ARM="[^:]+:[0-9a-f]+):.*"$', r'\1:' + "0" * 64 + '"', script.read_text(), flags=re.M))
+    result = machine.run()
+    assert result.returncode != 0 and "checksum of the program in" in result.stderr
+    assert not (machine.voice_dir / setting("VOICE_PROGRAM_FILE")).exists()
 
 
 def test_every_setting_setup_reads_is_in_the_install_script():

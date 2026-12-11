@@ -1,15 +1,17 @@
 """From a text to the loudspeaker (aura/speech/speaker.py).
 
 The speaker is run for real, its two threads included. The stand-ins are the
-voice (a tone as long as the text, made in a time the test chooses, in place
-of Piper) and the loudspeaker: the simulation's `aplay`, which takes as long
-as the sound lasts and keeps what it played and when.
+voice (a tone as long as the text, given piece by piece at a pace the test
+chooses, in place of the voice's program) and the loudspeaker: the
+simulation's `aplay`, which takes as long as the sound lasts and keeps what
+it played and when. tests/aura/test_voice.py has the voice's program.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import stat
 import sys
@@ -22,13 +24,15 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 STAND_INS = REPO / "tools" / "simulate" / "bin"
-RATE = 22050
+RATE = 24000
 CHARACTER_S = 0.02                  # the stand-in voice takes this long over each character
+PIECE_S = 0.08                      # and gives its sound in pieces this long, as the voice's program does
+VOICE_AT = 0.1                      # how loud the stand-in voice is: its tone goes this high, of full scale
 
 
-def tone(text: str) -> np.ndarray:
+def tone(text: str, at: float = VOICE_AT) -> np.ndarray:
     t = np.arange(int(RATE * CHARACTER_S * len(text))) / RATE
-    return (0.1 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    return (at * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
 
 
 class App:
@@ -36,9 +40,15 @@ class App:
 
     def __init__(self, module, folder: Path):
         self.module, self.folder = module, folder
-        self.making_s = 0.0                             # how long the voice takes to make a sentence
+        self.making_s = 0.0                             # how long the voice takes before the first piece of a sentence
+        self.pace = 0.0                                 # and over each second of its sound after that
+        self.voice_at = VOICE_AT                        # how loud the voice is
+        self.quiet_before_s = 0.0                       # the quiet the voice begins a sentence with
         self.fails_on = None                            # a text the voice cannot make
+        self.breaks_off_after_s = None                  # the voice gives this much of a sentence and fails
+        self.stops_for = {}                             # {seconds of sound: seconds}: having given so much, it gives nothing for so long
         self.made: list[str] = []
+        self.given_up: list[str] = []                   # texts the voice was told to make no more of
         self.events: list[tuple[float, str]] = []
         self.levels: list[float] = []
         self.levels_at: list[float] = []
@@ -53,13 +63,27 @@ class App:
         self.speaker = module.Speaker()
         self.speaker.start()
 
-    def voice(self, text: str) -> list[np.ndarray]:
-        """A tone for each sentence of the text, as Piper gives a sound for each."""
+    def start(self) -> None:
+        """Stands in for starting the voice's program."""
+
+    def sound_of(self, text: str):
+        """Stands in for the voice: a tone as long as the text, piece by piece."""
         self.made.append(text)
         time.sleep(self.making_s)
         if text == self.fails_on:
             raise RuntimeError("the voice model is gone")
-        return [tone(sentence) for sentence in re.split(r"(?<=[.!?])\s+", text)]
+        sound = np.concatenate([np.zeros(int(RATE * self.quiet_before_s), dtype=np.float32), tone(text, self.voice_at)])
+        piece = int(RATE * PIECE_S)
+        try:
+            for at in range(0, sound.size, piece):
+                if self.breaks_off_after_s is not None and at >= RATE * self.breaks_off_after_s:
+                    raise RuntimeError("the voice's program has ended")
+                time.sleep(self.pace * PIECE_S + sum(wait for after, wait in self.stops_for.items()
+                                                     if at <= RATE * after < at + piece))
+                yield sound[at:at + piece]
+        except GeneratorExit:
+            self.given_up.append(text)
+            raise
 
     def sounds(self) -> list[dict]:
         """What the loudspeaker played, in order: when each sound began, how
@@ -89,10 +113,9 @@ class App:
 
 
 def seconds_of(sentence: str, module) -> float:
-    """How long the sound of a sentence is: the voice's tone, the pause
-    after its last mark, and the silence the speaker ends it with."""
-    return (int(RATE * CHARACTER_S * len(sentence)) + int(RATE * module._PAUSE_AFTER[sentence[-1]])
-            + int(RATE * module.END_SILENCE_S)) / RATE
+    """How long the sound of a sentence is: the voice's tone and the
+    silence the speaker ends it with."""
+    return (int(RATE * CHARACTER_S * len(sentence)) + int(RATE * module.END_SILENCE_S)) / RATE
 
 
 @pytest.fixture
@@ -107,7 +130,7 @@ def app(monkeypatch, tmp_path):
     from speech import speaker as module
     monkeypatch.setattr(module, "_diag_said", lambda *_args: None)         # it writes to /tmp
     app = App(module, played)
-    monkeypatch.setattr(module, "_piper_sentences", app.voice)
+    monkeypatch.setattr(module, "voice", app)
     yield app
     threads = list(app.speaker._threads)
     app.speaker.stop()
@@ -169,6 +192,11 @@ def played_samples(app) -> np.ndarray:
     return np.frombuffer(sound.read_bytes(), dtype=np.int16) / 32767
 
 
+def loudness_of(samples: np.ndarray) -> float:
+    """Of a tone: its level where it has faded in."""
+    return float(np.sqrt(np.mean(samples[int(RATE * 0.05):] ** 2)))
+
+
 def test_the_voice_is_given_a_sentence_whole_and_what_follows_it_is_silence(app):
     """Given a sentence in pieces, cut at its commas, the voice began again
     at each; and the pauses were noise, heard as a hiss after every phrase."""
@@ -177,38 +205,168 @@ def test_the_voice_is_given_a_sentence_whole_and_what_follows_it_is_silence(app)
     app.wait()
     assert app.made == [sentence]
     samples, said = played_samples(app), tone(sentence).size
-    pause = int(RATE * app.module._PAUSE_AFTER["?"]) + int(RATE * app.module.END_SILENCE_S)
-    assert samples.size == said + pause
+    assert samples.size == said + int(RATE * app.module.END_SILENCE_S)
     assert samples[:said].any() and not samples[said:].any()
 
 
-def test_text_of_several_sentences_has_a_pause_after_each(app):
-    app.speaker.enqueue("It is ready. Shall I read it to you?")
+# --- The sound is played as the voice makes it -----------------------------------------
+
+SOME_SECONDS = "This sentence takes the voice a good while to make, all of four seconds, as the long ones do on the board."
+
+
+def test_a_sentence_begins_to_sound_while_the_rest_of_it_is_still_being_made(app):
+    """Made whole first, a sentence of four seconds that takes two to make
+    would begin two seconds after it was asked for."""
+    app.pace = 0.5
+    asked = time.time()
+    app.speaker.enqueue(SOME_SECONDS)
     app.wait()
-    first, second = tone("It is ready.").size, tone("Shall I read it to you?").size
-    between, after = (int(RATE * app.module._PAUSE_AFTER[mark]) for mark in ".?")
-    samples = played_samples(app)
-    assert samples.size == first + between + second + after + int(RATE * app.module.END_SILENCE_S)
-    assert not samples[first:first + between].any() and samples[first + between:first + between + second].any()
+    [sound] = app.sounds()
+    assert sound["started"] - asked < 0.5, "the sound waited for the whole sentence"
+    assert sound["seconds"] == seconds_of(SOME_SECONDS, app.module), "and all of it was played"
+    assert time.time() - asked < sound["seconds"] + 1.0
 
 
-def test_the_speech_is_brought_to_the_loudness_speech_is_given(app):
-    """tests/aura/test_speaker_level.py has what happens to its loudest moments."""
+def test_a_sentence_whose_sound_comes_in_lumps_is_played_without_a_break(app, capsys):
+    """The voice's program gives a little sound, nothing for half a second,
+    and then a second or two at once. Played from the first lump, the
+    loudspeaker would run out before the second came."""
+    app.stops_for = {0.24: 0.5, 1.2: 0.6}
+    asked = time.time()
+    app.speaker.enqueue(SOME_SECONDS)
+    app.wait()
+    [sound] = app.sounds()
+    took = time.time() - sound["started"]
+    assert 0.4 < sound["started"] - asked < 0.8, "it waits for the lead, and no longer"
+    assert sound["seconds"] == seconds_of(SOME_SECONDS, app.module)
+    assert took < sound["seconds"] + 0.15, f"the loudspeaker waited for sound: {took - sound['seconds']:.2f} s"
+    assert "fell behind" not in capsys.readouterr().out
+
+
+def test_a_sentence_that_comes_all_at_once_does_not_wait(app):
+    asked = time.time()
+    app.speaker.enqueue(SOME_SECONDS)                   # pace 0: the voice gives it as fast as it can be read
+    app.wait()
+    [sound] = app.sounds()
+    assert sound["started"] - asked < 0.3
+
+
+def test_she_can_be_stopped_while_a_sentence_waits_for_its_lead(app):
+    app.stops_for = {0.08: 5.0}
+    app.speaker.enqueue(SOME_SECONDS)
+    time.sleep(0.3)
+    app.speaker.interrupt()
+    time.sleep(0.3)
+    assert not app.speaker.is_playing() and app.sounds() == []
+    app.stops_for = {}
+    app.speaker.enqueue("And she says what is asked next.")
+    app.wait()
+    assert len(app.sounds()) == 1
+
+
+def test_the_sound_played_piece_by_piece_is_the_sound_of_the_whole(app):
+    sentence = "Every piece of it follows the one before with nothing left out and nothing said twice."
+    app.voice_at = 0.3                          # loud enough for its loudest moments to be held
+    app.pace = 0.2
+    app.speaker.enqueue(sentence)
+    app.wait()
+    gain = app.module._TARGET_RMS / app.module.VOICE_LEVEL * app.module.TTS_GAIN
+    whole = app.module._hold_the_peaks(tone(sentence, 0.3) * gain)
+    fade = int(RATE * 0.03)
+    assert float(np.abs(tone(sentence, 0.3) * gain).max()) > 1.0 and float(np.abs(played_samples(app)).max()) <= app.module._PEAK + 1e-3
+    assert np.allclose(played_samples(app)[fade:whole.size], whole[fade:], atol=2e-4)
+
+
+def test_the_quiet_the_voice_begins_a_sentence_with_is_not_played(app):
+    """The voice's program begins every sentence with 0.3 to 0.9 s of quiet:
+    played, it would be that much more wait before the first word."""
+    app.quiet_before_s = 0.5
+    for sentence in ("A sentence that the voice begins late, as it does every one.", "Yes."):
+        app.speaker.enqueue(sentence)
+    app.wait()
+    for sound, sentence in zip(sorted(app.folder.glob("*.pcm")), app.made):
+        samples = np.frombuffer(sound.read_bytes(), dtype=np.int16) / 32767
+        lead = samples.size - tone(sentence).size - int(RATE * app.module.END_SILENCE_S)
+        assert 0 <= lead <= app.module._LEAD_IN, f"{lead / RATE:.2f} s of quiet before the voice"
+        assert np.abs(samples[lead + int(RATE * 0.02):lead + int(RATE * 0.1)]).max() > 0.1, "the voice's first sound is there"
+
+
+def test_a_voice_slower_than_the_loudspeaker_is_in_the_log(app, capsys):
+    app.pace = 1.6
+    app.speaker.enqueue("This one the voice makes more slowly than it is played, and it goes on for a good while after the loudspeaker has caught up with it.")
+    app.wait()
+    [line] = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[speaker] Said")]
+    assert "the voice fell behind, and the loudspeaker had nothing to play for" in line
+    assert float(re.search(r"play for (\d+\.\d+) s", line).group(1)) > 0.3
+
+
+def test_a_voice_that_keeps_ahead_of_the_loudspeaker_is_not_said_to_fall_behind(app, capsys):
+    app.pace = 0.25
+    app.speaker.enqueue("This one the voice makes four times as fast as it is played.")
+    app.wait()
+    [line] = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[speaker] Said")]
+    assert "fell behind" not in line
+
+
+def test_when_the_voice_breaks_off_what_it_made_is_played_and_the_rest_is_said(app, capsys):
+    app.breaks_off_after_s = 0.4
+    app.speaker.enqueue("The voice gives the beginning of this one and then no more of it.")
+    app.wait()
+    app.breaks_off_after_s = None
+    app.speaker.enqueue("And this one whole, a good while after.")
+    app.wait()
+    first, second = app.sounds()
+    assert 0.3 < first["seconds"] < 0.5 and second["seconds"] == seconds_of("And this one whole, a good while after.", app.module)
+    assert app.names() == ["tts.started", "tts.finished"] * 2
+    assert "[speaker] The voice broke off after 0.4 s of 'The voice gives the beginning" in capsys.readouterr().out
+
+
+def test_the_voice_is_told_to_make_no_more_of_a_sentence_she_was_stopped_in(app):
+    app.pace = 1.0
+    app.speaker.enqueue(SOME_SECONDS)
+    app.wait_for_sound()
+    time.sleep(0.3)
+    app.speaker.interrupt()
+    time.sleep(0.4)
+    assert app.given_up == [SOME_SECONDS]
+
+
+# --- How loud ---------------------------------------------------------------------------
+
+def test_a_sentence_is_played_at_the_voices_level_times_what_speech_is_given(app):
+    """Its loudness cannot be set from the whole of it: it is playing before
+    the whole has been made. The voice says its sentences at one level
+    (VOICE_LEVEL), which is brought to the loudness speech is given.
+    tests/aura/test_speaker_level.py has what happens to the loudest moments."""
     sentence = "A sentence to be heard across the room."
     app.speaker.enqueue(sentence)
     app.wait()
     samples, said = played_samples(app), tone(sentence).size
-    loudness = float(np.sqrt(np.mean(samples[:said] ** 2)))
-    assert loudness == pytest.approx(app.module._TARGET_RMS * app.module.TTS_GAIN, rel=0.01)
+    gain = app.module._TARGET_RMS / app.module.VOICE_LEVEL * app.module.TTS_GAIN
+    assert loudness_of(samples[:said]) == pytest.approx(VOICE_AT / np.sqrt(2) * gain, rel=0.01)
 
 
-def test_a_short_sentence_is_as_loud_as_a_long_one(app):
+@pytest.mark.parametrize("voice_at", [0.02, 0.1, 0.4])
+def test_a_word_or_two_is_brought_to_the_loudness_speech_is_given_however_the_voice_said_it(app, voice_at):
+    """The voice says "Okay." far more quietly than a sentence, and "Hello!"
+    far louder. A text that short is made whole, which takes a moment, and
+    its loudness set from the whole of it."""
+    app.voice_at = voice_at
+    app.speaker.enqueue("Yes, of course.")
+    app.wait()
+    # (within a twentieth: the tone is so short that its fading in counts)
+    assert loudness_of(played_samples(app)[:tone("Yes, of course.").size]) == pytest.approx(app.module._TARGET_RMS * app.module.TTS_GAIN, rel=0.05)
+
+
+def test_the_quiet_around_a_word_does_not_make_it_louder(app):
     """The loudness is set from the speech alone, not from the speech and
-    the silence it ends with, which is most of a short sentence's sound."""
+    the quiet around it, which is most of a short text's sound."""
+    app.quiet_before_s = 0.5
     app.speaker.enqueue("Yes.")
     app.wait()
-    loudness = float(np.sqrt(np.mean(played_samples(app)[:tone("Yes.").size] ** 2)))
-    assert loudness == pytest.approx(app.module._TARGET_RMS * app.module.TTS_GAIN, rel=0.02)
+    samples = played_samples(app)
+    voiced = samples[np.abs(samples) > 0.01]
+    assert float(np.sqrt(np.mean(voiced ** 2))) == pytest.approx(app.module._TARGET_RMS * app.module.TTS_GAIN, rel=0.1)
 
 
 def test_a_recording_is_played_from_its_file_in_its_turn(app, tmp_path):
@@ -275,8 +433,10 @@ def test_the_log_has_what_is_needed_to_time_a_sentence(app, capsys):
     app.making_s = 0.2
     app.speaker.enqueue("The capital of France is Paris.")
     app.wait()
-    [line] = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[speaker] Saying")]
-    assert ' s, made in 0.2' in line and ' s after it was asked for: "The capital of France is Paris."' in line
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[speaker] Sa")]
+    assert len(lines) == 2
+    assert re.fullmatch(r'\[speaker\] Saying "The capital of France is Paris\.", begun 0\.[2-4]\d s after it was asked for', lines[0]), lines[0]
+    assert re.fullmatch(r"\[speaker\] Said 0\.8 s, made in 0\.2\d s", lines[1]), lines[1]
 
 
 def test_the_screen_is_told_how_loud_the_sound_is_as_it_plays(app, tmp_path):
@@ -294,7 +454,7 @@ LONG = "This sentence goes on for some time, so that it can be stopped while it 
 
 
 def test_the_screen_is_told_each_sentence_as_its_sound_begins_and_as_it_is_written(app, tmp_path):
-    """What the voice is given is not what was written: "020 7946 0143" is given digit by digit. The screen
+    """What the voice is given is not what was written: "020 7946 0143" is given digit by digit, in words. The screen
     shows the sentence as the model wrote it, without the marks that are not read out."""
     app.making_s = 0.3
     app.speaker.enqueue("Ring **Dr. Patel** on 020 7946 0143.")
@@ -302,7 +462,7 @@ def test_the_screen_is_told_each_sentence_as_its_sound_begins_and_as_it_is_writt
     app.speaker.enqueue("It is  open\nuntil 5:00 pm")
     app.wait()
     assert [text for _, text in app.sentences] == ["Ring Dr. Patel on 020 7946 0143.", "It is open until 5:00 pm"]
-    assert app.made[0].startswith("Ring Doctor Patel on 0 2 0"), "the voice was given other words"
+    assert app.made[0].startswith("Ring Doctor Patel on zero two zero"), "the voice was given other words"
     first, chime, second = app.sounds()
     for (told, _), sound in zip(app.sentences, (first, second)):
         assert abs(told - sound["started"]) < 0.25, "told when the sound begins, not when it was asked for or made"
@@ -455,55 +615,116 @@ def test_no_program_called_aplay_is_in_the_log_and_she_is_not_left_speaking(app,
 
 @pytest.mark.parametrize("written, given", [
     # What it lost before: the last word of a sentence, when it was one of these.
-    ("Turn right.", "Turn right."),
-    ("That is all right.", "That is all right."),
-    ("It is okay.", "It is okay."),
+    ('Turn right.', 'Turn right.'),
+    ('That is all right.', 'That is all right.'),
+    ('It is okay.', 'It is okay.'),
     # It ends as a sentence.
-    ("Yes", "Yes."),
-    ("Is it?", "Is it?"),
+    ('Yes', 'Yes.'),
+    ('Is it?', 'Is it?'),
     ('She said: "call me after five."', 'She said: "call me after five."'),
     # Marks that are not read out.
-    ("The password is **sunflower-42**.", "The password is sunflower-42."),
-    ("# Boiler\nIt is *off* <pause> now", "Boiler It is off now."),
-    ("## The *boiler* is in room #4", "The boiler is in room #4."),
+    ('The password is **sunflower-42**.', 'The password is sunflower-forty-two.'),
+    ('# Boiler\nIt is *off* <pause> now', 'Boiler It is off now.'),
+    ('## The *boiler* is in room #4', 'The boiler is in room number four.'),
     # Titles and abbreviations: no full stop is left inside the sentence.
-    ("Dr. Patel's surgery opens at 8 a.m. and closes at 6 p.m.", "Doctor Patel's surgery opens at 8 am and closes at 6 pm."),
-    ("Ring Mr. Okafor, Mrs. Marsh or Ms. Arden.", "Ring Mister Okafor, Missus Marsh or Miz Arden."),
-    ("Prof. Lee vs. the council, e.g. on parking, i.e. the permits.", "Professor Lee versus the council, for example on parking, that is the permits."),
-    ("At 7:30 P.M. on 3 March.", "At 7:30 pm on 3 March."),
-    ("It closes at 6 p.m. The surgery is on Mill Lane.", "It closes at 6 pm. The surgery is on Mill Lane."),
-    # Times.
-    ("The lesson is from 5:00 pm to 5:30 pm.", "The lesson is from 5 pm to 5:30 pm."),
-    ("It opens at 9:00 and the bus is at 7:05.", "It opens at 9 o'clock and the bus is at 7 oh 5."),
-    ("The film lasts 1:00:30.", "The film lasts 1:00:30."),
-    ("It is 21°C, or 70 °F.", "It is 21 degrees Celsius, or 70 degrees Fahrenheit."),
+    ("Dr. Patel's surgery opens at 8 a.m. and closes at 6 p.m.", "Doctor Patel's surgery opens at eight am and closes at six pm."),
+    ('Ring Mr. Okafor, Mrs. Marsh or Ms. Arden.', 'Ring Mister Okafor, Missus Marsh or Miz Arden.'),
+    ('Prof. Lee vs. the council, e.g. on parking, i.e. the permits.',
+     'Professor Lee versus the council, for example on parking, that is the permits.'),
+    ('At 7:30 P.M. on 3 March.', 'At seven thirty pm on the third of March.'),
+    ('It closes at 6 p.m. The surgery is on Mill Lane.', 'It closes at six pm. The surgery is on Mill Lane.'),
+    # Times, and how long.
+    ('The lesson is from 5:00 pm to 5:30 pm.', 'The lesson is from five pm to five thirty pm.'),
+    ('It opens at 9:00 and the bus is at 7:05.', "It opens at nine o'clock and the bus is at seven oh five."),
+    ('Between 9:15 and 10:33, or at 06:45.', 'Between nine fifteen and ten thirty-three, or at six forty-five.'),
+    ('The film lasts 1:00:30.', 'The film lasts one hour and thirty seconds.'),
+    # Measures.
+    ('It is 21°C, or 70 °F, and -5 at night.', 'It is twenty-one degrees Celsius, or seventy degrees Fahrenheit, and minus five at night.'),
+    ('The sofa is 2 m wide, 1 m deep and weighs 45 kg.', 'The sofa is two meters wide, one meter deep and weighs forty-five kilograms.'),
+    ('The reading was 12,345.67 kWh, at 70 mph, 50% up.',
+     'The reading was twelve thousand three hundred and forty-five point six seven kilowatt hours, at seventy miles an hour, fifty percent up.'),
     # Money.
-    ("It costs $1,250.75 a year.", "It costs 1,250 dollars and 75 cents a year."),
-    ("It is $84.50.", "It is 84 dollars and 50 cents."),
-    ("That is $1, or £1.01, or €2,000.", "That is 1 dollar, or 1 pound and 1 penny, or 2,000 euros."),
-    ("You paid £84.00.", "You paid 84 pounds."),
-    ("A $3.5 million house, $2 million down.", "A $3.5 million house, $2 million down."),
+    ('It costs $1,250.75 a year.', 'It costs one thousand two hundred and fifty dollars and seventy-five cents a year.'),
+    ('It is $84.50.', 'It is eighty-four dollars and fifty cents.'),
+    ('That is $1, or £1.01, or €2,000.', 'That is one dollar, or one pound and one penny, or two thousand euros.'),
+    ('You paid £84.00.', 'You paid eighty-four pounds.'),
+    ('A house for $3.5 million, $2 million down.', 'A house for three point five million dollars, two million dollars down.'),
+    ('The house cost £3.5m, the car $25k.', 'The house cost three point five million pounds, the car twenty-five thousand dollars.'),
+    ('The bill is $1250000.', 'The bill is one million two hundred and fifty thousand dollars.'),
     # Numbers to dial or to copy down are said digit by digit.
-    ("Ring 020 7946 0143.", "Ring 0 2 0, 7 9 4 6, 0 1 4 3."),
-    ("Call 555-0142 or +44 20 7946 0143.", "Call 5 5 5, 0 1 4 2 or plus 4 4, 2 0, 7 9 4 6, 0 1 4 3."),
-    ("The account is 4471902, the meter G4 802213, the part 5550142-B.", "The account is 4 4 7 1 9 0 2, the meter G4, 8 0 2 2 1 3, the part 5 5 5 0 1 4 2-B."),
+    ('Ring 020 7946 0143.', 'Ring zero two zero, seven nine four six, zero one four three.'),
+    ('Call 555-0142 or +44 20 7946 0143.',
+     'Call five five five, zero one four two or plus four four, two zero, seven nine four six, zero one four three.'),
+    ('The account is 4471902, the meter G4 802213, the part 5550142-B.',
+     'The account is four four seven one nine zero two, the meter G four, eight zero two two one three, the part five five five zero one four two-B.'),
     # A code: its letters and its digits one by one.
-    ("Membership RA-22017, flight TP1351.", "Membership R A, 2 2 0 1 7, flight T P, 1 3 5 1."),
-    ("The policies are HL-20-883154, NG-4471-0098 and HH-4471-K.",
-     "The policies are H L, 2 0, 8 8 3 1 5 4, N G, 4 4 7 1, 0 0 9 8 and H H, 4 4 7 1, K."),
-    ("Room B101.", "Room B, 1 0 1."),
-    ("Fault code F2 on the M25 near junction 15, in Q4-2025, with COVID-19.",
-     "Fault code F2 on the M25 near junction 15, in Q4-2025, with COVID-19."),
-    ("An iPhone15, Year-2025 and ABCDEFG-123.", "An iPhone15, Year-2025 and ABCDEFG-123."),
-    # Quantities, years, dates and times are left to the voice.
-    ("In 2026 it had done 262,400 miles and cost 12,000.50.", "In 2026 it had done 262,400 miles and cost 12,000.50."),
-    ("The code is 2749 and the room 101.", "The code is 2749 and the room 101."),
-    ("The 2024-2025 year began on 2025-09-01, or 01/09/2025.", "The 2024-2025 year began on 2025-09-01, or 01/09/2025."),
-    ("Pi is 3.14159265, the reading 1234567.5 and the bill $1250000.", "Pi is 3.14159265, the reading 1234567.5 and the bill 1250000 dollars."),
-    ("Between 9:15 and 10:33 on 14 2026.", "Between 9:15 and 10:33 on 14 2026."),
+    ('Membership RA-22017, flight TP1351.', 'Membership R A, two two zero one seven, flight T P, one three five one.'),
+    ('The policies are HL-20-883154, NG-4471-0098 and HH-4471-K.',
+     'The policies are H L, two zero, eight eight three one five four, N G, four four seven one, zero zero nine eight and H H, four four seven one, K.'),
+    ('Room B101.', 'Room B, one zero one.'),
+    ('Fault code F2 on the M25 near junction 15, in Q4-2025, with COVID-19.',
+     'Fault code F two on the M twenty-five near junction fifteen, in Q four-twenty twenty-five, with COVID-nineteen.'),
+    ('An iPhone15, Year-2025 and ABCDEFG-123.', 'An iPhone fifteen, Year-twenty twenty-five and ABCDEFG-one hundred and twenty-three.'),
+    ('The alarm code is 2749.', 'The alarm code is two seven four nine.'),
+    ('The PIN is 0042, the door code: 918273.', 'The PIN is zero zero four two, the door code: nine one eight two seven three.'),
+    ('The code is 2749 and the room 101.', 'The code is two seven four nine and the room one hundred and one.'),
+    ('The postcode is SW1A 1AA, or M1 4BT.', 'The postcode is S W one A, one A A, or M one, four B T.'),
+    # Quantities, places in a row, and parts.
+    ('In 2026 it had done 262,400 miles and cost 12,000.50.',
+     'In twenty twenty-six it had done two hundred and sixty-two thousand four hundred miles and cost twelve thousand point five zero.'),
+    ('It weighs 180 pounds and cost 1500 pounds.', 'It weighs one hundred and eighty pounds and cost one thousand five hundred pounds.'),
+    ('Pi is 3.14159265, the reading 1234567.5.',
+     'Pi is three point one four one five nine two six five, the reading one million two hundred and thirty-four thousand five hundred and sixty-seven point five.'),
+    ('The 3rd time, on the 21st floor, 1/2 a mile on, with 3/4 of it, in version 3.5.1.',
+     'The third time, on the twenty-first floor, half a mile on, with three quarters of it, in version three point five point one.'),
+    ('Ages 10-12, pages 3 - 5.', 'Ages ten to twelve, pages three to five.'),
+    # Years and dates.
+    ('Built in 1905, sold in 1999, again in 2005 and in 2027, in the 1990s.',
+     'Built in nineteen oh five, sold in nineteen ninety-nine, again in two thousand and five and in twenty twenty-seven, in the nineteen nineties.'),
+    ('The 2024-2025 year began on 2025-09-01.',
+     'The twenty twenty-four to twenty twenty-five year began on the first of September twenty twenty-five.'),
+    ('On 14 March 2027, the 3rd of May, or March 14.', 'On the fourteenth of March twenty twenty-seven, the third of May, or March fourteenth.'),
+    ('Her birthday is on 14/03/2027, or 01/09/25.', 'Her birthday is on fourteen, three, twenty twenty-seven, or one, nine, twenty-five.'),
 ])
 def test_the_text_as_the_voice_is_given_it(app, written, given):
     assert app.module.spoken(written) == given
+
+
+# The voice loses its way in a stretch of some 90 of its tokens with no comma
+# in it (measured: words lost and said twice, then sounds that are not words).
+
+@pytest.mark.parametrize("written, given", [
+    # Before a word a speaker would take a breath at, as near the middle as there is one.
+    ("You are summoned to serve as a juror at Fairhaven Crown Court on Monday 9 November 2026 at 9:15 AM.",
+     "You are summoned to serve as a juror at Fairhaven Crown Court, on Monday the ninth of November twenty twenty-six at nine fifteen AM."),
+    ("The car insurance policy only covers named driver Elena Marsh and does not allow any driver under 25 to be added to the policy.",
+     "The car insurance policy only covers named driver Elena Marsh, and does not allow any driver under twenty-five to be added to the policy."),
+    # Not after "is": "the meeting is, on Thursday".
+    ("The next residents' association meeting is on Thursday 11 June 2026 at 7:30 PM at Priya Nair's house.",
+     "The next residents' association meeting is on Thursday the eleventh of June twenty twenty-six, at seven thirty PM at Priya Nair's house."),
+    # One that has a comma where it is needed is left as it was written.
+    ("A day trip to Sintra is booked for Monday 15 June, and dinner at Mesa de Lume is planned for Wednesday 17 June at 8 in the evening.",
+     "A day trip to Sintra is booked for Monday the fifteenth of June, and dinner at Mesa de Lume is planned for Wednesday the seventeenth of June at eight in the evening."),
+])
+def test_a_long_stretch_without_a_comma_is_given_one(app, written, given):
+    assert app.module.spoken(written) == given
+
+
+def test_no_stretch_the_voice_is_given_is_too_long_to_say_in_one_go(app):
+    words = ("the boiler and a letter at noon which nobody on the road until then was sure of because it rained "
+             "for days with no end in sight so we waited by the door").split()
+    chosen = random.Random(7)
+    for _ in range(300):
+        text = " ".join(chosen.choice(words) for _ in range(chosen.randint(5, 120))).capitalize() + "."
+        given = app.module.spoken(text)
+        assert all(len(stretch) <= app.module.BREATH_CHARS for stretch in re.split(r"(?<=[,;:.!?])", given)), given
+        assert given.replace(",", "") == text, "nothing but commas was added"
+        if len(text) <= app.module.BREATH_CHARS:
+            assert given == text
+
+
+def test_a_word_too_long_to_say_in_one_go_is_given_as_it_is(app):
+    assert app.module.spoken("A" + "a" * 300 + " it said.") == "A" + "a" * 300 + " it said."
 
 
 def test_the_boots_lines_are_written_to_a_file_as_they_would_be_said(app, tmp_path):
@@ -513,21 +734,25 @@ def test_the_boots_lines_are_written_to_a_file_as_they_would_be_said(app, tmp_pa
         assert (file.getframerate(), file.getnchannels(), file.getsampwidth()) == (RATE, 1, 2)
         samples = np.frombuffer(file.readframes(file.getnframes()), dtype=np.int16) / 32767
     said = tone("Welcome back, Doctor Marsh.").size
-    assert float(np.sqrt(np.mean(samples[:said] ** 2))) == pytest.approx(app.module._TARGET_RMS * app.module.TTS_GAIN, rel=0.01)
-    assert samples.size == said + int(RATE * app.module._PAUSE_AFTER["."]) and not samples[said:].any()
+    assert loudness_of(samples[:said]) == pytest.approx(app.module._TARGET_RMS * app.module.TTS_GAIN, rel=0.03)
+    assert samples.size == said + int(RATE * app.module.END_SILENCE_S) and not samples[said:].any()
 
 
 # --- Loading the voice ----------------------------------------------------------------
 
-@pytest.mark.parametrize("loads", [True, False])
-def test_the_boot_is_told_when_loading_the_voice_is_over_whether_it_worked_or_not(app, monkeypatch, loads, capsys):
-    def get_piper():
-        if not loads:
-            raise FileNotFoundError("aura_olga.onnx")
-    monkeypatch.setattr(app.module, "_get_piper", get_piper)
+@pytest.mark.parametrize("starts", [True, False])
+def test_the_boot_is_told_when_starting_the_voice_is_over_whether_it_worked_or_not(app, monkeypatch, starts, capsys):
+    def start():
+        if not starts:
+            raise FileNotFoundError("models/pocket-tts/pocket-tts is missing")
+    monkeypatch.setattr(app, "start", start)
     app.module.warm_local_tts_background()
     assert app.module._local_tts_ready.wait(2.0)
-    assert ("warmup failed: aura_olga.onnx" in capsys.readouterr().out) is not loads
+    time.sleep(0.05)
+    said = capsys.readouterr().out
+    assert ("[speaker] The voice could not be started: models/pocket-tts/pocket-tts is missing" in said) is not starts
+    assert ("[speaker] The voice is ready" in said) is starts
+    assert app.made == (["Ready."] if starts else []), "it says a word once, so the first sentence does not wait for it"
 
 
 # --- The rest of the app ----------------------------------------------------------------

@@ -40,6 +40,9 @@ MODEL_BYTES = b"stand-in for the LLM model file\n"
 WAKE_WORD_BYTES = b"stand-in for the wake word model file\n"
 OCR_DATA_BYTES = b"stand-in for Tesseract's data file\n"
 LIBRARY_BYTES = b"stand-in for libctranslate2.so\n"
+VOICE_PROGRAM_BYTES = b"#!/bin/sh\necho stand-in for the voice's program\n"
+VOICE_MODEL_BYTES = b"stand-in for the voice's model\n"
+VOICE_TOKENIZER_BYTES = b"stand-in for the voice model's tokenizer\n"
 MIC_TOOL_FILES = ["xvf_host", "libcommand_map.so", "libdevice_usb.so"]
 
 
@@ -61,6 +64,18 @@ def library_tarball(member: str) -> bytes:
             info.size = len(content)
             tar.addfile(info, io.BytesIO(content))
     return buffer.getvalue()
+
+def voice_archive(program: bytes = VOICE_PROGRAM_BYTES) -> bytes:
+    """An archive laid out like Kyutai's: a folder named after it, with the program and its licence."""
+    folder = f"{setting('VOICE_PROGRAM_ARCHIVE')}-{setting('VOICE_PROGRAM_BUILD').split(':')[0]}"
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for name, content, mode in ((setting("VOICE_PROGRAM_FILE"), program, 0o755), ("LICENSE", b"MIT\n", 0o644)):
+            info = tarfile.TarInfo(f"{folder}/{name}")
+            info.size, info.mode = len(content), mode
+            tar.addfile(info, io.BytesIO(content))
+    return buffer.getvalue()
+
 
 FAKES = {
     "uname": """
@@ -172,6 +187,9 @@ echo "curl $*" >> "$FAKE_STATE/calls.log"
 if [ -e "$FAKE_STATE/offline" ]; then echo "curl: (6) Could not resolve host" >&2; exit 6; fi
 while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; url="$1"; shift; done
 case "$url" in
+  */pocket-tts-*.tar.gz) cat "$FAKE_STATE/voice_archive" > "$out" ;;
+  */model.safetensors) cat "$FAKE_STATE/voice_model" > "$out" ;;
+  */tokenizer.json) cat "$FAKE_STATE/voice_tokenizer" > "$out" ;;
   *.tar.gz) cat "$FAKE_STATE/library_tarball" > "$out" ;;
   */host_control/jetson/*) cat "$FAKE_STATE/mic_tool/$(basename "$url")" > "$out" ;;
   *.onnx) cat "$FAKE_STATE/wake_word_model" > "$out" ;;
@@ -227,6 +245,10 @@ class Board:
         (self.state / "download_content").write_bytes(MODEL_BYTES)
         (self.state / "wake_word_model").write_bytes(WAKE_WORD_BYTES)
         (self.state / "ocr_data").write_bytes(OCR_DATA_BYTES)
+        self.voice_archive = voice_archive()
+        (self.state / "voice_archive").write_bytes(self.voice_archive)
+        (self.state / "voice_model").write_bytes(VOICE_MODEL_BYTES)
+        (self.state / "voice_tokenizer").write_bytes(VOICE_TOKENIZER_BYTES)
         self.library_name = f"libctranslate2.so.{setting('CTRANSLATE2_VERSION')}"
         self.tarball = library_tarball(f"./lib/{self.library_name}")
         (self.state / "library_tarball").write_bytes(self.tarball)
@@ -252,7 +274,16 @@ class Board:
         self.model = self.repo / "models" / setting("LLM_MODEL_FILE")
         self.wake_word_model = self.repo / "models" / setting("WAKE_WORD_MODEL_FILE")
         self.ocr_data = self.repo / "models" / setting("OCR_DATA_FILE")
+        self.voice_dir = self.repo / "models" / setting("VOICE_DIR_NAME")
+        self.voice_program = self.voice_dir / setting("VOICE_PROGRAM_FILE")
+        self.voice_model = self.voice_dir / setting("VOICE_MODEL_FILE")
+        self.voice_tokenizer = self.voice_dir / setting("VOICE_TOKENIZER_FILE")
         self.log = self.home / "aura-install.log"
+
+    def voice_build(self) -> str:
+        """VOICE_PROGRAM_BUILD for the stand-in: the board's platform, with the checksums of the stand-in archive and program."""
+        platform = setting("VOICE_PROGRAM_BUILD").split(":")[0]
+        return f"{platform}:{hashlib.sha256(self.voice_archive).hexdigest()}:{hashlib.sha256(VOICE_PROGRAM_BYTES).hexdigest()}"
 
     def flag(self, name: str, text: str = "") -> None:
         (self.state / name).write_text(text)
@@ -280,6 +311,9 @@ class Board:
             LLM_MODEL_NANO_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
             WAKE_WORD_MODEL_SHA256="{hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}"
             OCR_DATA_SHA256="{hashlib.sha256(OCR_DATA_BYTES).hexdigest()}"
+            VOICE_PROGRAM_BUILD="{self.voice_build()}"
+            VOICE_MODEL_SHA256="{hashlib.sha256(VOICE_MODEL_BYTES).hexdigest()}"
+            VOICE_TOKENIZER_SHA256="{hashlib.sha256(VOICE_TOKENIZER_BYTES).hexdigest()}"
             main "$@"
         """
         env = {
@@ -359,8 +393,16 @@ def test_full_install_on_a_new_board(board):
     assert board.wake_word_model.read_bytes() == WAKE_WORD_BYTES
     assert board.ocr_data.read_bytes() == OCR_DATA_BYTES
     assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == setting("LLM_MODEL_FILE")
+    voice = setting("VOICE_DIR_NAME")
     assert sorted(str(path.relative_to(board.model.parent)) for path in board.model.parent.rglob("*") if path.is_file()) == \
-        sorted([board.model.name, board.wake_word_model.name, setting("OCR_DATA_FILE"), setting("LLM_CHOICE_NAME")])
+        sorted([board.model.name, board.wake_word_model.name, setting("OCR_DATA_FILE"), setting("LLM_CHOICE_NAME"),
+                f"{voice}/{setting('VOICE_PROGRAM_FILE')}", f"{voice}/LICENSE", f"{voice}/{setting('VOICE_MODEL_FILE')}",
+                f"{voice}/{setting('VOICE_TOKENIZER_FILE')}"])
+
+    # The voice: the program out of its archive, with its licence, and the model's two files.
+    assert board.voice_program.read_bytes() == VOICE_PROGRAM_BYTES and os.access(board.voice_program, os.X_OK)
+    assert board.voice_model.read_bytes() == VOICE_MODEL_BYTES
+    assert board.voice_tokenizer.read_bytes() == VOICE_TOKENIZER_BYTES
     assert (board.venv / "installed-versions.txt").read_text() == "stand-in==1.0\n"
     assert "Stage system" in board.log.read_text()
 
@@ -395,6 +437,9 @@ def test_each_model_the_app_loads_by_name_is_downloaded_under_that_name(board):
         assert module in downloads
     assert setting("LLM_MODEL_URL") in downloads
     assert setting("WAKE_WORD_MODEL_URL") in downloads
+    assert setting("VOICE_MODEL_URL") in downloads and setting("VOICE_TOKENIZER_URL") in downloads
+    platform = setting("VOICE_PROGRAM_BUILD").split(":")[0]
+    assert f"{setting('VOICE_PROGRAM_RELEASE')}/{setting('VOICE_PROGRAM_ARCHIVE')}-{platform}.tar.gz" in downloads
 
 
 def test_the_model_can_be_chosen_for_the_board(board):
@@ -454,8 +499,8 @@ def test_packages_with_a_wrong_build_on_pypi_never_come_from_pypi(board):
 
 def test_packages_that_ask_for_cpu_onnxruntime_are_installed_without_dependencies(board):
     assert board.run().returncode == 0
-    assert setting("NO_DEPS_PACKAGES").split() == ["faster-whisper", "piper-tts"]
-    for package in ("faster-whisper", "piper-tts"):
+    assert setting("NO_DEPS_PACKAGES").split() == ["faster-whisper"]
+    for package in ("faster-whisper",):
         named = [call for call in board.pip_installs() if f" {package}" in call]
         assert named and all("--no-deps" in call for call in named), named
 
@@ -596,6 +641,114 @@ def test_text_recognition_data_with_the_wrong_checksum_is_not_used(board):
     (board.ocr_data.parent / (board.ocr_data.name + ".part")).unlink()
     assert board.run("--stage", "models").returncode == 0
     assert board.ocr_data.read_bytes() == OCR_DATA_BYTES
+
+
+# --- The voice -------------------------------------------------------------------------
+
+def test_a_voice_program_archive_with_the_wrong_checksum_is_not_unpacked(board):
+    board.flag("voice_archive", "an error page, not the archive\n")
+    result = board.run()
+    assert result.returncode == 1
+    assert "does not have the expected checksum" in result.stdout
+    assert "Stage models FAILED" in result.stdout
+    assert not board.voice_program.exists()
+    assert not board.units_dir.exists()
+
+    # With the right archive on offer, repeating the stage puts the program in place.
+    (board.state / "voice_archive").write_bytes(board.voice_archive)
+    assert board.run("--stage", "models").returncode == 0
+    assert board.voice_program.read_bytes() == VOICE_PROGRAM_BYTES
+
+
+def test_a_program_other_than_the_expected_one_inside_the_archive_is_not_installed(board):
+    """The archive's checksum says it is the file Kyutai published; the
+    program's says what is run is what was tried."""
+    other = voice_archive(b"#!/bin/sh\necho another program\n")
+    (board.state / "voice_archive").write_bytes(other)
+    program = f"""
+        source "{board.repo}/setup/install_board.sh"
+        MODELS_DIR="{board.repo}/models"
+        VOICE_PROGRAM_BUILD="x:{hashlib.sha256(other).hexdigest()}:{hashlib.sha256(VOICE_PROGRAM_BYTES).hexdigest()}"
+        install_voice
+    """
+    result = subprocess.run(["bash", "-c", program], capture_output=True, text=True, timeout=60,
+                            env={"PATH": f"{board.bin}:/usr/bin:/bin", "HOME": str(board.home), "FAKE_STATE": str(board.state)})
+    assert result.returncode != 0
+    assert "the program in" in result.stdout + result.stderr and "does not have the expected checksum" in result.stdout + result.stderr
+    assert not board.voice_program.exists()
+
+
+@pytest.mark.parametrize("which", ["voice_model", "voice_tokenizer"])
+def test_a_voice_model_file_with_the_wrong_checksum_is_not_used(board, which):
+    right = (board.state / which).read_bytes()
+    board.flag(which, "an error page, not the file\n")
+    result = board.run()
+    assert result.returncode == 1
+    assert "does not have the expected checksum" in result.stdout
+    assert "Stage models FAILED" in result.stdout
+    target = getattr(board, which)
+    assert not target.exists()
+
+    (board.state / which).write_bytes(right)
+    (target.parent / (target.name + ".part")).unlink()
+    assert board.run("--stage", "models").returncode == 0
+    assert target.read_bytes() == right
+
+
+def test_the_voice_is_not_downloaded_again_when_it_is_in_place(board):
+    """The model is 219 MB, and the stage is run again after every change to the lists."""
+    assert board.run().returncode == 0
+    (board.state / "calls.log").unlink()
+    result = board.run("--stage", "models")
+    assert result.returncode == 0
+    assert "The voice's program is already in place" in result.stdout
+    assert not [call for call in board.calls() if call.startswith("curl ") and ("pocket-tts" in call or "kyutai" in call)]
+
+
+def test_a_voice_program_that_was_changed_is_put_back(board):
+    assert board.run().returncode == 0
+    board.voice_program.write_bytes(b"an older build\n")
+    assert board.run("--stage", "models").returncode == 0
+    assert board.voice_program.read_bytes() == VOICE_PROGRAM_BYTES
+
+
+def test_the_voice_needs_no_root(board):
+    """It is put in the repo's models/ and run from there by the app's account."""
+    assert board.run().returncode == 0
+    (board.state / "calls.log").unlink()
+    shutil.rmtree(board.voice_dir)
+    assert board.run("--stage", "models").returncode == 0
+    assert not [call for call in board.calls() if call.startswith(("sudo ", "install "))]
+    assert board.voice_program.exists()
+
+
+def test_the_voice_is_what_the_app_starts():
+    """The app (aura/speech/voice.py) and the install script name the same folder and files, and
+    the model's config in the repo names the two files the script downloads."""
+    source = (REPO / "aura/speech/voice.py").read_text()
+    assert f'VOICE_DIR = MODELS_DIR / "{setting("VOICE_DIR_NAME")}"' in source
+    assert f'PROGRAM = VOICE_DIR / "{setting("VOICE_PROGRAM_FILE")}"' in source
+    assert f'MODEL_FILES = ("{setting("VOICE_MODEL_FILE")}", "{setting("VOICE_TOKENIZER_FILE")}")' in source
+    config = (REPO / "voices" / "pocket-tts.yaml").read_text()
+    assert re.search(rf"^weights_path: {re.escape(setting('VOICE_MODEL_FILE'))}$", config, re.M)
+    assert re.search(rf"^\s+tokenizer_path: {re.escape(setting('VOICE_TOKENIZER_FILE'))}$", config, re.M)
+    voice_file = re.search(r'^VOICE_FILE = WORKSPACE_ROOT / "voices" / "([^"]+)"$', source, re.M).group(1)
+    assert (REPO / "voices" / voice_file).is_file(), "the voice's file comes with the repo"
+
+
+def test_the_voice_comes_from_fixed_places_with_checksums():
+    """One release of Kyutai's program and one commit of each model file, so every board gets the same."""
+    assert re.fullmatch(r"https://github\.com/kyutai-labs/pocket-tts/releases/download/v[0-9.]+", setting("VOICE_PROGRAM_RELEASE"))
+    assert re.fullmatch(r"pocket-tts-[0-9.]+", setting("VOICE_PROGRAM_ARCHIVE"))
+    builds = {name: setting(name) for name in ("VOICE_PROGRAM_BUILD", "VOICE_PROGRAM_BUILD_MAC_ARM", "VOICE_PROGRAM_BUILD_MAC_INTEL")}
+    for build in builds.values():
+        assert re.fullmatch(r"[a-z0-9_]+-[a-z-]+:[0-9a-f]{64}:[0-9a-f]{64}", build), build
+    assert builds["VOICE_PROGRAM_BUILD"].startswith("aarch64-unknown-linux-gnu:"), "the board's build"
+    assert len({build.split(":")[index] for build in builds.values() for index in (1, 2)}) == 6
+    for name in ("VOICE_MODEL", "VOICE_TOKENIZER"):
+        assert re.fullmatch(r"https://huggingface\.co/kyutai/[a-z-]+/resolve/[0-9a-f]{40}/.*/" + re.escape(setting(f"{name}_FILE")),
+                            setting(f"{name}_URL")), "at one commit, not at a branch"
+        assert re.fullmatch(r"[0-9a-f]{64}", setting(f"{name}_SHA256"))
 
 
 def test_a_library_tarball_with_the_wrong_checksum_is_not_installed(board):
@@ -822,6 +975,10 @@ def test_check_is_told_which_model_files_to_verify(board):
         assert (f"--wake-word-file {board.wake_word_model} "
                 f"--wake-word-sha256 {hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}") in call
         assert f"--ocr-data-file {board.ocr_data} --ocr-data-sha256 {hashlib.sha256(OCR_DATA_BYTES).hexdigest()}" in call
+        assert f"--voice-program {board.voice_program} --voice-program-sha256 {hashlib.sha256(VOICE_PROGRAM_BYTES).hexdigest()}" in call
+        assert f"--voice-model {board.voice_model} --voice-model-sha256 {hashlib.sha256(VOICE_MODEL_BYTES).hexdigest()}" in call
+        assert (f"--voice-tokenizer {board.voice_tokenizer} "
+                f"--voice-tokenizer-sha256 {hashlib.sha256(VOICE_TOKENIZER_BYTES).hexdigest()}") in call
 
 
 def test_check_says_whether_the_microphone_is_plugged_in(board):
@@ -1276,6 +1433,8 @@ def test_environment_check_names_what_is_missing_and_fails(tmp_path):
     result = subprocess.run(
         [sys.executable, "-S", "-I", str(CHECK_ENV), "--models", "--llm-file", str(tmp_path / "none.gguf"),
          "--wake-word-file", str(tmp_path / "none.onnx"), "--ocr-data-file", str(tmp_path / "none.traineddata"),
+         "--voice-program", str(tmp_path / "pocket-tts"), "--voice-model", str(tmp_path / "model.safetensors"),
+         "--voice-tokenizer", str(tmp_path / "tokenizer.json"),
          "--whisper-model", "some/whisper", "--embedding-model", "some-embedder"],
         capture_output=True, text=True, timeout=60, env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
     assert result.returncode == 1
@@ -1292,7 +1451,10 @@ def test_environment_check_names_what_is_missing_and_fails(tmp_path):
     assert "MISSING  Whisper model: some/whisper is not in the local cache" in out
     assert "MISSING  embedding model: sentence-transformers/some-embedder is not in the local cache" in out
     assert "MISSING  speech detector (Silero VAD)" in out
-    assert "ok       Piper voice" in out
+    assert "MISSING  the voice's program pocket-tts: not found" in out
+    assert "MISSING  voice model file model.safetensors: not found" in out
+    assert "MISSING  voice model file tokenizer.json: not found" in out
+    assert "the voice speaks" not in out, "said once: the program is missing"
     assert "required item(s) missing" in out
 
 

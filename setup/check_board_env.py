@@ -7,6 +7,7 @@ this for you (`setup/install_board.sh --check`); by hand it is:
     ~/aura-env/bin/python setup/check_board_env.py
     ~/aura-env/bin/python setup/check_board_env.py --models \\
         --llm-file <path> --wake-word-file <path> --ocr-data-file <path>
+        --voice-program <path> --voice-model <path> --voice-tokenizer <path>
         --whisper-model <name> --embedding-model <name>
 
 One line is printed per item:
@@ -44,7 +45,6 @@ REQUIRED_IMPORTS = {
     "onnxruntime": "jetson: onnxruntime-gpu",
     "ctranslate2": "jetson: ctranslate2",
     "faster_whisper": "no-deps: faster-whisper",
-    "piper": "no-deps: piper-tts",
     "sentence_transformers": "pip: sentence-transformers",
     "pymupdf": "pip: PyMuPDF",
     "docx": "pip: python-docx",
@@ -160,16 +160,6 @@ def check_whisper_gpu(report):
         report.fail("Whisper can use the GPU", "ctranslate2 sees no CUDA device; it must come from the Jetson index")
 
 
-def check_piper_api(report):
-    """speaker.py needs piper.config.SynthesisConfig, which older piper-tts releases lack."""
-    try:
-        from piper import PiperVoice  # noqa: F401
-        from piper.config import SynthesisConfig  # noqa: F401
-        report.ok("Piper has the API speaker.py uses")
-    except Exception as error:
-        report.fail("Piper has the API speaker.py uses", f"{short(error)}  [needs piper-tts 1.3 or newer]")
-
-
 def sha256_of(path):
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
@@ -179,8 +169,11 @@ def sha256_of(path):
 
 
 def check_model_file(report, kind, path, expected_sha256):
-    """kind is "LLM", "wake word" or "text recognition"."""
-    item = f"{kind} model file {Path(path).name}"
+    """kind is "LLM", "wake word", "text recognition" or "voice"."""
+    check_file(report, f"{kind} model file {Path(path).name}", path, expected_sha256)
+
+
+def check_file(report, item, path, expected_sha256):
     if not os.path.isfile(path):
         report.fail(item, f"not found at {path}")
         return
@@ -254,12 +247,29 @@ def check_silero(report):
         report.fail("speech detector (Silero VAD) is in the local cache", f"{SILERO_CACHE} not found")
 
 
-def check_voice(report, repo_root):
-    voices = sorted((repo_root / "voices").glob("*.onnx"))
-    if voices:
-        report.ok("Piper voice", voices[0].name)
-    else:
-        report.fail("Piper voice", f"no .onnx file in {repo_root / 'voices'}")
+def check_voice_speaks(report, program, repo_root):
+    """Starts the voice's program the way the app does and has it say a word."""
+    item = "the voice speaks"
+    if not os.path.isfile(program):
+        return  # already reported by check_file
+    sys.path.insert(0, str(repo_root / "aura"))
+    try:
+        from speech import voice as module
+        if Path(program).resolve() != module.PROGRAM.resolve():
+            report.fail(item, f"the app looks for the voice's program at {module.PROGRAM}, not at {program}")
+            return
+        voice = module.Voice()
+        with contextlib.redirect_stdout(io.StringIO()):
+            try:
+                seconds = sum(piece.size for piece in voice.sound_of("Ready.")) / module.SAMPLE_RATE
+            finally:
+                voice.stop()
+    except Exception as error:
+        report.fail(item, short(error))
+        return
+    finally:
+        sys.path.pop(0)
+    report.ok(item, f"{module.VOICE_FILE.name}: {seconds:.1f} s of sound for one word")
 
 
 def check_text_recognition_runs(report, path, repo_root):
@@ -303,6 +313,12 @@ def main(argv=None):
     parser.add_argument("--wake-word-sha256", default="", help="expected SHA-256 of the wake word model file")
     parser.add_argument("--ocr-data-file", help="path of Tesseract's data file, which scanned PDFs are read with")
     parser.add_argument("--ocr-data-sha256", default="", help="expected SHA-256 of Tesseract's data file")
+    parser.add_argument("--voice-program", help="path of the program that runs the voice's model")
+    parser.add_argument("--voice-program-sha256", default="", help="expected SHA-256 of that program")
+    parser.add_argument("--voice-model", help="path of the voice's model file")
+    parser.add_argument("--voice-model-sha256", default="", help="expected SHA-256 of the voice's model file")
+    parser.add_argument("--voice-tokenizer", help="path of the voice model's tokenizer file")
+    parser.add_argument("--voice-tokenizer-sha256", default="", help="expected SHA-256 of the tokenizer file")
     parser.add_argument("--whisper-model", help="Hugging Face name of the Whisper model")
     parser.add_argument("--embedding-model", help="name of the sentence-transformers model")
     args = parser.parse_args(argv)
@@ -315,11 +331,12 @@ def main(argv=None):
     check_single_onnxruntime(report)
     check_llm_gpu(report)
     check_whisper_gpu(report)
-    check_piper_api(report)
 
     if args.models:
-        if not (args.llm_file and args.wake_word_file and args.ocr_data_file and args.whisper_model and args.embedding_model):
-            parser.error("--models needs --llm-file, --wake-word-file, --ocr-data-file, --whisper-model and --embedding-model")
+        if not (args.llm_file and args.wake_word_file and args.ocr_data_file and args.whisper_model and args.embedding_model
+                and args.voice_program and args.voice_model and args.voice_tokenizer):
+            parser.error("--models needs --llm-file, --wake-word-file, --ocr-data-file, --voice-program, --voice-model, "
+                         "--voice-tokenizer, --whisper-model and --embedding-model")
         repo_root = Path(__file__).resolve().parents[1]
         check_model_file(report, "LLM", args.llm_file, args.llm_sha256)
         check_model_file(report, "wake word", args.wake_word_file, args.wake_word_sha256)
@@ -329,7 +346,10 @@ def main(argv=None):
         check_whisper_cached(report, args.whisper_model)
         check_hub_model(report, "embedding model", embedding_repo_id(args.embedding_model))
         check_silero(report)
-        check_voice(report, repo_root)
+        check_file(report, f"the voice's program {Path(args.voice_program).name}", args.voice_program, args.voice_program_sha256)
+        check_model_file(report, "voice", args.voice_model, args.voice_model_sha256)
+        check_model_file(report, "voice", args.voice_tokenizer, args.voice_tokenizer_sha256)
+        check_voice_speaks(report, args.voice_program, repo_root)
 
     if report.missing:
         print(f"-- {report.missing} required item(s) missing")

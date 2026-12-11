@@ -8,11 +8,13 @@
 # the same engines at the same versions as the board:
 #
 #   - setup/install_board.sh: the versions of the LLM engine, onnxruntime,
-#     Whisper's engine and torch, and the address and checksum of each model;
+#     Whisper's engine and torch, the address and checksum of each model, and
+#     the release of the voice's program;
 #   - setup/requirements-board.txt: everything else.
 #
-# The differences are the ones the machine forces: the engines are the builds
-# for this machine (no CUDA), and the ALSA binding is left out.
+# The differences are the ones the machine forces: the engines and the
+# voice's program are the builds for this machine (no CUDA), and the ALSA
+# binding is left out.
 #
 # It needs Python 3.10, the board's version; give its path if `python3.10` is
 # not the one to use. The first run downloads about 6 GB and builds the LLM
@@ -79,6 +81,37 @@ fetch_verified "$(board_setting WAKE_WORD_MODEL_URL)" "$(board_setting WAKE_WORD
 echo "Text recognition data: $(board_setting OCR_DATA_FILE)"
 mkdir -p "$(dirname "$MODELS_DIR/$(board_setting OCR_DATA_FILE)")"
 fetch_verified "$(board_setting OCR_DATA_URL)" "$(board_setting OCR_DATA_SHA256)" "$MODELS_DIR/$(board_setting OCR_DATA_FILE)"
+
+# The voice: Kyutai's program at the board's version, built for this machine,
+# and the model it runs. They go where the app looks for them.
+case "$(uname -sm)" in
+    "Darwin arm64")  voice_build="$(board_setting VOICE_PROGRAM_BUILD_MAC_ARM)" ;;
+    "Darwin x86_64") voice_build="$(board_setting VOICE_PROGRAM_BUILD_MAC_INTEL)" ;;
+    "Linux aarch64") voice_build="$(board_setting VOICE_PROGRAM_BUILD)" ;;
+    *) echo "setup: $INSTALL_SCRIPT names no build of the voice's program for this machine ($(uname -sm))" >&2; exit 1 ;;
+esac
+IFS=: read -r voice_platform voice_archive_sha voice_program_sha <<< "$voice_build"
+voice_dir="$MODELS_DIR/$(board_setting VOICE_DIR_NAME)"
+voice_program="$voice_dir/$(board_setting VOICE_PROGRAM_FILE)"
+voice_archive="$(board_setting VOICE_PROGRAM_ARCHIVE)-$voice_platform"
+mkdir -p "$voice_dir"
+echo "The voice's program: $voice_archive"
+if [ -x "$voice_program" ] && [ "$(sha256_of "$voice_program")" = "$voice_program_sha" ]; then
+    echo "  already here: $voice_program"
+else
+    work="$(mktemp -d)"
+    fetch_verified "$(board_setting VOICE_PROGRAM_RELEASE)/$voice_archive.tar.gz" "$voice_archive_sha" "$work/$voice_archive.tar.gz"
+    tar -xzf "$work/$voice_archive.tar.gz" -C "$work"
+    [ "$(sha256_of "$work/$voice_archive/$(basename "$voice_program")")" = "$voice_program_sha" ] \
+        || { echo "setup: checksum of the program in $voice_archive.tar.gz is wrong" >&2; exit 1; }
+    cp "$work/$voice_archive/LICENSE" "$voice_dir/LICENSE"
+    cp "$work/$voice_archive/$(basename "$voice_program")" "$voice_program"
+    chmod 755 "$voice_program"
+    rm -rf "$work"
+fi
+echo "The voice's model: $(board_setting VOICE_MODEL_FILE) and $(board_setting VOICE_TOKENIZER_FILE)"
+fetch_verified "$(board_setting VOICE_MODEL_URL)" "$(board_setting VOICE_MODEL_SHA256)" "$voice_dir/$(board_setting VOICE_MODEL_FILE)"
+fetch_verified "$(board_setting VOICE_TOKENIZER_URL)" "$(board_setting VOICE_TOKENIZER_SHA256)" "$voice_dir/$(board_setting VOICE_TOKENIZER_FILE)"
 
 echo "Whisper model: $(board_setting WHISPER_MODEL)"
 "$ENV_DIR/bin/python" -c '

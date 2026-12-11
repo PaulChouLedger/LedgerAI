@@ -11,7 +11,10 @@ each sound began and save it:
     $AURA_SIM_PLAYED/<start>.pcm    the samples, written as they are "played"
 
 The samples are written as they go because the app stops speech by killing
-this program. Like a sound card it takes a little sound ahead of what is
+this program. Like aplay it begins to play samples on its input when it has
+been given as many as `--buffer-size` says, or all there are: the first sound
+of speech that is still being made comes that much later than its first
+samples. Like a sound card it takes a little sound ahead of what is
 playing (BUFFER_S), so the next piece is asked for before the last one has
 ended and a sound of three seconds takes three seconds. (Asked for only when
 the last one had ended, every piece began some milliseconds late, and three
@@ -53,13 +56,21 @@ def main() -> int:
 
     bytes_per_second = rate * channels * width
     chunk = int(rate * CHUNK_S) * channels * width
+    begins_with = 0 if files else int(options.get("--buffer-size", 0)) * channels * width
+
+    def pieces():
+        held = b""
+        while len(held) < begins_with and (data := read(chunk)):
+            held += data
+        for at in range(0, len(held), chunk):
+            yield held[at:at + chunk]
+        while data := read(chunk):
+            yield data
+
     name = os.path.join(os.environ["AURA_SIM_PLAYED"], f"{time.time_ns()}")
     played_until = 0.0
     with open(name + ".pcm", "wb") as samples:
-        while True:
-            data = read(chunk)
-            if not data:
-                break
+        for data in pieces():
             now = time.time()
             if not played_until:
                 with open(name + ".json", "w") as about:
