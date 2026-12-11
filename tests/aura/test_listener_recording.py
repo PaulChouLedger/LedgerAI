@@ -486,8 +486,19 @@ def test_after_a_noise_too_short_to_be_a_word_the_screen_goes_back_to_waiting(li
     assert emitted[3:] == [("listener.vad", True), ("listener.vad", False), ("listener.state", "waiting")]
 
 
-def test_the_user_speaking_over_aura_stops_her_and_her_own_voice_does_not(listener_module, monkeypatch):
+def test_while_aura_speaks_nothing_heard_stops_her(listener_module, monkeypatch):
+    """Stopping her by speaking over her is switched off: on the board her own voice did it."""
+    assert listener_module.BARGEIN_ENABLED is False
+    said = dict(frames=100, wake_word_on=False, speech=frames_between(40, 46), aura_speaks=frames_between(30, 60),
+                events=EVENTS)
+    emitted = []
+    assert run(listener_module, monkeypatch, **said, user_over_aura=frames_between(40, 46), emitted=emitted) == []
+    assert "bargein" not in [name for name, _ in emitted]
+
+
+def test_switched_on_the_user_speaking_over_aura_stops_her_and_her_own_voice_does_not(listener_module, monkeypatch):
     """The microphone takes Aura's voice out of the speech channel; the user's is louder there than on the other."""
+    monkeypatch.setattr(listener_module, "BARGEIN_ENABLED", True)
     said = dict(frames=100, wake_word_on=False, speech=frames_between(40, 46), aura_speaks=frames_between(30, 60),
                 events=EVENTS)
     emitted = []

@@ -96,7 +96,16 @@ SPEECH_RMS_MIN        = 0.0005
 SPEECH_RMS_MAX        = 0.90
 SPEECH_PEAK_MIN       = 0.0008
 
-# Barge-in: interrupt Aura when user speaks over her
+# Barge-in: interrupt Aura when user speaks over her. Switched off: on the
+# board she took her own voice for the user's and stopped mid-answer, at
+# least four times. The rule below expects the microphone to have taken her
+# voice out of channel 0, and it has not: the XVF3800 cancels only what is played
+# through its own USB output (its reference), and the app plays to another
+# sound card. Measured on the Orin Nano while a recorded prompt played:
+# channel 0 at -11.5 dB without the reference and -63 dB with the same sound
+# also played to the microphone's output. Switch this on again once the app
+# does that; the rule can then be "any voice on channel 0 while she speaks".
+BARGEIN_ENABLED       = False
 # Strategy: compare ch0 (AEC) vs ch1 (raw). During speaker-only playback,
 # ch0/ch1 ratio ≈ 0.5 (AEC provides ~2x suppression). When human speaks,
 # their voice appears equally on both channels, pushing ratio toward 1.0.
@@ -532,6 +541,8 @@ class Listener:
         user speaking over her stops her (the "bargein" event). The
         microphone cancels her voice on the speech channel and not on the
         other, so a voice that is louder on the speech channel is the user's."""
+        if not BARGEIN_ENABLED:
+            return
         # The microphone needs a moment to start cancelling
         if time.time() - self._tts_started < BARGEIN_AEC_WARMUP:
             self._bargein_frames = 0
