@@ -1,0 +1,119 @@
+"""The screen: the watch face (Face.qml), drawn by the GPU with Qt Quick, and
+kept in step with the app.
+
+    app = QGuiApplication([])
+    screen = Screen()           # the whole display; Screen(side=540) is a window of that size
+    app.exec()
+
+The app's parts say what they do on the bus, each from its own thread. The
+screen hears them there, carries each over to Qt's thread, has face.py work
+out what the face shows now, and sets that on the face. A tap on a control
+goes the other way, onto the bus.
+
+    listens: the events in face.EVENTS
+    emits:   "mute.toggled"  muted=bool    the mute control was tapped
+"""
+
+import os
+import sys
+import time
+from pathlib import Path
+
+# The Jetson's OpenGL driver waits for the display in a busy loop, a whole
+# core for the same frames, unless it is told to sleep. Before Qt is loaded.
+if sys.platform == "linux":
+    os.environ["__GL_YIELD"] = "USLEEP"
+
+from PySide6.QtCore import QObject, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QColor
+from PySide6.QtQuick import QQuickItem, QQuickView
+
+from core.bus import bus
+from screen.face import EVENTS, Face, clock, day
+
+HERE = Path(__file__).resolve().parent
+SIDE = 1080                 # the face is drawn for the round panel: 1080 by 1080
+CLOCK_MS = 250              # how often the time and the conversation's stay are looked at
+
+
+class Screen(QObject):
+    _heard = Signal(str, dict)      # an event of the bus, on its way to Qt's thread
+
+    def __init__(self, side: int = 0):
+        super().__init__()
+        self._face = Face()
+        self._shown: dict = {}
+        self._counted_from = time.monotonic()
+
+        self.view = QQuickView()
+        self.view.setColor(QColor("black"))
+        self.view.engine().addImportPath(str(HERE))
+        self.view.setSource(QUrl.fromLocalFile(str(HERE / "Face.qml")))
+        if self.view.status() != QQuickView.Status.Ready:
+            raise RuntimeError("; ".join(error.toString() for error in self.view.errors()))
+        self._root: QQuickItem = self.view.rootObject()
+        self._root.muteTapped.connect(lambda: bus.emit("mute.toggled", muted=not self._face.muted))
+
+        self._heard.connect(self._on_event)
+        self._hears = {event: (lambda event=event, **said: self._heard.emit(event, said)) for event in EVENTS}
+        for event, carry_over in self._hears.items():
+            bus.on(event, carry_over)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._show)
+        self._timer.start(CLOCK_MS)
+        self._show()
+
+        if side:
+            self._root.setTransformOrigin(QQuickItem.TransformOrigin.TopLeft)
+            self._root.setScale(side / SIDE)
+            self.view.setFlags(Qt.WindowType.Window | Qt.WindowType.WindowStaysOnTopHint)
+            self.view.resize(side, side)
+            self.view.show()
+        else:
+            self.view.showFullScreen()
+
+    def _on_event(self, event: str, said: dict) -> None:
+        self._face.on(event, **said)
+        self._show()
+
+    def _show(self) -> None:
+        """Set on the face whatever is not what it shows already."""
+        self._face.tick()
+        now = time.localtime()
+        for name, value in {**self._face.shows(), "clock": clock(now), "day": day(now)}.items():
+            if self._shown.get(name) != value:
+                self._shown[name] = value
+                self._root.setProperty(name, value)
+
+    def shows(self) -> dict:
+        """What the face has been told to show."""
+        return dict(self._shown)
+
+    def picture(self, path: str) -> None:
+        """Save the face as it is on the screen at this moment, 1080 by
+        1080. Taking it holds the drawing up; that wait is not counted."""
+        self.view.grabWindow().scaled(SIDE, SIDE, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                      Qt.TransformationMode.SmoothTransformation).save(path)
+        self._root.setProperty("lastFrame", 0)
+
+    def drawn(self) -> dict:
+        """How smoothly the face has been drawn since this was last asked:
+        the frames, the seconds they were drawn in, the longest wait between
+        two of them, and every wait of over 50 ms (three frames of a screen
+        that shows 60 a second)."""
+        now = time.monotonic()
+        waits = [wait.split(":") for wait in self._root.property("waits").split()]
+        counted = {"frames": int(self._root.property("frames")), "seconds": round(now - self._counted_from, 2),
+                   "longest_wait_ms": round(float(self._root.property("longestWait"))),
+                   "waits": [[int(at) / 1000, int(ms)] for at, ms in waits]}       # over 50 ms: when each ended, and ms
+        self._root.setProperty("frames", 0)
+        self._root.setProperty("longestWait", 0)
+        self._root.setProperty("waits", "")
+        self._counted_from = now
+        return counted
+
+    def close(self) -> None:
+        for event, carry_over in self._hears.items():
+            bus.off(event, carry_over)
+        self._timer.stop()
+        self.view.close()

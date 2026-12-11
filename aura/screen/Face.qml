@@ -1,0 +1,163 @@
+// The watch face. At rest: a dark face with the time large, Aura a thin ring of light at the edge, and the
+// controls. In a conversation the ring thickens, the clock goes small to the top, and the middle is the
+// conversation: what the user said on the right, what Aura says on the left.
+//
+// It draws what it is told and decides nothing: screen/face.py works out `mode`, `heard` and `answer` from
+// what the app does, and screen/screen.py sets them here and hears the taps. So it can be drawn in any state
+// without the app:  tools/ui/look.py aura/screen/Face.qml --picture x.png --set mode=thinking --set "heard=..."
+import QtQuick
+import LiquidGlass
+import AuraKit
+
+Item {
+    id: face
+    width: 1080; height: 1080
+    property real t: 0                       // seconds its movement has run
+    property bool moving: true
+
+    // What Aura is doing:
+    //   rest        waiting for the wake phrase
+    //   listening   the wake phrase was heard; the user's words are still to come, or have just been written down
+    //   thinking    the answer is being worked out
+    //   speaking    she is saying `answer`
+    //   after       she has finished; the conversation stays on the face for a while
+    property string mode: "rest"
+    property string heard: ""                // what the user said, once it has been written down
+    property string answer: ""               // the sentence Aura is saying, or said last
+    property real level: 0                   // how loud her voice is at this moment, 0 to 1
+    property bool muted: false               // the microphone is off: nothing is heard and nothing is said
+    property string clock: "9:41"
+    property string day: "Thursday 10 December"
+    signal filesTapped()
+    signal muteTapped()
+    signal settingsTapped()
+
+    // How smoothly it is drawn, for whoever asks (screen.py): frames since `frames` was last set to 0, and the
+    // longest wait between two of them, in ms. With `lastFrame` set to 0 the wait for the next is not counted.
+    property int frames: 0
+    property real longestWait: 0
+    property real lastFrame: 0
+    property string waits: ""                // each wait of over 50 ms: "when it ended (ms since 1970):ms "
+    FrameAnimation {
+        running: face.moving
+        onTriggered: {
+            const now = Date.now()
+            if (face.lastFrame > 0 && face.frames > 0) {
+                face.longestWait = Math.max(face.longestWait, now - face.lastFrame)
+                if (now - face.lastFrame > 50)
+                    face.waits += now + ":" + (now - face.lastFrame) + " "
+            }
+            face.lastFrame = now
+            face.frames += 1
+        }
+    }
+
+    readonly property bool userShown: mode !== "rest" && (mode === "listening" || heard !== "")
+    readonly property bool auraShown: mode !== "rest" && (mode === "thinking" || answer !== "")
+    // 0 at rest, 1 in a conversation: where the clock is, and how much colour is behind it.
+    property real wake: userShown || auraShown ? 1 : 0
+    // How much of each the ring shows.
+    property real hearing: mode === "listening" ? 1 : 0
+    property real working: mode === "thinking" ? 1 : 0
+    property real saying: mode === "speaking" ? 1 : 0
+    property real voice: level
+    property real silenced: muted ? 1 : 0
+    Behavior on wake { enabled: face.moving; NumberAnimation { duration: 450; easing.type: Easing.OutCubic } }
+    Behavior on hearing { enabled: face.moving; NumberAnimation { duration: 300 } }
+    Behavior on working { enabled: face.moving; NumberAnimation { duration: 300 } }
+    Behavior on saying { enabled: face.moving; NumberAnimation { duration: 300 } }
+    Behavior on voice { enabled: face.moving; NumberAnimation { duration: 90 } }
+    Behavior on silenced { enabled: face.moving; NumberAnimation { duration: 300 } }
+    NumberAnimation on t { running: face.moving; from: 0; to: 3600; duration: 3600000; loops: Animation.Infinite }
+    // The ring's pulse: 0 to 1 and back, once in two seconds.
+    readonly property real pulse: 0.5 + 0.5 * Math.sin(face.t * Math.PI)
+
+    Rectangle { anchors.fill: parent; color: "black" }
+    Item {
+        id: backdrop
+        anchors.fill: parent
+        ColourField {
+            anchors.fill: parent; t: face.t; reach: 1.25
+            strength: (0.08 + 0.3 * face.wake) * (1 - 0.7 * face.silenced)
+            groundTop: "#04050b"; groundBottom: "#000000"
+        }
+        // The ring: thin at rest; thick and pulsing while she listens; steady while she thinks; as thick as
+        // her voice is loud while she speaks. At its thickest, 28, its inner edge is 499 from the middle.
+        Halo {
+            anchors.centerIn: parent; size: 1134; turn: face.t * 30
+            thickness: 5 + 2 * face.wake + face.hearing * (11 + 10 * face.pulse) + face.working * (5 + 3 * face.pulse)
+                       + face.saying * (5 + 16 * face.voice)
+            glow: 0.35 + face.hearing * (0.4 + 0.25 * face.pulse) + face.working * 0.3 + face.saying * (0.3 + 0.35 * face.voice)
+            opacity: (0.55 + 0.45 * Math.max(face.wake, face.saying)) * (1 - face.silenced)
+        }
+        // Muted: the ring is one dull red, and still.
+        Halo {
+            anchors.centerIn: parent; size: 1134
+            visible: face.silenced > 0; opacity: 0.8 * face.silenced
+            thickness: 5; glow: 0.3
+            colours: ["#ff453a", "#c2332b", "#ff453a", "#c2332b"]
+        }
+    }
+
+    // The time: large in the middle at rest, small at the top in a conversation.
+    Type {
+        anchors.horizontalCenter: parent.horizontalCenter; y: 236 - 144 * face.wake
+        text: face.clock; size: 310 - 186 * face.wake; weight: 200; font.letterSpacing: -12 + 8 * face.wake
+    }
+    Type {
+        anchors.horizontalCenter: parent.horizontalCenter; y: 584 - 344 * face.wake
+        text: face.day; size: 40 - 10 * face.wake; weight: 500; color: Qt.rgba(1, 1, 1, 0.6)
+    }
+
+    // The conversation has the room from under the date to above the controls, 318 to 724. What the user said
+    // may take 250 of it; once Aura has words of her own it is held to two lines, so that hers have 240 at
+    // the least. Each bubble's limits keep it inside the ring whatever was said.
+    readonly property real roomFrom: 318
+    readonly property real roomTo: 724
+    readonly property real between: 24
+
+    // What the user said: pale glass, on the right. Dots until the words have been written down.
+    SpeechBubble {
+        id: user
+        objectName: "heard"
+        visible: opacity > 0.01; opacity: face.userShown ? 1 : 0
+        Behavior on opacity { enabled: face.moving; NumberAnimation { duration: 250 } }
+        backdrop: backdrop; pale: true; t: face.t
+        words: face.heard
+        widest: 716; tallest: face.answer !== "" ? 142 : 250
+        x: 950 - width; y: face.roomFrom + 40 * (1 - face.wake)
+    }
+    // What Aura says: dark glass, on the left, under what the user said. Dots until her first words.
+    SpeechBubble {
+        id: aura
+        objectName: "answer"
+        readonly property real from: face.userShown ? face.roomFrom + user.height + face.between : face.roomFrom
+        visible: opacity > 0.01; opacity: face.auraShown ? 1 : 0
+        Behavior on opacity { enabled: face.moving; NumberAnimation { duration: 250 } }
+        backdrop: backdrop; t: face.t
+        words: face.answer; keepsTheEnd: false
+        widest: 716; tallest: face.roomTo - from
+        x: 130; y: from + 40 * (1 - face.wake)
+    }
+
+    // The controls, at rest and in a conversation.
+    Row {
+        anchors.horizontalCenter: parent.horizontalCenter; y: 748; spacing: 48
+        GlassButton {
+            objectName: "files"; anchors.verticalCenter: parent.verticalCenter
+            backdrop: backdrop; icon: "folder-open"; size: 104
+            onTapped: face.filesTapped()
+        }
+        GlassButton {
+            objectName: "mute"
+            backdrop: backdrop; icon: "mic-off"; label: face.muted ? "MUTED" : "MUTE"; size: 164; lit: face.muted
+            onTapped: face.muteTapped()
+        }
+        GlassButton {
+            objectName: "settings"; anchors.verticalCenter: parent.verticalCenter
+            backdrop: backdrop; icon: "settings"; size: 104
+            onTapped: face.settingsTapped()
+        }
+    }
+    RoundScreen {}
+}

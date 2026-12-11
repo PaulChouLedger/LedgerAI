@@ -4,6 +4,7 @@
     tools/simulate/setup.sh                                                  # once
     .venv-sim/bin/python tools/simulate/simulate.py tools/simulate/example
     .venv-sim/bin/python tools/simulate/simulate.py tools/simulate/example --ask "Who is the electrician?"
+    .venv-sim/bin/python tools/simulate/simulate.py tools/simulate/example --screen     # with the app's screen in a window
 
 A scenario is a folder with `documents/`, files as a user would upload them,
 and `questions.json`. The simulation indexes the documents with the app's
@@ -19,12 +20,20 @@ Piper) at the board's versions, and all the app's code from reading the
 microphone to running `aplay`.
 
 Stood in for: the microphone (room.py), the loudspeaker (bin/aplay) and the
-user's voice (user.py). There is no screen. Whisper runs on the CPU. The
+user's voice (user.py). Whisper runs on the CPU. The
 app's data folder is a new one inside the output folder, so the repository's
 data/ is not touched.
 
 The times are this machine's, not the board's. They show which stage the time
 goes to and whether a change made one faster or slower.
+
+With --screen the app's new screen (aura/screen, the watch face drawn by the
+GPU) is shown in a window, in this process as it would be in the app's, and
+hears the app as it will on the board. The report then says how smoothly it
+was drawn while the models loaded and during each question (report.json has
+the time of every wait of over 50 ms between two frames), and pictures of it
+are kept: N_screen_1_listening.png, _2_thinking, _3_speaking and _4_after.
+It is not the screen the app shows today (aura/gui).
 
 questions.json is a list. Each entry is one thing the microphone hears:
 
@@ -420,6 +429,8 @@ def describe(number: int, result: dict) -> str:
         line("wake word", f"heard (score {wake['score']:.2f})")
 
     def with_checks() -> str:
+        if "screen" in result:
+            line("screen", frames(result["screen"]) + f"; {len(result['screen']['pictures'])} pictures")
         for check in result["checks"]:
             line("check", f"{'ok' if check['ok'] else 'FAILED'}: {check['what']}")
         return "\n".join(lines)
@@ -457,6 +468,17 @@ def describe(number: int, result: dict) -> str:
          + (f"passages {seconds(passages['found_s'])}, " if passages else "")
          + f"first sentence {seconds(answer['first_sentence_s'])}, first words {seconds(speech['first_words_s'])}")
     return with_checks()
+
+
+def frames(drawn: dict) -> str:
+    """How smoothly the screen was drawn (what Screen.drawn() gave), in words."""
+    if not drawn["frames"] or not drawn["seconds"]:
+        return "not drawn"
+    waits, longest = len(drawn["waits"]), f"{drawn['longest_wait_ms']:.0f} ms"
+    held_up = (f"no wait of over 50 ms between two frames (the longest {longest})" if not waits
+               else f"1 wait of over 50 ms between two frames, of {longest}" if waits == 1
+               else f"{waits} waits of over 50 ms between two frames, the longest {longest}")
+    return f"{drawn['frames'] / drawn['seconds']:.0f} frames a second for {drawn['seconds']:.0f} s; {held_up}"
 
 
 def write_wav(path: Path, samples: bytes, rate: int, channels: int = 1) -> None:
@@ -505,8 +527,9 @@ def questions_of(scenario: Path) -> list:
     return json.loads((scenario / "questions.json").read_text())
 
 
-def run(scenario: Path, questions: list[dict], out: Path, log: AppLog) -> dict:
-    """Index the scenario's documents, start the app and ask the questions."""
+def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=None) -> dict:
+    """Index the scenario's documents, start the app and ask the questions.
+    `screen` is the app's screen if it is shown (watching.Watching)."""
     data, played = out / "data", out / "played"
     played.mkdir()
     room = prepare(data, played)
@@ -531,6 +554,9 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog) -> dict:
             raise SystemExit(f"simulate: {name} did not load; see {out / 'app.log'}")
         report["models"][name] = round(time.time() - began, 1)
     tell("Models: " + ", ".join(f"{name} loaded in {took} s" for name, took in report["models"].items()))
+    if screen:
+        report["screen_while_the_models_loaded"] = screen.drawn()
+        tell("Screen while they loaded: " + frames(report["screen_while_the_models_loaded"]))
 
     # The app, wired as aura.py wires it.
     from dialog.conversation import Conversation
@@ -552,10 +578,14 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog) -> dict:
     tell(f'The app is listening for "{phrase}".\n')
     for number, question in enumerate(questions, 1):
         utterance = heard_by_the_microphone(question, phrase, scenario)
+        if screen:
+            screen.question(number)
         said_at = room.say(utterance.sound)
         wait_until_answered(probes, said_at, said_at + utterance.ends_s)
         result = measure(question, utterance, said_at, time.time(), probes, sounds_played(played), THRESHOLD)
         result["app_log_from_s"] = round(said_at - log.began, 1)
+        if screen:
+            result["screen"] = {**screen.drawn(), "pictures": screen.pictures()}
 
         write_wav(out / f"{number}_heard.wav", as_int16(utterance.sound), RATE,
                   channels=1 if utterance.sound.ndim == 1 else utterance.sound.shape[1])
@@ -576,6 +606,8 @@ def main() -> int:
     parser.add_argument("--ask", action="append", metavar="QUESTION",
                         help="ask this in place of the scenario's questions (may be given more than once)")
     parser.add_argument("--out", type=Path, help="folder for the report and the audio (must not exist)")
+    parser.add_argument("--screen", action="store_true",
+                        help="show the app's new screen in a window, and report how smoothly it was drawn")
     arguments = parser.parse_args()
 
     questions = ([{"ask": text} for text in arguments.ask] if arguments.ask
@@ -586,7 +618,14 @@ def main() -> int:
 
     tell(f"Output: {out}\nTimes are this machine's, not the board's.\n")
     with app_output_in(out) as log:
-        report = run(arguments.scenario.resolve(), questions, out, log)
+        if arguments.screen:
+            # Qt has this thread, and the simulation one of its own.
+            sys.path.insert(0, str(REPO / "aura"))
+            from watching import Watching
+            screen = Watching(out)
+            report = screen.run(lambda: run(arguments.scenario.resolve(), questions, out, log, screen))
+        else:
+            report = run(arguments.scenario.resolve(), questions, out, log)
 
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     wrong = failed(report["questions"])

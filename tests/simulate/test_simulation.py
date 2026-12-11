@@ -211,10 +211,12 @@ def test_a_silence_between_two_sounds_is_as_long_as_the_wait_for_the_second(tmp_
     process.stdin.write(samples)
     process.stdin.flush()
     time.sleep(1.0)                                       # the first sound ended half a second ago
+    second = time.time()                                  # (a busy machine sleeps longer than it is asked to)
     process.stdin.write(samples)
     process.stdin.close()
     assert process.wait() == 0
-    assert 1.5 <= time.time() - began < 1.65
+    assert second - began >= 1.0
+    assert 0.5 <= time.time() - second < 0.65, "the second sound begins when it arrives, and lasts as long as it is"
 
 
 def test_speech_piped_in_is_kept_with_the_time_its_first_sound_arrived(tmp_path):
@@ -652,6 +654,42 @@ def test_the_hearing_scenario_has_its_sounds_and_says_what_must_come_of_each_ent
         "a question in one breath with the wake phrase"
     assert any("unanswered" in question and "then" not in question for question in questions), "one without the wake phrase"
 
+SMOOTH = {"frames": 1320, "seconds": 22.0, "longest_wait_ms": 31.0, "waits": []}
+ONE_WAIT = {"frames": 1280, "seconds": 22.0, "longest_wait_ms": 231.4, "waits": [[1000.5, 231.4]]}
+THREE_WAITS = {"frames": 500, "seconds": 10.0, "longest_wait_ms": 675.0,
+               "waits": [[1000.5, 131.0], [1002.0, 675.0], [1003.5, 77.0]]}
+
+
+@pytest.mark.parametrize("drawn, in_words", [
+    (SMOOTH, "60 frames a second for 22 s; no wait of over 50 ms between two frames (the longest 31 ms)"),
+    (ONE_WAIT, "58 frames a second for 22 s; 1 wait of over 50 ms between two frames, of 231 ms"),
+    (THREE_WAITS, "50 frames a second for 10 s; 3 waits of over 50 ms between two frames, the longest 675 ms"),
+    ({"frames": 0, "seconds": 4.0, "longest_wait_ms": 0, "waits": []}, "not drawn"),
+    ({"frames": 0, "seconds": 0.0, "longest_wait_ms": 0, "waits": []}, "not drawn"),
+])
+def test_how_smoothly_the_screen_was_drawn_is_said_in_words(sim, drawn, in_words):
+    assert sim.simulate.frames(drawn) == in_words
+
+
+def test_the_report_of_a_question_says_how_the_screen_was_drawn_when_it_was_shown(sim):
+    pictures = ["3_screen_1_listening.png", "3_screen_2_thinking.png"]
+    result = {**one_question(sim), "screen": {**ONE_WAIT, "pictures": pictures}}
+    text = sim.simulate.describe(3, result)
+    assert re.search(r"^   screen +58 frames a second for 22 s; 1 wait of over 50 ms between two frames, "
+                     r"of 231 ms; 2 pictures$", text, re.M), text
+    assert sim.simulate.failed([result]) == [], "how the screen was drawn does not fail a question"
+
+    assert not re.search(r"^   screen ", sim.simulate.describe(3, one_question(sim)), re.M), \
+        "without --screen there is no screen to report"
+
+
+def test_the_screen_is_reported_for_something_that_was_not_answered_too(sim):
+    result = {**one_question(sim, question={"say": "Mm.", "unanswered": True}, **NOT_HEARD),
+              "screen": {**SMOOTH, "pictures": []}}
+    text = sim.simulate.describe(1, result)
+    assert "ok: nothing was passed on to be answered" in text
+    assert re.search(r"^   screen +60 frames a second for 22 s; no wait .* 0 pictures$", text, re.M), text
+
 
 # --- What the simulation relies on in the app ---------------------------------------
 
@@ -694,7 +732,7 @@ def app_module(name: str) -> Path | None:
     return path if path.exists() else None
 
 
-@pytest.mark.parametrize("tool, at_least", [("simulate.py", 15), ("ask.py", 4)])
+@pytest.mark.parametrize("tool, at_least", [("simulate.py", 15), ("ask.py", 4), ("watching.py", 2)])
 def test_everything_the_simulation_imports_from_the_app_exists(tool, at_least):
     checked = 0
     for node in ast.walk(ast.parse((SIMULATE / tool).read_text())):
@@ -725,6 +763,26 @@ def test_every_event_the_simulation_listens_to_is_one_the_app_emits(sim):
     assert set(sim.simulate.EVENTS) <= emitted
     assert {"transcript.ready", "llm.sentence", "llm.finished", "listener.vad", "audio.captured"} <= set(
         sim.simulate.EVENTS)
+
+
+def test_every_picture_of_the_screen_is_taken_at_something_the_app_says_and_the_screen_shows():
+    """watching.py needs PySide6, so it is read here and not imported."""
+    tree = ast.parse((SIMULATE / "watching.py").read_text())
+    pictures = next(ast.literal_eval(node.value) for node in tree.body
+                    if isinstance(node, ast.Assign) and node.targets[0].id == "PICTURES")
+    emitted = set()
+    for path in (REPO / "aura").rglob("*.py"):
+        emitted |= set(re.findall(r'bus\.emit\(\s*"([a-z_.]+)"', path.read_text()))
+    sys.path.insert(0, str(REPO / "aura"))
+    try:
+        shown = importlib.import_module("screen.face").EVENTS
+    finally:
+        sys.path.remove(str(REPO / "aura"))
+    assert len(pictures) == 4 and len({step for step, _, _ in pictures}) == 4
+    for step, event, after_s in pictures:
+        assert event in emitted, f"{step}: the app never says {event}"
+        assert event in shown, f"{step}: the screen does not change at {event}"
+        assert 0 < after_s < 2, f"{step}: a picture taken {after_s} s later may show the next step"
 
 
 def test_the_simulations_own_environment_is_not_committed_or_deployed():

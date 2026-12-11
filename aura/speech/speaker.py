@@ -14,6 +14,7 @@ the Orin Nano makes speech.)
              "bargein"                      the user spoke over Aura: stop
     emits:   "tts.started"                  there is something to say; before its first sound
              "tts.finished"                 all of it has been said, or speech was stopped
+             "tts.sentence"   text=str      the sentence whose sound begins now, as it is written
              "tts.amplitude"  level=float   how loud the sound being played is, 0 to 1
 
 The voice is a Piper model (VITS, an ONNX file of about 60 MB, on the CPU).
@@ -147,6 +148,14 @@ def spoken(text: str) -> str:
     if text and not re.search(r"[.!?][\"')\]]*$", text):
         text += "."
     return text
+
+
+def written(text: str) -> str:
+    """`text` as the screen shows it while it is said: as the model wrote
+    it, without the marks that are not read out."""
+    for pattern, instead in _NOT_SPOKEN:
+        text = pattern.sub(instead, text)
+    return " ".join(text.split())
 
 
 def _is_garbage(text: str) -> bool:
@@ -339,6 +348,7 @@ class _Sound:
     made_s: float = 0.0         # how long Piper took
     pcm: bytes = b""            # speech: 16-bit samples at PIPER_SAMPLE_RATE, piped to aplay
     file: str = ""              # a recording: the WAV file aplay is given
+    written: str = ""           # speech: the sentence as the screen shows it
 
 
 def _levels(samples: np.ndarray, rate: int) -> np.ndarray:
@@ -348,7 +358,7 @@ def _levels(samples: np.ndarray, rate: int) -> np.ndarray:
     return levels / levels.max() if blocks and levels.max() > 1e-6 else levels
 
 
-def _speech(text: str) -> _Sound:
+def _speech(text: str, written: str) -> _Sound:
     """The sound of `text`, at the loudness speech is given."""
     began = time.perf_counter()
     audio = _piper_synthesize(text)
@@ -357,7 +367,7 @@ def _speech(text: str) -> _Sound:
     silence = np.zeros(int(PIPER_SAMPLE_RATE * END_SILENCE_S), dtype=np.int16)
     pcm = np.concatenate([(audio * 32767.0).astype(np.int16), silence])
     return _Sound(said=text, seconds=pcm.size / PIPER_SAMPLE_RATE, levels=_levels(audio, PIPER_SAMPLE_RATE),
-                  made_s=time.perf_counter() - began, pcm=pcm.tobytes())
+                  made_s=time.perf_counter() - began, pcm=pcm.tobytes(), written=written)
 
 
 def _recording(path: str) -> _Sound:
@@ -406,7 +416,7 @@ class Speaker:
     were asked for, until told to stop."""
 
     def __init__(self) -> None:
-        self._to_make: queue.Queue = queue.Queue()      # (stops, when asked, text or WAV path, is it a file)
+        self._to_make: queue.Queue = queue.Queue()      # (stops, when asked, text or WAV path, is it a file, the text for the screen)
         self._to_play: queue.Queue = queue.Queue()      # (stops, when asked, _Sound)
         self._threads: list[threading.Thread] = []
         # The lock keeps what follows in step, and "tts.started" and
@@ -425,11 +435,11 @@ class Speaker:
 
     def enqueue(self, text: str) -> None:
         """Say `text`, after everything asked for before it."""
-        text = spoken(text)
+        shown, text = written(text), spoken(text)
         if _is_garbage(text):
             print(f"[speaker] Dropped degenerate output: {text[:50]!r}")
         elif any(character.isalnum() for character in text):
-            self._ask(text, is_file=False)
+            self._ask(text, shown=shown)
 
     def enqueue_wav(self, wav_path: str) -> None:
         """Play a recording, after everything asked for before it."""
@@ -476,7 +486,7 @@ class Speaker:
             if muted:
                 self.interrupt()
 
-    def _ask(self, what: str, is_file: bool) -> None:
+    def _ask(self, what: str, is_file: bool = False, shown: str = "") -> None:
         with self._lock:
             if self._muted:
                 return
@@ -484,7 +494,7 @@ class Speaker:
             if self._waiting == 1:
                 # Before any sound, so the listener stops listening in time.
                 self._speaking(True)
-            self._to_make.put((self._stops, time.monotonic(), what, is_file))
+            self._to_make.put((self._stops, time.monotonic(), what, is_file, shown))
 
     def _speaking(self, speaking: bool) -> None:
         state.playing = speaking
@@ -503,11 +513,11 @@ class Speaker:
 
     def _make_sounds(self) -> None:
         while (asked := self._to_make.get()) is not None:
-            stops, asked_at, what, is_file = asked
+            stops, asked_at, what, is_file, shown = asked
             if stops != self._stops:
                 continue
             try:
-                sound = _recording(what) if is_file else _speech(what)
+                sound = _recording(what) if is_file else _speech(what, shown)
             except Exception as error:
                 print(f"[speaker] Cannot say {what[:70]!r}: {error}")
                 self._over(stops)
@@ -538,6 +548,8 @@ class Speaker:
             aplay = self._aplay = subprocess.Popen(command, stdin=None if sound.file else subprocess.PIPE,
                                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         waited = time.monotonic() - asked_at
+        if sound.written:
+            bus.emit("tts.sentence", text=sound.written)
         if sound.file:
             print(f"[speaker] Playing {sound.said} ({sound.seconds:.1f} s)")
         else:

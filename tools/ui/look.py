@@ -1,5 +1,5 @@
-"""Draw one of the trial screens in tools/ui/scenes/ with the GPU: save a picture of it, or show
-it full screen and say how fast it was drawn.
+"""Draw one of the app's screens (aura/screen/) with the GPU, without the app: save a picture of
+it, or show it full screen and say how fast it was drawn.
 
     look.py SCENE.qml --picture OUT.png [--at SECONDS]   one frame; no window appears
     look.py SCENE.qml --run SECONDS [--picture OUT.png]  full screen for that long, then the numbers
@@ -8,12 +8,12 @@ it full screen and say how fast it was drawn.
 
 Run it with the environment tools/ui/setup.sh makes:
 
-    .venv-ui/bin/python tools/ui/look.py tools/ui/scenes/Face.qml --picture scratch/face.png
-    ops/run_remote.sh '.venv-ui/bin/python tools/ui/look.py tools/ui/scenes/Face.qml --run 20'   # on the board's screen
+    .venv-ui/bin/python tools/ui/look.py aura/screen/Face.qml --picture scratch/ui/face.png
+    ops/run_remote.sh '.venv-ui/bin/python tools/ui/look.py aura/screen/Face.qml --run 20'   # on the board's screen
 
 A scene is an Item of 1080 by 1080 with two properties this tool sets: `t`, the seconds its
-movement has run, and `moving`. It may import LiquidGlass and AuraKit, the two folders beside
-this file.
+movement has run, and `moving`. It may import LiquidGlass and AuraKit, the two folders in
+aura/screen/.
 
 Both ways it exits 1 if the scene was not drawn whole:
 
@@ -24,8 +24,9 @@ Both ways it exits 1 if the scene was not drawn whole:
   it, so it shows the glass is there, not that it is right.
 
 On the board the NVIDIA driver waits for the screen's next refresh in a busy loop unless told
-otherwise: the trial face took a whole processor core that way and a fifth of one with
-__GL_YIELD=USLEEP, at the same 60 frames a second. This tool sets it; the app will have to.
+otherwise: a trial face took a whole processor core that way and a fifth of one with
+__GL_YIELD=USLEEP, at the same 60 frames a second. This tool sets it, and so does the app's
+screen (aura/screen/screen.py).
 """
 import argparse
 import os
@@ -36,7 +37,7 @@ import time
 import traceback
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+SCREEN = Path(__file__).resolve().parents[2] / "aura" / "screen"     # the app's screens, and the kit they are made of
 
 
 def use_the_boards_screen() -> None:
@@ -72,7 +73,7 @@ def main() -> int:
 
     app = QGuiApplication(sys.argv[:1])
     view = QQuickView()
-    view.engine().addImportPath(str(HERE))
+    view.engine().addImportPath(str(SCREEN))
     view.setColor("black")
     warnings = []
     view.engine().warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))

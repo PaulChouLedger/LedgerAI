@@ -26,6 +26,12 @@ scipy
 # App
 dbus-next
 
+# The screen drawn by the GPU (aura/screen), which the app does not show yet.
+# Qt 6 with Qt Quick and no more; the Addons package is 150 MB the screen has
+# no use for. The version is the newest pip offers the board: later ones need
+# a newer glibc than JetPack 6 has. tools/ui/setup.sh takes it from here.
+PySide6-Essentials==6.8.0.2
+
 # Document intake and search
 # Ubuntu 22.04's Pillow is 9.0.1 and has no Image.Resampling. The environment
 # sees that system copy, and transformers will not import without a newer one.

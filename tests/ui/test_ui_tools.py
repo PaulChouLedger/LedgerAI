@@ -1,10 +1,12 @@
-"""Tests of tools/ui/: the trial screens drawn with Qt Quick, and what they are drawn with.
+"""Tests of what the screen is drawn with (aura/screen/: the watch face, the kit, the glass) and of the
+tool that draws a screen without the app (tools/ui/look.py).
 
-Most read the files. Those marked `needs_the_environment` draw a scene for real, with the GPU of the
+Most read the files. Those marked `needs_the_environment` draw the face for real, with the GPU of the
 machine the tests run on, and are skipped where tools/ui/setup.sh has not made .venv-ui.
+tests/ui/test_screen.py runs the screen with the app's events.
 
 Limit: nothing here shows what a screen looks like on the board or how fast it is drawn there.
-`ops/run_remote.sh '.venv-ui/bin/python tools/ui/look.py tools/ui/scenes/Face.qml --run 20'` does.
+`ops/run_remote.sh '.venv-ui/bin/python tools/ui/look.py aura/screen/Face.qml --run 20'` does.
 """
 import ast
 import hashlib
@@ -20,7 +22,9 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 UI = REPO / "tools" / "ui"
-SHADERS = UI / "LiquidGlass" / "shaders"
+SCREEN = REPO / "aura" / "screen"
+FACE = SCREEN / "Face.qml"
+SHADERS = SCREEN / "LiquidGlass" / "shaders"
 PYTHON = REPO / ".venv-ui" / "bin" / "python"
 
 # What PySide6-Essentials has, which is all the board gets. A module from PySide6-Addons
@@ -29,7 +33,7 @@ MAY_IMPORT = {"QtQuick", "QtQuick.Shapes", "QtQuick.Effects", "QtQuick.Layouts",
 
 
 def qml_files():
-    return sorted(p for folder in ("scenes", "AuraKit") for p in (UI / folder).rglob("*.qml"))
+    return sorted(SCREEN.glob("*.qml")) + sorted((SCREEN / "AuraKit").glob("*.qml"))
 
 
 def test_the_compiled_shaders_were_made_from_the_shaders_beside_them():
@@ -44,20 +48,20 @@ def test_the_compiled_shaders_were_made_from_the_shaders_beside_them():
 
 
 def test_the_glass_asks_for_the_compiled_shaders_that_are_there():
-    asked = re.findall(r'(?:vertex|fragment)Shader:\s*"([^"]+)"', (UI / "LiquidGlass" / "GlassEffect.qml").read_text())
+    asked = re.findall(r'(?:vertex|fragment)Shader:\s*"([^"]+)"', (SCREEN / "LiquidGlass" / "GlassEffect.qml").read_text())
     assert len(asked) == 2
     for path in asked:
-        assert (UI / "LiquidGlass" / path).is_file()
+        assert (SCREEN / "LiquidGlass" / path).is_file()
 
 
 @pytest.mark.parametrize("module", ["LiquidGlass", "AuraKit"])
 def test_every_component_a_module_lists_has_its_file(module):
-    lines = (UI / module / "qmldir").read_text().splitlines()
+    lines = (SCREEN / module / "qmldir").read_text().splitlines()
     assert lines[0] == f"module {module}"
     files = [line.split()[2] for line in lines[1:] if line.strip()]
     assert files
     for name in files:
-        assert (UI / module / name).is_file()
+        assert (SCREEN / module / name).is_file()
 
 
 def test_the_screens_import_only_what_the_board_gets():
@@ -69,89 +73,124 @@ def test_the_screens_import_only_what_the_board_gets():
 
 def test_every_icon_a_screen_names_is_in_the_kit():
     """Those named outright. One that comes from a list is caught when the screen is drawn (below)."""
-    icons = {p.stem for p in (UI / "AuraKit" / "icons").glob("*.svg")}
+    icons = {p.stem for p in (SCREEN / "AuraKit" / "icons").glob("*.svg")}
     named = set()
     for path in qml_files():
         named |= set(re.findall(r'\b(?:name|icon):\s*"([a-z0-9-]+)"', path.read_text()))
-    assert {"calendar", "mic", "mic-off", "settings"} <= named
+    assert {"folder-open", "mic-off", "settings"} <= named
     assert named <= icons, f"not in AuraKit/icons: {sorted(named - icons)}"
 
 
 def test_what_others_wrote_is_named_with_its_source_and_its_licence():
-    listed = (UI / "THIRD_PARTY.txt").read_text()
+    listed = (SCREEN / "THIRD_PARTY.txt").read_text()
     for source in ("github.com/shayann07/liquidglass", "github.com/rsms/inter", "github.com/lucide-icons/lucide"):
         assert source in listed
     assert re.search(r"commit\s+[0-9a-f]{40}", listed)
-    assert "Apache License" in (UI / "LiquidGlass" / "LICENSE").read_text()
-    assert (UI / "LiquidGlass" / "NOTICE").is_file()
-    assert "SIL Open Font License" in (UI / "AuraKit" / "fonts" / "LICENSE.txt").read_text()
-    assert "ISC License" in (UI / "AuraKit" / "icons" / "LICENSE").read_text()
+    assert "Apache License" in (SCREEN / "LiquidGlass" / "LICENSE").read_text()
+    assert (SCREEN / "LiquidGlass" / "NOTICE").is_file()
+    assert "SIL Open Font License" in (SCREEN / "AuraKit" / "fonts" / "LICENSE.txt").read_text()
+    assert "ISC License" in (SCREEN / "AuraKit" / "icons" / "LICENSE").read_text()
 
 
 def test_nothing_of_apples_is_in_the_kit():
     """The look may be like iOS; Apple's fonts and symbols are licensed for Apple's platforms only."""
     for path in qml_files():
         assert not re.search(r"SF Pro|SF Compact|San Francisco|SFSymbol|\.SF NS|Helvetica Neue", path.read_text()), path.name
-    assert [p.name for p in (UI / "AuraKit" / "fonts").glob("*.ttf")] == ["InterVariable.ttf"]
+    assert [p.name for p in (SCREEN / "AuraKit" / "fonts").glob("*.ttf")] == ["InterVariable.ttf"]
 
 
-def test_the_app_does_not_use_any_of_this_yet():
-    """PySide6 is not on the board's install lists; the app's screen is still PyQt5 (aura/gui)."""
+def test_the_app_does_not_show_this_screen_yet():
+    """The app's screen is still aura/gui, in PyQt5, and PyQt5 and PySide6 cannot be loaded into one
+    process: until aura.py changes over, nothing of the app but aura/screen may load PySide6."""
     for path in (REPO / "aura").rglob("*.py"):
-        assert "PySide6" not in path.read_text(errors="replace"), path.relative_to(REPO)
-    assert "PySide6" not in (REPO / "setup" / "requirements-board.txt").read_text()
+        if SCREEN not in path.parents:
+            source = path.read_text(errors="replace")
+            assert "PySide6" not in source and not re.search(r"^\s*(from|import) screen\b", source, re.M), path.relative_to(REPO)
+
+
+def test_the_tool_and_the_board_get_one_version_of_qt():
+    """A screen has to look on the board as it did on the Mac: tools/ui/setup.sh takes the version from the
+    board's list, where it is fixed (the newest pip offers the board)."""
+    assert re.search(r"^PySide6-Essentials==\d+(\.\d+)+$", (REPO / "setup" / "requirements-board.txt").read_text(), re.M)
+    setup = (UI / "setup.sh").read_text()
+    assert "setup/requirements-board.txt" in setup and not re.search(r'PYSIDE_VERSION="\d', setup)
 
 
 # --- drawn for real -------------------------------------------------------------------
-
-def look(*args, ui=UI):
-    return subprocess.run([str(PYTHON), str(ui / "look.py"), *map(str, args)], capture_output=True, text=True, timeout=120)
-
 
 needs_the_environment = pytest.mark.skipif(
     not PYTHON.exists() or (sys.platform.startswith("linux") and "DISPLAY" not in os.environ),
     reason="tools/ui/setup.sh has not been run here, or there is no screen to draw on")
 
 
-SCENES = sorted((UI / "scenes").glob("*.qml"))
-# Each look for the watch face is drawn at rest and while Aura listens.
-DRAWN = [(scene, mode) for scene in SCENES for mode in (("idle", "listening") if scene.name.startswith("Look") else ("",))]
+def look(*args, tool=UI / "look.py"):
+    return subprocess.run([str(PYTHON), str(tool), *map(str, args)], capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "LOOK_SAYS_MORE": "1"})
 
 
-def test_the_look_chosen_for_the_watch_face_is_among_the_scenes():
-    assert {"Face.qml", "LookHaloThread.qml"} <= {p.name for p in SCENES}
+def a_copy(tmp_path):
+    """The tool and the screens in a folder of their own, to be damaged: (look.py, the folder of the screens)."""
+    shutil.copytree(UI, tmp_path / "tools" / "ui")
+    shutil.copytree(SCREEN, tmp_path / "aura" / "screen", ignore=shutil.ignore_patterns("__pycache__"))
+    return tmp_path / "tools" / "ui" / "look.py", tmp_path / "aura" / "screen"
 
 
-@needs_the_environment
-@pytest.mark.parametrize("scene,mode", DRAWN, ids=[f"{s.stem}{'-' + m if m else ''}" for s, m in DRAWN])
-def test_every_scene_is_drawn_whole(tmp_path, scene, mode):
-    result = look(scene, "--picture", tmp_path / "scene.png", *(["--set", f"mode={mode}"] if mode else []))
+def drawn(tmp_path, **shows):
+    """Draw the face showing `shows`. Returns where look.py found each piece of glass, name -> (x, y, width,
+    height), and the words each bubble shows."""
+    result = look(FACE, "--picture", tmp_path / "face.png", *(arg for name, value in shows.items() for arg in ("--set", f"{name}={value}")))
     assert result.returncode == 0, result.stdout + result.stderr
-    assert re.search(r"[1-9] piece\(s\) of glass drawn", result.stdout), result.stdout
-    assert (tmp_path / "scene.png").stat().st_size > 100_000
+    found = {name: tuple(map(int, numbers.split(","))) for name, numbers in re.findall(r"(\w+): at \[([\d, -]+)\]", result.stdout)}
+    words = {name: ast.literal_eval(text) for name, text in re.findall(r"(\w+): .* shows ('.*'|\".*\")$", result.stdout, re.M)}
+    return found, words
+
+
+QUESTION, ANSWER = "Who is the plumber?", "The plumber is Dev Okafor, and you can reach him at 555 0177."
+CONTROLS = {"files", "mute", "settings"}
+# Every state of the face, and the glass that is on it then.
+STATES = {
+    "at rest": ({}, CONTROLS),
+    "listening, before any words": ({"mode": "listening"}, CONTROLS | {"heard"}),
+    "listening, the words written down": ({"mode": "listening", "heard": QUESTION}, CONTROLS | {"heard"}),
+    "thinking": ({"mode": "thinking", "heard": QUESTION}, CONTROLS | {"heard", "answer"}),
+    "speaking": ({"mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, CONTROLS | {"heard", "answer"}),
+    "after": ({"mode": "after", "heard": QUESTION, "answer": ANSWER}, CONTROLS | {"heard", "answer"}),
+    "after a command nothing is said to": ({"mode": "after", "heard": "Stop."}, CONTROLS | {"heard"}),
+    "speaking a recorded line": ({"mode": "speaking", "level": 0.8}, CONTROLS),
+    "speaking unasked": ({"mode": "speaking", "answer": "Shutdown cancelled."}, CONTROLS | {"answer"}),
+    "muted": ({"muted": "true"}, CONTROLS),
+    # What the app would not ask for is drawn as rest all the same: no bubble without a conversation.
+    "at rest with words left over": ({"mode": "rest", "heard": QUESTION, "answer": ANSWER}, CONTROLS),
+}
 
 
 @needs_the_environment
-def test_the_trial_face_has_its_three_pieces_of_glass(tmp_path):
-    result = look(UI / "scenes" / "Face.qml", "--picture", tmp_path / "face.png")
-    assert "3 piece(s) of glass drawn" in result.stdout
+@pytest.mark.parametrize("shows,glass", STATES.values(), ids=STATES.keys())
+def test_every_state_of_the_face_is_drawn_whole_with_the_glass_that_belongs_to_it(tmp_path, shows, glass):
+    found, words = drawn(tmp_path, **shows)
+    assert set(found) == glass
+    assert (tmp_path / "face.png").stat().st_size > 100_000
+    assert words.get("heard", "") == (shows.get("heard", "") if "heard" in glass else "")
+    assert words.get("answer", "") == (shows.get("answer", "") if "answer" in glass else "")
 
 
 @needs_the_environment
-def test_the_watch_face_shows_its_controls_at_rest_and_the_conversation_while_aura_listens(tmp_path):
-    at_rest = look(UI / "scenes" / "LookHaloThread.qml", "--picture", tmp_path / "rest.png")
-    listening = look(UI / "scenes" / "LookHaloThread.qml", "--picture", tmp_path / "listening.png", "--set", "mode=listening")
-    assert "3 piece(s) of glass drawn" in at_rest.stdout, at_rest.stdout          # files, mute, settings
-    assert "5 piece(s) of glass drawn" in listening.stdout, listening.stdout      # and the two bubbles
+def test_the_states_of_the_face_look_different(tmp_path):
+    """The ring is what tells listening from thinking from speaking when the words are the same."""
+    from_file = {}
+    for name in ("listening, the words written down", "thinking", "speaking", "after", "at rest", "muted"):
+        drawn(tmp_path, **STATES[name][0])
+        from_file[name] = hashlib.sha256((tmp_path / "face.png").read_bytes()).hexdigest()
+    assert len(set(from_file.values())) == len(from_file), from_file
 
 
 @needs_the_environment
 def test_a_scene_that_puts_another_in_its_place_is_checked_as_it_is_then(tmp_path):
     """A screen with pages swaps what it shows. The glass that is checked is what is there when the picture
     is taken, not what was there when the scene was loaded (which Qt has deleted by then)."""
-    ui = tmp_path / "ui"
-    shutil.copytree(UI, ui)
-    (ui / "scenes" / "Pages.qml").write_text("""
+    tool, screens = a_copy(tmp_path)
+    shutil.copy(screens / "Face.qml", screens / "Other.qml")
+    (screens / "Pages.qml").write_text("""
 import QtQuick
 Item {
     id: pages
@@ -161,15 +200,15 @@ Item {
     property int page: 0
     Loader {
         anchors.fill: parent
-        source: pages.page ? "LookHaloThread.qml" : "Face.qml"
+        source: pages.page ? "Other.qml" : "Face.qml"
         onLoaded: { item.moving = Qt.binding(() => pages.moving); if (pages.page) item.mode = "listening" }
     }
 }
 """)
-    first = look(ui / "scenes" / "Pages.qml", "--picture", tmp_path / "first.png", ui=ui)
-    second = look(ui / "scenes" / "Pages.qml", "--picture", tmp_path / "second.png", "--set", "page=1", ui=ui)
+    first = look(screens / "Pages.qml", "--picture", tmp_path / "first.png", tool=tool)
+    second = look(screens / "Pages.qml", "--picture", tmp_path / "second.png", "--set", "page=1", tool=tool)
     assert first.returncode == 0 and "3 piece(s) of glass drawn" in first.stdout, first.stdout + first.stderr
-    assert second.returncode == 0 and "5 piece(s) of glass drawn" in second.stdout, second.stdout + second.stderr
+    assert second.returncode == 0 and "4 piece(s) of glass drawn" in second.stdout, second.stdout + second.stderr
 
 
 SAID = {
@@ -181,103 +220,153 @@ SAID = {
                      "ours is being repaired, and for how long, and what it costs."),
     "one word with no end": "Supercalifragilisticexpialidocious" * 12,
 }
+ANSWERED = {
+    "a word": "Yes.",
+    "a sentence": ANSWER,
+    "a long sentence": ("Your annual energy statement is from Brightgrid Energy, account number 7714 2096, for Jonah and "
+                        "Elena Marsh at 18 Alder Lane, Fairhaven, covering the year from 1 January 2025 to 31 December 2025."),
+    "far too much": ("The home insurance policy with Northgate Mutual renews on 14 September 2026, and the deductible for "
+                     "storm damage is 500 dollars for the building and 250 dollars for its contents, unless the damage is "
+                     "to the roof, the fence or the garden shed, for which the policy asks for a surveyor's report first, "
+                     "and the claims line is open from eight in the morning until six in the evening on weekdays, and "
+                     "until noon on Saturdays, on 0800 555 0142, where they will ask for the policy number."),
+    "one word with no end": "Supercalifragilisticexpialidocious" * 12,
+}
+ROOM = (318, 724)       # the conversation's room on the face, from under the date to above the controls
 
 
-def boxes(said, tmp_path):
-    """Where look.py found each piece of glass of the chosen look while Aura listens: name -> (x, y, width, height)."""
-    result = subprocess.run(
-        [str(PYTHON), str(UI / "look.py"), str(UI / "scenes" / "LookHaloThread.qml"), "--picture", str(tmp_path / "said.png"),
-         "--set", "mode=listening", "--set", f"heard={said}"],
-        capture_output=True, text=True, timeout=120, env={**os.environ, "LOOK_SAYS_MORE": "1"})
-    assert result.returncode == 0, result.stdout + result.stderr
-    found = {name: tuple(map(int, numbers.split(","))) for name, numbers in re.findall(r"(\w+): at \[([\d, -]+)\]", result.stdout)}
-    assert {"heard", "answer", "mute"} <= set(found), result.stdout
-    return found
-
-
-def shown(said, tmp_path):
-    """The words of what was said as the bubble of the chosen look shows them."""
-    result = subprocess.run(
-        [str(PYTHON), str(UI / "look.py"), str(UI / "scenes" / "LookHaloThread.qml"), "--picture", str(tmp_path / "said.png"),
-         "--set", "mode=listening", "--set", f"heard={said}"],
-        capture_output=True, text=True, timeout=120, env={**os.environ, "LOOK_SAYS_MORE": "1"})
-    assert result.returncode == 0, result.stdout + result.stderr
-    return ast.literal_eval(re.search(r"heard: .* shows ('.*'|\".*\")$", result.stdout, re.M).group(1))
+def stays_on_the_face(found):
+    """Each bubble inside the ring of light at its thickest (its inner edge is 499 from the middle of the
+    screen), inside the conversation's room, and one under the other."""
+    for name in {"heard", "answer"} & set(found):
+        left, top, w, h = found[name]
+        assert w <= 716, name
+        assert ROOM[0] <= top and top + h <= ROOM[1] < found["mute"][1], (name, found[name])
+        for corner in ((left, top), (left + w, top), (left, top + h), (left + w, top + h)):
+            assert math.dist(corner, (540, 540)) < 480, (name, corner)
+    if {"heard", "answer"} <= set(found):
+        assert found["heard"][1] + found["heard"][3] < found["answer"][1]
 
 
 @needs_the_environment
 @pytest.mark.parametrize("said", SAID.values(), ids=SAID.keys())
 def test_the_bubble_for_what_was_said_stays_on_the_face_whatever_was_said(tmp_path, said):
-    found = boxes(said, tmp_path)
-    x, y, width, height = found["heard"]
-    assert width <= 716 and height <= 250, "the bubble's own limits"
-    # Inside the ring of light at its thickest: its inner edge is 499 from the middle of the screen.
-    for name in ("heard", "answer"):
-        left, top, w, h = found[name]
-        for corner in ((left, top), (left + w, top), (left, top + h), (left + w, top + h)):
-            assert math.dist(corner, (540, 540)) < 480, (name, corner)
-    # Aura's bubble is under it, and the controls under that.
-    assert y + height < found["answer"][1]
-    assert found["answer"][1] + found["answer"][3] < found["mute"][1]
+    found, _ = drawn(tmp_path, mode="thinking", heard=said)         # Aura's bubble under it, with its dots
+    assert {"heard", "answer"} <= set(found)
+    assert found["heard"][3] <= 250, "the bubble's own limit"
+    stays_on_the_face(found)
+
+
+@needs_the_environment
+@pytest.mark.parametrize("said", ["a word", "a long question", "far too much"])
+@pytest.mark.parametrize("answer", ANSWERED.values(), ids=ANSWERED.keys())
+def test_both_bubbles_stay_on_the_face_whatever_is_said_and_answered(tmp_path, said, answer):
+    found, _ = drawn(tmp_path, mode="speaking", heard=SAID[said], answer=answer)
+    assert {"heard", "answer"} <= set(found)
+    stays_on_the_face(found)
+    assert found["heard"][3] <= 142, "once Aura has words, what the user said is held to two lines"
+    assert found["answer"][3] >= 112
+
+
+@needs_the_environment
+def test_auras_bubble_alone_has_the_whole_room_and_stays_on_the_face(tmp_path):
+    for answer in ANSWERED.values():
+        found, _ = drawn(tmp_path, mode="speaking", answer=answer)
+        assert "heard" not in found and found["answer"][1] == ROOM[0]
+        stays_on_the_face(found)
 
 
 @needs_the_environment
 def test_the_bubble_is_as_large_as_what_was_said_needs(tmp_path):
-    word, question, long_question = (boxes(SAID[name], tmp_path)["heard"] for name in ("a word", "a question", "a long question"))
+    word, question, long_question = (drawn(tmp_path, mode="listening", heard=SAID[name])[0]["heard"]
+                                     for name in ("a word", "a question", "a long question"))
     assert word[2] < question[2] < long_question[2], "wider for more words"
     assert word[3] == question[3] < long_question[3], "one line, one line, more lines"
     assert word[0] + word[2] == question[0] + question[2] == long_question[0] + long_question[2], "its right edge stays where it is"
+    # Aura's begins at the left and grows to the right.
+    short, sentence = (drawn(tmp_path, mode="speaking", answer=ANSWERED[name])[0]["answer"] for name in ("a word", "a sentence"))
+    assert short[0] == sentence[0] == 130 and short[2] < sentence[2] and short[3] < sentence[3]
+
+
+@needs_the_environment
+def test_before_the_words_come_a_bubble_shows_its_dots_and_is_small(tmp_path):
+    found, words = drawn(tmp_path, mode="listening")
+    assert found["heard"][2:] == (220, 112) and words["heard"] == ""
+    found, words = drawn(tmp_path, mode="thinking", heard=QUESTION)
+    assert found["answer"][2:] == (220, 112) and words == {"heard": QUESTION, "answer": ""}
 
 
 @needs_the_environment
 @pytest.mark.parametrize("name", ["a word", "a question", "a long question"])
 def test_words_that_fit_the_bubble_are_shown_whole(tmp_path, name):
-    assert shown(SAID[name], tmp_path) == SAID[name]
+    assert drawn(tmp_path, mode="listening", heard=SAID[name])[1]["heard"] == SAID[name]
+    # Also in the two lines it is held to once Aura has words of her own.
+    assert drawn(tmp_path, mode="speaking", heard=SAID[name], answer=ANSWER)[1] == {"heard": SAID[name], "answer": ANSWER}
+
+
+@needs_the_environment
+@pytest.mark.parametrize("name", ["a word", "a sentence", "a long sentence"])
+def test_an_answer_that_fits_auras_bubble_is_shown_whole(tmp_path, name):
+    assert drawn(tmp_path, mode="speaking", heard=SAID["a long question"], answer=ANSWERED[name])[1]["answer"] == ANSWERED[name]
 
 
 @needs_the_environment
 def test_of_too_many_words_the_bubble_shows_the_latest(tmp_path):
     """What was said last is what the user is waiting to see, so the beginning is what is left out."""
     said = SAID["far too much"]
-    words = shown(said, tmp_path)
+    words = drawn(tmp_path, mode="listening", heard=said)[1]["heard"]
     assert words.startswith("\u2026") and words.endswith("and what it costs.")
     kept = words[1:]
     assert said.endswith(" " + kept), "it begins with a whole word"
     assert len(kept) > len(said) / 2, "and leaves out no more than it must: most of this fits"
     # More words still, and the end is still what is shown.
-    longer = shown("Good morning. " * 30 + said, tmp_path)
+    longer = drawn(tmp_path, mode="listening", heard="Good morning. " * 30 + said)[1]["heard"]
     assert longer.startswith("\u2026") and longer.endswith("and what it costs.") and "Good morning" not in longer
+    # In the two lines it has beside an answer, less of it, and still its end.
+    beside = drawn(tmp_path, mode="speaking", heard=said, answer=ANSWER)[1]["heard"]
+    assert beside.startswith("\u2026") and said.endswith(" " + beside[1:]) and 40 < len(beside) < len(words)
+
+
+@needs_the_environment
+def test_of_an_answer_too_long_for_her_bubble_the_beginning_is_shown(tmp_path):
+    """A sentence Aura is saying is read from its beginning, so its end is what is left out."""
+    answer = ANSWERED["far too much"]
+    words = drawn(tmp_path, mode="speaking", heard=QUESTION, answer=answer)[1]["answer"]
+    assert words.endswith("\u2026") and len(words) > len(answer) / 3
+    kept = words[:-1]
+    assert answer.startswith(kept + " "), "it ends with a whole word"
+    # And one word with no end is shown up to where it fits.
+    endless = drawn(tmp_path, mode="speaking", heard=QUESTION, answer=SAID["one word with no end"])[1]["answer"]
+    assert endless.endswith("\u2026") and SAID["one word with no end"].startswith(endless[:-1]) and len(endless) > 100
 
 
 @needs_the_environment
 def test_one_word_too_long_for_the_bubble_is_shown_from_where_it_fits(tmp_path):
     said = SAID["one word with no end"]
-    words = shown(said, tmp_path)
+    words = drawn(tmp_path, mode="listening", heard=said)[1]["heard"]
     assert words.startswith("\u2026") and said.endswith(words[1:]) and len(words) > 150
 
 
 @needs_the_environment
 def test_a_property_the_scene_does_not_have_is_refused(tmp_path):
-    result = look(UI / "scenes" / "LookHaloThread.qml", "--picture", tmp_path / "x.png", "--set", "mood=listening")
+    result = look(FACE, "--picture", tmp_path / "x.png", "--set", "mood=listening")
     assert result.returncode == 1 and "no property 'mood'" in result.stderr
 
 
 @needs_the_environment
 def test_glass_that_is_not_drawn_is_reported(tmp_path):
-    ui = tmp_path / "ui"
-    shutil.copytree(UI, ui)
-    for compiled in (ui / "LiquidGlass" / "shaders").glob("*.qsb"):
+    tool, screens = a_copy(tmp_path)
+    for compiled in (screens / "LiquidGlass" / "shaders").glob("*.qsb"):
         compiled.unlink()
-    result = look(ui / "scenes" / "Face.qml", "--picture", tmp_path / "face.png", ui=ui)
+    result = look(screens / "Face.qml", "--picture", tmp_path / "face.png", tool=tool)
     assert result.returncode == 1
-    assert "NOT DRAWN: dock" in result.stdout
+    assert "NOT DRAWN: mute" in result.stdout
 
 
 @needs_the_environment
 def test_an_icon_that_is_not_there_is_reported(tmp_path):
-    ui = tmp_path / "ui"
-    shutil.copytree(UI, ui)
-    (ui / "AuraKit" / "icons" / "calendar.svg").unlink()
-    result = look(ui / "scenes" / "Face.qml", "--picture", tmp_path / "face.png", ui=ui)
+    tool, screens = a_copy(tmp_path)
+    (screens / "AuraKit" / "icons" / "settings.svg").unlink()
+    result = look(screens / "Face.qml", "--picture", tmp_path / "face.png", tool=tool)
     assert result.returncode == 1
-    assert "NOT RIGHT" in result.stdout and "calendar.svg" in result.stdout
+    assert "NOT RIGHT" in result.stdout and "settings.svg" in result.stdout

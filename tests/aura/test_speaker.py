@@ -47,6 +47,8 @@ class App:
         self.bus, self.state = bus, state
         for name in ("tts.started", "tts.finished"):
             bus.on(name, lambda _name=name, **_kw: self.events.append((time.time(), _name)))
+        self.sentences: list[tuple[float, str]] = []    # what the screen is told she is saying, and when
+        bus.on("tts.sentence", lambda text="", **_kw: self.sentences.append((time.time(), text)))
         bus.on("tts.amplitude", lambda level=0.0, **_kw: (self.levels.append(level), self.levels_at.append(time.time())))
         self.speaker = module.Speaker()
         self.speaker.start()
@@ -289,6 +291,34 @@ def test_the_screen_is_told_how_loud_the_sound_is_as_it_plays(app, tmp_path):
 # --- Stopping ---------------------------------------------------------------------------
 
 LONG = "This sentence goes on for some time, so that it can be stopped while it is being said out loud."
+
+
+def test_the_screen_is_told_each_sentence_as_its_sound_begins_and_as_it_is_written(app, tmp_path):
+    """What the voice is given is not what was written: "020 7946 0143" is given digit by digit. The screen
+    shows the sentence as the model wrote it, without the marks that are not read out."""
+    app.making_s = 0.3
+    app.speaker.enqueue("Ring **Dr. Patel** on 020 7946 0143.")
+    app.speaker.enqueue_wav(recording(tmp_path / "chime.wav"))
+    app.speaker.enqueue("It is  open\nuntil 5:00 pm")
+    app.wait()
+    assert [text for _, text in app.sentences] == ["Ring Dr. Patel on 020 7946 0143.", "It is open until 5:00 pm"]
+    assert app.made[0].startswith("Ring Doctor Patel on 0 2 0"), "the voice was given other words"
+    first, chime, second = app.sounds()
+    for (told, _), sound in zip(app.sentences, (first, second)):
+        assert abs(told - sound["started"]) < 0.25, "told when the sound begins, not when it was asked for or made"
+    assert app.sentences[0][0] - app.events[0][0] > 0.25, "and so after the app was told that she speaks"
+
+
+def test_the_screen_is_not_told_a_sentence_that_is_never_heard(app):
+    app.making_s = 0.3
+    app.fails_on = "The second cannot be made."
+    for sentence in ("The first is said in full, to its end.", "The second cannot be made.", "The third is stopped before it sounds."):
+        app.speaker.enqueue(sentence)
+    app.speaker.enqueue("GGGGGGGGGGGGGGGGGGGGGGGG")
+    app.wait_for_sound()
+    app.speaker.interrupt()
+    app.wait()
+    assert [text for _, text in app.sentences] == ["The first is said in full, to its end."]
 
 
 def test_stopping_ends_the_sound_at_once_and_nothing_asked_for_before_is_said(app):

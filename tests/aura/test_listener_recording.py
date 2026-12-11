@@ -479,11 +479,26 @@ def test_the_screen_is_told_each_step_from_the_wake_phrase_to_the_transcript(lis
     ]
 
 
-def test_after_a_noise_too_short_to_be_a_word_the_screen_goes_back_to_waiting(listener_module, monkeypatch):
+def test_after_a_noise_the_screen_shows_listening_for_as_long_as_the_question_may_still_come(listener_module, monkeypatch):
+    """The wake window goes on after a recording that was not answered; the screen has to say so, and to say
+    when it is over. (It was told "waiting" at once, and showed nothing while the question was said.)"""
+    for noise, whisper_says in ((frames_between(100, 103), []), (frames_between(100, 115), [("you", -0.3, 0.16)])):
+        emitted = []
+        run(listener_module, monkeypatch, frames=200, wake_at={20}, speech=noise, whisper_says=whisper_says,
+            emitted=emitted, events=EVENTS)
+        assert emitted[3:5] == [("listener.vad", True), ("listener.vad", False)]
+        assert emitted[-1] == ("listener.state", "listening") and ("listener.state", "waiting") not in emitted[1:]
+        emitted = []
+        run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=noise, whisper_says=whisper_says,
+            emitted=emitted, events=EVENTS)
+        assert emitted[-2:] == [("listener.state", "listening"), ("listener.state", "waiting")]
+
+
+def test_with_the_wake_word_off_the_screen_is_told_waiting_after_every_recording(listener_module, monkeypatch):
     emitted = []
-    run(listener_module, monkeypatch, frames=200, wake_at={20}, speech=frames_between(100, 103), emitted=emitted,
+    run(listener_module, monkeypatch, frames=200, wake_word_on=False, speech=frames_between(100, 103), emitted=emitted,
         events=EVENTS)
-    assert emitted[3:] == [("listener.vad", True), ("listener.vad", False), ("listener.state", "waiting")]
+    assert emitted[-1] == ("listener.state", "waiting")
 
 
 def test_while_aura_speaks_nothing_heard_stops_her(listener_module, monkeypatch):

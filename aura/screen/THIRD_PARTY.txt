@@ -1,4 +1,4 @@
-What in tools/ui/ was written by others, where it came from, and under which licence.
+What in aura/screen/ was written by others, where it came from, and under which licence.
 Nothing here is Apple's: no font, symbol, image or code. Apple licenses the San Francisco
 fonts and SF Symbols for use on its own platforms only, so they cannot go on this device.
 
@@ -18,5 +18,5 @@ AuraKit/icons/*.svg
                curl -L -o AuraKit/icons/NAME.svg \
                  https://raw.githubusercontent.com/lucide-icons/lucide/1.89.0/icons/NAME.svg
 
-The tool itself runs on PySide6 (Qt for Python, LGPL-3.0), which setup.sh installs from
-PyPI into .venv-ui and which is not in this repository.
+All of it is drawn with PySide6 (Qt for Python, LGPL-3.0), which the install gets from PyPI
+(setup/requirements-board.txt) and which is not in this repository.

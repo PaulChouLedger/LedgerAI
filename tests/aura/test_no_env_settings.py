@@ -23,6 +23,8 @@ MAY_READ: dict[str, str] = {}
 MAY_SET = {
     # Qt needs a display when aura.py is started by hand over SSH.
     ("aura/aura.py", "DISPLAY"),
+    # The Jetson's OpenGL driver waits for the display in a busy loop, a whole core, unless told to sleep.
+    ("aura/screen/screen.py", "__GL_YIELD"),
 }
 
 

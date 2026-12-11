@@ -6,7 +6,9 @@ are written down here and an import outside them fails.
 
 - core uses none of the others, and everything may use core;
 - rag stands alone: the ingest watcher runs it in its own process, without the app;
-- only gui and aura.py draw on the screen (PyQt5);
+- only gui and aura.py draw on the screen the app shows now (PyQt5);
+- screen is the screen the app will show, drawn with Qt Quick (PySide6). Nothing uses it yet, aura.py
+  included: PyQt5 and PySide6 cannot be loaded into one process;
 - aura.py starts the parts and connects them.
 """
 
@@ -27,13 +29,14 @@ MAY_USE = {
     "device": {"core", "speech", "llm"},            # health reports whether Whisper and the LLM loaded
     "boot": {"core", "speech", "llm", "device"},
     "gui": {"core", "PyQt5"},
+    "screen": {"core", "PySide6"},
     "aura.py": {"core", "rag", "speech", "llm", "dialog", "device", "boot", "gui", "PyQt5"},
 }
 PACKAGES = sorted(path.name for path in AURA.iterdir() if (path / "__init__.py").exists())
 
 
 def uses(part: str) -> dict[str, str]:
-    """Every other part (or PyQt5) the files of `part` import -> one file that does."""
+    """Every other part (or Qt binding) the files of `part` import -> one file that does."""
     files = [AURA / part] if part.endswith(".py") else sorted((AURA / part).rglob("*.py"))
     found = {}
     for path in files:
@@ -46,7 +49,7 @@ def uses(part: str) -> dict[str, str]:
                 continue
             for module in modules:
                 top = module.split(".")[0]
-                if top != part and (top in PACKAGES or top == "PyQt5"):
+                if top != part and (top in PACKAGES or top in ("PyQt5", "PySide6")):
                     found.setdefault(top, str(path.relative_to(REPO)))
     return found
 
@@ -73,6 +76,8 @@ def test_the_scan_sees_each_way_of_importing(tmp_path, monkeypatch):
         "from . import alsa_mic\n"
         "def later():\n"
         "    from PyQt5.QtCore import QTimer\n"
+        "    from PySide6.QtQuick import QQuickView\n"
         "    import numpy\n"
     )
-    assert uses("speech") == {"gui": "speech/listener.py", "core": "speech/listener.py", "PyQt5": "speech/listener.py"}
+    assert uses("speech") == {"gui": "speech/listener.py", "core": "speech/listener.py", "PyQt5": "speech/listener.py",
+                              "PySide6": "speech/listener.py"}

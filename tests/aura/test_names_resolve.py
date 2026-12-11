@@ -25,8 +25,6 @@ USERS_OF_THE_APP = sorted(p for folder in ("tools", "setup") for p in (REPO / fo
                           if "__pycache__" not in p.parts)
 # Not in the board check's lists: it comes with faster-whisper, and only the board check imports it.
 COMES_WITH_ANOTHER_PACKAGE = {"huggingface_hub"}
-# tools/ui/ does not run in the app's environment: tools/ui/setup.sh makes .venv-ui for it, with Qt 6 alone.
-IN_ITS_OWN_ENVIRONMENT = {REPO / "tools" / "ui" / "look.py": {"PySide6"}}
 
 
 def tree_of(path: Path) -> ast.Module:
@@ -120,7 +118,6 @@ def unknown_imports(path: Path) -> list[str]:
     nothing else says that `voice.speaker` was meant to be part of the app.
     """
     known = set(sys.stdlib_module_names) | APP_PACKAGES | installed_on_the_board() | COMES_WITH_ANOTHER_PACKAGE
-    known |= IN_ITS_OWN_ENVIRONMENT.get(path, set())
     unknown = set()
     for node in ast.walk(tree_of(path)):
         if isinstance(node, ast.ImportFrom) and not node.level:

@@ -468,11 +468,7 @@ class Listener:
 
             # Waiting for the wake phrase: only the wake word hears the frame.
             if wake_enabled and not listening:
-                if time.time() < window_ends:
-                    # The window is still running: what was recorded first
-                    # in it was not answered (a noise, a word cut short).
-                    listening = True
-                elif time.time() < state.conversation_mode_until:
+                if time.time() < state.conversation_mode_until:
                     # Aura asked something; the answer needs no wake phrase.
                     listening = True
                     vad.reset_states()
@@ -531,10 +527,11 @@ class Listener:
             elif text:
                 window_ends = 0.0
                 bus.emit("transcript.ready", text=text)
-            # A recording that was not answered leaves the wake window
-            # running: the question may still come.
-            bus.emit("listener.state", state="waiting")
-            listening = not wake_enabled
+            # A recording that was not answered (a noise, a word cut short)
+            # leaves the wake window running: the question may still come.
+            still_asked = wake_enabled and time.time() < window_ends
+            bus.emit("listener.state", state="listening" if still_asked else "waiting")
+            listening = still_asked or not wake_enabled
 
     def _while_aura_speaks(self, data: np.ndarray, vad) -> None:
         """One frame heard while Aura speaks: nothing is recorded, and the
