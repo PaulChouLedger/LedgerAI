@@ -32,7 +32,8 @@ GPU) is shown in a window, in this process as it would be in the app's, and
 hears the app as it will on the board. The report then says how smoothly it
 was drawn while the models loaded and during each question (report.json has
 the time of every wait of over 50 ms between two frames), and pictures of it
-are kept: N_screen_1_listening.png, _2_thinking, _3_speaking and _4_after.
+are kept: N_screen_1_listening.png, _2_thinking, _3_speaking and _4_after,
+and two of the start, 0_screen_1_starting.png and 0_screen_2_started.png.
 It is not the screen the app shows today (aura/gui).
 
 questions.json is a list. Each entry is one thing the microphone hears:
@@ -538,7 +539,11 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
     report: dict = {"scenario": str(scenario), "questions": []}
     report["documents"] = index_documents(scenario, data)
 
-    # The models, in the order the boot loads them.
+    # The models, in the order the boot loads them. The app's boot says on
+    # the bus when each is loaded and when it is done (boot/orchestrator.py),
+    # and the screen's ring goes by that; there is no boot here, so this
+    # says it.
+    from core.bus import bus
     from speech import speaker as speaker_module
     from llm.engine import llm_engine
     from speech.whisper_engine import whisper_engine
@@ -553,10 +558,14 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
         if not load():
             raise SystemExit(f"simulate: {name} did not load; see {out / 'app.log'}")
         report["models"][name] = round(time.time() - began, 1)
+        bus.emit("boot.service_up", name=name.lower())
     tell("Models: " + ", ".join(f"{name} loaded in {took} s" for name, took in report["models"].items()))
     if screen:
         report["screen_while_the_models_loaded"] = screen.drawn()
         tell("Screen while they loaded: " + frames(report["screen_while_the_models_loaded"]))
+    bus.emit("boot.complete")
+    if screen:
+        report["screen_while_the_models_loaded"]["pictures"] = screen.pictures()
 
     # The app, wired as aura.py wires it.
     from dialog.conversation import Conversation

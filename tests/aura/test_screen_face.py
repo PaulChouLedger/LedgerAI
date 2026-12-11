@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
 from screen import face as face_module      # noqa: E402
-from screen.face import Face, clock, day    # noqa: E402
+from screen.face import BOOT_MARKS, BOOT_USUALLY_S, Face, clock, day    # noqa: E402
 
 QUESTION = "Who is the plumber?"
 
@@ -23,9 +23,19 @@ QUESTION = "Who is the plumber?"
 class Told:
     """A face, a clock the test moves, and the app's events in a few words."""
 
-    def __init__(self):
+    def __init__(self, started=True):
         self.now = 1000.0
         self.face = Face(now=lambda: self.now)
+        if started:
+            self.face.on("boot.complete")
+
+    def loaded(self, name):
+        return self.on("boot.service_up", name=name)
+
+    @property
+    def ring(self):
+        """How far round the ring is, and the words under her name."""
+        return self.face.shows()["progress"], self.face.shows()["status"]
 
     def on(self, event, **said):
         self.face.on(event, **said)
@@ -56,6 +66,11 @@ class Told:
         self.face.tick()
         return self
 
+    def later(self, seconds):
+        """Time passes and the face has not been asked what it shows."""
+        self.now += seconds
+        return self
+
     @property
     def shows(self):
         shown = self.face.shows()
@@ -67,8 +82,100 @@ def told():
     return Told()
 
 
-def test_at_first_the_face_is_at_rest(told):
-    assert told.face.shows() == {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False}
+@pytest.fixture
+def starting():
+    return Told(started=False)
+
+
+AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": ""}
+
+
+# --- While she starts -------------------------------------------------------------------
+
+def test_at_first_she_is_starting_and_the_ring_is_empty(starting):
+    assert starting.face.shows() == {"mode": "boot", "heard": "", "answer": "", "level": 0.0, "muted": False,
+                                     "progress": 0.0, "status": "Starting"}
+
+
+def test_the_ring_runs_at_the_pace_of_a_usual_start_and_waits_short_of_what_is_not_loaded(starting):
+    assert starting.wait(2.1).ring == (round(2.1 / BOOT_USUALLY_S, 4), "Starting")
+    assert starting.wait(2.1).ring == (round(4.2 / BOOT_USUALLY_S, 4), "Starting")
+    # The voice is late: the ring stands just short of its mark for as long as it takes.
+    assert starting.wait(60).ring == (0.12, "Starting")
+    assert starting.wait(600).ring == (0.12, "Starting")
+    assert starting.later(30).loaded("voice").ring == (0.14, "Getting ready to listen")
+    assert starting.wait(4.2).ring == (0.24, "Getting ready to listen"), "and runs on from the mark, at the pace it had"
+
+
+def test_what_is_loaded_early_takes_the_ring_straight_to_its_mark(starting):
+    assert starting.wait(1).loaded("voice").ring == (0.14, "Getting ready to listen")
+    assert starting.wait(1).loaded("whisper").ring == (0.5, "Getting ready to answer")
+    assert starting.wait(1).loaded("llm").ring == (0.94, "Almost ready")
+    assert starting.wait(600).ring == (0.98, "Almost ready"), "it does not close before the app says she has started"
+    assert starting.shows == ("boot", "", "")
+
+
+def test_the_ring_is_right_whatever_order_things_are_loaded_in(starting):
+    """The simulation loads the voice last; the board loads it first."""
+    assert starting.wait(5).loaded("whisper").ring == (0.5, "Getting ready to answer")
+    assert starting.wait(1).loaded("voice").ring == (round(0.5 + 1 / BOOT_USUALLY_S, 4), "Getting ready to answer"), "a mark behind it does not take it back"
+    assert starting.loaded("llm").loaded("llm").ring == (0.94, "Almost ready")
+    assert starting.loaded("something the ring has no mark for").ring == (0.94, "Almost ready")
+
+
+def test_in_a_usual_start_the_ring_never_leaps_and_never_goes_back(starting):
+    """The times the Orin Nano took: the ring is within three hundredths of each mark when it comes, so in
+    no second does it move more than that and a second's pace."""
+    usual = {6: "voice", 20: "whisper", 39: "llm"}
+    last = 0.0
+    for second in range(1, 43):
+        starting.wait(1)
+        if second in usual:
+            starting.loaded(usual[second])
+        now = starting.ring[0]
+        assert 0 <= now - last <= 1 / BOOT_USUALLY_S + 0.03, f"at {second} s the ring went from {last} to {now}"
+        last = now
+    assert 0.95 < last < 1
+    assert starting.on("boot.complete").face.shows() == AT_REST
+
+
+def test_when_she_has_started_the_face_is_at_rest_with_the_whole_ring(starting):
+    starting.wait(3).loaded("whisper")
+    assert starting.on("boot.complete").face.shows() == AT_REST
+    assert starting.wait(60).face.shows() == AT_REST
+    assert starting.question().shows == ("thinking", QUESTION, ""), "and from then on it shows what the app does"
+    assert starting.loaded("llm").on("boot.complete").shows == ("thinking", QUESTION, ""), "she starts once"
+
+
+def test_while_she_starts_her_voice_moves_the_ring_and_nothing_else_is_shown(starting):
+    """The intro line is spoken while the models load."""
+    starting.on("tts.started").on("tts.amplitude", level=0.7)
+    assert starting.face.shows()["level"] == 0.7 and starting.shows == ("boot", "", "")
+    starting.on("tts.sentence", text="Give me a minute.").listener("listening").on("transcript.heard", text="Hello")
+    starting.on("llm.started").on("llm.finished").listener("waiting")
+    assert starting.shows == ("boot", "", "")
+    assert starting.on("tts.finished").face.shows()["level"] == 0.0
+    assert starting.on("mute.toggled", muted=True).shows == ("boot", "", "")
+    assert starting.on("boot.complete").face.shows() == {**AT_REST, "muted": True}
+
+
+def test_every_mark_on_the_ring_is_something_the_boot_says_is_loaded():
+    """By the names used here: a mark the app never names would hold the ring short of it for the whole start."""
+    import re
+    boot = (REPO / "aura" / "boot" / "orchestrator.py").read_text()
+    said = set(re.findall(r'bus\.emit\("boot\.service_up", name="([a-z]+)"\)', boot))
+    waited_for = re.search(r'self\._services_up\["([a-z]+)"\] = False', boot)      # those are said by name=name
+    assert 'bus.emit("boot.service_up", name=name)' in boot and waited_for
+    assert {name for name, _, _ in BOOT_MARKS} == said | {waited_for.group(1)} == {"voice", "whisper", "llm"}
+    places = [at for _, at, _ in BOOT_MARKS]
+    assert places == sorted(places) and 0 < places[0] and places[-1] < 1 - face_module.BOOT_SHORT_OF_A_MARK
+    assert all(words and words != face_module.BOOT_LAST_WORDS for _, _, words in BOOT_MARKS)
+
+
+# --- Once she has started ---------------------------------------------------------------
+
+def test_once_started_the_face_is_at_rest(told):
+    assert told.face.shows() == AT_REST
     assert told.listener("waiting").shows == ("rest", "", "")
 
 
@@ -195,7 +302,7 @@ def test_what_she_says_after_an_answer_has_ended_does_not_stand_under_that_answe
 def test_muting_clears_the_face_at_once_and_it_stays_at_rest(told):
     told.question().says("The plumber is Dev Okafor.")
     told.on("mute.toggled", muted=True)
-    assert told.face.shows() == {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": True}
+    assert told.face.shows() == {**AT_REST, "muted": True}
     # The speaker and the LLM client stop, and say so.
     assert told.on("tts.finished").on("llm.finished").shows == ("rest", "", "")
     assert told.wait(60).on("mute.toggled", muted=False).face.shows()["muted"] is False
@@ -207,14 +314,14 @@ def test_what_the_listener_was_in_the_middle_of_when_it_was_muted_is_not_shown(t
     and throws the words away."""
     told.wake_phrase().listener("listening").listener("transcribing").on("mute.toggled", muted=True)
     told.on("transcript.heard", text=QUESTION).listener("listening")
-    assert told.face.shows() == {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": True}
+    assert told.face.shows() == {**AT_REST, "muted": True}
     assert told.on("mute.toggled", muted=False).listener("waiting").shows == ("rest", "", "")
 
 
 def test_the_face_is_told_every_event_it_has_a_rule_for():
     source = (REPO / "aura" / "screen" / "face.py").read_text()
     import re
-    assert set(re.findall(r'event == "([a-z.]+)"', source)) == set(face_module.EVENTS)
+    assert set(re.findall(r'event == "([a-z_.]+)"', source)) == set(face_module.EVENTS)
 
 
 def test_the_app_puts_every_event_the_face_is_told_on_the_bus():

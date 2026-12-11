@@ -27,6 +27,12 @@ PICTURES = (
     ("3_speaking", "tts.sentence", 0.7),
     ("4_after", "tts.finished", 0.7),
 )
+# And two of the start, kept as question 0: when the first model is loaded,
+# and when the face has come up.
+BOOT_PICTURES = (
+    ("1_starting", "boot.service_up", 0.6),
+    ("2_started", "boot.complete", 1.5),
+)
 
 
 class Watching(QObject):
@@ -39,9 +45,9 @@ class Watching(QObject):
         self._out = out
         self._screen = Screen(side=SIDE)
         self._on_qts_thread.connect(self._call)
-        self._number = 0                    # the question being asked; 0 before the first
+        self._number = 0                    # the question being asked; 0 before the first, while the app starts
         self._taken: list[str] = []
-        for step, event, after_s in PICTURES:
+        for step, event, after_s in BOOT_PICTURES + PICTURES:
             bus.on(event, lambda step=step, after_s=after_s, **said: self._picture(step, after_s, said))
 
     def _call(self, function) -> None:
@@ -67,7 +73,8 @@ class Watching(QObject):
 
     def _picture(self, step: str, after_s: float, said: dict) -> None:
         """On one of the app's threads, as the step begins."""
-        if not self._number or step in self._taken or said.get("state", "listening") != "listening":
+        of_the_start = step in [name for name, _, _ in BOOT_PICTURES]
+        if of_the_start != (self._number == 0) or step in self._taken or said.get("state", "listening") != "listening":
             return
         self._taken.append(step)
         path = self._out / f"{self._number}_screen_{step}.png"

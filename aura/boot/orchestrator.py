@@ -14,8 +14,9 @@ Unified flow: always plays a natural greeting to elicit voice, tries to
 match against stored profiles. If identified → skips enrollment. If not
 → runs full enrollment (ask name, voice sample, enroll).
 
-Emits bus events: boot.phase, boot.service_up, boot.complete,
-boot.user_enrolled, boot.name_resolved.
+Emits bus events: boot.phase, boot.service_up (name: "voice", "whisper" or
+"llm", when each is loaded), boot.complete, boot.user_enrolled,
+boot.name_resolved.
 
 Subscribes: boot.skip (user tapped screen → skip enrollment).
 
@@ -822,6 +823,7 @@ class BootOrchestrator:
         tts_ready = threading.Event()
         def _tts_thread():
             self._warmup_tts()
+            bus.emit("boot.service_up", name="voice")
             tts_ready.set()
         threading.Thread(target=_tts_thread, daemon=True, name="tts-warmup").start()
 

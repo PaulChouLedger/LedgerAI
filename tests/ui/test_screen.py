@@ -42,7 +42,10 @@ screen.face.Face.on = noted
 
 shown = Screen(side=540)
 face = shown.view.rootObject()
-seen, toggled, result = [], [], {}
+seen, ring, words, toggled, result = [], [], [], [], {}
+result["at_first"] = [face.property(name) for name in ("mode", "progress", "status")]
+face.progressChanged.connect(lambda: ring.append([face.property("mode"), face.property("progress")]))
+face.statusChanged.connect(lambda: words.append(face.property("status")))
 def note():
     seen.append([face.property(name) for name in ("mode", "heard", "answer", "muted")])
 for name in ("mode", "heard", "answer", "muted"):
@@ -61,7 +64,7 @@ def the_app():
     QTimer.singleShot(0, app, after_the_events)
 
 def after_the_events():
-    result["seen"] = list(seen)
+    result["seen"], result["ring"], result["words"] = list(seen), list(ring), list(words)
     result["on_qts_thread"] = sorted(set(on_qts_thread))
     result["level"] = face.property("level")
     result["clock"] = [face.property("clock"), face.property("day")]
@@ -101,6 +104,8 @@ app.exec()
 
 QUESTION, ANSWER = "Who is the plumber?", "The plumber is Dev Okafor."
 THE_APP_DOES = [
+    ("boot.service_up", {"name": "whisper"}),
+    ("boot.complete", {}),
     ("listener.state", {"state": "waiting"}),
     ("listener.state", {"state": "listening"}),
     ("listener.state", {"state": "transcribing"}),
@@ -129,6 +134,7 @@ def result(tmp_path_factory):
 
 def test_what_the_app_does_is_on_the_face_step_by_step(result):
     assert result["seen"] == [
+        ["rest", "", "", False],
         ["listening", "", "", False],
         ["listening", QUESTION, "", False],
         ["thinking", QUESTION, "", False],
@@ -136,7 +142,24 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
     ]
     assert result["level"] == 0.5
     assert result["shows"] == {"mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.5, "muted": False,
-                               "clock": result["clock"][0], "day": result["clock"][1]}
+                               "progress": 1.0, "status": "", "clock": result["clock"][0], "day": result["clock"][1]}
+
+
+def test_while_the_app_starts_the_ring_goes_as_far_round_as_what_is_loaded(result):
+    mode, at, status = result["at_first"]
+    assert (mode, status) == ("boot", "Starting") and 0 <= at < 0.02, "the ring has run for as long as the face took to load"
+    assert result["ring"] == [["boot", 0.5], ["rest", 1.0]], "Whisper is loaded, and then she has started"
+    assert result["words"] == ["Getting ready to answer", ""]
+
+
+def test_while_the_app_starts_the_controls_are_not_there_to_be_tapped(tmp_path):
+    ran = run(REPO / "aura", tmp_path / "face.png", events=[])
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    starting = json.loads(ran.stdout.splitlines()[-1])
+    assert starting["toggled"] == [] and starting["toggled_again"] == []
+    assert starting["muted"] == [False, "boot", ""]
+    at, words = starting["shows"]["progress"], starting["shows"]["status"]
+    assert 0 < at < 0.12 and words == "Starting", "and the ring has run on by itself"
 
 
 def test_the_events_reach_the_face_on_qts_thread_whichever_thread_they_come_from(result):

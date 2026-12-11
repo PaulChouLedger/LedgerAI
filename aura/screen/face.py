@@ -5,7 +5,9 @@ is told every event of the bus that matters and says what the face shows
 after it. No Qt here; screen.py hands it the events and sets what it says
 on the face.
 
-    mode        rest        waiting for the wake phrase
+    mode        boot        she is starting: her name, and the ring as far
+                            round as she has come
+                rest        waiting for the wake phrase
                 listening   the wake phrase was heard; the user's words are
                             still to come, or have just been written down
                 thinking    the answer is being worked out
@@ -16,6 +18,8 @@ on the face.
     answer      the sentence Aura is saying, or said last
     level       how loud her voice is at this moment, 0 to 1
     muted       the microphone is off
+    progress    while she starts: how far round the ring is, 0 to 1
+    status      while she starts: what she is doing, in a few words
 """
 
 import time
@@ -26,19 +30,42 @@ import time
 STAYS_AFTER_AN_ANSWER_S = 8.0
 STAYS_UNANSWERED_S = 3.0
 
+# The ring while she starts. It runs at the pace of a usual start, stops just
+# short of each mark until the app says that what the mark stands for is
+# loaded ("boot.service_up"), and goes straight to a mark that comes early.
+# So where the ring stands still is what it is waiting for, and it closes
+# when the app says she has started ("boot.complete").
+#
+# The marks are where each came on the Orin Nano with the 1.5B model, in two
+# starts of 39 and 45 s: the voice after 6 s, Whisper after 19 and 21 s, the
+# LLM after 36 and 42 s.
+BOOT_USUALLY_S = 42.0
+BOOT_MARKS = (          # its name in "boot.service_up", how far round the ring it is, the words until it is loaded
+    ("voice", 0.14, "Starting"),
+    ("whisper", 0.50, "Getting ready to listen"),
+    ("llm", 0.94, "Getting ready to answer"),
+)
+BOOT_LAST_WORDS = "Almost ready"        # from the last mark until she has started
+BOOT_SHORT_OF_A_MARK = 0.02
+
 # The events of the bus the face is told.
-EVENTS = ("listener.state", "transcript.heard", "llm.started", "llm.finished",
+EVENTS = ("boot.service_up", "boot.complete",
+          "listener.state", "transcript.heard", "llm.started", "llm.finished",
           "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled")
 
 
 class Face:
     def __init__(self, now=time.monotonic):
         self._now = now
-        self.mode = "rest"
+        self.mode = "boot"
         self.heard = ""
         self.answer = ""
         self.level = 0.0
         self.muted = False
+        self.progress = 0.0
+        self.status = BOOT_MARKS[0][2]
+        self._loaded: set = set()   # the names of what the app has said is loaded
+        self._ran_on_at = now()     # when the ring was last moved on
         self._working = False       # the LLM is working on a reply
         self._sounding = False      # the speaker has something to say that has not ended
         self._rests_at = 0.0        # when "after" ends
@@ -46,16 +73,23 @@ class Face:
     def shows(self) -> dict:
         """The properties of Face.qml and their values."""
         return {"mode": self.mode, "heard": self.heard, "answer": self.answer,
-                "level": self.level, "muted": self.muted}
+                "level": self.level, "muted": self.muted,
+                "progress": round(self.progress, 4), "status": self.status}
 
     def tick(self) -> None:
-        """Called a few times a second: the conversation leaves the face
-        when it has stayed its time."""
-        if self.mode == "after" and self._now() >= self._rests_at:
+        """Called a few times a second: the ring runs on while she starts,
+        and the conversation leaves the face when it has stayed its time."""
+        if self.mode == "boot":
+            self._run_on()
+        elif self.mode == "after" and self._now() >= self._rests_at:
             self._rest()
 
     def on(self, event: str, **said) -> None:
-        if event == "mute.toggled":
+        if event == "tts.amplitude":
+            self.level = max(0.0, min(1.0, float(said.get("level", 0.0))))
+        elif self.mode == "boot":
+            self._starting(event, said)
+        elif event == "mute.toggled":
             self.muted = bool(said.get("muted"))
             self._rest()
         elif self.muted and event in ("listener.state", "transcript.heard"):
@@ -83,8 +117,6 @@ class Face:
             # dots stay until it is heard.
         elif event == "tts.sentence":
             self.mode, self.answer = "speaking", said.get("text", "")
-        elif event == "tts.amplitude":
-            self.level = max(0.0, min(1.0, float(said.get("level", 0.0))))
         elif event == "tts.finished":
             self._sounding = False
             self.level = 0.0
@@ -92,6 +124,35 @@ class Face:
                 self.mode = "thinking"      # more of the answer is to come
             elif self.mode in ("thinking", "speaking"):
                 self._settle()
+
+    def _starting(self, event: str, said: dict) -> None:
+        """While she starts nothing is heard and nothing is asked: the face
+        is told what is loaded, and her voice if she says something."""
+        if event == "boot.service_up":
+            self._run_on()
+            self._loaded.add(said.get("name"))
+            self.progress = max([self.progress] + [at for name, at, _ in BOOT_MARKS if name in self._loaded])
+            self.status = self._waits_for()[1]
+        elif event == "boot.complete":
+            self.progress, self.status = 1.0, ""
+            self._rest()
+        elif event == "tts.finished":
+            self.level = 0.0
+        elif event == "mute.toggled":
+            self.muted = bool(said.get("muted"))
+
+    def _waits_for(self) -> tuple:
+        """The next mark on the ring whose thing is not loaded: how far
+        round it is, and the words until then."""
+        return next(((at, words) for name, at, words in BOOT_MARKS if name not in self._loaded and at > self.progress),
+                    (1.0, BOOT_LAST_WORDS))
+
+    def _run_on(self) -> None:
+        now = self._now()
+        at, self.status = self._waits_for()
+        further = self.progress + (now - self._ran_on_at) / BOOT_USUALLY_S
+        self.progress = max(self.progress, min(at - BOOT_SHORT_OF_A_MARK, further))
+        self._ran_on_at = now
 
     def _listener(self, state: str) -> None:
         if state == "listening":

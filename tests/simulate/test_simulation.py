@@ -768,8 +768,9 @@ def test_every_event_the_simulation_listens_to_is_one_the_app_emits(sim):
 def test_every_picture_of_the_screen_is_taken_at_something_the_app_says_and_the_screen_shows():
     """watching.py needs PySide6, so it is read here and not imported."""
     tree = ast.parse((SIMULATE / "watching.py").read_text())
-    pictures = next(ast.literal_eval(node.value) for node in tree.body
-                    if isinstance(node, ast.Assign) and node.targets[0].id == "PICTURES")
+    tables = {node.targets[0].id: ast.literal_eval(node.value) for node in tree.body
+              if isinstance(node, ast.Assign) and node.targets[0].id in ("PICTURES", "BOOT_PICTURES")}
+    pictures = tables["PICTURES"] + tables["BOOT_PICTURES"]
     emitted = set()
     for path in (REPO / "aura").rglob("*.py"):
         emitted |= set(re.findall(r'bus\.emit\(\s*"([a-z_.]+)"', path.read_text()))
@@ -778,11 +779,27 @@ def test_every_picture_of_the_screen_is_taken_at_something_the_app_says_and_the_
         shown = importlib.import_module("screen.face").EVENTS
     finally:
         sys.path.remove(str(REPO / "aura"))
-    assert len(pictures) == 4 and len({step for step, _, _ in pictures}) == 4
+    assert len(tables["PICTURES"]) == 4 and len(tables["BOOT_PICTURES"]) == 2 and len({step for step, _, _ in pictures}) == 6
     for step, event, after_s in pictures:
         assert event in emitted, f"{step}: the app never says {event}"
         assert event in shown, f"{step}: the screen does not change at {event}"
         assert 0 < after_s < 2, f"{step}: a picture taken {after_s} s later may show the next step"
+
+
+def test_the_simulation_says_what_the_boot_says_so_the_screen_starts_as_it_does_in_the_app():
+    """The screen's ring goes round by what the boot says is loaded, and the face comes up when the boot
+    says it is done. The simulation has no boot; it has to say both, with the names the face knows."""
+    source = (SIMULATE / "simulate.py").read_text()
+    loading = source[source.index("for name, load in"):source.index("# The app, wired as aura.py wires it.")]
+    models = re.findall(r'\("(\w+)", (?:whisper_engine\.load|llm_engine\.load|load_voice)\)', loading)
+    assert 'bus.emit("boot.service_up", name=name.lower())' in loading and 'bus.emit("boot.complete")' in loading
+    assert loading.index("boot.service_up") < loading.index("boot.complete")
+    sys.path.insert(0, str(REPO / "aura"))
+    try:
+        marks = importlib.import_module("screen.face").BOOT_MARKS
+    finally:
+        sys.path.remove(str(REPO / "aura"))
+    assert sorted(name.lower() for name in models) == sorted(name for name, _, _ in marks)
 
 
 def test_the_simulations_own_environment_is_not_committed_or_deployed():

@@ -1,6 +1,7 @@
 // The watch face. At rest: a dark face with the time large, Aura a thin ring of light at the edge, and the
 // controls. In a conversation the ring thickens, the clock goes small to the top, and the middle is the
-// conversation: what the user said on the right, what Aura says on the left.
+// conversation: what the user said on the right, what Aura says on the left. While she starts it is her
+// name, and the ring as far round as she has come; when it closes, the name gives way to the clock.
 //
 // It draws what it is told and decides nothing: screen/face.py works out `mode`, `heard` and `answer` from
 // what the app does, and screen/screen.py sets them here and hears the taps. So it can be drawn in any state
@@ -16,6 +17,7 @@ Item {
     property bool moving: true
 
     // What Aura is doing:
+    //   boot        starting: the ring is `progress` of the way round, and `status` stands under her name
     //   rest        waiting for the wake phrase
     //   listening   the wake phrase was heard; the user's words are still to come, or have just been written down
     //   thinking    the answer is being worked out
@@ -26,6 +28,8 @@ Item {
     property string answer: ""               // the sentence Aura is saying, or said last
     property real level: 0                   // how loud her voice is at this moment, 0 to 1
     property bool muted: false               // the microphone is off: nothing is heard and nothing is said
+    property real progress: 1                // while she starts: how far she has come, 0 to 1
+    property string status: ""               // while she starts: what she is doing, in a few words
     property string clock: "9:41"
     property string day: "Thursday 10 December"
     signal filesTapped()
@@ -52,8 +56,14 @@ Item {
         }
     }
 
-    readonly property bool userShown: mode !== "rest" && (mode === "listening" || heard !== "")
-    readonly property bool auraShown: mode !== "rest" && (mode === "thinking" || answer !== "")
+    readonly property bool booting: mode === "boot"
+    readonly property bool talking: mode !== "rest" && !booting
+    readonly property bool userShown: talking && (mode === "listening" || heard !== "")
+    readonly property bool auraShown: talking && (mode === "thinking" || answer !== "")
+    // 1 while she starts, 0 once she has: her name is there for its first half, the clock for its second.
+    property real starting: booting ? 1 : 0
+    // How much of the ring is drawn: as much as she has come while she starts, and all of it after.
+    property real drawnRound: booting ? progress : 1
     // 0 at rest, 1 in a conversation: where the clock is, and how much colour is behind it.
     property real wake: userShown || auraShown ? 1 : 0
     // How much of each the ring shows.
@@ -61,7 +71,10 @@ Item {
     property real working: mode === "thinking" ? 1 : 0
     property real saying: mode === "speaking" ? 1 : 0
     property real voice: level
-    property real silenced: muted ? 1 : 0
+    property real silenced: muted && !booting ? 1 : 0
+    Behavior on starting { enabled: face.moving; NumberAnimation { duration: 900; easing.type: Easing.InOutCubic } }
+    // At a quarter of the ring a second: it follows her smoothly, and catches up in a second with what came early.
+    Behavior on drawnRound { enabled: face.moving; SmoothedAnimation { velocity: 0.25 } }
     Behavior on wake { enabled: face.moving; NumberAnimation { duration: 450; easing.type: Easing.OutCubic } }
     Behavior on hearing { enabled: face.moving; NumberAnimation { duration: 300 } }
     Behavior on working { enabled: face.moving; NumberAnimation { duration: 300 } }
@@ -78,17 +91,28 @@ Item {
         anchors.fill: parent
         ColourField {
             anchors.fill: parent; t: face.t; reach: 1.25
-            strength: (0.08 + 0.3 * face.wake) * (1 - 0.7 * face.silenced)
+            strength: (0.08 + 0.3 * face.wake) * (1 - 0.7 * face.silenced) * (1 - 0.5 * face.starting * (1 - face.drawnRound))
             groundTop: "#04050b"; groundBottom: "#000000"
         }
-        // The ring: thin at rest; thick and pulsing while she listens; steady while she thinks; as thick as
-        // her voice is loud while she speaks. At its thickest, 28, its inner edge is 499 from the middle.
+        // Where the ring will be, while she starts.
         Halo {
+            anchors.centerIn: parent; size: 1134
+            visible: face.starting > 0; opacity: 0.16 * face.starting
+            thickness: 3; glow: 0
+        }
+        // The ring: thin at rest; thick and pulsing while she listens; steady while she thinks; as thick as
+        // her voice is loud while she speaks. As drawn its outer edge is 474 from the middle and, at its
+        // thickest, 28, its inner edge 448 (Halo says why it is not what these numbers say).
+        // While she starts it is as far round as she has come, and moves with her voice if she says something.
+        Halo {
+            objectName: "ring"
             anchors.centerIn: parent; size: 1134; turn: face.t * 30
+            sweep: 360 * face.drawnRound
             thickness: 5 + 2 * face.wake + face.hearing * (11 + 10 * face.pulse) + face.working * (5 + 3 * face.pulse)
-                       + face.saying * (5 + 16 * face.voice)
+                       + face.saying * (5 + 16 * face.voice) + face.starting * (5 + 8 * face.voice)
             glow: 0.35 + face.hearing * (0.4 + 0.25 * face.pulse) + face.working * 0.3 + face.saying * (0.3 + 0.35 * face.voice)
-            opacity: (0.55 + 0.45 * Math.max(face.wake, face.saying)) * (1 - face.silenced)
+                  + face.starting * 0.35
+            opacity: (0.55 + 0.45 * Math.max(face.wake, face.saying, face.starting)) * (1 - face.silenced)
         }
         // Muted: the ring is one dull red, and still.
         Halo {
@@ -99,14 +123,29 @@ Item {
         }
     }
 
-    // The time: large in the middle at rest, small at the top in a conversation.
-    Type {
-        anchors.horizontalCenter: parent.horizontalCenter; y: 236 - 144 * face.wake
-        text: face.clock; size: 310 - 186 * face.wake; weight: 200; font.letterSpacing: -12 + 8 * face.wake
+    // While she starts: her name, and under it what she is doing.
+    Item {
+        anchors.fill: parent
+        visible: opacity > 0.01; opacity: Math.max(0, 2 * face.starting - 1)
+        Mark { anchors.horizontalCenter: parent.horizontalCenter; y: 478; wide: 440; color: Qt.rgba(1, 1, 1, 0.95) }
+        Type {
+            objectName: "status"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 590
+            text: face.status; size: 32; weight: 500; color: Qt.rgba(1, 1, 1, 0.55)
+        }
     }
-    Type {
-        anchors.horizontalCenter: parent.horizontalCenter; y: 584 - 344 * face.wake
-        text: face.day; size: 40 - 10 * face.wake; weight: 500; color: Qt.rgba(1, 1, 1, 0.6)
+    // The time: large in the middle at rest, small at the top in a conversation.
+    Item {
+        anchors.fill: parent
+        visible: opacity > 0.01; opacity: 1 - Math.min(1, 2 * face.starting)
+        Type {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 236 - 144 * face.wake
+            text: face.clock; size: 310 - 186 * face.wake; weight: 200; font.letterSpacing: -12 + 8 * face.wake
+        }
+        Type {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 584 - 344 * face.wake
+            text: face.day; size: 40 - 10 * face.wake; weight: 500; color: Qt.rgba(1, 1, 1, 0.6)
+        }
     }
 
     // The conversation has the room from under the date to above the controls, 318 to 724. What the user said
@@ -140,9 +179,11 @@ Item {
         x: 130; y: from + 40 * (1 - face.wake)
     }
 
-    // The controls, at rest and in a conversation.
+    // The controls, at rest and in a conversation. They come with the clock.
     Row {
         anchors.horizontalCenter: parent.horizontalCenter; y: 748; spacing: 48
+        visible: opacity > 0.01; opacity: 1 - Math.min(1, 2 * face.starting)
+        enabled: !face.booting
         GlassButton {
             objectName: "files"; anchors.verticalCenter: parent.verticalCenter
             backdrop: backdrop; icon: "folder-open"; size: 104

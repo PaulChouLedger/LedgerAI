@@ -10,6 +10,7 @@ Limit: nothing here shows what a screen looks like on the board or how fast it i
 """
 import ast
 import hashlib
+import json
 import math
 import os
 import re
@@ -159,6 +160,9 @@ STATES = {
     "speaking a recorded line": ({"mode": "speaking", "level": 0.8}, CONTROLS),
     "speaking unasked": ({"mode": "speaking", "answer": "Shutdown cancelled."}, CONTROLS | {"answer"}),
     "muted": ({"muted": "true"}, CONTROLS),
+    "starting": ({"mode": "boot", "progress": 0.3, "status": "Getting ready to listen"}, set()),
+    # While she starts nothing is heard: no conversation and no controls, whatever else the face is told.
+    "starting, told more than the app would tell it": ({"mode": "boot", "progress": 0.6, "heard": QUESTION, "answer": ANSWER, "muted": "true"}, set()),
     # What the app would not ask for is drawn as rest all the same: no bubble without a conversation.
     "at rest with words left over": ({"mode": "rest", "heard": QUESTION, "answer": ANSWER}, CONTROLS),
 }
@@ -178,10 +182,82 @@ def test_every_state_of_the_face_is_drawn_whole_with_the_glass_that_belongs_to_i
 def test_the_states_of_the_face_look_different(tmp_path):
     """The ring is what tells listening from thinking from speaking when the words are the same."""
     from_file = {}
-    for name in ("listening, the words written down", "thinking", "speaking", "after", "at rest", "muted"):
+    for name in ("listening, the words written down", "thinking", "speaking", "after", "at rest", "muted", "starting"):
         drawn(tmp_path, **STATES[name][0])
         from_file[name] = hashlib.sha256((tmp_path / "face.png").read_bytes()).hexdigest()
     assert len(set(from_file.values())) == len(from_file), from_file
+
+
+MEASURE = r'''
+import json, math, sys
+from PySide6.QtGui import QImage
+image = QImage(sys.argv[1])
+def light(x, y):
+    colour = image.pixelColor(int(x), int(y))
+    return colour.red() + colour.green() + colour.blue()
+def count(x0, y0, x1, y1, over):
+    return sum(light(x, y) > over for x in range(x0, x1, 4) for y in range(y0, y1, 4))
+# The ring every ten degrees from the top, clockwise: the most light across where it is drawn.
+def across(a, radii):
+    return max(light(540 + r * math.sin(math.radians(a)), 540 - r * math.cos(math.radians(a))) for r in radii)
+ring = [across(a, range(456, 478)) for a in range(0, 360, 10)]
+# And the most light just inside where its inner edge is at its thickest, where the bubbles may come.
+print(json.dumps({"ring": ring, "inside_the_ring": max(across(a, range(436, 446)) for a in range(0, 360, 10)),
+                  "name": count(320, 478, 760, 537, 700), "above_the_name": count(280, 270, 800, 460, 700),
+                  "under_the_name": count(300, 590, 780, 640, 300)}))
+'''
+
+
+def measured(tmp_path, **shows):
+    """Draw the face showing `shows` and measure the picture: how much light the ring has every ten degrees
+    (0 to 765), and how many white or grey points there are where her name, the clock and the words under
+    her name are."""
+    found, _ = drawn(tmp_path, **shows)
+    result = subprocess.run([str(PYTHON), "-c", MEASURE, str(tmp_path / "face.png")], capture_output=True, text=True,
+                            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+    assert result.returncode == 0, result.stderr
+    return {**json.loads(result.stdout), "glass": set(found)}
+
+
+@needs_the_environment
+@pytest.mark.parametrize("progress, more", [(0.0, {}), (0.25, {}), (0.6, {}), (0.97, {}), (0.4, {"muted": "true"})])
+def test_while_she_starts_the_ring_is_as_far_round_as_she_has_come(tmp_path, progress, more):
+    ring = measured(tmp_path, mode="boot", progress=progress, **more)["ring"]
+    for degrees, light in zip(range(0, 360, 10), ring):
+        if degrees <= 360 * progress:
+            assert light > 400, f"{degrees} degrees round, the ring is not drawn ({light})"
+        elif degrees >= 360 * progress + 10:
+            assert light < 150, f"{degrees} degrees round, there is more than where the ring will be ({light})"
+
+
+@needs_the_environment
+def test_once_she_has_started_the_ring_is_whole_whatever_it_was_told_of_how_far_she_is(tmp_path):
+    at_rest = measured(tmp_path, progress=0.2)["ring"]
+    assert min(at_rest) > 200, at_rest
+    listening = measured(tmp_path, mode="listening", progress=0.2)["ring"]
+    assert min(listening) > 400, listening
+
+
+@needs_the_environment
+def test_the_ring_at_its_thickest_leaves_the_room_the_bubbles_are_held_to(tmp_path):
+    """The ring is drawn smaller than its size says (Halo.qml says why), so where it is is measured here:
+    at her loudest its light is where the bubbles' limit takes it to be, and not inside that."""
+    loudest = measured(tmp_path, mode="speaking", level=1, answer="Yes.")
+    assert min(loudest["ring"]) > 400, loudest["ring"]
+    assert loudest["inside_the_ring"] < 330, "the ring reaches further in than 448 from the middle"
+
+
+@needs_the_environment
+def test_while_she_starts_the_face_shows_her_name_and_what_she_is_doing_and_no_clock(tmp_path):
+    starting = measured(tmp_path, mode="boot", progress=0.3, status="Getting ready to listen")
+    assert starting["name"] > 300 and starting["under_the_name"] > 60
+    assert starting["above_the_name"] == 0 and starting["glass"] == set()
+    assert measured(tmp_path, mode="boot", progress=0.3)["under_the_name"] == 0, "the words are the ones it is told"
+    at_rest = measured(tmp_path)
+    assert at_rest["above_the_name"] > 500 and at_rest["glass"] == CONTROLS, "the clock and the controls"
+    # In a conversation the clock is small at the top, and the middle is empty until something is said.
+    listening = measured(tmp_path, mode="listening", status="Getting ready to listen")
+    assert listening["name"] == 0 and listening["under_the_name"] == 0, "her name is there while she starts only"
 
 
 @needs_the_environment
@@ -236,14 +312,15 @@ ROOM = (318, 724)       # the conversation's room on the face, from under the da
 
 
 def stays_on_the_face(found):
-    """Each bubble inside the ring of light at its thickest (its inner edge is 499 from the middle of the
-    screen), inside the conversation's room, and one under the other."""
+    """Each bubble inside the ring of light at its thickest (as drawn, its inner edge is then 448 from the
+    middle of the screen; a bubble's corners are rounded, 56), inside the conversation's room, and one under
+    the other."""
     for name in {"heard", "answer"} & set(found):
         left, top, w, h = found[name]
-        assert w <= 716, name
+        assert w <= 716 and h >= 112, name
         assert ROOM[0] <= top and top + h <= ROOM[1] < found["mute"][1], (name, found[name])
-        for corner in ((left, top), (left + w, top), (left, top + h), (left + w, top + h)):
-            assert math.dist(corner, (540, 540)) < 480, (name, corner)
+        for rounding in ((left + 56, top + 56), (left + w - 56, top + 56), (left + 56, top + h - 56), (left + w - 56, top + h - 56)):
+            assert math.dist(rounding, (540, 540)) + 56 < 448, (name, found[name])
     if {"heard", "answer"} <= set(found):
         assert found["heard"][1] + found["heard"][3] < found["answer"][1]
 
