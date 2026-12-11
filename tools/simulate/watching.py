@@ -9,10 +9,12 @@ on the bus, as it will on the board. The window is half the panel's size.
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QPoint, QTimer, Qt, Signal
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
 
 from core.bus import bus
 from screen.screen import Screen
@@ -26,6 +28,13 @@ PICTURES = (
     ("2_thinking", "llm.started", 0.6),
     ("3_speaking", "tts.sentence", 0.7),
     ("4_after", "tts.finished", 0.7),
+    # What a command does to it: dark when she sleeps, and when she is woken;
+    # the seconds to shutting down, and when that is called off or done.
+    ("5_asleep", "sleep.begin", 1.6),
+    ("6_woken", "sleep.wake", 0.8),
+    ("7_shutting_down", "shutdown.tick", 1.5),
+    ("8_called_off", "shutdown.called_off", 0.8),
+    ("9_off", "shutdown.execute", 1.6),
 )
 # And two of the start, kept as question 0: when the first model is loaded,
 # and when the face has come up.
@@ -33,6 +42,7 @@ BOOT_PICTURES = (
     ("1_starting", "boot.service_up", 0.6),
     ("2_started", "boot.complete", 1.5),
 )
+PICTURE_PATIENCE_S = 3.0        # how long a picture that was asked for is waited for
 
 
 class Watching(QObject):
@@ -47,6 +57,7 @@ class Watching(QObject):
         self._on_qts_thread.connect(self._call)
         self._number = 0                    # the question being asked; 0 before the first, while the app starts
         self._taken: list[str] = []
+        self._being_taken: list[threading.Event] = []       # one for each of them, set when its file is there
         for step, event, after_s in BOOT_PICTURES + PICTURES:
             bus.on(event, lambda step=step, after_s=after_s, **said: self._picture(step, after_s, said))
 
@@ -77,21 +88,41 @@ class Watching(QObject):
         if of_the_start != (self._number == 0) or step in self._taken or said.get("state", "listening") != "listening":
             return
         self._taken.append(step)
-        path = self._out / f"{self._number}_screen_{step}.png"
-        self._on_qts_thread.emit(lambda: QTimer.singleShot(int(after_s * 1000), lambda: self._screen.picture(str(path))))
+        path, taken = self._out / f"{self._number}_screen_{step}.png", threading.Event()
+        self._being_taken.append(taken)
+
+        def take() -> None:
+            self._screen.picture(str(path))
+            taken.set()
+
+        self._on_qts_thread.emit(lambda: QTimer.singleShot(int(after_s * 1000), take))
 
     def question(self, number: int) -> None:
         """Question `number` is about to be asked: the frames are counted
         from here, and the pictures are this question's."""
         self.drawn()
-        self._number, self._taken = number, []
+        self._number, self._taken, self._being_taken = number, [], []
+
+    def tap(self) -> float:
+        """A tap on the middle of the face, where it has no control. Gives
+        the seconds Qt's thread was busy with it, the app's doing about it
+        included; nothing is drawn meanwhile."""
+        def tap() -> float:
+            began = time.monotonic()
+            QTest.mouseClick(self._screen.view, Qt.MouseButton.LeftButton,
+                             Qt.KeyboardModifier.NoModifier, QPoint(SIDE // 2, SIDE // 2))
+            return time.monotonic() - began
+        return self._there(tap)
 
     def drawn(self) -> dict:
         """How smoothly the face was drawn since this was last asked."""
         return self._there(self._screen.drawn)
 
     def pictures(self) -> list[str]:
-        """The files of the pictures taken of this question so far."""
+        """The files of the pictures taken of this question so far. One that
+        was asked for and is taken a moment after its step is waited for."""
+        for taken in list(self._being_taken):
+            taken.wait(PICTURE_PATIENCE_S)
         return [f"{self._number}_screen_{step}.png" for step in self._taken]
 
     def run(self, simulation):

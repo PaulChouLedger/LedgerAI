@@ -88,7 +88,9 @@ def main() -> int:
 
         # Wire: transcript → voice command or LLM → speaker
         from dialog.conversation import Conversation
-        Conversation(speaker, llm_client, is_sleeping=lambda: window._sleeping)
+        from dialog.shutdown import Shutdown
+        Conversation(speaker, llm_client)
+        Shutdown(speaker)
 
         # Wire: speaking state → GUI
         bus.on("tts.started", lambda **_kw2: (setattr(window, "speaking", True), setattr(window, "thinking", False)))
@@ -239,53 +241,20 @@ def main() -> int:
     signal.signal(signal.SIGINT,  _quit)
     signal.signal(signal.SIGTERM, _quit)
 
-    # 7. Voice-triggered shutdown (countdown completed without abort)
+    # 7. Told to shut down, and the seconds for calling it off are over
+    #    (dialog/shutdown.py counts them and says what is said)
     def _on_shutdown_execute(**_kw):
-        print("[aura] Shutdown countdown complete — powering off")
+        print("[aura] Powering off")
         _quit()
-        # Give Qt a moment to tear down, then hard poweroff
         import subprocess
         subprocess.Popen(["sudo", "systemctl", "poweroff"], close_fds=True)
 
-    def _on_shutdown_abort(**_kw):
-        print("[aura] Shutdown aborted by user")
-        if _voice_started.is_set() and hasattr(_on_boot_complete, "_speaker"):
-            _on_boot_complete._speaker.interrupt()
-            _on_boot_complete._speaker.enqueue("Shutdown cancelled.")
-
-    _countdown_words = {
-        10: "ten", 9: "nine", 8: "eight", 7: "seven", 6: "six",
-        5: "five", 4: "four", 3: "three", 2: "two", 1: "one",
-        0: "Goodbye.",
-    }
-
-    def _on_shutdown_tick(secs_left: int = 0, **_kw):
-        if not _voice_started.is_set():
-            return
-        if not hasattr(_on_boot_complete, "_speaker"):
-            return
-        spk = _on_boot_complete._speaker
-        word = _countdown_words.get(secs_left)
-        if word:
-            spk.enqueue(word)
-
     bus.on("shutdown.execute", _on_shutdown_execute)
-    bus.on("shutdown.abort", _on_shutdown_abort)
-    bus.on("shutdown.tick", _on_shutdown_tick)
 
-    # 8. Sleep mode (screen off, mic stays alive for wake word)
-    def _on_sleep_begin(**_kw):
-        print("[aura] Entering sleep mode")
-        window.enter_sleep()
-
-    def _on_sleep_wake(**_kw):
-        print("[aura] Waking from sleep")
-        window.exit_sleep()
-        if _voice_started.is_set() and hasattr(_on_boot_complete, "_speaker"):
-            _on_boot_complete._speaker.enqueue("Good morning. I'm here.")
-
-    bus.on("sleep.begin", _on_sleep_begin)
-    bus.on("sleep.wake", _on_sleep_wake)
+    # 8. Asleep (dialog/conversation.py keeps whether she is): the screen
+    #    is dark, the microphone listens on
+    bus.on("sleep.begin", lambda **_kw: window.enter_sleep())
+    bus.on("sleep.wake", lambda **_kw: window.exit_sleep())
 
     print("[aura] boot mode active — waiting for services")
     rc = app.exec_()

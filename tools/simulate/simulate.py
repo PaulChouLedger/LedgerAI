@@ -33,7 +33,9 @@ hears the app as it will on the board. The report then says how smoothly it
 was drawn while the models loaded and during each question (report.json has
 the time of every wait of over 50 ms between two frames), and pictures of it
 are kept: N_screen_1_listening.png, _2_thinking, _3_speaking and _4_after,
-and two of the start, 0_screen_1_starting.png and 0_screen_2_started.png.
+two of the start, 0_screen_1_starting.png and 0_screen_2_started.png, and one
+of each thing a command does to it (_5_asleep, _6_woken, _7_shutting_down,
+_8_called_off, _9_off).
 It is not the screen the app shows today (aura/gui).
 
 questions.json is a list. Each entry is one thing the microphone hears:
@@ -54,6 +56,12 @@ and optionally what must come of it:
     "source": "household_notes.txt" a passage from this file was found (a list: from one of these)
     "passage": "is 750 dollars"     these words, as the document has them, are in a passage that was found
     "unanswered": true              nothing is passed on to be answered
+    "does": ["sleep.begin"]         it is a command: the app does this and nothing else (the events of the bus
+                                    in COMMANDS, in order), and the LLM is not asked
+    "says": ["Good morning"]        every one of these is in what Aura says, the LLM's answer or not
+    "tap": 4                        the screen is tapped this many seconds after the command begins (after
+                                    "sleep.begin" or "shutdown.begin"). Without --screen the simulation
+                                    says on the bus what the screen says when it is tapped then
     "user": "Elena Marsh"           ask.py only: the name the app has for the user while this is asked
 
 An entry that is itself a list is a conversation of several questions. Here
@@ -101,12 +109,15 @@ NO_TRANSCRIPT_AFTER_S = 15.0    # with no transcript this long after a question 
 QUIET_FOR_S = 1.5               # an answer is over when nothing has happened for this long (the listener
                                 # stays deaf for 1 s after speech, so the next question must not come sooner)
 ANSWER_LIMIT_S = 120.0          # no answer is waited for longer than this
+# What a voice command does, as the app says it on the bus. After
+# "shutdown.execute" the app powers the board off (aura.py); here nothing
+# follows it, and the screen stays dark.
+COMMANDS = ("sleep.begin", "sleep.wake", "shutdown.begin", "shutdown.called_off", "shutdown.execute")
 EVENTS = (
     "listener.state", "listener.vad", "audio.captured", "transcript.ready",
     "llm.started", "llm.sentence", "llm.finished", "llm.error",
-    "tts.started", "tts.finished", "bargein",
-    "shutdown.begin", "sleep.begin",
-)
+    "tts.started", "tts.sentence", "tts.finished", "bargein", "shutdown.tick",
+) + COMMANDS
 
 
 class AppLog:
@@ -238,6 +249,30 @@ def wait_until_answered(probes: Probes, said_at: float, ended_at: float) -> None
             return
 
 
+def tap_the_screen(probes: Probes, said_at: float, after_s: float, screen, took: list) -> None:
+    """Tap the screen `after_s` seconds after the command said at `said_at`
+    has begun, and put in `took` how long the screen was busy with the tap.
+    Without a screen, say on the bus what the screen says when it is tapped
+    then: asleep a tap wakes her, and while she counts the seconds to
+    shutting down it calls that off (aura/screen/screen.py)."""
+    from core.bus import bus
+
+    def begun() -> str | None:
+        return next((name for at, name, _ in probes.events
+                     if at >= said_at and name in ("sleep.begin", "shutdown.begin")), None)
+
+    give_up = time.time() + ANSWER_LIMIT_S
+    while begun() is None and time.time() < give_up:
+        time.sleep(0.05)
+    if begun() is None:
+        return
+    time.sleep(after_s)
+    if screen:
+        took.append(round(screen.tap(), 2))
+    else:
+        bus.emit("sleep.wake" if begun() == "sleep.begin" else "shutdown.abort")
+
+
 def passages_found(found: list) -> list[dict]:
     """What the app's search gave back, as the report has it: each passage
     with its heading before its text."""
@@ -319,7 +354,9 @@ def measure(question: dict, utterance: user.Utterance, said_at: float, until: fl
     result["answer"] = {"text": " ".join(text for _, text in sentences),
                         "first_sentence_s": after_question(sentences[0][0] if sentences else None),
                         "finished_s": after_question(when("llm.finished"))}
-    result["commands"] = [event for _, event, _ in events if event in ("shutdown.begin", "sleep.begin")]
+    result["asked_the_llm"] = when("llm.started") is not None
+    result["commands"] = [event for _, event, _ in events if event in COMMANDS]
+    result["said"] = [values["text"] for _, event, values in events if event == "tts.sentence"]
 
     # Speech: sounds made on the spot are words; a sound from a file is a recording, not part of the answer.
     played = [sound for sound in sounds if said_at <= sound["started"] < until]
@@ -390,6 +427,11 @@ def checks(question: dict, result: dict, answered: bool = True) -> list[dict]:
                         "ok": any(plain(question["passage"]) in plain(passage["text"]) for passage in found)})
     if question.get("unanswered"):
         outcome.append({"what": "nothing was passed on to be answered", "ok": result["transcript"] is None})
+    if "does" in question:
+        outcome.append({"what": "the app did " + ", ".join(question["does"]) + " and did not ask the LLM",
+                        "ok": result["commands"] == question["does"] and not result["asked_the_llm"]})
+    outcome += [{"what": f'Aura says "{words}"', "ok": any(says(sentence, words) for sentence in result["said"])}
+                for words in question.get("says", [])]
     return outcome
 
 
@@ -431,7 +473,8 @@ def describe(number: int, result: dict) -> str:
 
     def with_checks() -> str:
         if "screen" in result:
-            line("screen", frames(result["screen"]) + f"; {len(result['screen']['pictures'])} pictures")
+            line("screen", frames(result["screen"]) + f"; {len(result['screen']['pictures'])} pictures"
+                 + (f"; the tap kept it busy for {result['screen']['tap_s']:.2f} s" if "tap_s" in result["screen"] else ""))
         for check in result["checks"]:
             line("check", f"{'ok' if check['ok'] else 'FAILED'}: {check['what']}")
         return "\n".join(lines)
@@ -457,8 +500,9 @@ def describe(number: int, result: dict) -> str:
 
     answer, speech = result["answer"], result["speech"]
     line("answer", f'"{answer["text"]}"' if answer["text"] else "none from the LLM")
-    for command in result["commands"]:
-        line("command", command)
+    if result["commands"]:
+        line("command", ", ".join(result["commands"]))
+        line("said", " ".join(f'"{sentence}"' for sentence in result["said"]) or "nothing")
     between = speech["between_sentences_s"]
     line("speech", "no words" if not speech["length_s"] else f"{seconds(speech['length_s'])} of words"
          + (f" in {len(between) + 1} sentences, {seconds(max(between))} at most from one to the next" if between else "")
@@ -569,12 +613,14 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
 
     # The app, wired as aura.py wires it.
     from dialog.conversation import Conversation
+    from dialog.shutdown import Shutdown
     from speech.listener import Listener
     from llm.client import LLMClient
     from speech.speaker import Speaker
     from speech.wake_word import THRESHOLD
     llm_client, listener, speaker = LLMClient(), Listener(), Speaker()
-    Conversation(speaker, llm_client, is_sleeping=lambda: False)
+    Conversation(speaker, llm_client)
+    Shutdown(speaker)
     speaker.start()
     listener.start()
     began = time.time()
@@ -590,11 +636,20 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
         if screen:
             screen.question(number)
         said_at = room.say(utterance.sound)
+        if "tap" in question:
+            tap_took: list = []
+            tap = threading.Thread(target=tap_the_screen, args=(probes, said_at, question["tap"], screen, tap_took))
+            tap.start()
         wait_until_answered(probes, said_at, said_at + utterance.ends_s)
+        if "tap" in question:
+            tap.join()
+            wait_until_answered(probes, said_at, said_at + utterance.ends_s)
         result = measure(question, utterance, said_at, time.time(), probes, sounds_played(played), THRESHOLD)
         result["app_log_from_s"] = round(said_at - log.began, 1)
         if screen:
             result["screen"] = {**screen.drawn(), "pictures": screen.pictures()}
+            if "tap" in question and tap_took:
+                result["screen"]["tap_s"] = tap_took[0]
 
         write_wav(out / f"{number}_heard.wav", as_int16(utterance.sound), RATE,
                   channels=1 if utterance.sound.ndim == 1 else utterance.sound.shape[1])

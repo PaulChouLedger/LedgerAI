@@ -5,11 +5,13 @@ Inspired by the Patek Philippe 5078 power reserve indicator: a refined
 arc with applied gold indices, Breguet blued-steel hand, and a clean
 engraved dial.  10-second countdown with discrete second ticks.
 
+It draws the seconds; dialog/shutdown.py counts them, says what is said and
+tells the app when the time is up.
+
 Bus events:
-    listens:  "shutdown.begin"   — starts the countdown
-              "shutdown.abort"   — cancels (also triggered by tap)
-    emits:    "shutdown.tick"    — each second (secs_left=N)
-              "shutdown.execute" — fires when countdown hits 0
+    listens:  "shutdown.begin"   — the countdown has started
+              "shutdown.abort"   — it was called off
+    emits:    "shutdown.abort"   — a tap on the screen while it runs
 """
 
 from __future__ import annotations
@@ -52,7 +54,6 @@ class ShutdownOverlay:
         self._start_ts: float = 0.0
         self._trans: float = 0.0
         self._aborted = False
-        self._last_tick_sec = -1
 
         bus.on("shutdown.begin", self._on_begin)
         bus.on("shutdown.abort", self._on_abort)
@@ -64,9 +65,6 @@ class ShutdownOverlay:
         self._start_ts = time.time()
         self._trans = 0.0
         self._aborted = False
-        self._last_tick_sec = int(COUNTDOWN_SECONDS)
-        # Emit initial tick so voice can start
-        bus.emit("shutdown.tick", secs_left=int(COUNTDOWN_SECONDS))
 
     def _on_abort(self, **_kw):
         self._aborted = True
@@ -77,18 +75,6 @@ class ShutdownOverlay:
 
         if self.active and not self._aborted:
             self._trans = min(1.0, self._trans + dt * 3.0)
-            elapsed = time.time() - self._start_ts
-            secs_left = max(0, int(math.ceil(COUNTDOWN_SECONDS - elapsed)))
-
-            # Emit tick on each new second
-            if secs_left != self._last_tick_sec and secs_left >= 0:
-                self._last_tick_sec = secs_left
-                bus.emit("shutdown.tick", secs_left=secs_left)
-
-            if elapsed >= COUNTDOWN_SECONDS:
-                self.active = False
-                bus.emit("shutdown.execute")
-                return True
         elif self._aborted:
             self._trans = max(0.0, self._trans - dt * 4.0)
             if self._trans <= 0.0:

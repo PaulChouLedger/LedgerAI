@@ -1,0 +1,16 @@
+[
+  {"ask": "Go to sleep.",
+   "does": ["sleep.begin"], "says": ["Going to sleep"]},
+  {"ask": "What day is the rubbish collected?",
+   "does": ["sleep.wake"], "says": ["Good morning"]},
+  {"ask": "What day is the rubbish collected?",
+   "expect": ["Tuesday"]},
+  {"ask": "Good night.", "tap": 6,
+   "does": ["sleep.begin", "sleep.wake"], "says": ["Going to sleep", "Good morning"]},
+  {"ask": "Turn yourself off.", "tap": 4,
+   "does": ["shutdown.begin", "shutdown.called_off"], "says": ["Shutting down in ten seconds", "Shutdown cancelled"]},
+  {"ask": "Who is the plumber?",
+   "expect": ["Dev Okafor"]},
+  {"ask": "Turn yourself off.",
+   "does": ["shutdown.begin", "shutdown.execute"], "says": ["Shutting down in ten seconds", "Goodbye"]}
+]

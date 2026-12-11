@@ -87,14 +87,15 @@ def starting():
     return Told(started=False)
 
 
-AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": ""}
+AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": "",
+           "seconds": 0}
 
 
 # --- While she starts -------------------------------------------------------------------
 
 def test_at_first_she_is_starting_and_the_ring_is_empty(starting):
     assert starting.face.shows() == {"mode": "boot", "heard": "", "answer": "", "level": 0.0, "muted": False,
-                                     "progress": 0.0, "status": "Starting"}
+                                     "progress": 0.0, "status": "Starting", "seconds": 0}
 
 
 def test_the_ring_runs_at_the_pace_of_a_usual_start_and_waits_short_of_what_is_not_loaded(starting):
@@ -289,8 +290,8 @@ def test_what_she_says_unasked_is_shown_and_stays_like_an_answer(told):
 
 
 def test_her_reply_to_a_command_stands_under_the_command(told):
-    told.wake_phrase().on("transcript.heard", text="Aura, shut down.").listener("waiting")
-    assert told.says("Shutting down in ten seconds.").shows == ("speaking", "Aura, shut down.", "Shutting down in ten seconds.")
+    told.wake_phrase().on("transcript.heard", text="Stop.").listener("waiting")
+    assert told.says("Got it, I'll keep quiet.").shows == ("speaking", "Stop.", "Got it, I'll keep quiet.")
 
 
 def test_what_she_says_after_an_answer_has_ended_does_not_stand_under_that_answers_question(told):
@@ -316,6 +317,105 @@ def test_what_the_listener_was_in_the_middle_of_when_it_was_muted_is_not_shown(t
     told.on("transcript.heard", text=QUESTION).listener("listening")
     assert told.face.shows() == {**AT_REST, "muted": True}
     assert told.on("mute.toggled", muted=False).listener("waiting").shows == ("rest", "", "")
+
+
+# --- Asleep -----------------------------------------------------------------------------
+
+def asleep(told):
+    """As the conversation does it: she says she is going to sleep, and then that she sleeps."""
+    told.wake_phrase().on("transcript.heard", text="Go to sleep.")
+    return told.on("tts.started").on("sleep.begin").listener("waiting")
+
+
+def test_told_to_sleep_the_face_is_dark_and_what_she_says_about_it_is_not_shown(told):
+    assert asleep(told).shows == ("asleep", "", "")
+    told.on("tts.sentence", text="Going to sleep. Say my name when you need me.").on("tts.amplitude", level=0.7)
+    assert told.shows == ("asleep", "", "")
+    assert told.on("tts.finished").wait(30).shows == ("asleep", "", "")
+
+
+def test_asleep_nothing_that_is_heard_or_said_is_shown(told):
+    asleep(told).on("tts.finished")
+    told.wake_phrase().listener("transcribing").on("transcript.heard", text=QUESTION).listener("waiting")
+    assert told.shows == ("asleep", "", "")
+    assert told.on("llm.started").says("The plumber is Dev Okafor.").on("llm.finished").on("tts.finished").shows == ("asleep", "", "")
+    assert told.on("mute.toggled", muted=True).shows == ("asleep", "", "")
+
+
+def test_woken_the_face_is_at_rest_and_her_greeting_is_shown(told):
+    """By a word or by a tap: the conversation says "sleep.wake" for both, and then greets."""
+    asleep(told).on("tts.finished").wake_phrase().on("transcript.heard", text="Hello?")
+    assert told.on("sleep.wake").face.shows() == AT_REST
+    assert told.listener("waiting").says("Good morning. I'm here.").shows == ("speaking", "", "Good morning. I'm here.")
+
+
+def test_woken_while_an_answer_was_being_worked_out_she_is_not_taken_to_be_working_on_one(told):
+    """What happened while the face was dark is known when it is not."""
+    asleep(told).on("llm.started").on("llm.finished").on("tts.finished").on("sleep.wake")
+    assert told.says("Good morning. I'm here.").on("tts.finished").shows == ("after", "", "Good morning. I'm here.")
+
+
+def test_being_woken_changes_nothing_on_a_face_that_is_not_asleep(told):
+    told.question()
+    assert told.on("sleep.wake").shows == ("thinking", QUESTION, "")
+
+
+# --- Shutting down ----------------------------------------------------------------------
+
+def counted(told, *seconds):
+    for left in seconds:
+        told.on("shutdown.tick", secs_left=left, of=10)
+    return told
+
+
+def test_told_to_shut_down_the_face_shows_the_seconds_and_nothing_of_the_conversation(told):
+    told.wake_phrase().listener("transcribing").on("transcript.heard", text="Aura, shut down.")
+    assert counted(told, 10).shows == ("shutdown", "", "")
+    assert told.face.shows()["seconds"] == 10
+    told.listener("waiting").says("Shutting down in ten seconds. Tap the screen to cancel.")
+    assert told.shows == ("shutdown", "", "") and told.face.shows()["level"] == 0.6, "her voice moves the ring"
+    assert told.on("tts.finished").wait(30).shows == ("shutdown", "", "")
+
+
+def test_the_ring_is_where_it_will_be_when_the_second_that_is_running_ends(told):
+    """So the face can move it there through that second, and it is gone when the last one ends."""
+    rings = [(counted(told, left).face.shows()["seconds"], told.face.shows()["progress"]) for left in range(10, -1, -1)]
+    assert rings == [(10, 0.9), (9, 0.8), (8, 0.7), (7, 0.6), (6, 0.5), (5, 0.4), (4, 0.3), (3, 0.2), (2, 0.1), (1, 0.0), (0, 0.0)]
+
+
+def test_called_off_the_face_is_at_rest_with_the_whole_ring_and_she_says_so(told):
+    counted(told, 10, 9, 8).on("tts.started")
+    assert told.on("shutdown.called_off").face.shows() == AT_REST
+    told.on("tts.finished")         # what she was saying is cut off
+    assert told.says("Shutdown cancelled.").shows == ("speaking", "", "Shutdown cancelled.")
+
+
+def test_when_the_seconds_are_over_the_face_is_dark_and_nothing_brings_it_back(told):
+    counted(told, 1, 0).says("Goodbye.").on("tts.finished")
+    assert told.shows == ("shutdown", "", "") and told.face.shows()["seconds"] == 0
+    assert told.on("shutdown.execute").shows == ("off", "", "")
+    told.on("shutdown.called_off").on("sleep.wake").wake_phrase().on("transcript.heard", text=QUESTION)
+    counted(told, 5).on("mute.toggled", muted=True).on("tts.started").wait(60)
+    assert told.shows == ("off", "", "") and told.face.shows()["progress"] == 0.0
+
+
+def test_only_the_count_being_called_off_ends_it(told):
+    counted(told, 10, 9)
+    told.on("sleep.wake").on("sleep.begin").on("mute.toggled", muted=True).wake_phrase().on("llm.started")
+    assert told.shows == ("shutdown", "", "") and told.face.shows()["seconds"] == 9
+    told.on("shutdown.called_off")
+    assert told.face.shows() == {**AT_REST, "muted": True}
+
+
+def test_a_count_being_called_off_changes_nothing_on_a_face_that_shows_none(told):
+    told.question()
+    assert told.on("shutdown.called_off").shows == ("thinking", QUESTION, "")
+
+
+def test_while_she_starts_she_is_neither_put_to_sleep_nor_shut_down(starting):
+    counted(starting.on("sleep.begin"), 10).on("shutdown.execute")
+    assert starting.face.shows()["mode"] == "boot"
+    assert starting.on("boot.complete").face.shows() == AT_REST
 
 
 def test_the_face_is_told_every_event_it_has_a_rule_for():

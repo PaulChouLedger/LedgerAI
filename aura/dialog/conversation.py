@@ -7,16 +7,18 @@ the speaker reads the reply out.
 
     listens: "transcript.ready"  text=str
              "mute.toggled"      muted=bool
-    emits:   "shutdown.begin", "sleep.begin", "sleep.wake"
+             "sleep.wake"        the screen was tapped while she slept
+    emits:   "shutdown.begin"    she was told to shut down (shutdown.py counts the seconds)
+             "sleep.begin"       she was told to sleep: the screen goes dark
+             "sleep.wake"        something was said to her while she slept
 
-Zero Qt imports: whether the screen is asleep comes in as a function.
+Zero Qt imports. Whether she is asleep is kept here; a screen shows it.
 """
 
 from __future__ import annotations
 
 import threading
 import time
-from typing import Callable
 
 from core.bus import bus
 from core.config import HOUSEHOLD_CONVERSATION_MODE_S
@@ -27,19 +29,28 @@ from dialog.intents import detect_intent
 class Conversation:
     """Routes each transcript to a voice command or to the LLM."""
 
-    def __init__(self, speaker, llm_client, is_sleeping: Callable[[], bool]) -> None:
+    def __init__(self, speaker, llm_client) -> None:
         self._speaker = speaker
         self._llm_client = llm_client
-        self._is_sleeping = is_sleeping
+        self._asleep = False
         # The listener stops the mic stream when muted, but a frame captured
         # just before the toggle can still produce a transcript. This flag
         # makes sure it is discarded.
         self._muted = False
         bus.on("mute.toggled", self._on_mute)
         bus.on("transcript.ready", self._on_transcript)
+        bus.on("sleep.wake", self._on_wake)
 
     def _on_mute(self, muted: bool = False, **_kw) -> None:
         self._muted = muted
+
+    def _on_wake(self, **_kw) -> None:
+        """Woken, by something said to her (below) or by a tap on the screen."""
+        if not self._asleep:
+            return
+        self._asleep = False
+        print("[conversation] Awake")
+        self._speaker.enqueue("Good morning. I'm here.")
 
     def _on_transcript(self, text: str = "", **_kw) -> None:
         if not text:
@@ -56,9 +67,9 @@ class Conversation:
         if time.time() < state.conversation_mode_until:
             state.conversation_mode_until = time.time() + HOUSEHOLD_CONVERSATION_MODE_S
 
-        # If sleeping, any speech wakes up
-        if self._is_sleeping():
-            print(f"[conversation] Voice wake from sleep: \"{text}\"")
+        # Asleep, anything said to her wakes her, and nothing else comes of it.
+        if self._asleep:
+            print(f"[conversation] Woken by: \"{text}\"")
             bus.emit("sleep.wake")
             return
 
@@ -66,12 +77,12 @@ class Conversation:
         intent = detect_intent(text)
         if intent == "shutdown":
             print(f"[conversation] Shutdown intent detected: \"{text}\"")
-            speaker.enqueue("Initiating shutdown.")
             bus.emit("shutdown.begin")
             return
         if intent == "sleep":
             print(f"[conversation] Sleep intent detected: \"{text}\"")
             speaker.enqueue("Going to sleep. Say my name when you need me.")
+            self._asleep = True
             bus.emit("sleep.begin")
             return
         if intent == "quiet":

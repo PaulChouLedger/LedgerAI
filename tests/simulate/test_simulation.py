@@ -683,12 +683,103 @@ def test_the_report_of_a_question_says_how_the_screen_was_drawn_when_it_was_show
         "without --screen there is no screen to report"
 
 
+def test_the_report_says_how_long_a_tap_kept_the_screen_busy(sim):
+    result = {**one_question(sim), "screen": {**SMOOTH, "pictures": [], "tap_s": 0.02}}
+    assert re.search(r"^   screen +60 frames .* 0 pictures; the tap kept it busy for 0.02 s$",
+                     sim.simulate.describe(5, result), re.M)
+
+
 def test_the_screen_is_reported_for_something_that_was_not_answered_too(sim):
     result = {**one_question(sim, question={"say": "Mm.", "unanswered": True}, **NOT_HEARD),
               "screen": {**SMOOTH, "pictures": []}}
     text = sim.simulate.describe(1, result)
     assert "ok: nothing was passed on to be answered" in text
     assert re.search(r"^   screen +60 frames a second for 22 s; no wait .* 0 pictures$", text, re.M), text
+
+
+# --- Voice commands -------------------------------------------------------------------
+
+def a_command(sim, question, did, said):
+    """The made-up question as a command: the transcript, then what the app did and said, and no LLM."""
+    def events(of_a_question):
+        kept = [event for event in of_a_question if not event[1].startswith("llm.") or not 1000 <= event[0] < 1050]
+        return sorted(kept + [(1005.5 + number, name, {}) for number, name in enumerate(did)]
+                      + [(1005.6 + number, "tts.sentence", {"text": text}) for number, text in enumerate(said)])
+    return one_question(sim, question={"ask": "Go to sleep.", **question}, events=events, searches=lambda found: [])
+
+
+def test_a_command_is_checked_by_what_the_app_did_and_said(sim):
+    result = a_command(sim, {"does": ["sleep.begin"], "says": ["Going to sleep"]},
+                       did=["sleep.begin"], said=["Going to sleep. Say my name when you need me."])
+    assert result["commands"] == ["sleep.begin"] and result["said"] == ["Going to sleep. Say my name when you need me."]
+    assert result["checks"] == [{"what": "the app did sleep.begin and did not ask the LLM", "ok": True},
+                                {"what": 'Aura says "Going to sleep"', "ok": True}]
+    assert sim.simulate.failed([result]) == []
+    text = sim.simulate.describe(1, result)
+    assert re.search(r"^   command +sleep.begin$", text, re.M) and "none from the LLM" in text
+    assert re.search(r'^   said +"Going to sleep. Say my name when you need me."$', text, re.M), text
+
+
+@pytest.mark.parametrize("did, said", [
+    ([], ["Going to sleep."]),                                  # the app did nothing
+    (["sleep.begin", "sleep.wake"], ["Going to sleep."]),       # it did more
+    (["shutdown.begin"], ["Going to sleep."]),                  # it did something else
+    (["sleep.begin"], []),                                      # she said nothing
+    (["sleep.begin"], ["Good morning."]),                       # she said something else
+])
+def test_a_command_that_did_or_said_something_else_fails(sim, did, said):
+    result = a_command(sim, {"does": ["sleep.begin"], "says": ["Going to sleep"]}, did=did, said=said)
+    assert sim.simulate.failed([result]) == [1]
+
+
+def test_a_command_that_was_passed_on_to_the_llm_as_well_fails(sim):
+    result = one_question(sim, question={"does": []}, events=lambda events: events)
+    assert result["asked_the_llm"] and sim.simulate.failed([result]) == [1]
+
+
+def test_a_question_is_not_a_command_and_what_is_said_of_its_answer_can_be_checked(sim):
+    result = one_question(sim, question={"says": ["Tuesday"]},
+                          events=lambda events: events + [(1007.3, "tts.sentence", {"text": "It is collected on Tuesday."})])
+    assert result["commands"] == [] and result["checks"][-1] == {"what": 'Aura says "Tuesday"', "ok": True}
+    assert not re.search(r"^   (command|said) ", sim.simulate.describe(1, result), re.M)
+
+
+@pytest.mark.parametrize("command, the_screen_says", [("sleep.begin", "sleep.wake"), ("shutdown.begin", "shutdown.abort")])
+def test_without_a_screen_a_tap_is_what_the_screen_says_on_the_bus_when_it_is_tapped(sim, command, the_screen_says):
+    """Asleep a tap wakes her; while she counts the seconds to shutting down it calls that off."""
+    from core.bus import bus
+    probes, heard = sim.simulate.Probes(), []
+    for event in ("sleep.wake", "shutdown.abort"):
+        bus.on(event, lambda event=event, **_: heard.append(event))
+    try:
+        probes.events = [(900.0, "sleep.begin", {}), (900.0, "shutdown.begin", {}), (1001.0, command, {})]
+        sim.simulate.tap_the_screen(probes, 1000.0, 0.01, None, [])
+    finally:
+        bus.clear()
+    assert heard == [the_screen_says]
+    screen = (REPO / "aura" / "screen" / "screen.py").read_text()
+    assert f'bus.emit("{the_screen_says}")' in screen
+
+
+def test_the_commands_scenario_goes_through_a_sleep_and_a_shutdown_each_ended_both_ways(sim):
+    questions = json.loads((SIMULATE / "commands" / "questions.json").read_text())
+    did = [tuple(question["does"]) for question in questions if "does" in question]
+    assert ("sleep.begin",) in did and ("sleep.wake",) in did, "woken by something said"
+    assert ("sleep.begin", "sleep.wake") in did, "woken by a tap"
+    assert ("shutdown.begin", "shutdown.called_off") in did and did[-1] == ("shutdown.begin", "shutdown.execute")
+    assert "does" in questions[-1], "nothing can be asked after she has shut down"
+    assert all("says" in question for question in questions if "does" in question)
+    assert all(("tap" in question) == (len(question["does"]) == 2 and question["does"][-1] != "shutdown.execute")
+               for question in questions if "does" in question)
+    answered = [index for index, question in enumerate(questions) if "expect" in question]
+    assert len(answered) >= 2, "after waking and after a shutdown called off she answers again"
+    sys.path.insert(0, str(REPO / "aura"))
+    try:
+        intents = importlib.import_module("dialog.intents")
+        assert all((intents.detect_intent(question["ask"]) in ("sleep", "shutdown")) == ("does" in question and question["does"] != ["sleep.wake"])
+                   for question in questions)
+    finally:
+        sys.path.remove(str(REPO / "aura"))
 
 
 # --- What the simulation relies on in the app ---------------------------------------
@@ -771,6 +862,9 @@ def test_every_picture_of_the_screen_is_taken_at_something_the_app_says_and_the_
     tables = {node.targets[0].id: ast.literal_eval(node.value) for node in tree.body
               if isinstance(node, ast.Assign) and node.targets[0].id in ("PICTURES", "BOOT_PICTURES")}
     pictures = tables["PICTURES"] + tables["BOOT_PICTURES"]
+    assert dict((step, event) for step, event, _ in tables["PICTURES"][4:]) == {
+        "5_asleep": "sleep.begin", "6_woken": "sleep.wake", "7_shutting_down": "shutdown.tick",
+        "8_called_off": "shutdown.called_off", "9_off": "shutdown.execute"}, "one of each thing a command does to it"
     emitted = set()
     for path in (REPO / "aura").rglob("*.py"):
         emitted |= set(re.findall(r'bus\.emit\(\s*"([a-z_.]+)"', path.read_text()))
@@ -779,7 +873,7 @@ def test_every_picture_of_the_screen_is_taken_at_something_the_app_says_and_the_
         shown = importlib.import_module("screen.face").EVENTS
     finally:
         sys.path.remove(str(REPO / "aura"))
-    assert len(tables["PICTURES"]) == 4 and len(tables["BOOT_PICTURES"]) == 2 and len({step for step, _, _ in pictures}) == 6
+    assert len(tables["PICTURES"]) == 9 and len(tables["BOOT_PICTURES"]) == 2 and len({step for step, _, _ in pictures}) == 11
     for step, event, after_s in pictures:
         assert event in emitted, f"{step}: the app never says {event}"
         assert event in shown, f"{step}: the screen does not change at {event}"

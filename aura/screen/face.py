@@ -14,12 +14,20 @@ on the face.
                 speaking    Aura is saying something
                 after       she has finished; the conversation stays on the
                             face for a while
+                asleep      she was told to sleep: the face is dark until she
+                            is spoken to or the screen is tapped
+                shutdown    she was told to shut down: the seconds that are
+                            left, and the ring going as they go
+                off         the seconds are over: dark, and the power goes
     heard       what the user said, as Whisper wrote it
     answer      the sentence Aura is saying, or said last
     level       how loud her voice is at this moment, 0 to 1
     muted       the microphone is off
-    progress    while she starts: how far round the ring is, 0 to 1
+    progress    how far round the ring is, 0 to 1: while she starts, as far
+                as she has come; while she shuts down, as much as there will
+                be left of the time when the second that is running ends
     status      while she starts: what she is doing, in a few words
+    seconds     while she shuts down: the seconds that are left
 """
 
 import time
@@ -51,7 +59,8 @@ BOOT_SHORT_OF_A_MARK = 0.02
 # The events of the bus the face is told.
 EVENTS = ("boot.service_up", "boot.complete",
           "listener.state", "transcript.heard", "llm.started", "llm.finished",
-          "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled")
+          "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled",
+          "sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute")
 
 
 class Face:
@@ -64,6 +73,7 @@ class Face:
         self.muted = False
         self.progress = 0.0
         self.status = BOOT_MARKS[0][2]
+        self.seconds = 0
         self._loaded: set = set()   # the names of what the app has said is loaded
         self._ran_on_at = now()     # when the ring was last moved on
         self._working = False       # the LLM is working on a reply
@@ -74,7 +84,7 @@ class Face:
         """The properties of Face.qml and their values."""
         return {"mode": self.mode, "heard": self.heard, "answer": self.answer,
                 "level": self.level, "muted": self.muted,
-                "progress": round(self.progress, 4), "status": self.status}
+                "progress": round(self.progress, 4), "status": self.status, "seconds": self.seconds}
 
     def tick(self) -> None:
         """Called a few times a second: the ring runs on while she starts,
@@ -87,10 +97,40 @@ class Face:
     def on(self, event: str, **said) -> None:
         if event == "tts.amplitude":
             self.level = max(0.0, min(1.0, float(said.get("level", 0.0))))
-        elif self.mode == "boot":
-            self._starting(event, said)
+            return
+        # Kept whatever the face shows meanwhile.
+        if event in ("llm.started", "llm.finished"):
+            self._working = event == "llm.started"
+        elif event in ("tts.started", "tts.finished"):
+            self._sounding = event == "tts.started"
+            if not self._sounding:
+                self.level = 0.0
         elif event == "mute.toggled":
             self.muted = bool(said.get("muted"))
+
+        if self.mode == "boot":
+            self._starting(event, said)
+        elif self.mode == "off":
+            pass        # nothing comes after it
+        elif event == "shutdown.tick":
+            left, of = int(said["secs_left"]), int(said["of"])
+            self._rest()
+            self.mode, self.seconds, self.progress = "shutdown", left, max(0, left - 1) / of
+        elif event == "shutdown.execute":
+            self._rest()
+            self.mode, self.progress = "off", 0.0
+        elif self.mode == "shutdown":
+            if event == "shutdown.called_off":
+                self._rest()
+            # What she says meanwhile moves the ring, and is not shown.
+        elif event == "sleep.begin":
+            self._rest()
+            self.mode = "asleep"
+        elif self.mode == "asleep":
+            if event == "sleep.wake":
+                self._rest()
+            # Until then the face is dark, whatever is heard or said.
+        elif event == "mute.toggled":
             self._rest()
         elif self.muted and event in ("listener.state", "transcript.heard"):
             pass        # what the listener was in the middle of when it was muted is not shown
@@ -99,14 +139,11 @@ class Face:
         elif event == "transcript.heard":
             self.heard = said.get("text", "")
         elif event == "llm.started":
-            self._working = True
             self.mode, self.answer = "thinking", ""
         elif event == "llm.finished":
-            self._working = False
             if self.mode == "thinking" and not self._sounding:
                 self._settle()      # nothing came of it
         elif event == "tts.started":
-            self._sounding = True
             if not self._working:
                 # Not an answer: a recorded line, or the reply to a command.
                 # What an earlier answer left on the face goes.
@@ -118,8 +155,6 @@ class Face:
         elif event == "tts.sentence":
             self.mode, self.answer = "speaking", said.get("text", "")
         elif event == "tts.finished":
-            self._sounding = False
-            self.level = 0.0
             if self._working:
                 self.mode = "thinking"      # more of the answer is to come
             elif self.mode in ("thinking", "speaking"):
@@ -134,12 +169,8 @@ class Face:
             self.progress = max([self.progress] + [at for name, at, _ in BOOT_MARKS if name in self._loaded])
             self.status = self._waits_for()[1]
         elif event == "boot.complete":
-            self.progress, self.status = 1.0, ""
+            self.status = ""
             self._rest()
-        elif event == "tts.finished":
-            self.level = 0.0
-        elif event == "mute.toggled":
-            self.muted = bool(said.get("muted"))
 
     def _waits_for(self) -> tuple:
         """The next mark on the ring whose thing is not loaded: how far
@@ -172,6 +203,7 @@ class Face:
 
     def _rest(self) -> None:
         self.mode, self.heard, self.answer, self.level = "rest", "", "", 0.0
+        self.progress, self.seconds = 1.0, 0
 
 
 def clock(now: time.struct_time) -> str:

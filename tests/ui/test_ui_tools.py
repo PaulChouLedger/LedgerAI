@@ -163,6 +163,8 @@ STATES = {
     "starting": ({"mode": "boot", "progress": 0.3, "status": "Getting ready to listen"}, set()),
     # While she starts nothing is heard: no conversation and no controls, whatever else the face is told.
     "starting, told more than the app would tell it": ({"mode": "boot", "progress": 0.6, "heard": QUESTION, "answer": ANSWER, "muted": "true"}, set()),
+    "shutting down": ({"mode": "shutdown", "seconds": 7, "progress": 0.6}, set()),
+    "shutting down, told more than the app would tell it": ({"mode": "shutdown", "seconds": 3, "progress": 0.2, "heard": QUESTION, "answer": ANSWER, "muted": "true"}, set()),
     # What the app would not ask for is drawn as rest all the same: no bubble without a conversation.
     "at rest with words left over": ({"mode": "rest", "heard": QUESTION, "answer": ANSWER}, CONTROLS),
 }
@@ -178,14 +180,44 @@ def test_every_state_of_the_face_is_drawn_whole_with_the_glass_that_belongs_to_i
     assert words.get("answer", "") == (shows.get("answer", "") if "answer" in glass else "")
 
 
+DIFFER = r'''
+import sys
+from PySide6.QtGui import QImage
+one, other = QImage(sys.argv[1]), QImage(sys.argv[2])
+def apart(x, y):
+    a, b = one.pixelColor(x, y), other.pixelColor(x, y)
+    return abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue())
+print(sum(apart(x, y) > 40 for x in range(0, 1080, 3) for y in range(0, 1080, 3)))
+'''
+
+
+def differ(one: Path, other: Path) -> int:
+    """At how many of the 130,000 points looked at two pictures of the face are plainly not the same colour.
+    The same state drawn twice differs at a few points of its small type, so the files cannot be compared."""
+    result = subprocess.run([str(PYTHON), "-c", DIFFER, str(one), str(other)], capture_output=True, text=True,
+                            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+    assert result.returncode == 0, result.stderr
+    return int(result.stdout)
+
+
+def kept(tmp_path, name: str) -> Path:
+    """The picture just drawn, under another name."""
+    return (tmp_path / "face.png").rename(tmp_path / f"{name}.png")
+
+
 @needs_the_environment
 def test_the_states_of_the_face_look_different(tmp_path):
     """The ring is what tells listening from thinking from speaking when the words are the same."""
-    from_file = {}
-    for name in ("listening, the words written down", "thinking", "speaking", "after", "at rest", "muted", "starting"):
+    names = ("listening, the words written down", "thinking", "speaking", "after", "at rest", "muted", "starting", "shutting down")
+    pictures = []
+    for name in names:
         drawn(tmp_path, **STATES[name][0])
-        from_file[name] = hashlib.sha256((tmp_path / "face.png").read_bytes()).hexdigest()
-    assert len(set(from_file.values())) == len(from_file), from_file
+        pictures.append(kept(tmp_path, name))
+    drawn(tmp_path, **STATES["at rest"][0])
+    assert differ(kept(tmp_path, "at rest again"), tmp_path / "at rest.png") < 40, "one state drawn twice"
+    for first, one in enumerate(pictures):
+        for other in pictures[first + 1:]:
+            assert differ(one, other) > 400, (one.name, other.name)
 
 
 MEASURE = r'''
@@ -204,14 +236,16 @@ ring = [across(a, range(456, 478)) for a in range(0, 360, 10)]
 # And the most light just inside where its inner edge is at its thickest, where the bubbles may come.
 print(json.dumps({"ring": ring, "inside_the_ring": max(across(a, range(436, 446)) for a in range(0, 360, 10)),
                   "name": count(320, 478, 760, 537, 700), "above_the_name": count(280, 270, 800, 460, 700),
-                  "under_the_name": count(300, 590, 780, 640, 300)}))
+                  "under_the_name": count(300, 590, 780, 640, 300), "over_the_controls": count(300, 790, 780, 850, 300),
+                  "left_of_a_number": count(290, 390, 350, 490, 700), "over_a_word": count(440, 262, 640, 352, 700),
+                  "anywhere": count(0, 0, 1080, 1080, 0)}))
 '''
 
 
 def measured(tmp_path, **shows):
     """Draw the face showing `shows` and measure the picture: how much light the ring has every ten degrees
-    (0 to 765), and how many white or grey points there are where her name, the clock and the words under
-    her name are."""
+    (0 to 765), how many white or grey points there are where her name, the clock, the words under her name
+    and the controls are, and how many points anywhere are not black."""
     found, _ = drawn(tmp_path, **shows)
     result = subprocess.run([str(PYTHON), "-c", MEASURE, str(tmp_path / "face.png")], capture_output=True, text=True,
                             env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
@@ -220,9 +254,12 @@ def measured(tmp_path, **shows):
 
 
 @needs_the_environment
-@pytest.mark.parametrize("progress, more", [(0.0, {}), (0.25, {}), (0.6, {}), (0.97, {}), (0.4, {"muted": "true"})])
-def test_while_she_starts_the_ring_is_as_far_round_as_she_has_come(tmp_path, progress, more):
-    ring = measured(tmp_path, mode="boot", progress=progress, **more)["ring"]
+@pytest.mark.parametrize("mode, progress, more", [
+    ("boot", 0.0, {}), ("boot", 0.25, {}), ("boot", 0.6, {}), ("boot", 0.97, {}), ("boot", 0.4, {"muted": "true"}),
+    ("shutdown", 0.9, {"seconds": 10}), ("shutdown", 0.3, {"seconds": 4, "muted": "true"}), ("shutdown", 0.0, {"seconds": 1}),
+])
+def test_while_she_starts_or_shuts_down_the_ring_is_as_far_round_as_it_is_told(tmp_path, mode, progress, more):
+    ring = measured(tmp_path, mode=mode, progress=progress, **more)["ring"]
     for degrees, light in zip(range(0, 360, 10), ring):
         if degrees <= 360 * progress:
             assert light > 400, f"{degrees} degrees round, the ring is not drawn ({light})"
@@ -258,6 +295,36 @@ def test_while_she_starts_the_face_shows_her_name_and_what_she_is_doing_and_no_c
     # In a conversation the clock is small at the top, and the middle is empty until something is said.
     listening = measured(tmp_path, mode="listening", status="Getting ready to listen")
     assert listening["name"] == 0 and listening["under_the_name"] == 0, "her name is there while she starts only"
+
+
+@needs_the_environment
+def test_while_she_shuts_down_the_face_shows_the_seconds_and_how_to_call_it_off_and_no_clock_or_controls(tmp_path):
+    seven = measured(tmp_path, mode="shutdown", seconds=7, progress=0.6)
+    picture_of_seven = kept(tmp_path, "seven")
+    assert seven["above_the_name"] > 100, "the seconds, where the time was"
+    assert seven["under_the_name"] > 60 and seven["over_the_controls"] > 60 and seven["glass"] == set()
+    measured(tmp_path, mode="shutdown", seconds=6, progress=0.6)
+    assert 100 < differ(kept(tmp_path, "six"), picture_of_seven) < 3000, "the seconds are the ones it is told, and nothing else is"
+    assert measured(tmp_path, seconds=7)["glass"] == CONTROLS
+    with_seconds_left_over = kept(tmp_path, "left over")
+    measured(tmp_path)
+    assert differ(tmp_path / "face.png", with_seconds_left_over) < 40, "at rest it is the time, whatever the seconds"
+
+
+@needs_the_environment
+def test_when_no_second_is_left_the_face_says_goodbye_in_place_of_a_number(tmp_path):
+    one = measured(tmp_path, mode="shutdown", seconds=1, progress=0)
+    none = measured(tmp_path, mode="shutdown", seconds=0, progress=0)
+    assert one["left_of_a_number"] == 0 and none["left_of_a_number"] > 10, "the word is wider than a number"
+    assert one["over_a_word"] > 10 and none["over_a_word"] == 0, "and the number is taller, and gone"
+    assert none["under_the_name"] > 60 and none["over_the_controls"] > 60, "a tap still calls it off"
+
+
+@needs_the_environment
+@pytest.mark.parametrize("mode", ["asleep", "off"])
+def test_asleep_and_when_she_has_shut_down_the_face_is_dark_whatever_else_it_is_told(tmp_path, mode):
+    dark = measured(tmp_path, mode=mode, heard=QUESTION, answer=ANSWER, level=0.9, muted="true", seconds=5, progress=0.5)
+    assert dark["anywhere"] == 0 and dark["glass"] == set()
 
 
 @needs_the_environment

@@ -142,7 +142,8 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
     ]
     assert result["level"] == 0.5
     assert result["shows"] == {"mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.5, "muted": False,
-                               "progress": 1.0, "status": "", "clock": result["clock"][0], "day": result["clock"][1]}
+                               "progress": 1.0, "status": "", "seconds": 0,
+                               "clock": result["clock"][0], "day": result["clock"][1]}
 
 
 def test_while_the_app_starts_the_ring_goes_as_far_round_as_what_is_loaded(result):
@@ -189,6 +190,95 @@ def test_a_tap_on_the_mute_control_mutes_and_the_next_unmutes(result):
     assert result["toggled"] == [True]
     assert result["muted"] == [True, "rest", ""]
     assert result["toggled_again"] == [True, False] and result["unmuted"] is False
+
+
+AWAY = r'''
+import json, sys, time
+sys.path.insert(0, sys.argv[1])
+from PySide6.QtCore import QPointF, QTimer, Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
+from core.bus import bus
+from dialog import shutdown
+from screen.screen import Screen
+
+class Speaker:                                  # the count's own, in the speaker's place
+    said = []
+    def enqueue(self, text): self.said.append(text)
+    def is_playing(self): return False
+    def interrupt(self): pass
+
+app = QGuiApplication([])
+shown = Screen(side=540)
+face = shown.view.rootObject()
+heard, result = [], {}
+for event in ("sleep.wake", "shutdown.abort", "shutdown.execute", "mute.toggled"):
+    bus.on(event, lambda event=event, **_: heard.append(event))
+shutdown.Shutdown(Speaker())
+
+def step(steps):
+    if not steps:
+        print(json.dumps(result))
+        app.quit()
+        return
+    (what, *about), *rest = steps
+    if what == "the app says":
+        bus.emit(about[0])
+    elif what == "a second lasts":
+        shutdown.SECOND_S = about[0]
+    elif what == "tap":                         # at a place on the face; the window is half the face's size
+        QTest.mouseClick(shown.view, Qt.LeftButton, Qt.NoModifier, (QPointF(*about) / 2).toPoint())
+    else:
+        result[what] = {"mode": face.property("mode"), "seconds": face.property("seconds"),
+                        "heard": list(heard), "said": list(Speaker.said)}
+    QTimer.singleShot(about[0] if what == "wait" else 200, lambda: step(rest))
+
+QTimer.singleShot(0, lambda: step(json.loads(sys.argv[2])))
+app.exec()
+'''
+ON_THE_MUTE_CONTROL, BESIDE_THE_CONTROLS = (540, 830), (540, 500)
+
+
+@pytest.fixture(scope="module")
+def away(tmp_path_factory):
+    """The screen with the app's own count of the seconds to shutting down, through a sleep and two counts."""
+    ran = run(REPO / "aura", tmp_path_factory.mktemp("away") / "face.png", script=AWAY, events=[
+        ["the app says", "boot.complete"],
+        ["tap", *BESIDE_THE_CONTROLS], ["at rest"],
+        ["the app says", "sleep.begin"], ["asleep"],
+        ["tap", *ON_THE_MUTE_CONTROL], ["woken"],
+        ["a second lasts", 30], ["the app says", "shutdown.begin"], ["shutting down"],
+        ["tap", *ON_THE_MUTE_CONTROL], ["called off"],
+        ["a second lasts", 0.01], ["the app says", "shutdown.begin"], ["wait", 1500], ["off"],
+        ["tap", *BESIDE_THE_CONTROLS], ["the app says", "sleep.wake"], ["still off"],
+    ])
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return json.loads(ran.stdout.splitlines()[-1])
+
+
+def test_a_tap_on_the_face_at_rest_where_there_is_no_control_does_nothing(away):
+    assert away["at rest"] == {"mode": "rest", "seconds": 0, "heard": [], "said": []}
+
+
+def test_asleep_a_tap_anywhere_wakes_her_and_no_control_is_tapped_with_it(away):
+    assert away["asleep"]["mode"] == "asleep" and away["asleep"]["heard"] == []
+    assert away["woken"]["mode"] == "rest" and away["woken"]["heard"] == ["sleep.wake"]
+
+
+def test_while_she_counts_the_seconds_to_shutting_down_a_tap_anywhere_calls_it_off(away):
+    counting, called_off = away["shutting down"], away["called off"]
+    assert (counting["mode"], counting["seconds"]) == ("shutdown", 10)
+    assert counting["said"] == ["Shutting down in ten seconds. Tap the screen to cancel."]
+    assert called_off["heard"] == ["sleep.wake", "shutdown.abort"], "and the mute control under the finger is not tapped"
+    assert (called_off["mode"], called_off["seconds"]) == ("rest", 0)
+    assert called_off["said"][-1] == "Shutdown cancelled."
+
+
+def test_when_the_seconds_are_over_the_face_is_dark_and_a_tap_does_nothing(away):
+    assert away["off"]["mode"] == "off" and away["off"]["heard"][-1] == "shutdown.execute"
+    assert away["off"]["said"][-1] == "Goodbye."
+    assert away["still off"]["mode"] == "off"
+    assert away["still off"]["heard"] == away["off"]["heard"] + ["sleep.wake"], "the tap put nothing on the bus"
 
 
 def test_a_screen_that_was_closed_no_longer_hears_the_app(result):
