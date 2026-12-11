@@ -36,6 +36,10 @@ training/piper-voice/dataset/wavs/
 training/piper-voice/piper_dataset/
 training/piper-voice/output/
 
+# Recordings of Olga's voice, for training and trying voices: on a
+# developer's machine only.
+/wavs/
+
 # Generated artifacts
 data/briefings/
 data/qa_logs/
