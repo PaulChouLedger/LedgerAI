@@ -1,0 +1,111 @@
+"""The silence that keeps the loudspeaker awake (aura/speech/loudspeaker.py).
+
+The puck's loudspeaker brings its loudness up over half a second each time its sound card is
+opened, so every sentence began softly. The app keeps the card open by playing silence to it.
+Here `aplay` is a script that writes down what it was asked and does what the test says.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import stat
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def module(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    for name in [name for name in sys.modules if name.split(".")[0] in ("core", "speech")]:
+        monkeypatch.delitem(sys.modules, name)
+    from speech import loudspeaker as module
+    monkeypatch.setattr(module, "AGAIN_AFTER_S", 0.2)
+    yield module
+    module.loudspeaker.stop()
+
+
+def aplay_that(monkeypatch, folder: Path, does: str) -> Path:
+    """Put an `aplay` first on PATH that adds its arguments to a file, one line a start, and
+    then does what `does` says. Returns the file."""
+    asked = folder / "asked"
+    program = folder / "bin" / "aplay"
+    program.parent.mkdir()
+    program.write_text(f'#!/bin/sh\necho "$@" >> "{asked}"\n{does}\n')
+    program.chmod(program.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{program.parent}{os.pathsep}{os.environ['PATH']}")
+    return asked
+
+
+def wait_until(happened, limit: float = 5.0) -> None:
+    began = time.time()
+    while not happened():
+        assert time.time() - began < limit, "it did not happen"
+        time.sleep(0.02)
+
+
+def starts(asked: Path) -> list[str]:
+    return asked.read_text().splitlines() if asked.exists() else []
+
+
+def test_silence_is_played_to_the_loudspeaker_until_it_is_stopped(module, monkeypatch, tmp_path, capsys):
+    asked = aplay_that(monkeypatch, tmp_path, "exec sleep 30")
+    module.loudspeaker.keep_awake()
+    wait_until(lambda: module.loudspeaker.awake() and starts(asked))
+    from core.config import ALSA_PLAYBACK_DEVICE
+    assert starts(asked) == [f"-q -D {ALSA_PLAYBACK_DEVICE} -f S16_LE -r 48000 -c 2 /dev/zero"], \
+        "silence in the card's own format, to the name everything else is played to"
+    wait_until(lambda: "[loudspeaker] Kept awake" in capsys.readouterr().out)
+    module.loudspeaker.stop()
+    assert not module.loudspeaker.awake()
+    time.sleep(0.5)
+    assert len(starts(asked)) == 1, "stopped, it is not started again"
+
+
+def test_asked_twice_it_plays_one_silence(module, monkeypatch, tmp_path):
+    asked = aplay_that(monkeypatch, tmp_path, "exec sleep 30")
+    module.loudspeaker.keep_awake()
+    module.loudspeaker.keep_awake()
+    wait_until(lambda: module.loudspeaker.awake() and starts(asked))
+    time.sleep(0.3)
+    assert len(starts(asked)) == 1
+
+
+def test_a_silence_that_ends_is_started_again_and_the_log_says_why_once(module, monkeypatch, tmp_path, capsys):
+    """The loudspeaker unplugged, say: aplay ends, and goes on ending until it is back."""
+    asked = aplay_that(monkeypatch, tmp_path, 'echo "aplay: main:831: audio open error: No such device" >&2; exit 1')
+    module.loudspeaker.keep_awake()
+    wait_until(lambda: len(starts(asked)) >= 3)
+    assert not module.loudspeaker.awake()
+    module.loudspeaker.stop()
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[loudspeaker]")]
+    assert len(lines) == 1 and "ended (exit 1)" in lines[0] and "audio open error: No such device" in lines[0]
+
+
+def test_without_aplay_the_log_says_so_and_the_app_goes_on(module, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    module.loudspeaker.keep_awake()
+    wait_until(lambda: "[loudspeaker] Cannot keep the loudspeaker awake" in capsys.readouterr().out)
+    assert not module.loudspeaker.awake()
+
+
+def test_the_app_starts_the_silence_before_the_boot_makes_its_first_sound():
+    """The boot plays its music and says its first line long before the speaker is started."""
+    app = (REPO / "aura" / "aura.py").read_text()
+    assert app.index("loudspeaker.keep_awake()") < app.index("orchestrator.start()")
+
+
+def test_the_loudspeaker_is_named_so_that_several_can_play_to_it_at_once():
+    """Opened as "plughw", the card takes one player: the silence would shut out every sentence."""
+    config = (REPO / "aura" / "core" / "config.py").read_text()
+    assert re.search(r"^ALSA_PLAYBACK_DEVICE\s*=\s*f\"plug:SLAVE='dmix:CARD=\{_SPEAKER\},DEV=0'\"", config, re.MULTILINE)
+
+
+def test_the_boot_script_ends_what_a_start_before_left_playing():
+    script = (REPO / "boot" / "start_aura.sh").read_text()
+    assert 'pkill -f "aplay.*(plughw|dmix)"' in script

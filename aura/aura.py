@@ -57,6 +57,10 @@ def main() -> int:
     window.show()
     memlog.delta("GUI window shown")
 
+    # The loudspeaker is kept awake from before the boot's first sound.
+    from speech.loudspeaker import loudspeaker
+    loudspeaker.keep_awake()
+
     # 4. Start boot orchestrator (runs on daemon thread)
     from boot.orchestrator import BootOrchestrator
     orchestrator = BootOrchestrator()

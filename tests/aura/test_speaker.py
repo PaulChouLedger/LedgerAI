@@ -27,12 +27,27 @@ STAND_INS = REPO / "tools" / "simulate" / "bin"
 RATE = 24000
 CHARACTER_S = 0.02                  # the stand-in voice takes this long over each character
 PIECE_S = 0.08                      # and gives its sound in pieces this long, as the voice's program does
-VOICE_AT = 0.1                      # how loud the stand-in voice is: its tone goes this high, of full scale
+VOICE_AT = 0.03                     # how loud the stand-in voice is: its tone goes this high, of full scale
 
 
 def tone(text: str, at: float = VOICE_AT) -> np.ndarray:
+    """The stand-in voice's sound. At 660 Hz the loudspeaker gives all of it, and at VOICE_AT it is
+    4 dB under the level the voice's sentences come at, so none of it is turned down as too loud."""
     t = np.arange(int(RATE * CHARACTER_S * len(text))) / RATE
-    return (at * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    return (at * np.sin(2 * np.pi * 660 * t)).astype(np.float32)
+
+
+def loudness_given(module) -> float:
+    """What a sentence of the voice is multiplied by on its way to the loudspeaker."""
+    return module._TARGET_RMS / module.VOICE_LEVEL * module.TTS_GAIN
+
+
+def of_a_steady_tone_at_the_voices_level(module) -> float:
+    """How loud a short text is played when its sound is a steady tone. It is brought to the level
+    the voice's sentences come at, which is 3 dB over where loud moments begin to be turned down
+    (EVEN_OVER_DB), and loses half of that."""
+    turned_down = -module.EVEN_OVER_DB * (1 - 1 / module.EVEN_RATIO)
+    return module._TARGET_RMS * module.TTS_GAIN * 10 ** (-turned_down / 20)
 
 
 class App:
@@ -266,15 +281,15 @@ def test_she_can_be_stopped_while_a_sentence_waits_for_its_lead(app):
 
 def test_the_sound_played_piece_by_piece_is_the_sound_of_the_whole(app):
     sentence = "Every piece of it follows the one before with nothing left out and nothing said twice."
-    app.voice_at = 0.3                          # loud enough for its loudest moments to be held
+    app.voice_at = 1.0                          # loud enough to be turned down, and for its loudest moments to be held
     app.pace = 0.2
     app.speaker.enqueue(sentence)
     app.wait()
-    gain = app.module._TARGET_RMS / app.module.VOICE_LEVEL * app.module.TTS_GAIN
-    whole = app.module._hold_the_peaks(tone(sentence, 0.3) * gain)
-    fade = int(RATE * 0.03)
-    assert float(np.abs(tone(sentence, 0.3) * gain).max()) > 1.0 and float(np.abs(played_samples(app)).max()) <= app.module._PEAK + 1e-3
-    assert np.allclose(played_samples(app)[fade:whole.size], whole[fade:], atol=2e-4)
+    whole = app.module._for_the_loudspeaker(tone(sentence, 1.0))
+    faded_in = int(RATE * 0.1)                  # the speaker fades the voice's first 30 ms in, which the whole here is not
+    assert float(np.abs(tone(sentence, 1.0)).max() * loudness_given(app.module)) > 5.0, "it has to be turned down a good deal"
+    assert 0.9 < float(np.abs(played_samples(app)).max()) <= app.module._PEAK + 1e-3
+    assert np.allclose(played_samples(app)[faded_in:whole.size], whole[faded_in:], atol=2e-4)
 
 
 def test_the_quiet_the_voice_begins_a_sentence_with_is_not_played(app):
@@ -337,13 +352,12 @@ def test_a_sentence_is_played_at_the_voices_level_times_what_speech_is_given(app
     """Its loudness cannot be set from the whole of it: it is playing before
     the whole has been made. The voice says its sentences at one level
     (VOICE_LEVEL), which is brought to the loudness speech is given.
-    tests/aura/test_speaker_level.py has what happens to the loudest moments."""
+    tests/aura/test_speaker_level.py has what happens to its loud moments and its quiet ones."""
     sentence = "A sentence to be heard across the room."
     app.speaker.enqueue(sentence)
     app.wait()
     samples, said = played_samples(app), tone(sentence).size
-    gain = app.module._TARGET_RMS / app.module.VOICE_LEVEL * app.module.TTS_GAIN
-    assert loudness_of(samples[:said]) == pytest.approx(VOICE_AT / np.sqrt(2) * gain, rel=0.01)
+    assert loudness_of(samples[:said]) == pytest.approx(VOICE_AT / np.sqrt(2) * loudness_given(app.module), rel=0.01)
 
 
 @pytest.mark.parametrize("voice_at", [0.02, 0.1, 0.4])
@@ -355,7 +369,7 @@ def test_a_word_or_two_is_brought_to_the_loudness_speech_is_given_however_the_vo
     app.speaker.enqueue("Yes, of course.")
     app.wait()
     # (within a twentieth: the tone is so short that its fading in counts)
-    assert loudness_of(played_samples(app)[:tone("Yes, of course.").size]) == pytest.approx(app.module._TARGET_RMS * app.module.TTS_GAIN, rel=0.05)
+    assert loudness_of(played_samples(app)[:tone("Yes, of course.").size]) == pytest.approx(of_a_steady_tone_at_the_voices_level(app.module), rel=0.05)
 
 
 def test_the_quiet_around_a_word_does_not_make_it_louder(app):
@@ -366,7 +380,7 @@ def test_the_quiet_around_a_word_does_not_make_it_louder(app):
     app.wait()
     samples = played_samples(app)
     voiced = samples[np.abs(samples) > 0.01]
-    assert float(np.sqrt(np.mean(voiced ** 2))) == pytest.approx(app.module._TARGET_RMS * app.module.TTS_GAIN, rel=0.1)
+    assert float(np.sqrt(np.mean(voiced ** 2))) == pytest.approx(of_a_steady_tone_at_the_voices_level(app.module), rel=0.1)
 
 
 def test_a_recording_is_played_from_its_file_in_its_turn(app, tmp_path):
@@ -734,7 +748,7 @@ def test_the_boots_lines_are_written_to_a_file_as_they_would_be_said(app, tmp_pa
         assert (file.getframerate(), file.getnchannels(), file.getsampwidth()) == (RATE, 1, 2)
         samples = np.frombuffer(file.readframes(file.getnframes()), dtype=np.int16) / 32767
     said = tone("Welcome back, Doctor Marsh.").size
-    assert loudness_of(samples[:said]) == pytest.approx(app.module._TARGET_RMS * app.module.TTS_GAIN, rel=0.03)
+    assert loudness_of(samples[:said]) == pytest.approx(of_a_steady_tone_at_the_voices_level(app.module), rel=0.03)
     assert samples.size == said + int(RATE * app.module.END_SILENCE_S) and not samples[said:].any()
 
 

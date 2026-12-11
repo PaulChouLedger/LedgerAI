@@ -326,11 +326,9 @@ class BootOrchestrator:
             time.sleep(step_delay)
 
     def _duck_music(self) -> None:
-        """Fade music out then kill aplay to release ALSA device.
+        """Fade the music out and end it, so the prompt is heard alone.
 
-        ALSA direct hardware (plughw:) doesn't support concurrent access.
-        We fade the hardware mixer to 0, kill the process, then the device
-        is free for prompt playback.
+        The hardware mixer is faded to 0, then the music's aplay is ended.
         """
         had_music = self._music_proc is not None
         if self._music_proc and self._music_proc.poll() is None:

@@ -65,7 +65,7 @@ amixer -c Array cset numid=10 60,60 2>/dev/null || true
 # and audio devices, causing "Device or resource busy" on restart.
 # Use --older-than to avoid killing ourselves (we just started).
 pkill -f "python3.*aura\.py" --older-than 5s 2>/dev/null || true
-pkill -f "aplay.*plughw" 2>/dev/null || true
+pkill -f "aplay.*(plughw|dmix)" 2>/dev/null || true
 pkill -f "ffmpeg.*plughw" 2>/dev/null || true
 pkill -f "unclutter" 2>/dev/null || true
 # Release any lingering ALSA device handles (all cards, not just card 1)

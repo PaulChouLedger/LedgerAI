@@ -190,6 +190,16 @@ def test_a_wav_file_takes_as_long_as_playing_it_and_is_kept(tmp_path):
     assert began <= about["started"] < began + took - 0.25
 
 
+def test_the_silence_that_keeps_the_loudspeaker_awake_goes_on_until_it_is_ended_and_is_not_kept(tmp_path):
+    """The app plays silence to the loudspeaker for as long as it runs (speech/loudspeaker.py)."""
+    silence = aplay(tmp_path, "-q", "-D", "plug:SLAVE='dmix:CARD=UACDemoV10,DEV=0'", "-f", "S16_LE", "-r", "48000", "-c", "2", "/dev/zero")
+    time.sleep(0.5)
+    assert silence.poll() is None, silence.stderr.read().decode()
+    silence.terminate()
+    silence.wait(timeout=5)
+    assert played(tmp_path) == []
+
+
 @pytest.mark.parametrize("pieces", [1, 40])
 def test_speech_takes_as_long_as_it_lasts_however_it_arrives(tmp_path, pieces):
     """Three seconds used to take four: every piece began a few milliseconds late."""

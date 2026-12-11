@@ -59,9 +59,14 @@ def speaker_card(proc_asound: Path = Path("/proc/asound")) -> str:
 
 
 _SPEAKER = speaker_card()
-# ALSA output device — bypass PipeWire/PulseAudio, play directly to hardware.
-# "plughw:" handles sample-rate and channel conversion automatically.
-ALSA_PLAYBACK_DEVICE = f"plughw:CARD={_SPEAKER},DEV=0"
+# What aplay is told to play to: the card, through ALSA's "dmix", which lets
+# several programs play to it at once, and "plug", which brings each sound to
+# the card's rate and channels. Several have to: speech/loudspeaker.py plays
+# silence to the card for as long as the app runs, because the loudspeaker
+# brings its loudness up slowly each time the card is opened. No PipeWire or
+# PulseAudio. While anything plays to this, the card itself ("plughw:...")
+# is busy, and the other way round.
+ALSA_PLAYBACK_DEVICE = f"plug:SLAVE='dmix:CARD={_SPEAKER},DEV=0'"
 # The same card, for setting its volume with amixer.
 ALSA_MIXER_DEVICE    = f"hw:CARD={_SPEAKER}"
 SAMPLE_RATE      = 16000

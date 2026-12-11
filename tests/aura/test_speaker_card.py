@@ -72,7 +72,7 @@ def test_with_no_loudspeaker_the_pucks_card_is_named_so_the_log_says_which_is_mi
 
 def test_the_card_is_played_to_and_its_volume_set_by_name(config):
     card = config.speaker_card()
-    assert config.ALSA_PLAYBACK_DEVICE == f"plughw:CARD={card},DEV=0"
+    assert config.ALSA_PLAYBACK_DEVICE == f"plug:SLAVE='dmix:CARD={card},DEV=0'"
     assert config.ALSA_MIXER_DEVICE == f"hw:CARD={card}"
 
 

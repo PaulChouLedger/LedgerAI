@@ -19,6 +19,10 @@ playing (BUFFER_S), so the next piece is asked for before the last one has
 ended and a sound of three seconds takes three seconds. (Asked for only when
 the last one had ended, every piece began some milliseconds late, and three
 seconds took four.)
+
+The silence the app keeps the loudspeaker awake with (speech/loudspeaker.py:
+`/dev/zero`, played for as long as the app runs) is not a sound: nothing is
+kept of it, and this program waits until it is ended.
 """
 
 import json
@@ -30,6 +34,7 @@ import wave
 CHUNK_S = 0.02                              # sound is played in pieces this long
 BUFFER_S = 0.1                              # how far ahead of the sound that is playing the next piece is taken
 OPTIONS_WITH_VALUE = ("-D", "-f", "-r", "-c", "--buffer-size")
+OPTIONS_WITHOUT = ("-q",)
 
 
 def main() -> int:
@@ -39,10 +44,16 @@ def main() -> int:
         argument = arguments.pop(0)
         if argument in OPTIONS_WITH_VALUE:
             options[argument] = arguments.pop(0)
+        elif argument in OPTIONS_WITHOUT:
+            pass
         elif argument.startswith("-"):
             sys.exit(f"aplay stand-in: option {argument} is not one the app is known to use")
         else:
             files.append(argument)
+
+    if files == ["/dev/zero"]:
+        while True:
+            time.sleep(3600)
 
     if files:
         source = wave.open(files[0], "rb")

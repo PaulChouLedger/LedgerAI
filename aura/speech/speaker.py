@@ -24,6 +24,7 @@ Zero Qt imports.
 
 from __future__ import annotations
 
+import math
 import os
 import queue
 import re
@@ -247,24 +248,70 @@ def _is_garbage(text: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# How loud the speech is made
+# The speech as the loudspeaker is given it
 # ---------------------------------------------------------------------------
 
-# Speech is brought to this average level (RMS, of full scale) and then
-# multiplied by TTS_GAIN.
-_TARGET_RMS = 0.05
+# The puck's loudspeaker is a small one. Against 1000 Hz it gives 27 dB less
+# at 160 Hz, 17 dB less at 200 Hz and 6 dB less at 315 Hz (a sweep, heard by
+# the puck's own microphone; a phone a step away heard the same). The voice's
+# strongest sound lies there: its pitch, 140 to 230 Hz. Left in, that sound
+# decides how loud a sentence is taken to be and where its peaks are, and
+# nobody hears it. So the speech goes to the loudspeaker without what lies
+# under this: the filter is down 6 dB here, 0.6 dB at 315 Hz and 31 dB at
+# 125 Hz, and a sentence loses 2.2 dB of its level. What the loudspeaker
+# made of that sound was not the sound: of a tone of 250 Hz it gave mostly
+# overtones (10 to 35 % of what the microphone heard).
+LOUDSPEAKER_FROM_HZ = 230.0
+_FILTER_TAPS = 301                  # 12.5 ms of sound
 
-# The level the voice's sentences come at, before that: the RMS of a sentence
+# The level the voice's sentences come at, filtered so: the RMS of a sentence
 # from its first sound to its last, of full scale. Measured for VOICE_FILE on
-# the answers to the household questions, 247 sentences of 30 characters and
-# more: this is the one in the middle, 214 came within 1.5 dB of it and all
-# within 3 dB. It belongs to the voice's file; another voice has another.
-VOICE_LEVEL = 0.045
+# 123 sentences of the answers to the household questions: this is the one in
+# the middle, nine in ten came within 2.2 dB of it and all within 4.2 dB. It
+# belongs to the voice's file; another voice has another.
+VOICE_LEVEL = 0.034
+
+# Speech at that level is brought to this one (RMS, of full scale) and then
+# multiplied by TTS_GAIN. With these the loudest moment of a sentence comes
+# to 0.76 of full scale in the middle sentence and to 1.00 at the most: the
+# peaks of 3 sentences in 123 had to be held (below), by half a dB.
+#
+# It is not set higher because the loudspeaker stops following: a tone of
+# 1000 Hz is given in step up to half of full scale (-6 dB); at -3 dB it
+# comes 1 to 2 dB short with 2.5 % of overtones, at -1 dB 2.4 to 3.8 dB short
+# with 6 to 7 %. That is so wherever the card's volume control stands, which
+# changes nothing on the puck. With the 0.05 of before and the low sound left
+# in, a quarter of the speech (5 ms at a time) was over -3 dB; now 1.2 % is.
+_TARGET_RMS = 0.043
+
+# The voice's loudness moves more within a sentence than a person's does.
+# As the loudspeaker gives it, the loud tenth of a sentence's 50 ms stretches
+# lay 24.2 dB over the quiet tenth; in Olga's own recordings 21.3 dB. So what
+# is louder than EVEN_OVER_DB over the voice's level is turned down by half
+# of what it is over (EVEN_RATIO), from 15 to 25 ms before it, and what it
+# is taken to be over falls at EVEN_BACK_DB_S after it. That brings the
+# 24.2 dB to 19.2.
+EVEN_OVER_DB = -3.0
+EVEN_RATIO = 2.0
+EVEN_BACK_DB_S = 60.0
+
+# What the voice gives between its words and after the last one is not
+# silence: a breath of noise that fades for 0.2 to 0.5 s after a sentence,
+# 25 to 45 dB under the speech. What is more than QUIET_UNDER_DB under the
+# voice's level is turned down by as much again as it is under, and by
+# QUIET_MOST_DB at the most.
+QUIET_UNDER_DB = -23.0
+QUIET_MOST_DB = 24.0
+
+# The loudness is worked out for stretches this long, and changes evenly
+# from the middle of one to the middle of the next.
+_BLOCK_S = 0.01
 
 # A text shorter than this is made whole before any of it is played, and its
 # loudness is set from the whole of it. The voice says a word or two at any
-# level: "Okay." came 9 dB under VOICE_LEVEL and "Hello!" 8 dB over it. Such
-# a text lasts under two seconds and is made in half a second on the board.
+# level: "Okay." came 9 dB under its sentences and "Hello!" 8 dB over them.
+# Such a text lasts under two seconds and is made in half a second on the
+# board.
 WHOLE_UNDER = 30
 
 # The loudest a sample may be, of full scale, and the stretch of speech that
@@ -283,9 +330,9 @@ _VOICED_BLOCK = int(SAMPLE_RATE * 0.01)
 _LEAD_IN = int(SAMPLE_RATE * 0.03)
 
 # The loudness of 20 ms of speech that the screen is shown as 1: the most
-# there was in those sentences at the loudness speech is given (0.665; in the
-# middle sentence the loudest 20 ms came to 0.52).
-_LOUDEST = _PEAK * 0.7
+# there was in those sentences as they are played (0.40; 0.31 in the middle
+# sentence).
+_LOUDEST = 0.4
 
 
 def _voiced_blocks(audio_np: np.ndarray) -> np.ndarray:
@@ -304,13 +351,114 @@ def _level(audio_np: np.ndarray) -> float:
     return float(np.sqrt(np.mean(audio_np ** 2))) if audio_np.size else 0.0
 
 
-def _normalize_audio(audio_np: np.ndarray) -> np.ndarray:
-    """A whole sound at the loudness speech is given: its level brought to
-    _TARGET_RMS, times TTS_GAIN, its loudest moments held."""
-    level = _level(audio_np)
-    if level < 1e-8:
-        return audio_np
-    return _hold_the_peaks(audio_np * ((_TARGET_RMS / level) * TTS_GAIN))
+def _loudspeaker_filter(rate: int = SAMPLE_RATE) -> np.ndarray:
+    """The filter that leaves out what lies under LOUDSPEAKER_FROM_HZ: what
+    a sound is to be convolved with."""
+    at = np.arange(_FILTER_TAPS) - (_FILTER_TAPS - 1) / 2
+    low = np.sinc(2 * LOUDSPEAKER_FROM_HZ / rate * at) * np.hamming(_FILTER_TAPS)
+    high = -low / low.sum()
+    high[(_FILTER_TAPS - 1) // 2] += 1.0
+    return high.astype(np.float32)
+
+
+_FILTER = _loudspeaker_filter()
+
+
+def _filtered(audio_np: np.ndarray) -> np.ndarray:
+    """A whole sound without what the loudspeaker does not give."""
+    return np.convolve(audio_np, _FILTER)[(_FILTER.size - 1) // 2:][:audio_np.size].astype(np.float32)
+
+
+class _ForTheLoudspeaker:
+    """The voice's sound made for the loudspeaker, piece by piece as it comes:
+    without what the loudspeaker does not give, its loud moments turned down
+    and its quiet ones quieter, at the loudness speech is given. What it
+    gives, piece after piece, is what it makes of the whole. It keeps back
+    the last 35 to 45 ms it was given: how far a moment is turned down
+    depends on the 25 ms after it, and the filter needs the 6 ms after a
+    moment to make it.
+
+    `scale` is what the voice's sound is multiplied by first: 1 for a
+    sentence, which comes at VOICE_LEVEL; for a text made whole, what brings
+    its own level there."""
+
+    def __init__(self, scale: float = 1.0, rate: int = SAMPLE_RATE) -> None:
+        self._scale = scale
+        self._block = max(1, int(rate * _BLOCK_S))
+        self._back = EVEN_BACK_DB_S * self._block / rate        # dB from one block to the next
+        self._loudness = (_TARGET_RMS / VOICE_LEVEL) * TTS_GAIN
+        self._came = np.zeros(_FILTER.size - 1, dtype=np.float32)   # the end of what came: the filter needs it for what comes next
+        self._early = (_FILTER.size - 1) // 2                   # samples the filter gives before the sound's own first: left out
+        self._sound = np.zeros(0, dtype=np.float32)             # the filtered sound that has not been given yet
+        self._given = 0                                         # how many samples have been given
+        self._squares: list[float] = []                         # the mean square of each block there has been
+        self._gains: list[float] = []                           # what each block is multiplied by, as far as that is settled
+        self._held = -200.0                                     # the loudness the last settled block was taken to have
+
+    def take(self, piece: np.ndarray) -> np.ndarray:
+        """Add `piece`; returns what can be given now (it may be nothing)."""
+        self._filter(piece.astype(np.float32, copy=False) * self._scale)
+        self._measure(whole_blocks=(self._given + self._sound.size) // self._block)
+        while len(self._gains) + 2 < len(self._squares):
+            self._settle()
+        if not self._gains:
+            return np.zeros(0, dtype=np.float32)
+        return self._give((len(self._gains) - 1) * self._block + self._block // 2)
+
+    def rest(self) -> np.ndarray:
+        """What was kept back, at the sound's end."""
+        self._filter(np.zeros((_FILTER.size - 1) // 2, dtype=np.float32))     # what the filter still has of the sound
+        there_is = self._given + self._sound.size
+        blocks = -(-there_is // self._block)
+        self._sound = np.pad(self._sound, (0, blocks * self._block - there_is))
+        self._measure(whole_blocks=blocks)
+        while len(self._gains) < len(self._squares):
+            self._settle()
+        return self._give(there_is)
+
+    def _filter(self, piece: np.ndarray) -> None:
+        if not piece.size:
+            return
+        sound = np.convolve(np.concatenate([self._came, piece]), _FILTER, mode="valid")
+        self._came = np.concatenate([self._came, piece])[-(_FILTER.size - 1):]
+        skip = min(self._early, sound.size)
+        self._early -= skip
+        self._sound = np.concatenate([self._sound, sound[skip:].astype(np.float32, copy=False)])
+
+    def _measure(self, whole_blocks: int) -> None:
+        for number in range(len(self._squares), whole_blocks):
+            begins = number * self._block - self._given
+            self._squares.append(float(np.mean(self._sound[begins:begins + self._block] ** 2)))
+
+    def _settle(self) -> None:
+        """Work out what the next block is multiplied by, from its loudness,
+        the block's before it and the two after it."""
+        number = len(self._gains)
+
+        def over_the_voice(*blocks: int) -> float:
+            """The loudness of those blocks together, in dB over VOICE_LEVEL."""
+            squares = [self._squares[block] for block in blocks if 0 <= block < len(self._squares)]
+            return 10 * math.log10(max(sum(squares) / len(blocks), 1e-20) / VOICE_LEVEL ** 2)
+
+        loudest_ahead = max(over_the_voice(block) for block in (number, number + 1, number + 2))
+        self._held = max(loudest_ahead, self._held - self._back)
+        down = max(0.0, self._held - EVEN_OVER_DB) * (1 - 1 / EVEN_RATIO)
+        down += min(QUIET_MOST_DB, max(0.0, QUIET_UNDER_DB - over_the_voice(number - 1, number, number + 1)))
+        self._gains.append(10 ** (-down / 20) * self._loudness)
+
+    def _give(self, until: int) -> np.ndarray:
+        """The sound from where it was last given up to sample `until`, each
+        sample multiplied by what lies between its block's gain and the
+        next one's."""
+        count = until - self._given
+        if count <= 0:
+            return np.zeros(0, dtype=np.float32)
+        first = max(0, self._given // self._block - 1)
+        middles = np.arange(first, len(self._gains)) * self._block + self._block / 2
+        gains = np.interp(np.arange(self._given, until), middles, self._gains[first:]).astype(np.float32)
+        given = self._sound[:count] * gains
+        self._sound, self._given = self._sound[count:], until
+        return given
 
 
 def _peak_gains(audio_np: np.ndarray, rate: int) -> np.ndarray:
@@ -331,16 +479,23 @@ def _peak_gains(audio_np: np.ndarray, rate: int) -> np.ndarray:
 def _hold_the_peaks(audio_np: np.ndarray, rate: int = SAMPLE_RATE) -> np.ndarray:
     """Turn the loudest moments down far enough to fit, and leave the rest.
 
-    At TTS_GAIN the loud syllables of a sentence reach 1.4 to 2.3 times full
-    scale. They used to be cut off flat at full scale, which is heard as
-    distortion. Here each 5 ms of the speech is turned down by what its
-    loudest sample needs, or what a neighbour up to 10 ms away needs if that
-    is more, and the change is spread evenly from one 5 ms to the next, so
-    the shape of the wave is kept.
+    Few moments need it now: of 123 sentences, 3 had one over _PEAK, by
+    half a dB. (Before the speech was made for the loudspeaker, a seventh of
+    it was turned down here, by up to 8 dB.) Cut off flat at full scale, such
+    a moment is heard as distortion. Here each 5 ms of the speech is turned
+    down by what its loudest sample needs, or what a neighbour up to 10 ms
+    away needs if that is more, and the change is spread evenly from one 5 ms
+    to the next, so the shape of the wave is kept.
     """
     if not audio_np.size or float(np.abs(audio_np).max()) <= _PEAK:
         return audio_np
     return audio_np * _peak_gains(audio_np, rate)
+
+
+def _for_the_loudspeaker(audio_np: np.ndarray, scale: float = 1.0) -> np.ndarray:
+    """A whole sound of the voice as the loudspeaker is given it."""
+    made = _ForTheLoudspeaker(scale)
+    return _hold_the_peaks(np.concatenate([made.take(audio_np), made.rest()]))
 
 
 class _PeakHolder:
@@ -429,30 +584,32 @@ def _from_its_first_sound(pieces: Iterable[np.ndarray]) -> Iterator[np.ndarray]:
 
 def _speech(text: str) -> Iterator[np.ndarray]:
     """The sound of `text` as it is played, float32 at SAMPLE_RATE, piece by
-    piece as the voice makes it: from the voice's first sound, at the loudness
-    speech is given, and ending with END_SILENCE_S of silence. What lies
-    between two sentences is the quiet the voice ends a sentence with (0.2 to
-    0.6 s) and that silence."""
-    pieces = _from_its_first_sound(voice.sound_of(text))
+    piece as the voice makes it: from the voice's first sound, made for the
+    loudspeaker, and ending with END_SILENCE_S of silence. What lies between
+    two sentences is the quiet the voice ends a sentence with (0.2 to 0.6 s),
+    turned down, and that silence."""
+    from_the_voice = _from_its_first_sound(voice.sound_of(text))
     try:
+        pieces, scale = from_the_voice, 1.0
         if len(text) < WHOLE_UNDER:
             whole = list(pieces)
-            if not whole:
-                raise ValueError("the voice made no sound of it")
-            yield _normalize_audio(np.concatenate(whole))
-        else:
-            gain, peaks, any_sound = (_TARGET_RMS / VOICE_LEVEL) * TTS_GAIN, _PeakHolder(), False
-            for piece in pieces:
-                any_sound = True
-                held = peaks.take(piece * gain)
-                if held.size:
-                    yield held
-            if not any_sound:
-                raise ValueError("the voice made no sound of it")
-            yield peaks.rest()
+            if whole:
+                whole = [np.concatenate(whole)]
+                level = _level(_filtered(whole[0]))
+                scale = VOICE_LEVEL / level if level > 1e-8 else 1.0
+            pieces = iter(whole)
+        made, peaks, any_sound = _ForTheLoudspeaker(scale), _PeakHolder(), False
+        for piece in pieces:
+            any_sound = True
+            held = peaks.take(made.take(piece))
+            if held.size:
+                yield held
+        if not any_sound:
+            raise ValueError("the voice made no sound of it")
+        yield np.concatenate([peaks.take(made.rest()), peaks.rest()])
         yield np.zeros(int(SAMPLE_RATE * END_SILENCE_S), dtype=np.float32)
     finally:
-        pieces.close()
+        from_the_voice.close()
 
 
 # ---------------------------------------------------------------------------
