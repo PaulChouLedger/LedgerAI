@@ -41,10 +41,12 @@ class Model:
         self.pieces, self.finish, self.gpu_lock, self.fails = list(pieces), finish, gpu_lock, fails
         self.asked, self.given, self.cleared = [], 0, []
         self.lock_was_held = []
-        self.removed = []
+        self.removed, self.gpu = [], []
         self._ctx = types.SimpleNamespace(
+            ctx="llama.cpp's context",
             kv_cache_clear=lambda: self.cleared.append("kv_cache_clear"),
-            kv_cache_seq_rm=lambda seq_id, p0, p1: self.removed.append((seq_id, p0, p1)))
+            kv_cache_seq_rm=lambda seq_id, p0, p1: self.removed.append((seq_id, p0, p1)),
+            decode=lambda batch: self.gpu.append(f"started on {batch}"))
 
     def reset(self):
         self.cleared.append("reset")
@@ -445,7 +447,13 @@ def llama(engine_module, monkeypatch):
                 raise OSError("the embedding model is not on this machine")
             llama.searches.append(data_dir)
 
-    llama = types.SimpleNamespace(Llama=Llama, loaded=loaded, fails=False, searches=[], search_fails=False)
+    def llama_synchronize(context):
+        [(_how, model)] = loaded
+        assert context is model._ctx.ctx
+        model.gpu.append("waited")
+
+    llama = types.SimpleNamespace(Llama=Llama, llama_synchronize=llama_synchronize, loaded=loaded, fails=False,
+                                  searches=[], search_fails=False)
     monkeypatch.setitem(sys.modules, "llama_cpp", llama)
     monkeypatch.setattr(engine_module, "Search", SearchLoaded)
     return llama
@@ -504,6 +512,17 @@ def test_the_models_memory_is_cleared_by_the_number_of_its_sequence(engine_modul
     model._ctx.kv_cache_seq_rm(-1, 120, -1)
     model._ctx.kv_cache_seq_rm(0, 7, 40)
     assert model.removed == [(0, 120, -1), (0, 7, 40)]
+
+
+def test_the_gpu_is_waited_for_after_every_batch_of_a_prompt(engine_module, llama):
+    """On the board the next batch was started while the GPU was still on the
+    one before, and every reply after a long prompt was one letter, 150
+    times."""
+    engine_module.LLMEngine().load()
+    [(_how, model)] = llama.loaded
+    model._ctx.decode("batch 1")
+    model._ctx.decode("batch 2")
+    assert model.gpu == ["started on batch 1", "waited", "started on batch 2", "waited"]
 
 
 def test_a_model_that_cannot_be_loaded_is_reported(engine_module, llama, capsys):

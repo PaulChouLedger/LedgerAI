@@ -175,6 +175,33 @@ def _name_the_sequence(llm) -> None:
     llm._ctx.kv_cache_seq_rm = lambda seq_id, p0, p1: remove(max(seq_id, 0), p0, p1)
 
 
+def _wait_for_each_batch(llm, synchronize) -> None:
+    """Have llama-cpp-python wait for the GPU after every batch of a prompt.
+
+    llama-cpp-python gives llama.cpp a prompt 512 tokens at a time and waits
+    for the GPU only when it takes a word of the reply. In the same Jetson
+    build llama.cpp starts on a batch while the GPU is still working on the
+    one before, and what the model remembers of the prompt is spoilt. On the
+    board the replies were then the letter G, 150 times, and nothing was
+    spoken: in the app from the first question, and in a script of 36
+    questions from the fourth to the last. The instructions and the date are
+    over 512 tokens, so every prompt read from its start is of two batches.
+
+    `synchronize` is llama_cpp.llama_synchronize, which returns when the GPU
+    is done. It costs nothing: the reply waits for the same work. This holds
+    while a batch is one piece of work for llama.cpp, which it is at
+    llama-cpp-python's batch size (n_batch 512, llama.cpp's n_ubatch); a
+    larger n_batch brings the fault back inside llama.cpp, out of reach.
+    """
+    decode = llm._ctx.decode
+
+    def decode_and_wait(batch):
+        decode(batch)
+        synchronize(llm._ctx.ctx)
+
+    llm._ctx.decode = decode_and_wait
+
+
 class LLMEngine:
     """The model, and the prompt it is given for each question."""
 
@@ -222,13 +249,13 @@ class LLMEngine:
         if self._loaded:
             return True
         try:
-            from llama_cpp import Llama
+            import llama_cpp
 
             self.load_search()
             model_path = str(MODELS_DIR / chosen_model_file())
             print(f"[llm_engine] Loading {model_path}...")
             t0 = time.time()
-            self._llm = Llama(
+            self._llm = llama_cpp.Llama(
                 model_path=model_path,
                 n_ctx=N_CTX,
                 n_gpu_layers=N_GPU_LAYERS,
@@ -239,6 +266,7 @@ class LLMEngine:
                 verbose=False,
             )
             _name_the_sequence(self._llm)
+            _wait_for_each_batch(self._llm, llama_cpp.llama_synchronize)
             # Read the instructions now, so the first question does not wait
             # for it.
             with gpu_lock:
