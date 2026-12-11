@@ -7,7 +7,6 @@ Limit: nothing here shows what a screen looks like on the board or how fast it i
 `ops/run_remote.sh '.venv-ui/bin/python tools/ui/look.py tools/ui/scenes/Face.qml --run 20'` does.
 """
 import hashlib
-import json
 import math
 import os
 import re
@@ -118,11 +117,8 @@ SCENES = sorted((UI / "scenes").glob("*.qml"))
 DRAWN = [(scene, mode) for scene in SCENES for mode in (("idle", "listening") if scene.name.startswith("Look") else ("",))]
 
 
-def test_the_looks_to_choose_from_are_among_the_scenes():
-    looks = ["Orb", "Clock", "Dials", "Halo", "Band", "Sheet", "Thread", "Lens", "Ring", "HaloThread"]
-    assert {"Face.qml"} | {f"Look{name}.qml" for name in looks} <= {p.name for p in SCENES}
-    # The show goes through every one of them, in this order (their numbers).
-    assert json.dumps(looks) in (UI / "scenes" / "Looks.qml").read_text()
+def test_the_look_chosen_for_the_watch_face_is_among_the_scenes():
+    assert {"Face.qml", "LookHaloThread.qml"} <= {p.name for p in SCENES}
 
 
 @needs_the_environment
@@ -130,8 +126,7 @@ def test_the_looks_to_choose_from_are_among_the_scenes():
 def test_every_scene_is_drawn_whole(tmp_path, scene, mode):
     result = look(scene, "--picture", tmp_path / "scene.png", *(["--set", f"mode={mode}"] if mode else []))
     assert result.returncode == 0, result.stdout + result.stderr
-    # At rest the Halo look shows no glass; every look shows some while Aura listens.
-    assert re.search(r"\d piece\(s\) of glass drawn" if mode == "idle" else r"[1-9] piece\(s\) of glass drawn", result.stdout), result.stdout
+    assert re.search(r"[1-9] piece\(s\) of glass drawn", result.stdout), result.stdout
     assert (tmp_path / "scene.png").stat().st_size > 100_000
 
 
@@ -142,16 +137,38 @@ def test_the_trial_face_has_its_three_pieces_of_glass(tmp_path):
 
 
 @needs_the_environment
-def test_the_show_of_the_looks_draws_the_look_it_has_come_to(tmp_path):
-    # Looks.qml puts another look in place of the first; the glass that is checked is the new look's.
-    shown = {}
-    for number, name in enumerate(["Orb", "Clock", "Dials", "Halo"]):
-        show = look(UI / "scenes" / "Looks.qml", "--picture", tmp_path / "show.png", "--set", f"shown={number}", "--set", "mode=listening")
-        alone = look(UI / "scenes" / f"Look{name}.qml", "--picture", tmp_path / "alone.png", "--set", "mode=listening")
-        assert show.returncode == 0, show.stdout + show.stderr
-        shown[name] = (show.stdout.splitlines()[0], alone.stdout.splitlines()[0])
-    assert all(a == b for a, b in shown.values()), shown
-    assert len({a for a, _ in shown.values()}) > 1, shown
+def test_the_watch_face_shows_its_controls_at_rest_and_the_conversation_while_aura_listens(tmp_path):
+    at_rest = look(UI / "scenes" / "LookHaloThread.qml", "--picture", tmp_path / "rest.png")
+    listening = look(UI / "scenes" / "LookHaloThread.qml", "--picture", tmp_path / "listening.png", "--set", "mode=listening")
+    assert "3 piece(s) of glass drawn" in at_rest.stdout, at_rest.stdout          # files, mute, settings
+    assert "5 piece(s) of glass drawn" in listening.stdout, listening.stdout      # and the two bubbles
+
+
+@needs_the_environment
+def test_a_scene_that_puts_another_in_its_place_is_checked_as_it_is_then(tmp_path):
+    """A screen with pages swaps what it shows. The glass that is checked is what is there when the picture
+    is taken, not what was there when the scene was loaded (which Qt has deleted by then)."""
+    ui = tmp_path / "ui"
+    shutil.copytree(UI, ui)
+    (ui / "scenes" / "Pages.qml").write_text("""
+import QtQuick
+Item {
+    id: pages
+    width: 1080; height: 1080
+    property real t: 0
+    property bool moving: true
+    property int page: 0
+    Loader {
+        anchors.fill: parent
+        source: pages.page ? "LookHaloThread.qml" : "Face.qml"
+        onLoaded: { item.moving = Qt.binding(() => pages.moving); if (pages.page) item.mode = "listening" }
+    }
+}
+""")
+    first = look(ui / "scenes" / "Pages.qml", "--picture", tmp_path / "first.png", ui=ui)
+    second = look(ui / "scenes" / "Pages.qml", "--picture", tmp_path / "second.png", "--set", "page=1", ui=ui)
+    assert first.returncode == 0 and "3 piece(s) of glass drawn" in first.stdout, first.stdout + first.stderr
+    assert second.returncode == 0 and "5 piece(s) of glass drawn" in second.stdout, second.stdout + second.stderr
 
 
 SAID = {
@@ -203,7 +220,7 @@ def test_the_bubble_is_as_large_as_what_was_said_needs(tmp_path):
 
 @needs_the_environment
 def test_a_property_the_scene_does_not_have_is_refused(tmp_path):
-    result = look(UI / "scenes" / "LookOrb.qml", "--picture", tmp_path / "x.png", "--set", "mood=listening")
+    result = look(UI / "scenes" / "LookHaloThread.qml", "--picture", tmp_path / "x.png", "--set", "mood=listening")
     assert result.returncode == 1 and "no property 'mood'" in result.stderr
 
 
