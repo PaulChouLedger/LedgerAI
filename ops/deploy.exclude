@@ -4,8 +4,10 @@
 # Written on the board by ops/deploy.sh after each copy
 /.deploy_stamp
 
-# Version control and Mac-side tooling
-.git/
+# Version control and Mac-side tooling. .git is a folder in a checkout and a
+# file in a worktree (git worktree add), which is what a commit is deployed
+# from while the checkout has somebody's unfinished work in it.
+.git
 .cursor/
 .claude/
 .vscode/

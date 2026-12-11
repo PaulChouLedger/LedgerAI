@@ -220,6 +220,25 @@ def test_deploy_copies_code_but_not_secrets_weights_or_tooling(board):
         assert not (board.remote / never_copied).exists(), never_copied
 
 
+def test_a_commit_is_deployed_from_a_worktree_of_it_and_not_from_a_checkout_with_unfinished_work(board, tmp_path):
+    """The checkout is shared, and a deploy copies whatever is in it: on 11 December that put a boot script on a
+    board that ran a script somebody had not written yet. In a worktree .git is a file, not a folder."""
+    commit = board.git("rev-parse", "HEAD")
+    write(board.repo / "boot" / "start_aura.sh", "#!/bin/bash\nexec ./not_written_yet.sh\n")
+    write(board.remote / ".git" / "config", "the board's own, from a clone made long ago\n")
+    tree = tmp_path / "tree"
+    board.git("worktree", "add", "-q", "--detach", str(tree), commit)
+    assert (tree / ".git").is_file()
+
+    result = subprocess.run([str(tree / "ops" / "deploy.sh")], capture_output=True, text=True, timeout=120,
+                            env={**os.environ, "PATH": f"{board.bin}{os.pathsep}{os.environ['PATH']}",
+                                 "FAKE_HOME": str(board.home), "OPS_CONF": str(board.conf)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (board.remote / "boot" / "start_aura.sh").read_text() == "#!/bin/bash\nexec python3 aura.py\n"
+    assert (board.remote / ".git" / "config").read_text() == "the board's own, from a clone made long ago\n"
+    assert f"commit: {commit}" in board.stamp() and "uncommitted_changes: no" in board.stamp()
+
+
 def test_copy_only_deploy_restarts_nothing_and_says_so(board):
     result = board.run("deploy.sh")
     assert result.returncode == 0
