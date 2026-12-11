@@ -525,5 +525,5 @@ Deleting the two files and restarting `aura4.service` makes a new certificate (a
 ## Key Conventions
 
 - **RAG**: one mode. The embedding model runs on the CPU inside the process that uses it (the app to search, the ingest to index), and the search is one numpy matrix product. No search library and no RAG service.
-- **Whisper model**: `MODEL_NAME` at the top of `aura/speech/whisper_engine.py`.
+- **Whisper model**: `MODEL_NAME` at the top of `aura/speech/whisper_engine.py`. **The model is fixed** (`distil-whisper/distil-large-v3.5-ct2`): the user chose it as the one that hears best in his experience, and it is not to be swapped for a smaller one to save time, though it is the largest part of the wait for an answer (about 2 s of 4.4 s on the Orin Nano). What may still be tried is how the same model is run.
 - **No containers**: Everything runs natively on Jetson via Python virtualenv. No Docker anywhere.
