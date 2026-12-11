@@ -20,11 +20,17 @@ BEAM_SIZE = 1           # greedy — fastest for short conversational utterances
 TEMPERATURE = 0.0
 PATIENCE = 1.0
 LENGTH_PENALTY = 1.0
-# CUDA + int8 — runs on the Jetson GPU alongside the LLM.  We tried CPU but
-# the Jetson aarch64 ctranslate2 build only supports float32 on CPU, and the
-# float32 RAM footprint starves Qwen 7B out of the unified-memory pool.
+# On the Jetson's GPU, beside the LLM. Not on the CPU: the Jetson build of
+# CTranslate2 has float32 only there, which takes the memory the LLM needs.
 DEVICE = "cuda"
-COMPUTE_TYPE = "int8"
+# The precision Whisper computes in. Measured on the Orin Nano with 80
+# recordings of 40 questions (five voices, played through the puck's
+# loudspeaker into its microphone): float16 gave the same transcript as
+# "int8" for every one, took 1.60 s a recording instead of 1.73, and loaded in
+# 2.2 s instead of 5.8. The model's file is float16, and for "int8" CTranslate2
+# converts it at each load and then runs it as int8_float16 on this GPU.
+# int8_float32 took 1.95 s, and float32 does not fit in the board's memory.
+COMPUTE_TYPE = "float16"
 # Whisper is given no prompt. A prompt makes it sure of everything (its
 # no-speech score read 0.00 for a door slam as for a sentence), it can come
 # back as the transcript of a noise, and short answers scored worse with one.

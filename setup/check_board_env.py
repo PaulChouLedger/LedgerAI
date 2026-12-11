@@ -152,10 +152,10 @@ def check_whisper_gpu(report):
     except Exception as error:
         report.fail("Whisper can use the GPU", f"{short(error)}  [if libctranslate2.so is not found: --stage system]")
         return
-    if devices and "int8" in types:
-        report.ok("Whisper can use the GPU", f"ctranslate2 {ctranslate2.__version__}, int8 on CUDA")
+    if devices and "float16" in types:           # COMPUTE_TYPE in aura/speech/whisper_engine.py
+        report.ok("Whisper can use the GPU", f"ctranslate2 {ctranslate2.__version__}, float16 on CUDA")
     elif devices:
-        report.fail("Whisper can use the GPU", f"CUDA found but int8 is not supported (supported: {sorted(types)})")
+        report.fail("Whisper can use the GPU", f"CUDA found but float16 is not supported (supported: {sorted(types)})")
     else:
         report.fail("Whisper can use the GPU", "ctranslate2 sees no CUDA device; it must come from the Jetson index")
 

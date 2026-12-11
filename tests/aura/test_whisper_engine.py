@@ -44,6 +44,12 @@ def engine(monkeypatch):
     sys.modules.pop("speech.whisper_engine", None)
 
 
+def test_whisper_is_loaded_on_the_gpu_in_the_precision_measured_fastest_there(engine):
+    """float16: the same transcripts as int8 on the board, sooner (the numbers are beside COMPUTE_TYPE)."""
+    assert engine._model.settings["device"] == "cuda"
+    assert engine._model.settings["compute_type"] == "float16"
+
+
 def test_whisper_is_given_the_recording_and_no_words_to_expect(engine):
     """A prompt comes back as the transcript of a noise, and hides how unsure Whisper is."""
     engine._model.segments = [segment(" Yes.", -0.4, 0.02)]

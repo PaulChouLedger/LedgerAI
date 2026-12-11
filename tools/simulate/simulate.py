@@ -223,6 +223,7 @@ def prepare(data_dir: Path, played_dir: Path) -> Room:
     from speech import listener, whisper_engine
     listener._find_alsa_card = lambda *_args, **_kw: "simulated"
     whisper_engine.DEVICE = "cpu"
+    whisper_engine.COMPUTE_TYPE = "int8"         # a CPU has no float16, the precision the board's GPU runs it in
     return room
 
 
