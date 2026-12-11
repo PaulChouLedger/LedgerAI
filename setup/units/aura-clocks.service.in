@@ -1,0 +1,45 @@
+# Processor and GPU clocks held at their highest (template for aura-clocks.service)
+#
+# Runs once at every boot: NVIDIA's jetson_clocks holds every processor core
+# and the GPU at the highest frequency the board's power mode allows, instead
+# of letting them fall back while the app is at rest. A question is then
+# answered sooner, because Whisper and the LLM do not start on slow clocks.
+# Measured on the Orin NX with the 7B model on 11 December: Whisper 1.62 s for
+# a recording against 1.69 s, the LLM's first token after 0.15 s against
+# 0.22 s and 10.3 tokens a second against 9.7, and 9.0 W at rest against 7.4 W.
+#
+# It does not choose the power mode (that is `sudo nvpmodel -m NUMBER`, once
+# per board) and does not touch the fan. It has to run as root, and after
+# NVIDIA's own unit has put the board in its power mode. The setting is lost
+# when the board restarts, which is why this runs at every boot.
+#
+# This file is a template with nothing to fill in. setup/install_board.sh
+# installs it as /etc/systemd/system/aura-clocks.service. Run it again after
+# changing this file.
+#
+# What it did at the last boot:
+#   journalctl -u aura-clocks -b
+# The clocks as they are now:
+#   sudo jetson_clocks --show
+# Let them fall back again until the next boot:
+#   sudo systemctl stop aura-clocks
+
+[Unit]
+Description=Aura: processor and GPU clocks held at their highest
+After=nvpmodel.service
+Before=aura4.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# jetson_clocks keeps the settings it found in a file under HOME.
+Environment="HOME=/root"
+ExecStartPre=/bin/rm -f /root/aura-clocks-before.conf
+ExecStartPre=/usr/bin/jetson_clocks --store /root/aura-clocks-before.conf
+ExecStart=/usr/bin/jetson_clocks
+ExecStop=/usr/bin/jetson_clocks --restore /root/aura-clocks-before.conf
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

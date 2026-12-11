@@ -425,7 +425,9 @@ def test_full_install_on_a_new_board(board):
     assert index_of(calls, "install -D -m 755 -o root -g root") < index_of(calls, "systemctl daemon-reload")
     assert index_of(calls, "install -D -m 644 -o root -g root") < index_of(calls, "udevadm control --reload-rules")
     assert "udevadm trigger --subsystem-match=usb --attr-match=idVendor=2886" in calls
-    assert "systemctl enable aura4.service aura-ingest.service xvf3800-tuning.service" in calls
+    assert "systemctl enable aura4.service aura-ingest.service xvf3800-tuning.service aura-clocks.service" in calls
+    assert (board.units_dir / "aura-clocks.service").read_text() == \
+        (REPO / "setup" / "units" / "aura-clocks.service.in").read_text()
 
     for unit in ("aura4.service", "aura-ingest.service", "xvf3800-tuning.service"):
         installed = (board.units_dir / unit).read_text()
@@ -960,6 +962,7 @@ def test_check_on_a_new_board_lists_what_is_missing_and_changes_nothing(board):
                  "MISSING  no Python environment",
                  "MISSING  aura4.service is not installed", "MISSING  aura-ingest.service is not installed",
                  "MISSING  xvf3800-tuning.service is not installed",
+                 "MISSING  aura-clocks.service is not installed",
                  f"MISSING  {board.mic_tool_dir}/xvf_host (Seeed's tuning tool)",
                  f"MISSING  {board.udev} (the tuning runs without root)",
                  "MISSING  systemctl poweroff without a password",
@@ -1252,7 +1255,7 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
     result = board.run("--render-units", str(out))
     assert result.returncode == 0, result.stderr
     assert sorted(path.name for path in out.iterdir()) == \
-        ["aura-ingest.service", "aura4.service", "xvf3800-tuning.service"]
+        ["aura-clocks.service", "aura-ingest.service", "aura4.service", "xvf3800-tuning.service"]
     uid = os.getuid()
     main_unit = (out / "aura4.service").read_text()
     for line in (f"User={getpass.getuser()}", f"WorkingDirectory={board.repo}",
@@ -1266,7 +1269,15 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
     for line in (f"User={getpass.getuser()}", "Before=aura4.service",
                  f"ExecStart=/usr/bin/python3 -B {board.repo}/boot/tune_xvf3800.py agc_20_ec"):
         assert line in tuning.splitlines()
-    for text in (main_unit, ingest, tuning):
+    clocks = (out / "aura-clocks.service").read_text().splitlines()
+    # The clocks are set by root (NVIDIA's tool refuses anyone else), once NVIDIA's unit has
+    # put the board in its power mode, and what they were before is kept for stopping the unit.
+    assert not [line for line in clocks if line.startswith(("User=", "Group="))]
+    for line in ("After=nvpmodel.service", "Before=aura4.service", "ExecStart=/usr/bin/jetson_clocks"):
+        assert line in clocks
+    kept = [line.split()[-1] for line in clocks if "--store" in line]
+    assert kept and [line.split()[-1] for line in clocks if "--restore" in line] == kept
+    for text in (main_unit, ingest, tuning, "\n".join(clocks)):
         assert "@AURA_" not in text
         assert "/home/ledger" not in text and "Aura4" not in text
     assert board.changes() == []
@@ -1386,6 +1397,14 @@ def check_env_tables() -> tuple[dict, dict]:
               if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
               and node.targets[0].id in ("REQUIRED_IMPORTS", "OPTIONAL_IMPORTS")}
     return tables["REQUIRED_IMPORTS"], tables["OPTIONAL_IMPORTS"]
+
+
+def test_the_check_asks_the_gpu_for_the_precision_whisper_is_run_in():
+    """A board whose GPU library lacks it would pass the check and fail when the app loads Whisper."""
+    [precision] = re.findall(r'^COMPUTE_TYPE\s*=\s*"([^"]+)"', (REPO / "aura/speech/whisper_engine.py").read_text(), re.M)
+    check = (REPO / "setup/check_board_env.py").read_text()
+    whisper = check[check.index("def check_whisper_gpu"):]
+    assert f'"{precision}" in types' in whisper[:whisper.index("\ndef ", 1)]
 
 
 def test_every_module_the_device_code_imports_is_checked_for():
