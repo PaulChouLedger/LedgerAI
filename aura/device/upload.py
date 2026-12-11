@@ -9,6 +9,9 @@ about, or that it cannot be read and why (it needs a password, say). What
 became of them is the ingest's to know; the page is given a function that
 tells it (rag.index.listing, by aura.py).
 
+The device's screen has a files page, which tells the user the address to
+open and the password, and lists the same documents (tell_the_screen).
+
 At the bottom of the page the user can give their name. The documents name
 people, so Aura has to know whose "my passport" is; typed here, the name is
 spelled the way the documents spell it. It is kept in the app's settings
@@ -17,7 +20,8 @@ every question (llm.engine). One name, for whoever speaks.
 
 The password belongs to the device. It is made the first time the app starts
 and kept in data/upload_password.txt, readable by the app's account only. It
-is never in git and never printed in the log. To read it from the Mac:
+is never in git and never printed in the log. The screen's files page shows
+it, to whoever is at the device. To read it from the Mac:
 
     ops/run_remote.sh 'cat data/upload_password.txt'
 
@@ -59,6 +63,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
+from core.bus import bus
 from core.config import DATA_DIR
 
 PORT = 8080
@@ -501,6 +506,44 @@ class _Handler(BaseHTTPRequestHandler):
         """Nothing per request; uploads and wrong passwords are printed above."""
 
 
+def own_address() -> str:
+    """The device's address on the network it is on, or "" on none: the one
+    it would send from to somewhere outside. Nothing is sent to find it."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as outward:
+        try:
+            outward.connect(("192.0.2.1", 9))       # an address set aside for examples; no packet leaves
+        except OSError:
+            return ""
+        return outward.getsockname()[0]
+
+
+def tell_the_screen(listing: Callable[[], list], password: str, port: int = PORT) -> None:
+    """Answer the screen's files page from now on. It asks with "files.look"
+    and is told, with "files.listed", what its user needs to send a
+    document (`link`, the address a browser opens, "" on no network; and
+    `password`) and the `documents` there are, as `listing` gives them.
+    Whoever asks is not kept waiting: the answer is worked out on a thread
+    of its own, one at a time. If it cannot be (the index is read from its
+    file each time), the log says why and the screen keeps what it had."""
+    one_at_a_time = threading.Lock()
+
+    def answer() -> None:
+        try:
+            address = own_address()
+            bus.emit("files.listed", link=f"https://{address}:{port}" if address else "", password=password,
+                     documents=listing())
+        except Exception as error:
+            print(f"[upload] The screen could not be told the documents: {error}")
+        finally:
+            one_at_a_time.release()
+
+    def asked(**_said) -> None:
+        if one_at_a_time.acquire(blocking=False):
+            threading.Thread(target=answer, daemon=True, name="files").start()
+
+    bus.on("files.look", asked)
+
+
 def start(listing: Callable[[], list], settings) -> None:
     """Start the upload server in a daemon thread. `listing` gives the
     documents on the device and what became of each; `settings` is the app's
@@ -513,5 +556,6 @@ def start(listing: Callable[[], list], settings) -> None:
     server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR, tls_settings(CERT_FILE, KEY_FILE), listing,
                           settings)
     threading.Thread(target=server.serve_forever, daemon=True, name="upload-https").start()
+    tell_the_screen(listing, password)
     print(f"[upload] Listening on port {PORT} (HTTPS); the password is in {PASSWORD_FILE}")
     print(f"[upload] Certificate fingerprint (SHA-256): {certificate_fingerprint(CERT_FILE)}")

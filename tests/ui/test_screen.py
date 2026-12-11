@@ -76,7 +76,6 @@ def after_the_events():
     result["picture"] = [picture.width(), picture.height(), face.property("lastFrame")]
     tap(540, 830)                                # the mute control
     tap(540, 500)                                # no control
-    tap(358, 830)                                # files
     QTimer.singleShot(300, after_a_tap)
 
 def after_a_tap():
@@ -144,6 +143,7 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "progress": 1.0, "status": "", "seconds": 0, "page": "", "volume": 75,
                                "networks": [], "network": "", "address": "", "radio": True, "looking": False,
                                "choosing": "", "about": "", "joining": "", "refused": "",
+                               "link": "", "password": "", "documents": [], "report": "", "words": "",
                                "clock": result["clock"][0], "day": result["clock"][1]}
 
 
@@ -187,7 +187,7 @@ def test_the_frames_are_counted_from_the_last_time_it_was_asked(result):
 
 def test_a_tap_on_the_mute_control_mutes_and_the_next_unmutes(result):
     """The tap goes on the bus, where the listener, the LLM client and the speaker hear it, and the face too.
-    A tap beside the controls, or on the one that opens nothing yet, does nothing."""
+    A tap beside the controls does nothing."""
     assert result["toggled"] == [True]
     assert result["muted"] == [True, "rest", ""]
     assert result["toggled_again"] == [True, False] and result["unmuted"] is False
@@ -362,7 +362,8 @@ def step(steps):
 QTimer.singleShot(0, lambda: step(json.loads(sys.argv[2])))
 app.exec()
 '''
-THE_SETTINGS_CONTROL, BACK, SHUT_DOWN, BESIDE_THE_ROWS = (722, 830), (540, 830), (540, 640), (540, 735)
+# The rows are 720 wide from 180: the volume from 284 down, then the Wi-Fi, the report and "Shut down", 132 apart.
+THE_SETTINGS_CONTROL, BACK, SHUT_DOWN, BESIDE_THE_ROWS = (722, 830), (540, 830), (540, 740), (130, 600)
 
 
 def on_the_volume(level):
@@ -537,16 +538,21 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from core.bus import bus
+from device import upload
 from device.wifi import Wifi
 import screen.face
 from screen.screen import Screen
 
 app = QGuiApplication([])
 Wifi()
+# The upload page's answer to the files page, with the address and the documents the test says.
+about_the_files = {"address": "", "documents": []}
+upload.own_address = lambda: about_the_files["address"]
+upload.tell_the_screen(lambda: about_the_files["documents"], "kd4f-9wqm-t7xc-h2pn")
 shown = Screen(side=540)
 face = shown.view.rootObject()
 heard, result = [], {}
-for event in ("wifi.look", "wifi.join", "wifi.forget", "wifi.switch", "mute.toggled", "shutdown.begin", "volume.set"):
+for event in ("wifi.look", "wifi.join", "wifi.forget", "wifi.switch", "files.look", "mute.toggled", "shutdown.begin", "volume.set"):
     bus.on(event, lambda event=event, **said: heard.append([event, *said.values()]))
 
 def on_the_face(item=None):
@@ -617,6 +623,8 @@ def take(steps):
         screen.face.WIFI_LOOKS_EVERY_S = about[0]
     elif what == "joining takes":
         (folder / "joining_takes").write_text(str(about[0]))
+    elif what == "the files are":                # the device's address, and the documents as the app lists them
+        about_the_files["address"], about_the_files["documents"] = about
     elif what == "a cable is in":
         (folder / "cable").write_text("")
     elif what == "the street is":
@@ -639,6 +647,11 @@ def take(steps):
             **{name: face.property(name) for name in ("mode", "page", "network", "address", "radio", "choosing", "about", "joining",
                                                        "refused", "typed")},
             "switch": the("switch").property("on") if named("switch") else None, "its_address": words("its address"),
+            "link": words("link"), "upload_password": words("upload password"), "none": words("none"),
+            "documents": [[row.objectName()[9:], *(item.property("text" if item.objectName() == "says" else "name")
+                                                   for name in ("says", "mark") for item in on_the_face(row) if item.objectName() == name)]
+                          for row in sorted((item for item in on_the_face() if item.objectName().startswith("document ")),
+                                            key=lambda row: row.property("y"))],
             "names": [network["name"] for network in shown.shows()["networks"]],
             "rows": [row.objectName()[8:] for row in sorted((item for item in on_the_face() if item.objectName().startswith("network ")),
                                                             key=lambda row: row.property("y"))],
@@ -650,7 +663,7 @@ def take(steps):
             "capitals_key": bool(named("key capital")),
             "standing": words("standing"), "asked": words("asked"), "password": words("password"), "detail": words("detail"),
             "keys": sorted(key[4:] for key in named("key ") if len(key) == 5),
-            "reach": [reach("key ", 16), reach("field", 36), reach("networks", 60), reach("back", 52), reach("forget", 60)],
+            "reach": [reach("key ", 16), reach("field", 36), reach("networks", 60), reach("back", 52), reach("forget", 60), reach("documents", 60)],
             "capital": the("keys").property("capital") if face.property("choosing") else None,
             "moved": face.findChild(QObject, "list").property("contentY"),
             "heard": list(heard), "nmcli": asked.read_text().splitlines() if asked.exists() else []}
@@ -720,6 +733,18 @@ def wifi(tmp_path_factory):
         ["tap", "switch"], ["wait", 600], ["switched off"],
         ["tap", "back"], ["the settings while it is off"],
         ["tap", "wifi"], ["tap", "switch"], ["wait", 800], ["switched on"],
+        # The files page.
+        ["tap", "back"], ["tap", "back"],
+        ["the files are", "192.168.1.20", [{"name": "car_insurance.pdf", "passages": 7},
+                                           {"name": "holiday_photos.pdf", "error": "there is no text in it"},
+                                           {"name": "jury_summons.pdf"}]],
+        ["tap", "files"], ["the files"],
+        ["the files are", "192.168.1.20", [{"name": "car_insurance.pdf", "passages": 7},
+                                           {"name": "holiday_photos.pdf", "error": "there is no text in it"},
+                                           {"name": "jury_summons.pdf", "passages": 5}, {"name": "notes.txt"}]],
+        ["wait", 2500], ["the files, later"],
+        ["the files are", "", []], ["wait", 2500], ["no network and no documents"],
+        ["tap", "back"], ["back from the files"],
     ])
     assert ran.returncode == 0, ran.stdout + ran.stderr
     return json.loads(ran.stdout.splitlines()[-1])
@@ -893,7 +918,7 @@ def test_the_keys_and_the_list_are_inside_the_ring(wifi):
     point of a bubble is held to 447)."""
     for shown in ("the list", "asked for the password", "the signs"):
         assert all(0 <= reach < 448 for reach in wifi[shown]["reach"]), (shown, wifi[shown]["reach"])
-    keys, field, _, back, _ = wifi["asked for the password"]["reach"]
+    keys, field, _, back, _, _ = wifi["asked for the password"]["reach"]
     assert keys > 400 and field > 300 and back > 300 and wifi["the list"]["reach"][2] > 380, "each was there to be measured"
     assert wifi["the signs"]["reach"][0] > 400
 
@@ -931,6 +956,34 @@ def test_while_the_list_is_shown_it_is_brought_up_to_date(wifi):
     assert after["moved"] == before["moved"] > 20, "and the list stays where the finger left it"
     assert after["rows"] == after["names"], "a row for each"
     assert wifi["the others gone"]["rows"] == ["Alder Home"]
+
+
+# --- The files page ---------------------------------------------------------------------
+
+def test_the_files_control_opens_the_files_page_with_the_address_the_password_and_the_documents(wifi):
+    files = wifi["the files"]
+    assert (files["page"], files["heard"][-1]) == ("files", ["files.look"])
+    assert (files["link"], files["upload_password"]) == ("https://192.168.1.20:8080", "Password  kd4f-9wqm-t7xc-h2pn")
+    assert files["documents"] == [["car_insurance.pdf", "Ready to be asked about", "file-text"],
+                                  ["holiday_photos.pdf", "Cannot be used: there is no text in it", "file-x"],
+                                  ["jury_summons.pdf", "Being read", "file-text"]]
+    assert files["none"] is None and 300 < files["reach"][5] < 448, "the list is inside the ring"
+
+
+def test_while_the_files_page_is_shown_a_document_that_arrives_is_seen_and_then_read(wifi):
+    later = wifi["the files, later"]
+    assert later["documents"][-2:] == [["jury_summons.pdf", "Ready to be asked about", "file-text"], ["notes.txt", "Being read", "file-text"]]
+    assert 1 <= len(later["heard"]) <= 2 and {tuple(said) for said in later["heard"]} == {("files.look",)}, "every two seconds, for 2.5"
+
+
+def test_on_no_network_the_files_page_says_to_join_one_and_with_no_documents_that_there_are_none(wifi):
+    without = wifi["no network and no documents"]
+    assert (without["link"], without["upload_password"], without["documents"]) == ("Join a network to send documents", None, [])
+    assert without["none"] == "No documents yet"
+
+
+def test_back_closes_the_files_page(wifi):
+    assert wifi["back from the files"]["page"] == "" and wifi["back from the files"]["heard"] == []
 
 
 def test_a_screen_that_was_closed_no_longer_hears_the_app(result):

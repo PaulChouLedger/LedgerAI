@@ -840,3 +840,86 @@ def test_aura_starts_the_upload_page_without_letting_it_stop_the_app():
     assert guarded, "the call is not inside a try"
     handler = guarded[0].handlers[0]
     assert "NOT started" in ast.unparse(handler)
+
+# --- What the screen's files page is told -----------------------------------------------
+
+@pytest.fixture
+def screen(upload, data):
+    """The app's bus with the upload module answering the screen, and what it said."""
+    from core.bus import bus
+    from rag.index import listing
+    said = []
+    bus.clear()         # of whatever a test before left listening
+    bus.on("files.listed", lambda **about: said.append(about))
+    upload.tell_the_screen(lambda: listing(data), PASSWORD, port=8080)
+    yield types.SimpleNamespace(bus=bus, said=said, upload=upload)
+    bus.clear()
+
+
+def answered(screen, times=1):
+    give_up = time.monotonic() + 5
+    while len(screen.said) < times and time.monotonic() < give_up:
+        time.sleep(0.01)
+    assert len(screen.said) == times
+    return screen.said[-1]
+
+
+def test_the_screen_is_told_the_address_to_open_the_password_and_the_documents(screen, data, monkeypatch):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
+    (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    screen.bus.emit("files.look")
+    assert answered(screen) == {"link": "https://192.168.1.20:8080", "password": PASSWORD,
+                                "documents": [{"name": "notes.txt"}]}, "as the upload page lists them"
+
+
+def test_on_no_network_the_screen_is_given_no_address(screen, monkeypatch):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "")
+    screen.bus.emit("files.look")
+    assert answered(screen) == {"link": "", "password": PASSWORD, "documents": []}
+
+
+def test_whoever_asks_for_the_files_is_not_kept_waiting_and_asking_meanwhile_adds_nothing(screen, monkeypatch):
+    def slow():
+        time.sleep(0.4)
+        return "192.168.1.20"
+
+    monkeypatch.setattr(screen.upload, "own_address", slow)
+    began = time.monotonic()
+    for _ in range(5):
+        screen.bus.emit("files.look")
+    assert time.monotonic() - began < 0.2
+    answered(screen)
+    time.sleep(0.6)
+    assert len(screen.said) == 1, "the four asked for while it was at work were one question"
+    screen.bus.emit("files.look")
+    answered(screen, times=2)
+
+
+def test_a_listing_that_fails_does_not_stop_the_next(screen, monkeypatch, capsys):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: 1 / 0)
+    screen.bus.emit("files.look")
+    time.sleep(0.3)
+    assert "[upload] The screen could not be told the documents: division by zero" in capsys.readouterr().out
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
+    screen.bus.emit("files.look")
+    assert answered(screen)["link"] == "https://192.168.1.20:8080"
+
+
+def test_the_devices_own_address_is_one_of_this_machines_or_none(upload):
+    """Which, depends on the network the tests run on. Nothing is sent to find it."""
+    address = upload.own_address()
+    assert address == "" or re.fullmatch(r"\d+\.\d+\.\d+\.\d+", address) and not address.startswith("127.")
+
+
+def test_the_password_is_not_in_the_log_when_the_screen_is_told(screen, monkeypatch, capsys):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
+    screen.bus.on("files.listed", lambda **about: 1 / 0)       # a listener that fails: the bus prints the error
+    screen.bus.emit("files.look")
+    answered(screen)
+    time.sleep(0.1)
+    assert PASSWORD not in capsys.readouterr().out
+
+
+def test_the_app_starts_the_page_with_the_screen_told(upload):
+    source = (REPO / "aura" / "device" / "upload.py").read_text()
+    assert "    tell_the_screen(listing, password)\n" in source.split("def start(")[1]
