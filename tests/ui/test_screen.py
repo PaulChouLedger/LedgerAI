@@ -142,6 +142,8 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
     assert result["level"] == 0.5
     assert result["shows"] == {"mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.5, "muted": False,
                                "progress": 1.0, "status": "", "seconds": 0, "page": "", "volume": 75,
+                               "networks": [], "network": "", "address": "", "looking": False,
+                               "choosing": "", "joining": "", "refused": "",
                                "clock": result["clock"][0], "day": result["clock"][1]}
 
 
@@ -360,12 +362,12 @@ def step(steps):
 QTimer.singleShot(0, lambda: step(json.loads(sys.argv[2])))
 app.exec()
 '''
-THE_SETTINGS_CONTROL, BACK, SHUT_DOWN, BESIDE_THE_ROWS = (722, 830), (540, 830), (540, 538), (540, 680)
+THE_SETTINGS_CONTROL, BACK, SHUT_DOWN, BESIDE_THE_ROWS = (722, 830), (540, 830), (540, 640), (540, 735)
 
 
 def on_the_volume(level):
     '''Where on the face the volume's glass shows `level`: it is 720 wide, from 180.'''
-    return 180 + round(7.2 * level), 390
+    return 180 + round(7.2 * level), 344
 
 
 @pytest.fixture(scope="module")
@@ -377,8 +379,8 @@ def settings(tmp_path_factory):
         ["tap", *THE_SETTINGS_CONTROL], ["opened"],
         ["tap", *on_the_volume(40)], ["tapped at 40"],
         ["drag", on_the_volume(40), on_the_volume(80)], ["dragged to 80"],
-        ["drag", on_the_volume(80), (1010, 330)], ["dragged off its right end"],
-        ["drag", on_the_volume(98), (60, 390)], ["dragged off its left end"],
+        ["drag", on_the_volume(80), (1010, 300)], ["dragged off its right end"],
+        ["drag", on_the_volume(98), (60, 344)], ["dragged off its left end"],
         ["tap", *on_the_volume(23)], ["tapped between two steps"],
         ["the app says", "volume.changed", {"level": 55}], ["told by the app"],
         ["tap", *BESIDE_THE_ROWS], ["tapped beside the rows"],
@@ -482,6 +484,365 @@ def test_the_settings_close_by_themselves_unless_they_are_touched(settings):
     assert settings["kept open by a tap"]["page"] == "settings"
     assert settings["kept open by a tap"]["heard"] == [], "the tap did nothing else"
     assert settings["left alone"]["page"] == ""
+
+
+WIFI = r'''
+import json, os, sys, time, traceback
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+folder = Path(sys.argv[3]).parent
+# In nmcli's place: the networks of the street are in `street` ("strength:security:name" each), the one the
+# device is on in `joined`. It joins the one without a password, and any with the password plum-tree-42.
+(folder / "nmcli").write_text("""#!/bin/sh
+here="$(dirname "$0")"
+echo "$*" >> "$here/asked"
+joined="$(cat "$here/joined" 2>/dev/null)"
+case "$*" in
+*"device wifi list"*)
+    while read -r line; do
+        if [ "${line##*:}" = "$joined" ]; then echo "yes:$line"; else echo "no:$line"; fi
+    done < "$here/street" ;;
+*"device show"*)
+    if [ -n "$joined" ]; then printf 'GENERAL.TYPE:wifi\\nIP4.ADDRESS[1]:192.168.1.20/24\\n'; fi ;;
+*"connection delete id"*)
+    if [ "$4" = "$joined" ]; then rm "$here/joined"; fi ;;
+*"device wifi connect"*)
+    sleep "$(cat "$here/joining_takes")"
+    if [ "$6" = AlderGuest ] || [ "$8" = plum-tree-42 ]; then
+        echo "$6" > "$here/joined"
+    else
+        echo "Error: Connection activation failed: (7) Secrets were required, but not provided." >&2
+        exit 4
+    fi ;;
+esac
+""")
+(folder / "nmcli").chmod(0o755)
+(folder / "street").write_text("")
+(folder / "joining_takes").write_text("0")
+os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ['PATH']}"
+from PySide6.QtCore import QObject, QPoint, QPointF, QTimer, Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtTest import QTest
+from core.bus import bus
+from device.wifi import Wifi
+import screen.face
+from screen.screen import Screen
+
+app = QGuiApplication([])
+Wifi()
+shown = Screen(side=540)
+face = shown.view.rootObject()
+heard, result = [], {}
+for event in ("wifi.look", "wifi.join", "mute.toggled", "shutdown.begin", "volume.set"):
+    bus.on(event, lambda event=event, **said: heard.append([event, *said.values()]))
+
+def on_the_face(item=None):
+    """Everything that is shown on the face now. (The rows of a list and the keys of a row are made as they
+    are needed, and are found only by going through what is drawn.)"""
+    for child in QQuickItem.childItems(item or face):
+        if child.property("visible"):
+            yield child
+            yield from on_the_face(child)
+
+def named(begins):
+    return sorted(item.objectName() for item in on_the_face() if item.objectName().startswith(begins))
+
+def the(name):
+    there = [item for item in on_the_face() if item.objectName() == name]
+    assert there, f"there is no {name!r} on the face"
+    return there[0]
+
+def tap(name):
+    item = the(name)
+    QTest.mouseClick(shown.view, Qt.LeftButton, Qt.NoModifier,
+                     item.mapToScene(QPointF(item.property("width") / 2, item.property("height") / 2)).toPoint())
+
+def type_it(text):
+    """With the keys, as a finger would: the capitals' key before a capital, and the other keys for a sign."""
+    for sign in text:
+        if (sign.isalnum() or sign == " ") == the("keys").property("signs"):
+            tap("key signs")
+        if sign.isupper():
+            tap("key capital")
+        tap("key space" if sign == " " else "key " + sign.lower())
+
+def words(name):
+    there = [item for item in on_the_face() if item.objectName() == name]
+    return there[0].property("text") if there else None
+
+def reach(begins, rounding):
+    """How far from the middle of the face the things whose names begin so reach, in the face's own
+    measure (the window is half its size): the furthest point of their rounded corners."""
+    furthest = 0
+    for item in on_the_face():
+        if item.objectName().startswith(begins):
+            w, h = item.property("width"), item.property("height")
+            for x, y in ((rounding, rounding), (w - rounding, rounding), (rounding, h - rounding), (w - rounding, h - rounding)):
+                at = item.mapToScene(QPointF(x, y)) * 2 - QPointF(540, 540)
+                furthest = max(furthest, (at.x() ** 2 + at.y() ** 2) ** 0.5 + rounding)
+    return round(furthest)
+
+def step(steps):
+    try:                                        # Qt goes on after an error in what it called: it has to end the run here
+        take(steps)
+    except Exception:
+        traceback.print_exc()
+        print(json.dumps(result, indent=1), file=sys.stderr)
+        os._exit(1)
+
+def take(steps):
+    if not steps:
+        print(json.dumps(result))
+        app.quit()
+        return
+    (what, *about), *rest = steps
+    if what == "the app says":
+        bus.emit(about[0], **(about[1] if len(about) > 1 else {}))
+    elif what == "a page stays":
+        screen.face.PAGE_STAYS_S = about[0]
+    elif what == "the networks are looked for every":
+        screen.face.WIFI_LOOKS_EVERY_S = about[0]
+    elif what == "joining takes":
+        (folder / "joining_takes").write_text(str(about[0]))
+    elif what == "the street is":
+        (folder / "street").write_text("".join(network + "\n" for network in about))
+    elif what == "tap":
+        tap(about[0])
+        # What the pages say at once, before the app has answered (a page that is coming is not yet seen).
+        result["as the tap ends"] = [words("standing"), face.findChild(QObject, "wifi").findChild(QObject, "detail").property("text")]
+    elif what == "type":
+        type_it(about[0])
+    elif what == "move the list":                # a finger put on it, moved up, and lifted
+        middle = the("list").mapToScene(QPointF(360, 190)).toPoint()
+        QTest.mousePress(shown.view, Qt.LeftButton, Qt.NoModifier, middle)
+        for moved in range(4, 64, 4):
+            QTest.mouseMove(shown.view, middle - QPoint(0, moved), 10)
+        QTest.mouseRelease(shown.view, Qt.LeftButton, Qt.NoModifier, middle - QPoint(0, 60), 10)
+    elif what != "wait":
+        asked = folder / "asked"
+        result[what] = {
+            **{name: face.property(name) for name in ("mode", "page", "network", "address", "choosing", "joining", "refused", "typed")},
+            "names": [network["name"] for network in shown.shows()["networks"]],
+            "rows": [row.objectName()[8:] for row in sorted((item for item in on_the_face() if item.objectName().startswith("network ")),
+                                                            key=lambda row: row.property("y"))],
+            "as_the_tap_ended": result.get("as the tap ends"),
+            "marks": {row.objectName()[8:]: mark.property("name") for row in on_the_face() if row.objectName().startswith("network ")
+                      for mark in on_the_face(row) if mark.objectName() == "mark"},
+            "dimmed": sorted(row.objectName()[8:] for row in on_the_face()
+                             if row.objectName().startswith("network ") and row.property("opacity") < 1),
+            "capitals_key": bool(named("key capital")),
+            "standing": words("standing"), "asked": words("asked"), "password": words("password"), "detail": words("detail"),
+            "keys": sorted(key[4:] for key in named("key ") if len(key) == 5),
+            "reach": [reach("key ", 16), reach("field", 36), reach("networks", 60), reach("back", 52)],
+            "capital": the("keys").property("capital") if face.property("choosing") else None,
+            "moved": face.findChild(QObject, "list").property("contentY"),
+            "heard": list(heard), "nmcli": asked.read_text().splitlines() if asked.exists() else []}
+        heard.clear()
+        asked.unlink(missing_ok=True)
+    QTimer.singleShot(about[0] if what == "wait" else 400, lambda: step(rest))
+
+QTimer.singleShot(0, lambda: step(json.loads(sys.argv[2])))
+app.exec()
+'''
+THE_STREET = ["82:WPA2:Alder Home", "71::AlderGuest", "38:WPA2:Number 9", "30:WPA2:Bakery", "25:WPA2:Corner Shop",
+              "20::Printer-5F", "15:WPA2:Garden Room"]          # as nmcli has them: strength, security, name
+STREET = ["Alder Home", "AlderGuest", "Number 9", "Bakery", "Corner Shop", "Garden Room", "Printer-5F"]   # as the list has them
+LIST_THEM = "-t -f ACTIVE,SIGNAL,SECURITY,SSID device wifi list --rescan "
+LOOKED = [LIST_THEM + "no", LIST_THEM + "yes"]
+SHOW_THE_ADDRESS = "-t -f GENERAL.TYPE,IP4.ADDRESS device show"
+SIGNS_TYPED = "\"`|~?\\"
+
+
+@pytest.fixture(scope="module")
+def wifi(tmp_path_factory):
+    """The screen with the app's Wi-Fi (aura/device/wifi.py) and a stand-in for nmcli: the page opened from
+    the settings, a network without a password joined, one with a password after a wrong one, and the page
+    left in each way there is."""
+    ran = run(REPO / "aura", tmp_path_factory.mktemp("wifi") / "face.png", script=WIFI, events=[
+        ["the app says", "boot.complete"],
+        ["tap", "settings"], ["the settings"],
+        ["the networks are looked for every", 1], ["tap", "wifi"], ["no networks"],
+        ["the street is", *THE_STREET], ["wait", 1500], ["the networks are looked for every", 10], ["the list"],
+        ["joining takes", 1.5], ["tap", "network AlderGuest"], ["joining the open one"],
+        ["tap", "network Number 9"], ["tapped while it joins"],
+        ["wait", 1500], ["joined the open one"],
+        ["joining takes", 0], ["tap", "network AlderGuest"], ["the one it is on tapped"],
+        ["tap", "network Alder Home"], ["asked for the password"],
+        ["type", "plum-tr"], ["tap", "key enter"], ["too short"],
+        ["type", "e"], ["typed"],
+        ["tap", "key enter"], ["wait", 600], ["refused"],
+        ["tap", "key back"], ["tap", "key back"], ["type", "ree-42"], ["put right"],
+        ["joining takes", 3], ["tap", "key enter"], ["joining with the password"],
+        ["type", "x"], ["tap", "key enter"], ["typed on while it joins"],
+        ["wait", 2500], ["joined with the password"],
+        ["joining takes", 0], ["tap", "network Number 9"], ["type", "Ab c"], ["a capital"],
+        ["tap", "key capital"], ["tap", "key signs"], ["the signs"],
+        ["type", SIGNS_TYPED], ["signs typed"],
+        ["the app says", "listener.state", {"state": "listening"}], ["the wake phrase while typing"],
+        ["the app says", "listener.state", {"state": "waiting"}],
+        ["tap", "back"], ["back on the list"],
+        ["tap", "network Number 9"], ["chosen again"],
+        ["tap", "back"], ["tap", "back"], ["back on the settings"],
+        ["tap", "back"], ["back on the face"],
+        # A page nobody touches closes. Typing keeps it, and so does moving the list.
+        ["a page stays", 3], ["tap", "settings"], ["tap", "wifi"], ["tap", "network Number 9"], ["wait", 1500],
+        ["type", "a"], ["wait", 1500], ["type", "b"], ["wait", 1500], ["kept open by typing"],
+        ["tap", "back"], ["wait", 1800], ["move the list"], ["wait", 1800], ["kept open by moving the list"],
+        ["wait", 4000], ["left alone"],
+        # While the list is shown it is brought up to date.
+        ["a page stays", 30], ["the networks are looked for every", 1], ["tap", "settings"], ["tap", "wifi"], ["opened again"],
+        ["move the list"], ["wait", 600], ["the list moved"],
+        ["the street is", *THE_STREET, "90:WPA2:Number 11", "50:WPA2:<b>Bold</b> &amp;"], ["wait", 2500], ["a new network in the street"],
+        ["the street is", "82:WPA2:Alder Home"], ["wait", 1500], ["the others gone"],
+    ])
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return json.loads(ran.stdout.splitlines()[-1])
+
+
+def test_the_settings_ask_which_network_the_device_is_on_and_say_it_on_the_wifi_row(wifi):
+    settings = wifi["the settings"]
+    assert settings["page"] == "settings" and settings["heard"] == [["wifi.look"]] and settings["nmcli"] == LOOKED
+    assert settings["as_the_tap_ended"][1] == "", "which, is not known yet"
+    assert settings["detail"] == "Not connected"
+    assert wifi["back on the settings"]["detail"] == "Alder Home"
+
+
+def test_the_wifi_row_opens_the_wifi_page_which_looks_for_networks_and_says_when_there_are_none(wifi):
+    none = wifi["no networks"]
+    assert (none["page"], none["rows"], none["heard"]) == ("wifi", [], [["wifi.look"]])
+    assert (none["as_the_tap_ended"][0], none["standing"]) == ("Looking for networks", "No networks found")
+
+
+def test_the_wifi_page_lists_the_networks_the_strongest_first(wifi):
+    listed = wifi["the list"]
+    assert (listed["page"], listed["names"], listed["standing"]) == ("wifi", STREET, "Not connected")
+    assert listed["rows"] == STREET, "each is a row of the list, in that order"
+    assert listed["marks"] == {name: "lock" for name in STREET if name not in ("AlderGuest", "Printer-5F")}, "those that want a password"
+    assert listed["dimmed"] == []
+
+
+def test_a_tap_on_a_network_without_a_password_joins_it(wifi):
+    joining, joined = wifi["joining the open one"], wifi["joined the open one"]
+    assert joining["heard"][-1] == ["wifi.join", "AlderGuest", ""]
+    assert (joining["joining"], joining["standing"], joining["page"]) == ("AlderGuest", "Joining AlderGuest", "wifi")
+    assert joining["dimmed"] == sorted(set(STREET) - {"AlderGuest"}), "the others, meanwhile"
+    assert joining["nmcli"][-1] == "--wait 30 device wifi connect AlderGuest"
+    assert not any("connection delete" in asked for asked in joining["nmcli"]), "no profile is forgotten for it"
+    assert (joined["joining"], joined["network"], joined["address"]) == ("", "AlderGuest", "192.168.1.20")
+    assert joined["standing"] == "Connected  \u00b7  192.168.1.20"
+    assert joined["names"] == joined["rows"] == ["AlderGuest", "Alder Home", *STREET[2:]], "the one it is on comes first"
+    assert (joined["marks"]["AlderGuest"], joined["marks"]["Alder Home"], joined["dimmed"]) == ("check", "lock", [])
+    assert joined["nmcli"] == [LOOKED[0], SHOW_THE_ADDRESS, LOOKED[1], SHOW_THE_ADDRESS], "the networks are looked at again once it has joined"
+
+
+def test_while_a_network_is_joined_a_tap_on_another_does_nothing(wifi):
+    meanwhile = wifi["tapped while it joins"]
+    assert meanwhile["heard"] == [] and (meanwhile["page"], meanwhile["joining"], meanwhile["choosing"]) == ("wifi", "AlderGuest", "")
+
+
+def test_a_tap_on_the_network_the_device_is_on_does_nothing(wifi):
+    tapped = wifi["the one it is on tapped"]
+    assert tapped["heard"] == [] and tapped["nmcli"] == [] and tapped["joining"] == ""
+
+
+def test_a_tap_on_a_network_with_a_lock_asks_for_its_password(wifi):
+    asked = wifi["asked for the password"]
+    assert (asked["choosing"], asked["asked"], asked["typed"], asked["password"]) == ("Alder Home", "Password", "", "")
+    assert asked["heard"] == [] and asked["nmcli"] == [], "nothing is asked of the app yet"
+    assert asked["keys"] == sorted("1234567890qwertyuiopasdfghjklzxcvbnm") and asked["capitals_key"]
+
+
+def test_what_is_typed_is_shown_as_it_is_typed(wifi):
+    typed = wifi["typed"]
+    assert typed["typed"] == typed["password"] == "plum-tre"
+    assert typed["heard"] == [], "typing asks nothing of the app"
+
+
+def test_a_password_shorter_than_a_network_takes_is_not_sent(wifi):
+    assert (wifi["too short"]["typed"], wifi["too short"]["heard"], wifi["too short"]["joining"]) == ("plum-tr", [], "")
+
+
+def test_a_password_that_is_not_accepted_is_said_and_stays_to_be_put_right(wifi):
+    refused = wifi["refused"]
+    assert refused["heard"] == [["wifi.join", "Alder Home", "plum-tre"]], "eight signs are enough to be tried"
+    assert refused["nmcli"][:2] == ["connection delete id Alder Home", "--wait 30 device wifi connect Alder Home password plum-tre"]
+    assert (refused["refused"], refused["asked"]) == ("The password was not accepted.", "The password was not accepted.")
+    assert (refused["choosing"], refused["joining"], refused["typed"]) == ("Alder Home", "", "plum-tre")
+    put_right = wifi["put right"]
+    assert put_right["typed"] == "plum-tree-42" and put_right["refused"] == "The password was not accepted.", "until it is tried again"
+
+
+def test_the_right_password_joins_the_network_and_the_list_is_back(wifi):
+    joining, joined = wifi["joining with the password"], wifi["joined with the password"]
+    assert joining["heard"] == [["wifi.join", "Alder Home", "plum-tree-42"]]
+    assert (joining["joining"], joining["asked"], joining["refused"]) == ("Alder Home", "Joining", "")
+    assert (joined["page"], joined["choosing"], joined["joining"], joined["typed"]) == ("wifi", "", "", "")
+    assert (joined["network"], joined["standing"]) == ("Alder Home", "Connected  \u00b7  192.168.1.20")
+    assert joined["names"] == joined["rows"] == STREET
+    assert joined["marks"]["Alder Home"] == "check", "of the one it is on, the check and not the lock"
+
+
+def test_while_a_password_is_tried_the_keys_type_nothing(wifi):
+    meanwhile = wifi["typed on while it joins"]
+    assert meanwhile["typed"] == "plum-tree-42" and meanwhile["heard"] == []
+
+
+def test_the_capitals_key_makes_the_next_letter_a_capital_and_that_one_only(wifi):
+    assert wifi["a capital"]["typed"] == "Ab c" and wifi["a capital"]["capital"] is False
+
+
+def test_the_other_keys_are_every_sign_a_password_may_have(wifi):
+    signs = wifi["the signs"]
+    assert signs["keys"] == sorted("!@#$%^&*()-_=+[]{}\\|;:'\",.<>/?`~")
+    assert signs["capital"] is False and not signs["capitals_key"], "the capitals' key is for letters"
+    typed = wifi["signs typed"]
+    assert typed["typed"] == typed["password"] == "Ab c" + SIGNS_TYPED, "shown as it is, not as markup"
+
+
+def test_the_keys_and_the_list_are_inside_the_ring(wifi):
+    """As drawn, the ring's inner edge is 448 from the middle of the face at its thickest (the furthest
+    point of a bubble is held to 447)."""
+    for shown in ("the list", "asked for the password", "the signs"):
+        assert all(0 <= reach < 448 for reach in wifi[shown]["reach"]), (shown, wifi[shown]["reach"])
+    keys, field, _, back = wifi["asked for the password"]["reach"]
+    assert keys > 400 and field > 300 and back > 300 and wifi["the list"]["reach"][2] > 380, "each was there to be measured"
+    assert wifi["the signs"]["reach"][0] > 400
+
+
+def test_the_wake_phrase_does_not_take_a_password_that_is_being_typed(wifi):
+    typing = wifi["the wake phrase while typing"]
+    assert (typing["page"], typing["choosing"], typing["typed"], typing["mode"]) == ("wifi", "Number 9", "Ab c" + SIGNS_TYPED, "listening")
+
+
+def test_back_goes_from_the_password_to_the_list_then_to_the_settings_then_to_the_face(wifi):
+    listed, settings, at_rest = wifi["back on the list"], wifi["back on the settings"], wifi["back on the face"]
+    assert (listed["page"], listed["choosing"], listed["standing"]) == ("wifi", "", "Connected  \u00b7  192.168.1.20")
+    assert listed["heard"] == [["wifi.look"]], "and the list is brought up to date"
+    assert (settings["page"], at_rest["page"]) == ("settings", "")
+    assert at_rest["heard"] == [], "the mute control, which is under the way back, was not tapped"
+
+
+def test_a_password_typed_for_a_network_is_not_kept_when_it_is_chosen_again(wifi):
+    again = wifi["chosen again"]
+    assert (again["choosing"], again["typed"], again["password"], again["keys"][:3]) == ("Number 9", "", "", ["0", "1", "2"])
+
+
+def test_the_wifi_page_stays_while_it_is_typed_on_or_its_list_is_moved(wifi):
+    typing, moving = wifi["kept open by typing"], wifi["kept open by moving the list"]
+    assert (typing["page"], typing["typed"]) == ("wifi", "ab"), "4.5 s after it was opened, and it stays 3"
+    assert moving["page"] == "wifi" and moving["moved"] > 20, "the list went up under the finger"
+    assert wifi["left alone"]["page"] == ""
+
+
+def test_while_the_list_is_shown_it_is_brought_up_to_date(wifi):
+    opened, before, after = wifi["opened again"], wifi["the list moved"], wifi["a new network in the street"]
+    assert opened["names"] == STREET and opened["moved"] == 0, "opened again, the list is at its top"
+    assert after["names"] == ["Alder Home", "AlderGuest", "Number 11", "<b>Bold</b> &amp;", *STREET[2:]]
+    assert len(after["heard"]) in (2, 3) and {tuple(said) for said in after["heard"]} == {("wifi.look",)}, "every second for 2.5 s"
+    assert after["moved"] == before["moved"] > 20, "and the list stays where the finger left it"
+    assert after["rows"] == after["names"], "a row for each"
+    assert wifi["the others gone"]["rows"] == ["Alder Home"]
 
 
 def test_a_screen_that_was_closed_no_longer_hears_the_app(result):

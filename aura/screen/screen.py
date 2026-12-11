@@ -8,7 +8,8 @@ kept in step with the app.
 The app's parts say what they do on the bus, each from its own thread. The
 screen hears them there, carries each over to Qt's thread, has face.py work
 out what the face shows now, and sets that on the face. A tap goes the
-other way: onto the bus, or to face.py when it opens or closes a page.
+other way: onto the bus, or to face.py when it is one on a page, which
+says what it wants of the app for it (face.asks()).
 
     listens: the events in face.EVENTS
     emits:   "mute.toggled"  muted=bool    the mute control was tapped
@@ -16,6 +17,8 @@ other way: onto the bus, or to face.py when it opens or closes a page.
              "shutdown.abort"              the face was tapped while she counted the seconds to shutting down
              "volume.set"    level=0..100  the volume was moved on the settings page
              "shutdown.begin"              "Shut down" was tapped on the settings page
+             "wifi.look"                   the settings or the Wi-Fi page want to know which networks there are
+             "wifi.join"     name, password    a network was chosen on the Wi-Fi page, and its password typed
 
 Whatever hears these is run on Qt's thread, between two frames, and has to
 be done at once.
@@ -66,6 +69,10 @@ class Screen(QObject):
         self._root.backTapped.connect(lambda: self._turn(self._face.back))
         self._root.volumeMoved.connect(self._volume_moved)
         self._root.shutDownTapped.connect(lambda: bus.emit("shutdown.begin"))
+        self._root.wifiTapped.connect(lambda: self._turn(lambda: self._face.open("wifi")))
+        self._root.networkTapped.connect(lambda name: self._turn(lambda: self._face.choose(name)))
+        self._root.joinTapped.connect(lambda password: self._turn(lambda: self._face.join(password)))
+        self._root.touched.connect(self._face.touched)
 
         self._heard.connect(self._on_event)
         self._hears = {event: (lambda event=event, **said: self._heard.emit(event, said)) for event in EVENTS}
@@ -100,7 +107,8 @@ class Screen(QObject):
             bus.emit("shutdown.abort")
 
     def _turn(self, to) -> None:
-        """Open or close a page, as face.py has it."""
+        """Something was tapped on a page, or the control that opens one:
+        face.py is told, and what it makes of it is shown."""
         to()
         self._show()
 
@@ -109,8 +117,11 @@ class Screen(QObject):
         bus.emit("volume.set", level=level)
 
     def _show(self) -> None:
-        """Set on the face whatever is not what it shows already."""
+        """Set on the face whatever is not what it shows already, and put
+        on the bus what the face wants of the app."""
         self._face.tick()
+        for event, said in self._face.asks():
+            bus.emit(event, **said)
         now = time.localtime()
         for name, value in {**self._face.shows(), "clock": clock(now), "day": day(now)}.items():
             if self._shown.get(name) != value:

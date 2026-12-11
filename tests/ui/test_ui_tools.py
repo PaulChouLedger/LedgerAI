@@ -148,7 +148,15 @@ def drawn(tmp_path, **shows):
 
 QUESTION, ANSWER = "Who is the plumber?", "The plumber is Dev Okafor, and you can reach him at 555 0177."
 CONTROLS = {"files", "mute", "settings"}
-SETTINGS = {"volume", "shutdown", "back"}       # the glass of the settings page
+SETTINGS = {"volume", "wifi", "shutdown", "back"}       # the glass of the settings page
+WIFI = {"networks", "back"}                             # and of the Wi-Fi page; the keyboard has none
+# A list is given to look.py as JSON.
+NETWORKS = json.dumps([{"name": "Alder Home", "bars": 3, "locked": True, "joined": True},
+                       {"name": "AlderGuest", "bars": 3, "locked": False, "joined": False},
+                       {"name": "Number 9", "bars": 2, "locked": True, "joined": False},
+                       {"name": "The Old Bakery Upstairs Flat Wireless Network", "bars": 1, "locked": True, "joined": False},
+                       {"name": "Printer-5F", "bars": 1, "locked": False, "joined": False}])
+ON_A_NETWORK = {"page": "wifi", "networks": NETWORKS, "network": "Alder Home", "address": "192.168.1.20"}
 # Every state of the face, and the glass that is on it then.
 STATES = {
     "at rest": ({}, CONTROLS),
@@ -170,6 +178,11 @@ STATES = {
     "the settings": ({"page": "settings", "volume": 75}, SETTINGS),
     "the settings while she speaks": ({"page": "settings", "volume": 40, "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, SETTINGS),
     "the settings with the microphone muted": ({"page": "settings", "volume": 100, "muted": "true"}, SETTINGS),
+    "the Wi-Fi page": (ON_A_NETWORK, WIFI),
+    "the Wi-Fi page before a network is known": ({"page": "wifi", "looking": "true"}, WIFI),
+    "the Wi-Fi page while she speaks": ({**ON_A_NETWORK, "joining": "AlderGuest", "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, WIFI),
+    "a password being typed": ({**ON_A_NETWORK, "choosing": "Number 9", "typed": "plum-tree"}, {"back"}),
+    "a password that was refused": ({**ON_A_NETWORK, "choosing": "Number 9", "typed": "plum-tree-24", "refused": "The password was not accepted."}, {"back"}),
     # There is no page while she starts or shuts down, whatever the face is told (asleep it is dark: below).
     "starting, told to show a page": ({"mode": "boot", "progress": 0.3, "page": "settings"}, set()),
     "shutting down, told to show a page": ({"mode": "shutdown", "seconds": 7, "progress": 0.6, "page": "settings"}, set()),
@@ -219,7 +232,8 @@ def kept(tmp_path, name: str) -> Path:
 def test_the_states_of_the_face_look_different(tmp_path):
     """The ring is what tells listening from thinking from speaking when the words are the same."""
     names = ("listening, the words written down", "thinking", "speaking", "after", "at rest", "muted", "starting", "shutting down",
-             "the settings", "the settings while she speaks")
+             "the settings", "the settings while she speaks", "the Wi-Fi page", "the Wi-Fi page before a network is known",
+             "a password being typed")
     pictures = []
     for name in names:
         drawn(tmp_path, **STATES[name][0])
@@ -250,7 +264,7 @@ print(json.dumps({"ring": ring, "inside_the_ring": max(across(a, range(436, 446)
                   "under_the_name": count(300, 590, 780, 640, 300), "over_the_controls": count(300, 790, 780, 850, 300),
                   "left_of_a_number": count(290, 390, 350, 490, 700), "over_a_word": count(440, 262, 640, 352, 700),
                   "under_the_title": count(300, 262, 780, 322, 700),
-                  "along_the_volume": [light(x, 348) for x in range(240, 850, 10)],
+                  "along_the_volume": [light(x, 302) for x in range(240, 850, 10)],
                   "anywhere": count(0, 0, 1080, 1080, 0)}))
 '''
 
@@ -354,11 +368,45 @@ def test_the_settings_take_the_place_of_the_clock_and_the_ring_stays(tmp_path):
 
 
 @needs_the_environment
+def test_the_wifi_page_shows_what_it_is_told(tmp_path):
+    """The networks, the words over them, and what has been typed: each changes the picture where it is."""
+    def picture(name, **shows):
+        drawn(tmp_path, **{**ON_A_NETWORK, **shows})
+        return kept(tmp_path, name)
+    listed = picture("listed")
+    assert differ(listed, picture("fewer", networks=json.dumps(json.loads(NETWORKS)[:2]))) > 300, "two rows of the list are gone"
+    assert differ(listed, picture("another joined", network="AlderGuest", networks=NETWORKS.replace("true}", "false}", 1))) > 20
+    assert 20 < differ(listed, picture("joining", joining="Number 9")) < 4000, "the words over the list, and the other rows dimmed"
+    typing = picture("typing", choosing="Number 9")
+    assert differ(typing, listed) > 3000, "the keyboard is in the list's place"
+    begun = picture("begun", choosing="Number 9", typed="plum")
+    assert 20 < differ(typing, begun) < 600, "the field alone"
+    assert differ(begun, picture("typed", choosing="Number 9", typed="plum-tree")) > 1200, "long enough for a password: the key that joins is lit"
+    assert 20 < differ(typing, picture("refused", choosing="Number 9", refused="The password was not accepted.")) < 1500
+
+
+@needs_the_environment
+@pytest.mark.parametrize("where", ["a network's name in the list", "the name over the password", "what was typed", "the settings' row"])
+def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_path, where):
+    """A network's name is what its owner made it, and a password may have any sign in it. Read as markup,
+    "<span>plum-tree</span>" would be drawn as "plum-tree"."""
+    def picture(name, word):
+        networks = json.dumps([{"name": word, "bars": 3, "locked": True, "joined": False}])
+        drawn(tmp_path, **{"a network's name in the list": {"page": "wifi", "networks": networks},
+                           "the name over the password": {"page": "wifi", "networks": networks, "choosing": word},
+                           "what was typed": {"page": "wifi", "networks": networks, "choosing": "x", "typed": word},
+                           "the settings' row": {"page": "settings", "network": word}}[where])
+        return kept(tmp_path, name)
+    assert differ(picture("plain", "plum-tree"), picture("marked", "<span>plum-tree</span>")) > 60
+
+
+@needs_the_environment
 @pytest.mark.parametrize("mode", ["asleep", "off"])
 def test_asleep_and_when_she_has_shut_down_the_face_is_dark_whatever_else_it_is_told(tmp_path, mode):
     dark = measured(tmp_path, mode=mode, heard=QUESTION, answer=ANSWER, level=0.9, muted="true", seconds=5, progress=0.5,
                     page="settings", volume=80)
     assert dark["anywhere"] == 0 and dark["glass"] == set()
+    assert measured(tmp_path, mode=mode, **ON_A_NETWORK, choosing="Number 9", typed="plum-tree")["anywhere"] == 0
 
 
 @needs_the_environment
@@ -529,6 +577,14 @@ def test_one_word_too_long_for_the_bubble_is_shown_from_where_it_fits(tmp_path):
 def test_a_property_the_scene_does_not_have_is_refused(tmp_path):
     result = look(FACE, "--picture", tmp_path / "x.png", "--set", "mood=listening")
     assert result.returncode == 1 and "no property 'mood'" in result.stderr
+
+
+@needs_the_environment
+@pytest.mark.parametrize("setting", ["volume=loud", "networks=Alder Home", "networks=[{'name': 'Alder Home'}]"])
+def test_a_property_given_what_it_cannot_be_is_refused(tmp_path, setting):
+    result = look(FACE, "--picture", tmp_path / "x.png", "--set", setting)
+    assert result.returncode == 1 and f"look: {setting.partition('=')[0]} cannot be" in result.stderr
+    assert "Traceback" not in result.stderr and not (tmp_path / "x.png").exists()
 
 
 @needs_the_environment

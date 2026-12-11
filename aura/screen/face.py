@@ -28,13 +28,27 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 be left of the time when the second that is running ends
     status      while she starts: what she is doing, in a few words
     seconds     while she shuts down: the seconds that are left
-    page        the page that is open over the face: "settings", or "" for none
+    page        the page that is open over the face: "settings", "wifi" (which
+                the settings open), or "" for none
     volume      how loud the loudspeaker is set, 0 to 100, for the settings page
+    networks    the Wi-Fi networks there are: each its "name", its "bars" (1 to
+                3), whether it is "locked" (it wants a password) and whether
+                the device is "joined" to it. The one it is on comes first,
+                then the strongest
+    network     the name of the one the device is on, or ""
+    address     the device's address on it
+    looking     the networks have been asked for and none is known yet
+    choosing    the name of the network whose password is being typed, or ""
+    joining     the name of the network that is being joined, or ""
+    refused     why the last one was not joined, in words, until something else is tried
 
 A page is opened and closed by the user (open, back). It also closes by
 itself: when the wake phrase is heard, since what is said then is shown on
-the face; when she goes to sleep or is told to shut down; and when nobody
-has touched it for a while.
+the face (but not while a password is being typed); when she goes to sleep
+or is told to shut down; and when nobody has touched it for a while.
+
+What the face wants of the app besides (which networks there are, a network
+joined) it says in asks(), for screen.py to put on the bus.
 """
 
 import time
@@ -46,7 +60,11 @@ STAYS_AFTER_AN_ANSWER_S = 8.0
 STAYS_UNANSWERED_S = 3.0
 # How long a page stays open with nobody touching it.
 PAGE_STAYS_S = 30.0
-PAGES = ("settings",)
+PAGES = ("settings", "wifi")
+# How often the networks are asked for again while their list is shown.
+WIFI_LOOKS_EVERY_S = 10.0
+# A network's bars: three from this strength (of 100), two from that.
+THREE_BARS, TWO_BARS = 67, 34
 
 # The ring while she starts. It runs at the pace of a usual start, stops just
 # short of each mark until the app says that what the mark stands for is
@@ -71,7 +89,7 @@ EVENTS = ("boot.service_up", "boot.complete",
           "listener.state", "transcript.heard", "llm.started", "llm.finished",
           "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled",
           "sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute",
-          "volume.changed")
+          "volume.changed", "wifi.networks", "wifi.joined", "wifi.refused")
 
 
 class Face:
@@ -88,6 +106,14 @@ class Face:
         self.seconds = 0
         self.page = ""
         self.volume = volume
+        self.networks: list = []
+        self.address = ""
+        self.looking = False
+        self.choosing = ""
+        self.joining = ""
+        self.refused = ""
+        self._asks: list = []       # what the face wants of the app: each (the event, what is said with it)
+        self._looks_again_at = 0.0  # when the networks are next asked for, if their list is still shown
         self._page_closes_at = 0.0  # when the page that is open closes, unless it is touched before
         self._loaded: set = set()   # the names of what the app has said is loaded
         self._ran_on_at = now()     # when the ring was last moved on
@@ -100,33 +126,89 @@ class Face:
         return {"mode": self.mode, "heard": self.heard, "answer": self.answer,
                 "level": self.level, "muted": self.muted,
                 "progress": round(self.progress, 4), "status": self.status, "seconds": self.seconds,
-                "page": self.page, "volume": self.volume}
+                "page": self.page, "volume": self.volume,
+                "networks": self.networks, "network": next((n["name"] for n in self.networks if n["joined"]), ""),
+                "address": self.address, "looking": self.looking,
+                "choosing": self.choosing, "joining": self.joining, "refused": self.refused}
+
+    def asks(self) -> list:
+        """What the face wants of the app since this was last asked: each
+        the event to put on the bus and what is said with it."""
+        asks, self._asks = self._asks, []
+        return asks
 
     def tick(self) -> None:
         """Called a few times a second: the ring runs on while she starts,
         the conversation leaves the face when it has stayed its time, and so
-        does a page nobody touches."""
+        does a page nobody touches (but not while a network is being
+        joined). While the list of networks is shown they are asked for
+        again every so often."""
         if self.mode == "boot":
             self._run_on()
         elif self.mode == "after" and self._now() >= self._rests_at:
             self._rest()
-        if self.page and self._now() >= self._page_closes_at:
-            self.page = ""
+        if self.page and not self.joining and self._now() >= self._page_closes_at:
+            self._close()
+        if self.page == "wifi" and not self.choosing and not self.joining and self._now() >= self._looks_again_at:
+            self._look()
 
     def open(self, page: str) -> None:
         """The user tapped the control that opens `page`. There are no
-        controls while she starts, sleeps or shuts down."""
+        controls while she starts, sleeps or shuts down. The settings say
+        which network the device is on, and the Wi-Fi page lists them all,
+        so both ask which there are."""
         if page in PAGES and self.mode not in ("boot", "asleep", "shutdown", "off"):
+            self._close()
             self.page = page
             self.touched()
+            self._look()
 
     def back(self) -> None:
-        """The user closed the page."""
-        self.page = ""
+        """The user tapped the control that goes back: from a password to
+        the networks, from the networks to the settings, and from the
+        settings to the face."""
+        if self.page == "wifi" and self.choosing:
+            self.choosing = self.refused = ""
+            self._look()
+        elif self.page == "wifi":
+            self.open("settings")
+        else:
+            self._close()
+        self.touched()
 
     def touched(self) -> None:
         """The user touched the page that is open: it stays."""
         self._page_closes_at = self._now() + PAGE_STAYS_S
+
+    def choose(self, name: str) -> None:
+        """The user tapped a network in the list. One that wants a password
+        is asked for it; one that wants none is joined."""
+        network = next((n for n in self.networks if n["name"] == name), None)
+        if self.page != "wifi" or self.choosing or self.joining or network is None or network["joined"]:
+            return
+        self.refused = ""
+        if network["locked"]:
+            self.choosing = name
+        else:
+            self._join(name, "")
+
+    def join(self, password: str) -> None:
+        """The user typed the password of the network that was chosen."""
+        if self.choosing and password and not self.joining:
+            self._join(self.choosing, password)
+
+    def _join(self, name: str, password: str) -> None:
+        self.joining, self.refused = name, ""
+        self._asks.append(("wifi.join", {"name": name, "password": password}))
+
+    def _look(self) -> None:
+        self._asks.append(("wifi.look", {}))
+        self.looking = not self.networks
+        self._looks_again_at = self._now() + WIFI_LOOKS_EVERY_S
+
+    def _close(self) -> None:
+        self.page = self.choosing = self.refused = ""
+        self.looking = False
 
     def on(self, event: str, **said) -> None:
         if event == "tts.amplitude":
@@ -143,10 +225,24 @@ class Face:
             self.muted = bool(said.get("muted"))
         elif event == "volume.changed":
             self.volume = int(said["level"])
-        # What takes the place of a page that is open.
+        elif event == "wifi.networks":
+            self.networks = in_order(
+                {"name": n["name"], "bars": 3 if n["signal"] >= THREE_BARS else 2 if n["signal"] >= TWO_BARS else 1,
+                 "locked": bool(n["locked"]), "joined": bool(n["joined"])} for n in said["networks"])
+            self.address, self.looking = said.get("address", ""), False
+        elif event == "wifi.joined":
+            # It is on that one from now; its address comes with the networks, which the app says next.
+            self.networks = in_order({**n, "joined": n["name"] == said["name"]} for n in self.networks)
+            self.address = self.joining = self.choosing = self.refused = ""
+            self.touched()
+        elif event == "wifi.refused":
+            self.joining, self.refused = "", said["why"]
+            self.touched()
+        # What takes the place of a page that is open. A password that is
+        # being typed is not lost to the wake phrase.
         if event in ("sleep.begin", "shutdown.tick", "shutdown.execute") or (
-                event == "listener.state" and said.get("state") == "listening" and not self.muted):
-            self.page = ""
+                event == "listener.state" and said.get("state") == "listening" and not self.muted and not self.choosing):
+            self._close()
 
         if self.mode == "boot":
             self._starting(event, said)
@@ -244,6 +340,13 @@ class Face:
     def _rest(self) -> None:
         self.mode, self.heard, self.answer, self.level = "rest", "", "", 0.0
         self.progress, self.seconds = 1.0, 0
+
+
+def in_order(networks) -> list:
+    """The networks as the list shows them: the one the device is on, then
+    by their bars, then by name. By bars and not by strength, which changes
+    a little each time it is measured: the list would never stand still."""
+    return sorted(networks, key=lambda n: (not n["joined"], -n["bars"], n["name"].lower()))
 
 
 def clock(now: time.struct_time) -> str:

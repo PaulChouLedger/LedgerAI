@@ -1,0 +1,172 @@
+// Wi-Fi: the networks there are, and joining one. A page of the face (Face.qml), which the settings open;
+// the face gives it what it shows and passes on what is done on it.
+//
+// It is the list of the networks, the one the device is on first, each with its strength and a lock if it
+// wants a password. A tap on one that wants none joins it. A tap on one that does (`choosing`) puts a
+// keyboard in the list's place, and what is typed is shown as it is typed: the screen is in the user's own
+// room, and a password of twenty signs typed blind on keys this small would be typed many times.
+import QtQuick
+import LiquidGlass
+import AuraKit
+
+Item {
+    id: page
+    width: 1080; height: 1080
+    property Item backdrop                   // what its glass bends: the face's colour
+    property var networks: []                // each its name, its bars (1 to 3), whether it is locked and whether it is joined
+    property string network: ""              // the one the device is on
+    property string address: ""              // the device's address on it
+    property bool looking: false             // the networks are being looked for, and none is known yet
+    property string choosing: ""             // the network whose password is being typed
+    property string joining: ""              // the network that is being joined
+    property string refused: ""              // why the last one was not joined
+    property alias typed: keys.text          // what has been typed of the password
+    signal networkTapped(string name)
+    signal joinTapped(string password)
+    signal backTapped()
+    signal touched()                         // the list was moved or a key typed: the page is in use
+    readonly property bool typing: choosing !== ""
+    readonly property color warm: "#ffb4a8"  // what went wrong is said in this
+    // A password typed for one network is not kept for the next; one that was refused stays, to be put right.
+    onChoosingChanged: { keys.text = ""; keys.signs = false; keys.capital = false }
+    // The list begins at its top each time the page is opened. While it is shown its rows are changed one by
+    // one as the networks are heard again, so it stays where the finger left it.
+    onVisibleChanged: if (visible) list.positionViewAtBeginning()
+    onNetworksChanged: {
+        for (let i = 0; i < networks.length; i++) {
+            if (i < rows.count)
+                rows.set(i, networks[i])
+            else
+                rows.append(networks[i])
+        }
+        if (rows.count > networks.length)
+            rows.remove(networks.length, rows.count - networks.length)
+    }
+    ListModel { id: rows }
+
+    // The list.
+    Item {
+        anchors.fill: parent
+        visible: !page.typing
+        Type {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 196
+            text: "Wi-Fi"; size: 48; weight: 600
+        }
+        Type {
+            objectName: "standing"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 264
+            width: Math.min(implicitWidth, 600); elide: Text.ElideRight
+            text: page.joining !== "" ? "Joining " + page.joining
+                : page.refused !== "" ? page.refused
+                : page.network !== "" ? (page.address !== "" ? "Connected  ·  " + page.address : "Connected")
+                : page.looking ? "Looking for networks"
+                : page.networks.length ? "Not connected" : "No networks found"
+            size: 30; color: page.refused !== "" && page.joining === "" ? page.warm : Qt.rgba(1, 1, 1, 0.6)
+            textFormat: Text.PlainText       // a network's name is what its owner made it: shown as it is, not as markup
+        }
+        GlassSurface {
+            objectName: "networks"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 320
+            width: 720; height: 410; radius: 60
+            backdrop: page.backdrop; dark: true; backdropColor: "black"
+            ListView {
+                id: list
+                objectName: "list"
+                anchors.fill: parent; anchors.topMargin: 13; anchors.bottomMargin: 13
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: rows
+                onMovementStarted: page.touched()
+                delegate: Item {
+                    id: row
+                    required property int index
+                    required property string name
+                    required property int bars
+                    required property bool locked
+                    required property bool joined
+                    objectName: "network " + name
+                    width: list.width; height: 88    // four and a part of the fifth are seen: there are more
+                    opacity: touch.pressed || (page.joining !== "" && page.joining !== name) ? 0.5 : 1
+                    Icon {
+                        x: 40; anchors.verticalCenter: parent.verticalCenter
+                        name: row.bars >= 3 ? "wifi" : row.bars === 2 ? "wifi-high" : "wifi-low"; size: 44
+                    }
+                    Type {
+                        x: 112; anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - x - 112; elide: Text.ElideRight
+                        text: row.name; size: 36; weight: row.joined ? 600 : 500; textFormat: Text.PlainText
+                    }
+                    Icon {
+                        objectName: "mark"
+                        visible: row.joined || row.locked
+                        anchors.right: parent.right; anchors.rightMargin: 44; anchors.verticalCenter: parent.verticalCenter
+                        name: row.joined ? "check" : "lock"; size: row.joined ? 40 : 32
+                        color: row.joined ? "white" : Qt.rgba(1, 1, 1, 0.5)
+                    }
+                    Rectangle {
+                        visible: row.index > 0
+                        x: 112; width: parent.width - x - 44; height: 1; color: Qt.rgba(1, 1, 1, 0.1)
+                    }
+                    TapHandler {
+                        id: touch
+                        gesturePolicy: TapHandler.ReleaseWithinBounds
+                        onTapped: page.networkTapped(row.name)
+                    }
+                }
+            }
+        }
+    }
+
+    // The password of the network that was chosen.
+    Item {
+        anchors.fill: parent
+        visible: page.typing
+        Type {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 146
+            width: Math.min(implicitWidth, 400); elide: Text.ElideRight
+            text: page.choosing; size: 38; weight: 600; textFormat: Text.PlainText
+        }
+        Type {
+            objectName: "asked"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 200
+            text: page.joining !== "" ? "Joining" : page.refused !== "" ? page.refused : "Password"
+            size: 26; color: page.refused !== "" && page.joining === "" ? page.warm : Qt.rgba(1, 1, 1, 0.6)
+        }
+        Rectangle {
+            objectName: "field"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 244
+            width: 560; height: 72; radius: 36
+            color: Qt.rgba(1, 1, 1, 0.1); border.width: 2; border.color: Qt.rgba(1, 1, 1, 0.28)
+            // Of a password too long for the field, its end: what is being typed.
+            Item {
+                anchors.fill: parent; anchors.leftMargin: 32; anchors.rightMargin: 32
+                clip: true
+                Row {
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: Math.min((parent.width - width) / 2, parent.width - width)
+                    spacing: 4
+                    Type { objectName: "password"; text: keys.text; size: 34; weight: 500; textFormat: Text.PlainText }
+                    Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 3; height: 40; radius: 1.5; color: Qt.rgba(1, 1, 1, 0.8) }
+                }
+            }
+        }
+        Keyboard {
+            id: keys
+            objectName: "keys"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 340
+            enabled: page.joining === ""
+            opacity: enabled ? 1 : 0.5
+            enter: "Join"
+            ready: text.length >= 8          // the shortest password a network takes
+            onEntered: page.joinTapped(text)
+            onTextChanged: page.touched()    // a page that is typed on is in use
+        }
+    }
+
+    GlassButton {
+        objectName: "back"
+        anchors.horizontalCenter: parent.horizontalCenter; y: page.typing ? 764 : 770
+        backdrop: page.backdrop; icon: "chevron-left"; size: page.typing ? 104 : 120
+        onTapped: page.backTapped()
+    }
+}

@@ -85,12 +85,14 @@ def main() -> int:
         from speech.listener import Listener
         from speech.speaker import Speaker
         from speech.volume import Volume
+        from device.wifi import Wifi
         from llm.client import LLMClient
 
         llm_client = LLMClient()
         listener = Listener()
         speaker = Speaker()
         Volume()        # the loudspeaker at the level the settings keep
+        Wifi()          # the networks, for the screen's Wi-Fi page
 
         # Wire: transcript → voice command or LLM → speaker
         from dialog.conversation import Conversation

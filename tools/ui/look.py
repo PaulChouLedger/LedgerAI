@@ -4,7 +4,7 @@ it, or show it full screen and say how fast it was drawn.
     look.py SCENE.qml --picture OUT.png [--at SECONDS]   one frame; no window appears
     look.py SCENE.qml --run SECONDS [--picture OUT.png]  full screen for that long, then the numbers
     look.py SCENE.qml --run SECONDS --still              the same with the scene's own movement stopped
-    look.py SCENE.qml --picture OUT.png --set mode=listening    with a property of the scene set
+    look.py SCENE.qml --picture OUT.png --set mode=listening    with a property of the scene set (a list as JSON)
 
 Run it with the environment tools/ui/setup.sh makes:
 
@@ -29,6 +29,7 @@ __GL_YIELD=USLEEP, at the same 60 frames a second. This tool sets it, and so doe
 screen (aura/screen/screen.py).
 """
 import argparse
+import json
 import os
 import resource
 import sys
@@ -50,6 +51,16 @@ def use_the_boards_screen() -> None:
         key = Path(f"/run/user/{os.getuid()}/gdm/Xauthority")
         if key.exists():
             os.environ.setdefault("XAUTHORITY", str(key))
+
+
+def as_the_scene_has_it(has, value: str):
+    """What --set gives a property that holds `has` now: a number for a number, true or false for a
+    switch, and for a list (it is written as JSON: --set 'networks=[{"name": "Alder Home"}]') a list."""
+    if isinstance(has, bool):
+        return value == "true"
+    if isinstance(has, (int, float, str)):
+        return type(has)(value)
+    return json.loads(value)
 
 
 def main() -> int:
@@ -93,7 +104,11 @@ def main() -> int:
         if root.property(name) is None:
             print(f"look: the scene has no property {name!r}", file=sys.stderr)
             return 1
-        root.setProperty(name, type(root.property(name))(value) if not isinstance(root.property(name), bool) else value == "true")
+        try:
+            root.setProperty(name, as_the_scene_has_it(root.property(name), value))
+        except ValueError:
+            print(f"look: {name} cannot be {value!r} in this scene (a number is a number, a list is JSON)", file=sys.stderr)
+            return 1
 
     def mean_difference(a_image, b_image, x, y, w, h) -> float:
         total, n = 0, 0

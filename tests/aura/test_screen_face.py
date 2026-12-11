@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
 from screen import face as face_module      # noqa: E402
-from screen.face import BOOT_MARKS, BOOT_USUALLY_S, PAGE_STAYS_S, Face, clock, day    # noqa: E402
+from screen.face import BOOT_MARKS, BOOT_USUALLY_S, PAGE_STAYS_S, WIFI_LOOKS_EVERY_S, Face, clock, day    # noqa: E402
 
 QUESTION = "Who is the plumber?"
 
@@ -85,6 +85,26 @@ class Told:
     def page(self):
         return self.face.shows()["page"]
 
+    def hears(self, *networks, address=""):
+        """The app says which networks there are: each (name, strength, wants a password, the device is on it)."""
+        return self.on("wifi.networks", address=address, networks=[
+            {"name": name, "signal": signal, "locked": locked, "joined": joined} for name, signal, locked, joined in networks])
+
+    def on_the_wifi_page(self):
+        """The Wi-Fi page open, with the networks of the street said; what the face asked for so far is put aside."""
+        self.opens().opens("wifi").hears(*STREET)
+        self.face.asks()
+        return self
+
+    @property
+    def wifi(self):
+        shown = self.face.shows()
+        return {name: shown[name] for name in ("page", "choosing", "joining", "refused")}
+
+    @property
+    def names(self):
+        return [network["name"] for network in self.face.shows()["networks"]]
+
 
 @pytest.fixture
 def told():
@@ -96,15 +116,21 @@ def starting():
     return Told(started=False)
 
 
+NO_WIFI = {"networks": [], "network": "", "address": "", "looking": False, "choosing": "", "joining": "", "refused": ""}
 AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": "",
-           "seconds": 0, "page": "", "volume": 75}
+           "seconds": 0, "page": "", "volume": 75, **NO_WIFI}
+# The settings, opened before the app has said which networks there are.
+SETTINGS = {**AT_REST, "page": "settings", "looking": True}
+STREET = (("Alder Home", 82, True, False), ("AlderGuest", 71, False, False), ("Number 9", 38, True, False))
+LOOK = ("wifi.look", {})
+ON_THE_LIST = {"page": "wifi", "choosing": "", "joining": "", "refused": ""}
 
 
 # --- While she starts -------------------------------------------------------------------
 
 def test_at_first_she_is_starting_and_the_ring_is_empty(starting):
     assert starting.face.shows() == {"mode": "boot", "heard": "", "answer": "", "level": 0.0, "muted": False,
-                                     "progress": 0.0, "status": "Starting", "seconds": 0, "page": "", "volume": 75}
+                                     "progress": 0.0, "status": "Starting", "seconds": 0, "page": "", "volume": 75, **NO_WIFI}
 
 
 def test_the_ring_runs_at_the_pace_of_a_usual_start_and_waits_short_of_what_is_not_loaded(starting):
@@ -430,7 +456,7 @@ def test_while_she_starts_she_is_neither_put_to_sleep_nor_shut_down(starting):
 # --- The settings ----------------------------------------------------------------------
 
 def test_the_settings_open_over_the_face_and_close_when_the_user_goes_back(told):
-    assert told.opens().face.shows() == {**AT_REST, "page": "settings"}
+    assert told.opens().face.shows() == SETTINGS
     told.face.back()
     assert told.face.shows() == AT_REST
 
@@ -481,7 +507,7 @@ def test_a_page_opened_while_she_answers_stays_and_the_answer_goes_on_underneath
     assert told.on("tts.sentence", text="His number is 555 0177.").on("tts.amplitude", level=0.4).page == "settings"
     assert told.shows == ("speaking", QUESTION, "His number is 555 0177.") and told.face.shows()["level"] == 0.4
     assert told.on("llm.finished").on("tts.finished").listener("waiting").page == "settings"
-    assert told.wait(8).face.shows() == {**AT_REST, "page": "settings"}, "the conversation has left the face under it"
+    assert told.wait(8).face.shows() == SETTINGS, "the conversation has left the face under it"
 
 
 def test_the_listener_going_back_to_waiting_does_not_close_the_page(told):
@@ -497,7 +523,7 @@ def test_what_she_says_unasked_does_not_close_the_page(told):
 def test_muted_the_listener_does_not_close_the_page(told):
     """Muted, nothing the listener says is shown, so nothing takes the page's place."""
     told.on("mute.toggled", muted=True).opens().wake_phrase()
-    assert told.face.shows() == {**AT_REST, "muted": True, "page": "settings"}
+    assert told.face.shows() == {**SETTINGS, "muted": True}
 
 
 def test_going_to_sleep_closes_the_page(told):
@@ -526,6 +552,217 @@ def test_no_page_opens_while_there_are_no_controls_on_the_face(meanwhile):
         told.on("shutdown.execute")
     assert told.opens().page == ""
     assert told.wait(1).page == ""
+
+
+# --- The Wi-Fi page --------------------------------------------------------------------
+
+def test_the_settings_ask_which_networks_there_are_and_say_which_one_the_device_is_on(told):
+    assert told.opens().face.asks() == [LOOK] and told.face.asks() == [], "asked once"
+    shown = told.hears(("Alder Home", 82, True, True), ("AlderGuest", 71, False, False), address="192.168.1.20").face.shows()
+    assert (shown["network"], shown["address"], shown["looking"]) == ("Alder Home", "192.168.1.20", False)
+    assert told.hears(*STREET).face.shows()["network"] == "", "on none"
+
+
+def test_the_wifi_page_lists_the_networks_the_one_it_is_on_first_then_by_their_bars(told):
+    told.opens().opens("wifi")
+    assert (told.page, told.face.shows()["looking"]) == ("wifi", True)
+    told.hears(("weak", 20, True, False), ("Zebra", 90, True, False), ("apple", 70, False, False), ("middling", 50, True, False),
+               ("Home", 34, True, True), ("edge", 33, True, False), ("top", 67, True, False))
+    assert told.face.shows()["networks"] == [
+        {"name": "Home", "bars": 2, "locked": True, "joined": True},
+        {"name": "apple", "bars": 3, "locked": False, "joined": False},
+        {"name": "top", "bars": 3, "locked": True, "joined": False},
+        {"name": "Zebra", "bars": 3, "locked": True, "joined": False},
+        {"name": "middling", "bars": 2, "locked": True, "joined": False},
+        {"name": "edge", "bars": 1, "locked": True, "joined": False},
+        {"name": "weak", "bars": 1, "locked": True, "joined": False}]
+
+
+def test_the_list_stands_still_while_the_strengths_change_a_little(told):
+    """Each time the networks are heard their strengths differ by a few points. A list that changed its
+    order with them would move under the finger."""
+    before = told.on_the_wifi_page().face.shows()["networks"]
+    told.hears(("AlderGuest", 79, False, False), ("Alder Home", 74, True, False), ("Number 9", 45, True, False))
+    assert told.face.shows()["networks"] == before
+
+
+def test_while_the_list_is_shown_the_networks_are_asked_for_again_every_ten_seconds(told):
+    told.opens().opens("wifi")
+    assert told.face.asks() == [LOOK, LOOK], "by the settings, and by the page"
+    assert told.wait(WIFI_LOOKS_EVERY_S - 0.5).face.asks() == []
+    assert told.wait(0.5).face.asks() == [LOOK]
+    told.face.touched()
+    assert told.wait(WIFI_LOOKS_EVERY_S).face.asks() == [LOOK] and WIFI_LOOKS_EVERY_S == 10
+    told.face.back()
+    told.face.asks()
+    assert told.wait(WIFI_LOOKS_EVERY_S).face.asks() == [], "the settings ask when they open, and not again"
+
+
+def test_looking_is_said_only_while_no_network_is_known(told):
+    told.on_the_wifi_page()
+    assert told.wait(WIFI_LOOKS_EVERY_S).face.shows()["looking"] is False
+    told.hears()
+    assert told.wait(WIFI_LOOKS_EVERY_S).face.shows()["looking"] is True
+    assert told.hears().face.shows()["looking"] is False, "there are none"
+
+
+def test_a_network_that_wants_a_password_is_asked_for_it(told):
+    told.on_the_wifi_page().face.choose("Alder Home")
+    assert told.wifi == {**ON_THE_LIST, "choosing": "Alder Home"} and told.face.asks() == []
+    told.face.join("plum-tree-42")
+    assert told.face.asks() == [("wifi.join", {"name": "Alder Home", "password": "plum-tree-42"})]
+    assert told.wifi == {**ON_THE_LIST, "choosing": "Alder Home", "joining": "Alder Home"}, "at once, before the app says so"
+
+
+def test_once_joined_the_list_is_back_with_that_network_first(told):
+    told.on_the_wifi_page().face.choose("Number 9")
+    told.face.join("plum-tree-42")
+    told.on("wifi.joined", name="Number 9")
+    assert told.wifi == ON_THE_LIST
+    assert told.names == ["Number 9", "Alder Home", "AlderGuest"] and told.face.shows()["network"] == "Number 9"
+    told.hears(("Number 9", 38, True, True), *STREET[:2], address="192.168.1.20")
+    assert told.names == ["Number 9", "Alder Home", "AlderGuest"] and told.face.shows()["address"] == "192.168.1.20"
+
+
+def test_joining_another_network_the_device_is_no_longer_said_to_be_on_the_one_before(told):
+    told.on_the_wifi_page().hears(("Alder Home", 82, True, True), *STREET[1:], address="192.168.1.20")
+    told.face.choose("AlderGuest")
+    told.on("wifi.joined", name="AlderGuest")
+    shown = told.face.shows()
+    assert [(n["name"], n["joined"]) for n in shown["networks"]] == [("AlderGuest", True), ("Alder Home", False), ("Number 9", False)]
+    assert shown["address"] == "", "the old address is not the new network's"
+
+
+def test_a_password_that_is_refused_can_be_typed_again(told):
+    told.on_the_wifi_page().face.choose("Alder Home")
+    told.face.join("plum-tree-24")
+    told.on("wifi.refused", name="Alder Home", why="The password was not accepted.")
+    assert told.wifi == {**ON_THE_LIST, "choosing": "Alder Home", "refused": "The password was not accepted."}
+    told.face.asks()
+    told.face.join("plum-tree-42")
+    assert told.face.asks() == [("wifi.join", {"name": "Alder Home", "password": "plum-tree-42"})]
+    assert told.wifi == {**ON_THE_LIST, "choosing": "Alder Home", "joining": "Alder Home"}, "what was wrong before is no longer said"
+
+
+def test_a_network_without_a_password_is_joined_when_it_is_tapped(told):
+    told.on_the_wifi_page().face.choose("AlderGuest")
+    assert told.face.asks() == [("wifi.join", {"name": "AlderGuest", "password": ""})]
+    assert told.wifi == {**ON_THE_LIST, "joining": "AlderGuest"}
+    told.on("wifi.refused", name="AlderGuest", why="It could not be joined.")
+    assert told.wifi == {**ON_THE_LIST, "refused": "It could not be joined."}
+    told.face.choose("Alder Home")
+    assert told.wifi == {**ON_THE_LIST, "choosing": "Alder Home"}, "and what was refused is no longer said"
+
+
+@pytest.mark.parametrize("tapped", ["a network that is not in the list", "the one the device is on", "another while one is being joined",
+                                    "one while the page is not open"])
+def test_a_tap_that_chooses_nothing(told, tapped):
+    told.on_the_wifi_page().hears(("Alder Home", 82, True, True), *STREET[1:])
+    if tapped == "another while one is being joined":
+        told.face.choose("AlderGuest")
+        told.face.asks()
+    elif tapped == "one while the page is not open":
+        told.face.back()
+        told.face.asks()
+    before = told.wifi
+    told.face.choose({"a network that is not in the list": "Nowhere", "the one the device is on": "Alder Home"}.get(tapped, "Number 9"))
+    assert told.wifi == before and told.face.asks() == []
+
+
+@pytest.mark.parametrize("when", ["no network was chosen", "nothing was typed", "it is being joined already", "the page is not open"])
+def test_a_password_is_not_sent(told, when):
+    told.on_the_wifi_page()
+    if when != "no network was chosen":
+        told.face.choose("Alder Home")
+    if when == "it is being joined already":
+        told.face.join("plum-tree-42")
+    elif when == "the page is not open":
+        told.on("sleep.begin").on("sleep.wake")
+    told.face.asks()
+    told.face.join("" if when == "nothing was typed" else "plum-tree-42")
+    assert told.face.asks() == []
+
+
+def test_back_goes_from_the_password_to_the_list_from_the_list_to_the_settings_and_from_them_to_the_face(told):
+    told.on_the_wifi_page().face.choose("Alder Home")
+    told.on("wifi.refused", name="Alder Home", why="The password was not accepted.")
+    told.face.back()
+    assert told.wifi == ON_THE_LIST and told.face.asks() == [LOOK], "and the list is brought up to date"
+    told.face.back()
+    assert told.page == "settings" and told.face.asks() == [LOOK]
+    told.face.back()
+    assert told.page == "" and told.face.asks() == []
+
+
+def test_the_page_can_be_left_while_a_network_is_being_joined_and_the_settings_say_when_it_is(told):
+    told.on_the_wifi_page().face.choose("Alder Home")
+    told.face.join("plum-tree-42")
+    told.face.back()
+    assert told.wifi == {**ON_THE_LIST, "joining": "Alder Home"}, "the list says it is being joined"
+    told.face.back()
+    assert told.page == "settings" and told.face.shows()["network"] == ""
+    assert told.on("wifi.joined", name="Alder Home").face.shows()["network"] == "Alder Home"
+    assert told.wifi == {**ON_THE_LIST, "page": "settings"}
+
+
+def test_while_no_list_is_shown_the_networks_are_not_asked_for(told):
+    """While a password is typed, and while a network is joined: the app looks itself when that is over."""
+    told.on_the_wifi_page().face.choose("Alder Home")
+    assert told.wait(WIFI_LOOKS_EVERY_S).face.asks() == []
+    told.face.back()
+    told.face.choose("AlderGuest")
+    told.face.asks()
+    assert told.wait(WIFI_LOOKS_EVERY_S).face.asks() == []
+    told.on("wifi.joined", name="AlderGuest")
+    assert told.wait(WIFI_LOOKS_EVERY_S).face.asks() == [LOOK]
+
+
+def test_the_wake_phrase_does_not_take_a_password_that_is_being_typed(told):
+    told.on_the_wifi_page().face.choose("Alder Home")
+    told.question().says("The plumber is Dev Okafor.").on("llm.finished").on("tts.finished")
+    assert told.wifi == {**ON_THE_LIST, "choosing": "Alder Home"} and told.shows[0] == "after"
+    told.face.back()
+    assert told.wake_phrase().page == "", "but it takes the list"
+
+
+def test_the_wifi_page_stays_while_a_network_is_being_joined_and_for_its_time_after(told):
+    told.on_the_wifi_page().face.choose("AlderGuest")
+    assert told.wait(PAGE_STAYS_S + 20).page == "wifi", "NetworkManager may take longer than a page stays"
+    told.on("wifi.refused", name="AlderGuest", why="It could not be joined.")
+    assert told.wait(PAGE_STAYS_S - 1).wifi == {**ON_THE_LIST, "refused": "It could not be joined."}, "long enough to be read"
+    assert told.wait(1).page == ""
+    told.on_the_wifi_page().face.choose("AlderGuest")
+    told.wait(PAGE_STAYS_S + 20).on("wifi.joined", name="AlderGuest")
+    assert told.wait(PAGE_STAYS_S - 1).page == "wifi", "and long enough to see that it joined"
+    assert told.wait(1).page == ""
+
+
+def test_what_was_refused_is_not_said_again_when_the_page_is_opened_again(told):
+    told.on_the_wifi_page().face.choose("AlderGuest")
+    told.on("wifi.refused", name="AlderGuest", why="It could not be joined.").face.back()
+    assert told.wifi == {**ON_THE_LIST, "page": "settings"}
+    assert told.opens("wifi").wifi == ON_THE_LIST
+
+
+@pytest.mark.parametrize("closed_by", ["sleep", "a shutdown", "nobody touching it"])
+def test_a_page_that_closes_takes_the_password_view_with_it(told, closed_by):
+    told.on_the_wifi_page().face.choose("Alder Home")
+    told.on("wifi.refused", name="Alder Home", why="The password was not accepted.")
+    if closed_by == "sleep":
+        told.on("sleep.begin").on("sleep.wake")
+    elif closed_by == "a shutdown":
+        counted(told, 10).on("shutdown.called_off")
+    else:
+        told.wait(PAGE_STAYS_S)
+    assert told.wifi == {**ON_THE_LIST, "page": ""}
+    assert told.opens().opens("wifi").wifi == ON_THE_LIST, "opened again it is the list"
+
+
+def test_what_the_app_says_of_the_wifi_while_no_page_is_open_is_kept_for_the_settings(told):
+    told.hears(("Alder Home", 82, True, True), address="192.168.1.20")
+    assert told.face.shows() == {**AT_REST, "networks": [{"name": "Alder Home", "bars": 3, "locked": True, "joined": True}],
+                                 "network": "Alder Home", "address": "192.168.1.20"}
+    assert told.opens().face.shows()["looking"] is False, "there is one to show meanwhile"
 
 
 def test_the_face_is_told_every_event_it_has_a_rule_for():

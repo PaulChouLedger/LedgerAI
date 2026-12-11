@@ -3,8 +3,8 @@
 // conversation: what the user said on the right, what Aura says on the left. While she starts it is her
 // name, and the ring as far round as she has come; when it closes, the name gives way to the clock. Told to
 // shut down, it is the seconds that are left, and the ring goes as they go. Asleep, and when the seconds are
-// over, it is dark. The settings control opens the settings in place of the clock and the conversation; the
-// ring stays, and goes on saying what she is doing.
+// over, it is dark. The settings control opens the settings in place of the clock and the conversation, and
+// they open the Wi-Fi page; the ring stays, and goes on saying what she is doing.
 //
 // It draws what it is told and decides nothing: screen/face.py works out `mode`, `heard` and `answer` from
 // what the app does, and screen/screen.py sets them here and hears the taps. So it can be drawn in any state
@@ -37,16 +37,29 @@ Item {
     property real progress: 1                // how far round the ring is while she starts or shuts down, 0 to 1
     property string status: ""               // while she starts: what she is doing, in a few words
     property int seconds: 0                  // while she shuts down: the seconds that are left
-    property string page: ""                 // the page that is open over the face: "settings", or none
+    property string page: ""                 // the page that is open over the face: "settings", "wifi", or none
     property int volume: 0                   // how loud the loudspeaker is set, 0 to 100, for the settings
+    // For the Wi-Fi page, and the settings' row that opens it (WifiPage.qml says what each is).
+    property var networks: []
+    property string network: ""
+    property string address: ""
+    property bool looking: false
+    property string choosing: ""
+    property string joining: ""
+    property string refused: ""
+    property alias typed: wifi.typed         // what has been typed of a password; the page's own
     property string clock: "9:41"
     property string day: "Thursday 10 December"
     signal filesTapped()
     signal muteTapped()
     signal settingsTapped()
-    signal backTapped()                      // on a page: back to the face
+    signal backTapped()                      // on a page: back to where it was opened from
     signal volumeMoved(int level)            // on the settings
+    signal wifiTapped()
     signal shutDownTapped()
+    signal networkTapped(string name)        // on the Wi-Fi page: a network in the list
+    signal joinTapped(string password)       // and the password typed for the one that was chosen
+    signal touched()                         // a page was touched in a way that is no tap: it stays open
     signal tapped()                          // anywhere on the face; asleep it wakes her, and while she shuts
                                              // down it calls that off (screen.py)
 
@@ -257,10 +270,22 @@ Item {
     // A page comes in as the face goes, and is gone at once when it is closed: what is not seen is not tapped.
     SettingsPage {
         visible: opacity > 0.01; opacity: face.page === "settings" ? face.paging : 0
-        backdrop: backdrop; volume: face.volume
+        backdrop: backdrop; volume: face.volume; network: face.network; looking: face.looking
         onVolumeMoved: (level) => face.volumeMoved(level)
+        onWifiTapped: face.wifiTapped()
         onShutDownTapped: face.shutDownTapped()
         onBackTapped: face.backTapped()
+    }
+    WifiPage {
+        id: wifi
+        visible: opacity > 0.01; opacity: face.page === "wifi" ? face.paging : 0
+        backdrop: backdrop
+        networks: face.networks; network: face.network; address: face.address; looking: face.looking
+        choosing: face.choosing; joining: face.joining; refused: face.refused
+        onNetworkTapped: (name) => face.networkTapped(name)
+        onJoinTapped: (password) => face.joinTapped(password)
+        onBackTapped: face.backTapped()
+        onTouched: face.touched()
     }
     // Asleep, and when she has shut down: dark.
     Rectangle { anchors.fill: parent; color: "black"; visible: opacity > 0; opacity: face.darkness }
