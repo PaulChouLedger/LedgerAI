@@ -89,7 +89,7 @@ def take_kept(leaving: Path, staying: Path) -> None:
             shutil.move(str(source), str(dest))
 
 
-def install(pack: Path, root: Path, checksum: str) -> None:
+def install(pack: Path, root: Path, checksum: str, commit: str = "") -> None:
     """Put the pack in `root`'s place. `root` is renamed beside it, so it can be put back.
     Raises when the checksum does not match: `root` is left as it was."""
     if digest_of(pack) != checksum:
@@ -103,6 +103,8 @@ def install(pack: Path, root: Path, checksum: str) -> None:
     with tarfile.open(pack) as archive:
         archive.extractall(nxt, members=_safe_members(archive))
     (nxt / PENDING).write_text(checksum + "\n")
+    if commit:
+        (nxt / ".deploy_stamp").write_text(f"commit: {commit}\n")
     if previous.exists():
         shutil.rmtree(previous)
     root.rename(previous)
@@ -178,7 +180,7 @@ class Updater:
                 pack_url, checksum = str(offered["url"]), str(offered["sha256"])
                 dest = self._root.parent / f"{self._root.name}.pack"
                 dest.write_bytes(self._fetch(pack_url, raw=True))
-                install(dest, self._root, checksum)
+                install(dest, self._root, checksum, commit=str(offered["commit"]))
             except (OSError, urllib.error.URLError, ValueError, KeyError, tarfile.TarError, TypeError):
                 print("[update] The pack was not put in place")
                 bus.emit("update.failed")

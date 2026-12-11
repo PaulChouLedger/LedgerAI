@@ -53,8 +53,9 @@ def test_a_pack_that_matches_takes_the_trees_place_and_keeps_what_the_pack_does_
     (root / "data").mkdir()
     (root / "data" / "note").write_text("kept")
     pack, checksum = _pack(tmp_path, "pack.tar", "new")
-    install(pack, root, checksum)
+    install(pack, root, checksum, commit="newcommit")
     assert (root / "aura" / "marker.txt").read_text() == "new"
+    assert (root / ".deploy_stamp").read_text() == "commit: newcommit\n"
     assert (root / ".env").read_text().startswith("TELEGRAM_BOT_TOKEN=")
     assert (root / "data" / "note").read_text() == "kept"
     assert (root / ".update_pending").is_file()
