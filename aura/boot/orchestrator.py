@@ -145,7 +145,14 @@ class BootOrchestrator:
     # ------------------------------------------------------------------
 
     def _on_skip(self, **_kw) -> None:
-        """User tapped screen → skip enrollment, wait only for services."""
+        """User tapped screen → skip enrollment, wait only for services.
+
+        With the enrollment conversation off there is nothing to skip, and
+        the tap is ignored. It used to end the wait for the models as well,
+        so the watch face came up before the LLM could answer.
+        """
+        if not VOICE_ENROLLMENT_ENABLED:
+            return
         print("[boot] Skip requested")
         self._skip.set()
 

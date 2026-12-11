@@ -340,6 +340,13 @@ class AuraWindow(QWidget):
 
     def _request_active(self, duration: float = 1.0):
         """Request high frame rate for *duration* seconds."""
+        if self._boot_mode and not self._boot_transitioning:
+            # The boot screen keeps its own rate (BOOT_FRAME_MS). A tap on it
+            # used to switch to 60 frames a second, and nothing switched back
+            # before the boot ended: on the Orin Nano the screen was then
+            # drawn 13 times a second and the models took three times as long
+            # to load (the document search 37 s instead of 13).
+            return
         self._active_until = time.perf_counter() + duration
         if self._timer.interval() != self._FPS_ACTIVE:
             self._timer.setInterval(self._FPS_ACTIVE)

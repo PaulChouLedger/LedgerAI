@@ -204,6 +204,25 @@ def test_with_it_off_the_boot_screen_stays_until_the_llm_has_loaded(boot):
     assert off.completed(5.0)
 
 
+def test_with_it_off_a_tap_on_the_boot_screen_does_not_end_it_before_the_llm_has_loaded(boot):
+    """On the board a tap during the boot brought the watch face up 40 s
+    before the LLM had loaded."""
+    off = boot(enabled=False)
+    off.llm.may_load.clear()
+    assert not off.run(wait=0.3)
+    off.module.bus.emit("boot.skip")
+    assert not off.completed(0.5), "listening before the LLM can answer"
+    off.llm.may_load.set()
+    assert off.completed(5.0)
+
+
+def test_with_it_on_a_tap_on_the_boot_screen_skips_the_conversation(boot):
+    on = boot(enabled=True, profiles=False)
+    on.module.bus.emit("boot.skip")
+    assert on.run()
+    assert on.conversations == []
+
+
 def test_with_it_off_an_llm_that_never_loads_holds_the_boot_only_for_the_timeout(boot, monkeypatch):
     off = boot(enabled=False)
     monkeypatch.setattr(off.module, "BOOT_SERVICE_TIMEOUT_S", 0.3)
