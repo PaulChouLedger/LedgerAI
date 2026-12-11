@@ -37,7 +37,7 @@ Item {
     property real progress: 1                // how far round the ring is while she starts or shuts down, 0 to 1
     property string status: ""               // while she starts: what she is doing, in a few words
     property int seconds: 0                  // while she shuts down: the seconds that are left
-    property string page: ""                 // the page that is open over the face: "settings", "wifi", or none
+    property string page: ""                 // the page that is open over the face: "settings", "wifi", "files", "report", or none
     property int volume: 0                   // how loud the loudspeaker is set, 0 to 100, for the settings
     // For the Wi-Fi page, and the settings' row that opens it (WifiPage.qml says what each is).
     property var networks: []
@@ -50,6 +50,13 @@ Item {
     property string joining: ""
     property string refused: ""
     property alias typed: wifi.typed         // what has been typed of a password; the page's own
+    // For the files page (FilesPage.qml says what each is).
+    property string link: ""
+    property string password: ""
+    property var documents: []
+    // For the report page (ReportPage.qml says what each is).
+    property string report: ""
+    property string words: ""
     property string clock: "9:41"
     property string day: "Thursday 10 December"
     signal filesTapped()
@@ -58,6 +65,9 @@ Item {
     signal backTapped()                      // on a page: back to where it was opened from
     signal volumeMoved(int level)            // on the settings
     signal wifiTapped()
+    signal reportTapped()
+    signal sendTapped()
+    signal againTapped()
     signal shutDownTapped()
     signal networkTapped(string name)        // on the Wi-Fi page: a network in the list
     signal joinTapped(string password)       // and the password typed for the one that was chosen
@@ -277,7 +287,15 @@ Item {
         backdrop: backdrop; volume: face.volume; network: face.network; looking: face.looking; radio: face.radio
         onVolumeMoved: (level) => face.volumeMoved(level)
         onWifiTapped: face.wifiTapped()
+        onReportTapped: face.reportTapped()
         onShutDownTapped: face.shutDownTapped()
+        onBackTapped: face.backTapped()
+    }
+    ReportPage {
+        visible: opacity > 0.01; opacity: face.page === "report" ? face.paging : 0
+        backdrop: backdrop; phase: face.report; words: face.words; muted: face.muted
+        onSendTapped: face.sendTapped()
+        onAgainTapped: face.againTapped()
         onBackTapped: face.backTapped()
     }
     WifiPage {
@@ -290,6 +308,12 @@ Item {
         onJoinTapped: (password) => face.joinTapped(password)
         onForgetTapped: face.forgetTapped()
         onSwitchTapped: (on) => face.switchTapped(on)
+        onBackTapped: face.backTapped()
+        onTouched: face.touched()
+    }
+    FilesPage {
+        visible: opacity > 0.01; opacity: face.page === "files" ? face.paging : 0
+        backdrop: backdrop; link: face.link; password: face.password; documents: face.documents
         onBackTapped: face.backTapped()
         onTouched: face.touched()
     }

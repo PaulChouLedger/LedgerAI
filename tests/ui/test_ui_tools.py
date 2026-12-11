@@ -148,7 +148,7 @@ def drawn(tmp_path, **shows):
 
 QUESTION, ANSWER = "Who is the plumber?", "The plumber is Dev Okafor, and you can reach him at 555 0177."
 CONTROLS = {"files", "mute", "settings"}
-SETTINGS = {"volume", "wifi", "shutdown", "back"}       # the glass of the settings page
+SETTINGS = {"volume", "wifi", "report", "shutdown", "back"}       # the glass of the settings page
 WIFI = {"networks", "back"}                             # and of the Wi-Fi page; the keyboard has none
 # A list is given to look.py as JSON.
 NETWORKS = json.dumps([{"name": "Alder Home", "bars": 3, "locked": True, "joined": True},
@@ -156,6 +156,9 @@ NETWORKS = json.dumps([{"name": "Alder Home", "bars": 3, "locked": True, "joined
                        {"name": "Number 9", "bars": 2, "locked": True, "joined": False},
                        {"name": "The Old Bakery Upstairs Flat Wireless Network", "bars": 1, "locked": True, "joined": False},
                        {"name": "Printer-5F", "bars": 1, "locked": False, "joined": False}])
+DOCUMENTS = json.dumps([{"name": "car_insurance.pdf", "state": "ready", "says": "Ready to be asked about"},
+                        {"name": "jury_summons.pdf", "state": "reading", "says": "Being read"},
+                        {"name": "holiday_photos.pdf", "state": "refused", "says": "Cannot be used: there is no text in it"}])
 ON_A_NETWORK = {"page": "wifi", "networks": NETWORKS, "network": "Alder Home", "address": "192.168.1.20"}
 # Every state of the face, and the glass that is on it then.
 STATES = {
@@ -178,12 +181,21 @@ STATES = {
     "the settings": ({"page": "settings", "volume": 75}, SETTINGS),
     "the settings while she speaks": ({"page": "settings", "volume": 40, "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, SETTINGS),
     "the settings with the microphone muted": ({"page": "settings", "volume": 100, "muted": "true"}, SETTINGS),
+    "a report, listening": ({"page": "report", "report": "listening"}, {"back"}),
+    "a report being sent": ({"page": "report", "report": "sending"}, {"back"}),
+    "a report, the words read back": ({"page": "report", "report": "ready", "words": "She stopped halfway through the answer."}, {"send", "again", "back"}),
+    "a report nothing was heard for": ({"page": "report", "report": "missed"}, {"again", "back"}),
+    "a report that was sent": ({"page": "report", "report": "sent"}, {"again", "back"}),
+    "a report kept until the network is back": ({"page": "report", "report": "saved"}, {"again", "back"}),
     "the Wi-Fi page": (ON_A_NETWORK, WIFI),
     "the Wi-Fi page before a network is known": ({"page": "wifi", "looking": "true"}, WIFI),
     "the Wi-Fi page while she speaks": ({**ON_A_NETWORK, "joining": "AlderGuest", "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, WIFI),
     "the Wi-Fi page with the Wi-Fi switched off": ({"page": "wifi", "radio": "false"}, {"back"}),
     "the network the device is on, alone": ({**ON_A_NETWORK, "about": "Alder Home"}, {"forget", "back"}),
     "a password being typed": ({**ON_A_NETWORK, "choosing": "Number 9", "typed": "plum-tree"}, {"back"}),
+    "the files page": ({"page": "files", "link": "https://192.168.1.20:8080", "password": "kd4f-9wqm-t7xc-h2pn", "documents": DOCUMENTS},
+                       {"documents", "back"}),
+    "the files page on no network, with no documents": ({"page": "files"}, {"documents", "back"}),
     "a password that was refused": ({**ON_A_NETWORK, "choosing": "Number 9", "typed": "plum-tree-24", "refused": "The password was not accepted."}, {"back"}),
     # There is no page while she starts or shuts down, whatever the face is told (asleep it is dark: below).
     "starting, told to show a page": ({"mode": "boot", "progress": 0.3, "page": "settings"}, set()),
@@ -395,7 +407,8 @@ def test_the_wifi_page_shows_what_it_is_told(tmp_path):
 
 @needs_the_environment
 @pytest.mark.parametrize("where", ["a network's name in the list", "the name over the password", "what was typed",
-                                   "the network shown alone", "the settings' row"])
+                                   "the network shown alone", "a document's name", "what is said of a document",
+                                   "the upload password", "the settings' row"])
 def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_path, where):
     """A network's name is what its owner made it, and a password may have any sign in it. Read as markup,
     "<span>plum-tree</span>" would be drawn as "plum-tree"."""
@@ -405,6 +418,9 @@ def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_pat
                            "the name over the password": {"page": "wifi", "networks": networks, "choosing": word},
                            "what was typed": {"page": "wifi", "networks": networks, "choosing": "x", "typed": word},
                            "the network shown alone": {"page": "wifi", "networks": networks, "about": word},
+                           "a document's name": {"page": "files", "documents": json.dumps([{"name": word, "state": "ready", "says": "Ready"}])},
+                           "what is said of a document": {"page": "files", "documents": json.dumps([{"name": "x", "state": "refused", "says": word}])},
+                           "the upload password": {"page": "files", "link": "https://192.168.1.20:8080", "password": word},
                            "the settings' row": {"page": "settings", "network": word}}[where])
         return kept(tmp_path, name)
     assert differ(picture("plain", "plum-tree"), picture("marked", "<span>plum-tree</span>")) > 60

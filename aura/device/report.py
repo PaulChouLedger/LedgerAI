@@ -1,0 +1,205 @@
+"""A report of something wrong, spoken on the device and sent to Telegram.
+
+The settings open a page, the user says what happened, and sees the words.
+Send delivers them, with a short log, to one chat. The token is the bot's,
+read from the puck's .env (the file the boot used to read, and the one
+deploy leaves in place). The puck only sends. It does not poll, so it does
+not take the bot's connection away from wherever that bot is already running.
+
+    listens: "report.send"   text     the words, as the user left them
+    emits:   "report.sent"            the chat has them
+             "report.saved"           it could not be sent; it is on disk,
+                                      and the next one that can be sent takes it
+
+A report that cannot be sent is kept in data/reports/ until one can. What
+was said in the house (the lines the diagnostic log marks HEARD and SAID,
+and the transcripts the listener prints) is not in the log that is sent.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+from core.bus import bus
+from core.config import DATA_DIR, WORKSPACE_ROOT
+
+# The chat the boot diagnostic on puck-native sent to.
+CHAT_ID = "5460850697"
+ENV_FILE = WORKSPACE_ROOT / ".env"
+QUEUE = DATA_DIR / "reports"
+TOKEN_NAME = "TELEGRAM_BOT_TOKEN"
+PLACEHOLDER = "your_telegram_bot_token"
+LOG_LINES = 200
+# Lines that are what someone said, or what Aura said back.
+_NOT_IN_THE_LOG = ("HEARD:", "SAID", "[mic]", "Ignoring transcript", "Woken by:")
+
+
+def token_in(path: Path) -> str:
+    """The bot token written in `path`, or "" when the line is missing or
+    still the placeholder. The value is never printed."""
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        line = line.strip()
+        if line.startswith(TOKEN_NAME + "="):
+            value = line.split("=", 1)[1].strip().strip('"').strip("'")
+            if value and value != PLACEHOLDER:
+                return value
+    return ""
+
+
+def without_what_was_said(log: str) -> str:
+    """`log` with the lines that quote anyone, and only the last stretch of what remains."""
+    kept = [line for line in log.splitlines() if not any(mark in line for mark in _NOT_IN_THE_LOG)]
+    return "\n".join(kept[-LOG_LINES:])
+
+
+def recent_log() -> str:
+    """The app's recent log from the board's journal, or "" when there is none."""
+    try:
+        out = subprocess.run(
+            ["journalctl", "-u", "aura4.service", "-n", str(LOG_LINES), "--no-pager", "-o", "cat"],
+            capture_output=True, text=True, timeout=8,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if out.returncode != 0:
+        return ""
+    return without_what_was_said(out.stdout)
+
+
+def _message(hostname: str, text: str, stamp: str, attached: bool) -> str:
+    lines = [f"Report from {hostname}"]
+    if stamp:
+        lines.append(stamp.splitlines()[0][:200])
+    lines += ["", text.strip()[:3500], "", "The recent log is attached." if attached else "The recent log could not be read."]
+    return "\n".join(lines)[:4096]
+
+
+def _post(url: str, fields: dict, filename: str = "", file_bytes: bytes = b"") -> dict:
+    """POST `fields` to the Bot API. With `filename`, the body is a file upload."""
+    if filename:
+        boundary = uuid.uuid4().hex
+        body = b""
+        for name, value in fields.items():
+            body += f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".encode()
+        body += (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{filename}\"\r\n"
+            f"Content-Type: text/plain\r\n\r\n"
+        ).encode() + file_bytes + f"\r\n--{boundary}--\r\n".encode()
+        request = urllib.request.Request(url, data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    else:
+        request = urllib.request.Request(url, data=urllib.parse.urlencode(fields).encode())
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.loads(response.read().decode())
+
+
+def deliver(text: str, log: str, token: str, chat_id: str = CHAT_ID, post=_post,
+            hostname: str = "", stamp: str = "") -> bool:
+    """Send `text` to `chat_id`, and `log` after it as a file. False when
+    either send fails: the caller keeps the report and tries again."""
+    host = hostname or socket.gethostname()
+    note = _message(host, text, stamp, bool(log.strip()))
+    api = f"https://api.telegram.org/bot{token}"
+    try:
+        sent = post(f"{api}/sendMessage", {"chat_id": chat_id, "text": note})
+        if not sent.get("ok", True):
+            return False
+    except (OSError, urllib.error.URLError, ValueError, KeyError):
+        return False
+    # The words are the report. The log is sent with them when it can be;
+    # a log that does not go still leaves the words delivered.
+    if log.strip():
+        try:
+            post(f"{api}/sendDocument", {"chat_id": chat_id, "caption": host}, "log.txt", log.encode())
+        except (OSError, urllib.error.URLError, ValueError, KeyError):
+            pass
+    return True
+
+
+class Reporter:
+    """Sends reports, and anything kept from a time the network was down."""
+
+    def __init__(self, token: str = "", queue: Path = QUEUE, post=_post) -> None:
+        self._token = token
+        self._queue = queue
+        self._post = post
+        self._lock = threading.Lock()
+        bus.on("report.send", self._on_send)
+
+    def token(self) -> str:
+        return self._token or token_in(ENV_FILE)
+
+    def start(self) -> None:
+        """Send what was kept, and say the device is up when the token is there."""
+        threading.Thread(target=self._start, daemon=True, name="report").start()
+
+    def _start(self) -> None:
+        if not self.token():
+            print("[report] No telegram token in .env — reports will be kept until there is one")
+            return
+        self._flush()
+        self._announce()
+
+    def _announce(self) -> None:
+        stamp = _stamp()
+        text = "Aura is up."
+        if not deliver(text, "", self.token(), post=self._post, stamp=stamp):
+            print("[report] Could not send the startup note")
+
+    def _on_send(self, text: str = "", **_kw) -> None:
+        words = (text or "").strip()
+        if not words:
+            return
+        threading.Thread(target=self._send, args=(words,), daemon=True, name="report-send").start()
+
+    def _send(self, words: str) -> None:
+        log = recent_log()
+        stamp = _stamp()
+        if self.token() and deliver(words, log, self.token(), post=self._post, stamp=stamp):
+            print(f"[report] Sent ({len(words)} characters)")
+            bus.emit("report.sent")
+            self._flush()
+            return
+        self._keep(words, log, stamp)
+        print("[report] Kept — it will be sent when it can be")
+        bus.emit("report.saved")
+
+    def _keep(self, words: str, log: str, stamp: str) -> None:
+        self._queue.mkdir(parents=True, exist_ok=True)
+        path = self._queue / f"{time.time():.0f}-{uuid.uuid4().hex[:8]}.json"
+        path.write_text(json.dumps({"text": words, "log": log, "stamp": stamp}))
+
+    def _flush(self) -> None:
+        """Send what was kept, oldest first. One that fails stays, and so does everything after it."""
+        with self._lock:
+            if not self._queue.is_dir() or not self.token():
+                return
+            for path in sorted(self._queue.glob("*.json")):
+                try:
+                    kept = json.loads(path.read_text())
+                except (OSError, ValueError):
+                    continue
+                if not deliver(kept.get("text", ""), kept.get("log", ""), self.token(),
+                               post=self._post, stamp=kept.get("stamp", "")):
+                    return
+                path.unlink(missing_ok=True)
+                print("[report] Sent one that had been kept")
+
+
+def _stamp() -> str:
+    try:
+        return (WORKSPACE_ROOT / ".deploy_stamp").read_text()
+    except OSError:
+        return ""

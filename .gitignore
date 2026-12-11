@@ -62,6 +62,8 @@ data/embeddings/
 # The Telegram bot was removed from this branch. Its capture files hold
 # verbatim user messages, so a leftover copy must never be swept into a commit.
 data/telegram/
+# Spoken reports waiting to be sent, and the bot token if it is kept on its own.
+data/reports/
 data/tg_feed.jsonl
 
 # The memory service and the website were removed from this branch too. Their

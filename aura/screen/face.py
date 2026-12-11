@@ -29,7 +29,12 @@ screen.py hands it the events and the taps and sets what it says on the face.
     status      while she starts: what she is doing, in a few words
     seconds     while she shuts down: the seconds that are left
     page        the page that is open over the face: "settings", "wifi" (which
-                the settings open), or "" for none
+                the settings open), "files", "report" (which the settings
+                open: the user says what went wrong, then sends it), or ""
+    report      while that page is open: "listening", "ready" (the words are
+                there to be sent), "missed" (nothing was heard), "sent" or
+                "saved"; "" otherwise
+    words       those words, as they were heard
     volume      how loud the loudspeaker is set, 0 to 100, for the settings page
     networks    the Wi-Fi networks there are: each its "name", its "bars" (1 to
                 3), whether it is "locked" (it wants a password) and whether
@@ -44,6 +49,12 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 it alone, with the control that forgets it; or ""
     joining     the name of the network that is being joined, or ""
     refused     why the last one was not joined, in words, until something else is tried
+    link        the address a browser opens to send documents to the device, or
+                "" while it is on no network
+    password    the password that page asks for
+    documents   the documents on the device: each its "name", its "state"
+                ("ready" to be asked about, "reading", or "refused": nothing
+                could be made of it) and what the page "says" of it
 
 A page is opened and closed by the user (open, back). It also closes by
 itself: when the wake phrase is heard, since what is said then is shown on
@@ -57,7 +68,8 @@ the Wi-Fi is switched off (somebody did that), when there is a cable, or
 when the wake phrase has been heard before the networks are known.
 
 What the face wants of the app besides (which networks there are, a network
-joined) it says in asks(), for screen.py to put on the bus.
+joined, the documents there are) it says in asks(), for screen.py to put on
+the bus.
 """
 
 import time
@@ -69,9 +81,12 @@ STAYS_AFTER_AN_ANSWER_S = 8.0
 STAYS_UNANSWERED_S = 3.0
 # How long a page stays open with nobody touching it.
 PAGE_STAYS_S = 30.0
-PAGES = ("settings", "wifi")
+PAGES = ("settings", "wifi", "files", "report")
 # How often the networks are asked for again while their list is shown.
 WIFI_LOOKS_EVERY_S = 10.0
+# And the documents, while the files page is shown: one that has just been
+# sent is read within seconds.
+FILES_LOOK_EVERY_S = 2.0
 # A network's bars: three from this strength (of 100), two from that.
 THREE_BARS, TWO_BARS = 67, 34
 
@@ -98,7 +113,8 @@ EVENTS = ("boot.service_up", "boot.complete",
           "listener.state", "transcript.heard", "llm.started", "llm.finished",
           "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled",
           "sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute",
-          "volume.changed", "wifi.networks", "wifi.joined", "wifi.refused")
+          "volume.changed", "wifi.networks", "wifi.joined", "wifi.refused", "files.listed",
+          "report.heard", "report.missed", "report.sent", "report.saved")
 
 
 class Face:
@@ -123,6 +139,11 @@ class Face:
         self.about = ""
         self.joining = ""
         self.refused = ""
+        self.link = ""
+        self.password = ""
+        self.documents: list = []
+        self.report = ""            # where a report has got to, while its page is open
+        self.words = ""             # what was said, for the user to send or say again
         self._asks: list = []       # what the face wants of the app: each (the event, what is said with it)
         self._looks_again_at = 0.0  # when the networks are next asked for, if their list is still shown
         self._offers = False        # she has just started: the Wi-Fi page opens if the device is on no network
@@ -141,7 +162,9 @@ class Face:
                 "page": self.page, "volume": self.volume,
                 "networks": self.networks, "network": next((n["name"] for n in self.networks if n["joined"]), ""),
                 "address": self.address, "radio": self.radio, "looking": self.looking,
-                "choosing": self.choosing, "about": self.about, "joining": self.joining, "refused": self.refused}
+                "choosing": self.choosing, "about": self.about, "joining": self.joining, "refused": self.refused,
+                "link": self.link, "password": self.password, "documents": self.documents,
+                "report": self.report, "words": self.words}
 
     def asks(self) -> list:
         """What the face wants of the app since this was last asked: each
@@ -159,22 +182,30 @@ class Face:
             self._run_on()
         elif self.mode == "after" and self._now() >= self._rests_at:
             self._rest()
-        if self.page and not self.joining and self._now() >= self._page_closes_at:
+        if self.page and self.page != "report" and not self.joining and self._now() >= self._page_closes_at:
             self._close()
         if (self.page == "wifi" and self.radio and not self.choosing and not self.joining
                 and self._now() >= self._looks_again_at):
             self._look()
+        if self.page == "files" and self._now() >= self._looks_again_at:
+            self._look_at_the_files()
 
     def open(self, page: str) -> None:
         """The user tapped the control that opens `page`. There are no
         controls while she starts, sleeps or shuts down. The settings say
         which network the device is on, and the Wi-Fi page lists them all,
-        so both ask which there are."""
+        so both ask which there are; the files page asks for the documents.
+        The report page listens, and what is said is not a question."""
         if page in PAGES and self.mode not in ("boot", "asleep", "shutdown", "off"):
             self._close()
             self.page = page
             self.touched()
-            self._look()
+            if page == "files":
+                self._look_at_the_files()
+            elif page == "report":
+                self._arm_report()
+            else:
+                self._look()
 
     def back(self) -> None:
         """The user tapped the control that goes back: from a password, or
@@ -183,7 +214,7 @@ class Face:
         if self.page == "wifi" and (self.choosing or self.about):
             self.choosing = self.about = self.refused = ""
             self._look()
-        elif self.page == "wifi":
+        elif self.page == "wifi" or self.page == "report":
             self.open("settings")
         else:
             self._close()
@@ -243,7 +274,31 @@ class Face:
         self.looking = not self.networks
         self._looks_again_at = self._now() + WIFI_LOOKS_EVERY_S
 
+    def _look_at_the_files(self) -> None:
+        self._asks.append(("files.look", {}))
+        self._looks_again_at = self._now() + FILES_LOOK_EVERY_S
+
+    def send_report(self) -> None:
+        """The user tapped Send: the words, as they stand, go with the log."""
+        if self.page == "report" and self.report == "ready" and self.words:
+            self._asks.append(("report.send", {"text": self.words}))
+            self.report = "sending"
+            self.touched()
+
+    def again(self) -> None:
+        """The user wants to say the report again."""
+        if self.page == "report":
+            self._arm_report()
+
+    def _arm_report(self) -> None:
+        self.report, self.words = "listening", ""
+        self._asks.append(("report.arm", {}))
+        self.touched()
+
     def _close(self) -> None:
+        if self.page == "report" and self.report == "listening":
+            self._asks.append(("report.cancel", {}))
+        self.report = self.words = ""
         self.page = self.choosing = self.about = self.refused = ""
         self.looking = False
 
@@ -274,6 +329,9 @@ class Face:
                 if self.radio and not said.get("cable") and not any(n["joined"] for n in self.networks) and not self.page:
                     self.open("wifi")
                     self._page_closes_at = float("inf")     # until it is touched
+        elif event == "files.listed":
+            self.link, self.password = said.get("link", ""), said.get("password", "")
+            self.documents = [as_the_page_says(document) for document in said["documents"]]
         elif event == "wifi.joined":
             # It is on that one from now; its address comes with the networks, which the app says next.
             self.networks = in_order({**n, "joined": n["name"] == said["name"]} for n in self.networks)
@@ -282,10 +340,21 @@ class Face:
         elif event == "wifi.refused":
             self.joining, self.refused = "", said["why"]
             self.touched()
+        elif event == "report.heard" and self.page == "report":
+            self.words, self.report = said.get("text", ""), "ready"
+            self.touched()
+        elif event == "report.missed" and self.page == "report" and self.report == "listening":
+            self.report = "missed"
+            self.touched()
+        elif event == "report.sent" and self.page == "report":
+            self.report = "sent"
+        elif event == "report.saved" and self.page == "report":
+            self.report = "saved"
         # What takes the place of a page that is open. A password that is
-        # being typed is not lost to the wake phrase.
+        # being typed, and a report being spoken, are not lost to the wake phrase.
         if event in ("sleep.begin", "shutdown.tick", "shutdown.execute") or (
-                event == "listener.state" and said.get("state") == "listening" and not self.muted and not self.choosing):
+                event == "listener.state" and said.get("state") == "listening"
+                and not self.muted and not self.choosing and self.page != "report"):
             self._close()
             self._offers = False
 
@@ -317,7 +386,7 @@ class Face:
             pass        # what the listener was in the middle of when it was muted is not shown
         elif event == "listener.state":
             self._listener(said.get("state"))
-        elif event == "transcript.heard":
+        elif event == "transcript.heard" and self.page != "report":
             self.heard = said.get("text", "")
         elif event == "llm.started":
             self.mode, self.answer = "thinking", ""
@@ -394,6 +463,17 @@ def in_order(networks) -> list:
     by their bars, then by name. By bars and not by strength, which changes
     a little each time it is measured: the list would never stand still."""
     return sorted(networks, key=lambda n: (not n["joined"], -n["bars"], n["name"].lower()))
+
+
+def as_the_page_says(document: dict) -> dict:
+    """A document as the app lists it (rag/index.py: with its "passages" when
+    it has been read, with an "error" when nothing could be made of it, with
+    neither while it waits to be read), as a row of the files page."""
+    if "error" in document:
+        return {"name": document["name"], "state": "refused", "says": "Cannot be used: " + document["error"]}
+    if "passages" in document:
+        return {"name": document["name"], "state": "ready", "says": "Ready to be asked about"}
+    return {"name": document["name"], "state": "reading", "says": "Being read"}
 
 
 def clock(now: time.struct_time) -> str:

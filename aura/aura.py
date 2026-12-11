@@ -93,6 +93,8 @@ def main() -> int:
         speaker = Speaker()
         Volume()        # the loudspeaker at the level the settings keep
         Wifi()          # the networks, for the screen's Wi-Fi page
+        from device.report import Reporter
+        Reporter().start()     # a spoken report, sent on the bot the puck already has
 
         # Wire: transcript → voice command or LLM → speaker
         from dialog.conversation import Conversation

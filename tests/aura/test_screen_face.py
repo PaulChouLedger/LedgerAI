@@ -15,7 +15,8 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
 from screen import face as face_module      # noqa: E402
-from screen.face import BOOT_MARKS, BOOT_USUALLY_S, PAGE_STAYS_S, WIFI_LOOKS_EVERY_S, Face, clock, day    # noqa: E402
+from screen.face import (BOOT_MARKS, BOOT_USUALLY_S, FILES_LOOK_EVERY_S, PAGE_STAYS_S, WIFI_LOOKS_EVERY_S, Face,    # noqa: E402
+                         clock, day)
 
 QUESTION = "Who is the plumber?"
 
@@ -120,7 +121,7 @@ def starting():
 
 
 NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking": False, "choosing": "", "about": "",
-           "joining": "", "refused": ""}
+           "joining": "", "refused": "", "link": "", "password": "", "documents": [], "report": "", "words": ""}
 AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": "",
            "seconds": 0, "page": "", "volume": 75, **NO_WIFI}
 # The settings, opened before the app has said which networks there are.
@@ -466,7 +467,7 @@ def test_the_settings_open_over_the_face_and_close_when_the_user_goes_back(told)
 
 
 def test_a_page_the_face_does_not_have_is_not_opened(told):
-    assert told.opens("files").page == "" and told.opens("").page == ""
+    assert told.opens("alerts").page == "" and told.opens("").page == ""
 
 
 def test_the_settings_show_how_loud_the_loudspeaker_is_set_and_follow_it(told):
@@ -935,6 +936,57 @@ def test_she_does_not_ask_for_the_networks_before_she_has_started(starting):
     assert starting.on("boot.complete").hears(*STREET).page == "wifi"
 
 
+# --- The files page --------------------------------------------------------------------
+
+FILES_LOOK = ("files.look", {})
+LISTED = {"link": "https://192.168.1.20:8080", "password": "kd4f-9wqm-t7xc-h2pn", "documents": [
+    {"name": "car_insurance.pdf", "passages": 7}, {"name": "holiday_photos.pdf", "error": "there is no text in it"},
+    {"name": "jury_summons.pdf"}, {"name": "empty.txt", "passages": 0}]}
+
+
+def test_the_files_page_asks_for_the_documents_and_how_one_is_sent(told):
+    assert told.opens("files").face.asks() == [FILES_LOOK], "and not for the networks"
+    assert told.page == "files"
+    shown = told.on("files.listed", **LISTED).face.shows()
+    assert (shown["link"], shown["password"]) == ("https://192.168.1.20:8080", "kd4f-9wqm-t7xc-h2pn")
+    assert shown["documents"] == [
+        {"name": "car_insurance.pdf", "state": "ready", "says": "Ready to be asked about"},
+        {"name": "holiday_photos.pdf", "state": "refused", "says": "Cannot be used: there is no text in it"},
+        {"name": "jury_summons.pdf", "state": "reading", "says": "Being read"},
+        {"name": "empty.txt", "state": "ready", "says": "Ready to be asked about"}], "in the app's order: by name"
+
+
+def test_while_the_files_page_is_shown_the_documents_are_asked_for_again_every_two_seconds(told):
+    """One that has just been sent is seen arriving, and then read."""
+    told.opens("files").face.asks()
+    assert told.wait(FILES_LOOK_EVERY_S - 0.5).face.asks() == []
+    assert told.wait(0.5).face.asks() == [FILES_LOOK] and FILES_LOOK_EVERY_S == 2
+    assert told.wait(FILES_LOOK_EVERY_S).face.asks() == [FILES_LOOK]
+    told.face.back()
+    assert told.page == "" and told.wait(FILES_LOOK_EVERY_S * 3).face.asks() == [], "back goes to the face, and it asks no more"
+
+
+def test_on_no_network_the_files_page_has_no_address_to_give(told):
+    shown = told.opens("files").on("files.listed", link="", password="kd4f-9wqm-t7xc-h2pn", documents=[]).face.shows()
+    assert (shown["link"], shown["documents"]) == ("", [])
+
+
+def test_the_files_page_closes_as_the_settings_do(told):
+    assert told.opens("files").wake_phrase().page == ""
+    assert told.listener("waiting").opens("files").wait(PAGE_STAYS_S).page == ""
+    told.opens("files").face.touched()
+    assert told.wait(PAGE_STAYS_S - 1).page == "files"
+
+
+def test_the_settings_ask_for_no_documents_and_the_files_page_for_no_networks(told):
+    told.opens().opens("wifi")
+    assert FILES_LOOK not in told.wait(WIFI_LOOKS_EVERY_S).face.asks()
+    told.face.back()
+    told.face.back()
+    told.opens("files").face.asks()
+    assert LOOK not in told.wait(WIFI_LOOKS_EVERY_S).face.asks()
+
+
 def test_the_face_is_told_every_event_it_has_a_rule_for():
     source = (REPO / "aura" / "screen" / "face.py").read_text()
     import re
@@ -963,3 +1015,57 @@ def test_the_time_as_the_face_shows_it(hour, minute, shown):
 def test_the_date_as_the_face_shows_it():
     assert day(time.strptime("2026-12-11", "%Y-%m-%d")) == "Friday 11 December"
     assert day(time.strptime("2027-03-01", "%Y-%m-%d")) == "Monday 1 March"
+
+
+# --- A report -----------------------------------------------------------------------------
+
+def test_a_report_listens_and_the_wake_phrase_does_not_close_it(told):
+    told.opens("report")
+    assert told.page == "report" and told.face.shows()["report"] == "listening"
+    assert told.face.asks() == [("report.arm", {})]
+    told.wake_phrase().on("transcript.heard", text="She stopped halfway.")
+    assert told.page == "report" and told.face.shows()["heard"] == ""
+    told.on("report.heard", text="She stopped halfway.")
+    assert (told.face.shows()["report"], told.face.shows()["words"]) == ("ready", "She stopped halfway.")
+    told.face.send_report()
+    assert told.face.shows()["report"] == "sending"
+    assert told.face.asks() == [("report.send", {"text": "She stopped halfway."})]
+    told.face.send_report()
+    assert told.face.asks() == [], "once, until it has been sent"
+
+
+def test_a_report_stays_open_until_the_user_leaves_it(told):
+    assert told.opens("report").wait(PAGE_STAYS_S * 3).page == "report"
+
+
+def test_going_back_while_it_listens_cancels_it_and_returns_to_the_settings(told):
+    told.opens("report")
+    told.face.asks()
+    told.face.back()
+    assert told.page == "settings"
+    assert told.face.asks() == [("report.cancel", {}), LOOK]
+
+
+def test_going_back_after_the_words_returns_to_the_settings_without_cancelling(told):
+    """The listening is already over: closing the page only leaves the words unsent."""
+    told.opens("report").on("report.heard", text="She stopped halfway.")
+    told.face.asks()
+    told.face.back()
+    assert told.page == "settings" and told.face.asks() == [LOOK]
+
+
+def test_saying_a_report_again_listens_once_more(told):
+    told.opens("report").on("report.heard", text="First.")
+    told.face.asks()
+    told.face.again()
+    assert told.face.shows()["report"] == "listening" and told.face.shows()["words"] == ""
+    assert told.face.asks() == [("report.arm", {})]
+
+
+def test_a_report_nothing_was_heard_for_can_be_said_again(told):
+    told.opens("report").on("report.missed")
+    assert told.face.shows()["report"] == "missed"
+    told.on("report.sent")
+    assert told.face.shows()["report"] == "sent"
+    told.on("report.saved")
+    assert told.face.shows()["report"] == "saved"

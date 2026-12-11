@@ -54,6 +54,9 @@ MIC_CHANNEL         = 0                             # XVF3800 channel 0 (AEC-pro
 
 # After the wake phrase, what is said within this many seconds is recorded.
 WAKE_WINDOW_S       = 8.0
+# A report from the settings is the same, without the wake phrase, and no
+# longer than this. What is said is not answered: it is sent on, with the log.
+REPORT_S            = 20.0
 # The wake word reports the phrase up to a quarter second after it ends. A
 # command said in the same breath has begun by then, so a recording may reach
 # this far back before the report. More, and the end of the phrase is in it.
@@ -328,6 +331,21 @@ def why_not_answered(text: str, avg_log_prob: float, no_speech_prob: float) -> O
     return None
 
 
+def _what_a_recording_does(report_token: int, still: int, text: Optional[str]) -> str:
+    """What happens to a recording. `report_token` is the arm it was begun
+    for, 0 when it is an ordinary one, and `still` is the arm now.
+
+    "answer"  it is said to Aura
+    "report"  it is the report, and that arm is still the one open
+    "drop"    it was a report and the page was closed, or there were no words
+    """
+    if not report_token:
+        return "answer" if text else "drop"
+    if still == report_token and text:
+        return "report"
+    return "drop"
+
+
 # ---------------------------------------------------------------------------
 # Listener class
 # ---------------------------------------------------------------------------
@@ -347,9 +365,13 @@ class Listener:
         # and the microphone is read on while it works.
         self._whisper = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="listener-whisper")
 
+        self._report = 0                    # a report is being taken: which arm, or 0
+        self._report_until = 0.0            # it is listened for until then
         bus.on("tts.started", self._on_tts_start)
         bus.on("tts.finished", self._on_tts_end)
         bus.on("mute.toggled", self._on_mute)
+        bus.on("report.arm", self._arm_report)
+        bus.on("report.cancel", self._cancel_report)
 
     # ----- Bus callbacks -----
 
@@ -371,6 +393,16 @@ class Listener:
                 print("[listener] Echo gate holdoff: state.playing still True, NOT releasing")
         threading.Thread(target=_delayed_release, daemon=True,
                          name="echo-holdoff").start()
+
+    def _arm_report(self, **_kw) -> None:
+        """The report page is open: the next thing said is the report."""
+        self._report += 1
+        self._report_until = time.time() + REPORT_S
+        print("[listener] Report — listening without the wake phrase")
+
+    def _cancel_report(self, **_kw) -> None:
+        """The report page was closed before anything was sent."""
+        self._report = 0
 
     def _on_mute(self, muted: bool = False, **_kw):
         self._muted = muted
@@ -480,6 +512,15 @@ class Listener:
 
             mono = _voice(data)
 
+            # A report needs no wake phrase. The window is the one set when
+            # the page opened; it is not pushed on every frame.
+            if self._report and time.time() < self._report_until:
+                if not listening:
+                    listening = True
+                    vad.reset_states()
+                    bus.emit("listener.state", state="listening")
+                window_ends = max(window_ends, self._report_until)
+
             # Waiting for the wake phrase: only the wake word hears the frame.
             if wake_enabled and not listening:
                 if time.time() < state.conversation_mode_until:
@@ -507,6 +548,9 @@ class Listener:
                 speech_frames = 0
                 recent.clear()
                 vad.reset_states()
+                if self._report:
+                    self._report = 0
+                    bus.emit("report.missed")
                 bus.emit("listener.state", state="waiting")
                 print("[listener] Nothing was said in the time allowed — waiting for the wake phrase")
                 continue
@@ -529,6 +573,7 @@ class Listener:
             bus.emit("listener.state", state="listening")
             bus.emit("listener.vad", active=True)
             print(f"[listener] Recording started (vad={speech:.3f}, rms={level:.4f})")
+            report_token = self._report
             frames, spoke_s, begun = self._record(stream, vad, list(recent))
             recent.clear()
             bus.emit("listener.vad", active=False)
@@ -538,9 +583,15 @@ class Listener:
             if text and self._muted:
                 # Muted while Whisper ran
                 print(f"[listener] Discarding post-transcribe text — muted: '{text[:60]}'")
-            elif text:
-                window_ends = 0.0
-                bus.emit("transcript.ready", text=text)
+            else:
+                outcome = _what_a_recording_does(report_token, self._report, text)
+                if outcome == "report":
+                    window_ends = 0.0
+                    self._report = 0
+                    bus.emit("report.heard", text=text)
+                elif outcome == "answer":
+                    window_ends = 0.0
+                    bus.emit("transcript.ready", text=text)
             # A recording that was not answered (a noise, a word cut short)
             # leaves the wake window running: the question may still come.
             still_asked = wake_enabled and time.time() < window_ends

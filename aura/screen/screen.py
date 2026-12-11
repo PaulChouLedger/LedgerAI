@@ -19,6 +19,10 @@ says what it wants of the app for it (face.asks()).
              "shutdown.begin"              "Shut down" was tapped on the settings page
              "wifi.look"                   the settings or the Wi-Fi page want to know which networks there are,
                                            or she has just started
+             "files.look"                  the files page wants to know the documents there are, and how to send one
+             "report.arm"                  the report page is open: listen, and what is said is the report
+             "report.cancel"               the report page was closed before it was sent
+             "report.send"   text          the words to send, with the recent log
              "wifi.join"     name, password    a network was chosen on the Wi-Fi page, and its password typed
              "wifi.forget"   name          the network the device is on is to be forgotten
              "wifi.switch"   on=bool       the Wi-Fi was switched on or off on its page
@@ -69,10 +73,14 @@ class Screen(QObject):
         self._root.muteTapped.connect(lambda: bus.emit("mute.toggled", muted=not self._face.muted))
         self._root.tapped.connect(self._tapped)
         self._root.settingsTapped.connect(lambda: self._turn(lambda: self._face.open("settings")))
+        self._root.filesTapped.connect(lambda: self._turn(lambda: self._face.open("files")))
         self._root.backTapped.connect(lambda: self._turn(self._face.back))
         self._root.volumeMoved.connect(self._volume_moved)
         self._root.shutDownTapped.connect(lambda: bus.emit("shutdown.begin"))
         self._root.wifiTapped.connect(lambda: self._turn(lambda: self._face.open("wifi")))
+        self._root.reportTapped.connect(lambda: self._turn(lambda: self._face.open("report")))
+        self._root.sendTapped.connect(lambda: self._turn(self._face.send_report))
+        self._root.againTapped.connect(lambda: self._turn(self._face.again))
         self._root.networkTapped.connect(lambda name: self._turn(lambda: self._face.choose(name)))
         self._root.joinTapped.connect(lambda password: self._turn(lambda: self._face.join(password)))
         self._root.forgetTapped.connect(lambda: self._turn(self._face.forget))

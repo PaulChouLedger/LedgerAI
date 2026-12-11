@@ -1,5 +1,6 @@
-// The settings: how loud she speaks, the Wi-Fi, and shutting her down. A page of the face (Face.qml), which
-// shows it in place of the clock and the conversation, gives it what it shows, and passes on what is done on it.
+// The settings: how loud she speaks, the Wi-Fi, a report of something wrong, and shutting her down.
+// A page of the face (Face.qml), which shows it in place of the clock and the conversation, gives it what
+// it shows, and passes on what is done on it.
 import QtQuick
 import AuraKit
 
@@ -13,6 +14,7 @@ Item {
     property bool radio: true                // the Wi-Fi is switched on
     signal volumeMoved(int level)
     signal wifiTapped()
+    signal reportTapped()
     signal shutDownTapped()
     signal backTapped()
 
@@ -21,7 +23,7 @@ Item {
         text: "Settings"; size: 48; weight: 600
     }
     Column {
-        anchors.horizontalCenter: parent.horizontalCenter; y: 284; spacing: 28
+        anchors.horizontalCenter: parent.horizontalCenter; y: 284; spacing: 12
         GlassSlider {
             objectName: "volume"
             backdrop: page.backdrop; icon: "volume-2"; level: page.volume
@@ -34,6 +36,11 @@ Item {
             onTapped: page.wifiTapped()
         }
         GlassRow {
+            objectName: "report"
+            backdrop: page.backdrop; icon: "mic"; label: "Report a problem"; opens: true
+            onTapped: page.reportTapped()
+        }
+        GlassRow {
             objectName: "shutdown"
             backdrop: page.backdrop; icon: "power"; label: "Shut down"
             onTapped: page.shutDownTapped()
@@ -41,7 +48,7 @@ Item {
     }
     GlassButton {
         objectName: "back"
-        anchors.horizontalCenter: parent.horizontalCenter; y: 770
+        anchors.horizontalCenter: parent.horizontalCenter; y: 820
         backdrop: page.backdrop; icon: "chevron-left"; size: 120
         onTapped: page.backTapped()
     }
