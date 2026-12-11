@@ -65,7 +65,7 @@ def main() -> int:
     use_the_boards_screen()
     sys.stdout.reconfigure(line_buffering=True)
 
-    from PySide6.QtCore import QObject, QTimer, QUrl, Qt
+    from PySide6.QtCore import QObject, QPointF, QTimer, QUrl, Qt
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtQuick import QQuickView, QSGRendererInterface
 
@@ -108,20 +108,26 @@ def main() -> int:
         root.setProperty("moving", False)
         shown = [g for g in glass if g.property("visible") and g.property("opacity") > 0.5]
         with_glass = view.grabWindow()
+        scale = with_glass.width() / max(root.property("width"), 1)
+        # Where each is in the scene, noted before any is hidden: hiding one inside a Row moves the others.
+        areas = []
+        for g in shown:
+            corner = g.mapToItem(root, QPointF(0, 0))
+            areas.append([int(v * scale) for v in (corner.x(), corner.y(), g.property("width"), g.property("height"))])
         for g in shown:
             g.setProperty("visible", False)
         without = view.grabWindow()
         for g in shown:
             g.setProperty("visible", True)
-        scale = with_glass.width() / max(root.property("width"), 1)
-        for g in shown:
+        for g, area in zip(shown, areas):
             name = g.objectName() or "glass"
             if g.property("shaderStatus") == 2:
                 print(f"NOT DRAWN: {name}: its shader did not compile: {g.property('shaderLog')}")
                 ok = False
                 continue
-            area = [int(g.property(k) * scale) for k in ("x", "y", "width", "height")]
             differs = mean_difference(with_glass, without, *area)
+            if os.environ.get("LOOK_SAYS_MORE"):
+                print(f"   {name}: at {area}, differs by {differs:.1f} levels")
             if differs < 3:
                 print(f"NOT DRAWN: {name}: the pixels under it are the same with it and without")
                 ok = False
