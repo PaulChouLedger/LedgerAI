@@ -8,9 +8,17 @@ browser that was let in stays so while it is used once in 30 days
 (device/pairing.py says how). Each file is saved to data/input/, where the ingest
 service (aura-ingest) picks it up. Under the drop area the page lists every
 document on the device and what became of it: being read, ready to be asked
-about, or that it cannot be read and why (it needs a password, say). What
+about, or that it cannot be used and why (it needs a password, say). What
 became of them is the ingest's to know; the page is given a function that
 tells it (rag.index.listing, by aura.py).
+
+The page and the one that asks for the six digits look as the device's
+screen does (aura/screen/): black with its clouds of colour, its typeface,
+its ring of light with Aura's name in it, dark glass, light glass with dark
+ink for the thing to do next, and the screen's own words for what became of
+a document. The typeface and the name are the screen's own files, which a
+browser fetches from the device (/kit/...), and the icons are the screen's,
+written into the page.
 
 The device's screen has a files page, which is told the address to open, the
 QR code and the digits, and lists the same documents (tell_the_screen). The
@@ -41,6 +49,7 @@ asks for it at /login.
     /p/KEY      what the QR code says: lets the first browser in, once
     /login      the browser's own box for the password
     /upload, /documents, /user      what the page uses
+    /kit/inter.ttf, /kit/aura.png   the screen's typeface and Aura's name; need nothing
 
 A request that changes something (a document sent, the user's name) must
 come from the page itself: a browser says where each such request comes
@@ -84,7 +93,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Callable
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from core.bus import bus
 from core.config import DATA_DIR
@@ -131,81 +140,224 @@ TEMP_PREFIX = ".upload-"        # unfinished uploads, in data/ next to input/
 # still being read, in milliseconds. The ingest looks every two seconds.
 LISTING_EVERY_MS = 2000
 
-_UPLOAD_HTML = """\
+# --- How the pages look ------------------------------------------------------
+#
+# As the device's screen does (aura/screen/): a black ground with slow clouds
+# of colour, white type in the screen's typeface, pieces of glass, the one
+# thing to do next in light glass with dark ink, what went wrong in the
+# screen's warm colour, and at the top the screen as it is while she starts:
+# the ring of light with her name in it. The typeface, the name and the icons
+# are the screen's own files, so the two cannot drift apart; the colours are
+# written here, and tests/aura/test_upload_page.py holds them to the screen's.
+#
+# Nothing here is glass that blurs what is under it: under it are the clouds,
+# which are smooth already, and a phone would blur them anew for every frame.
+
+KIT = Path(__file__).resolve().parents[1] / "screen" / "AuraKit"
+
+# The screen's files a page asks the device for. Anybody on the network may
+# have them, let in or not: the page that asks for the six digits is drawn
+# with them, and they say nothing of this device.
+KIT_FILES = {
+    "/kit/inter.ttf": (KIT / "fonts" / "InterVariable.ttf", "font/ttf"),
+    "/kit/aura.png": (KIT / "AuraLogo.png", "image/png"),
+}
+KIT_KEPT_S = 7 * 24 * 3600      # how long a browser may keep one without asking again
+
+
+def _icon(name: str) -> str:
+    """One of the screen's icons, as CSS takes a picture that is written out
+    in the style sheet. Without its file there is no icon, and the page works."""
+    try:
+        drawn = " ".join((KIT / "icons" / f"{name}.svg").read_text().split())
+    except OSError:
+        return 'url("data:image/svg+xml,")'
+    return f'url("data:image/svg+xml,{quote(drawn, safe="")}")'
+
+
+_LOOK_CSS = """\
+@font-face {
+    font-family: "Inter"; font-weight: 100 900; font-display: swap;
+    src: url("/kit/inter.ttf") format("truetype");
+  }
+  :root {
+    color-scheme: dark;
+    --dim: rgba(255,255,255,0.6);           /* what is said beside the main thing */
+    --warm: #ffb4a8;                        /* what went wrong */
+    --ink: #101326;                         /* on light glass */
+    --glass: rgba(255,255,255,0.08);        /* a piece of dark glass, */
+    --edge: rgba(255,255,255,0.14);         /* its rim, */
+    --shine: inset 0 1px 0 rgba(255,255,255,0.12);      /* and the light on its upper edge */
+    --lit: rgba(255,255,255,0.94);          /* light glass */
+    --upload: __ICON_UPLOAD__;
+    --file: __ICON_FILE__;
+    --file-refused: __ICON_FILE_REFUSED__;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html { background: #000; }
+  body {
+    font-family: "Inter", system-ui, sans-serif; font-size: 16px; color: #fff;
+    display: flex; justify-content: center; align-items: center;
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent;
+  }
+  /* The clouds of colour (ColourField.qml), as strong as behind a page of the screen. */
+  .field {
+    position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none;
+    background: linear-gradient(#04050b, #000);
+  }
+  .field i {
+    position: absolute; width: 96vmax; height: 96vmax; margin: -48vmax; border-radius: 50%;
+    animation: drift 34s ease-in-out infinite alternate;
+  }
+  .field i:nth-child(1) { left: 12%; top: 18%; --to: 9vmax, 6vmax;
+    background: radial-gradient(closest-side, rgba(176,75,255,0.34), rgba(176,75,255,0.11) 55%, transparent); }
+  .field i:nth-child(2) { left: 96%; top: 30%; --to: -8vmax, 9vmax; animation-duration: 41s;
+    background: radial-gradient(closest-side, rgba(61,123,255,0.30), rgba(61,123,255,0.10) 55%, transparent); }
+  .field i:nth-child(3) { left: 22%; top: 58%; --to: 7vmax, -8vmax; animation-duration: 29s;
+    background: radial-gradient(closest-side, rgba(255,79,139,0.22), rgba(255,79,139,0.07) 55%, transparent); }
+  .field i:nth-child(4) { left: 62%; top: 96%; --to: -9vmax, -6vmax; animation-duration: 37s;
+    background: radial-gradient(closest-side, rgba(34,211,197,0.30), rgba(34,211,197,0.10) 55%, transparent); }
+  @keyframes drift { to { transform: translate(var(--to)); } }
+  /* The screen while she starts, in small: the ring (Halo.qml), turning as it does there, and her name. */
+  .aura { position: relative; width: 8.5rem; height: 8.5rem; margin: 0 auto 26px; }
+  .aura i {
+    position: absolute; inset: 0; border-radius: 50%;
+    background: conic-gradient(#3d7bff, #b04bff, #ff4f8b, #22d3c5, #3d7bff);
+    -webkit-mask: radial-gradient(closest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+    mask: radial-gradient(closest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+    animation: turn 12s linear infinite;
+  }
+  .aura span { position: absolute; inset: 0; filter: blur(9px); opacity: 0.55; }
+  .aura span i {
+    -webkit-mask: radial-gradient(closest-side, transparent calc(100% - 7px), #000 calc(100% - 5px));
+    mask: radial-gradient(closest-side, transparent calc(100% - 7px), #000 calc(100% - 5px));
+  }
+  .aura b {
+    position: absolute; left: 27%; right: 27%; top: 50%; aspect-ratio: 1842 / 245;
+    transform: translateY(-50%); background: rgba(255,255,255,0.95);
+    -webkit-mask: url("/kit/aura.png") center / contain no-repeat;
+    mask: url("/kit/aura.png") center / contain no-repeat;
+  }
+  @keyframes turn { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .field i, .aura i { animation: none; } }
+  h1 { font-size: 26px; font-weight: 600; text-align: center; }
+  input, button { font: inherit; color: #fff; -webkit-appearance: none; appearance: none; }
+  .glass, input { background: var(--glass); border: 1px solid var(--edge); box-shadow: var(--shine); }
+  input { caret-color: #fff; outline: none; }
+  input:focus { background: rgba(255,255,255,0.13); border-color: rgba(255,255,255,0.5); }
+  button { cursor: pointer; }
+  button:active { opacity: 0.5; }           /* what is held dims, as on the screen */
+  button:focus-visible { outline: 2px solid rgba(255,255,255,0.8); outline-offset: 3px; }
+  /* Light glass with dark ink: the one thing to do next (GlassRow.qml, `lit`). */
+  .lit { color: var(--ink); background: var(--lit); border: 0; font-weight: 600; }
+  .err { color: var(--warm); }"""
+
+_AURA_HTML = '<div class="aura"><span><i></i></span><i></i><b></b></div>'
+_FIELD_HTML = '<div class="field"><i></i><i></i><i></i><i></i></div>'
+
+
+def _drawn(page: str) -> str:
+    """A page with the look put in."""
+    return (page.replace("__LOOK__", _LOOK_CSS).replace("__AURA__", _AURA_HTML).replace("__FIELD__", _FIELD_HTML)
+            .replace("__ICON_UPLOAD__", _icon("upload")).replace("__ICON_FILE__", _icon("file-text"))
+            .replace("__ICON_FILE_REFUSED__", _icon("file-x")))
+
+
+_UPLOAD_HTML = _drawn("""\
 <!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000000">
 <title>Aura</title>
 <style>
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  body {
-    font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
-    background: #06091a; color: #dac89b;
-    display: flex; justify-content: center; align-items: center;
-    min-height: 100vh;
-  }
+  __LOOK__
   /* Made for a phone first: one column as wide as the screen, controls a
      finger finds, type that is read at arm's length, and nothing that
      shows only under a pointer. (Under 16 px a phone enlarges the page
      when a field is typed in.) */
-  .column { width: 100%; max-width: 460px; padding: 32px 20px; }
+  .column { width: 100%; max-width: 460px; padding: 36px 20px 44px; }
+  .drop, .documents { background: var(--glass); border: 1px solid var(--edge); box-shadow: var(--shine); }
   .drop {
-    padding: 28px 20px;
-    border: 2px dashed rgba(218,200,155,0.3); border-radius: 24px;
+    margin-top: 22px; padding: 18px 18px 16px; border-radius: 34px;
     text-align: center; transition: all 0.2s ease;
     cursor: pointer;
   }
-  .drop.over { border-color: #dac89b; background: rgba(218,200,155,0.05); }
-  .drop h1 { font-size: 22px; font-weight: 400; letter-spacing: 1px; margin-bottom: 20px; }
-  .drop p { margin-top: 14px; font-size: 14px; color: rgba(218,200,155,0.5); }
+  .drop.over { background: rgba(255,255,255,0.18); border-color: rgba(255,255,255,0.55); }
+  .drop p { margin-top: 12px; font-size: 14px; color: rgba(255,255,255,0.5); }
   .choose {
-    display: block; width: 100%; padding: 18px;
-    font: inherit; font-size: 20px; color: #06091a; background: #dac89b;
-    border: 0; border-radius: 16px; cursor: pointer;
+    display: block; width: 100%; padding: 17px;
+    font-size: 19px; font-weight: 600; color: var(--ink); background: var(--lit);
+    border: 0; border-radius: 999px;
+  }
+  .choose::before {
+    content: ""; display: inline-block; width: 1.2em; height: 1.2em; margin-right: 0.5em;
+    vertical-align: -0.22em; background: currentColor;
+    -webkit-mask: var(--upload) center / contain no-repeat; mask: var(--upload) center / contain no-repeat;
   }
   /* Dropping is for a computer: said only where there is a pointer to drop with. */
-  .drop .drops { display: none; font-size: 16px; color: rgba(218,200,155,0.7); }
+  .drop .drops { display: none; font-size: 16px; color: var(--dim); }
   @media (hover: hover) and (pointer: fine) { .drop .drops { display: block; } }
   .status {
-    margin-top: 16px; font-size: 16px; line-height: 1.6; min-height: 18px;
-    color: rgba(218,200,155,0.7); overflow-wrap: anywhere;
+    margin-top: 12px; font-size: 16px; line-height: 1.6;
+    color: var(--dim); overflow-wrap: anywhere;
   }
-  .documents {
-    margin-top: 28px; font-size: 16px; line-height: 1.4;
-    color: rgba(218,200,155,0.7); overflow-wrap: anywhere;
+  .status:empty { margin-top: 0; }
+  .ok { color: #fff; }
+  /* The documents, as the screen's files page lists them: each its name, and under it what became of it. */
+  h2 { margin: 34px 0 12px; font-size: 20px; font-weight: 600; text-align: center; }
+  h2:has(+ .documents:empty) { display: none; }
+  .documents { border-radius: 30px; padding: 6px 0; overflow-wrap: anywhere; }
+  .documents:empty { display: none; }
+  .documents div { position: relative; padding: 14px 22px 14px 64px; }     /* a long name goes over two lines */
+  .documents div::before {
+    content: ""; position: absolute; left: 22px; top: 15px; width: 1.75em; height: 1.75em; background: #fff;
+    -webkit-mask: var(--file) center / contain no-repeat; mask: var(--file) center / contain no-repeat;
   }
-  .documents div { padding: 7px 0; }     /* a long name goes over two lines: each document stands apart */
-  .who { margin-top: 36px; font-size: 16px; color: rgba(218,200,155,0.7); }
-  .who label { display: block; margin-bottom: 8px; }
-  .who p { margin-top: 10px; font-size: 14px; line-height: 1.5; color: rgba(218,200,155,0.5); }
+  .documents div + div::after {
+    content: ""; position: absolute; left: 64px; right: 22px; top: 0; border-top: 1px solid rgba(255,255,255,0.1);
+  }
+  .documents b { display: block; font-size: 18px; font-weight: 500; line-height: 1.3; }
+  .documents span { display: block; margin-top: 3px; font-size: 15px; line-height: 1.35; color: var(--dim); }
+  .documents .reading::before { opacity: 0.5; }
+  .documents .refused::before {
+    background: var(--warm);
+    -webkit-mask-image: var(--file-refused); mask-image: var(--file-refused);
+  }
+  .documents .refused span { color: var(--warm); }
+  .documents p { padding: 30px 22px; text-align: center; color: rgba(255,255,255,0.5); }
+  .who { margin-top: 34px; font-size: 16px; color: var(--dim); }
+  .who label { display: block; margin: 0 0 9px 22px; }
+  .who p { margin: 10px 22px 0; font-size: 14px; line-height: 1.5; color: rgba(255,255,255,0.5); }
   .who .row { display: flex; gap: 10px; }
   .who input, .who button {
-    font: inherit; color: #dac89b; background: transparent; padding: 12px 14px;
-    border: 1px solid rgba(218,200,155,0.3); border-radius: 12px;
+    font: inherit; color: #fff; padding: 14px 22px;
+    border-radius: 999px;
   }
   .who input { flex: 1; min-width: 0; }
-  .who button { cursor: pointer; }
-  .who span { display: block; margin-top: 8px; min-height: 20px; }
-  .ok { color: #50c8a5; }
-  .err { color: #c88282; }
+  .who button { font-weight: 500; }
+  .who span { display: block; margin: 8px 22px 0; min-height: 20px; }
   input[type=file] { display: none; }
 </style>
 </head>
 <body>
+__FIELD__
 <div class="column">
+__AURA__
+<h1>Send documents</h1>
 <div class="drop" id="drop">
-  <h1>Documents for Aura</h1>
   <button type="button" class="choose">Choose files</button>
   <p class="drops">or drop them here</p>
   <p>__TYPES_SHOWN__</p>
   <div class="status" id="status"></div>
 </div>
+<h2>Files</h2>
 <div class="documents" id="documents"></div>
 <form class="who" id="who">
   <label for="name">Your name</label>
-  <div class="row"><input type="text" id="name" maxlength="__MAX_USER_NAME_CHARS__" autocomplete="off"><button>Save</button></div>
+  <div class="row"><input type="text" id="name" maxlength="__MAX_USER_NAME_CHARS__" autocomplete="off"><button class="glass">Save</button></div>
   <span id="saved"></span>
   <p>As your documents have it. Aura takes "I" and "my" in a question to mean this person.</p>
 </form>
@@ -258,9 +410,10 @@ async function upload(files) {
   }
 }
 
-// Every document on the puck and what became of it. Receiving a file is not
-// the end of it: the puck reads it afterwards, and a file it can make
-// nothing of is said here. While one is still being read, ask again.
+// Every document on the puck and what became of it, in the words of the
+// screen's files page. Receiving a file is not the end of it: the puck reads
+// it afterwards, and a file it can make nothing of is said here. While one is
+// still being read, ask again.
 let asked = 0, again = null;
 async function showDocuments() {
   const mine = ++asked;
@@ -277,12 +430,19 @@ async function showDocuments() {
     return;
   }
   list.replaceChildren(...found.map(d => {
-    const line = document.createElement('div');
-    if ('error' in d) { line.textContent = d.name + ': cannot be read (' + d.error + ')'; line.className = 'err'; }
-    else if ('passages' in d) { line.textContent = d.name + ': ready'; line.className = 'ok'; }
-    else line.textContent = d.name + ': being read...';
+    const line = document.createElement('div'), name = document.createElement('b'), says = document.createElement('span');
+    name.textContent = d.name;
+    if ('error' in d) { says.textContent = 'Cannot be used: ' + d.error; line.className = 'refused'; }
+    else if ('passages' in d) { says.textContent = 'Ready to be asked about'; line.className = 'ready'; }
+    else { says.textContent = 'Being read'; line.className = 'reading'; }
+    line.append(name, says);
     return line;
   }));
+  if (!found.length) {
+    const none = document.createElement('p');
+    none.textContent = 'No documents yet';
+    list.append(none);
+  }
   if (found.some(d => !('error' in d) && !('passages' in d))) again = setTimeout(showDocuments, __LISTING_EVERY_MS__);
 }
 showDocuments();
@@ -306,47 +466,40 @@ document.getElementById('who').addEventListener('submit', async e => {
 </script>
 </body>
 </html>
-"""
+""")
 
 # What a browser that has not been let in is shown. No script: a form.
-_PAIR_HTML = """\
+_PAIR_HTML = _drawn("""\
 <!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000000">
 <title>Aura</title>
 <style>
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  body {
-    font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
-    background: #06091a; color: #dac89b;
-    display: flex; justify-content: center; align-items: center;
-    min-height: 100vh;
-  }
-  form { width: 100%; max-width: 420px; padding: 32px 24px; text-align: center; }
-  h1 { font-size: 22px; font-weight: 400; letter-spacing: 1px; margin-bottom: 12px; }
-  p { font-size: 16px; line-height: 1.5; color: rgba(218,200,155,0.7); }
-  input, button {
-    font: inherit; color: #dac89b; background: transparent; width: 100%;
-    border: 1px solid rgba(218,200,155,0.3); border-radius: 16px;
-  }
-  input { margin-top: 28px; padding: 14px; font-size: 34px; letter-spacing: 8px; text-align: center; }
-  button { margin-top: 16px; padding: 16px; font-size: 20px; cursor: pointer; }
-  .err { margin-top: 20px; min-height: 24px; color: #c88282; }
+  __LOOK__
+  form { width: 100%; max-width: 420px; padding: 36px 24px 44px; text-align: center; }
+  p { margin-top: 12px; font-size: 16px; line-height: 1.5; color: var(--dim); }
+  input, button { width: 100%; border-radius: 999px; }
+  input { margin-top: 28px; padding: 14px; font-size: 34px; font-weight: 600; letter-spacing: 8px; text-align: center; }
+  button { margin-top: 14px; padding: 17px; font-size: 19px; }
+  .err { margin-top: 20px; min-height: 24px; color: var(--warm); }
 </style>
 </head>
 <body>
+__FIELD__
 <form method="post" action="/pair">
+  __AURA__
   <h1>Connect to Aura</h1>
   <p>Open Files on Aura's screen, and type the six digits it shows.</p>
   <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" autofocus aria-label="The six digits">
-  <button>Connect</button>
+  <button class="lit">Connect</button>
   <p class="err">__SAYS__</p>
 </form>
 </body>
 </html>
-"""
+""")
 
 # Why a code or a QR code was not taken, as the page says it.
 NOT_LET_IN = {
@@ -360,13 +513,16 @@ NOT_LET_IN = {
 # and from this page, not from the camera or the form that brought it here:
 # the cookie is sent only with what one of this device's own pages asks for.
 # The address with the key in it is not kept in the browser's history.
+# Black, as the page it goes on to: it is seen for a moment.
 _LET_IN_HTML = """\
 <!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
 <meta http-equiv="refresh" content="1;url=/">
+<meta name="theme-color" content="#000000">
 <title>Aura</title>
+<style>html { background: #000; } a { color: #fff; }</style>
 <script>location.replace('/');</script>
 </head>
 <body><a href="/">Aura</a></body>
@@ -579,6 +735,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path in KIT_FILES:
+            self._kit_file(*KIT_FILES[path])
+            return
         if path == "/pair":
             self._page(200, pair_html())
             return
@@ -758,6 +917,20 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header(header, value)
         self.end_headers()
         self.wfile.write(page)
+
+    def _kit_file(self, file: Path, kind: str) -> None:
+        """One of the screen's files that the pages are drawn with."""
+        try:
+            sent = file.read_bytes()
+        except OSError:
+            self._json(404, {"error": "not found"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(sent)))
+        self.send_header("Cache-Control", f"public, max-age={KIT_KEPT_S}")
+        self.end_headers()
+        self.wfile.write(sent)
 
     def _send_to(self, path: str) -> None:
         self.send_response(303)

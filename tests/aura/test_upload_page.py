@@ -659,7 +659,7 @@ def test_the_page_asks_what_became_of_the_documents_and_says_it(upload):
     page = upload.page_html()
     assert '<div class="documents" id="documents"></div>' in page
     assert "fetch(location.origin + '/documents')" in page
-    for said in ("': being read...'", "': ready'", "': cannot be read (' + d.error + ')'"):
+    for said in ("'Being read'", "'Ready to be asked about'", "'Cannot be used: ' + d.error"):
         assert said in page, said
     # asked when the page opens, after each upload, and again while a document is being read
     assert page.count("showDocuments();") == 2
@@ -1384,3 +1384,100 @@ def test_the_qr_code_of_an_address_is_33_modules_a_side_with_its_three_corner_ma
     assert [row[:7] for row in rows[-7:]] == mark
     assert [row[-7:] for row in rows[-7:]] != mark
     assert qr.modules("https://192.168.100.200:8080/p/" + "B" * 22) != rows
+
+
+# --- the look: the page is drawn as the device's screen is ----------------------------
+
+KIT = REPO / "aura" / "screen" / "AuraKit"
+
+
+def the_screens(file: str, name: str) -> str:
+    """What one of the screen's files gives a property: a colour, or the list of them."""
+    found = re.search(rf"property \w+ {name}: (.+?)(?:\s+//.*)?$", (REPO / "aura" / "screen" / file).read_text(), re.M)
+    assert found, f"{file} has no {name}"
+    return found.group(1)
+
+
+def test_a_document_is_said_to_be_what_the_screens_files_page_says_it_is(upload, monkeypatch):
+    """Somebody with the phone in one hand and the device before them reads the
+    same words on both."""
+    monkeypatch.syspath_prepend(str(REPO / "aura" / "screen"))
+    import face                 # the module alone: the package's other modules need Qt
+    page = upload.page_html()
+    assert f"'{face.as_the_page_says({'name': 'a.pdf', 'passages': 3})['says']}'" in page
+    assert f"'{face.as_the_page_says({'name': 'a.pdf'})['says']}'" in page
+    refused = face.as_the_page_says({"name": "a.pdf", "error": "there is no text in it"})["says"]
+    assert refused == "Cannot be used: there is no text in it" and "'Cannot be used: ' + d.error" in page
+    files_page = (REPO / "aura" / "screen" / "FilesPage.qml").read_text()
+    for words, on_the_page in (("Send documents", "<h1>Send documents</h1>"), ("Files", "<h2>Files</h2>"),
+                               ("No documents yet", "none.textContent = 'No documents yet';")):
+        assert f'"{words}"' in files_page and on_the_page in page, words
+
+
+def test_both_pages_have_the_screens_colours(upload):
+    ring = json.loads(the_screens("AuraKit/Halo.qml", "colours"))
+    assert len(ring) == 4 and json.loads(the_screens("AuraKit/ColourField.qml", "colours")) == ring
+    warm = json.loads(the_screens("FilesPage.qml", "warm"))
+    ink = re.search(r'ink: lit \? "(#\w+)"', (KIT / "GlassRow.qml").read_text()).group(1)
+    for page in (upload.page_html(), upload.pair_html("code")):
+        style = page[page.index("<style>"):page.index("</style>")]
+        assert f"conic-gradient({', '.join(ring)}, {ring[0]})" in style, "the ring of light"
+        for colour in ring:
+            red, green, blue = (int(colour[at:at + 2], 16) for at in (1, 3, 5))
+            assert f"radial-gradient(closest-side, rgba({red},{green},{blue}," in style, f"a cloud of {colour}"
+        assert f"--warm: {warm};" in style and f"--ink: {ink};" in style
+        assert 'font-family: "Inter"' in style and 'url("/kit/inter.ttf")' in style
+        assert 'url("/kit/aura.png")' in style
+        assert "html { background: #000; }" in style
+        # the look before this one: navy, gold and the browser's own typeface
+        for gone in ("#06091a", "#dac89b", "Helvetica"):
+            assert gone not in page, gone
+        assert "__" not in page
+    assert "#ffb4a8" == warm and ".err { color: var(--warm); }" in upload.pair_html("code")
+
+
+def test_the_pages_icons_are_the_screens(upload):
+    page = upload.page_html()
+    for name in ("upload", "file-text", "file-x"):
+        drawn = " ".join((KIT / "icons" / f"{name}.svg").read_text().split())
+        assert drawn.startswith("<svg") and upload._icon(name) in page, name
+        assert upload._icon(name) == 'url("data:image/svg+xml,' + upload.quote(drawn, safe="") + '")'
+    assert upload._icon("no-such-icon") == 'url("data:image/svg+xml,")', "a page without the icon, not no page"
+
+
+def test_the_screens_typeface_and_auras_name_are_given_to_any_browser(server, upload):
+    """The page that asks for the six digits is drawn with them, so they are
+    given before a browser is let in. They are the screen's own files."""
+    for path, file, kind in (("/kit/inter.ttf", KIT / "fonts" / "InterVariable.ttf", "font/ttf"),
+                             ("/kit/aura.png", KIT / "AuraLogo.png", "image/png")):
+        status, headers, body = request(server, "GET", path, password=None)
+        assert status == 200 and body == file.read_bytes(), path
+        assert headers["Content-Type"] == kind and headers["Content-Length"] == str(len(body))
+        assert headers["Cache-Control"] == f"public, max-age={upload.KIT_KEPT_S}"
+        assert "Set-Cookie" not in headers
+    assert sorted(upload.KIT_FILES) == ["/kit/aura.png", "/kit/inter.ttf"], "these two, and nothing else of the device"
+
+
+@pytest.mark.parametrize("path", ["/kit/", "/kit/icons/upload.svg", "/kit/Halo.qml", "/kit/../../device/upload.py",
+                                  "/kit/..%2f..%2f..%2fdata%2fupload_password.txt", "/kit/inter.ttf/..", "/kit/INTER.TTF"])
+def test_nothing_else_is_given_under_that_address(server, path):
+    status, _headers, body = request(server, "GET", path, password=None)
+    assert status != 200 and PASSWORD.encode() not in body
+    status, _headers, body = request(server, "GET", path)
+    assert status == 404, "and with the password it is an address that is not there"
+
+
+def test_a_screens_file_that_is_missing_is_not_found_and_the_page_still_opens(server, upload, monkeypatch, tmp_path):
+    monkeypatch.setitem(upload.KIT_FILES, "/kit/inter.ttf", (tmp_path / "gone.ttf", "font/ttf"))
+    assert request(server, "GET", "/kit/inter.ttf", password=None)[0] == 404
+    assert request(server, "GET", "/")[0] == 200
+
+
+def test_the_page_a_qr_code_opens_is_black_before_it_goes_on(upload):
+    assert "html { background: #000; }" in upload._LET_IN_HTML and "location.replace('/')" in upload._LET_IN_HTML
+
+
+def test_what_moves_on_the_pages_stops_for_somebody_who_asked_for_less_motion(upload):
+    for page in (upload.page_html(), upload.pair_html("")):
+        assert "animation: turn 12s linear infinite" in page, "once round in twelve seconds, as on the screen"
+        assert "@media (prefers-reduced-motion: reduce) { .field i, .aura i { animation: none; } }" in page
