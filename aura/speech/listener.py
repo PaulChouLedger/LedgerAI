@@ -13,6 +13,7 @@ Bus events:
             "transcript.heard"  text, ...    the same, for the screen
             "audio.captured"    audio, sr    the recording behind that transcript
             "listener.state"    state        "waiting" | "listening" | "transcribing"
+            "listener.wake"                  the wake phrase was heard, whatever follows it
             "listener.vad"      active       a recording began / ended
             "mic.level"         rms          each frame heard while listening
             "bargein"                        the user spoke over Aura
@@ -531,6 +532,14 @@ class Listener:
 
             if self._playing or state.playing:
                 recent.clear()
+                if wake_enabled and listening and not report_window:
+                    # She has begun to speak with a listen open and nothing
+                    # recorded in it: the wake phrase woke her and she greets,
+                    # or the screen was tapped. What the phrase opened is over.
+                    listening = False
+                    window_ends = 0.0
+                    speech_frames = 0
+                    bus.emit("listener.state", state="waiting")
                 self._while_aura_speaks(data, vad)
                 continue
 
@@ -570,6 +579,9 @@ class Listener:
                     window_ends = time.monotonic() + WAKE_WINDOW_S
                     vad.reset_states()
                     bus.emit("listener.state", state="listening")
+                    # Asleep, this wakes her and she greets: she is speaking
+                    # by the time the next frame is read.
+                    bus.emit("listener.wake")
                 else:
                     recent.append(data)
                     while len(recent) > WAKE_LEAD_FRAMES:

@@ -1212,6 +1212,21 @@ def test_a_question_is_not_a_command_and_what_is_said_of_its_answer_can_be_check
     assert not re.search(r"^   (command|said) ", sim.simulate.describe(1, result), re.M)
 
 
+def test_the_wake_phrase_alone_is_reported_by_what_the_app_did_and_said(sim):
+    """Asleep, the phrase wakes her and she greets. Nothing is recorded and there is no transcript, which
+    is what the entry asks for; what she did and said is in the report all the same."""
+    woken = lambda events: [(1001.5, "sleep.wake", {}), (1002.1, "tts.sentence", {"text": "Hello. I'm here."})]
+    result = one_question(sim, events=woken, transcriptions=lambda runs: [], searches=lambda found: [],
+                          question={"say": "Hey Jarvis.", "does": ["sleep.wake"], "says": ["I'm here"], "unanswered": True})
+    assert result["transcript"] is None and result["commands"] == ["sleep.wake"]
+    assert [check["ok"] for check in result["checks"]] == [True, True, True] and sim.simulate.failed([result]) == []
+    text = sim.simulate.describe(2, result)
+    assert re.search(r"^   command +sleep.wake$", text, re.M) and re.search(r'^   said +"Hello. I\'m here."$', text, re.M), text
+    asleep_still = one_question(sim, **NOT_HEARD, question={"say": "Hey Jarvis.", "does": ["sleep.wake"], "unanswered": True})
+    assert sim.simulate.failed([asleep_still]) == [1]
+    assert not re.search(r"^   (command|said) ", sim.simulate.describe(2, asleep_still), re.M)
+
+
 @pytest.mark.parametrize("command, the_screen_says", [("sleep.begin", "sleep.wake"), ("shutdown.begin", "shutdown.abort")])
 def test_without_a_screen_a_tap_is_what_the_screen_says_on_the_bus_when_it_is_tapped(sim, command, the_screen_says):
     """Asleep a tap wakes her; while she counts the seconds to shutting down it calls that off."""
@@ -1232,8 +1247,13 @@ def test_without_a_screen_a_tap_is_what_the_screen_says_on_the_bus_when_it_is_ta
 def test_the_commands_scenario_goes_through_a_sleep_and_a_shutdown_each_ended_both_ways(sim):
     questions = json.loads((SIMULATE / "commands" / "questions.json").read_text())
     did = [tuple(question["does"]) for question in questions if "does" in question]
-    assert ("sleep.begin",) in did and ("sleep.wake",) in did, "woken by something said"
+    assert ("sleep.begin",) in did and ("sleep.wake",) in did, "woken by the wake phrase"
+    [by_the_phrase] = [question for question in questions if question.get("does") == ["sleep.wake"]]
+    assert by_the_phrase["say"].lower().strip(".") == "hey jarvis" and by_the_phrase["unanswered"] is True, \
+        "the phrase and nothing after it: there is no transcript, and she greets"
     assert ("sleep.begin", "sleep.wake") in did, "woken by a tap"
+    woken = [question for question in questions if "sleep.wake" in question.get("does", [])]
+    assert len(woken) == 2 and all(question["says"][-1] == "I'm here" for question in woken), "she greets either way"
     assert ("shutdown.begin", "shutdown.called_off") in did and did[-1] == ("shutdown.begin", "shutdown.execute")
     assert "does" in questions[-1], "nothing can be asked after she has shut down"
     assert all("says" in question for question in questions if "does" in question)
@@ -1244,8 +1264,8 @@ def test_the_commands_scenario_goes_through_a_sleep_and_a_shutdown_each_ended_bo
     sys.path.insert(0, str(REPO / "aura"))
     try:
         intents = importlib.import_module("dialog.intents")
-        assert all((intents.detect_intent(question["ask"]) in ("sleep", "shutdown")) == ("does" in question and question["does"] != ["sleep.wake"])
-                   for question in questions)
+        assert all((intents.detect_intent(question.get("ask", "")) in ("sleep", "shutdown"))
+                   == ("does" in question and question["does"] != ["sleep.wake"]) for question in questions)
     finally:
         sys.path.remove(str(REPO / "aura"))
 

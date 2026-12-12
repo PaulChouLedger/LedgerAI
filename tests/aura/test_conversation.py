@@ -50,18 +50,36 @@ class LLMClient:
 
 @pytest.fixture
 def app(monkeypatch):
-    """A conversation wired to the real bus, with a stand-in speaker and LLM client."""
+    """A conversation wired to the real bus, with a stand-in speaker and LLM client. Its clock
+    goes on when the test says so, and it looks whether she has been left alone when the test does:
+    the thread that looks every second is there and waits an hour."""
     monkeypatch.syspath_prepend(str(REPO / "aura"))
     for name in ("dialog.conversation", "core.bus", "core.state"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     module = importlib.import_module("dialog.conversation")
     bus = importlib.import_module("core.bus").bus
 
+    class Clock:
+        now = 5_000.0
+        monotonic = staticmethod(lambda: Clock.now)
+
+        @staticmethod
+        def time():
+            # The network sets that clock, by minutes after a power cut, at any moment.
+            raise AssertionError("the conversation measured a wait with the clock that can be set while it waits")
+
     class App:
         speaker, llm, events = Speaker(), LLMClient(), []
 
         def hears(self, text):
             bus.emit("transcript.ready", text=text)
+
+        def says(self, event, **values):
+            """Another part of the app says this on the bus."""
+            bus.emit(event, **values)
+
+        def hears_the_wake_phrase(self):
+            bus.emit("listener.wake")
 
         def taps_the_dark_screen(self):
             bus.emit("sleep.wake")
@@ -73,13 +91,25 @@ def app(monkeypatch):
             self.llm.answered.wait(0.5)
             return [text for text, _ in self.llm.asked]
 
+        def minutes_pass(self, minutes):
+            """And then it is looked at whether she has been left alone."""
+            Clock.now += minutes * 60
+            self.conversation._look()
+            return self
+
+        def asleep(self):
+            return self.events.count("sleep.begin") > self.events.count("sleep.wake")
+
     app = App()
     for event in ("shutdown.begin", "sleep.begin", "sleep.wake"):
         bus.on(event, lambda event=event, **kw: app.events.append(event))
-    module.Conversation(app.speaker, app.llm)
+    monkeypatch.setattr(module, "time", Clock)
+    monkeypatch.setattr(module, "LOOKS_EVERY_S", 3600.0)
+    app.conversation = module.Conversation(app.speaker, app.llm)
     app.state = module.state
     app.module = module
     yield app
+    app.conversation.stop()
     bus.clear()
 
 
@@ -190,20 +220,15 @@ def test_unmuting_brings_the_conversation_back(app):
     assert app.asked_the_llm() == ["What is on my calendar tomorrow?"]
 
 
-GOING_TO_SLEEP, AWAKE = "Going to sleep. Say my name when you need me.", "Good morning. I'm here."
+GOING_TO_SLEEP, AWAKE = "Going to sleep. Say my name when you need me.", "Hello. I'm here."
 
 
-def test_asleep_what_is_said_to_her_only_wakes_her(app):
+def test_the_wake_phrase_alone_wakes_her_at_the_moment_it_is_heard(app):
+    """Not when a transcript comes, a second or two later, and not only when words follow the phrase."""
     app.hears("Go to sleep.")
-    app.hears("What is on my calendar tomorrow?")
+    app.hears_the_wake_phrase()
     assert app.events == ["sleep.begin", "sleep.wake"]
     assert app.asked_the_llm() == [] and app.speaker.said == [GOING_TO_SLEEP, AWAKE]
-
-
-def test_asleep_a_command_only_wakes_her_too(app):
-    app.hears("Good night.")
-    app.hears("Aura, shut down.")
-    assert app.events == ["sleep.begin", "sleep.wake"]
 
 
 def test_a_tap_on_the_dark_screen_wakes_her(app):
@@ -212,17 +237,150 @@ def test_a_tap_on_the_dark_screen_wakes_her(app):
     assert app.speaker.said == [GOING_TO_SLEEP, AWAKE]
 
 
-@pytest.mark.parametrize("woken_by", ["a tap", "a word"])
+def test_she_greets_in_a_few_words_that_are_right_at_any_hour(app):
+    assert app.module.AWAKE == AWAKE and len(AWAKE.split()) <= 4
+    assert not re.search(r"morning|afternoon|evening|night|day", AWAKE, re.I)
+
+
+def test_awake_the_wake_phrase_is_only_the_wake_phrase(app):
+    app.hears_the_wake_phrase()
+    assert app.events == [] and app.speaker.said == []
+
+
+@pytest.mark.parametrize("said", ["What is on my calendar tomorrow?", "Aura, shut down."])
+def test_with_the_wake_word_switched_off_what_is_said_to_her_asleep_only_wakes_her(app, said):
+    """There is no phrase to wake her with then, and every transcript reaches her. With the wake word
+    on, the phrase has woken her before there is a transcript."""
+    app.hears("Good night.")
+    app.hears(said)
+    assert app.events == ["sleep.begin", "sleep.wake"]
+    assert app.asked_the_llm() == [] and app.speaker.said == [GOING_TO_SLEEP, AWAKE]
+
+
+@pytest.mark.parametrize("woken_by", ["a tap", "the wake phrase"])
 def test_once_awake_she_answers_again_and_is_not_woken_twice(app, woken_by):
     app.hears("Go to sleep.")
     if woken_by == "a tap":
         app.taps_the_dark_screen()
     else:
-        app.hears("Hello?")
+        app.hears_the_wake_phrase()
     app.taps_the_dark_screen()
+    app.hears_the_wake_phrase()
     app.hears("What is on my calendar tomorrow?")
     assert app.speaker.said == [GOING_TO_SLEEP, AWAKE]
     assert app.asked_the_llm() == ["What is on my calendar tomorrow?"]
+
+
+# ── Asleep by herself ─────────────────────────────────────────────────────────
+
+def test_left_alone_for_fifteen_minutes_she_goes_to_sleep_and_says_nothing(app):
+    """Nobody is there: a voice in an empty room at night would be a fault. The screen is told what it
+    is told when she is sent to sleep."""
+    assert app.module.ASLEEP_AFTER_S == 15 * 60
+    assert app.minutes_pass(14.9).events == []
+    assert app.minutes_pass(0.1).events == ["sleep.begin"]
+    assert app.minutes_pass(60).events == ["sleep.begin"], "once"
+    assert app.speaker.said == [] and app.speaker.played == [] and app.asked_the_llm() == []
+
+
+SOMEBODY_IS_THERE = [
+    ("listener.wake", {}),                              # the wake phrase, whatever follows it
+    ("transcript.ready", {"text": "What time is it?"}),
+    ("llm.finished", {}), ("tts.finished", {}),         # she has answered
+    ("screen.touched", {}),                             # a finger on the screen
+    ("shutdown.called_off", {}), ("report.cancel", {}),
+]
+
+
+@pytest.mark.parametrize("event, values", SOMEBODY_IS_THERE)
+def test_the_fifteen_minutes_begin_again_when_somebody_is_there(app, event, values):
+    app.minutes_pass(14)
+    app.says(event, **values)
+    assert not app.minutes_pass(14).asleep()
+    assert app.minutes_pass(1).asleep()
+
+
+@pytest.mark.parametrize("event, values", [
+    ("files.listed", {"documents": []}),                # a document arrived
+    ("update.ready", {"commit": "0123abcd"}),           # the pucks' own update
+    ("report.sent", {}), ("report.saved", {}),          # a report on its way to Telegram
+    ("wifi.joined", {"name": "Home"}),
+    ("mic.level", {"rms": 0.2}), ("listener.vad", {"active": True}),    # a noise in the room
+])
+def test_what_nobody_need_be_there_for_does_not_keep_her_awake(app, event, values):
+    app.minutes_pass(14)
+    app.says(event, **values)
+    assert app.minutes_pass(1).asleep()
+
+
+@pytest.mark.parametrize("begins, ends", [
+    ("llm.started", "llm.finished"),                    # an answer is being worked out
+    ("shutdown.begin", "shutdown.called_off"),          # the ten seconds of a shutdown
+    ("report.arm", "report.heard"), ("report.arm", "report.missed"), ("report.arm", "report.cancel"),
+])
+def test_she_does_not_fall_asleep_in_the_middle_of_something(app, begins, ends):
+    """However long it lasts. The fifteen minutes begin when it is over."""
+    app.minutes_pass(14)
+    app.says(begins)
+    assert not app.minutes_pass(40).asleep()
+    app.says(ends)
+    assert not app.minutes_pass(14).asleep()
+    assert app.minutes_pass(1).asleep()
+
+
+def test_she_does_not_fall_asleep_while_she_speaks(app):
+    app.says("tts.started")
+    app.speaker.playing = True
+    assert not app.minutes_pass(40).asleep()
+    app.speaker.playing = False
+    app.says("tts.finished")
+    assert not app.minutes_pass(14).asleep()
+    assert app.minutes_pass(1).asleep()
+
+
+def test_muted_she_still_goes_dark_and_a_tap_wakes_her(app):
+    app.mute(True)
+    assert app.minutes_pass(15).asleep()
+    app.taps_the_dark_screen()
+    assert app.events == ["sleep.begin", "sleep.wake"]
+
+
+@pytest.mark.parametrize("woken_by", ["a tap", "the wake phrase"])
+def test_asleep_by_herself_she_is_woken_as_when_she_was_told_to_sleep_and_the_minutes_begin_again(app, woken_by):
+    app.minutes_pass(600)
+    app.taps_the_dark_screen() if woken_by == "a tap" else app.hears_the_wake_phrase()
+    assert app.events == ["sleep.begin", "sleep.wake"] and app.speaker.said == [AWAKE]
+    assert not app.minutes_pass(14).asleep(), "not at once again, for the ten hours she slept"
+    assert app.minutes_pass(1).events == ["sleep.begin", "sleep.wake", "sleep.begin"]
+
+
+def test_told_to_sleep_she_is_not_put_to_sleep_again_by_the_minutes(app):
+    app.hears("Go to sleep.")
+    assert app.minutes_pass(60).events == ["sleep.begin"]
+
+
+def test_it_is_looked_at_every_second_whether_she_has_been_left_alone(monkeypatch):
+    """On a thread of the conversation's own, which ends when it is stopped."""
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    for name in ("dialog.conversation", "core.bus", "core.state"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    module = importlib.import_module("dialog.conversation")
+    bus = importlib.import_module("core.bus").bus
+    assert module.LOOKS_EVERY_S == 1.0
+    monkeypatch.setattr(module, "LOOKS_EVERY_S", 0.01)
+    monkeypatch.setattr(module, "ASLEEP_AFTER_S", 0.05)
+    asleep = threading.Event()
+    bus.on("sleep.begin", lambda **_: asleep.set())
+    conversation = module.Conversation(Speaker(), LLMClient())
+    try:
+        assert asleep.wait(5)
+    finally:
+        conversation.stop()
+        bus.clear()
+    looking = [thread for thread in threading.enumerate() if thread.name == "asleep-after"]
+    for thread in looking:
+        thread.join(1)
+    assert not any(thread.is_alive() for thread in looking)
 
 
 def test_awake_she_says_nothing_to_being_woken(app):

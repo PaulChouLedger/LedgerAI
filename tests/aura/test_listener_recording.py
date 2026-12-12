@@ -698,6 +698,38 @@ def test_the_screen_is_told_each_step_from_the_wake_phrase_to_the_transcript(lis
     ]
 
 
+def test_the_wake_phrase_is_said_on_the_bus_at_the_moment_it_is_heard(listener_module, monkeypatch):
+    """Whatever follows it, and nothing need: asleep, it is the phrase that wakes her (dialog/conversation.py),
+    not the transcript of what was said after it, a second or two later."""
+    heard = ("listener.state", "listener.wake", "listener.vad", "transcript.ready")
+    emitted = []
+    run(listener_module, monkeypatch, frames=100, wake_at={20}, speech=(), emitted=emitted, events=heard)
+    assert emitted == [("listener.state", "waiting"), ("listener.state", "listening"), ("listener.wake", None)]
+    emitted = []
+    run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=frames_between(100, 160),
+        whisper_says=[("Who is the plumber?", -0.24, 0.0)], emitted=emitted, events=heard)
+    assert emitted[1:4] == [("listener.state", "listening"), ("listener.wake", None), ("listener.state", "listening")]
+    assert [name for name, _ in emitted].count("listener.wake") == 1
+    emitted = []
+    run(listener_module, monkeypatch, frames=300, speech=frames_between(100, 160), emitted=emitted, events=heard)
+    assert emitted == [("listener.state", "waiting")], "speech without the phrase is not the phrase"
+
+
+def test_when_she_begins_to_speak_what_the_wake_phrase_opened_is_over(listener_module, monkeypatch):
+    """The phrase woke her and she greets, or the screen was tapped just after it. Her voice is not
+    listened to, and the eight seconds do not run on behind it: what is said after her needs the phrase
+    again, or the five seconds that follow an answer and the greeting."""
+    emitted = []
+    said_after_her = frames_between(70, 130)                # 1.6 s after the phrase, well inside its eight seconds
+    assert run(listener_module, monkeypatch, frames=250, wake_at={20}, aura_speaks=frames_between(22, 60),
+               speech=said_after_her, emitted=emitted, events=("listener.state",)) == []
+    assert emitted == [("listener.state", "waiting"), ("listener.state", "listening"), ("listener.state", "waiting")]
+    # ... and with the phrase said again after her, it is heard as ever
+    [recording] = run(listener_module, monkeypatch, frames=250, wake_at={20, 66}, aura_speaks=frames_between(22, 60),
+                      speech=said_after_her)
+    assert said_after_her <= set(recording)
+
+
 def test_after_a_noise_the_screen_shows_listening_for_as_long_as_the_question_may_still_come(listener_module, monkeypatch):
     """The wake window goes on after a recording that was not answered; the screen has to say so, and to say
     when it is over. (It was told "waiting" at once, and showed nothing while the question was said.)"""

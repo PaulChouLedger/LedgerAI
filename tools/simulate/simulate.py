@@ -67,7 +67,7 @@ and optionally what must come of it:
     "unanswered": true              nothing is passed on to be answered
     "does": ["sleep.begin"]         it is a command: the app does this and nothing else (the events of the bus
                                     in COMMANDS, in order), and the LLM is not asked
-    "says": ["Good morning"]        every one of these is in what Aura says, the LLM's answer or not
+    "says": ["I'm here"]            every one of these is in what Aura says, the LLM's answer or not
     "tap": 4                        the screen is tapped this many seconds after the command begins (after
                                     "sleep.begin" or "shutdown.begin"). Without --screen the simulation
                                     says on the bus what the screen says when it is tapped then
@@ -311,7 +311,9 @@ def wait_until_answered(probes: Probes, said_at: float, ended_at: float) -> None
         time.sleep(0.1)
         events = [event for event in probes.events if event[0] >= said_at]
         names = [name for _, name, _ in events]
-        if "transcript.ready" not in names:
+        # Without a transcript the app may still have done something: the wake
+        # phrase alone wakes her, and she greets.
+        if "transcript.ready" not in names and not any(name in COMMANDS for name in names):
             listening = [values["state"] for _, name, values in events if name == "listener.state"]
             if time.time() - ended_at > NO_TRANSCRIPT_AFTER_S and listening[-1:] != ["transcribing"]:
                 return
@@ -693,10 +695,16 @@ def describe(number: int, result: dict) -> str:
             line("check", f"{'ok' if check['ok'] else 'FAILED'}: {check['what']}")
         return "\n".join(lines)
 
+    def what_it_did() -> None:
+        if result["commands"]:
+            line("command", ", ".join(result["commands"]))
+            line("said", " ".join(f'"{sentence}"' for sentence in result["said"]) or "nothing")
+
     transcript = result["transcript"]
     if transcript is None:
         line("recording", f"{result['recordings']} made, none answered"
                           + "".join(f'; Whisper heard "{text}"' for text in result["rejected"]))
+        what_it_did()       # the wake phrase alone wakes her
         return with_checks()
     recording = result["recording"]
     began = (f"from {seconds(recording['began_before_question_s'])} before the question "
@@ -724,9 +732,7 @@ def describe(number: int, result: dict) -> str:
              else "the same paragraph, another sentence" if agreed["paragraph"]
              else "the same page, another paragraph" if agreed["page"] else "another page")
              + " (" + " or ".join(in_words(place) for place in result["where"]["expected"]) + ")")
-    if result["commands"]:
-        line("command", ", ".join(result["commands"]))
-        line("said", " ".join(f'"{sentence}"' for sentence in result["said"]) or "nothing")
+    what_it_did()
     between = speech["between_sentences_s"]
     line("speech", "no words" if not speech["length_s"] else f"{seconds(speech['length_s'])} of words"
          + (f" in {len(between) + 1} sentences, {seconds(max(between))} at most from one to the next" if between else "")
