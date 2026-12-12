@@ -5,6 +5,7 @@ it, or show it full screen and say how fast it was drawn.
     look.py SCENE.qml --run SECONDS [--picture OUT.png]  full screen for that long, then the numbers
     look.py SCENE.qml --run SECONDS --still              the same with the scene's own movement stopped
     look.py SCENE.qml --picture OUT.png --set mode=listening    with a property of the scene set (a list as JSON)
+    look.py SCENE.qml --picture OUT.png --within 448     and nothing written or of glass further than that from its middle
 
 Run it with the environment tools/ui/setup.sh makes:
 
@@ -22,7 +23,10 @@ Both ways it exits 1 if the scene was not drawn whole:
   leaves glass out without a word), no shader may have failed to compile, and hiding the glass
   must change the pixels where it was. That last check cannot tell the glass from what stands on
   it, so it shows the glass is there, not that it is right;
-- a piece of glass bends another part of the backdrop than the one under it.
+- a piece of glass bends another part of the backdrop than the one under it;
+- with --within, something written or a piece of glass reaches further from the middle of the scene than
+  that. The face is round with a ring of light at its edge (448 is the ring's inner edge at its thickest):
+  on the panel a title that was wider than the circle is where it stood lay across the ring.
 
 On the board the NVIDIA driver waits for the screen's next refresh in a busy loop unless told
 otherwise: a trial face took a whole processor core that way and a fifth of one with
@@ -71,6 +75,8 @@ def main() -> int:
     ap.add_argument("--at", type=float, default=7.0, help="the scene's time in the picture, seconds")
     ap.add_argument("--run", type=float, help="show it full screen for this many seconds and measure")
     ap.add_argument("--still", action="store_true", help="with --run: stop the scene's movement")
+    ap.add_argument("--within", type=float, metavar="RADIUS",
+                    help="fail if anything written, or a piece of glass, reaches further than this from the scene's middle")
     ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
                     help="a property of the scene, e.g. --set mode=listening (may be given more than once)")
     a = ap.parse_args()
@@ -80,8 +86,9 @@ def main() -> int:
     sys.stdout.reconfigure(line_buffering=True)
 
     from PySide6.QtCore import QObject, QPointF, QTimer, QUrl, Qt
-    from PySide6.QtGui import QGuiApplication
-    from PySide6.QtQuick import QQuickView, QSGRendererInterface
+    from PySide6.QtGui import QFontMetricsF, QGuiApplication
+    from PySide6.QtQml import QQmlExpression, qmlContext
+    from PySide6.QtQuick import QQuickItem, QQuickView, QSGRendererInterface
 
     app = QGuiApplication(sys.argv[:1])
     view = QQuickView()
@@ -152,6 +159,61 @@ def main() -> int:
         off = taken.x() - under.x(), taken.y() - under.y()
         return off if max(abs(off[0]), abs(off[1])) > 1 else None
 
+    def seen(item) -> bool:
+        """It is drawn: it and everything it stands in are visible and not faded out."""
+        if not item.isVisible():
+            return False
+        while item is not None:
+            if item.opacity() < 0.02:
+                return False
+            item = item.parentItem()
+        return True
+
+    def reach(item, x, y, w, h, rounding=0.0) -> float:
+        """How far from the middle of the scene the part of an item from (x, y) that is w by h reaches,
+        with corners rounded so."""
+        middle = QPointF(root.property("width") / 2, root.property("height") / 2)
+        rounding = min(rounding, w / 2, h / 2)
+        furthest = 0.0
+        for cx, cy in ((x + rounding, y + rounding), (x + w - rounding, y + rounding),
+                       (x + rounding, y + h - rounding), (x + w - rounding, y + h - rounding)):
+            at = item.mapToItem(root, QPointF(cx, cy)) - middle
+            furthest = max(furthest, (at.x() ** 2 + at.y() ** 2) ** 0.5 + rounding)
+        return furthest
+
+    def what_reaches_where() -> "list[tuple[str, float]]":
+        """Everything written that is drawn, and every piece of glass, with how far from the middle it reaches.
+        Of one line it is from the top of its ink to the bottom; of several, the lines as they are set, which
+        is a little more."""
+        found = []
+        for item in root.findChildren(QQuickItem):
+            if not seen(item):
+                continue
+            text, wide, high = item.property("text"), item.property("contentWidth"), item.property("contentHeight")
+            if isinstance(text, str) and text.strip() and wide is not None and high is not None and item.property("font") is not None:
+                wide = min(wide, item.width()) if item.width() > 0 else wide          # cut short, it ends where the item does
+                room = item.width() - wide
+                # (PySide has no way to hand over the alignment itself; QML says it as a number.)
+                aligned = QQmlExpression(qmlContext(item), item, "effectiveHorizontalAlignment + 0").evaluate()[0]
+                x = room / 2 if aligned == int(Qt.AlignHCenter) else room if aligned == int(Qt.AlignRight) else 0
+                # What a list has scrolled out of sight is not drawn: only what is inside whatever clips it.
+                clipped, inside = item.parentItem(), True
+                while clipped is not None and inside:
+                    if clipped.clip():
+                        top = item.mapToItem(clipped, QPointF(0, 0)).y()
+                        inside = top + high > 0 and top < clipped.height()
+                    clipped = clipped.parentItem()
+                top = 0.0
+                if item.property("lineCount") == 1 and item.property("baselineOffset") is not None:
+                    ink = QFontMetricsF(item.property("font")).tightBoundingRect(text)
+                    top = max(0.0, item.property("baselineOffset") + ink.top())
+                    high = min(high, item.property("baselineOffset") + ink.bottom()) - top
+                if inside:
+                    found.append((f"{text.splitlines()[0][:40]!r}", reach(item, x, top, wide, high)))
+            elif item.property("shaderStatus") is not None:
+                found.append((f"the glass {item.objectName() or '?'}", reach(item, 0, 0, item.width(), item.height(), item.property("radius") or 0)))
+        return found
+
     def the_glass_was_drawn() -> "tuple[bool, object]":
         """Grab the scene with its glass and without, and compare. Returns (drawn whole, the picture with)."""
         ok = True
@@ -165,6 +227,7 @@ def main() -> int:
         shown = [g for g in glass if g.property("visible") and g.property("opacity") > 0.5]
         with_glass = grab()
         scale = with_glass.width() / max(root.property("width"), 1)
+        reaches = what_reaches_where()          # as it is drawn, before any glass is hidden (which moves what is in a Row)
         # Where each is in the scene, and what it bends, noted before any is hidden: hiding one inside a Row
         # moves the others, and a piece that is moved itself looks again at what is under it.
         areas, offs = [], []
@@ -196,6 +259,14 @@ def main() -> int:
                 ok = False
         if ok:
             print(f"{len(shown)} piece(s) of glass drawn with {api.name}")
+        if a.within is not None or os.environ.get("LOOK_SAYS_MORE"):
+            if reaches:
+                name, most = max(reaches, key=lambda found: found[1])
+                print(f"furthest from the middle: {name}, {most:.0f}")
+            for name, far in reaches:
+                if a.within is not None and far > a.within:
+                    print(f"NOT RIGHT: {name} reaches {far:.0f} from the middle, and {a.within:.0f} is the most")
+                    ok = False
         for warning in warnings:
             print(f"NOT RIGHT: {warning}")
         return ok and not warnings, with_glass

@@ -712,7 +712,8 @@ def take(steps):
             "standing": words("standing"), "asked": words("asked"), "password": words("password"), "detail": words("detail"),
             "keys": sorted(key[4:] for key in named("key ") if len(key) == 5),
             "reach": [reach("key ", 16), reach("field", 36), reach("networks", 60), reach("back", 52), reach("forget", 32), reach("documents", 60),
-                      reach("qr", 28), reach("connect", 52), reach("which network", 0), reach("warning", 0)],
+                      reach("qr", 28), reach("connect", 52), reach("which network", 0), reach("warning", 0),
+                      reach("title", 0), reach("where", 0), reach("code", 0), reach("phone", 0)],
             "capital": the("keys").property("capital") if face.property("choosing") else None,
             "moved": face.findChild(QObject, "list").property("contentY"),
             "heard": list(heard), "nmcli": asked.read_text().splitlines() if asked.exists() else []}
@@ -1018,12 +1019,13 @@ def test_the_files_control_opens_the_files_page_on_what_a_phone_or_a_computer_is
     files = wifi["the files"]
     assert (files["page"], files["files"]) == ("files", "connect")
     assert files["heard"] == [["wifi.look"], ["files.opened"], ["files.look"], ["wifi.look"]], "the first is the settings', on the way back"
-    assert files["qr"] == [33, 9], "the QR code of an address: 33 modules a side, nine of the face's pixels each, in a square of 400"
-    assert files["where"] == "On a computer, open  192.168.1.20:8080"
+    assert files["qr"] == [33, 9], "the QR code of an address: 33 modules a side, nine of the face's pixels each, with four of margin"
+    assert files["where"] == "192.168.1.20:8080"
     assert files["the_code_is_the_apps"] and re.fullmatch(r"\d{3} \d{3}", files["code"])
-    assert files["which_network"] == "It must be on this device's network", "the Wi-Fi was forgotten: it is on the cable alone"
+    assert files["which_network"] == "Phone or computer must be on this device's network", "the Wi-Fi was forgotten: it is on the cable alone"
     assert files["on_the_page"] == ["list", "back"] and files["documents"] == []
-    assert max(files["reach"][3], files["reach"][6], files["reach"][8], files["reach"][9]) < 448, "inside the ring"
+    assert max(files["reach"][3], files["reach"][6], *files["reach"][8:]) < 448, "inside the ring, the title too"
+    assert files["reach"][10] > 380, "which is measured: it is near the top, where the circle is narrow"
 
 
 def test_when_a_phone_is_let_in_the_page_says_so_and_lists_the_documents(wifi):

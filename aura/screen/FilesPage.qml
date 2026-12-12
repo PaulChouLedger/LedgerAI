@@ -61,15 +61,23 @@ Item {
         return found
     }
 
+    // The face is round, with the ring of light 448 from its middle at its thickest: the title stands where
+    // the circle is wide enough for it. On the panel, higher up, its ends lay across the ring.
     Type {
-        anchors.horizontalCenter: parent.horizontalCenter; y: page.connecting ? 84 : 132
-        text: page.connecting ? "Send documents" : "Files"; size: 48; weight: 600
+        objectName: "title"
+        anchors.horizontalCenter: parent.horizontalCenter; y: 132
+        text: page.connecting ? "Send documents" : "Files"; size: 44; weight: 500
     }
 
-    // --- What a phone or a computer is let in with.
+    // --- What a phone or a computer is let in with: the QR code for a phone on the left, and on the right
+    // what is typed on a computer, side by side across the middle of the face, where it is widest. Under
+    // them, small, what goes wrong most: another network, and the browser's warning.
     Item {
+        id: ways
         anchors.fill: parent
         visible: page.connecting
+        readonly property bool scanned: page.where !== "" && page.qr.length > 0
+        readonly property bool typed: page.where !== "" && page.code !== ""
         Type {
             objectName: "no network"
             visible: page.where === ""
@@ -80,8 +88,8 @@ Item {
         Rectangle {
             id: square
             objectName: "qr"
-            visible: page.where !== "" && page.qr.length > 0
-            x: 340; y: 152; width: 400; height: 400; radius: 28
+            visible: ways.scanned
+            x: 174; y: 272; width: 369; height: 369; radius: 28
             color: "white"
             readonly property int modules: page.qr.length
             // Whole pixels to a module, and four modules of margin at the least.
@@ -111,35 +119,71 @@ Item {
         Type {
             objectName: "phone"
             visible: square.visible
-            anchors.horizontalCenter: parent.horizontalCenter; y: 566
-            text: "Point your phone's camera at it"; size: 28; color: page.dim
+            anchors.horizontalCenter: square.horizontalCenter; y: 657
+            text: "Scan with a phone"; size: 28; color: page.dim
         }
-        Type {
-            objectName: "where"
-            visible: page.where !== "" && page.code !== ""
-            anchors.horizontalCenter: parent.horizontalCenter; y: 612
-            width: Math.min(implicitWidth, 820); elide: Text.ElideRight
-            text: "On a computer, open  " + page.where; size: 30; weight: 500; textFormat: Text.PlainText
-        }
-        Type {
-            objectName: "code"
-            visible: page.where !== "" && page.code !== ""
-            anchors.horizontalCenter: parent.horizontalCenter; y: 646
-            text: page.code; size: 84; weight: 600; font.letterSpacing: 4
+        // Beside the code; in the middle when the code has been used and this is all there is.
+        Column {
+            id: computer
+            visible: ways.typed
+            readonly property bool alone: !ways.scanned
+            x: alone ? 370 : 567; y: 346; width: 340; spacing: 8
+            Type {
+                width: parent.width; horizontalAlignment: computer.alone ? Text.AlignHCenter : Text.AlignLeft
+                text: computer.alone ? "On a computer, open" : "Or on a computer, open"; size: 28; color: page.dim
+            }
+            // The address in full: a long one is set smaller, not cut.
+            Type {
+                objectName: "where"
+                width: parent.width; height: 44; horizontalAlignment: computer.alone ? Text.AlignHCenter : Text.AlignLeft
+                verticalAlignment: Text.AlignVCenter
+                text: page.where; size: 34; weight: 500; textFormat: Text.PlainText
+                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 24
+            }
+            Item { width: 1; height: 8 }
+            Type {
+                width: parent.width; horizontalAlignment: computer.alone ? Text.AlignHCenter : Text.AlignLeft
+                text: "and type"; size: 28; color: page.dim
+            }
+            // The six digits, each in a place of its own, as they are read out and typed: three and three.
+            Row {
+                id: digits
+                objectName: "code"
+                readonly property string text: page.code
+                spacing: 6
+                Repeater {
+                    model: page.code.split("")
+                    Item {
+                        required property string modelData
+                        readonly property bool gap: modelData === " "
+                        width: gap ? 10 : 50; height: 72
+                        Rectangle {
+                            visible: !parent.gap
+                            anchors.fill: parent; radius: 14
+                            color: Qt.rgba(1, 1, 1, 0.1); border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.16)
+                        }
+                        Type {
+                            anchors.centerIn: parent
+                            text: parent.modelData; size: 44; weight: 500; font.features: ({ "tnum": 1 })
+                        }
+                    }
+                }
+            }
         }
         Type {
             objectName: "which network"
             visible: page.where !== ""
-            anchors.horizontalCenter: parent.horizontalCenter; y: 752
-            width: Math.min(implicitWidth, 760); elide: Text.ElideRight
-            text: page.network !== "" ? "It must be on the Wi-Fi  " + page.network : "It must be on this device's network"
-            size: 26; color: page.dim; textFormat: Text.PlainText
+            anchors.horizontalCenter: parent.horizontalCenter; y: 724
+            width: Math.min(implicitWidth, 740); elide: Text.ElideRight
+            text: page.network !== "" ? "Phone or computer must be on the Wi-Fi  " + page.network
+                                      : "Phone or computer must be on this device's network"
+            size: 28; color: page.dim; textFormat: Text.PlainText
         }
         Type {
             objectName: "warning"
             visible: page.where !== ""
-            anchors.horizontalCenter: parent.horizontalCenter; y: 788
-            text: "The first time, the browser warns. Choose to go on."; size: 26; color: page.dim
+            anchors.horizontalCenter: parent.horizontalCenter; y: 762
+            text: "The browser warns the first time. Choose to go on"; size: 28; color: page.dim
         }
         GlassButton {
             objectName: "list"

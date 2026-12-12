@@ -141,10 +141,15 @@ def a_copy(tmp_path):
     return tmp_path / "tools" / "ui" / "look.py", tmp_path / "aura" / "screen"
 
 
+INSIDE_THE_RING = 448       # the ring of light at its thickest: its inner edge, from the middle of the face
+
+
 def drawn(tmp_path, **shows):
     """Draw the face showing `shows`. Returns where look.py found each piece of glass, name -> (x, y, width,
-    height), and the words each bubble shows (of the volume, the level it shows)."""
-    result = look(FACE, "--picture", tmp_path / "face.png", *(arg for name, value in shows.items() for arg in ("--set", f"{name}={value}")))
+    height), and the words each bubble shows (of the volume, the level it shows). Whatever it shows, nothing
+    written and no glass may reach the ring: look.py fails it otherwise."""
+    result = look(FACE, "--picture", tmp_path / "face.png", "--within", INSIDE_THE_RING,
+                  *(arg for name, value in shows.items() for arg in ("--set", f"{name}={value}")))
     assert result.returncode == 0, result.stdout + result.stderr
     found = {name: tuple(map(int, numbers.split(","))) for name, numbers in re.findall(r"(\w+): at \[([\d, -]+)\]", result.stdout)}
     words = {name: ast.literal_eval(text) for name, text in re.findall(r"(\w+): .* shows ('.*'|\".*\"|\d+)$", result.stdout, re.M)}
@@ -672,6 +677,68 @@ Item {
     %s
 }
 """
+
+
+OVER_THE_RING = """
+import QtQuick
+import LiquidGlass
+import AuraKit
+Item {
+    id: scene
+    width: 1080; height: 1080
+    property real t: 0
+    property bool moving: true
+    property real from: 84
+    property bool hidden: false
+    ColourField { id: field; anchors.fill: parent; t: scene.t }
+    Type { visible: !scene.hidden; anchors.horizontalCenter: parent.horizontalCenter; y: scene.from; text: "Send documents"; size: 48; weight: 600 }
+    Item { opacity: 0; Type { y: 4; text: "Faded out with what it stands in" } }
+    Item {
+        x: 340; y: 400; width: 400; height: 100; clip: true
+        Type { y: 300; x: -900; text: "Scrolled out of sight" }
+    }
+    GlassSurface { objectName: "row"; x: 180; y: 480; width: 720; height: 120; radius: 60; backdrop: field; dark: true }
+}
+"""
+
+
+@needs_the_environment
+def test_what_is_written_over_the_ring_is_reported_when_the_tool_is_told_where_the_ring_is(tmp_path):
+    """The files page's title stood 84 from the top, where the circle inside the ring is 260 wide, and was
+    360 wide: on the panel its ends lay across the ring. Every state was drawn whole, so nothing said so."""
+    tool, screens = a_copy(tmp_path)
+    (screens / "OverTheRing.qml").write_text(OVER_THE_RING)
+    def looked(*more):
+        return look(screens / "OverTheRing.qml", "--picture", tmp_path / "over.png", *more, tool=tool)
+    over = looked("--within", INSIDE_THE_RING)
+    assert over.returncode == 1, over.stdout + over.stderr
+    reported = re.findall(r"NOT RIGHT: (.+) reaches (\d+) from the middle, and 448 is the most", over.stdout)
+    assert [what for what, _far in reported] == ["'Send documents'"], "not what is faded out, scrolled away, or the glass in its place"
+    assert 470 < int(reported[0][1]) < 495, "from the top of its letters, not of its line"
+    lower = looked("--within", INSIDE_THE_RING, "--set", "from=132")
+    assert lower.returncode == 0 and "furthest from the middle: 'Send documents'" in lower.stdout, lower.stdout + lower.stderr
+    assert looked("--within", INSIDE_THE_RING, "--set", "hidden=true").returncode == 0, "what is not shown is not in the way"
+    assert looked().returncode == 0, "and a scene that is not round is not asked"
+    narrow = looked("--within", 300, "--set", "hidden=true")
+    assert narrow.returncode == 1 and "NOT RIGHT: the glass row reaches 360 from the middle, and 300 is the most" in narrow.stdout
+
+
+@needs_the_environment
+def test_what_lets_a_phone_or_a_computer_in_is_side_by_side_inside_the_ring(tmp_path):
+    """The QR code for a phone on the left and what a computer types on the right, across the middle of the
+    face where it is widest; with the code used up, what a computer types is in the middle."""
+    def picture(name, **shows):
+        found, _words = drawn(tmp_path, page="files", files="connect", **shows)
+        assert set(found) == {"list", "back"}
+        return kept(tmp_path, name)
+    both = picture("both", where="aura-k7m2.local:8080", qr=QR, code="418 205", network="Alder Home")
+    typed = picture("typed", where="aura-k7m2.local:8080", code="418 205", network="Alder Home")
+    assert differ(both, typed) > 3000, "the QR code, and what is typed moved to the middle"
+    assert 20 < differ(both, picture("another code", where="aura-k7m2.local:8080", qr=QR, code="418 206", network="Alder Home")) < 400, "one digit"
+    assert differ(both, picture("the longest address", where="192.168.100.200:8080", qr=QR, code="418 205", network="Alder Home")) > 60
+    long_name = picture("a long name", where="aura-k7m2.local:8080", qr=QR, code="418 205",
+                        network="The Old Bakery Upstairs Flat Wireless Network Of Number Nine")
+    assert differ(both, long_name) > 60, "cut short, and still inside the ring (drawn() says)"
 
 
 @needs_the_environment
