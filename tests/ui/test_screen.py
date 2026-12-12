@@ -340,7 +340,7 @@ from core.state import state
 from dialog import shutdown
 import screen.face
 from screen.screen import Screen
-from speech.volume import Volume
+from speech.volume import Volume, level as she_is_at
 
 class Speaker:
     said = []
@@ -388,14 +388,13 @@ def step(steps):
         QTest.mouseMove(shown.view, at(*about[1]))
         QTest.mouseRelease(shown.view, Qt.LeftButton, Qt.NoModifier, at(*about[1]))
     elif what != "wait":
-        asked = folder / "asked"
         result[what] = {"mode": face.property("mode"), "page": face.property("page"), "volume": face.property("volume"),
                         "page_as_the_tap_ended": result.get("the page as the tap ends"),
                         "slider": slider.property("shown"), "seconds": face.property("seconds"),
                         "figures": [figures.property("text") for figures in slider.findChildren(QObject, "figures")],
                         "light": slider.findChild(QObject, "light").property("width"),
                         "heard": list(heard), "said": list(Speaker.said), "kept": state.volume,
-                        "card": asked.read_text().split()[-1] if asked.exists() else None}
+                        "she_is_at": she_is_at()}        # the level sounds are played at (speech/volume.py)
         heard.clear()
     QTimer.singleShot(about[0] if what == "wait" else 300, lambda: step(rest))
 
@@ -445,29 +444,29 @@ def settings(tmp_path_factory):
 
 
 def test_the_settings_control_opens_the_settings_with_the_volume_as_the_user_left_it(settings):
-    assert settings["at rest"]["page"] == "" and settings["at rest"]["card"] == "60%"
+    assert settings["at rest"]["page"] == "" and settings["at rest"]["she_is_at"] == 60
     opened = settings["opened"]
     assert (opened["page"], opened["volume"], opened["slider"], opened["mode"]) == ("settings", 60, 60, "rest")
     assert opened["page_as_the_tap_ended"] == "settings", "at the tap, not when the face is next looked at"
     assert opened["heard"] == [], "opening it puts nothing on the bus"
 
 
-def test_a_tap_on_the_volume_sets_it_there_on_the_card_and_in_the_settings(settings):
+def test_a_tap_on_the_volume_sets_it_there_for_what_is_played_and_in_the_settings(settings):
     tapped = settings["tapped at 40"]
     assert tapped["heard"] == [["volume.set", 40]]
-    assert (tapped["volume"], tapped["slider"], tapped["card"], tapped["kept"]) == (40, 40, "40%", 40)
+    assert (tapped["volume"], tapped["slider"], tapped["she_is_at"], tapped["kept"]) == (40, 40, 40, 40)
 
 
 def test_a_finger_dragged_along_the_volume_sets_each_step_it_comes_to(settings):
     dragged = settings["dragged to 80"]
     assert dragged["heard"] == [["volume.set", level] for level in range(45, 85, 5)]
-    assert (dragged["volume"], dragged["slider"], dragged["card"], dragged["kept"]) == (80, 80, "80%", 80)
+    assert (dragged["volume"], dragged["slider"], dragged["she_is_at"], dragged["kept"]) == (80, 80, 80, 80)
 
 
 def test_a_finger_dragged_past_an_end_of_the_volume_leaves_it_at_that_end(settings):
     right, left = settings["dragged off its right end"], settings["dragged off its left end"]
-    assert right["heard"][-1] == ["volume.set", 100] and (right["slider"], right["card"], right["kept"]) == (100, "100%", 100)
-    assert left["heard"][-1] == ["volume.set", 0] and (left["slider"], left["card"], left["kept"]) == (0, "0%", 0)
+    assert right["heard"][-1] == ["volume.set", 100] and (right["slider"], right["she_is_at"], right["kept"]) == (100, 100, 100)
+    assert left["heard"][-1] == ["volume.set", 0] and (left["slider"], left["she_is_at"], left["kept"]) == (0, 0, 0)
     assert all(0 <= level <= 100 and level % 5 == 0 for _, level in right["heard"] + left["heard"])
 
 

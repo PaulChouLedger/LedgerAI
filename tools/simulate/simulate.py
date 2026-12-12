@@ -361,7 +361,8 @@ def measure(question: dict, utterance: user.Utterance, said_at: float, until: fl
     result["commands"] = [event for _, event, _ in events if event in COMMANDS]
     result["said"] = [values["text"] for _, event, values in events if event == "tts.sentence"]
 
-    # Speech: sounds made on the spot are words; a sound from a file is a recording, not part of the answer.
+    # Speech: sounds given to aplay on its input are words. (A sound aplay was given as a file is not part
+    # of the answer; the speaker gives it none since the volume is in the samples, a recording's too.)
     played = [sound for sound in sounds if said_at <= sound["started"] < until]
     words = [sound for sound in played if sound["file"] is None]
     result["speech"] = {"first_sound_s": after_question(played[0]["started"] if played else None),

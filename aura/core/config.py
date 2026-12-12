@@ -67,7 +67,8 @@ _SPEAKER = speaker_card()
 # PulseAudio. While anything plays to this, the card itself ("plughw:...")
 # is busy, and the other way round.
 ALSA_PLAYBACK_DEVICE = f"plug:SLAVE='dmix:CARD={_SPEAKER},DEV=0'"
-# The same card, for setting its volume with amixer.
+# The same card, for putting its own volume control at its top with amixer
+# (speech/volume.py; how loud the user has set Aura is in the samples).
 ALSA_MIXER_DEVICE    = f"hw:CARD={_SPEAKER}"
 SAMPLE_RATE      = 16000
 MIC_GAIN         = 3.0    # digital gain on captured audio (XVF3800 AGC handles most amplification)
@@ -75,7 +76,7 @@ MIC_GAIN         = 3.0    # digital gain on captured audio (XVF3800 AGC handles 
 # ---------------------------------------------------------------------------
 # TTS
 # ---------------------------------------------------------------------------
-TTS_VOLUME   = 0.75   # how loud the loudspeaker is set until the user sets it (0.75 = 75% of the card's volume control)
+TTS_VOLUME   = 0.75   # how loud Aura is until the user sets it (0.75 = the level 75 of speech/volume.py, 4.2 dB under the loudest)
 TTS_GAIN     = 4.7    # digital gain applied to audio before playback
 # The voice itself (its program, its model, whose voice) is in speech/voice.py.
 

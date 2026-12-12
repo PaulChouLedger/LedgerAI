@@ -308,7 +308,7 @@ def test_the_apps_speaker_runs_aplay_only_with_options_the_stand_in_knows():
     commands = [node for node in ast.walk(ast.parse((REPO / "aura" / "speech" / "speaker.py").read_text()))
                 if isinstance(node, ast.List) and node.elts
                 and isinstance(node.elts[0], ast.Constant) and node.elts[0].value == "aplay"]
-    assert len(commands) == 2, "the speaker plays a file in one place and pipes speech in another"
+    assert len(commands) == 1, "every sound is piped to it, a recording too: the volume is in the samples"
     used = {element.value for command in commands for element in command.elts
             if isinstance(element, ast.Constant) and str(element.value).startswith("-")}
     assert used and used <= known
@@ -336,7 +336,7 @@ def test_the_app_runs_amixer_only_the_way_the_stand_in_knows():
                 if isinstance(node, ast.List) and node.elts
                 and (isinstance(node.elts[0], ast.Constant) and node.elts[0].value == "amixer"       # by its name
                      or isinstance(node.elts[0], ast.Attribute) and node.elts[0].attr == "_amixer")]   # by its path
-    assert len(commands) == 3, "the volume (speech/volume.py) and the boot's fades (boot/orchestrator.py)"
+    assert len(commands) == 2, "the card's own control: put at its top (speech/volume.py), and the boot's fades (boot/orchestrator.py)"
     for command in commands:
         arguments = [element.value if isinstance(element, ast.Constant)
                      else "40%" if isinstance(element, ast.JoinedStr) else "PCM" for element in command.elts[1:]]

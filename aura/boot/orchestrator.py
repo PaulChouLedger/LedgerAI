@@ -59,6 +59,7 @@ from boot.prompts import (
 from boot.voice_capture import BootMic
 from device.health import check_service
 from core.memlog import memlog
+from speech.volume import CARD_AT
 
 
 # ---------------------------------------------------------------------------
@@ -178,47 +179,20 @@ class BootOrchestrator:
         return 0.7 + 0.3 * (n_up / max(1, n_total))
 
     # ------------------------------------------------------------------
-    # System volume (set early, before any audio plays)
-    # ------------------------------------------------------------------
-
-    def _set_system_volume(self) -> None:
-        """Set PulseAudio/ALSA volume to the level kept in the settings before any audio plays."""
-        vol_pct = state.volume
-        try:
-            result = subprocess.run(
-                ["pactl", "get-default-sink"],
-                capture_output=True, text=True, check=True, timeout=2,
-            )
-            sink = result.stdout.strip()
-            if sink:
-                subprocess.run(
-                    ["pactl", "set-sink-volume", sink, f"{vol_pct}%"],
-                    check=True, timeout=2,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                )
-                print(f"[boot] System volume set to {vol_pct}%")
-                return
-        except Exception:
-            pass
-        # ALSA fallback
-        for ctrl in ("PCM", "Speaker", "Master"):
-            try:
-                subprocess.run(
-                    ["amixer", "sset", ctrl, f"{vol_pct}%"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    check=True, timeout=2,
-                )
-                print(f"[boot] ALSA volume set to {vol_pct}% ({ctrl})")
-                return
-            except Exception:
-                continue
-
-    # ------------------------------------------------------------------
     # Music
+    #
+    # How loud the user has set Aura is in the samples of each sound the
+    # boot plays (speech/volume.py says why): of the music here, and of
+    # each line in BootMic.play_prompt, at the level that holds as the
+    # sound begins. The sound card's own control stays at its top
+    # (CARD_AT), where speech.volume.Volume puts it when the app starts;
+    # the fades below bring it down from there for a moment and back, and
+    # are heard only on a card whose control does something.
     # ------------------------------------------------------------------
 
     def _start_music(self) -> None:
         from core.config import ALSA_PLAYBACK_DEVICE
+        from speech.volume import gain
         path = str(BOOT_MUSIC_PATH)
         if not os.path.isfile(path):
             print(f"[boot] Music file not found: {path}")
@@ -227,6 +201,7 @@ class BootOrchestrator:
             if shutil.which("ffmpeg") and shutil.which("aplay"):
                 # Decode MP3 with ffmpeg, pipe raw PCM to aplay on the ALSA device
                 ff_cmd = ["ffmpeg", "-i", path, "-loglevel", "quiet",
+                          "-af", f"volume={gain():.4f}",
                           "-f", "s16le", "-acodec", "pcm_s16le",
                           "-ac", "2", "-ar", "48000", "-"]
                 aplay_cmd = ["aplay", "-D", ALSA_PLAYBACK_DEVICE,
@@ -333,7 +308,7 @@ class BootOrchestrator:
         had_music = self._music_proc is not None
         if self._music_proc and self._music_proc.poll() is None:
             # Quick fade-out via hardware mixer
-            vol_pct = state.volume
+            vol_pct = CARD_AT
             self._alsa_fade(from_pct=vol_pct, to_pct=0, steps=8, duration=0.5)
             # Now kill the silent process to release the device
             try:
@@ -364,7 +339,7 @@ class BootOrchestrator:
         self._alsa_set_vol(0)
         self._start_music()
         if self._music_proc and self._music_proc.poll() is None:
-            vol_pct = state.volume
+            vol_pct = CARD_AT
             self._alsa_fade(from_pct=0, to_pct=vol_pct, steps=15, duration=1.5)
             print("[boot] Music unducked (faded in)")
         else:
@@ -400,7 +375,7 @@ class BootOrchestrator:
 
         # Duck music, play question, capture response
         self._duck_music()
-        vol_pct = state.volume
+        vol_pct = CARD_AT
         self._alsa_set_vol(vol_pct)
 
         fname = os.path.basename(wav)
@@ -499,7 +474,7 @@ class BootOrchestrator:
         # Duck music for the line, play it, then bring music back up.
         try:
             self._duck_music()
-            vol_pct = state.volume
+            vol_pct = CARD_AT
             self._alsa_set_vol(vol_pct)
             self._mic.play_prompt(intro_wav)
             self._mic.wait_for_prompt(timeout=15.0)
@@ -548,7 +523,7 @@ class BootOrchestrator:
         self._duck_music()
 
         # Restore volume for prompt playback (duck faded to 0)
-        vol_pct = state.volume
+        vol_pct = CARD_AT
         self._alsa_set_vol(vol_pct)
 
         # Play the prompt audio (or skip silently if the prompt has no
@@ -740,9 +715,6 @@ class BootOrchestrator:
         self._start_time = time.time()
         print("[boot] Orchestrator started")
         memlog.delta("boot orchestrator started")
-
-        # Set system volume before any audio plays
-        self._set_system_volume()
 
         # ---- Load in-process inference engines (sequential: Whisper first, then LLM) ----
         # Must be sequential: Whisper (~1GB) must claim GPU memory before the LLM

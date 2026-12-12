@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import time
 import threading
+import wave
 from typing import Optional
 
 import numpy as np
@@ -26,6 +27,20 @@ from core.config import (
     BOOT_CAPTURE_TIMEOUT_S,
     BOOT_MIC_TIMEOUT_S,
 )
+
+
+def _give(aplay: subprocess.Popen, sound: bytes) -> None:
+    """Give aplay all of a prompt's sound and tell it there is no more.
+    On a thread of its own: aplay takes the sound as it plays it."""
+    try:
+        aplay.stdin.write(sound)
+    except (OSError, ValueError):
+        pass                                    # aplay has ended: the prompt was stopped, or it failed
+    finally:
+        try:
+            aplay.stdin.close()
+        except OSError:
+            pass
 
 
 class BootMic:
@@ -289,12 +304,15 @@ class BootMic:
     # ------------------------------------------------------------------
 
     def play_prompt(self, path: str) -> None:
-        """Non-blocking audio playback (WAV or MP3) via direct ALSA.
+        """Non-blocking audio playback (WAV or MP3) via direct ALSA, as
+        loud as the user has set (speech/volume.py: the volume is in the
+        samples, and it is the one that holds as the prompt begins).
 
-        MP3s are decoded with ffmpeg and piped to aplay.
-        WAVs are played directly with aplay.
+        MP3s are decoded and turned down by ffmpeg and piped to aplay.
+        WAVs are read and turned down here, and given to aplay.
         """
         from core.config import ALSA_PLAYBACK_DEVICE
+        from speech.volume import gain
         if not os.path.isfile(path):
             print(f"[boot_mic] Prompt not found: {path}")
             return
@@ -309,6 +327,7 @@ class BootMic:
                 # Decode MP3 → raw PCM, pipe to aplay
                 ff = subprocess.Popen(
                     ["ffmpeg", "-i", path, "-loglevel", "quiet",
+                     "-af", f"volume={gain():.4f}",
                      "-f", "s16le", "-acodec", "pcm_s16le",
                      "-ac", "2", "-ar", "48000", "-"],
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -321,11 +340,21 @@ class BootMic:
                 )
                 ff.stdout.close()
             else:
+                with wave.open(path) as file:
+                    rate, channels = file.getframerate(), file.getnchannels()
+                    if file.getsampwidth() != 2:
+                        raise ValueError(f"its samples are {8 * file.getsampwidth()}-bit, not 16-bit")
+                    samples = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2")
+                turned_down = np.rint(samples * gain()).astype("<i2").tobytes()
                 self._play_proc = subprocess.Popen(
-                    ["aplay", "-D", ALSA_PLAYBACK_DEVICE, path],
+                    ["aplay", "-D", ALSA_PLAYBACK_DEVICE,
+                     "-f", "S16_LE", "-c", str(channels), "-r", str(rate), "-q"],
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                 )
+                threading.Thread(target=_give, args=(self._play_proc, turned_down),
+                                 daemon=True, name="boot-prompt").start()
         except Exception as e:
             print(f"[boot_mic] Playback error: {e}")
             self._play_proc = None

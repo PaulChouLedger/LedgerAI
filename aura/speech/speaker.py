@@ -1,6 +1,6 @@
 """
 speech.speaker -- Says what the app has to say: the voice makes each sentence
-into sound, and aplay plays it.
+into sound, and aplay plays it, as loud as the user has set (speech/volume.py).
 
 Two threads. One has the voice make the sound of each thing in the order it
 was asked for; the other plays the sounds. The voice (speech/voice.py) gives
@@ -45,6 +45,7 @@ from core.state import state
 from core.diaglog import said as _diag_said
 from speech.in_words import written_out
 from speech.voice import SAMPLE_RATE, voice
+from speech.volume import gain
 
 # Silence after each sentence, so the sound card has played its last syllable
 # before aplay closes it.
@@ -83,6 +84,18 @@ APLAY_BUFFER = 4096
 
 # How often the loudness of the sound being played is put on the bus.
 LEVEL_S = 0.02
+
+# The volume is in the samples (speech/volume.py says why), and it is put in
+# them as they are given to aplay, this much sound at a time and never more
+# than this far ahead of what the loudspeaker is playing. So a level the user
+# sets while she speaks is heard a third of a second later, and not when the
+# sentence is over: without the limit aplay and the pipe to it take a second
+# and a half of sound at once (the pipe 64 KB, 1.37 s of it), all at the level
+# of that moment. What is ahead is more than aplay keeps in hand
+# (APLAY_BUFFER), so it has what it needs, and whoever gives it may be 0.3 s
+# late before the loudspeaker has nothing to play.
+FED_S = 0.02
+FED_AHEAD_S = 0.3
 
 # ---------------------------------------------------------------------------
 # What is said: the text as the voice is given it
@@ -659,28 +672,35 @@ def _speech(text: str) -> Iterator[np.ndarray]:
 # ---------------------------------------------------------------------------
 
 class _Sound:
-    """A recording, which is a file, or speech, which comes piece by piece
-    and is played while more of it is being made."""
+    """A recording, which is all there from the start, or speech, which comes
+    piece by piece and is played while more of it is being made."""
 
     def __init__(self, said: str, written: str = "", file: str = "", seconds: float = 0.0,
-                 levels: Iterable[float] = ()) -> None:
+                 levels: Iterable[float] = (), rate: int = SAMPLE_RATE, channels: int = 1,
+                 samples: Optional[np.ndarray] = None) -> None:
         self.said = said                        # the words, or the name of the recording
         self.written = written                  # speech: the sentence as the screen shows it
-        self.file = file                        # a recording: the WAV file aplay is given
+        self.file = file                        # a recording: the WAV file it was read from
         self.seconds = seconds                  # how long it is; of speech, what there is of it so far
         self.levels = list(levels)              # its loudness every LEVEL_S, from 0 to 1
+        self.rate, self.channels = rate, channels
         self.whole = bool(file)                 # speech: all of it has been made, or no more is coming
         self.made_s = 0.0                       # speech: how long the voice took over it
         self.came = 0.0                         # speech: when the first of it came (time.monotonic)
-        self._pieces: queue.Queue = queue.Queue()               # 16-bit samples for aplay; None after the last
+        # The samples as they are at the loudest volume, float32 from -1 to 1,
+        # channel beside channel; None after the last.
+        self._pieces: queue.Queue = queue.Queue()
         self._for_levels = np.zeros(0, dtype=np.float32)
+        if samples is not None:
+            self._pieces.put(samples)
+            self._pieces.put(None)
 
     def add(self, samples: np.ndarray) -> None:
-        """More of the speech, float32 at SAMPLE_RATE and at the loudness it is played at."""
+        """More of the speech, float32 at SAMPLE_RATE and as loud as it is at the loudest volume."""
         if not samples.size:
             return
         self.came = self.came or time.monotonic()
-        self._pieces.put((np.clip(samples, -1.0, 1.0) * 32767.0).astype("<i2").tobytes())
+        self._pieces.put(samples)
         heard = np.concatenate([self._for_levels, samples])
         measured = heard.size - heard.size % int(SAMPLE_RATE * LEVEL_S)
         self.levels.extend(_levels(heard[:measured], SAMPLE_RATE, _LOUDEST).tolist())
@@ -692,7 +712,7 @@ class _Sound:
         self.whole = True
         self._pieces.put(None)
 
-    def pieces(self) -> Iterator[bytes]:
+    def pieces(self) -> Iterator[np.ndarray]:
         """Its pieces, each when it has been made, until its end."""
         while (piece := self._pieces.get()) is not None:
             yield piece
@@ -710,12 +730,15 @@ def _levels(samples: np.ndarray, rate: int, loudest: float = 0.0) -> np.ndarray:
 
 
 def _recording(path: str) -> _Sound:
-    """A WAV file as it is; read here for how long and how loud it is."""
+    """A WAV file, with how long and how loud it is. It is played as it is
+    at the loudest volume, sample for sample."""
     with wave.open(path) as file:
         rate, channels = file.getframerate(), file.getnchannels()
-        samples = np.frombuffer(file.readframes(file.getnframes()), dtype=np.int16)[::channels]
-    return _Sound(said=os.path.basename(path), file=path, seconds=samples.size / rate,
-                  levels=_levels(samples.astype(np.float32) / 32768.0, rate))
+        if file.getsampwidth() != 2:
+            raise ValueError(f"its samples are {8 * file.getsampwidth()}-bit, not 16-bit")
+        samples = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2").astype(np.float32) / 32767.0
+    return _Sound(said=os.path.basename(path), file=path, seconds=samples.size / channels / rate,
+                  levels=_levels(samples[::channels], rate), rate=rate, channels=channels, samples=samples)
 
 
 def _synth_to_file(text: str, style: str, out_path: str) -> float:
@@ -735,13 +758,40 @@ def _synth_to_file(text: str, style: str, out_path: str) -> float:
     return (time.perf_counter() - began) * 1000
 
 
+def _at_the_volume(samples: np.ndarray, was: float, now: float, channels: int = 1) -> bytes:
+    """`samples` as aplay is given them, 16-bit. They begin as loud as the
+    volume was (`was` and `now` are what volume.gain() said) and end as loud
+    as it is now, going evenly from the one to the other: a step in the
+    loudness from one sample to the next is a click."""
+    if was != now:
+        samples = samples * np.repeat(np.linspace(was, now, samples.size // channels, dtype=np.float32), channels)
+    elif now != 1.0:
+        samples = samples * np.float32(now)
+    return np.rint(np.clip(samples, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+
+
 def _feed(aplay: subprocess.Popen, sound: _Sound) -> None:
-    """Give aplay each piece of the speech when it has been made, and tell
-    it when there is no more."""
+    """Give aplay the sound, FED_S at a time and at the volume that holds
+    when each is given, no further ahead of the loudspeaker than FED_AHEAD_S;
+    of speech, each piece when it has been made. Then tell aplay there is no
+    more."""
+    step = max(1, int(sound.rate * FED_S)) * sound.channels
+    was = gain()
+    sounds_until = 0.0                          # when what aplay has been given will have been played
     try:
         for piece in sound.pieces():
-            aplay.stdin.write(piece)
-            aplay.stdin.flush()
+            for at in range(0, piece.size, step):
+                part = piece[at:at + step]
+                early = sounds_until - FED_AHEAD_S - time.monotonic()
+                if early > 0:
+                    time.sleep(early)
+                now = gain()
+                aplay.stdin.write(_at_the_volume(part, was, now, sound.channels))
+                aplay.stdin.flush()
+                was = now
+                # It is played when what came before it has been, or from
+                # now if the loudspeaker had run out of sound.
+                sounds_until = max(sounds_until, time.monotonic()) + part.size / sound.channels / sound.rate
     except (OSError, ValueError):
         pass                                    # aplay has ended: it was stopped, or it failed
     finally:
@@ -922,19 +972,18 @@ class Speaker:
 
     def _play(self, stops: int, asked_at: float, sound: _Sound) -> None:
         """Run aplay on one sound and wait until it has been played, or
-        until interrupt() kills aplay. Speech is given to aplay as it is
-        made."""
+        until interrupt() kills aplay. The sound is given to aplay as it
+        is played (_feed), speech as it is made."""
         while not sound.file and not sound.whole and sound.seconds + time.monotonic() - sound.came < LEAD_S:
             if stops != self._stops:
                 return
             time.sleep(0.005)               # speech that has just begun to come: see LEAD_S
-        command = (["aplay", "-D", ALSA_PLAYBACK_DEVICE, sound.file] if sound.file else
-                   ["aplay", "-D", ALSA_PLAYBACK_DEVICE, "-f", "S16_LE", "-r", str(SAMPLE_RATE), "-c", "1",
-                    "--buffer-size", str(APLAY_BUFFER)])
+        command = ["aplay", "-D", ALSA_PLAYBACK_DEVICE, "-f", "S16_LE", "-r", str(sound.rate), "-c", str(sound.channels),
+                   "--buffer-size", str(APLAY_BUFFER)]
         with self._lock:
             if stops != self._stops:
                 return
-            aplay = self._aplay = subprocess.Popen(command, stdin=None if sound.file else subprocess.PIPE,
+            aplay = self._aplay = subprocess.Popen(command, stdin=subprocess.PIPE,
                                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         began = time.monotonic()
         waited = began - asked_at
@@ -945,7 +994,7 @@ class Speaker:
         else:
             print(f"[speaker] Saying \"{sound.said[:70]}\", begun {waited:.2f} s after it was asked for")
             _diag_said(sound.said[:70], waited * 1000)
-            threading.Thread(target=_feed, args=(aplay, sound), daemon=True, name="speaker-feed").start()
+        threading.Thread(target=_feed, args=(aplay, sound), daemon=True, name="speaker-feed").start()
         # Every LEVEL_S: tell the screen how loud the sound is at this moment,
         # and see whether the loudspeaker has anything left to play.
         ran_dry_s, last, told_quiet, gave_up = 0.0, began, False, False

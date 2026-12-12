@@ -109,7 +109,7 @@ class Boot:
         self.mic = orchestrator._mic
         orchestrator._filler_wavs = ["/x/filler_000.wav"]
         orchestrator._response_wavs = []
-        for hardware in ("_set_system_volume", "_stop_music", "_duck_music", "_unduck_music", "_alsa_set_vol"):
+        for hardware in ("_stop_music", "_duck_music", "_unduck_music", "_alsa_set_vol"):
             monkeypatch.setattr(orchestrator, hardware, lambda *args, **kwargs: None)
         monkeypatch.setattr(orchestrator, "_start_music", lambda: setattr(orchestrator, "_music_proc", Music()))
         for conversation in ("_boot_returning_user", "_boot_first_time"):

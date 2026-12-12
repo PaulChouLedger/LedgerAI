@@ -78,6 +78,14 @@ class App:
         bus.on("tts.amplitude", lambda level=0.0, **_kw: (self.levels.append(level), self.levels_at.append(time.time())))
         self.speaker = module.Speaker()
         self.speaker.start()
+        self.volume = None
+
+    def the_user_sets_the_volume(self, level: int) -> None:
+        """As the screen says it when the volume is moved (speech/volume.py)."""
+        if self.volume is None:
+            from speech.volume import Volume
+            self.volume = Volume()
+        self.bus.emit("volume.set", level=level)
 
     def start(self) -> None:
         """Stands in for starting the voice's program."""
@@ -104,11 +112,13 @@ class App:
 
     def sounds(self) -> list[dict]:
         """What the loudspeaker played, in order: when each sound began, how
-        long it is, how long the whole of it would be, and its file if it was one."""
+        long it is, and its samples (of full scale, channel beside channel)."""
         played = []
         for about in self.folder.glob("*.json"):
             sound = json.loads(about.read_text())
-            sound["seconds"] = about.with_suffix(".pcm").stat().st_size / (sound["rate"] * sound["channels"] * 2)
+            pcm = about.with_suffix(".pcm").read_bytes()
+            sound["seconds"] = len(pcm) / (sound["rate"] * sound["channels"] * 2)
+            sound["samples"] = np.frombuffer(pcm[:len(pcm) - len(pcm) % 2], dtype=np.int16) / 32767
             played.append(sound)
         return sorted(played, key=lambda sound: sound["started"])
 
@@ -144,9 +154,12 @@ def app(monkeypatch, tmp_path):
     played.mkdir()
     monkeypatch.setenv("PATH", f"{STAND_INS}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("AURA_SIM_PLAYED", str(played))
+    import core.config
+    monkeypatch.setattr(core.config, "SETTINGS_FILE", tmp_path / "app_settings.json")   # this test's settings, not the repo's
     from speech import speaker as module
     monkeypatch.setattr(module, "_diag_said", lambda *_args: None)         # it writes to /tmp
     app = App(module, played)
+    app.state.volume = 100                                                 # as loud as she is made, until a test sets another
     monkeypatch.setattr(module, "voice", app)
     yield app
     threads = list(app.speaker._threads)
@@ -155,12 +168,21 @@ def app(monkeypatch, tmp_path):
         thread.join(timeout=5.0)
 
 
-def recording(path: Path, seconds: float = 0.4, rate: int = RATE) -> str:
+def recording(path: Path, seconds: float = 0.4, rate: int = RATE, channels: int = 1) -> str:
+    """A WAV file with a tone in it; with two channels, the second is half as high as the first."""
     samples = (0.3 * np.sin(2 * np.pi * 330 * np.arange(int(rate * seconds)) / rate) * 32767).astype(np.int16)
+    if channels == 2:
+        samples = np.stack([samples, samples // 2], axis=1).reshape(-1)
     with wave.open(str(path), "wb") as file:
-        file.setnchannels(1), file.setsampwidth(2), file.setframerate(rate)
+        file.setnchannels(channels), file.setsampwidth(2), file.setframerate(rate)
         file.writeframes(samples.tobytes())
     return str(path)
+
+
+def in_the_file(path: str) -> np.ndarray:
+    """A recording's samples as they are in its file, of full scale."""
+    with wave.open(path) as file:
+        return np.frombuffer(file.readframes(file.getnframes()), dtype=np.int16) / 32767
 
 
 def another_aplay(folder: Path, script: str) -> str:
@@ -479,20 +501,135 @@ def test_the_quiet_around_a_word_does_not_make_it_louder(app):
     assert float(np.sqrt(np.mean(voiced ** 2))) == pytest.approx(of_a_steady_tone_at_the_voices_level(app.module), rel=0.1)
 
 
-def test_a_recording_is_played_from_its_file_in_its_turn(app, tmp_path):
-    clip = recording(tmp_path / "welcome.wav")
+def test_a_recording_is_played_in_its_turn_and_as_it_is_in_its_file(app, tmp_path, capsys):
+    clip = recording(tmp_path / "welcome.wav", rate=22050)
     app.speaker.enqueue("Before it.")
     app.speaker.enqueue_wav(clip)
     app.speaker.enqueue("After it.")
     app.wait()
-    assert [sound["file"] for sound in app.sounds()] == [None, clip, None]
-    assert app.sounds()[1]["seconds"] == pytest.approx(0.4, abs=0.001)
+    before, welcome, after = app.sounds()
+    assert [sound["rate"] for sound in (before, welcome, after)] == [RATE, 22050, RATE]
+    assert welcome["seconds"] == pytest.approx(0.4, abs=0.001)
+    assert np.array_equal(welcome["samples"], in_the_file(clip)), "sample for sample, at the loudest volume"
+    assert "[speaker] Playing welcome.wav (0.4 s)" in capsys.readouterr().out
+
+
+def test_a_recording_with_two_channels_is_played_with_both(app, tmp_path):
+    clip = recording(tmp_path / "chime.wav", rate=48000, channels=2)
+    app.speaker.enqueue_wav(clip)
+    app.wait()
+    [chime] = app.sounds()
+    assert (chime["rate"], chime["channels"]) == (48000, 2) and chime["seconds"] == pytest.approx(0.4, abs=0.001)
+    assert np.array_equal(chime["samples"], in_the_file(clip))
+
+
+def test_a_recording_that_is_not_16_bit_is_left_out(app, tmp_path, capsys):
+    with wave.open(str(tmp_path / "old.wav"), "wb") as file:
+        file.setnchannels(1), file.setsampwidth(1), file.setframerate(8000)
+        file.writeframes(bytes(4000))
+    app.speaker.enqueue_wav(str(tmp_path / "old.wav"))
+    app.wait()
+    assert app.sounds() == [] and app.names() == ["tts.started", "tts.finished"]
+    assert "its samples are 8-bit, not 16-bit" in capsys.readouterr().out
 
 
 def test_a_recording_that_is_not_there_is_not_asked_for(app, tmp_path, capsys):
     app.speaker.enqueue_wav(str(tmp_path / "missing.wav"))
     assert not app.speaker.is_playing() and app.events == []
     assert "WAV not found" in capsys.readouterr().out
+
+
+# --- As loud as the user has set (speech/volume.py) ---------------------------------------
+
+THREE_SECONDS = ("This sentence goes on for three seconds, so that the volume can be turned down while it is being said, "
+                 "and turned down it is, by the user, on the screen.")
+
+
+def under(level: int) -> float:
+    """What a sound's samples are multiplied by at `level` of the volume: ten decibels less for each halving."""
+    return 10 ** (-10 / 20 * np.log2(100 / level))
+
+
+def heights(samples: np.ndarray, rate: int = RATE) -> np.ndarray:
+    """How high a tone goes in each 5 ms of it."""
+    block = rate // 200
+    return np.abs(samples[:samples.size - samples.size % block]).reshape(-1, block).max(axis=1)
+
+
+def test_at_half_the_volume_what_she_says_is_ten_decibels_quieter_and_the_same_otherwise(app):
+    app.speaker.enqueue(LONG)
+    app.wait()
+    app.the_user_sets_the_volume(50)
+    app.speaker.enqueue(LONG)
+    app.wait()
+    loudest, half = (sound["samples"] for sound in app.sounds())
+    assert loudest.size == half.size and under(50) == pytest.approx(10 ** -0.5)
+    assert np.abs(half - loudest * under(50)).max() <= 1.01 / 32767, "sample for sample, to the nearest step of 16 bits"
+
+
+def test_the_ring_shows_her_voice_and_not_the_volume(app):
+    """It is as thick as her voice is loud while she speaks. Turned down she would be a thin ring, and
+    at nothing no ring at all."""
+    levels = []
+    for volume in (100, 25, 0):
+        app.the_user_sets_the_volume(volume)
+        app.levels.clear()
+        app.speaker.enqueue(LONG)
+        app.wait()
+        levels.append(max(app.levels))
+    assert levels[0] > 0.1 and levels[1] == pytest.approx(levels[0], rel=0.02) and levels[2] == pytest.approx(levels[0], rel=0.02)
+
+
+def test_at_nothing_she_is_silent_and_takes_as_long_over_it(app):
+    app.the_user_sets_the_volume(0)
+    app.speaker.enqueue("The capital of France is Paris.")
+    app.wait()
+    [sound] = app.sounds()
+    assert not sound["samples"].any() and sound["seconds"] == pytest.approx(seconds_of("The capital of France is Paris.", app.module))
+    assert app.names() == ["tts.started", "tts.finished"] and [text for _, text in app.sentences] == ["The capital of France is Paris."]
+
+
+def test_a_level_set_while_she_speaks_is_heard_a_third_of_a_second_later_and_comes_evenly(app):
+    """Without a limit to how far ahead of the loudspeaker the sound is given to aplay, the pipe and aplay
+    held a second and a half of it at the old level. And a level put on from one sample to the next is a click."""
+    app.speaker.enqueue(THREE_SECONDS)
+    app.wait_for_sound()
+    time.sleep(1.2)
+    set_at = time.time()
+    app.the_user_sets_the_volume(50)
+    app.wait()
+    [sound] = app.sounds()
+    high = heights(sound["samples"])
+    before, after = float(np.median(high[100:200])), float(np.median(high[-140:-40]))    # 0.5 to 1 s in; the last half second of the tone
+    assert after == pytest.approx(before * under(50), rel=0.03)
+    falls = int(np.argmax((high < before * 0.97) & (np.arange(high.size) > 100))) * 0.005
+    has_fallen = int(np.argmax((high <= after * 1.03) & (np.arange(high.size) > 100))) * 0.005
+    heard_after = falls - (set_at - sound["started"])
+    assert -0.1 < heard_after < 0.6, f"heard {heard_after:.2f} s after it was set"       # FED_AHEAD_S, and the stand-in's start
+    assert 0.01 <= has_fallen - falls <= 0.035, "over a fiftieth of a second"
+    tone_alone = np.abs(np.diff(sound["samples"][RATE // 2:RATE])).max()                 # from one sample to the next, before
+    assert np.abs(np.diff(sound["samples"])).max() <= tone_alone * 1.02, "no step in it"
+
+
+@pytest.mark.parametrize("channels", [1, 2])
+def test_a_recording_is_played_as_loud_as_the_user_has_set_too(app, tmp_path, channels):
+    clip = recording(tmp_path / "welcome.wav", rate=22050, channels=channels)
+    app.the_user_sets_the_volume(50)
+    app.speaker.enqueue_wav(clip)
+    app.wait()
+    [welcome] = app.sounds()
+    assert welcome["channels"] == channels and welcome["seconds"] == pytest.approx(0.4, abs=0.001)
+    assert np.abs(welcome["samples"] - in_the_file(clip) * under(50)).max() <= 1.01 / 32767
+
+
+def test_from_one_level_to_another_both_channels_go_evenly_and_together(app):
+    at_the_volume = app.module._at_the_volume
+    left_right = np.full(960, 0.5, dtype=np.float32)                                    # 480 samples of each channel
+    played = np.frombuffer(at_the_volume(left_right, 1.0, 0.5, channels=2), dtype=np.int16).reshape(-1, 2) / 32767
+    assert np.array_equal(played[:, 0], played[:, 1])
+    assert played[0, 0] == pytest.approx(0.5, abs=1e-4) and played[-1, 0] == pytest.approx(0.25, abs=1e-4)
+    assert np.diff(played[:, 0]).max() <= 0 and np.diff(played[:, 0]).min() > -0.001
+    assert at_the_volume(np.array([2.0, -2.0, 0.25], dtype=np.float32), 1.0, 1.0) == np.array([32767, -32767, 8192], dtype="<i2").tobytes()
 
 
 # --- Speaking, and not ------------------------------------------------------------

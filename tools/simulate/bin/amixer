@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """The simulation's volume control: stands in for ALSA's `amixer`.
 
-The app sets the loudspeaker's volume (speech/volume.py) by running
-`amixer ... sset <control> <percent>%`. The simulation has no loudspeaker, so
+The app puts the sound card's own volume control at its top (speech/volume.py;
+how loud the user has set Aura is in the samples it plays) by running
+`amixer ... sset <control> <percent>%`. The simulation has no sound card, so
 this program takes that command and keeps what it was told: a line for each
 level, "<control> <percent>%", in volume.txt in the folder $AURA_SIM_PLAYED
 names (the one the loudspeaker's stand-in keeps its sounds in). Any other
