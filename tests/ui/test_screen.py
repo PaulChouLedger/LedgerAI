@@ -1586,16 +1586,20 @@ def step(steps):
         # many degrees at a time with so long between, held there so long, and lifted.
         begins, ends, radius, at_a_time, between, held = about
         QTest.mousePress(shown.view, Qt.LeftButton, Qt.NoModifier, on_a_circle(begins, radius))
+        steps = [time.monotonic()]
         for so_far in range(begins, ends, at_a_time if ends > begins else -at_a_time):
             QTest.mouseMove(shown.view, on_a_circle(so_far, radius))
             if between:
                 QTest.qWait(between)
+            steps.append(time.monotonic())
         QTest.mouseMove(shown.view, on_a_circle(ends, radius))
         result["as it is held"] = now()
         if held:
             QTest.qWait(held)
         QTest.mouseRelease(shown.view, Qt.LeftButton, Qt.NoModifier, on_a_circle(ends, radius))
-        result["as it is let go"] = now()
+        steps.append(time.monotonic())
+        # How long the longest of the finger's steps took: the machine's doing, when it is far over `between`.
+        result["as it is let go"] = {**now(), "longest_step_ms": round(1000 * max(b - a for a, b in zip(steps, steps[1:])))}
     elif what == "across":                      # a finger put down at one place and taken straight to another
         (x, y), (to_x, to_y) = about
         QTest.mousePress(shown.view, Qt.LeftButton, Qt.NoModifier, at(x, y))
@@ -1696,8 +1700,19 @@ def test_once_it_has_hold_of_the_ring_a_finger_turns_the_face_wherever_it_goes(t
     assert turned["from the ring, across the face"]["turned"] == about((turned["a quarter turn"]["turned"] + went) % 360)
 
 
+def a_finger_that_went_quickly(let_go):
+    """The face takes a finger's speed from its last tenth of a second. The test's finger moves every 8 ms;
+    a Mac that holds its timers back (CLAUDE.md, "Checks and Jetson Operations") takes 45 ms over such a step
+    with two other runs on it, which is still a finger that goes, and more at times: when a step took most of
+    that tenth, the face saw one place of the finger in it, or none, and a finger that had stopped."""
+    if let_go["longest_step_ms"] > 80:
+        pytest.skip(f"the machine held the finger back: a step of 8 ms took {let_go['longest_step_ms']} ms")
+    return let_go
+
+
 def test_let_go_as_it_goes_the_face_runs_on_and_comes_to_rest(turned):
     before, going, at_rest = turned["from the ring, across the face"], turned["let go as it went"], turned["run out"]
+    a_finger_that_went_quickly(going["let_go"])
     with_the_finger = before["turned"] + 60
     assert going["let_go"]["turned"] == about(with_the_finger) and going["let_go"]["turning"]
     assert going["let_go"]["kept"] == before["kept"], "nothing is kept while it runs"
@@ -1710,6 +1725,7 @@ def test_let_go_as_it_goes_the_face_runs_on_and_comes_to_rest(turned):
 
 def test_a_finger_put_down_on_the_ring_stops_a_face_that_runs_on(turned):
     caught, later = turned["caught"], turned["a second after it was caught"]
+    a_finger_that_went_quickly(caught["let_go"])
     assert caught["let_go"]["turning"], "it ran on"
     assert not caught["turning"], "it runs for 0.8 s, and this is 0.4 s after it was let go"
     assert later["turned"] == caught["turned"] and later["kept"] == about(caught["turned"])
