@@ -817,9 +817,14 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, port: int = P
     no screen.
 
     Whoever asks is not kept waiting: the answer is worked out on a thread
-    of its own, one at a time. If it cannot be (the index is read from its
-    file each time), the log says why and the screen keeps what it had."""
+    of its own, one at a time, and a question asked meanwhile adds nothing.
+    But when the page was opened or the phones forgotten while an answer was
+    being worked out, another follows it: that one may not have it yet, and
+    the QR code would come two seconds late. If an answer cannot be worked
+    out (the index is read from its file each time), the log says why and
+    the screen keeps what it had."""
     one_at_a_time = threading.Lock()
+    anew = threading.Event()        # something changed that the answer being worked out may not have
     drawn = ["", []]        # the last address a QR code was worked out for, and the code: it is asked for every two seconds
 
     def qr_for(address: str) -> list:
@@ -829,6 +834,7 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, port: int = P
 
     def answer() -> None:
         try:
+            anew.clear()
             address = own_address()
             link = f"https://{address}:{port}" if address else ""
             shown = pairing.shown()
@@ -839,21 +845,27 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, port: int = P
             print(f"[upload] The screen could not be told the documents: {error}")
         finally:
             one_at_a_time.release()
+            if anew.is_set():
+                asked()
 
     def asked(**_said) -> None:
         if one_at_a_time.acquire(blocking=False):
             threading.Thread(target=answer, daemon=True, name="files").start()
 
+    def asked_anew() -> None:
+        anew.set()
+        asked()
+
     def opened(**_said) -> None:
         pairing.open()
-        asked()
+        asked_anew()
 
     def closed(**_said) -> None:
         pairing.close()
 
     def forget(**_said) -> None:
         print(f"[upload] Every phone and computer was forgotten at the screen ({pairing.forget_all()})")
-        asked()
+        asked_anew()
 
     bus.on("files.look", asked)
     bus.on("files.opened", opened)

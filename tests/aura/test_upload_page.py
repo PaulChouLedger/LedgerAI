@@ -975,6 +975,17 @@ def answered(screen, times=1):
     return screen.said[-1]
 
 
+def asks_again(screen):
+    """Asks for the listing until one more answer has come, and gives it. (A question asked in the moment
+    the last answer is still being given is dropped, as any question asked meanwhile is.)"""
+    had, give_up = len(screen.said), time.monotonic() + 5
+    while len(screen.said) == had and time.monotonic() < give_up:
+        screen.bus.emit("files.look")
+        time.sleep(0.01)
+    assert len(screen.said) == had + 1
+    return screen.said[-1]
+
+
 def test_the_screen_is_told_the_address_to_open_and_the_documents_and_not_the_password(screen, data, monkeypatch):
     monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
     (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
@@ -997,8 +1008,7 @@ def test_the_screen_is_told_the_devices_name_while_it_is_announced_and_the_qr_co
     screen.bus.emit("files.opened")
     without = answered(screen)
     screen.announced[0] = "aura-k7m2.local"
-    screen.bus.emit("files.look")
-    with_it = answered(screen, times=2)
+    with_it = asks_again(screen)
     assert (without["name"], with_it["name"]) == ("", "aura-k7m2.local")
     assert with_it["link"] == "https://192.168.1.20:8080" and with_it["qr"] == without["qr"] != []
     assert with_it["qr"] == screen.upload.qr.modules("https://192.168.1.20:8080/p/" + screen.pairing.shown()["key"])
@@ -1273,8 +1283,7 @@ def test_while_the_files_page_is_open_the_screen_is_told_a_qr_code_and_six_digit
     assert (told["let_in"], told["paired"]) == ("", 0)
 
     screen.bus.emit("files.closed")
-    screen.bus.emit("files.look")
-    told = answered(screen, times=2)
+    told = asks_again(screen)
     assert (told["qr"], told["code"]) == ([], ""), "closed, there is nothing to be let in with"
     assert screen.pairing.take_key(key) == ""
 
@@ -1284,10 +1293,29 @@ def test_the_screen_is_told_when_a_phone_was_let_in_and_its_qr_code_is_gone(scre
     screen.bus.emit("files.opened")
     answered(screen)
     assert screen.pairing.take_key(screen.pairing.shown()["key"])
-    screen.bus.emit("files.look")
-    told = answered(screen, times=2)
+    told = asks_again(screen)
     assert (told["qr"], told["let_in"], told["paired"]) == ([], "phone", 1)
     assert told["code"], "a computer can still be let in"
+
+
+def test_a_page_opened_while_an_answer_is_worked_out_gets_its_qr_code_in_the_answer_after(screen, monkeypatch):
+    """Not two seconds later, when the page asks again: the answer under way may have been begun before
+    there was a key."""
+    def slow():
+        time.sleep(0.3)
+        return "192.168.1.20"
+
+    monkeypatch.setattr(screen.upload, "own_address", slow)
+    screen.bus.emit("files.look")
+    time.sleep(0.1)
+    screen.bus.emit("files.opened")             # while the first is at work
+    screen.bus.emit("files.look")
+    answered(screen, times=2)
+    time.sleep(0.5)
+    assert len(screen.said) == 2, "one more, not one for every question"
+    first, second = screen.said
+    assert first["qr"] in ([], second["qr"]), "the first may have it or not"
+    assert second["qr"] and second["code"] == screen.pairing.shown()["code"]
 
 
 def test_on_no_network_there_is_no_qr_code(screen, monkeypatch):
