@@ -834,7 +834,7 @@ def wifi(tmp_path_factory):
         ["tap", "phone"], ["by phone"],
         ["slide the room"], ["the code, by phone"],
         ["tap", "back"], ["tap", "computer"], ["by computer"],
-        ["tap", "secure"], ["the computer's code"],
+        ["slide the room"], ["the computer's code"],
         ["tap", "back"],
         ["a phone scans the code"], ["wait", 2500], ["a phone was let in"],
         ["the files are", "192.168.1.20", [{"name": "car_insurance.pdf", "passages": 7},
@@ -1077,18 +1077,20 @@ def test_the_files_control_opens_the_files_page_on_what_a_phone_or_a_computer_is
     assert files["on_the_page"] == ["list", "back", "phone", "computer"] and files["documents"] == []
     assert files["qr"] is None and files["code"] is None, "the question shows neither yet"
     phone = wifi["by phone"]
-    assert phone["way"] == "phone" and phone["qr"] is None and phone["code"] is None
-    assert phone["room"] == "Room is secure", "the slide, and nothing of the code, until it is at the right"
+    assert phone["way"] == "phone" and phone["code"] is None
+    assert phone["qr"] == [33, 8], "the QR code is there from the start"
+    assert phone["room"] == "Room is secure", "the slide, and nothing of the digits, until it is at the right"
     shown = wifi["the code, by phone"]
-    assert shown["qr"] == [33, 8], "the QR code of an address: 33 modules a side, eight of the face's pixels each, with four of margin"
-    assert shown["the_code_is_the_apps"] and re.fullmatch(r"\d{3} \d{3}", shown["code"]), "and the digits, under it"
-    assert shown["room"] is None, "the slide has done its work"
+    assert shown["qr"] == [33, 8]
+    assert shown["the_code_is_the_apps"] and re.fullmatch(r"\d{3} \d{3}", shown["code"]), "the digits, once the slide is at the right"
+    assert shown["room"] == "Secure", "the track has turned, and the words with it"
     computer = wifi["by computer"]
     assert computer["way"] == "computer" and computer["where"] == "192.168.1.20:8080"
     assert computer["code"] is None and computer["room"] == "Room is secure"
     assert computer["which_network"] == "On this device's network", "the Wi-Fi was forgotten: it is on the cable alone"
     typed = wifi["the computer's code"]
     assert typed["the_code_is_the_apps"] and re.fullmatch(r"\d{3} \d{3}", typed["code"])
+    assert typed["room"] == "Secure"
     assert max(files["reach"][3], phone["reach"][6], phone["reach"][14], *computer["reach"][8:]) < 448, "inside the ring"
     assert phone["reach"][14] > 0, "the slide is on the page"
     assert files["reach"][10] > 300, "the question is up, where the circle is narrower"

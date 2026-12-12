@@ -3,7 +3,7 @@ device.upload -- the page for sending documents to the puck.
 
 A browser on the same network opens https://<puck>:8080 and drops files. It
 has to be let in first, by somebody at the device: the screen's files page
-shows a QR code and six digits once the room has been confirmed there, and a
+shows a QR code from the start and the six digits once the room has been confirmed there, and a
 browser that was let in stays so while it is used once in 30 days
 (device/pairing.py says how). Each file is saved to data/input/, where the ingest
 service (aura-ingest) picks it up. Under the drop area the page lists every
@@ -528,7 +528,7 @@ document.getElementById('who').addEventListener('submit', async e => {
 # What a browser that has not been let in is shown. The script only arranges
 # the form: the six boxes stay hidden until the slide or the switch sets
 # `room` to 1, and are then written into the one field the server already
-# reads. Connect stays quiet until then.
+# reads. Connect stays quiet until all six are typed.
 _PAIR_HTML = _drawn("""\
 <!DOCTYPE html>
 <html>
@@ -572,6 +572,8 @@ _PAIR_HTML = _drawn("""\
   label.track:focus-within { border-color: rgba(255,255,255,0.5); }
   label.track b, label.track span { transition: left 0.25s var(--settles), opacity 0.25s var(--settles); }
   label.track.held b, label.track.held span { transition: none; }
+  label.track.done { background: #fff; border-color: #fff; }
+  label.track.done span { color: var(--ink); opacity: 1; }
   .switch { display: none; order: 1; }
   @media (pointer: fine) {
     label.track { display: none; }
@@ -593,7 +595,7 @@ _PAIR_HTML = _drawn("""\
   .switch input:checked + i { background: #fff; }
   .switch input:checked + i::after { left: 22px; background: var(--ink); }
   .switch input:focus-visible + i { outline: 2px solid rgba(255,255,255,0.8); outline-offset: 3px; }
-  /* Quiet until the room is confirmed. `.lit` is the one thing to do next. */
+  /* Quiet until all six digits are typed. `.lit` is the one thing to do next. */
   button {
     order: 3; margin-top: 12px; padding: 16px; font-size: 18px;
     color: var(--dim); background: var(--glass); border: 1px solid var(--edge);
@@ -647,6 +649,7 @@ _PAIR_HTML = _drawn("""\
     var text = "";
     for (var i = 0; i < boxes.length; i++) text += digitsOf(boxes[i].value).charAt(0);
     code.value = text;
+    arm();
   }
   function spread(text) {
     var n = digitsOf(text).slice(0, boxes.length);
@@ -656,11 +659,12 @@ _PAIR_HTML = _drawn("""\
   }
   function arm() {
     var on = room.value === "1";
-    go.disabled = !on;
-    go.classList.toggle("lit", on);
     var was = boxesWrap.classList.contains("on");
     boxesWrap.classList.toggle("on", on);
     if (on && !was) boxes[0].focus();
+    var full = code.value.length === boxes.length;
+    go.disabled = !(on && full);
+    go.classList.toggle("lit", on && full);
   }
   function endX() { return track.clientWidth - knob.offsetWidth - 6; }
   function at(x) {
@@ -669,7 +673,13 @@ _PAIR_HTML = _drawn("""\
     if (x < 6) x = 6;
     if (x > end) x = end;
     knob.style.left = x + "px";
-    words.style.opacity = String(1 - (x - 6) / (end - 6));
+    if (!track.classList.contains("done"))
+      words.style.opacity = String(1 - (x - 6) / (end - 6));
+  }
+  function showDone(on) {
+    track.classList.toggle("done", on);
+    words.textContent = on ? "Secure" : "Room is secure";
+    if (on) words.style.opacity = "1";
   }
   for (var i = 0; i < boxes.length; i++) {
     (function (box, i) {
@@ -723,6 +733,7 @@ _PAIR_HTML = _drawn("""\
     var x = parseFloat(knob.style.left) || 6;
     var on = x >= end - 8;
     room.value = on ? "1" : "0";
+    showDone(on);
     at(on ? end : 6);
     arm();
   }
@@ -735,7 +746,7 @@ _PAIR_HTML = _drawn("""\
   });
   document.querySelector("form").addEventListener("submit", function (e) {
     write();
-    if (room.value !== "1") e.preventDefault();
+    if (room.value !== "1" || code.value.length !== 6) e.preventDefault();
   });
   arm();
 })();

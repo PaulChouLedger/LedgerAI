@@ -1305,9 +1305,11 @@ def test_the_page_that_asks_for_the_code_needs_nothing_and_gives_nothing_away(se
     status, headers, body = request(server, "GET", "/pair", password=None)
     assert status == 200 and headers["Content-Type"].startswith("text/html")
     assert b'<form method="post" action="/pair">' in body and b'name="code"' in body
-    # The script writes the six boxes into that one field and arms Connect. It asks for nothing.
+    # The script writes the six boxes into that one field. Connect stays quiet until all six
+    # are typed. It asks for nothing.
     script = body[body.index(b"<script>"):body.index(b"</script>")]
     assert body.count(b"<script>") == 1 and b"fetch" not in script and b"XMLHttpRequest" not in script
+    assert b"code.value.length === boxes.length" in script and b"go.disabled = !(on && full)" in script
     assert shown["code"].encode() not in body and shown["key"].encode() not in body and PASSWORD.encode() not in body
     assert b"__" not in body
     assert body.index(b'name="code"') < body.index(b"Room is secure") < body.index(b'name="room"')
