@@ -146,32 +146,48 @@ _UPLOAD_HTML = """\
     display: flex; justify-content: center; align-items: center;
     min-height: 100vh;
   }
-  .column { width: 420px; padding: 32px 0; }
+  /* Made for a phone first: one column as wide as the screen, controls a
+     finger finds, type that is read at arm's length, and nothing that
+     shows only under a pointer. (Under 16 px a phone enlarges the page
+     when a field is typed in.) */
+  .column { width: 100%; max-width: 460px; padding: 32px 20px; }
   .drop {
-    padding: 48px;
+    padding: 28px 20px;
     border: 2px dashed rgba(218,200,155,0.3); border-radius: 24px;
     text-align: center; transition: all 0.2s ease;
     cursor: pointer;
   }
   .drop.over { border-color: #dac89b; background: rgba(218,200,155,0.05); }
-  .drop h1 { font-size: 20px; font-weight: 400; letter-spacing: 1px; margin-bottom: 12px; }
-  .drop p { font-size: 13px; color: rgba(218,200,155,0.5); }
-  .status {
-    margin-top: 20px; font-size: 13px; min-height: 18px;
-    color: rgba(218,200,155,0.7);
+  .drop h1 { font-size: 22px; font-weight: 400; letter-spacing: 1px; margin-bottom: 20px; }
+  .drop p { margin-top: 14px; font-size: 14px; color: rgba(218,200,155,0.5); }
+  .choose {
+    display: block; width: 100%; padding: 18px;
+    font: inherit; font-size: 20px; color: #06091a; background: #dac89b;
+    border: 0; border-radius: 16px; cursor: pointer;
   }
-  .documents {
-    margin-top: 28px; font-size: 13px; line-height: 1.8;
+  /* Dropping is for a computer: said only where there is a pointer to drop with. */
+  .drop .drops { display: none; font-size: 16px; color: rgba(218,200,155,0.7); }
+  @media (hover: hover) and (pointer: fine) { .drop .drops { display: block; } }
+  .status {
+    margin-top: 16px; font-size: 16px; line-height: 1.6; min-height: 18px;
     color: rgba(218,200,155,0.7); overflow-wrap: anywhere;
   }
-  .who { margin-top: 28px; font-size: 13px; color: rgba(218,200,155,0.7); }
-  .who p { margin-top: 8px; color: rgba(218,200,155,0.5); }
-  .who input, .who button {
-    font: inherit; color: #dac89b; background: transparent; padding: 6px 10px;
-    border: 1px solid rgba(218,200,155,0.3); border-radius: 8px;
+  .documents {
+    margin-top: 28px; font-size: 16px; line-height: 1.4;
+    color: rgba(218,200,155,0.7); overflow-wrap: anywhere;
   }
-  .who input { width: 220px; margin: 0 8px; }
+  .documents div { padding: 7px 0; }     /* a long name goes over two lines: each document stands apart */
+  .who { margin-top: 36px; font-size: 16px; color: rgba(218,200,155,0.7); }
+  .who label { display: block; margin-bottom: 8px; }
+  .who p { margin-top: 10px; font-size: 14px; line-height: 1.5; color: rgba(218,200,155,0.5); }
+  .who .row { display: flex; gap: 10px; }
+  .who input, .who button {
+    font: inherit; color: #dac89b; background: transparent; padding: 12px 14px;
+    border: 1px solid rgba(218,200,155,0.3); border-radius: 12px;
+  }
+  .who input { flex: 1; min-width: 0; }
   .who button { cursor: pointer; }
+  .who span { display: block; margin-top: 8px; min-height: 20px; }
   .ok { color: #50c8a5; }
   .err { color: #c88282; }
   input[type=file] { display: none; }
@@ -180,13 +196,16 @@ _UPLOAD_HTML = """\
 <body>
 <div class="column">
 <div class="drop" id="drop">
-  <h1>Drop files for Aura</h1>
+  <h1>Documents for Aura</h1>
+  <button type="button" class="choose">Choose files</button>
+  <p class="drops">or drop them here</p>
   <p>__TYPES_SHOWN__</p>
   <div class="status" id="status"></div>
 </div>
 <div class="documents" id="documents"></div>
 <form class="who" id="who">
-  <label for="name">Your name</label><input type="text" id="name" maxlength="__MAX_USER_NAME_CHARS__" autocomplete="off"><button>Save</button>
+  <label for="name">Your name</label>
+  <div class="row"><input type="text" id="name" maxlength="__MAX_USER_NAME_CHARS__" autocomplete="off"><button>Save</button></div>
   <span id="saved"></span>
   <p>As your documents have it. Aura takes "I" and "my" in a question to mean this person.</p>
 </form>
@@ -201,7 +220,7 @@ const list = document.getElementById('documents');
 const TYPES = '__TYPES_ACCEPTED__'.split(',');
 const MAX_BYTES = __MAX_BYTES__;
 
-drop.addEventListener('click', () => file.click());
+drop.addEventListener('click', () => file.click());      // the control in it, and all of it
 drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
 drop.addEventListener('dragleave', () => drop.classList.remove('over'));
 drop.addEventListener('drop', e => {

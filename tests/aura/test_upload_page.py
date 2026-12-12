@@ -159,7 +159,7 @@ def test_plain_http_is_answered_with_the_same_address_with_https_and_nothing_els
                     f"Content-Length: 0\r\nConnection: close\r\n\r\n").encode()
     sent = unencrypted_request(server, (f"POST /upload?name=notes.txt HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{LOGIN}\r\n"
                                         f"Content-Length: 5\r\n\r\nhello").encode())
-    assert b"Drop files" not in page + sent and b'"ok"' not in sent
+    assert b"Choose files" not in page + sent and b'"ok"' not in sent
     assert files_under(tmp_path) == [], "what a request without TLS asks for is not done"
     # Still running, and each is one line in the log, not a traceback.
     assert request(server, "GET", "/")[0] == 200
@@ -376,7 +376,7 @@ def test_nothing_is_given_without_the_password(server, path):
     status, headers, body = request(server, "GET", path, password=None)
     assert status == 401
     assert headers["WWW-Authenticate"].startswith('Basic realm="Aura"')
-    assert b"Drop files" not in body
+    assert b"Choose files" not in body
 
 
 def test_a_browser_with_neither_cookie_nor_password_is_sent_to_the_page_that_asks_for_the_code(server):
@@ -395,7 +395,7 @@ def test_the_browsers_password_box_is_at_login_and_leads_to_the_page(server):
 def test_the_page_is_refused_with_a_wrong_password(server, given):
     status, _headers, body = request(server, "GET", "/", password=given)
     assert status == 401
-    assert b"Drop files" not in body
+    assert b"Choose files" not in body
 
 
 @pytest.mark.parametrize("header", ["Bearer " + PASSWORD, "Basic not-base64!", "Basic " + PASSWORD, "Basic"])
@@ -408,7 +408,7 @@ def test_the_page_is_served_with_the_password(server):
     status, headers, body = request(server, "GET", "/")
     assert status == 200
     assert headers["Content-Type"].startswith("text/html")
-    assert b"Drop files for Aura" in body
+    assert b"Choose files" in body
 
 
 def test_an_upload_without_the_password_saves_nothing(server, tmp_path):
@@ -787,6 +787,24 @@ def test_the_name_is_kept_in_the_apps_settings(server, tmp_path, monkeypatch):
     assert name_on_the_page(server) == ""
 
 
+def test_the_page_is_made_for_a_phone_first(upload):
+    """As wide as the screen and no wider than a column, a control a finger finds, type a phone does not
+    enlarge the page for (16 px, where something is typed), and nothing that shows only under a pointer."""
+    page = upload.page_html()
+    style = page.split("<style>")[1].split("</style>")[0]
+    assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in page
+    assert ".column { width: 100%; max-width: 460px;" in style
+    assert not re.search(r"\bwidth: \d+px", style.replace("max-width: 460px", "")), "nothing is a fixed number of pixels wide"
+    assert '<button type="button" class="choose">Choose files</button>' in page.split('id="drop"')[1].split("</div>")[0]
+    assert ":hover" not in style
+    # Dropping is said only where there is a pointer to drop with.
+    assert ".drop .drops { display: none;" in style
+    assert "@media (hover: hover) and (pointer: fine) { .drop .drops { display: block; } }" in style
+    sizes = {int(size) for size in re.findall(r"font-size: (\d+)px", style)}
+    assert min(sizes) >= 14 and "font: inherit" in style.split(".who input, .who button {")[1].split("}")[0]
+    assert re.search(r"\.who \{[^}]*font-size: 16px", style)
+
+
 def test_the_page_shows_the_name_and_sends_a_new_one(upload):
     page = upload.page_html()
     assert '<input type="text" id="name" maxlength="60" autocomplete="off">' in page
@@ -1079,10 +1097,10 @@ def test_the_address_in_the_qr_code_lets_the_first_browser_in_and_the_next_not(s
 
     status, headers, body = request(server, "GET", "/p/" + key, password=None)
     assert status == 403 and "Set-Cookie" not in headers
-    assert b"That QR code has been used" in body and b"Drop files" not in body
+    assert b"That QR code has been used" in body and b"Choose files" not in body
 
     status, headers, body = with_cookie(server, "GET", "/", token, origin=None)
-    assert status == 200 and b"Drop files for Aura" in body
+    assert status == 200 and b"Choose files" in body
     assert cookie_of(headers) == token, "given anew with the page, so the browser keeps it 30 days from now"
     assert with_cookie(server, "GET", "/documents", token, origin=None)[0] == 200
     assert with_cookie(server, "POST", "/upload?name=notes.txt", token, body=b"hello")[0] == 200
@@ -1095,7 +1113,7 @@ def test_a_wrong_key_lets_nobody_in(server, opened):
         server.pairing.open()
     for given in ("", "AAAAAAAAAAAAAAAAAAAAAA", "../", "%00"):
         status, headers, body = request(server, "GET", "/p/" + given, password=None)
-        assert status == 403 and "Set-Cookie" not in headers and b"Drop files" not in body
+        assert status == 403 and "Set-Cookie" not in headers and b"Choose files" not in body
 
 
 def test_the_page_that_asks_for_the_code_needs_nothing_and_gives_nothing_away(server):
