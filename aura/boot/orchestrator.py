@@ -332,17 +332,20 @@ class BootOrchestrator:
             print("[boot] Music ducked (faded out + killed)")
 
     def _unduck_music(self) -> None:
-        """Bring the music back as soon as the line has ended.
+        """Bring the music back as soon as the line has ended, already audible, and fade it up.
 
-        It used to start silent and take a second and a half to fade in,
-        so the room went quiet after the first greeting.
+        It used to start silent and take a second and a half to reach full,
+        so the room went quiet after the first greeting. It now begins at a
+        level that can be heard and is at full in under half a second.
         """
         time.sleep(0.05)
-        vol_pct = CARD_AT
-        self._alsa_set_vol(vol_pct)
+        heard = 40
+        self._alsa_set_vol(heard)
         self._start_music()
         if self._music_proc and self._music_proc.poll() is None:
-            print("[boot] Music unducked")
+            vol_pct = CARD_AT
+            self._alsa_fade(from_pct=heard, to_pct=vol_pct, steps=8, duration=0.4)
+            print("[boot] Music unducked (faded in)")
         else:
             print("[boot] Music unduck: restart failed")
 
