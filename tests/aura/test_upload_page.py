@@ -264,6 +264,25 @@ def test_the_certificate_is_for_the_devices_name_with_and_without_local(upload, 
     assert re.search(r"Subject: CN ?= ?puck-a1b2c3\n", text)
 
 
+def test_a_new_certificate_is_also_for_the_name_the_device_is_announced_under(upload, tmp_path, monkeypatch):
+    """What is typed on a computer (aura/device/local_name.py). One that is there is left as it is: a browser
+    that was told to go on to it would warn anew at another."""
+    monkeypatch.setattr(socket, "gethostname", lambda: "ubuntu")
+    cert, key = tmp_path / "upload_cert.pem", tmp_path / "upload_key.pem"
+
+    def names():
+        text = subprocess.run(["openssl", "x509", "-noout", "-text", "-in", str(cert)], capture_output=True, text=True, check=True).stdout
+        return re.findall(r"DNS:([^,\s]+)", text)
+
+    upload.tls_settings(cert, key)
+    made = cert.read_bytes()
+    upload.tls_settings(cert, key, "aura-k7m2.local")
+    assert cert.read_bytes() == made and names() == ["ubuntu", "ubuntu.local"]
+    cert.unlink()
+    upload.tls_settings(cert, key, "aura-k7m2.local")
+    assert names() == ["ubuntu", "ubuntu.local", "aura-k7m2.local"]
+
+
 def test_each_device_gets_its_own_key(certificate, another_devices_certificate):
     assert certificate.read_bytes() != another_devices_certificate.read_bytes()
     assert (certificate.with_name("upload_key.pem").read_bytes()
@@ -816,6 +835,7 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
     monkeypatch.setattr(upload, "PASSWORD_FILE", data / "upload_password.txt")
     monkeypatch.setattr(upload, "CERT_FILE", data / "upload_cert.pem")
     monkeypatch.setattr(upload, "KEY_FILE", data / "upload_key.pem")
+    monkeypatch.setattr(upload, "SESSIONS_FILE", data / "upload_sessions.json")
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -823,6 +843,26 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
     made = []
     real_server = upload.UploadServer
     monkeypatch.setattr(upload, "UploadServer", lambda *args: made.append(real_server(*args)) or made[-1])
+
+    class Name:                 # in place of the one that has avahi announce it
+        started = []
+
+        def __init__(self, address):
+            self.address = address
+
+        def start(self):
+            self.started.append(self)
+
+        def announced(self):
+            return "aura-k7m2.local"
+
+    monkeypatch.setattr(upload, "LocalName", Name)
+    monkeypatch.setattr(upload, "own_name", lambda: "aura-k7m2.local")
+    monkeypatch.setattr(upload, "own_address", lambda: "192.168.1.20")
+    from core.bus import bus
+    bus.clear()
+    listed = []
+    bus.on("files.listed", lambda **about: listed.append(about))
 
     upload.start(lambda: [{"name": "notes.txt", "passages": 1}], types.SimpleNamespace(active_user_name="Elena Marsh"))
     try:
@@ -839,7 +879,18 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
         assert f"Certificate fingerprint (SHA-256): {upload.certificate_fingerprint(data / 'upload_cert.pem')}" in log
         key_lines = (data / "upload_key.pem").read_text().splitlines()[1:-1]
         assert key_lines and not any(line in log for line in key_lines)
+        # The device's name: announced at the address the device has, in the new certificate, and told to the screen.
+        assert [name.address for name in Name.started] == [upload.own_address]
+        names = subprocess.run(["openssl", "x509", "-noout", "-text", "-in", str(data / "upload_cert.pem")],
+                               capture_output=True, text=True, check=True).stdout
+        assert "DNS:aura-k7m2.local" in names
+        bus.emit("files.look")
+        give_up = time.monotonic() + 5
+        while not listed and time.monotonic() < give_up:
+            time.sleep(0.01)
+        assert (listed[0]["link"], listed[0]["name"]) == (f"https://192.168.1.20:{port}", "aura-k7m2.local")
     finally:
+        bus.clear()
         made[0].shutdown()
         made[0].server_close()
 
@@ -892,8 +943,9 @@ def screen(upload, data):
     bus.on("files.listed", lambda **about: said.append(about))
     from device.pairing import Pairing
     pairing = Pairing(data / "upload_sessions.json")
-    upload.tell_the_screen(lambda: listing(data), pairing, port=8080)
-    yield types.SimpleNamespace(bus=bus, said=said, upload=upload, pairing=pairing)
+    announced = [""]            # the device's name on the network, while it is announced
+    upload.tell_the_screen(lambda: listing(data), pairing, port=8080, name=lambda: announced[0])
+    yield types.SimpleNamespace(bus=bus, said=said, upload=upload, pairing=pairing, announced=announced)
     bus.clear()
 
 
@@ -909,7 +961,7 @@ def test_the_screen_is_told_the_address_to_open_and_the_documents_and_not_the_pa
     monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
     (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
     screen.bus.emit("files.look")
-    assert answered(screen) == {"link": "https://192.168.1.20:8080",
+    assert answered(screen) == {"link": "https://192.168.1.20:8080", "name": "",
                                 "documents": [{"name": "notes.txt"}],       # as the upload page lists them
                                 "qr": [], "code": "", "let_in": "", "paired": 0}, "nothing to be let in with: the page is not open"
 
@@ -917,8 +969,22 @@ def test_the_screen_is_told_the_address_to_open_and_the_documents_and_not_the_pa
 def test_on_no_network_the_screen_is_given_no_address(screen, monkeypatch):
     monkeypatch.setattr(screen.upload, "own_address", lambda: "")
     screen.bus.emit("files.look")
-    assert answered(screen) == {"link": "", "documents": [],
+    screen.announced[0] = "aura-k7m2.local"     # as it may still be said for a moment after the network went
+    screen.bus.emit("files.look")
+    assert answered(screen) == {"link": "", "name": "", "documents": [],
                                 "qr": [], "code": "", "let_in": "", "paired": 0}
+
+
+def test_the_screen_is_told_the_devices_name_while_it_is_announced_and_the_qr_code_keeps_the_numbers(screen, monkeypatch):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
+    screen.bus.emit("files.opened")
+    without = answered(screen)
+    screen.announced[0] = "aura-k7m2.local"
+    screen.bus.emit("files.look")
+    with_it = answered(screen, times=2)
+    assert (without["name"], with_it["name"]) == ("", "aura-k7m2.local")
+    assert with_it["link"] == "https://192.168.1.20:8080" and with_it["qr"] == without["qr"] != []
+    assert with_it["qr"] == screen.upload.qr.modules("https://192.168.1.20:8080/p/" + screen.pairing.shown()["key"])
 
 
 def test_whoever_asks_for_the_files_is_not_kept_waiting_and_asking_meanwhile_adds_nothing(screen, monkeypatch):
@@ -967,7 +1033,7 @@ def test_what_lets_one_in_is_not_in_the_log_when_the_screen_is_told(screen, monk
 
 def test_the_app_starts_the_page_with_the_screen_told(upload):
     source = (REPO / "aura" / "device" / "upload.py").read_text()
-    assert "    tell_the_screen(listing, pairing)\n" in source.split("def start(")[1]
+    assert "    tell_the_screen(listing, pairing, PORT, name.announced)\n" in source.split("def start(")[1]
 
 
 # --- being let in at the screen ------------------------------------------------------

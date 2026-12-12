@@ -144,7 +144,7 @@ VOICE_TOKENIZER_SHA256="f498428e1eafee50492f7be13dc9bfafcfc12e508cd0eb1b01c92ecd
 APT_PACKAGES="
     python3-venv python3-pip python3-dev build-essential cmake pkg-config git curl
     libsndfile1 libasound2-dev alsa-utils pulseaudio-utils ffmpeg
-    bluez network-manager policykit-1 openssl
+    bluez network-manager policykit-1 openssl avahi-daemon avahi-utils
     libusb-1.0-0 usbutils
     unclutter xdotool x11-xserver-utils psmisc libglib2.0-bin openbox
 "

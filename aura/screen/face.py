@@ -470,7 +470,9 @@ class Face:
                     self.open("wifi")
                     self._page_closes_at = float("inf")     # until it is touched
         elif event == "files.listed":
-            self.where = said.get("link", "").removeprefix("https://")
+            # What is typed on a computer: the device's name where it has one, with the address's port.
+            numbers, name = said.get("link", "").removeprefix("https://"), said.get("name", "")
+            self.where = name + numbers[numbers.rfind(":"):] if name and ":" in numbers else numbers
             self.paired = int(said.get("paired", 0))
             self.documents = [as_the_page_says(document) for document in said["documents"]]
             if self.files == "connect":

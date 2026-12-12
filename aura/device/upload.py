@@ -13,7 +13,11 @@ became of them is the ingest's to know; the page is given a function that
 tells it (rag.index.listing, by aura.py).
 
 The device's screen has a files page, which is told the address to open, the
-QR code and the digits, and lists the same documents (tell_the_screen).
+QR code and the digits, and lists the same documents (tell_the_screen). The
+address a computer is given has the device's name in it where that is
+announced on the network ("aura-k7m2.local:8080"; device/local_name.py), and
+the numbers otherwise. The QR code always has the numbers: a phone then
+depends on nothing but being on the network.
 
 At the bottom of the page the user can give their name. The documents name
 people, so Aura has to know whose "my passport" is; typed here, the name is
@@ -85,6 +89,7 @@ from urllib.parse import parse_qs, urlsplit
 from core.bus import bus
 from core.config import DATA_DIR
 from device import qr
+from device.local_name import LocalName, own_name
 from device.pairing import TOKEN_LASTS_S, Pairing
 
 PORT = 8080
@@ -375,23 +380,28 @@ def _openssl(*arguments: str) -> None:
         raise RuntimeError(f"openssl {arguments[0]} failed: {done.stderr.strip()}")
 
 
-def create_certificate(cert_path: Path, key_path: Path) -> None:
-    """Make this device's key and a certificate for its name, with and without ".local"."""
+def create_certificate(cert_path: Path, key_path: Path, announced: str = "") -> None:
+    """Make this device's key and a certificate for its name, with and
+    without ".local", and for the name it is `announced` under on the
+    network, if it has one (device/local_name.py)."""
     cert_path.parent.mkdir(parents=True, exist_ok=True)
     name = socket.gethostname().removesuffix(".local")
+    names = [name, f"{name}.local"] + ([announced] if announced else [])
     key_path.unlink(missing_ok=True)        # a key whose certificate was never finished
     os.close(os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     _openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-out", str(key_path))
     unfinished = cert_path.with_name(cert_path.name + ".new")
     _openssl("req", "-x509", "-new", "-key", str(key_path), "-out", str(unfinished), "-days", str(CERT_DAYS),
-             "-subj", f"/CN={name}", "-addext", f"subjectAltName=DNS:{name},DNS:{name}.local")
+             "-subj", f"/CN={name}", "-addext", "subjectAltName=" + ",".join(f"DNS:{each}" for each in names))
     os.replace(unfinished, cert_path)       # the certificate appears last, so it never exists without its key
 
 
-def tls_settings(cert_path: Path, key_path: Path) -> ssl.SSLContext:
-    """TLS with the device's certificate, which is made the first time."""
+def tls_settings(cert_path: Path, key_path: Path, announced: str = "") -> ssl.SSLContext:
+    """TLS with the device's certificate, which is made the first time. One
+    that is there is used as it is, whatever names it has: a browser that was
+    told to go on to it would warn anew at another."""
     if not cert_path.exists():
-        create_certificate(cert_path, key_path)
+        create_certificate(cert_path, key_path, announced)
     settings = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)      # TLS 1.2 and 1.3
     settings.load_cert_chain(cert_path, key_path)
     return settings
@@ -761,7 +771,8 @@ def own_address() -> str:
         return outward.getsockname()[0]
 
 
-def tell_the_screen(listing: Callable[[], list], pairing: Pairing, port: int = PORT) -> None:
+def tell_the_screen(listing: Callable[[], list], pairing: Pairing, port: int = PORT,
+                    name: Callable[[], str] = lambda: "") -> None:
     """Answer the screen's files page from now on.
 
     The page says when it is opened ("files.opened") and closed
@@ -772,6 +783,9 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, port: int = P
     It asks with "files.look" and is told, with "files.listed":
 
         link        the address a browser opens, "" on no network
+        name        the device's name on the network, to be typed in the
+                    place of the address's numbers ("aura-k7m2.local"); ""
+                    while none is announced (`name` says)
         qr          the QR code a phone is let in with, row by row ("1" is a
                     dark module); [] when the key is dead, or on no network
         code        the six digits a computer is let in with, or ""
@@ -799,7 +813,7 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, port: int = P
             address = own_address()
             link = f"https://{address}:{port}" if address else ""
             shown = pairing.shown()
-            bus.emit("files.listed", link=link, documents=listing(),
+            bus.emit("files.listed", link=link, name=name() if link else "", documents=listing(),
                      qr=qr_for(link + KEY_PATH + shown["key"]) if link and shown["key"] else [],
                      code=shown["code"], let_in=shown["let_in"], paired=shown["paired"])
         except Exception as error:
@@ -838,9 +852,11 @@ def start(listing: Callable[[], list], settings) -> None:
     for leftover in DATA_DIR.glob(TEMP_PREFIX + "*"):
         leftover.unlink()
     pairing = Pairing(SESSIONS_FILE)
-    server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR, tls_settings(CERT_FILE, KEY_FILE), listing,
-                          settings, pairing)
+    server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR, tls_settings(CERT_FILE, KEY_FILE, own_name()),
+                          listing, settings, pairing)
     threading.Thread(target=server.serve_forever, daemon=True, name="upload-https").start()
-    tell_the_screen(listing, pairing)
+    name = LocalName(own_address)
+    name.start()
+    tell_the_screen(listing, pairing, PORT, name.announced)
     print(f"[upload] Listening on port {PORT} (HTTPS); the password is in {PASSWORD_FILE}")
     print(f"[upload] Certificate fingerprint (SHA-256): {certificate_fingerprint(CERT_FILE)}")

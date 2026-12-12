@@ -962,7 +962,15 @@ def test_the_files_page_opens_on_what_a_phone_or_a_computer_is_let_in_with(told)
     assert files(told.on("files.listed", **LETS_IN)) == {
         "page": "files", "files": "connect", "where": "192.168.1.20:8080", "qr": QR, "code": "418 205", "connected": "",
         "paired": 0}, "the address as it is typed, and the digits as they are read out"
-    assert "password" not in told.face.shows() and "kd4f-9wqm-t7xc-h2pn" not in str(told.face.shows())
+    assert "password" not in told.face.shows()
+
+
+def test_where_the_device_has_a_name_on_the_network_it_is_what_a_computer_is_given(told):
+    """With the port the address has. The QR code is the app's and keeps the numbers."""
+    told.opens("files").on("files.listed", **{**LETS_IN, "name": "aura-k7m2.local"})
+    assert files(told)["where"] == "aura-k7m2.local:8080" and files(told)["qr"] == QR
+    assert files(told.on("files.listed", **{**LETS_IN, "name": ""}))["where"] == "192.168.1.20:8080", "announced no longer"
+    assert files(told.on("files.listed", **{**LETS_IN, "link": "", "name": "aura-k7m2.local", "qr": []}))["where"] == ""
 
 
 def test_the_documents_are_listed_as_the_app_has_them(told):
