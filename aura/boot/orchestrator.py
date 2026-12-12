@@ -332,16 +332,17 @@ class BootOrchestrator:
             print("[boot] Music ducked (faded out + killed)")
 
     def _unduck_music(self) -> None:
-        """Restart music with a smooth fade-in after prompt finishes."""
-        # Brief delay so the prompt's aplay fully releases the ALSA device
-        time.sleep(0.3)
-        # Start music at 0 volume, then fade in
-        self._alsa_set_vol(0)
+        """Bring the music back as soon as the line has ended.
+
+        It used to start silent and take a second and a half to fade in,
+        so the room went quiet after the first greeting.
+        """
+        time.sleep(0.05)
+        vol_pct = CARD_AT
+        self._alsa_set_vol(vol_pct)
         self._start_music()
         if self._music_proc and self._music_proc.poll() is None:
-            vol_pct = CARD_AT
-            self._alsa_fade(from_pct=0, to_pct=vol_pct, steps=15, duration=1.5)
-            print("[boot] Music unducked (faded in)")
+            print("[boot] Music unducked")
         else:
             print("[boot] Music unduck: restart failed")
 
@@ -502,8 +503,8 @@ class BootOrchestrator:
     def _run_prompt(self, prompt: BootPrompt) -> Optional[np.ndarray]:
         """Play a prompt and optionally capture a response.
 
-        Music handling: ALL prompts fade music to 0% before playing, then
-        fade back up afterwards. Capture prompts keep music ducked during
+        Music handling: prompts fade the music out and end it before playing,
+        then bring it back when the line has ended. Capture prompts keep music ducked during
         the mic capture phase.
 
         Returns captured audio (float32 mono) or None.
