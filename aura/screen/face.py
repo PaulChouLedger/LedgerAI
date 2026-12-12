@@ -54,9 +54,19 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 it alone, with the control that forgets it; or ""
     joining     the name of the network that is being joined, or ""
     refused     why the last one was not joined, in words, until something else is tried
-    link        the address a browser opens to send documents to the device, or
-                "" while it is on no network
-    password    the password that page asks for
+    files       what the files page shows: "connect" (how a phone or a
+                computer is let in to send documents: a QR code and six
+                digits) or "documents" (the ones the device has); "" while
+                the page is not open
+    where       the address that is typed into a browser to send documents
+                ("192.168.1.20:8080"), or "" while the device is on no network
+    qr          the QR code a phone's camera is pointed at, row by row ("1"
+                is a dark module); [] when there is none
+    code        the six digits a computer's browser asks for, as they are
+                read out ("418 205"), or ""
+    connected   what was let in since the page was opened: "phone",
+                "computer" or ""
+    paired      how many phones and computers are let in, in all
     documents   the documents on the device: each its "name", its "state"
                 ("ready" to be asked about, "reading", or "refused": nothing
                 could be made of it) and what the page "says" of it
@@ -64,7 +74,15 @@ screen.py hands it the events and the taps and sets what it says on the face.
 A page is opened and closed by the user (open, back). It also closes by
 itself: when the wake phrase is heard, since what is said then is shown on
 the face (but not while a password is being typed); when she goes to sleep
-or is told to shut down; and when nobody has touched it for a while.
+or is told to shut down; and when nobody has touched it for a while (but
+not the files page while it shows what a phone is let in with: whoever
+opened it is looking for the phone).
+
+The QR code and the digits are good only while they are on the screen. The
+app is told when they come on it ("files.opened") and when they go
+("files.closed"): the page was closed, the documents were asked for instead,
+or a phone or computer has just been let in. The app makes them, and ends
+them by itself after five minutes; the page then shows the documents.
 
 One page opens by itself: the Wi-Fi page, when she has started and the
 device is on no network, so that whoever has just plugged it in sees where
@@ -73,8 +91,8 @@ the Wi-Fi is switched off (somebody did that), when there is a cable, or
 when the wake phrase has been heard before the networks are known.
 
 What the face wants of the app besides (which networks there are, a network
-joined, the documents there are) it says in asks(), for screen.py to put on
-the bus.
+joined, the documents there are, every phone and computer forgotten) it says
+in asks(), for screen.py to put on the bus.
 """
 
 import re
@@ -160,8 +178,12 @@ class Face:
         self.about = ""
         self.joining = ""
         self.refused = ""
-        self.link = ""
-        self.password = ""
+        self.files = ""             # what the files page shows: "connect" or "documents"
+        self.where = ""
+        self.qr: list = []
+        self.code = ""
+        self.connected = ""
+        self.paired = 0
         self.documents: list = []
         self.report = ""            # where a report has got to, while its page is open
         self.words = ""             # what was said, for the user to send or say again
@@ -186,7 +208,8 @@ class Face:
                 "networks": self.networks, "network": next((n["name"] for n in self.networks if n["joined"]), ""),
                 "address": self.address, "radio": self.radio, "looking": self.looking,
                 "choosing": self.choosing, "about": self.about, "joining": self.joining, "refused": self.refused,
-                "link": self.link, "password": self.password, "documents": self.documents,
+                "files": self.files, "where": self.where, "qr": self.qr, "code": self.code,
+                "connected": self.connected, "paired": self.paired, "documents": self.documents,
                 "report": self.report, "words": self.words, "handle": self.handle,
                 "update": self.update[:8]}
 
@@ -207,13 +230,14 @@ class Face:
         """Called a few times a second: the ring runs on while she starts,
         the conversation leaves the face when it has stayed its time, and so
         does a page nobody touches (but not while a network is being
-        joined). While the networks are shown, and the Wi-Fi is switched
-        on, they are asked for again every so often."""
+        joined, or a phone can be let in). While the networks are shown, and
+        the Wi-Fi is switched on, they are asked for again every so often."""
         if self.mode == "boot":
             self._run_on()
         elif self.mode == "after" and self._now() >= self._rests_at:
             self._rest()
-        if self.page and self.page != "report" and not self.joining and self._now() >= self._page_closes_at:
+        if (self.page and self.page != "report" and not self.joining and not self._lets_in()
+                and self._now() >= self._page_closes_at):
             self._close()
         if (self.page == "wifi" and self.radio and not self.choosing and not self.joining
                 and self._now() >= self._looks_again_at):
@@ -225,7 +249,9 @@ class Face:
         """The user tapped the control that opens `page`. There are no
         controls while she starts, sleeps or shuts down. The settings say
         which network the device is on, and the Wi-Fi page lists them all,
-        so both ask which there are; the files page asks for the documents.
+        so both ask which there are. The files page shows how a phone or a
+        computer is let in, and says which network it must be on: it asks
+        for what lets one in, for the documents and for the networks.
         The report page asks for a Telegram handle, and what is said is not a question.
         The settings also ask whether a pack is ready."""
         if page in PAGES and self.mode not in ("boot", "asleep", "shutdown", "off"):
@@ -233,7 +259,8 @@ class Face:
             self.page = page
             self.touched()
             if page == "files":
-                self._look_at_the_files()
+                self._let_in()
+                self._asks.append(("wifi.look", {}))
             elif page == "report":
                 self.report, self.words = "handle", ""
             else:
@@ -319,6 +346,42 @@ class Face:
         self._asks.append(("files.look", {}))
         self._looks_again_at = self._now() + FILES_LOOK_EVERY_S
 
+    def connect(self) -> None:
+        """The user tapped the control that lets another phone or computer
+        in, where the documents are listed: a new QR code and new digits."""
+        if self.page == "files" and self.files == "documents":
+            self._let_in()
+            self.touched()
+
+    def list_documents(self) -> None:
+        """The user tapped the control that lists the documents, where the
+        QR code is shown. It and the digits are good no longer."""
+        if self.page == "files" and self.files == "connect":
+            self._list()
+            self.touched()
+
+    def forget_devices(self) -> None:
+        """The user tapped the control that forgets every phone and computer
+        that was let in: each has to be let in anew."""
+        if self.page == "files" and self.paired:
+            self._asks.append(("files.forget", {}))
+            self.paired, self.connected = 0, ""
+            self.touched()
+
+    def _let_in(self) -> None:
+        self.files, self.qr, self.code, self.connected = "connect", [], "", ""
+        self._asks.append(("files.opened", {}))
+        self._look_at_the_files()
+
+    def _list(self) -> None:
+        """The documents, in place of what a phone is let in with, which is good no longer."""
+        self.files, self.qr, self.code = "documents", [], ""
+        self._asks.append(("files.closed", {}))
+
+    def _lets_in(self) -> bool:
+        """The files page shows something to be let in with."""
+        return self.page == "files" and bool(self.qr or self.code)
+
     def use_handle(self, text: str) -> None:
         """The user typed a Telegram handle and tapped Next."""
         name = text.strip().lstrip("@")
@@ -372,6 +435,9 @@ class Face:
     def _close(self) -> None:
         if self.page == "report" and self.report == "listening":
             self._asks.append(("report.cancel", {}))
+        if self.files == "connect":
+            self._asks.append(("files.closed", {}))
+        self.files, self.qr, self.code, self.connected = "", [], "", ""
         self.report = self.words = self.handle = ""
         self.page = self.choosing = self.about = self.refused = ""
         self.looking = False
@@ -404,8 +470,20 @@ class Face:
                     self.open("wifi")
                     self._page_closes_at = float("inf")     # until it is touched
         elif event == "files.listed":
-            self.link, self.password = said.get("link", ""), said.get("password", "")
+            self.where = said.get("link", "").removeprefix("https://")
+            self.paired = int(said.get("paired", 0))
             self.documents = [as_the_page_says(document) for document in said["documents"]]
+            if self.files == "connect":
+                had, code = bool(self.qr or self.code), said.get("code", "")
+                self.qr = list(said.get("qr", []))
+                self.code = f"{code[:3]} {code[3:]}" if code else ""
+                if said.get("let_in"):
+                    # It is in: the documents, as they arrive from it.
+                    self.connected = said["let_in"]
+                    self._list()
+                    self.touched()
+                elif had and not self._lets_in():
+                    self._list()        # five minutes are over
         elif event == "wifi.joined":
             # It is on that one from now; its address comes with the networks, which the app says next.
             self.networks = in_order({**n, "joined": n["name"] == said["name"]} for n in self.networks)

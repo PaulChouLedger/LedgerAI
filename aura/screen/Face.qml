@@ -51,8 +51,12 @@ Item {
     property string refused: ""
     property alias typed: wifi.typed         // what has been typed of a password; the page's own
     // For the files page (FilesPage.qml says what each is).
-    property string link: ""
-    property string password: ""
+    property string files: ""
+    property string where: ""
+    property var qr: []
+    property string code: ""
+    property string connected: ""
+    property int paired: 0
     property var documents: []
     // For the report page (ReportPage.qml says what each is).
     property string report: ""
@@ -80,6 +84,9 @@ Item {
     signal joinTapped(string password)       // and the password typed for the one that was chosen
     signal forgetTapped()                    // the control that forgets the network the device is on
     signal switchTapped(bool on)             // the switch that turns the Wi-Fi off and on
+    signal connectTapped()                   // on the files page: let another phone or computer in
+    signal documentsTapped()                 // list the documents instead
+    signal forgetDevicesTapped()             // forget every phone and computer that was let in
     signal touched()                         // a page was touched in a way that is no tap: it stays open
     signal tapped()                          // anywhere on the face; asleep it wakes her, and while she shuts
                                              // down it calls that off (screen.py)
@@ -326,7 +333,11 @@ Item {
     }
     FilesPage {
         visible: opacity > 0.01; opacity: face.page === "files" ? face.paging : 0
-        backdrop: backdrop; link: face.link; password: face.password; documents: face.documents
+        backdrop: backdrop; view: face.files; where: face.where; qr: face.qr; code: face.code
+        connected: face.connected; paired: face.paired; network: face.network; documents: face.documents
+        onConnectTapped: face.connectTapped()
+        onDocumentsTapped: face.documentsTapped()
+        onForgetTapped: face.forgetDevicesTapped()
         onBackTapped: face.backTapped()
         onTouched: face.touched()
     }

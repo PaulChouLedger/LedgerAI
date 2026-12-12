@@ -27,6 +27,9 @@ says what it wants of the app for it (face.asks()).
              "wifi.look"                   the settings or the Wi-Fi page want to know which networks there are,
                                            or she has just started
              "files.look"                  the files page wants to know the documents there are, and how to send one
+             "files.opened"                the files page shows what a phone or computer is let in with, from now
+             "files.closed"                and no longer
+             "files.forget"                every phone and computer that was let in is to be forgotten
              "report.arm"                  the handle is in: listen, and what is said is the report
              "report.cancel"               the report page was closed while it was listening, or the keys
                                            were taken in the microphone's place
@@ -106,6 +109,9 @@ class Screen(QObject):
         self._root.joinTapped.connect(lambda password: self._turn(lambda: self._face.join(password)))
         self._root.forgetTapped.connect(lambda: self._turn(self._face.forget))
         self._root.switchTapped.connect(lambda on: self._turn(lambda: self._face.switch(on)))
+        self._root.connectTapped.connect(lambda: self._turn(self._face.connect))
+        self._root.documentsTapped.connect(lambda: self._turn(self._face.list_documents))
+        self._root.forgetDevicesTapped.connect(lambda: self._turn(self._face.forget_devices))
         self._root.touched.connect(self._face.touched)
 
         self._heard.connect(self._on_event)

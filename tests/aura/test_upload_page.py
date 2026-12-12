@@ -892,7 +892,7 @@ def screen(upload, data):
     bus.on("files.listed", lambda **about: said.append(about))
     from device.pairing import Pairing
     pairing = Pairing(data / "upload_sessions.json")
-    upload.tell_the_screen(lambda: listing(data), PASSWORD, pairing, port=8080)
+    upload.tell_the_screen(lambda: listing(data), pairing, port=8080)
     yield types.SimpleNamespace(bus=bus, said=said, upload=upload, pairing=pairing)
     bus.clear()
 
@@ -905,11 +905,11 @@ def answered(screen, times=1):
     return screen.said[-1]
 
 
-def test_the_screen_is_told_the_address_to_open_the_password_and_the_documents(screen, data, monkeypatch):
+def test_the_screen_is_told_the_address_to_open_and_the_documents_and_not_the_password(screen, data, monkeypatch):
     monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
     (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
     screen.bus.emit("files.look")
-    assert answered(screen) == {"link": "https://192.168.1.20:8080", "password": PASSWORD,
+    assert answered(screen) == {"link": "https://192.168.1.20:8080",
                                 "documents": [{"name": "notes.txt"}],       # as the upload page lists them
                                 "qr": [], "code": "", "let_in": "", "paired": 0}, "nothing to be let in with: the page is not open"
 
@@ -917,7 +917,7 @@ def test_the_screen_is_told_the_address_to_open_the_password_and_the_documents(s
 def test_on_no_network_the_screen_is_given_no_address(screen, monkeypatch):
     monkeypatch.setattr(screen.upload, "own_address", lambda: "")
     screen.bus.emit("files.look")
-    assert answered(screen) == {"link": "", "password": PASSWORD, "documents": [],
+    assert answered(screen) == {"link": "", "documents": [],
                                 "qr": [], "code": "", "let_in": "", "paired": 0}
 
 
@@ -954,18 +954,20 @@ def test_the_devices_own_address_is_one_of_this_machines_or_none(upload):
     assert address == "" or re.fullmatch(r"\d+\.\d+\.\d+\.\d+", address) and not address.startswith("127.")
 
 
-def test_the_password_is_not_in_the_log_when_the_screen_is_told(screen, monkeypatch, capsys):
+def test_what_lets_one_in_is_not_in_the_log_when_the_screen_is_told(screen, monkeypatch, capsys):
     monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
     screen.bus.on("files.listed", lambda **about: 1 / 0)       # a listener that fails: the bus prints the error
-    screen.bus.emit("files.look")
-    answered(screen)
+    screen.bus.emit("files.opened")
+    assert answered(screen)["code"] and PASSWORD not in str(screen.said), "the screen has the code, and never the password"
     time.sleep(0.1)
-    assert PASSWORD not in capsys.readouterr().out
+    shown, logged = screen.pairing.shown(), capsys.readouterr().out
+    assert "ERROR in handler for 'files.listed'" in logged
+    assert shown["key"] not in logged and shown["code"] not in logged and PASSWORD not in logged
 
 
 def test_the_app_starts_the_page_with_the_screen_told(upload):
     source = (REPO / "aura" / "device" / "upload.py").read_text()
-    assert "    tell_the_screen(listing, password, pairing)\n" in source.split("def start(")[1]
+    assert "    tell_the_screen(listing, pairing)\n" in source.split("def start(")[1]
 
 
 # --- being let in at the screen ------------------------------------------------------

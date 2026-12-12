@@ -761,7 +761,7 @@ def own_address() -> str:
         return outward.getsockname()[0]
 
 
-def tell_the_screen(listing: Callable[[], list], password: str, pairing: Pairing, port: int = PORT) -> None:
+def tell_the_screen(listing: Callable[[], list], pairing: Pairing, port: int = PORT) -> None:
     """Answer the screen's files page from now on.
 
     The page says when it is opened ("files.opened") and closed
@@ -778,8 +778,10 @@ def tell_the_screen(listing: Callable[[], list], password: str, pairing: Pairing
         let_in      what was let in since the page was opened: "phone",
                     "computer" or ""
         paired      how many phones and computers are let in, in all
-        password    the device's password
         documents   the documents there are, as `listing` gives them
+
+    The device's password is not among them: it is for a script, and is on
+    no screen.
 
     Whoever asks is not kept waiting: the answer is worked out on a thread
     of its own, one at a time. If it cannot be (the index is read from its
@@ -797,7 +799,7 @@ def tell_the_screen(listing: Callable[[], list], password: str, pairing: Pairing
             address = own_address()
             link = f"https://{address}:{port}" if address else ""
             shown = pairing.shown()
-            bus.emit("files.listed", link=link, password=password, documents=listing(),
+            bus.emit("files.listed", link=link, documents=listing(),
                      qr=qr_for(link + KEY_PATH + shown["key"]) if link and shown["key"] else [],
                      code=shown["code"], let_in=shown["let_in"], paired=shown["paired"])
         except Exception as error:
@@ -839,6 +841,6 @@ def start(listing: Callable[[], list], settings) -> None:
     server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR, tls_settings(CERT_FILE, KEY_FILE), listing,
                           settings, pairing)
     threading.Thread(target=server.serve_forever, daemon=True, name="upload-https").start()
-    tell_the_screen(listing, password, pairing)
+    tell_the_screen(listing, pairing)
     print(f"[upload] Listening on port {PORT} (HTTPS); the password is in {PASSWORD_FILE}")
     print(f"[upload] Certificate fingerprint (SHA-256): {certificate_fingerprint(CERT_FILE)}")

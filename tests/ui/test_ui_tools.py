@@ -166,6 +166,8 @@ DOCUMENTS = json.dumps([{"name": "car_insurance.pdf", "state": "ready", "says": 
                         {"name": "jury_summons.pdf", "state": "reading", "says": "Being read"},
                         {"name": "holiday_photos.pdf", "state": "refused", "says": "Cannot be used: there is no text in it"}])
 ON_A_NETWORK = {"page": "wifi", "networks": NETWORKS, "network": "Alder Home", "address": "192.168.1.20"}
+# Stands for a QR code: nine modules a side, with a mark in each corner but one.
+QR = json.dumps(["111000111", "101000101", "111000111", "000010000", "000111000", "000010000", "111000000", "101000100", "111000000"])
 # Every state of the face, and the glass that is on it then.
 STATES = {
     "at rest": ({}, CONTROLS),
@@ -208,9 +210,16 @@ STATES = {
     "the Wi-Fi page with the Wi-Fi switched off": ({"page": "wifi", "radio": "false"}, {"back"}),
     "the network the device is on, alone": ({**ON_A_NETWORK, "about": "Alder Home"}, {"forget", "back"}),
     "a password being typed": ({**ON_A_NETWORK, "choosing": "Number 9", "typed": "plum-tree"}, {"back"}),
-    "the files page": ({"page": "files", "link": "https://192.168.1.20:8080", "password": "kd4f-9wqm-t7xc-h2pn", "documents": DOCUMENTS},
-                       {"documents", "back"}),
-    "the files page on no network, with no documents": ({"page": "files"}, {"documents", "back"}),
+    "the files page, with what a phone or a computer is let in with": (
+        {"page": "files", "files": "connect", "where": "192.168.1.20:8080", "qr": QR, "code": "418 205", "network": "Alder Home"},
+        {"list", "back"}),
+    "the files page when the QR code has been used": (
+        {"page": "files", "files": "connect", "where": "192.168.1.20:8080", "code": "418 205"}, {"list", "back"}),
+    "the files page on no network": ({"page": "files", "files": "connect", "code": "418 205"}, {"list", "back"}),
+    "the files page with a phone let in": (
+        {"page": "files", "files": "documents", "where": "192.168.1.20:8080", "connected": "phone", "paired": 2, "documents": DOCUMENTS},
+        {"documents", "forget", "connect", "back"}),
+    "the files page with nothing let in and no documents": ({"page": "files", "files": "documents"}, {"documents", "connect", "back"}),
     "a password that was refused": ({**ON_A_NETWORK, "choosing": "Number 9", "typed": "plum-tree-24", "refused": "The password was not accepted."}, {"back"}),
     # There is no page while she starts or shuts down, whatever the face is told (asleep it is dark: below).
     "starting, told to show a page": ({"mode": "boot", "progress": 0.3, "page": "settings"}, set()),
@@ -423,7 +432,7 @@ def test_the_wifi_page_shows_what_it_is_told(tmp_path):
 @needs_the_environment
 @pytest.mark.parametrize("where", ["a network's name in the list", "the name over the password", "what was typed",
                                    "the network shown alone", "a document's name", "what is said of a document",
-                                   "the upload password", "the settings' row"])
+                                   "the address that is typed", "the network a phone must be on", "the settings' row"])
 def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_path, where):
     """A network's name is what its owner made it, and a password may have any sign in it. Read as markup,
     "<span>plum-tree</span>" would be drawn as "plum-tree"."""
@@ -433,9 +442,13 @@ def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_pat
                            "the name over the password": {"page": "wifi", "networks": networks, "choosing": word},
                            "what was typed": {"page": "wifi", "networks": networks, "choosing": "x", "typed": word},
                            "the network shown alone": {"page": "wifi", "networks": networks, "about": word},
-                           "a document's name": {"page": "files", "documents": json.dumps([{"name": word, "state": "ready", "says": "Ready"}])},
-                           "what is said of a document": {"page": "files", "documents": json.dumps([{"name": "x", "state": "refused", "says": word}])},
-                           "the upload password": {"page": "files", "link": "https://192.168.1.20:8080", "password": word},
+                           "a document's name": {"page": "files", "files": "documents",
+                                                 "documents": json.dumps([{"name": word, "state": "ready", "says": "Ready"}])},
+                           "what is said of a document": {"page": "files", "files": "documents",
+                                                          "documents": json.dumps([{"name": "x", "state": "refused", "says": word}])},
+                           "the address that is typed": {"page": "files", "files": "connect", "where": word, "code": "418 205"},
+                           "the network a phone must be on": {"page": "files", "files": "connect", "where": "192.168.1.20:8080",
+                                                              "network": word},
                            "the settings' row": {"page": "settings", "network": word}}[where])
         return kept(tmp_path, name)
     assert differ(picture("plain", "plum-tree"), picture("marked", "<span>plum-tree</span>")) > 60

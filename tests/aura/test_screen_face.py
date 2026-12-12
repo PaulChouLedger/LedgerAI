@@ -121,7 +121,8 @@ def starting():
 
 
 NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking": False, "choosing": "", "about": "",
-           "joining": "", "refused": "", "link": "", "password": "", "documents": [], "report": "", "words": "",
+           "joining": "", "refused": "", "files": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
+           "documents": [], "report": "", "words": "",
            "handle": "", "update": ""}
 AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": "",
            "seconds": 0, "page": "", "volume": 75, **NO_WIFI}
@@ -940,16 +941,32 @@ def test_she_does_not_ask_for_the_networks_before_she_has_started(starting):
 # --- The files page --------------------------------------------------------------------
 
 FILES_LOOK = ("files.look", {})
-LISTED = {"link": "https://192.168.1.20:8080", "password": "kd4f-9wqm-t7xc-h2pn", "documents": [
-    {"name": "car_insurance.pdf", "passages": 7}, {"name": "holiday_photos.pdf", "error": "there is no text in it"},
-    {"name": "jury_summons.pdf"}, {"name": "empty.txt", "passages": 0}]}
+OPENED, CLOSED = ("files.opened", {}), ("files.closed", {})
+QR = ["1110111", "1010101", "1110111"]         # stands for the rows of a QR code
+DOCUMENTS = [{"name": "car_insurance.pdf", "passages": 7}, {"name": "holiday_photos.pdf", "error": "there is no text in it"},
+             {"name": "jury_summons.pdf"}, {"name": "empty.txt", "passages": 0}]
+# What the app says while the page shows what a phone or a computer is let in with, and when it lists the documents.
+LETS_IN = {"link": "https://192.168.1.20:8080", "qr": QR, "code": "418205", "let_in": "",
+           "paired": 0, "documents": DOCUMENTS}
+LISTED = {**LETS_IN, "qr": [], "code": ""}
 
 
-def test_the_files_page_asks_for_the_documents_and_how_one_is_sent(told):
-    assert told.opens("files").face.asks() == [FILES_LOOK], "and not for the networks"
-    assert told.page == "files"
-    shown = told.on("files.listed", **LISTED).face.shows()
-    assert (shown["link"], shown["password"]) == ("https://192.168.1.20:8080", "kd4f-9wqm-t7xc-h2pn")
+def files(told) -> dict:
+    shown = told.face.shows()
+    return {name: shown[name] for name in ("page", "files", "where", "qr", "code", "connected", "paired")}
+
+
+def test_the_files_page_opens_on_what_a_phone_or_a_computer_is_let_in_with(told):
+    assert told.opens("files").face.asks() == [OPENED, FILES_LOOK, LOOK], "and which network it must be on"
+    assert files(told) == {"page": "files", "files": "connect", "where": "", "qr": [], "code": "", "connected": "", "paired": 0}
+    assert files(told.on("files.listed", **LETS_IN)) == {
+        "page": "files", "files": "connect", "where": "192.168.1.20:8080", "qr": QR, "code": "418 205", "connected": "",
+        "paired": 0}, "the address as it is typed, and the digits as they are read out"
+    assert "password" not in told.face.shows() and "kd4f-9wqm-t7xc-h2pn" not in str(told.face.shows())
+
+
+def test_the_documents_are_listed_as_the_app_has_them(told):
+    shown = told.opens("files").on("files.listed", **LETS_IN).face.shows()
     assert shown["documents"] == [
         {"name": "car_insurance.pdf", "state": "ready", "says": "Ready to be asked about"},
         {"name": "holiday_photos.pdf", "state": "refused", "says": "Cannot be used: there is no text in it"},
@@ -958,28 +975,131 @@ def test_the_files_page_asks_for_the_documents_and_how_one_is_sent(told):
 
 
 def test_while_the_files_page_is_shown_the_documents_are_asked_for_again_every_two_seconds(told):
-    """One that has just been sent is seen arriving, and then read."""
+    """One that has just been sent is seen arriving, and then read. And the digits may have changed."""
     told.opens("files").face.asks()
     assert told.wait(FILES_LOOK_EVERY_S - 0.5).face.asks() == []
     assert told.wait(0.5).face.asks() == [FILES_LOOK] and FILES_LOOK_EVERY_S == 2
     assert told.wait(FILES_LOOK_EVERY_S).face.asks() == [FILES_LOOK]
     told.face.back()
-    assert told.page == "" and told.wait(FILES_LOOK_EVERY_S * 3).face.asks() == [], "back goes to the face, and it asks no more"
+    assert told.face.asks() == [CLOSED], "back goes to the face, and what was shown lets nothing in any more"
+    assert told.page == "" and told.wait(FILES_LOOK_EVERY_S * 3).face.asks() == [], "and it asks no more"
 
 
 def test_on_no_network_the_files_page_has_no_address_to_give(told):
-    shown = told.opens("files").on("files.listed", link="", password="kd4f-9wqm-t7xc-h2pn", documents=[]).face.shows()
-    assert (shown["link"], shown["documents"]) == ("", [])
+    told.opens("files").on("files.listed", **{**LETS_IN, "link": "", "qr": [], "documents": []})
+    assert files(told) == {"page": "files", "files": "connect", "where": "", "qr": [], "code": "418 205", "connected": "",
+                           "paired": 0}
+    assert told.face.shows()["documents"] == []
 
 
-def test_the_files_page_closes_as_the_settings_do(told):
-    assert told.opens("files").wake_phrase().page == ""
-    assert told.listener("waiting").opens("files").wait(PAGE_STAYS_S).page == ""
+def test_when_a_phone_is_let_in_the_page_says_so_and_lists_the_documents(told):
+    told.opens("files").on("files.listed", **LETS_IN).face.asks()
+    told.on("files.listed", **{**LETS_IN, "qr": [], "let_in": "phone", "paired": 1})
+    assert files(told) == {"page": "files", "files": "documents", "where": "192.168.1.20:8080", "qr": [], "code": "",
+                           "connected": "phone", "paired": 1}
+    assert told.face.asks() == [CLOSED], "the digits were still good, and are not on the screen any more"
+    # The app then says that nothing was let in, since nothing can be: the page goes on saying what was.
+    assert files(told.on("files.listed", **{**LISTED, "paired": 1}))["connected"] == "phone"
+    assert files(told.on("files.listed", **{**LETS_IN, "let_in": "computer", "paired": 2}))["connected"] == "phone", \
+        "what is said to be let in while nothing is shown to be let in with is not taken"
+
+
+def test_a_computer_that_is_let_in_is_said_as_one(told):
+    told.opens("files").on("files.listed", **LETS_IN)
+    assert files(told.on("files.listed", **{**LETS_IN, "code": "", "let_in": "computer", "paired": 3})) == {
+        "page": "files", "files": "documents", "where": "192.168.1.20:8080", "qr": [], "code": "", "connected": "computer",
+        "paired": 3}
+
+
+def test_while_it_shows_what_a_phone_is_let_in_with_the_page_stays_though_nobody_touches_it(told):
+    """Whoever opened it is looking for the phone."""
+    told.opens("files").on("files.listed", **LETS_IN)
+    assert told.wait(PAGE_STAYS_S * 5).page == "files"
+    assert files(told)["files"] == "connect"
+
+
+def test_when_the_five_minutes_are_over_the_page_lists_the_documents_and_closes_like_any_other(told):
+    """The app ends the QR code and the digits by itself, and says there are none."""
+    told.opens("files").on("files.listed", **LETS_IN).wait(290).face.asks()
+    told.face.touched()
+    told.wait(10).on("files.listed", **LISTED)
+    assert files(told)["files"] == "documents" and files(told)["connected"] == ""
+    assert CLOSED in told.face.asks()
+    assert told.wait(PAGE_STAYS_S - 11).page == "files"
+    assert told.wait(1).page == ""
+    assert told.opens("files").on("files.listed", **LETS_IN).wait(300).on("files.listed", **LISTED).wait(0).page == "", \
+        "nobody touched it in all that time"
+
+
+def test_an_answer_to_a_question_asked_before_the_page_was_opened_does_not_take_what_lets_one_in_away(told):
+    """The app answers one question at a time: what it says first may be about the moment before."""
+    told.opens("files").on("files.listed", **LISTED)
+    assert files(told)["files"] == "connect"
+    assert files(told.on("files.listed", **LETS_IN))["qr"] == QR
+
+
+def test_the_documents_can_be_listed_at_once_and_what_was_shown_lets_nothing_in_any_more(told):
+    told.opens("files").on("files.listed", **LETS_IN).face.asks()
+    told.face.list_documents()
+    assert files(told) == {"page": "files", "files": "documents", "where": "192.168.1.20:8080", "qr": [], "code": "",
+                           "connected": "", "paired": 0}
+    assert told.face.asks() == [CLOSED]
+    assert files(told.on("files.listed", **LETS_IN))["qr"] == [], "an answer that was on its way is not shown"
+    told.face.list_documents()
+    assert told.face.asks() == []
+    assert told.wait(PAGE_STAYS_S).page == "", "and the page closes like any other"
+    assert told.face.asks() == [], "what let one in was ended already"
+
+
+def test_another_phone_or_computer_is_let_in_from_where_the_documents_are_listed(told):
+    told.opens("files").on("files.listed", **LETS_IN).on("files.listed", **{**LETS_IN, "let_in": "phone", "paired": 1})
+    told.face.asks()
+    told.face.connect()
+    assert told.face.asks() == [OPENED, FILES_LOOK], "a new QR code and new digits"
+    assert files(told) == {"page": "files", "files": "connect", "where": "192.168.1.20:8080", "qr": [], "code": "",
+                           "connected": "", "paired": 1}
+    assert files(told.on("files.listed", **{**LETS_IN, "code": "730914", "paired": 1}))["code"] == "730 914"
+    told.face.connect()
+    assert told.face.asks() == [], "they are shown already"
+
+
+def test_every_phone_and_computer_is_forgotten_at_a_tap(told):
+    told.opens("files").on("files.listed", **{**LETS_IN, "let_in": "phone", "paired": 2}).face.asks()
+    told.face.forget_devices()
+    assert told.face.asks() == [("files.forget", {})]
+    assert (files(told)["paired"], files(told)["connected"]) == (0, ""), "at once, before the app has said so"
+    told.face.forget_devices()
+    assert told.face.asks() == [], "there is none to forget"
+
+
+@pytest.mark.parametrize("what", ["connect", "list_documents", "forget_devices"])
+def test_nothing_is_done_for_the_files_page_while_it_is_not_open(told, what):
+    told.opens("files").on("files.listed", **{**LETS_IN, "paired": 2}).face.back()
+    told.face.asks()
+    getattr(told.opens().face, what)()
+    assert "files" not in str(told.face.asks())
+
+
+def test_the_files_page_closes_as_the_settings_do_and_what_it_showed_lets_nothing_in(told):
+    assert told.opens("files").on("files.listed", **LETS_IN).wake_phrase().page == ""
+    assert CLOSED in told.face.asks() and files(told)["qr"] == [] and files(told)["code"] == ""
+    assert told.listener("waiting").opens("files").wait(PAGE_STAYS_S).page == "", "nothing to be let in with was ever said"
     told.opens("files").face.touched()
     assert told.wait(PAGE_STAYS_S - 1).page == "files"
+    told.on("files.listed", **LETS_IN).face.asks()
+    for closes in ("sleep.begin", "shutdown.tick"):
+        told.opens("files").on("files.listed", **LETS_IN).face.asks()
+        told.on(closes, secs_left=10, of=10)
+        assert CLOSED in told.face.asks(), closes
+        told.on("sleep.wake").on("shutdown.called_off")
 
 
-def test_the_settings_ask_for_no_documents_and_the_files_page_for_no_networks(told):
+def test_opening_another_page_over_the_files_page_ends_what_lets_one_in(told):
+    told.opens("files").on("files.listed", **LETS_IN).face.asks()
+    assert told.opens().face.asks()[0] == CLOSED
+
+
+def test_the_settings_ask_for_no_documents_and_the_files_page_for_the_networks_once(told):
     told.opens().opens("wifi")
     assert FILES_LOOK not in told.wait(WIFI_LOOKS_EVERY_S).face.asks()
     told.face.back()

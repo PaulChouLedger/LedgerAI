@@ -183,7 +183,8 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "progress": 1.0, "status": "", "seconds": 0, "page": "", "volume": 75,
                                "networks": [], "network": "", "address": "", "radio": True, "looking": False,
                                "choosing": "", "about": "", "joining": "", "refused": "",
-                               "link": "", "password": "", "documents": [], "report": "", "words": "", "handle": "", "update": "",
+                               "files": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
+                               "documents": [], "report": "", "words": "", "handle": "", "update": "",
                                "clock": result["clock"][0], "day": result["clock"][1]}
 
 
@@ -577,6 +578,7 @@ from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from core.bus import bus
 from device import upload
+from device.pairing import Pairing
 from device.wifi import Wifi
 import screen.face
 from screen.screen import Screen
@@ -586,11 +588,13 @@ Wifi()
 # The upload page's answer to the files page, with the address and the documents the test says.
 about_the_files = {"address": "", "documents": []}
 upload.own_address = lambda: about_the_files["address"]
-upload.tell_the_screen(lambda: about_the_files["documents"], "kd4f-9wqm-t7xc-h2pn")
+pairing = Pairing(folder / "upload_sessions.json")
+upload.tell_the_screen(lambda: about_the_files["documents"], pairing)
 shown = Screen(side=540)
 face = shown.view.rootObject()
 heard, result = [], {}
-for event in ("wifi.look", "wifi.join", "wifi.forget", "wifi.switch", "files.look", "mute.toggled", "shutdown.begin", "volume.set"):
+for event in ("wifi.look", "wifi.join", "wifi.forget", "wifi.switch", "files.look", "files.opened", "files.closed", "files.forget",
+              "mute.toggled", "shutdown.begin", "volume.set"):
     bus.on(event, lambda event=event, **said: heard.append([event, *said.values()]))
 
 def on_the_face(item=None):
@@ -663,6 +667,8 @@ def take(steps):
         (folder / "joining_takes").write_text(str(about[0]))
     elif what == "the files are":                # the device's address, and the documents as the app lists them
         about_the_files["address"], about_the_files["documents"] = about
+    elif what == "a phone scans the code":      # as the upload page does when the address in the QR code is asked for
+        result["let in"] = bool(pairing.take_key(pairing.shown()["key"]))
     elif what == "a cable is in":
         (folder / "cable").write_text("")
     elif what == "the street is":
@@ -685,7 +691,11 @@ def take(steps):
             **{name: face.property(name) for name in ("mode", "page", "network", "address", "radio", "choosing", "about", "joining",
                                                        "refused", "typed")},
             "switch": the("switch").property("on") if named("switch") else None, "its_address": words("its address"),
-            "link": words("link"), "upload_password": words("upload password"), "none": words("none"),
+            "files": face.property("files"), "where": words("where"), "code": words("code"), "connected": words("connected"),
+            "which_network": words("which network"), "no_network": words("no network"), "none": words("none"),
+            "qr": [the("qr").property("modules"), the("qr").property("module")] if named("qr") else None,
+            "the_code_is_the_apps": words("code") == (pairing.shown()["code"][:3] + " " + pairing.shown()["code"][3:]),
+            "paired": pairing.shown()["paired"], "on_the_page": [name for name in ("list", "connect", "forget", "back") if name in named(name)],
             "documents": [[row.objectName()[9:], *(item.property("text" if item.objectName() == "says" else "name")
                                                    for name in ("says", "mark") for item in on_the_face(row) if item.objectName() == name)]
                           for row in sorted((item for item in on_the_face() if item.objectName().startswith("document ")),
@@ -701,7 +711,8 @@ def take(steps):
             "capitals_key": bool(named("key capital")),
             "standing": words("standing"), "asked": words("asked"), "password": words("password"), "detail": words("detail"),
             "keys": sorted(key[4:] for key in named("key ") if len(key) == 5),
-            "reach": [reach("key ", 16), reach("field", 36), reach("networks", 60), reach("back", 52), reach("forget", 60), reach("documents", 60)],
+            "reach": [reach("key ", 16), reach("field", 36), reach("networks", 60), reach("back", 52), reach("forget", 32), reach("documents", 60),
+                      reach("qr", 28), reach("connect", 52), reach("which network", 0), reach("warning", 0)],
             "capital": the("keys").property("capital") if face.property("choosing") else None,
             "moved": face.findChild(QObject, "list").property("contentY"),
             "heard": list(heard), "nmcli": asked.read_text().splitlines() if asked.exists() else []}
@@ -777,11 +788,16 @@ def wifi(tmp_path_factory):
                                            {"name": "holiday_photos.pdf", "error": "there is no text in it"},
                                            {"name": "jury_summons.pdf"}]],
         ["tap", "files"], ["the files"],
+        ["a phone scans the code"], ["wait", 2500], ["a phone was let in"],
         ["the files are", "192.168.1.20", [{"name": "car_insurance.pdf", "passages": 7},
                                            {"name": "holiday_photos.pdf", "error": "there is no text in it"},
                                            {"name": "jury_summons.pdf", "passages": 5}, {"name": "notes.txt"}]],
         ["wait", 2500], ["the files, later"],
+        ["tap", "connect"], ["another to be let in"],
+        ["tap", "list"], ["the documents instead"],
+        ["tap", "forget"], ["every one forgotten"],
         ["the files are", "", []], ["wait", 2500], ["no network and no documents"],
+        ["tap", "connect"], ["no network to be let in on"],
         ["tap", "back"], ["back from the files"],
     ])
     assert ran.returncode == 0, ran.stdout + ran.stderr
@@ -956,7 +972,7 @@ def test_the_keys_and_the_list_are_inside_the_ring(wifi):
     point of a bubble is held to 447)."""
     for shown in ("the list", "asked for the password", "the signs"):
         assert all(0 <= reach < 448 for reach in wifi[shown]["reach"]), (shown, wifi[shown]["reach"])
-    keys, field, _, back, _, _ = wifi["asked for the password"]["reach"]
+    keys, field, _, back = wifi["asked for the password"]["reach"][:4]
     assert keys > 400 and field > 300 and back > 300 and wifi["the list"]["reach"][2] > 380, "each was there to be measured"
     assert wifi["the signs"]["reach"][0] > 400
 
@@ -998,14 +1014,30 @@ def test_while_the_list_is_shown_it_is_brought_up_to_date(wifi):
 
 # --- The files page ---------------------------------------------------------------------
 
-def test_the_files_control_opens_the_files_page_with_the_address_the_password_and_the_documents(wifi):
+def test_the_files_control_opens_the_files_page_on_what_a_phone_or_a_computer_is_let_in_with(wifi):
     files = wifi["the files"]
-    assert (files["page"], files["heard"][-1]) == ("files", ["files.look"])
-    assert (files["link"], files["upload_password"]) == ("https://192.168.1.20:8080", "Password  kd4f-9wqm-t7xc-h2pn")
+    assert (files["page"], files["files"]) == ("files", "connect")
+    assert files["heard"] == [["wifi.look"], ["files.opened"], ["files.look"], ["wifi.look"]], "the first is the settings', on the way back"
+    assert files["qr"] == [33, 9], "the QR code of an address: 33 modules a side, nine of the face's pixels each, in a square of 400"
+    assert files["where"] == "On a computer, open  192.168.1.20:8080"
+    assert files["the_code_is_the_apps"] and re.fullmatch(r"\d{3} \d{3}", files["code"])
+    assert files["which_network"] == "It must be on this device's network", "the Wi-Fi was forgotten: it is on the cable alone"
+    assert files["on_the_page"] == ["list", "back"] and files["documents"] == []
+    assert max(files["reach"][3], files["reach"][6], files["reach"][8], files["reach"][9]) < 448, "inside the ring"
+
+
+def test_when_a_phone_is_let_in_the_page_says_so_and_lists_the_documents(wifi):
+    assert wifi["let in"] is True
+    files = wifi["a phone was let in"]
+    assert (files["files"], files["connected"], files["paired"]) == ("documents", "A phone is connected", 1)
+    assert files["qr"] is None and files["code"] is None, "what let it in is off the screen"
+    assert ["files.closed"] in files["heard"], "and is good no longer"
     assert files["documents"] == [["car_insurance.pdf", "Ready to be asked about", "file-text"],
                                   ["holiday_photos.pdf", "Cannot be used: there is no text in it", "file-x"],
                                   ["jury_summons.pdf", "Being read", "file-text"]]
+    assert files["on_the_page"] == ["list", "connect", "forget", "back"]
     assert files["none"] is None and 300 < files["reach"][5] < 448, "the list is inside the ring"
+    assert max(files["reach"][3], files["reach"][4], files["reach"][7]) < 448
 
 
 def test_while_the_files_page_is_shown_a_document_that_arrives_is_seen_and_then_read(wifi):
@@ -1014,14 +1046,38 @@ def test_while_the_files_page_is_shown_a_document_that_arrives_is_seen_and_then_
     assert 1 <= len(later["heard"]) <= 2 and {tuple(said) for said in later["heard"]} == {("files.look",)}, "every two seconds, for 2.5"
 
 
+def test_another_phone_or_computer_is_let_in_from_the_list_with_a_new_code(wifi):
+    again = wifi["another to be let in"]
+    assert (again["files"], again["connected"]) == ("connect", None)
+    assert again["heard"][:2] == [["files.opened"], ["files.look"]]
+    assert again["qr"] == [33, 9] and again["the_code_is_the_apps"]
+    assert again["code"] != wifi["the files"]["code"]
+
+
+def test_the_documents_are_listed_at_a_tap_and_the_code_is_then_good_no_longer(wifi):
+    instead = wifi["the documents instead"]
+    assert (instead["files"], instead["qr"], instead["code"]) == ("documents", None, None)
+    assert instead["heard"][0] == ["files.closed"]
+    assert instead["connected"] == "1 phone or computer can send documents"
+
+
+def test_every_phone_and_computer_is_forgotten_at_a_tap(wifi):
+    forgotten = wifi["every one forgotten"]
+    assert forgotten["heard"][0] == ["files.forget"] and forgotten["paired"] == 0
+    assert forgotten["connected"] == "No phone or computer is connected"
+    assert forgotten["on_the_page"] == ["list", "connect", "back"], "there is none left to forget"
+
+
 def test_on_no_network_the_files_page_says_to_join_one_and_with_no_documents_that_there_are_none(wifi):
     without = wifi["no network and no documents"]
-    assert (without["link"], without["upload_password"], without["documents"]) == ("Join a network to send documents", None, [])
-    assert without["none"] == "No documents yet"
+    assert (without["documents"], without["none"]) == ([], "No documents yet")
+    to_be_let_in = wifi["no network to be let in on"]
+    assert (to_be_let_in["files"], to_be_let_in["no_network"]) == ("connect", "Join a network to send documents")
+    assert (to_be_let_in["qr"], to_be_let_in["code"], to_be_let_in["where"]) == (None, None, None)
 
 
-def test_back_closes_the_files_page(wifi):
-    assert wifi["back from the files"]["page"] == "" and wifi["back from the files"]["heard"] == []
+def test_back_closes_the_files_page_and_what_it_showed_lets_nothing_in(wifi):
+    assert wifi["back from the files"]["page"] == "" and wifi["back from the files"]["heard"] == [["files.closed"]]
 
 
 REPORT = r'''
