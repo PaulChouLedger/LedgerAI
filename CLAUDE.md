@@ -149,6 +149,8 @@ git worktree add --detach /tmp/deploy_tree HEAD        # the commit, and nothing
 git worktree remove /tmp/deploy_tree
 ```
 
+**Before `--restart`, see what is running on the board** (`ops/status.sh` lists the largest processes): on 11 December at 19:17 a deploy restarted the app on the Orin NX two minutes into somebody's run of `ask.py` there (`q35-new-1`), and the app loaded its models beside it and ran until it was stopped at 19:19. `ops/deploy.sh --dry-run` lists what a copy would change; the lines that begin `<f..t....` are files whose time alone differs.
+
 The board's stamp then says `uncommitted_changes: no`. Nothing on the board fetches code: the boot script does not, and the app has no update checker.
 
 ## Directory Structure
