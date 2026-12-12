@@ -12,15 +12,30 @@ Several agents work in this checkout at the same time, each in its own chat. Unt
 - **Do not change a board.** No `ops/deploy.sh` (it refuses; `--dry-run` is open), no starting, stopping or restarting of its units, no edits to its `LedgerAI` folder, no pack for the pucks' own update (`ops/pack_update.sh`) put where a puck fetches it. Reading is open: `ops/status.sh`, `ops/logs.sh`, and `ops/run_remote.sh` with commands that change nothing. If your work needs the app stopped, a file on a board or a deploy, say so in your report and wait for the lead.
 - **Commit your finished work as before**, your own files only, with a message that says why. Do not stage, revert or tidy anything you did not write.
 - **Then write a report** and tell the user it is there: `scratch/reports/<date>_<time>_<topic>.md` (the folder is not in git). It says, in this order: what was asked; the commits, by hash; which tests you ran and what they said, with the ones that fail and why; what you did not do or could not check; and what you want of the lead (push, deploy to which board, a restart, a measurement on a board). Say plainly if a commit must not go to a board yet.
+- **If your chat has an area ("Four chats have an area each" below), keep to it.** At the start of every turn read your folder there: each file in it is a task from the lead. What you come upon outside your area you do not fix: say it in your report, and the lead gives it to the chat whose area it is.
 
 **If you are the lead:**
 
 - **The lead does not build.** It reads the reports, keeps the agents that build to what was asked and to this file, and pushes and deploys what they hand over. A plan that reaches the lead goes back to an agent that builds, through the user, with the lead's notes in it.
 - **Since 11 December, 21:36, a builder chat stands between the other agents and the lead, and the lead takes its work from `scratch/reports/builds/`**, not from the top of `scratch/reports/`: a hand-over that is still at the top has not been built yet. Each file in `builds/` names the hand-over it answers, the commits by hash, and what the tests said on a copy of each commit.
-- Read `scratch/reports/builds/` and `git log origin/puck-MVP..HEAD` at the start of every turn. For each file there: read the commits, run the tests on a copy of the commit (not on the checkout, which has other agents' unfinished work), and only then push. A commit that fails is not pushed; say why in the file and tell the user. **A commit no file in `builds/` has handed over is not pushed and not deployed**, whatever its tests say: its agent may not be done with it.
+- Read `scratch/reports/builds/`, `scratch/reports/tested/` (below) and `git log origin/puck-MVP..HEAD` at the start of every turn. For each file in `builds/`: read the commits, run the tests on a copy of the commit (not on the checkout, which has other agents' unfinished work), and only then push. A commit that fails is not pushed; say why in the file and tell the user. **A commit no file in `builds/` has handed over is not pushed and not deployed**, whatever its tests say: its agent may not be done with it.
 - Push with `AURA_LEAD=1 git push`. Deploy a commit from a worktree of it with `AURA_LEAD=1 ops/deploy.sh` ("Checks and Jetson Operations" has the commands), after looking at what runs on the board, and see the app start there before saying it is deployed.
 - When a file of `builds/` is dealt with, move it to `scratch/reports/done/` with a line at its end saying what was pushed and deployed, and when.
-- You cannot speak to the other agents; they read this file and your notes in their report. What must reach one of them at once goes through the user.
+- You speak to the other agents in files only: this file, your notes in their reports, and the tasks you put in a chat's folder (below). A chat reads its folder when the user next writes in it and not before, so tell the user which chat has something waiting.
+
+**Four chats have an area each, and the lead gives every issue to the chat whose area it is** (the user's rule of 11 December, 22:42). A chat is one of the four when the user has told it so in that chat.
+
+| Chat | What goes to it | The lead's tasks for it |
+|---|---|---|
+| **Aura UI** | Anything of the screen: how the face and its pages look, move and answer a finger (`aura/screen/`, `tools/ui/`, `tests/ui/`) | `scratch/reports/for_ui/` |
+| **Aura Latency/quality** | She is slow or she is wrong: how long the user waits for an answer, what she heard, what she answered, how she sounds (`aura/speech/`, `aura/llm/`, `aura/rag/`, `aura/dialog/`, `tools/simulate/`) | `scratch/reports/for_latency_quality/` |
+| **Aura connectivity** | How the puck reaches anything but the user's voice and is reached by it: the report by Telegram, the pucks' own update, documents sent to it (the upload page and who it lets in, Bluetooth), the network it joins (`aura/device/`) | `scratch/reports/for_connectivity/` |
+| **Aura testing** | Every bug and every issue that has been resolved, to see that it is. It finds; it does not fix | `scratch/reports/for_testing/` |
+
+- **A task is a file in the chat's folder**, `<date>_<time>_<topic>.md`: what was seen and where (the board, the commit, the lines of the log), what is asked, and what is not known. The chat answers with a report as above, which names the task. What it builds reaches the boards as everything does: through the builder and `builds/`.
+- **What is resolved goes to Aura testing once a board has it.** The lead writes the task when the commit is pushed and deployed: what was wrong and how that was seen, the commit that is said to resolve it, which board has it, and what would show that it is resolved. Aura testing puts its answer in `scratch/reports/tested/`: resolved, not resolved, or not to be told and why. Not resolved goes back to the chat whose area it is, as a new task with that answer in it. What only somebody at a panel or in the room can tell (how the face looks, how she sounds) the lead asks of the user.
+- An issue that lies in two areas goes to the one where its cause most likely is, and the task says so (the Wi-Fi page's look is Aura UI's; a network that is not joined is Aura connectivity's). One that lies in none (the install, a board's disk, the boot) the lead takes to the user.
+- When an answer is dealt with, the task and the answer go to `scratch/reports/done/`.
 
 ## What This Project Is
 
