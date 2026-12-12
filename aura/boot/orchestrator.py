@@ -808,8 +808,8 @@ class BootOrchestrator:
         # A greeting was already spoken during the boot screen. This
         # line is a second one, when the face comes up.
         #
-        # The model writes this one. A stored line is used only when
-        # it did not.
+        # A line of the list, made by the voice. The model is not asked.
+        # A stored line is used only when that line was not made.
         name = state.active_user_name or "friend"
         is_first = self._enrolled_this_boot
 

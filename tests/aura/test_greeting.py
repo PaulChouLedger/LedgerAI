@@ -41,18 +41,16 @@ def test_a_named_person_is_greeted_from_the_returning_list(greeting):
     assert any(line == item.format(name="Elena") for item in greeting.WELCOME_RETURNING)
 
 
-def test_the_lines_the_boards_wrote_are_not_in_the_list(greeting):
+def test_every_line_is_a_short_hello(greeting):
     lines = greeting.WELCOME_GUEST + greeting.WELCOME_RETURNING + greeting.WELCOME_FIRST_TIME
     text = "\n".join(lines)
-    assert "You have awakened." not in text
-    assert "Sweet, you lit something in me" not in text
-    assert "Hello, Hi, or Hey" not in text
-
-
-def test_no_line_has_an_emoji(greeting):
-    lines = greeting.WELCOME_GUEST + greeting.WELCOME_RETURNING + greeting.WELCOME_FIRST_TIME
+    for banned in ("percolating", "Throw something", "Don't be shy", "I missed you",
+                   "AuraVision", "the play", "the move", "You have awakened"):
+        assert banned not in text
     for line in lines:
-        assert not any(ord(ch) > 0x2600 for ch in line), line
+        said = line.format(name="Elena")
+        assert greeting.plain_hello(said), said
+        assert said.split()[0].strip(".,!").lower() in ("hello", "hi", "hey")
 
 
 def test_a_model_that_is_not_ready_still_has_a_greeting(greeting):

@@ -226,109 +226,29 @@ CLOSINGS: list[str] = [
 # All take {name} format param (FIRST_TIME and RETURNING substitute it;
 # GUEST ignores it).
 
+# A hello, and nothing else. The longer list said things that are not a
+# greeting ("What's percolating?", "Throw something at me.", "I missed you.").
+# Every line begins with Hello, Hi or Hey. The model is not asked.
 WELCOME_FIRST_TIME: list[str] = [
-    "Welcome to AuraVision, {name}. I'm so glad you're here.",
-    "Hey {name}. Welcome aboard. Make yourself at home.",
-    "{name} — first day. I'm Aura. Let's get into it.",
-    "{name}, you're in. This is going to be fun.",
-    "Welcome, {name}. I've got a feeling we'll get along.",
-    "Hey {name}. Officially nice to know you.",
-    "{name}. Voice saved, profile ready. Welcome to the family.",
-    "Alright {name}, you're locked in. What do you want to do first?",
-    "Welcome aboard, {name}. Anything you want to ask, ask.",
-    "{name}, hi. We're going to be talking a lot, you and me.",
+    "Hello, {name}. I'm Aura.",
+    "Hi, {name}. I'm Aura.",
+    "Hey, {name}. I'm glad you're here.",
 ]
 
 WELCOME_GUEST: list[str] = [
-    # Used only when the LLM path didn't complete in time. Intentionally
-    # short, human, and varied — no self-aware AI jokes. The pool is
-    # large so even repeated boots without the LLM rarely repeat lines.
-    "Hey. I'm Aura. What's on your mind?",
-    "Hi. I'm Aura. Talk to me.",
-    "Hey there. I'm Aura. I'm listening.",
-    "Hello. I'm Aura. Ask me anything.",
-    "Hi. I'm Aura. Whenever you're ready.",
-    "Hey. I'm Aura. Start me off.",
-    "Hi there. I'm Aura. What can I do for you?",
-    "Hey. I'm Aura. I'm all ears.",
-    "Hello. I'm Aura. Take your time.",
-    "Hi. I'm Aura. Don't be shy.",
-    "Hey. I'm Aura. What are we working on?",
-    "Hi. I'm Aura. What's the move?",
-    "Hi there. What's going on?",
-    "Hey. How can I help?",
-    "Hello. What are you thinking about?",
-    "Hi. What's the play?",
-    "Hey, I'm here. What do you need?",
-    "Hello there. What can I do for you?",
-    "Hi. Where do you want to start?",
-    "Hey. Tell me what's up.",
-    "Hi. What do you want to dig into today?",
-    "Hello. I'm ready when you are.",
-    "Hey there. What sounds good right now?",
-    "Hi. What's the first thing on your list?",
-    "Hello. Pick anything — I'll meet you there.",
-    "Hi. I'm warmed up. What now?",
-    "Hey, hi. What are we doing?",
-    "Hello. Lead the way.",
-    "Hi. I've got time. What's first?",
-    "Hey. Where should we start?",
-    "Hi there. Big day or small day?",
-    "Hello. I'm yours for the next while.",
-    "Hi. What are you in the mood for?",
-    "Hey. Got a question loaded up?",
-    "Hello. What's percolating?",
-    "Hi. What's catching your eye today?",
-    "Hey. Throw something at me.",
-    "Hi there. I'll follow your lead.",
-    "Hello. What's the agenda?",
-    "Hi. What feels worth your time right now?",
+    "Hello. I'm Aura.",
+    "Hi. I'm Aura.",
+    "Hey. I'm Aura.",
+    "Hello. I'm here.",
+    "Hi. I'm ready.",
+    "Hey. I'm listening.",
 ]
 
 WELCOME_RETURNING: list[str] = [
-    # Beefed-up returning-user pool. Used when the LLM is still warming.
-    "Good morning, {name}. What's on your mind?",
-    "Hey {name}. Good to see you.",
-    "Hey {name}. I'm here whenever you're ready.",
-    "Welcome back, {name}. What can I do for you?",
-    "{name}, good to have you. What are we getting into today?",
-    "Hi {name}. How's your day going?",
-    "{name}, you're back. What's new?",
-    "Hey {name}. What's up?",
-    "{name}. Good. What do you need?",
-    "Hello, {name}. I missed you. A little.",
-    "{name} — you came back. What's up?",
-    "Hey {name}. Tell me something good.",
-    "Welcome, {name}. What's the plan?",
-    "{name}, hi. What's the latest?",
-    "Hey {name}. Catch me up.",
-    "{name}, hello. I'm ready when you are.",
-    "Good to see you, {name}. What are we working on?",
-    "Hey {name}. Anything I should know about?",
-    "Welcome back. How are we feeling, {name}?",
-    "Hi {name}. Take your time.",
-    "Hey {name}. What's your day looking like?",
-    "{name}, hi. Where do you want to start?",
-    "{name}, you're here. What's first?",
-    "Hi {name}. What can I do for you?",
-    "Hey {name}. What's the play?",
-    "{name}, hi. What's been on your mind?",
-    "Hi {name}. Anything you want to talk through?",
-    "{name}. What are we tackling today?",
-    "Hey {name}. What's calling for your attention?",
-    "{name}, hello. Got something in mind?",
-    "Hi {name}. Big stuff or little stuff today?",
-    "{name}, hey. What's the priority?",
-    "Hey {name}. How's everything?",
-    "{name}, hi. Pick a topic, any topic.",
-    "Hi {name}. Where are we starting?",
-    "{name}, hey. I'm here for whatever.",
-    "Hi {name}. What's lighting up your radar?",
-    "Hey {name}. Anything new to figure out?",
-    "{name}, hello. I'm yours.",
-    "Hi {name}. What's percolating?",
-    "Hey {name}. Lead the way.",
-    "{name}, hi. What's the goal today?",
+    "Hello, {name}.",
+    "Hi, {name}. I'm here.",
+    "Hey, {name}. Good to see you.",
+    "Hello, {name}. I'm ready.",
 ]
 
 
@@ -368,12 +288,21 @@ _LLM_REACT_SYS = (
     "question, just react. No emoji, no quotes, no preamble."
 )
 
+def plain_hello(text: str) -> bool:
+    """A short hello. Anything else is not spoken."""
+    words = text.replace("—", " ").replace("–", " ").split()
+    if not words or len(words) > 10 or len(text) > 80:
+        return False
+    first = words[0].strip(".,!?:;\"'“”‘’").lower()
+    if first not in ("hello", "hi", "hey"):
+        return False
+    return not any(ord(ch) > 0x2600 for ch in text)
+
+
 def write_greeting(llm=None, name: str = "", is_first: bool = False) -> str:
     """One greeting from the list, spoken by the voice as it is.
 
-    The model is not asked. On the Mac it was asked forty times: the 1.5B
-    read the instruction back eleven times, and the 4B wrote "Hey there!"
-    with an emoji every time. The list is what she says instead.
+    The model is not asked. A line that is not a short hello is not used.
     """
     if is_first:
         pool = WELCOME_FIRST_TIME
@@ -381,7 +310,10 @@ def write_greeting(llm=None, name: str = "", is_first: bool = False) -> str:
         pool = WELCOME_RETURNING
     else:
         pool = WELCOME_GUEST
-    return random.choice(pool).format(name=name)
+    line = random.choice(pool).format(name=name or "there")
+    if plain_hello(line):
+        return line
+    return "Hello. I'm here."
 
 
 # ─────────────────────────────────────────────────────────────────────────

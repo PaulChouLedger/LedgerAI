@@ -184,10 +184,10 @@ def main() -> int:
                     print(f"[aura] voiceline lookup failed: {e}")
             if not played:
                 from speech.speaker import _synth_to_file
-                if is_first:
-                    welcome_text = f"Welcome to AuraVision, {name}. I'm so glad you're here."
+                if is_first and name not in ("User", "friend"):
+                    welcome_text = f"Hello, {name}. I'm Aura."
                 else:
-                    welcome_text = "Hey. I'm Aura. What's on your mind?"
+                    welcome_text = "Hello. I'm here."
                 welcome_wav = "/tmp/aura_welcome.wav"
                 print(f"[aura] Synthesizing welcome (fallback): \"{welcome_text}\"")
                 _synth_to_file(welcome_text, "warm", welcome_wav)
