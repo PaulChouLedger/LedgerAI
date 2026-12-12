@@ -394,8 +394,11 @@ def step(steps):
         bus.off("volume.set", volume._on_set)
     elif what == "a page stays":
         screen.face.PAGE_STAYS_S = about[0]
-    elif what == "tap":                         # at one place, or at several one straight after the other
-        for place in (about if isinstance(about[0], list) else [about]):
+    elif what == "tap":                         # at one place, or at several, a frame apart
+        places = about if isinstance(about[0], list) else [about]
+        for again, place in enumerate(places):
+            if again:
+                QTest.qWait(40)                 # a frame, as a busy machine draws between two taps
             QTest.mouseClick(shown.view, Qt.LeftButton, Qt.NoModifier, at(*place))
         result["the page as the tap ends"] = face.property("page")
     elif what == "drag":                        # along the volume, from one place to another, and let go
@@ -443,7 +446,7 @@ def settings(tmp_path_factory):
         ["the app says", "volume.changed", {"level": 55}], ["told by the app"],
         ["tap", *BESIDE_THE_ROWS], ["tapped beside the rows"],
         ["tap", *BACK], ["back"],
-        # While the page comes (0.3 s) and when it has gone, what is going or gone is not tapped.
+        # While the page is still coming a tap on it does nothing, and once it has gone what was on it is not tapped.
         ["tap", THE_SETTINGS_CONTROL, BACK], ["tapped again as it opened"],
         ["tap", BACK, on_the_volume(30)], ["tapped again as it closed"],
         ["tap", *THE_SETTINGS_CONTROL], ["the app says", "listener.state", {"state": "listening"}], ["the wake phrase"],
@@ -518,10 +521,11 @@ def test_back_closes_the_settings_and_taps_nothing_that_is_under_them(settings):
 
 
 def test_while_the_settings_come_and_go_a_second_tap_does_nothing(settings):
-    """A finger that taps twice where the mute control is, which is where the back control comes."""
+    """A second tap while the page is still coming does not close it, and does not mute.
+    Once it has gone, a tap where the volume was does not move it."""
     opening, closing = settings["tapped again as it opened"], settings["tapped again as it closed"]
-    assert (opening["page"], opening["heard"]) == ("settings", []), "the mute control, going, was not tapped"
-    assert (closing["page"], closing["heard"], closing["volume"]) == ("", [], 55), "nor the volume, going"
+    assert (opening["page"], opening["heard"]) == ("settings", []), "a tap while the page is still coming does nothing"
+    assert (closing["page"], closing["heard"], closing["volume"]) == ("", [], 55), "nor the volume, once it has gone"
 
 
 def test_the_wake_phrase_closes_the_settings(settings):

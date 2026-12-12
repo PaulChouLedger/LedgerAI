@@ -312,9 +312,11 @@ Item {
             onTapped: face.settingsTapped()
         }
     }
-    // A page comes in as the face goes, and is gone at once when it is closed: what is not seen is not tapped.
+    // A page comes in as the face goes, and is gone at once when it is closed. It takes a tap only once it
+    // has arrived: until then a finger on it does nothing, and the back control is not hit where mute was.
     SettingsPage {
         visible: opacity > 0.01; opacity: face.page === "settings" ? face.paging : 0
+        enabled: opacity > 0.99
         backdrop: backdrop; volume: face.volume; network: face.network; looking: face.looking; radio: face.radio
         update: face.update; puck: face.puck; naming: face.naming; nameWhy: face.nameWhy
         onVolumeMoved: (level) => face.volumeMoved(level)
@@ -330,6 +332,7 @@ Item {
     ReportPage {
         id: reporting
         visible: opacity > 0.01; opacity: face.page === "report" ? face.paging : 0
+        enabled: opacity > 0.99
         backdrop: backdrop; phase: face.report; words: face.words; handle: face.handle; muted: face.muted
         onHandleTapped: (handle) => face.handleTapped(handle)
         onTypeTapped: face.typeTapped()
@@ -341,6 +344,7 @@ Item {
     WifiPage {
         id: wifi
         visible: opacity > 0.01; opacity: face.page === "wifi" ? face.paging : 0
+        enabled: opacity > 0.99
         backdrop: backdrop
         networks: face.networks; network: face.network; address: face.address; looking: face.looking
         radio: face.radio; choosing: face.choosing; about: face.about; joining: face.joining; refused: face.refused
@@ -353,6 +357,7 @@ Item {
     }
     FilesPage {
         visible: opacity > 0.01; opacity: face.page === "files" ? face.paging : 0
+        enabled: opacity > 0.99
         backdrop: backdrop; view: face.files; way: face.way; where: face.where; qr: face.qr; code: face.code
         reveal: face.room
         connected: face.connected; paired: face.paired; network: face.network; documents: face.documents
