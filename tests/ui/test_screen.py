@@ -639,11 +639,22 @@ def tap(name):
     QTest.mouseClick(shown.view, Qt.LeftButton, Qt.NoModifier,
                      item.mapToScene(QPointF(item.property("width") / 2, item.property("height") / 2)).toPoint())
 
+def placed(name):
+    """A new row's keys all sit in the corner until the next frame, and a click then lands on the last
+    of them. Wait until that one has been given its place."""
+    for _ in range(40):
+        there = [item for item in on_the_face() if item.objectName() == name]
+        if there and any(k.property("x") > 1 for k in there[0].parentItem().childItems()):
+            return
+        QTest.qWait(16)
+    raise AssertionError(f"{name} was not in its place")
+
 def type_it(text):
     """With the keys, as a finger would: the capitals' key before a capital, and the other keys for a sign."""
     for sign in text:
         if (sign.isalnum() or sign == " ") == the("keys").property("signs"):
             tap("key signs")
+            placed("key space" if sign == " " else "key " + sign.lower())
         if sign.isupper():
             tap("key capital")
         tap("key space" if sign == " " else "key " + sign.lower())
@@ -1222,14 +1233,22 @@ def tap(name):
     QTest.mouseClick(shown.view, Qt.LeftButton, Qt.NoModifier,
                      item.mapToScene(QPointF(item.property("width") / 2, item.property("height") / 2)).toPoint())
 
+def placed(name):
+    """A new row's keys all sit in the corner until the next frame, and a click then lands on the last
+    of them. A wait of a fixed length comes back before that frame when the machine is busy."""
+    for _ in range(40):
+        there = [item for item in on_the_face() if item.objectName() == name]
+        if there and any(k.property("x") > 1 for k in there[0].parentItem().childItems()):
+            return
+        QTest.qWait(16)
+    raise AssertionError(f"{name} was not in its place")
+
 def type_it(text):
-    """With the keys, as a finger would: the capitals' key before a capital, and the other keys for a sign.
-    (The rows that have another number of keys among the signs are made anew and put in their places with
-    the next frame, which a finger cannot be ahead of; the test waits for it.)"""
+    """With the keys, as a finger would: the capitals' key before a capital, and the other keys for a sign."""
     for sign in text:
         if (sign.isalnum() or sign == " ") == the("keys").property("signs"):
             tap("key signs")
-            QTest.qWait(50)
+            placed("key space" if sign == " " else "key " + sign.lower())
         if sign.isupper():
             tap("key capital")
         tap("key space" if sign == " " else "key " + sign.lower())
