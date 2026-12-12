@@ -152,6 +152,7 @@ def drawn(tmp_path, **shows):
 
 
 QUESTION, ANSWER = "Who is the plumber?", "The plumber is Dev Okafor, and you can reach him at 555 0177."
+HEARD = "She stopped halfway through the answer."      # what was said on the report page
 CONTROLS = {"files", "mute", "settings"}
 SETTINGS = {"volume", "wifi", "report", "shutdown", "back"}       # the glass of the settings page
 WIFI = {"networks", "back"}                             # and of the Wi-Fi page; the keyboard has none
@@ -187,11 +188,18 @@ STATES = {
     "the settings while she speaks": ({"page": "settings", "volume": 40, "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, SETTINGS),
     "the settings with the microphone muted": ({"page": "settings", "volume": 100, "muted": "true"}, SETTINGS),
     "the settings, an update is ready": ({"page": "settings", "volume": 75, "update": "c9ac689e"}, SETTINGS | {"update"}),
-    "a report, the handle": ({"page": "report", "report": "handle"}, {"back"}),
-    "a report, listening": ({"page": "report", "report": "listening"}, {"back"}),
-    "a report being sent": ({"page": "report", "report": "sending"}, {"back"}),
-    "a report, the words read back": ({"page": "report", "report": "ready", "words": "She stopped halfway through the answer."}, {"send", "again", "back"}),
-    "a report nothing was heard for": ({"page": "report", "report": "missed"}, {"again", "back"}),
+    # A report: the keys for the handle, then the words said or typed, then sent. (The words are given before
+    # the state: the keys go on from the words there are when they come up.)
+    "a report, the handle asked for": ({"page": "report", "report": "handle"}, {"back"}),
+    "a report, the handle being typed": ({"page": "report", "report": "handle", "written": "Elena_Marsh"}, {"back"}),
+    "a report, a handle that was not taken": ({"page": "report", "report": "handle", "written": "1elena-m", "words": "That is not a Telegram handle."}, {"back"}),
+    "a report, listening": ({"page": "report", "report": "listening", "handle": "Elena_Marsh"}, {"type", "back"}),
+    "a report, listening with the microphone muted": ({"page": "report", "report": "listening", "muted": "true"}, {"type", "back"}),
+    "a report, the words read back": ({"page": "report", "handle": "Elena_Marsh", "words": HEARD, "report": "ready"}, {"send", "again", "type", "back"}),
+    "a report being typed": ({"page": "report", "handle": "Elena_Marsh", "words": HEARD, "report": "typing"}, {"back"}),
+    "a report being typed from nothing": ({"page": "report", "handle": "Elena_Marsh", "report": "typing"}, {"back"}),
+    "a report nothing was heard for": ({"page": "report", "report": "missed"}, {"again", "type", "back"}),
+    "a report being sent": ({"page": "report", "words": HEARD, "report": "sending"}, {"back"}),
     "a report that was sent": ({"page": "report", "report": "sent"}, {"again", "back"}),
     "a report kept until the network is back": ({"page": "report", "report": "saved"}, {"again", "back"}),
     "the Wi-Fi page": (ON_A_NETWORK, WIFI),
@@ -628,6 +636,67 @@ def test_glass_that_is_not_drawn_is_reported(tmp_path):
     result = look(screens / "Face.qml", "--picture", tmp_path / "face.png", tool=tool)
     assert result.returncode == 1
     assert "NOT DRAWN: mute" in result.stdout
+
+
+MOVED_WITH_ITS_COLUMN = """
+import QtQuick
+import LiquidGlass
+Item {
+    id: scene
+    width: 1080; height: 1080
+    property real t: 0
+    property bool moving: true
+    property bool there: false
+    Rectangle {
+        id: field
+        anchors.fill: parent
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0; color: "#102060" }
+            GradientStop { position: 1; color: "#c04020" }
+        }
+    }
+    %s
+}
+"""
+
+
+@needs_the_environment
+def test_glass_that_bends_another_part_of_the_backdrop_than_the_one_under_it_is_reported(tmp_path):
+    """The report page's rows stood in a Column in the middle of the face and were shown when there were
+    words to send. A Column with nothing shown in it is nothing wide: it was moved 360 to the left when a row
+    appeared, the row with it, and the row went on bending what had been under it. It was drawn, so nothing
+    said so; on the panel its right end was a smear of the ring."""
+    tool, screens = a_copy(tmp_path)
+    row = 'GlassSurface { objectName: "row"; visible: scene.there; width: 720; height: 120; radius: 60; backdrop: field; dark: true }'
+    (screens / "InAColumn.qml").write_text(MOVED_WITH_ITS_COLUMN % ("Column { anchors.horizontalCenter: parent.horizontalCenter; y: 480; %s }" % row))
+    (screens / "InItsPlace.qml").write_text(MOVED_WITH_ITS_COLUMN % row.replace("visible:", "x: 180; y: 480; visible:"))
+    moved = look(screens / "InAColumn.qml", "--picture", tmp_path / "moved.png", "--set", "there=true", tool=tool)
+    assert moved.returncode == 1, moved.stdout + moved.stderr
+    assert "NOT RIGHT: row: it bends the backdrop 360 to the right and 0 down of where it is" in moved.stdout
+    in_place = look(screens / "InItsPlace.qml", "--picture", tmp_path / "in_place.png", "--set", "there=true", tool=tool)
+    assert in_place.returncode == 0 and "1 piece(s) of glass drawn" in in_place.stdout, in_place.stdout + in_place.stderr
+
+
+@needs_the_environment
+def test_the_report_page_asks_for_the_handle_and_shows_the_words_in_a_field_of_their_own(tmp_path):
+    """Each changes the picture where it is: the line that asks for the handle, the handle as it is typed,
+    the words that were heard, and the keys when the words are typed."""
+    def picture(name, **shows):
+        drawn(tmp_path, page="report", **shows)
+        return kept(tmp_path, name)
+    asked = picture("asked", report="handle")
+    assert 60 < differ(asked, picture("too short", report="handle", written="Elen")) < 600, "the field alone"
+    assert 1200 < differ(asked, picture("typed", report="handle", written="Elena_Marsh")) < 4000, "the field, and the key that goes on is lit"
+    assert 300 < differ(asked, picture("refused", report="handle", words="That is not a Telegram handle.")) < 1500, "the line over the field"
+    read_back = picture("read back", handle="Elena_Marsh", words=HEARD, report="ready")
+    assert differ(read_back, asked) > 10000, "the keys are gone"
+    assert 300 < differ(read_back, picture("other words", handle="Elena_Marsh", words="The screen went dark.", report="ready")) < 3000, "the field alone"
+    assert differ(read_back, picture("listening", handle="Elena_Marsh", report="listening")) > 5000, "no words yet, and nothing to send"
+    typing = picture("typing", handle="Elena_Marsh", words=HEARD, report="typing")
+    assert differ(typing, read_back) > 10000, "the keys in the place of Send"
+    # (the words in the field, the key that enters, and the capitals' key, which is lit for a first letter)
+    assert 1200 < differ(typing, picture("typing from nothing", handle="Elena_Marsh", report="typing")) < 8000, "what was heard is typed on from"
 
 
 @needs_the_environment

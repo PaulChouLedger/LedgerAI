@@ -21,7 +21,8 @@ Both ways it exits 1 if the scene was not drawn whole:
 - a piece of glass was not drawn: the picture must come from the GPU (Qt's software renderer
   leaves glass out without a word), no shader may have failed to compile, and hiding the glass
   must change the pixels where it was. That last check cannot tell the glass from what stands on
-  it, so it shows the glass is there, not that it is right.
+  it, so it shows the glass is there, not that it is right;
+- a piece of glass bends another part of the backdrop than the one under it.
 
 On the board the NVIDIA driver waits for the screen's next refresh in a busy loop unless told
 otherwise: a trial face took a whole processor core that way and a fifth of one with
@@ -132,6 +133,25 @@ def main() -> int:
             return image.copy(0, 0, w, h)
         return image.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
 
+    def bends_elsewhere(g):
+        """How far the part of the backdrop a piece of glass bends is from the part under it, (right, down),
+        or None when it is that part. The glass works out which part when it is made and when it is moved
+        itself; moved with something it is in (a Column that grows as a row in it appears), it is not told,
+        and goes on bending what was under it before."""
+        backdrop = g.property("backdrop")
+        if backdrop is None:
+            return None
+        # (What stands on the glass may draw through a texture of its own, an icon's say: the one that
+        # takes the backdrop is the glass's.)
+        taken = next((c.property("sourceRect") for c in g.findChildren(QObject)
+                      if c.property("sourceRect") is not None and c.property("sourceItem") == backdrop), None)
+        if taken is None:
+            return None
+        pad = g.property("padUnits") or 0
+        under = g.mapToItem(backdrop, QPointF(-pad, -pad))
+        off = taken.x() - under.x(), taken.y() - under.y()
+        return off if max(abs(off[0]), abs(off[1])) > 1 else None
+
     def the_glass_was_drawn() -> "tuple[bool, object]":
         """Grab the scene with its glass and without, and compare. Returns (drawn whole, the picture with)."""
         ok = True
@@ -145,17 +165,19 @@ def main() -> int:
         shown = [g for g in glass if g.property("visible") and g.property("opacity") > 0.5]
         with_glass = grab()
         scale = with_glass.width() / max(root.property("width"), 1)
-        # Where each is in the scene, noted before any is hidden: hiding one inside a Row moves the others.
-        areas = []
+        # Where each is in the scene, and what it bends, noted before any is hidden: hiding one inside a Row
+        # moves the others, and a piece that is moved itself looks again at what is under it.
+        areas, offs = [], []
         for g in shown:
             corner = g.mapToItem(root, QPointF(0, 0))
             areas.append([int(v * scale) for v in (corner.x(), corner.y(), g.property("width"), g.property("height"))])
+            offs.append(bends_elsewhere(g))
         for g in shown:
             g.setProperty("visible", False)
         without = grab()
         for g in shown:
             g.setProperty("visible", True)
-        for g, area in zip(shown, areas):
+        for g, area, off in zip(shown, areas, offs):
             name = g.objectName() or "glass"
             if g.property("shaderStatus") == 2:
                 print(f"NOT DRAWN: {name}: its shader did not compile: {g.property('shaderLog')}")
@@ -167,6 +189,10 @@ def main() -> int:
                 print(f"   {name}: at {area}, differs by {differs:.1f} levels" + (f", shows {words!r}" if words is not None else ""))
             if differs < 3:
                 print(f"NOT DRAWN: {name}: the pixels under it are the same with it and without")
+                ok = False
+            if off:
+                print(f"NOT RIGHT: {name}: it bends the backdrop {off[0]:.0f} to the right and {off[1]:.0f} down "
+                      "of where it is (it was moved, and not told)")
                 ok = False
         if ok:
             print(f"{len(shown)} piece(s) of glass drawn with {api.name}")

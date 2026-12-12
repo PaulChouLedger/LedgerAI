@@ -3,6 +3,10 @@
 //     GlassRow { backdrop: field; icon: "power"; label: "Shut down"; onTapped: ... }
 // A row that opens a page says so with an arrow at its right end, and may say how things stand there:
 //     GlassRow { backdrop: field; icon: "wifi"; label: "Wi-Fi"; opens: true; detail: "Alder Home" }
+// The one thing to do next on a page is light glass with dark ink, as a round button that is on is:
+//     GlassRow { backdrop: field; icon: "send"; label: "Send"; lit: true }
+// Give it its place in numbers (x, y) or by anchors. In a Column or a Row that grows and moves as its rows
+// appear, the glass is moved without being told, and goes on bending what was under it before.
 import QtQuick
 import LiquidGlass
 
@@ -12,15 +16,17 @@ GlassSurface {
     property string label
     property bool opens: false               // it opens a page
     property string detail: ""               // how things stand on that page, in a word or two
+    property bool lit: false                 // light glass with dark ink: the thing to do next
+    readonly property color ink: lit ? "#101326" : "white"
     signal tapped()
     width: 720; height: 120; radius: height / 2
-    dark: true
+    dark: !lit
     backdropColor: "black"
     Item {
         anchors.fill: parent
         opacity: touch.pressed ? 0.5 : 1     // what is on the glass dims while it is held
-        Icon { x: 40; anchors.verticalCenter: parent.verticalCenter; name: row.icon; size: 52 }
-        Type { id: words; x: 124; anchors.verticalCenter: parent.verticalCenter; text: row.label; size: 40; weight: 500 }
+        Icon { x: 40; anchors.verticalCenter: parent.verticalCenter; name: row.icon; size: 52; color: row.ink }
+        Type { id: words; x: 124; anchors.verticalCenter: parent.verticalCenter; text: row.label; size: 40; weight: 500; color: row.ink }
         Icon {
             id: arrow
             visible: row.opens

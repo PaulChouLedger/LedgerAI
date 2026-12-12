@@ -32,9 +32,12 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 the settings open), "files", "report" (which the settings
                 open: a Telegram handle, then what went wrong, then it is sent), or ""
     report      while that page is open: "handle" (the Telegram name is being
-                typed), "listening", "ready" (the words are there to be sent),
-                "missed" (nothing was heard), "sent" or "saved"; "" otherwise
-    words       those words, as they were heard, or why a handle was not taken
+                typed), "listening", "typing" (the words are being typed, or
+                what was heard put right), "ready" (the words are there to be
+                sent), "missed" (nothing was heard), "sending", "sent" or
+                "saved"; "" otherwise
+    words       those words, as they were heard or typed, or why a handle was
+                not taken
     handle      the Telegram name that goes with the report
     update      the commit of a pack that is ready to be put in place, or ""
     volume      how loud the loudspeaker is set, 0 to 100, for the settings page
@@ -225,10 +228,17 @@ class Face:
     def back(self) -> None:
         """The user tapped the control that goes back: from a password, or
         from the network the device is on, to the networks; from the
-        networks to the settings; and from the settings to the face."""
+        networks to the settings; and from the settings to the face. From
+        the keys a report is typed with it goes to the words as they were,
+        or, if there are none yet, to listening for them."""
         if self.page == "wifi" and (self.choosing or self.about):
             self.choosing = self.about = self.refused = ""
             self._look()
+        elif self.page == "report" and self.report == "typing":
+            if self.words:
+                self.report = "ready"
+            else:
+                self._arm_report()
         elif self.page == "wifi" or self.page == "report":
             self.open("settings")
         else:
@@ -303,6 +313,23 @@ class Face:
             return
         self.handle = name
         self._arm_report()
+
+    def type_report(self) -> None:
+        """The user would rather type the report, or put right what was
+        heard: the keys, with the words as they stand. The microphone stops
+        listening for it."""
+        if self.page == "report" and self.report in ("listening", "ready", "missed"):
+            if self.report == "listening":
+                self._asks.append(("report.cancel", {}))
+            self.report = "typing"
+            self.touched()
+
+    def use_words(self, text: str) -> None:
+        """The user typed the report and tapped Done."""
+        words = " ".join(text.split())
+        if self.page == "report" and self.report == "typing" and words:
+            self.words, self.report = words, "ready"
+            self.touched()
 
     def send_report(self) -> None:
         """The user tapped Send: the words, as they stand, go with the log and the handle."""

@@ -58,6 +58,7 @@ Item {
     property string report: ""
     property string words: ""
     property string handle: ""               // the Telegram name that goes with a report
+    property alias written: reporting.typed  // what has been typed of the handle or of the report; the page's own
     property string update: ""               // the commit of a pack that is ready, or none
     property string clock: "9:41"
     property string day: "Thursday 10 December"
@@ -68,7 +69,9 @@ Item {
     signal volumeMoved(int level)            // on the settings
     signal wifiTapped()
     signal reportTapped()
-    signal handleTapped(string handle)
+    signal handleTapped(string handle)       // on the report page: the Telegram handle that was typed
+    signal typeTapped()                      // the report is to be typed, or what was heard put right
+    signal wordsTyped(string words)          // and the words that were typed
     signal sendTapped()
     signal againTapped()
     signal updateTapped()
@@ -298,9 +301,12 @@ Item {
         onBackTapped: face.backTapped()
     }
     ReportPage {
+        id: reporting
         visible: opacity > 0.01; opacity: face.page === "report" ? face.paging : 0
-        backdrop: backdrop; phase: face.report; words: face.words; muted: face.muted
+        backdrop: backdrop; phase: face.report; words: face.words; handle: face.handle; muted: face.muted
         onHandleTapped: (handle) => face.handleTapped(handle)
+        onTypeTapped: face.typeTapped()
+        onWordsTyped: (words) => face.wordsTyped(words)
         onSendTapped: face.sendTapped()
         onAgainTapped: face.againTapped()
         onBackTapped: face.backTapped()

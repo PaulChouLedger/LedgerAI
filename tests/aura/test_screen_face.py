@@ -1089,6 +1089,76 @@ def test_a_report_nothing_was_heard_for_can_be_said_again(told):
     assert told.face.shows()["report"] == "saved"
 
 
+def test_a_report_can_be_typed_instead_of_said(told):
+    told.opens("report").face.use_handle("Elena_Marsh")
+    told.face.asks()
+    told.face.type_report()
+    assert told.face.shows()["report"] == "typing"
+    assert told.face.asks() == [("report.cancel", {})], "the microphone stops listening for it"
+    told.on("report.heard", text="Said as the keys came up.")
+    assert (told.face.shows()["report"], told.face.shows()["words"]) == ("typing", ""), "what is heard after that is not the report"
+    told.face.use_words("   ")
+    assert told.face.shows()["report"] == "typing", "nothing typed is nothing to send"
+    told.face.use_words("  She stopped   halfway. ")
+    assert (told.face.shows()["report"], told.face.shows()["words"]) == ("ready", "She stopped halfway.")
+    told.face.send_report()
+    assert told.face.asks() == [("report.send", {"text": "She stopped halfway.", "handle": "Elena_Marsh"})]
+
+
+def test_what_was_heard_can_be_put_right_with_the_keys(told):
+    told.opens("report").face.use_handle("Elena_Marsh")
+    told.on("report.heard", text="She stopped half way.")
+    told.face.asks()
+    told.face.type_report()
+    shown = told.face.shows()
+    assert (shown["report"], shown["words"]) == ("typing", "She stopped half way."), "the keys go on from what was heard"
+    assert told.face.asks() == [], "the listening was over: there is nothing to call off"
+    told.face.use_words("She stopped halfway.")
+    assert (told.face.shows()["report"], told.face.shows()["words"]) == ("ready", "She stopped halfway.")
+
+
+def test_back_from_the_keys_goes_to_the_words_as_they_were_or_to_listening_for_them(told):
+    told.opens("report").face.use_handle("Elena_Marsh")
+    told.on("report.heard", text="She stopped halfway.")
+    told.face.type_report()
+    told.face.asks()
+    told.face.back()
+    shown = told.face.shows()
+    assert (shown["page"], shown["report"], shown["words"]) == ("report", "ready", "She stopped halfway.")
+    assert told.face.asks() == []
+    told.face.again()
+    told.face.type_report()
+    told.face.asks()
+    told.face.back()
+    assert (told.page, told.face.shows()["report"]) == ("report", "listening"), "there were no words to go back to"
+    assert told.face.asks() == [("report.arm", {})]
+    told.on("report.missed")
+    told.face.type_report()
+    assert told.face.shows()["report"] == "typing", "and what was not heard can be typed"
+
+
+@pytest.mark.parametrize("phase", ["handle", "sending", "sent", "saved"])
+def test_the_keys_are_for_the_words_once_the_handle_is_in_and_until_they_are_sent(told, phase):
+    told.opens("report")
+    if phase != "handle":
+        told.face.use_handle("Elena_Marsh")
+        told.on("report.heard", text="She stopped halfway.")
+        told.face.send_report()
+        if phase != "sending":
+            told.on("report." + phase)
+    told.face.asks()
+    told.face.type_report()
+    told.face.use_words("Something else.")
+    assert told.face.shows()["report"] == phase and told.face.asks() == []
+
+
+def test_the_wake_phrase_does_not_take_a_report_that_is_being_typed(told):
+    told.opens("report").face.use_handle("Elena_Marsh")
+    told.face.type_report()
+    assert told.wake_phrase().page == "report" and told.face.shows()["report"] == "typing"
+    assert told.wait(PAGE_STAYS_S * 3).page == "report", "nor is it closed while the user looks for a key"
+
+
 def test_an_update_is_offered_and_a_tap_asks_for_it_unless_she_is_speaking(told):
     told.on("update.ready", commit="abcdef1234567890")
     assert told.face.shows()["update"] == "abcdef12"

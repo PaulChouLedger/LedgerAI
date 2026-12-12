@@ -1026,6 +1026,252 @@ def test_back_closes_the_files_page(wifi):
     assert wifi["back from the files"]["page"] == "" and wifi["back from the files"]["heard"] == []
 
 
+REPORT = r'''
+import json, os, sys, traceback
+sys.path.insert(0, sys.argv[1])
+from PySide6.QtCore import QObject, QPointF, QTimer, Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtTest import QTest
+from core.bus import bus
+from screen.screen import Screen
+
+app = QGuiApplication([])
+shown = Screen(side=540)
+face = shown.view.rootObject()
+heard, result = [], {}
+for event in ("report.arm", "report.cancel", "report.send", "wifi.look", "update.look"):
+    bus.on(event, lambda event=event, **said: heard.append([event, *said.values()]))
+
+def on_the_face(item=None):
+    """Everything that is shown on the face now."""
+    for child in QQuickItem.childItems(item or face):
+        if child.property("visible"):
+            yield child
+            yield from on_the_face(child)
+
+def named(begins):
+    return sorted(item.objectName() for item in on_the_face() if item.objectName().startswith(begins))
+
+def the(name):
+    there = [item for item in on_the_face() if item.objectName() == name]
+    assert there, f"there is no {name!r} on the face"
+    return there[0]
+
+def tap(name):
+    item = the(name)
+    QTest.mouseClick(shown.view, Qt.LeftButton, Qt.NoModifier,
+                     item.mapToScene(QPointF(item.property("width") / 2, item.property("height") / 2)).toPoint())
+
+def type_it(text):
+    """With the keys, as a finger would: the capitals' key before a capital, and the other keys for a sign.
+    (The rows that have another number of keys among the signs are made anew and put in their places with
+    the next frame, which a finger cannot be ahead of; the test waits for it.)"""
+    for sign in text:
+        if (sign.isalnum() or sign == " ") == the("keys").property("signs"):
+            tap("key signs")
+            QTest.qWait(50)
+        if sign.isupper():
+            tap("key capital")
+        tap("key space" if sign == " " else "key " + sign.lower())
+
+def words(name):
+    there = [item for item in on_the_face() if item.objectName() == name]
+    return there[0].property("text") if there else None
+
+def glass():
+    return [item for item in on_the_face() if item.property("shaderStatus") is not None]
+
+def bent(piece):
+    """Whether a piece of glass bends another part of the backdrop than the one under it (tools/ui/look.py)."""
+    backdrop, pad = piece.property("backdrop"), piece.property("padUnits")
+    taken = next(c.property("sourceRect") for c in piece.findChildren(QObject)
+                 if c.property("sourceRect") is not None and c.property("sourceItem") == backdrop)
+    under = piece.mapToItem(backdrop, QPointF(-pad, -pad))
+    return abs(taken.x() - under.x()) > 1 or abs(taken.y() - under.y()) > 1
+
+def reach():
+    """How far from the middle of the face the keys, the fields and the glass reach, in the face's own
+    measure (the window is half its size): the furthest point of their rounded corners."""
+    furthest = 0
+    for item in on_the_face():
+        name = item.objectName()
+        if name.startswith("key ") or name == "said" or item.property("shaderStatus") is not None:
+            w, h = item.property("width"), item.property("height")
+            rounding = item.property("radius") or 0
+            for x, y in ((rounding, rounding), (w - rounding, rounding), (rounding, h - rounding), (w - rounding, h - rounding)):
+                at = item.mapToScene(QPointF(x, y)) * 2 - QPointF(540, 540)
+                furthest = max(furthest, (at.x() ** 2 + at.y() ** 2) ** 0.5 + rounding)
+    return round(furthest)
+
+def step(steps):
+    try:                                        # Qt goes on after an error in what it called: it has to end the run here
+        take(steps)
+    except Exception:
+        traceback.print_exc()
+        print(json.dumps(result, indent=1), file=sys.stderr)
+        os._exit(1)
+
+def take(steps):
+    if not steps:
+        print(json.dumps(result))
+        app.quit()
+        return
+    (what, *about), *rest = steps
+    if what == "the app says":
+        bus.emit(about[0], **(about[1] if len(about) > 1 else {}))
+    elif what == "tap":
+        for _ in range(about[1] if len(about) > 1 else 1):
+            tap(about[0])
+    elif what == "type":
+        type_it(about[0])
+    elif what != "wait":
+        keys = bool(named("keys"))
+        result[what] = {
+            **{name: face.property(name) for name in ("mode", "page", "report", "words", "handle", "written")},
+            "asked": words("asked"), "name": words("name"), "in_the_field": words("written"),
+            "said": words("saidWords"), "note": words("note"), "over": words("over"),
+            "glass": sorted(piece.objectName() for piece in glass()),
+            "bent": sorted(piece.objectName() for piece in glass() if bent(piece)),
+            "labels": {piece.objectName(): piece.property("label") for piece in glass() if piece.property("label")},
+            "enter": [the("key enter").property("sign"), the("key enter").property("dim")] if keys else None,
+            "capital": the("keys").property("capital") if keys else None,
+            "reach": reach(), "heard": list(heard)}
+        heard.clear()
+    QTimer.singleShot(about[0] if what == "wait" else 400, lambda: step(rest))
+
+QTimer.singleShot(0, lambda: step(json.loads(sys.argv[2])))
+app.exec()
+'''
+ASKS_FOR_THE_HANDLE = "Type your Telegram handle, so we can reply"
+
+
+@pytest.fixture(scope="module")
+def report(tmp_path_factory):
+    """The screen with the report page gone through as a user does, with taps: a handle that is not one and
+    then one that is, a report said, put right with the keys and sent, and another typed from nothing."""
+    ran = run(REPO / "aura", tmp_path_factory.mktemp("report") / "face.png", script=REPORT, events=[
+        ["the app says", "boot.complete"],
+        ["tap", "settings"], ["tap", "report"], ["opened"],
+        ["tap", "key enter"], ["nothing typed"],
+        ["type", "1elena-m"], ["tap", "key enter"], ["not a handle"],
+        ["tap", "key back"], ["typed on"],
+        ["tap", "key back", 7], ["type", "@Elena_Marsh"], ["the handle typed"],
+        ["tap", "key enter"], ["listening"],
+        ["the app says", "report.heard", {"text": "She stopped half way."}], ["heard"],
+        ["tap", "type"], ["putting it right"],
+        ["tap", "key back", 9], ["type", "halfway."], ["tap", "key enter"], ["put right"],
+        ["the app says", "listener.state", {"state": "listening"}], ["the wake phrase"],
+        ["the app says", "listener.state", {"state": "waiting"}],
+        ["tap", "send"], ["sending"],
+        ["the app says", "report.sent"], ["sent"],
+        ["tap", "again"], ["another"],
+        ["tap", "type"], ["typing instead"],
+        ["tap", "back"], ["back from the keys"],
+        ["the app says", "report.missed"], ["missed"],
+        ["tap", "type"], ["type", "too quiet"], ["tap", "key enter"], ["typed from nothing"],
+        ["tap", "back"], ["back on the settings"],
+    ])
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return json.loads(ran.stdout.splitlines()[-1])
+
+
+def test_the_report_page_says_that_it_wants_the_telegram_handle(report):
+    opened = report["opened"]
+    assert (opened["page"], opened["report"], opened["asked"]) == ("report", "handle", ASKS_FOR_THE_HANDLE)
+    assert (opened["name"], opened["enter"]) == ("", ["Next", True]), "nothing typed yet, and nothing to go on with"
+    assert ["report.arm"] not in opened["heard"], "the microphone is not listening yet"
+    assert report["nothing typed"]["report"] == "handle" and report["nothing typed"]["heard"] == []
+
+
+def test_a_handle_telegram_would_not_give_is_said_until_it_is_typed_on(report):
+    refused, typed_on = report["not a handle"], report["typed on"]
+    assert (refused["report"], refused["asked"], refused["name"]) == ("handle", "That is not a Telegram handle.", "1elena-m")
+    assert refused["heard"] == [], "nothing is asked of the app"
+    assert (typed_on["asked"], typed_on["name"]) == (ASKS_FOR_THE_HANDLE, "1elena-")
+
+
+def test_the_handle_is_shown_with_one_sign_before_it_however_it_was_typed(report):
+    typed = report["the handle typed"]
+    assert (typed["written"], typed["name"], typed["enter"]) == ("@Elena_Marsh", "Elena_Marsh", ["Next", False])
+
+
+def test_with_the_handle_in_the_page_listens_and_offers_the_keys(report):
+    listening = report["listening"]
+    assert (listening["report"], listening["handle"], listening["heard"]) == ("listening", "Elena_Marsh", [["report.arm"]])
+    assert (listening["said"], listening["note"]) == ("Say what went wrong", "Listening")
+    assert listening["glass"] == ["back", "type"] and listening["labels"] == {"type": "Type it instead"}
+
+
+def test_what_was_heard_is_in_its_field_with_what_can_be_done_with_it(report):
+    heard = report["heard"]
+    assert (heard["report"], heard["said"]) == ("ready", "She stopped half way.")
+    assert heard["note"] == "From @Elena_Marsh, with the device's recent log"
+    assert heard["glass"] == ["again", "back", "send", "type"]
+    assert heard["labels"] == {"send": "Send", "again": "Again", "type": "Edit"}
+
+
+def test_no_glass_of_the_report_page_bends_what_is_not_under_it_however_the_page_came_to_show_it(report):
+    """Send and the rows under it appear when the words do. They were smeared on the panel: moved with the
+    Column they stood in, they bent the backdrop 360 to their right."""
+    for step, shown in report.items():
+        assert shown["bent"] == [], step
+    assert {"send", "again", "type", "back"} == {piece for shown in report.values() for piece in shown["glass"]} - {"volume", "wifi", "report", "shutdown"}
+
+
+def test_what_was_heard_is_put_right_with_the_keys(report):
+    typing, put_right = report["putting it right"], report["put right"]
+    assert (typing["report"], typing["in_the_field"], typing["enter"]) == ("typing", "She stopped half way.", ["Done", False])
+    assert typing["heard"] == [], "the listening was over"
+    assert (put_right["report"], put_right["said"], put_right["words"]) == ("ready", "She stopped halfway.", "She stopped halfway.")
+
+
+def test_the_wake_phrase_does_not_take_a_report_that_is_ready_to_send(report):
+    spoken_to = report["the wake phrase"]
+    assert (spoken_to["page"], spoken_to["report"], spoken_to["said"]) == ("report", "ready", "She stopped halfway.")
+
+
+def test_send_sends_the_words_with_the_handle_once_and_says_when_they_are_sent(report):
+    sending, sent = report["sending"], report["sent"]
+    assert sending["heard"] == [["report.send", "She stopped halfway.", "Elena_Marsh"]]
+    assert (sending["report"], sending["note"], sending["glass"]) == ("sending", "Sending", ["back"])
+    assert (sent["report"], sent["over"], sent["glass"]) == ("sent", "Sent. Thank you.", ["again", "back"])
+    assert sent["labels"] == {"again": "Report another"}
+
+
+def test_another_report_is_listened_for_with_the_handle_that_is_in(report):
+    another = report["another"]
+    assert (another["report"], another["handle"], another["heard"]) == ("listening", "Elena_Marsh", [["report.arm"]])
+
+
+def test_the_keys_in_place_of_the_microphone_stop_the_listening_and_begin_with_a_capital(report):
+    typing = report["typing instead"]
+    assert (typing["report"], typing["heard"]) == ("typing", [["report.cancel"]])
+    assert (typing["in_the_field"], typing["enter"], typing["capital"]) == ("", ["Done", True], True)
+    back = report["back from the keys"]
+    assert (back["page"], back["report"], back["heard"]) == ("report", "listening", [["report.arm"]]), "there were no words to go back to"
+    typed = report["typed from nothing"]
+    assert (typed["report"], typed["said"]) == ("ready", "Too quiet")
+
+
+def test_what_was_not_heard_can_be_said_again_or_typed(report):
+    missed = report["missed"]
+    assert (missed["report"], missed["said"], missed["note"]) == ("missed", "I didn't hear that.", "Say it again, or type it")
+    assert missed["glass"] == ["again", "back", "type"] and missed["labels"] == {"again": "Again", "type": "Type"}
+
+
+def test_the_report_page_is_inside_the_ring(report):
+    """As drawn, the ring's inner edge is 448 from the middle of the face at its thickest."""
+    for step, shown in report.items():
+        assert 300 < shown["reach"] < 448, (step, shown["reach"])
+
+
+def test_back_from_a_report_goes_to_the_settings_and_the_microphone_is_not_left_listening(report):
+    settings = report["back on the settings"]
+    assert (settings["page"], settings["report"], settings["words"], settings["handle"]) == ("settings", "", "", "")
+    assert settings["heard"] == [["wifi.look"], ["update.look"]], "nothing was being listened for"
+
+
 def test_a_screen_that_was_closed_no_longer_hears_the_app(result):
     assert result["after_closing"] == "rest"
 
