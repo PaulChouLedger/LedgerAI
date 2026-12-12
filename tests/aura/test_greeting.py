@@ -41,6 +41,13 @@ def test_a_named_person_is_greeted_from_the_returning_list(greeting):
     assert any(line == item.format(name="Elena") for item in greeting.WELCOME_RETURNING)
 
 
+def test_the_guest_list_is_not_one_sentence_repeated(greeting):
+    assert len(greeting.WELCOME_GUEST) >= 12
+    assert len(set(greeting.WELCOME_GUEST)) == len(greeting.WELCOME_GUEST)
+    rest = {" ".join(line.split()[1:]) for line in greeting.WELCOME_GUEST}
+    assert len(rest) >= 8
+
+
 def test_every_line_is_a_short_hello(greeting):
     lines = greeting.WELCOME_GUEST + greeting.WELCOME_RETURNING + greeting.WELCOME_FIRST_TIME
     text = "\n".join(lines)

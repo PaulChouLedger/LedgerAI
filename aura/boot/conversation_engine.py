@@ -226,29 +226,47 @@ CLOSINGS: list[str] = [
 # All take {name} format param (FIRST_TIME and RETURNING substitute it;
 # GUEST ignores it).
 
-# A hello, and nothing else. The longer list said things that are not a
-# greeting ("What's percolating?", "Throw something at me.", "I missed you.").
-# Every line begins with Hello, Hi or Hey. The model is not asked.
+# A hello, said a different way each start. Every line begins with Hello,
+# Hi or Hey and stays under ten words. The model is not asked: it wrote
+# lines that were not greetings. Gone with that: "What's percolating?",
+# "Throw something at me.", "Don't be shy.", "I missed you."
 WELCOME_FIRST_TIME: list[str] = [
     "Hello, {name}. I'm Aura.",
-    "Hi, {name}. I'm Aura.",
-    "Hey, {name}. I'm glad you're here.",
+    "Hi, {name}. I'm Aura. Glad you're here.",
+    "Hey, {name}. I'm Aura. Ask me anything.",
+    "Hello, {name}. I'm glad you're here.",
+    "Hi, {name}. Welcome. I'm Aura.",
 ]
 
 WELCOME_GUEST: list[str] = [
     "Hello. I'm Aura.",
-    "Hi. I'm Aura.",
-    "Hey. I'm Aura.",
-    "Hello. I'm here.",
-    "Hi. I'm ready.",
-    "Hey. I'm listening.",
+    "Hi. I'm Aura. What's on your mind?",
+    "Hey. I'm Aura. I'm all ears.",
+    "Hello. I'm here. What can I do for you?",
+    "Hi. Good to see you.",
+    "Hey. I'm listening. Go ahead.",
+    "Hello. Ask me anything.",
+    "Hi. Ready when you are.",
+    "Hey. What would you like to know?",
+    "Hello. What are we working on?",
+    "Hi. Tell me what you need.",
+    "Hey. Where should we start?",
+    "Hello. I'm Aura. Go ahead.",
+    "Hi. I'm here. What's on your mind?",
+    "Hey. I'm ready. What are we working on?",
 ]
 
 WELCOME_RETURNING: list[str] = [
     "Hello, {name}.",
-    "Hi, {name}. I'm here.",
-    "Hey, {name}. Good to see you.",
-    "Hello, {name}. I'm ready.",
+    "Hi, {name}. Good to see you.",
+    "Hey, {name}. What's on your mind?",
+    "Hello, {name}. What can I do for you?",
+    "Hi, {name}. I'm ready when you are.",
+    "Hey, {name}. What would you like to know?",
+    "Hello, {name}. Where should we start?",
+    "Hi, {name}. I'm listening.",
+    "Hey, {name}. Ask me anything.",
+    "Hello, {name}. Good to see you.",
 ]
 
 
