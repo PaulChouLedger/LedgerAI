@@ -164,6 +164,12 @@ ask.py tools/simulate/household --index data/embeddings/index.npz   # ask an ind
 
 Everything is kept in `scratch/ask/<time>/`: `report.json` and `app.log`. The answers differ a little from one run to the next (the model is not run at temperature 0), so a difference of two or three answers between two runs is not a finding.
 
+A fifth scenario, `new_device`, is for `ask.py` too and has no documents: what a puck is asked before anything is uploaded to it, when every question comes with the note that nothing was found. Seven conversations, 48 questions: the one the Orin NX had on 12 December as it heard it, general knowledge one thing after another and the same thing four times, the user's own life between things anybody knows (which must be answered that it was not found, also where something usual could be said in its place), questions heard without their first words, and small talk. Half a minute; run it after changing the instructions or the note in `aura/llm/engine.py` ("The note that nothing was found" under "LLM and RAG").
+
+```bash
+.venv-sim/bin/python tools/simulate/ask.py tools/simulate/new_device          # 48 of 48 with the 4B and the 7B, 46 with the 1.5B
+```
+
 A `"wav"` entry is a recording (16 kHz, one or two channels, wake phrase included), so audio captured from the real microphone on the board can be played back through the app here. On the board, with `aura4.service` stopped (the app holds the microphone), something like this should capture eight seconds; it has not been tried on a board yet:
 
 ```bash
@@ -314,6 +320,20 @@ What the model is given for a question (`_build_messages`), in this order:
 
 The order was measured on the example documents and matters more than the wording. With the passages before the question, or in the system message, the model often read the wrong entry of a dated list or gave half an answer. With the nothing-found note in the system message it made facts up in follow-up questions; with the note after the question it answered general knowledge with "I did not find it in your documents". The question is said again because of the turns before it: at the end of several hundred words of passages the 1.5B model answered what the conversation had been about, not what was asked ("Asked one after another" under "Documents and search"). `tests/aura/test_llm_engine.py` holds the order.
 
+**The note that nothing was found says that and no more** (`NO_PASSAGES`: "[Nothing was found in my documents for this.]"), since 12 December; what to answer then is in the instructions. On a device with no documents every question comes with it. Until that day it went on: "That matters only if I am asking for a fact about my own life: unless you have already given it to me in this conversation, the only right answer is then that you did not find it in my documents. Do not work it out from what is usual." **The user filmed the Orin NX, with the 4B and nothing uploaded, answering "What's the capital of France?" with "I did not find it in your documents"** (`response_quaility.MOV`, 09:46). Its log has the conversation: the question was answered "The capital of France is Paris.", then heard without its first word ("was the capital of France.") and answered that it was not found, a noise was taken for "us." and answered the same, the question was answered rightly once more, and then three times running that it was not found. Nothing was routed anywhere: every question is searched for, the search found nothing because the board has no documents (`Passages: none`), and the model was given the note. On the Mac the seven things the board heard, asked in text, gave the same four wrong answers three times of three. `tools/simulate/new_device` is that conversation and six more with no documents, 48 questions ("Simulation"); as expected, one run each on the Mac:
+
+| | 4B | 7B | 1.5B |
+|---|---|---|---|
+| The note as it was | 43 of 48 | 44 | 45 |
+| The note now | 48 | 48 | 46 |
+
+- **With the note as it was the 4B said of general knowledge that it was not found once the conversation had that answer for the same thing**, and the 7B for a question without its first word ("was the capital of France.", "the capital of Spain.": "You did not find it in your documents", the note's own words turned round). Asked one after another with every word heard, general knowledge was answered by all three with either note.
+- **What is asked about the user's own life is answered that it was not found, as before**: the 4B and the 7B every one of 14, among them those where something usual could be said in its place ("How long is my passport valid for?", "What is the excess on my car insurance?"). The 1.5B makes things up with either note: how long the passport is valid with both, a flight's time with the old one.
+- **Tried and not taken:** the old note without its middle ("That matters only if I am asking for a fact about my own life: do not work such a fact out from what is usual."), which did as well as the short one for the 4B and the 7B; and one that said what to say ("say that you did not find it in my documents"), after which the 4B said "You did not find it in your documents".
+- **With documents on the device the note is rare, so the household's figures are not touched by it**: three of the 227 questions get it (two of general knowledge and "Hello.", answered as before), and none of the 190 asked in a row, where a question that finds nothing of its own gets the conversation's passages. Every other prompt is word for word what it was.
+- **The two things heard wrongly are the sound's**, and Aura sound has not been given them by this chat: the first word of the question was lost twice ("was the capital of France."), with `The app's gain took 6% of the recording beyond full scale` and the wake word at `level 1.00` beside the recordings that were heard whole, and a noise of a second and a half was written "us." and answered.
+- **Not on a board.**
+
 **Who the user is.** The documents name people ("Elena Marsh: passport expires in March 2031"), so "When does my passport expire?" has an answer only for a model that knows who is asking. The app has one name for the user, `active_user_name` in `data/app_settings.json`. With the voice enrollment off, the user types it at the bottom of the upload page, spelled the way the documents spell it; it holds from the next question on and over restarts, and an empty field takes it away. The model is told it with every question, after the date and time (`USER` in `aura/llm/engine.py`). The search is for what was said, without the name.
 
 Measured on 28 questions of the household set that are asked as Elena Marsh or as Jonah Marsh, several of them the same question with two right answers:
@@ -349,6 +369,8 @@ What the 7B model gets wrong, as measured on the Mac (the 1.5B model gets more w
 - A single word that is not a question ("No.", "Sure.") is sometimes answered "I did not find it in your documents".
 - "Thanks." is answered "You're welcome" and then with what a passage says, whenever the search finds one for it: "You're welcome. Your annual energy statement is from Brightgrid Energy, account number...". With 18 documents the search found none; with 20, a passage scored 0.51 for it, just over the least a passage must score (`PASSAGE_MIN_SCORE`), and the more documents there are the oftener that will be. Adding "whatever the search found" to the instruction about small talk changed nothing (three runs), and a passage with an answer has scored as low as 0.52, so the least score cannot be raised to keep these out.
 - Sums with dates ("How many days until Christmas?") come out wrong.
+- **What the user tells her she does not use, with the 4B and no documents**: after "My plumber is called Dev Okafor.", "Who is my plumber?" was answered "Your documents do not contain information about your plumber" (three times of three, with the note as it was and as it is; `scratch/lq/film/trial.py`). The 7B answered it. The instructions call the documents her only source for the user's own life. Not changed.
+- "Okay." after a follow-up is answered with the follow-up's answer again by the 7B ("The capital of Germany is Berlin."), and by the 1.5B that it was not found.
 
 ### Documents and search
 

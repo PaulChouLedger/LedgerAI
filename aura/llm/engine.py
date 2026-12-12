@@ -92,12 +92,19 @@ What you know:
 
 What you can do: answer questions and tell the time. You cannot set reminders or timers, send messages, play music or control other devices."""
 
-# What the model is told with a question when the search found nothing. Like
-# the passages, it is written as the user's own words, so the model says
-# "your documents".
-NO_PASSAGES = ("[Nothing was found in my documents for this. That matters only if I am asking for a fact about my "
-               "own life: unless you have already given it to me in this conversation, the only right answer is "
-               "then that you did not find it in my documents. Do not work it out from what is usual.]")
+# What the model is told with a question when the search found nothing, which
+# on a device with no documents yet is every question. Like the passages, it
+# is written as the user's own words, so the model says "your documents". It
+# says that and no more: what to answer then is in the instructions. Until 12
+# December it went on to say when "the only right answer" was that it was not
+# found, and the 4B then gave that answer to "What is the capital of France?"
+# once the conversation had it for a question heard without its first word
+# (four of seven answers of a conversation filmed on the Orin NX, and the same
+# four on the Mac, three times of three; the 7B two of the seven). With these
+# words all three models answered every one, and what is asked about the
+# user's own life is still answered that it was not found (the 4B and the 7B,
+# 33 and 22 of as many; the 1.5B makes a flight's time up with either).
+NO_PASSAGES = "[Nothing was found in my documents for this.]"
 
 # What the user said, once more, after the passages found for it: they are
 # several hundred words, and the question is what the model must have before

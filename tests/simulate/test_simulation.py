@@ -654,6 +654,14 @@ def test_an_index_made_another_way_is_refused_with_what_to_do(sim, tmp_path, mon
         sim.simulate.index_documents(tmp_path, tmp_path / "data", theirs)
 
 
+def test_a_scenario_without_documents_is_a_device_nothing_was_uploaded_to(sim, tmp_path):
+    """A new puck has no documents, and every question then comes with the note that nothing was found."""
+    (tmp_path / "scenario").mkdir()
+    about = sim.simulate.index_documents(tmp_path / "scenario", tmp_path / "data")
+    assert (about["files"], about["passages"], about["unreadable"]) == (0, 0, {})
+    assert list((tmp_path / "data" / "input").iterdir()) == []
+
+
 def test_what_the_user_says_is_kept_so_a_machine_without_a_voice_can_say_it(sim, tmp_path, monkeypatch):
     """The Mac's `say` speaks for the user. A board has none: the clips are made on the Mac and taken along."""
     user = sim.user
@@ -1074,6 +1082,27 @@ def test_the_example_scenario_asks_for_files_it_has(sim):
             text = (example / "documents" / question["source"]).read_text()
             assert all(fact in text for fact in question["expect"]), "the document holds the expected fact"
     assert {question.get("source") for question in questions} >= documents, "every document is asked about"
+
+
+def test_the_new_device_scenario_has_no_documents_and_says_what_must_come_of_each_question(sim):
+    """What a puck is asked before anything is uploaded to it: things anybody knows, which are to be
+    answered, and the user's own life, of which she is to say that it was not found."""
+    new_device = SIMULATE / "new_device"
+    assert not (new_device / "documents").exists()
+    conversations = json.loads((new_device / "questions.json").read_text())
+    assert all(isinstance(conversation, list) and len(conversation) >= 4 for conversation in conversations)
+    questions = [question for conversation in conversations for question in conversation]
+    noises = [question for question in questions if set(question) == {"ask"}]
+    assert {question["ask"] for question in noises} == {"us.", "you"}, "only a noise taken for a word has no check"
+    known = [question for question in questions if "expect" in question]
+    own = [question for question in questions if question.get("not_found")]
+    assert len(known) >= 25 and len(own) >= 12 and not any("expect" in question for question in own)
+    assert all("my" in question["ask"].split() or "his" in question["ask"].split() for question in own)
+    assert not any({"source", "passage", "where"} & set(question) for question in questions), "there is nothing to find"
+    # the conversation the Orin NX had on 12 December, as it heard it: the question once without its first word
+    assert [question["ask"] for question in conversations[0]][:3] == [
+        "What is the capital of France?", "was the capital of France.", "us."]
+    assert all(question["expect"] == ["Paris"] for question in conversations[0] if "France" in question["ask"])
 
 
 def test_the_hearing_scenario_has_its_sounds_and_says_what_must_come_of_each_entry(sim):

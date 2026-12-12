@@ -793,7 +793,8 @@ def index_documents(scenario: Path, data: Path, index: Path | None = None) -> di
                 "with_their_place": placed, "unreadable": {name: about["error"] for name, about in made.files.items()
                                                            if "error" in about}}
     (data / "input").mkdir(parents=True)
-    for document in sorted((scenario / "documents").iterdir()):
+    documents = scenario / "documents"      # a scenario without the folder is a device nothing was uploaded to
+    for document in sorted(documents.iterdir()) if documents.is_dir() else []:
         shutil.copy(document, data / "input")
 
     from rag.ingest import Ingest

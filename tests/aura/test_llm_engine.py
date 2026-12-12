@@ -170,6 +170,18 @@ def test_the_user_is_named_when_nothing_was_found_too(engine_module, monkeypatch
     assert user["content"] == engine_module.NO_PASSAGES + "\n\nWho am I?"
 
 
+def test_the_note_that_nothing_was_found_says_that_and_not_what_to_answer(engine_module):
+    """On a device with no documents every question comes with it. While it also said when "the only
+    right answer" was that it was not found, the 4B gave that answer to "What is the capital of
+    France?" (the Orin NX, 12 December): what to answer is in the instructions, once."""
+    note = engine_module.NO_PASSAGES
+    assert note.startswith("[") and note.endswith("]"), "in brackets, like the passages"
+    assert "my documents" in note, "as the user's own words, so the model says 'your documents'"
+    assert not re.search(r"answer|did not find|say\b|tell|must|only|never|unless", note, re.I)
+    assert "did not find it in the user's documents" in engine_module.INSTRUCTIONS
+    assert "General knowledge" in engine_module.INSTRUCTIONS
+
+
 def test_the_search_is_for_what_was_said_without_the_name(engine_module, monkeypatch):
     monkeypatch.setitem(engine_module.state._data, "active_user_name", "Elena Marsh")
     engine = engine_with(engine_module, Model(), [passage(PASSAGE)])
