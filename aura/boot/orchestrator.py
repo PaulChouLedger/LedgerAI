@@ -166,7 +166,7 @@ class BootOrchestrator:
         bus.emit("boot.phase", phase=phase.name, progress=progress, text=text)
 
     def _elapsed(self) -> float:
-        return time.time() - self._start_time
+        return time.monotonic() - self._start_time
 
     def _progress_from_time(self) -> float:
         """Map elapsed time to 0..0.7 (services fill the remaining 0.3)."""
@@ -452,8 +452,8 @@ class BootOrchestrator:
         """
         from speech.speaker import _local_tts_ready, _synth_to_file
 
-        deadline = time.time() + 10.0
-        while time.time() < deadline and not _local_tts_ready.is_set():
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and not _local_tts_ready.is_set():
             time.sleep(0.2)
         if not _local_tts_ready.is_set():
             print("[boot] The voice was not ready in 10 s — skipping boot intro line")
@@ -588,11 +588,11 @@ class BootOrchestrator:
 
     def _wait_for_services_with_chat(self) -> bool:
         """Wait for services while keeping the user company with conversation."""
-        deadline = time.time() + BOOT_SERVICE_TIMEOUT_S
-        start = time.time()
+        deadline = time.monotonic() + BOOT_SERVICE_TIMEOUT_S
+        start = time.monotonic()
         last_filler = 0.0  # timestamp of last filler
 
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             if self._skip.is_set():
                 return False
             if self._poll_services_once():
@@ -600,15 +600,15 @@ class BootOrchestrator:
                 return True
 
             svc_prog = self._services_progress()
-            elapsed_frac = min(1.0, (time.time() - start) / max(1.0, BOOT_SERVICE_TIMEOUT_S))
+            elapsed_frac = min(1.0, (time.monotonic() - start) / max(1.0, BOOT_SERVICE_TIMEOUT_S))
             time_prog = 0.7 + 0.29 * elapsed_frac
             prog = max(svc_prog, time_prog)
             self._set_phase(Phase.WAITING_SERVICES, prog, "Loading AI models")
 
             # Play a conversational filler every ~30s during the wait
-            if time.time() - last_filler > 28.0 and self._can_ask_filler():
+            if time.monotonic() - last_filler > 28.0 and self._can_ask_filler():
                 self._play_filler_during_pause(12.0)
-                last_filler = time.time()
+                last_filler = time.monotonic()
             else:
                 time.sleep(2.0)
 
@@ -712,7 +712,7 @@ class BootOrchestrator:
         pre-synthesize welcome, emit boot.complete.  The mic is released
         in a finally block so it can never leak.
         """
-        self._start_time = time.time()
+        self._start_time = time.monotonic()
         print("[boot] Orchestrator started")
         memlog.delta("boot orchestrator started")
 
@@ -846,8 +846,8 @@ class BootOrchestrator:
                 from boot.conversation_engine import EnrollmentConversation
                 from llm.engine import llm_engine as _llm_for_welcome
 
-                _wait_deadline = time.time() + 8.0
-                while time.time() < _wait_deadline and not _llm_for_welcome.loaded:
+                _wait_deadline = time.monotonic() + 8.0
+                while time.monotonic() < _wait_deadline and not _llm_for_welcome.loaded:
                     time.sleep(0.2)
                 if _llm_for_welcome.loaded:
                     print("[boot] LLM ready — post-boot greeting will be LLM-generated")
@@ -1208,8 +1208,8 @@ class BootOrchestrator:
         _enrolled_count = 0
         _max_wait = 3600  # listen up to 1 hour total
 
-        _start = time.time()
-        while time.time() - _start < _max_wait and not self._skip.is_set():
+        _start = time.monotonic()
+        while time.monotonic() - _start < _max_wait and not self._skip.is_set():
             # Listen for any voice
             if _enrolled_count == 0:
                 print("[boot] Waiting for someone to speak...")

@@ -95,7 +95,7 @@ class WhisperEngine:
                 self._window_s = ENCODER_WINDOW_S
             print(f"[whisper_engine] Loading {MODEL_NAME} ({COMPUTE_TYPE}, "
                   f"the encoder is given {self._window_s} s)...")
-            t0 = time.time()
+            t0 = time.monotonic()
             self._model = WhisperModel(
                 MODEL_NAME,
                 device=DEVICE,
@@ -103,7 +103,7 @@ class WhisperEngine:
                 download_root=hf_cache,
             )
             self._loaded = True
-            print(f"[whisper_engine] Model loaded in {time.time()-t0:.1f}s")
+            print(f"[whisper_engine] Model loaded in {time.monotonic()-t0:.1f}s")
             return True
         except Exception as e:
             print(f"[whisper_engine] Failed to load: {e}")
@@ -125,7 +125,7 @@ class WhisperEngine:
             print("[whisper_engine] Model not loaded!")
             return "", -1.0, 1.0
 
-        t0 = time.time()
+        t0 = time.monotonic()
 
         with gpu_lock:
             try:
@@ -159,7 +159,7 @@ class WhisperEngine:
             else 1.0
         )
         dur = len(audio) / sr
-        elapsed = time.time() - t0
+        elapsed = time.monotonic() - t0
         print(
             f"[whisper_engine] '{text}' ({elapsed:.2f}s, {dur:.1f}s audio, "
             f"conf={avg_log_prob:.2f}, nsp={no_speech_prob:.2f})"

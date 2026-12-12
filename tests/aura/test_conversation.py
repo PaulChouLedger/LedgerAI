@@ -258,7 +258,7 @@ def test_an_empty_transcript_does_nothing(app):
 
 def test_talking_keeps_the_window_without_the_wake_word_open(app, monkeypatch):
     """Only once something has opened it (the household service, when switched on)."""
-    now = app.module.time.time()
+    now = app.module.time.monotonic()
     app.hears("Hello.")
     assert app.state.conversation_mode_until < now, "a question does not open the window by itself"
     app.state.conversation_mode_until = now + 5

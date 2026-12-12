@@ -298,9 +298,9 @@ class LLMEngine:
         """Load the search in the user's documents: the embedding model, on
         the CPU. Part of load()."""
         if self._search is None:
-            t0 = time.time()
+            t0 = time.monotonic()
             self._search = Search(DATA_DIR)
-            print(f"[llm_engine] Document search loaded in {time.time()-t0:.1f}s")
+            print(f"[llm_engine] Document search loaded in {time.monotonic()-t0:.1f}s")
 
     def find(self, question: str, earlier: list[str]) -> list[Found]:
         """The passages of the user's documents the model is given for
@@ -346,7 +346,7 @@ class LLMEngine:
             self.load_search()
             model_path = str(MODELS_DIR / chosen_model_file())
             print(f"[llm_engine] Loading {model_path}...")
-            t0 = time.time()
+            t0 = time.monotonic()
             self._llm = llama_cpp.Llama(
                 model_path=model_path,
                 n_ctx=N_CTX,
@@ -364,7 +364,7 @@ class LLMEngine:
             with gpu_lock:
                 self._llm.create_chat_completion(messages=_build_messages("", [], "Hello."), max_tokens=1)
             self._loaded = True
-            print(f"[llm_engine] Model loaded in {time.time()-t0:.1f}s")
+            print(f"[llm_engine] Model loaded in {time.monotonic()-t0:.1f}s")
             return True
         except Exception as e:
             print(f"[llm_engine] Failed to load: {e}")

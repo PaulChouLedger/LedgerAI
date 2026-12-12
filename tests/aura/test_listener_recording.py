@@ -114,7 +114,12 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
 
     class Clock:
         now = 1_000_000.0
-        time = staticmethod(lambda: Clock.now)
+        monotonic = staticmethod(lambda: Clock.now)
+
+        @staticmethod
+        def time():
+            # The network sets that clock, by minutes after a power cut, at any moment.
+            raise AssertionError("the listener measured a wait with the clock that can be set while it waits")
 
         @staticmethod
         def sleep(seconds):

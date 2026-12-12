@@ -64,8 +64,8 @@ class Conversation:
 
         # Reset conversation mode timer (keep wake-word bypass active
         # while a conversation is flowing)
-        if time.time() < state.conversation_mode_until:
-            state.conversation_mode_until = time.time() + HOUSEHOLD_CONVERSATION_MODE_S
+        if time.monotonic() < state.conversation_mode_until:
+            state.conversation_mode_until = time.monotonic() + HOUSEHOLD_CONVERSATION_MODE_S
 
         # Asleep, anything said to her wakes her, and nothing else comes of it.
         if self._asleep:

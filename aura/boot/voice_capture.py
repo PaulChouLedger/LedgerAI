@@ -64,8 +64,8 @@ class BootMic:
         Returns True if found, False on timeout.
         """
         from speech.listener import _find_alsa_card
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             alsa_dev = _find_alsa_card("Array", max_retries=1)
             if alsa_dev is not None:
                 self._alsa_device = alsa_dev
@@ -135,9 +135,9 @@ class BootMic:
         if not self._open_stream():
             return
         frame_size = int(SAMPLE_RATE * 0.032)
-        deadline = time.time() + duration_s
+        deadline = time.monotonic() + duration_s
         frames_drained = 0
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             try:
                 self._stream.read(frame_size)
                 frames_drained += 1
@@ -182,9 +182,9 @@ class BootMic:
         # Phase 1: wait for speech onset
         print(f"[boot_mic] Listening for speech (timeout={wait_timeout:.1f}s, "
               f"vad_thresh={vad_start_thresh}, echo_ratio_min={echo_ratio_min})...")
-        deadline = time.time() + wait_timeout
+        deadline = time.monotonic() + wait_timeout
         frame_count = 0
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             try:
                 data, _ = self._stream.read(frame_size)
             except Exception:
@@ -231,7 +231,7 @@ class BootMic:
 
         # Phase 2: record until silence or max_duration
         buffer = []
-        rec_deadline = time.time() + max_duration
+        rec_deadline = time.monotonic() + max_duration
         silence_start: Optional[float] = None
 
         # Include the triggering frame
@@ -241,7 +241,7 @@ class BootMic:
             mono_full = data.astype(np.float32) / 32768.0
         buffer.append(mono_full)
 
-        while time.time() < rec_deadline:
+        while time.monotonic() < rec_deadline:
             try:
                 data2, _ = self._stream.read(frame_size)
             except Exception:
@@ -259,8 +259,8 @@ class BootMic:
 
             if prob2 < vad_silence_thresh:
                 if silence_start is None:
-                    silence_start = time.time()
-                elif (time.time() - silence_start) >= silence_timeout:
+                    silence_start = time.monotonic()
+                elif (time.monotonic() - silence_start) >= silence_timeout:
                     break
             else:
                 silence_start = None

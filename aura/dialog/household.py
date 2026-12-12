@@ -102,8 +102,8 @@ class HouseholdEngagement:
             return
 
         # Reset conversation mode timer on each transcript
-        if time.time() < state.conversation_mode_until:
-            state.conversation_mode_until = time.time() + HOUSEHOLD_CONVERSATION_MODE_S
+        if time.monotonic() < state.conversation_mode_until:
+            state.conversation_mode_until = time.monotonic() + HOUSEHOLD_CONVERSATION_MODE_S
 
         # Enrollment flow: capture the name response
         if self._enrolling and self._enrollment_audio is not None:
@@ -213,7 +213,7 @@ class HouseholdEngagement:
                 print(f"[household] Greeting {name}: \"{greeting}\"")
                 self._speaker.enqueue(greeting)
                 self._last_greeting_ts[user_id] = time.time()
-                state.conversation_mode_until = time.time() + HOUSEHOLD_CONVERSATION_MODE_S
+                state.conversation_mode_until = time.monotonic() + HOUSEHOLD_CONVERSATION_MODE_S
                 return
         except Exception as e:
             print(f"[household] LLM greeting error: {e}")
@@ -223,7 +223,7 @@ class HouseholdEngagement:
         print(f"[household] Greeting {name} (fallback): \"{fallback}\"")
         self._speaker.enqueue(fallback)
         self._last_greeting_ts[user_id] = time.time()
-        state.conversation_mode_until = time.time() + HOUSEHOLD_CONVERSATION_MODE_S
+        state.conversation_mode_until = time.monotonic() + HOUSEHOLD_CONVERSATION_MODE_S
 
     # ------------------------------------------------------------------
     # Unknown visitor enrollment
@@ -245,7 +245,7 @@ class HouseholdEngagement:
         self._speaker.enqueue(
             "Hey there, I don't think we've met. I'm Aura. What's your name?"
         )
-        state.conversation_mode_until = time.time() + HOUSEHOLD_CONVERSATION_MODE_S
+        state.conversation_mode_until = time.monotonic() + HOUSEHOLD_CONVERSATION_MODE_S
 
     def _complete_enrollment(self, transcript: str, audio: np.ndarray) -> None:
         """Extract name from transcript, enroll voice, create profile."""
@@ -275,7 +275,7 @@ class HouseholdEngagement:
 
         print(f"[household] Enrolled new user: {name} ({user_id})")
         self._speaker.enqueue(f"Nice to meet you, {name}. I'll remember your voice.")
-        state.conversation_mode_until = time.time() + HOUSEHOLD_CONVERSATION_MODE_S
+        state.conversation_mode_until = time.monotonic() + HOUSEHOLD_CONVERSATION_MODE_S
 
     def _extract_name(self, transcript: str) -> Optional[str]:
         """Use LLM to extract a person's name from their response."""

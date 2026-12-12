@@ -378,7 +378,7 @@ class Listener:
     def _on_tts_start(self, **_kw):
         print("[listener] tts.started → echo gate ON")
         self._playing = True
-        self._tts_started = time.time()
+        self._tts_started = time.monotonic()
 
     def _on_tts_end(self, **_kw):
         print(f"[listener] tts.finished → holdoff {ECHO_HOLDOFF_S}s")
@@ -397,7 +397,7 @@ class Listener:
     def _arm_report(self, **_kw) -> None:
         """The report page is open: the next thing said is the report."""
         self._report += 1
-        self._report_until = time.time() + REPORT_S
+        self._report_until = time.monotonic() + REPORT_S
         print("[listener] Report — listening without the wake phrase")
 
     def _cancel_report(self, **_kw) -> None:
@@ -481,11 +481,11 @@ class Listener:
         recent = collections.deque(maxlen=PRE_ROLL_FRAMES)
         speech_frames = 0                  # frames in a row the speech detector called speech
         unreadable = False
-        heartbeat = time.time()
+        heartbeat = time.monotonic()
 
         while not self._stop.is_set():
-            if time.time() - heartbeat >= 30.0:
-                heartbeat = time.time()
+            if time.monotonic() - heartbeat >= 30.0:
+                heartbeat = time.monotonic()
                 print(f"[listener] heartbeat (playing={self._playing}, "
                       f"state.playing={state.playing}, muted={self._muted})")
 
@@ -516,7 +516,7 @@ class Listener:
             # A report needs no wake phrase. The window is the one set when
             # the page opened; it is not pushed on every frame. Closing the
             # page drops it at once: the time it had left is not kept.
-            if self._report and time.time() < self._report_until:
+            if self._report and time.monotonic() < self._report_until:
                 report_window = True
                 if not listening:
                     listening = True
@@ -536,7 +536,7 @@ class Listener:
 
             # Waiting for the wake phrase: only the wake word hears the frame.
             if wake_enabled and not listening:
-                if time.time() < state.conversation_mode_until:
+                if time.monotonic() < state.conversation_mode_until:
                     # Aura asked something; the answer needs no wake phrase.
                     listening = True
                     vad.reset_states()
@@ -544,7 +544,7 @@ class Listener:
                     print("[listener] Conversation mode — wake word bypassed")
                 elif wake_word.heard(mono):
                     listening = True
-                    window_ends = time.time() + WAKE_WINDOW_S
+                    window_ends = time.monotonic() + WAKE_WINDOW_S
                     vad.reset_states()
                     bus.emit("listener.state", state="listening")
                 else:
@@ -555,7 +555,7 @@ class Listener:
 
             # Nothing was said in the time allowed (after the wake phrase, or
             # after a question from Aura): back to the wake phrase.
-            if wake_enabled and time.time() >= max(window_ends, state.conversation_mode_until):
+            if wake_enabled and time.monotonic() >= max(window_ends, state.conversation_mode_until):
                 listening = False
                 window_ends = 0.0
                 speech_frames = 0
@@ -611,7 +611,7 @@ class Listener:
             if report_window and not self._report:
                 report_window = False
                 window_ends = 0.0
-            still_asked = wake_enabled and time.time() < window_ends
+            still_asked = wake_enabled and time.monotonic() < window_ends
             bus.emit("listener.state", state="listening" if still_asked else "waiting")
             listening = still_asked or not wake_enabled
 
@@ -623,7 +623,7 @@ class Listener:
         if not BARGEIN_ENABLED:
             return
         # The microphone needs a moment to start cancelling
-        if time.time() - self._tts_started < BARGEIN_AEC_WARMUP:
+        if time.monotonic() - self._tts_started < BARGEIN_AEC_WARMUP:
             self._bargein_frames = 0
             return
 
@@ -643,8 +643,8 @@ class Listener:
             self._bargein_frames = 0
             time.sleep(0.15)                # for the speaker to stop
             vad.reset_states()
-        elif time.time() - self._echo_gate_logged > 2.0:
-            self._echo_gate_logged = time.time()
+        elif time.monotonic() - self._echo_gate_logged > 2.0:
+            self._echo_gate_logged = time.monotonic()
             print(f"[listener] Echo gate (vad={speech:.2f}, rms0={level:.4f}, "
                   f"ratio={ratio:.2f}, cnt={self._bargein_frames})")
 
@@ -654,7 +654,7 @@ class Listener:
         microphone was muted meanwhile), how long the sound lasted, in
         seconds (from now to the start of the silence that ended it), and
         Whisper's work on the recording, if it was begun in that silence."""
-        started = time.time()
+        started = time.monotonic()
         silent_since: Optional[float] = None
         # Whisper's work on the frames so far, begun in the silence there is
         # now. False: there is nothing in them to give it. None: not looked at.
@@ -683,26 +683,26 @@ class Listener:
             frames.append(data)
 
             speech = float(vad(torch.from_numpy(_voice(data)), SAMPLE_RATE).detach())
-            if time.time() - started >= MAX_RECORD_S:
+            if time.monotonic() - started >= MAX_RECORD_S:
                 print(f"[listener] Recording hit {MAX_RECORD_S}s cap — stopping")
                 break
             if speech >= VAD_SILENCE_THRESH:
                 if begun:
                     # Not the end after all. Whisper cannot be stopped at its
                     # work; what it makes of the first part is not used.
-                    print(f"[listener] The speaker went on after {time.time() - silent_since:.1f} s of silence; "
+                    print(f"[listener] The speaker went on after {time.monotonic() - silent_since:.1f} s of silence; "
                           "what Whisper was begun on is dropped")
                     begun.cancel()
                 begun = None
                 silent_since = None
             elif silent_since is None:
-                silent_since = time.time()
-            elif time.time() - silent_since >= SILENCE_TIMEOUT:
+                silent_since = time.monotonic()
+            elif time.monotonic() - silent_since >= SILENCE_TIMEOUT:
                 break
-            elif begun is None and time.time() - silent_since >= WHISPER_BEGINS_AFTER_S:
+            elif begun is None and time.monotonic() - silent_since >= WHISPER_BEGINS_AFTER_S:
                 begun = self._begin_whisper(frames, silent_since - started)
 
-        ended = time.time()
+        ended = time.monotonic()
         spoke_s = (silent_since or ended) - started
         print(f"[listener] Recording ended: {ended - started:.1f}s, {len(frames)} frames")
         if begun and not frames:
