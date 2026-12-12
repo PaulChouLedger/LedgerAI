@@ -2,11 +2,12 @@
 // files control opens; the face gives it what it shows.
 //
 // Documents are sent from a browser on the same network (aura/device/upload.py), which somebody at this
-// screen has to let in. So the page opens on that (`view` "connect"): a QR code for a phone's camera, and
-// for a computer the address to type and six digits. Both are good only while they are shown here. When a
-// phone or a computer has been let in, the page says so and lists every document on the device (`view`
-// "documents") with what became of it: it can be asked about, it is still being read, or nothing could be
-// made of it and why. From there another can be let in, and every one that was let in forgotten.
+// screen has to let in. The page opens by asking which (`view` "connect", `way` ""): a phone, or a computer.
+// A phone is shown a QR code and the six digits. A computer is shown the address, which is the puck's name
+// and ".local", and the same digits. Both are good only while they are shown here. When a phone or a computer
+// has been let in, the page says so and lists every document on the device (`view` "documents") with what
+// became of it: it can be asked about, it is still being read, or nothing could be made of it and why. From
+// there another can be let in, and every one that was let in forgotten.
 import QtQuick
 import LiquidGlass
 import AuraKit
@@ -16,6 +17,7 @@ Item {
     width: 1080; height: 1080
     property Item backdrop                   // what its glass bends: the face's colour
     property string view: ""                 // "connect": what a phone or computer is let in with; "documents": the list
+    property string way: ""                  // of "connect": "" asks which, "phone", "computer"
     property string where: ""                // the address that is typed into a browser; "" on no network
     property var qr: []                      // the QR code, row by row, "1" a dark module; none when there is none
     property string code: ""                 // the six digits, as they are read out: "418 205"
@@ -25,7 +27,9 @@ Item {
     property var documents: []               // each its name, its state ("ready", "reading" or "refused") and what is said of it
     signal backTapped()
     signal connectTapped()                   // where the documents are listed: let another phone or computer in
-    signal documentsTapped()                 // where the QR code is: list the documents
+    signal phoneTapped()
+    signal computerTapped()
+    signal documentsTapped()                 // where a phone or a computer is let in: list the documents
     signal forgetTapped()                    // forget every phone and computer that was let in
     signal touched()                         // the list was moved: the page is in use
     readonly property bool connecting: view === "connect"
@@ -59,132 +63,214 @@ Item {
         return found
     }
 
-    // The face is round, with the ring of light 448 from its middle at its thickest: the title stands where
-    // the circle is wide enough for it. On the panel, higher up, its ends lay across the ring.
-    Type {
-        objectName: "title"
-        anchors.horizontalCenter: parent.horizontalCenter; y: 132
-        text: page.connecting ? "Send documents" : "Files"; size: Look.title; weight: Look.strong
+    // The six digits, each in a place of its own, as they are read out and typed: three and three.
+    component Digits: Row {
+        id: digits
+        property string code
+        readonly property string text: digits.code
+        spacing: 8
+        Repeater {
+            model: digits.code.split("")
+            Item {
+                required property string modelData
+                readonly property bool gap: modelData === " "
+                width: gap ? 14 : 52; height: 76
+                Rectangle {
+                    visible: !parent.gap
+                    anchors.fill: parent; radius: Look.small
+                    color: Look.field; border.width: 1; border.color: Look.rim
+                }
+                Type {
+                    anchors.centerIn: parent
+                    text: parent.modelData; size: Look.title; weight: Look.strong; font.features: ({ "tnum": 1 })
+                }
+            }
+        }
     }
 
-    // --- What a phone or a computer is let in with: the QR code for a phone on the left, and on the right
-    // what is typed on a computer, side by side across the middle of the face, where it is widest. Under
-    // them, small, what goes wrong most: another network, and the browser's warning.
+    // A phone or a computer, as a line, so the two are told apart before they are read.
+    component Mark: Item {
+        property bool phone: true
+        width: 64; height: 64
+        Item {
+            anchors.centerIn: parent
+            width: phone ? 30 : 56; height: phone ? 48 : 36
+            Rectangle {
+                anchors.fill: parent; radius: Look.small; color: "transparent"
+                border.width: 2; border.color: "white"
+            }
+            Rectangle {
+                visible: phone
+                anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: 5
+                width: 10; height: 2; radius: 1.5; color: "white"
+            }
+        }
+        Rectangle {
+            visible: !phone
+            anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom
+            width: 24; height: 2; radius: 1.5; color: "white"
+        }
+    }
+
+    component Choice: GlassSurface {
+        id: choice
+        property string label
+        property string hint
+        property bool phone: true
+        signal picked()
+        width: 300; height: 268; radius: Look.large
+        dark: true; backdropColor: "black"
+        Mark { anchors.horizontalCenter: parent.horizontalCenter; y: 28; phone: choice.phone }
+        Type {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 112
+            text: choice.label; size: Look.body; weight: Look.strong
+        }
+        Type {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 164
+            width: 240; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+            text: choice.hint; size: Look.note; color: Look.dim
+        }
+        TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: choice.picked() }
+    }
+
+    // The face is round, with the ring of light 448 from its middle at its thickest. The question is set
+    // where the circle is wide enough for two lines of it.
+    Type {
+        objectName: "title"
+        readonly property bool asking: page.connecting && page.way === "" && page.where !== ""
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: asking ? 168 : page.connecting ? 150 : 132
+        width: asking ? 440 : implicitWidth
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: asking ? Text.WordWrap : Text.NoWrap
+        text: !page.connecting ? "Files"
+            : page.way === "phone" ? "Phone"
+            : page.way === "computer" ? "Computer"
+            : page.where !== "" ? "How do you want to send files?" : ""
+        size: asking ? Look.body : page.connecting ? Look.note : Look.title
+        weight: page.connecting && page.way !== "" ? Look.plain : Look.strong
+        color: page.connecting && page.way !== "" ? Look.dim : Look.ink
+    }
+
+    // --- How a phone or a computer is let in. First which, then that one.
     Item {
         id: ways
         anchors.fill: parent
         visible: page.connecting
-        readonly property bool scanned: page.where !== "" && page.qr.length > 0
-        readonly property bool typed: page.where !== "" && page.code !== ""
+        readonly property bool onANetwork: page.where !== ""
         Type {
             objectName: "no network"
-            visible: page.where === ""
+            visible: !ways.onANetwork
             anchors.centerIn: parent
             text: "Join a network to send documents"; size: Look.body; color: Look.dim
         }
-        // Dark on white with a white margin, and not on glass: a camera needs the contrast.
-        Rectangle {
-            id: square
-            objectName: "qr"
-            visible: ways.scanned
-            x: 174; y: 272; width: 369; height: 369; radius: Look.medium
-            color: "white"
-            readonly property int modules: page.qr.length
-            // Whole pixels to a module, and four modules of margin at the least.
-            readonly property int module: modules > 0 ? Math.floor(width / (modules + 8)) : 0
-            Item {
-                anchors.centerIn: parent
-                width: square.modules * square.module; height: width
-                Repeater {
-                    model: page.qr
-                    Item {
-                        id: line
-                        required property int index
-                        required property string modelData
-                        y: index * square.module
-                        Repeater {
-                            model: page.runs(line.modelData)
-                            Rectangle {
-                                required property var modelData
-                                x: modelData.from * square.module; width: modelData.modules * square.module
-                                height: square.module; color: "black"
+        Item {
+            anchors.fill: parent
+            visible: ways.onANetwork && page.way === ""
+            Choice {
+                objectName: "phone"
+                x: 200; y: 360
+                backdrop: page.backdrop; phone: true; label: "Phone"; hint: "Scan a code"
+                onPicked: page.phoneTapped()
+            }
+            Choice {
+                objectName: "computer"
+                x: 580; y: 360
+                backdrop: page.backdrop; phone: false; label: "Computer"; hint: "Open an address"
+                onPicked: page.computerTapped()
+            }
+        }
+        // A phone. The code is dark on white, and not on glass: a camera needs the contrast. The digits
+        // are there too, to be typed when the camera does not take the phone in.
+        Item {
+            anchors.fill: parent
+            visible: page.way === "phone"
+            Rectangle {
+                id: square
+                objectName: "qr"
+                visible: page.qr.length > 0
+                anchors.horizontalCenter: parent.horizontalCenter; y: 196
+                width: 360; height: 360; radius: Look.medium
+                color: "white"
+                readonly property int modules: page.qr.length
+                readonly property int module: modules > 0 ? Math.floor(width / (modules + 8)) : 0
+                Item {
+                    anchors.centerIn: parent
+                    width: square.modules * square.module; height: width
+                    Repeater {
+                        model: page.qr
+                        Item {
+                            id: line
+                            required property int index
+                            required property string modelData
+                            y: index * square.module
+                            Repeater {
+                                model: page.runs(line.modelData)
+                                Rectangle {
+                                    required property var modelData
+                                    x: modelData.from * square.module; width: modelData.modules * square.module
+                                    height: square.module; color: "black"
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-        Type {
-            objectName: "phone"
-            visible: square.visible
-            anchors.horizontalCenter: square.horizontalCenter; y: 657
-            text: "Scan with a phone"; size: Look.note; color: Look.dim
-        }
-        // Beside the code; in the middle when the code has been used and this is all there is.
-        Column {
-            id: computer
-            visible: ways.typed
-            readonly property bool alone: !ways.scanned
-            x: alone ? 370 : 567; y: 346; width: 340; spacing: 8
             Type {
-                width: parent.width; horizontalAlignment: computer.alone ? Text.AlignHCenter : Text.AlignLeft
-                text: computer.alone ? "On a computer, open" : "Or on a computer, open"; size: Look.note; color: Look.dim
+                visible: square.visible
+                anchors.horizontalCenter: parent.horizontalCenter; y: 568
+                text: "Open the camera and scan"; size: Look.note; color: Look.dim
             }
-            // The address in full: a long one is set smaller, not cut.
+            Type {
+                visible: page.code !== ""
+                anchors.horizontalCenter: parent.horizontalCenter; y: square.visible ? 612 : 400
+                text: "Or type"; size: Look.note; color: Look.dim
+            }
+            Digits {
+                objectName: "code"
+                visible: page.code !== ""
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: square.visible ? 648 : 444
+                code: page.code
+            }
+        }
+        // A computer. Two things, in order: the address, then the digits.
+        Item {
+            anchors.fill: parent
+            visible: page.way === "computer"
+            Type {
+                anchors.horizontalCenter: parent.horizontalCenter; y: 250
+                text: "Open"; size: Look.note; color: Look.dim
+            }
             Type {
                 objectName: "where"
-                width: parent.width; height: 44; horizontalAlignment: computer.alone ? Text.AlignHCenter : Text.AlignLeft
-                verticalAlignment: Text.AlignVCenter
-                text: page.where; size: Look.body; weight: Look.strong; textFormat: Text.PlainText
-                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 24
+                anchors.horizontalCenter: parent.horizontalCenter; y: 292
+                width: 720; height: page.where.length > 16 ? 56 : 80
+                horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                text: page.where; weight: Look.plain; textFormat: Text.PlainText
+                size: page.where.length > 16 ? Look.body : Look.title
+                fontSizeMode: Text.HorizontalFit; minimumPixelSize: 28
             }
-            Item { width: 1; height: 8 }
             Type {
-                width: parent.width; horizontalAlignment: computer.alone ? Text.AlignHCenter : Text.AlignLeft
-                text: "and type"; size: Look.note; color: Look.dim
+                anchors.horizontalCenter: parent.horizontalCenter; y: 400
+                text: "Type"; size: Look.note; color: Look.dim
             }
-            // The six digits, each in a place of its own, as they are read out and typed: three and three.
-            Row {
-                id: digits
+            Digits {
                 objectName: "code"
-                readonly property string text: page.code
-                spacing: 6
-                Repeater {
-                    model: page.code.split("")
-                    Item {
-                        required property string modelData
-                        readonly property bool gap: modelData === " "
-                        width: gap ? 10 : 50; height: 72
-                        Rectangle {
-                            visible: !parent.gap
-                            anchors.fill: parent; radius: Look.small
-                            color: Look.field; border.width: 1; border.color: Look.rim
-                        }
-                        Type {
-                            anchors.centerIn: parent
-                            text: parent.modelData; size: Look.title; weight: Look.strong; font.features: ({ "tnum": 1 })
-                        }
-                    }
-                }
+                anchors.horizontalCenter: parent.horizontalCenter; y: 444
+                code: page.code
             }
-        }
-        Type {
-            objectName: "which network"
-            visible: page.where !== ""
-            anchors.horizontalCenter: parent.horizontalCenter; y: 724
-            width: Math.min(implicitWidth, 740); elide: Text.ElideRight
-            text: page.network !== "" ? "Phone or computer must be on the Wi-Fi  " + page.network
-                                      : "Phone or computer must be on this device's network"
-            size: Look.note; color: Look.dim; textFormat: Text.PlainText
-        }
-        Type {
-            objectName: "warning"
-            visible: page.where !== ""
-            anchors.horizontalCenter: parent.horizontalCenter; y: 762
-            text: "The browser warns the first time. Choose to go on"; size: Look.note; color: Look.dim
+            Type {
+                objectName: "which network"
+                anchors.horizontalCenter: parent.horizontalCenter; y: 548
+                width: Math.min(implicitWidth, 700); elide: Text.ElideRight
+                text: page.network !== "" ? "On " + page.network : "On this device's network"
+                size: Look.note; color: Look.dim; textFormat: Text.PlainText
+            }
         }
         GlassButton {
             objectName: "list"
+            visible: page.way === ""
             x: 556; y: 844
             backdrop: page.backdrop; icon: "file-text"; size: Look.control
             onTapped: page.documentsTapped()
@@ -288,7 +374,7 @@ Item {
     }
     GlassButton {
         objectName: "back"
-        x: 420; y: 844
+        x: page.connecting && page.way !== "" ? (1080 - Look.control) / 2 : 420; y: 844
         backdrop: page.backdrop; icon: "chevron-left"; size: Look.control
         onTapped: page.backTapped()
     }

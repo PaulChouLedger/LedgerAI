@@ -1045,11 +1045,20 @@ def start(listing: Callable[[], list], settings) -> None:
     for leftover in DATA_DIR.glob(TEMP_PREFIX + "*"):
         leftover.unlink()
     pairing = Pairing(SESSIONS_FILE)
-    server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR, tls_settings(CERT_FILE, KEY_FILE, own_name()),
+    called = getattr(settings, "puck_name", None) or ""
+    server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR,
+                          tls_settings(CERT_FILE, KEY_FILE, f"{called}.local" if called else own_name()),
                           listing, settings, pairing)
     threading.Thread(target=server.serve_forever, daemon=True, name="upload-https").start()
-    name = LocalName(own_address)
-    name.start()
-    tell_the_screen(listing, pairing, PORT, name.announced)
+    announcer = LocalName(own_address)
+    announcer.use(called)
+    announcer.start()
+
+    def named(name: str = "", **_said) -> None:
+        settings.puck_name = name or None
+        announcer.use(name or "")
+
+    bus.on("puck.named", named)
+    tell_the_screen(listing, pairing, PORT, announcer.announced)
     print(f"[upload] Listening on port {PORT} (HTTPS); the password is in {PASSWORD_FILE}")
     print(f"[upload] Certificate fingerprint (SHA-256): {certificate_fingerprint(CERT_FILE)}")

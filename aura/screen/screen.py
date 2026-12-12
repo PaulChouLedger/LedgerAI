@@ -79,7 +79,7 @@ class Screen(QObject):
     def __init__(self, side: int = 0, logs: bool = False):
         super().__init__()
         self._logs = logs
-        self._face = Face(volume=state.volume)
+        self._face = Face(volume=state.volume, puck=state.puck_name or "")
         self._shown: dict = {}
         self._counted_from = time.monotonic()
 
@@ -110,7 +110,11 @@ class Screen(QObject):
         self._root.forgetTapped.connect(lambda: self._turn(self._face.forget))
         self._root.switchTapped.connect(lambda on: self._turn(lambda: self._face.switch(on)))
         self._root.connectTapped.connect(lambda: self._turn(self._face.connect))
+        self._root.phoneTapped.connect(lambda: self._turn(self._face.by_phone))
+        self._root.computerTapped.connect(lambda: self._turn(self._face.by_computer))
         self._root.documentsTapped.connect(lambda: self._turn(self._face.list_documents))
+        self._root.nameTapped.connect(lambda: self._turn(self._face.name_the_puck))
+        self._root.puckNamed.connect(lambda name: self._turn(lambda: self._face.use_puck_name(name)))
         self._root.forgetDevicesTapped.connect(lambda: self._turn(self._face.forget_devices))
         self._root.touched.connect(self._face.touched)
 

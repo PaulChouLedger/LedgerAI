@@ -35,6 +35,7 @@ class _State:
         "boot_enrollment_done":            False,
         "color_scheme":                    None,       # None → use DEFAULT_COLOR_SCHEME
         "volume":                          None,       # None → TTS_VOLUME
+        "puck_name":                       None,       # the name in the address a computer types, "kitchen" of kitchen.local
     }
 
     def __init__(self) -> None:
@@ -150,6 +151,14 @@ class _State:
     @volume.setter
     def volume(self, level: int) -> None:
         self.set("volume", max(0, min(100, int(level))))
+
+    @property
+    def puck_name(self) -> Optional[str]:
+        return self.get("puck_name")
+
+    @puck_name.setter
+    def puck_name(self, name: Optional[str]) -> None:
+        self.set("puck_name", name if name else None)
 
     # ------------------------------------------------------------------
     # Color scheme

@@ -198,6 +198,20 @@ def test_looked_at_again_with_the_same_address_nothing_more_is_started(device):
     assert len(device.ran()) == 1 and name.announced() == name.name
 
 
+def test_a_name_set_for_the_puck_is_announced_in_place_of_the_one_from_its_number(device):
+    name = device.announced()
+    own = name.name
+    name.use("kitchen")
+    name.look()
+    assert name.name == "kitchen.local" and not runs(device.pids()[0]), "the old name is given up"
+    assert until(lambda: name.announced() == "kitchen.local")
+    assert device.ran()[-1] == "-a -R kitchen.local 10.0.0.2"
+    name.use("")
+    name.look()
+    assert name.name == own, "with the name taken away, the one from the module's number"
+    assert until(lambda: name.announced() == own)
+
+
 def test_on_another_network_the_name_is_announced_at_the_new_address_and_no_longer_at_the_old(device):
     name = device.announced()
     device.address = "192.168.1.20"

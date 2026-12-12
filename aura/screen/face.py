@@ -100,6 +100,9 @@ import time
 
 # A Telegram handle: a letter, then letters, digits and underscores, as Telegram spells one.
 HANDLE = re.compile(r"[A-Za-z][A-Za-z0-9_]{4,31}\Z")
+# The puck's name, as a computer types it before ".local": a letter, then letters, digits and
+# hyphens, two to twenty-four signs, and not ending in a hyphen. A space in what was typed is a hyphen.
+PUCK_NAME = re.compile(r"[a-z][a-z0-9-]{0,22}[a-z0-9]\Z")
 
 # How long the conversation stays on the face after Aura's last word, and
 # how long the user's words stay when nothing is said in answer (a voice
@@ -157,8 +160,9 @@ EVENTS = ("boot.service_up", "boot.complete",
 
 
 class Face:
-    def __init__(self, now=time.monotonic, volume: int = 0):
-        """`volume` is the level the loudspeaker is set to as the screen starts."""
+    def __init__(self, now=time.monotonic, volume: int = 0, puck: str = ""):
+        """`volume` is the level the loudspeaker is set to as the screen starts.
+        `puck` is the name set for it, the one in the address a computer types."""
         self._now = now
         self.mode = "boot"
         self.heard = ""
@@ -179,7 +183,11 @@ class Face:
         self.joining = ""
         self.refused = ""
         self.files = ""             # what the files page shows: "connect" or "documents"
+        self.way = ""               # of "connect": "" asks, "phone" or "computer"
         self.where = ""
+        self.puck = puck            # the name in "kitchen.local"; "" until one is set
+        self.naming = False         # the settings are asking for that name
+        self.name_why = ""          # why the one that was typed was not taken
         self.qr: list = []
         self.code = ""
         self.connected = ""
@@ -208,7 +216,8 @@ class Face:
                 "networks": self.networks, "network": next((n["name"] for n in self.networks if n["joined"]), ""),
                 "address": self.address, "radio": self.radio, "looking": self.looking,
                 "choosing": self.choosing, "about": self.about, "joining": self.joining, "refused": self.refused,
-                "files": self.files, "where": self.where, "qr": self.qr, "code": self.code,
+                "files": self.files, "way": self.way, "where": self.where, "qr": self.qr, "code": self.code,
+                "puck": self.puck, "naming": self.naming, "nameWhy": self.name_why,
                 "connected": self.connected, "paired": self.paired, "documents": self.documents,
                 "report": self.report, "words": self.words, "handle": self.handle,
                 "update": self.update[:8]}
@@ -274,7 +283,11 @@ class Face:
         networks to the settings; and from the settings to the face. From
         the keys a report is typed with it goes to the words as they were,
         or, if there are none yet, to listening for them."""
-        if self.page == "wifi" and (self.choosing or self.about):
+        if self.page == "settings" and self.naming:
+            self.naming, self.name_why = False, ""
+        elif self.page == "files" and self.way:
+            self.way = ""
+        elif self.page == "wifi" and (self.choosing or self.about):
             self.choosing = self.about = self.refused = ""
             self._look()
         elif self.page == "report" and self.report == "typing":
@@ -368,14 +381,58 @@ class Face:
             self.paired, self.connected = 0, ""
             self.touched()
 
+    def _typed(self, link: str, announced: str) -> str:
+        """The address a computer types. The puck's own name, once one is set;
+        otherwise the name it is announced under, or the numbers, with the port."""
+        if not link:
+            return ""
+        if self.puck:
+            return self.puck + ".local"
+        numbers = link.removeprefix("https://").removeprefix("http://")
+        if announced and ":" in numbers:
+            return announced + numbers[numbers.rfind(":"):]
+        return numbers
+
+    def by_phone(self) -> None:
+        """The user chose to send from a phone: the QR code, and the digits."""
+        if self.page == "files" and self.files == "connect" and self.where:
+            self.way = "phone"
+            self.touched()
+
+    def by_computer(self) -> None:
+        """The user chose to send from a computer: the address, and the digits."""
+        if self.page == "files" and self.files == "connect" and self.where:
+            self.way = "computer"
+            self.touched()
+
+    def name_the_puck(self) -> None:
+        """The user tapped the puck's name on the settings: the keys."""
+        if self.page == "settings" and not self.naming:
+            self.naming, self.name_why = True, ""
+            self.touched()
+
+    def use_puck_name(self, text: str) -> None:
+        """The user typed a name for the puck and tapped Done. A space is a hyphen."""
+        name = "-".join(text.lower().split())
+        if self.page != "settings" or not self.naming:
+            return
+        if not PUCK_NAME.fullmatch(name):
+            self.name_why = "Use letters, numbers and a hyphen"
+            return
+        self.puck, self.naming, self.name_why = name, False, ""
+        if self.where:
+            self.where = name + ".local"
+        self._asks.append(("puck.named", {"name": name}))
+        self.touched()
+
     def _let_in(self) -> None:
-        self.files, self.qr, self.code, self.connected = "connect", [], "", ""
+        self.files, self.way, self.qr, self.code, self.connected = "connect", "", [], "", ""
         self._asks.append(("files.opened", {}))
         self._look_at_the_files()
 
     def _list(self) -> None:
         """The documents, in place of what a phone is let in with, which is good no longer."""
-        self.files, self.qr, self.code = "documents", [], ""
+        self.files, self.way, self.qr, self.code = "documents", "", [], ""
         self._asks.append(("files.closed", {}))
 
     def _lets_in(self) -> bool:
@@ -437,7 +494,8 @@ class Face:
             self._asks.append(("report.cancel", {}))
         if self.files == "connect":
             self._asks.append(("files.closed", {}))
-        self.files, self.qr, self.code, self.connected = "", [], "", ""
+        self.files, self.way, self.qr, self.code, self.connected = "", "", [], "", ""
+        self.naming, self.name_why = False, ""
         self.report = self.words = self.handle = ""
         self.page = self.choosing = self.about = self.refused = ""
         self.looking = False
@@ -470,9 +528,9 @@ class Face:
                     self.open("wifi")
                     self._page_closes_at = float("inf")     # until it is touched
         elif event == "files.listed":
-            # What is typed on a computer: the device's name where it has one, with the address's port.
-            numbers, name = said.get("link", "").removeprefix("https://"), said.get("name", "")
-            self.where = name + numbers[numbers.rfind(":"):] if name and ":" in numbers else numbers
+            # What is typed on a computer. With a name set for the puck, that name
+            # ("kitchen.local"); otherwise the announced name, or the numbers, with the port.
+            self.where = self._typed(said.get("link", ""), said.get("name", ""))
             self.paired = int(said.get("paired", 0))
             self.documents = [as_the_page_says(document) for document in said["documents"]]
             if self.files == "connect":

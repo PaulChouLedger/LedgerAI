@@ -56,7 +56,11 @@ Item {
     property alias typed: wifi.typed         // what has been typed of a password; the page's own
     // For the files page (FilesPage.qml says what each is).
     property string files: ""
+    property string way: ""                  // of the files page, while connecting: "" asks, "phone" or "computer"
     property string where: ""
+    property string puck: ""                 // the name in the address a computer types, before ".local"
+    property bool naming: false              // the settings are asking for that name
+    property string nameWhy: ""              // why the one that was typed was not taken
     property var qr: []
     property string code: ""
     property string connected: ""
@@ -89,7 +93,11 @@ Item {
     signal forgetTapped()                    // the control that forgets the network the device is on
     signal switchTapped(bool on)             // the switch that turns the Wi-Fi off and on
     signal connectTapped()                   // on the files page: let another phone or computer in
+    signal phoneTapped()                     // send from a phone
+    signal computerTapped()                  // send from a computer
     signal documentsTapped()                 // list the documents instead
+    signal nameTapped()                      // on the settings: the puck's name
+    signal puckNamed(string name)            // the name that was typed
     signal forgetDevicesTapped()             // forget every phone and computer that was let in
     signal touched()                         // a page was touched in a way that is no tap: it stays open
     signal tapped()                          // anywhere on the face; asleep it wakes her, and while she shuts
@@ -304,8 +312,11 @@ Item {
     SettingsPage {
         visible: opacity > 0.01; opacity: face.page === "settings" ? face.paging : 0
         backdrop: backdrop; volume: face.volume; network: face.network; looking: face.looking; radio: face.radio
-        update: face.update
+        update: face.update; puck: face.puck; naming: face.naming; nameWhy: face.nameWhy
         onVolumeMoved: (level) => face.volumeMoved(level)
+        onNameTapped: face.nameTapped()
+        onPuckNamed: (name) => face.puckNamed(name)
+        onTouched: face.touched()
         onWifiTapped: face.wifiTapped()
         onReportTapped: face.reportTapped()
         onUpdateTapped: face.updateTapped()
@@ -338,9 +349,11 @@ Item {
     }
     FilesPage {
         visible: opacity > 0.01; opacity: face.page === "files" ? face.paging : 0
-        backdrop: backdrop; view: face.files; where: face.where; qr: face.qr; code: face.code
+        backdrop: backdrop; view: face.files; way: face.way; where: face.where; qr: face.qr; code: face.code
         connected: face.connected; paired: face.paired; network: face.network; documents: face.documents
         onConnectTapped: face.connectTapped()
+        onPhoneTapped: face.phoneTapped()
+        onComputerTapped: face.computerTapped()
         onDocumentsTapped: face.documentsTapped()
         onForgetTapped: face.forgetDevicesTapped()
         onBackTapped: face.backTapped()

@@ -121,7 +121,8 @@ def starting():
 
 
 NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking": False, "choosing": "", "about": "",
-           "joining": "", "refused": "", "files": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
+           "joining": "", "refused": "", "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
+           "puck": "", "naming": False, "nameWhy": "",
            "documents": [], "report": "", "words": "",
            "handle": "", "update": ""}
 AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": "",
@@ -963,6 +964,36 @@ def test_the_files_page_opens_on_what_a_phone_or_a_computer_is_let_in_with(told)
         "page": "files", "files": "connect", "where": "192.168.1.20:8080", "qr": QR, "code": "418 205", "connected": "",
         "paired": 0}, "the address as it is typed, and the digits as they are read out"
     assert "password" not in told.face.shows()
+
+
+def test_a_name_set_for_the_puck_is_the_address_a_computer_types(told):
+    """kitchen.local, with no port. The QR code keeps the numbers, which a phone's camera reads."""
+    told.face.puck = "kitchen"
+    told.opens("files").on("files.listed", **{**LETS_IN, "name": "aura-k7m2.local"})
+    assert files(told)["where"] == "kitchen.local"
+    told.face.by_phone()
+    assert told.face.way == "phone"
+    told.face.back()
+    assert told.face.way == "" and told.page == "files", "back from a phone returns to the question"
+    told.face.by_computer()
+    assert told.face.way == "computer"
+    told.face.back()
+    told.face.back()
+    assert told.page == "", "and from the question, back leaves the page"
+
+
+def test_a_name_for_the_puck_is_letters_numbers_and_hyphens(told):
+    told.opens("settings").face.asks()
+    told.face.name_the_puck()
+    assert told.face.naming is True
+    told.face.use_puck_name("Living Room")
+    assert told.face.puck == "living-room" and told.face.naming is False
+    assert told.face.asks() == [("puck.named", {"name": "living-room"})]
+    told.face.name_the_puck()
+    told.face.use_puck_name("1kitchen")
+    assert told.face.puck == "living-room" and told.face.name_why == "Use letters, numbers and a hyphen"
+    told.face.back()
+    assert told.face.naming is False and told.page == "settings", "back from the keys returns to the settings"
 
 
 def test_where_the_device_has_a_name_on_the_network_it_is_what_a_computer_is_given(told):

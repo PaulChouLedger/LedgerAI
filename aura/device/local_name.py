@@ -2,9 +2,11 @@
 device.local_name -- the name a computer's browser is given for the device.
 
 A phone is let in to the upload page by a QR code, which has the device's
-address in it as numbers. On a computer the address is typed, and a name is
-typed more easily than numbers: "aura-k7m2.local". The four signs after
-"aura-" are worked out from the serial number of the Jetson module
+address in it as numbers. On a computer the address is typed. The name in it
+is the one set for the puck ("kitchen.local"; the settings keep it, and
+`use` announces it). Until one is set, it is worked out from the serial
+number of the Jetson module so two pucks do not share a name: "aura-k7m2.local".
+The four signs after "aura-" come from that number
 (/proc/device-tree/serial-number, which any account may read), so they are
 the same after every start and differ from one device to the next. (The
 boards all call themselves "ubuntu", and the Orin Nano's avahi had been
@@ -118,6 +120,7 @@ class LocalName:
 
     def __init__(self, address: Callable[[], str], machine_id: Optional[Path] = None,
                  timer: Callable[[], float] = time.monotonic, serial: Optional[Path] = None) -> None:
+        self._machine_id, self._serial = machine_id, serial
         self.name = own_name(machine_id, serial)
         self._address = address
         self._timer = timer
@@ -140,6 +143,18 @@ class LocalName:
         else:
             atexit.register(self.stop)
             threading.Thread(target=self._keep, daemon=True, name="local-name").start()
+
+    def use(self, called: str) -> None:
+        """Announce `called`.local, the name set on the puck. With none, the
+        name is the one from the module's number, as before. The program is
+        started again with it, at the next look."""
+        name = f"{called}.local" if called else own_name(self._machine_id, self._serial)
+        with self._lock:
+            if name == self.name:
+                return
+            self.name = name
+            self._at = ""               # look() ends the program and starts it with the new name
+            self._holds = False
 
     def announced(self) -> str:
         """The name, while it holds on the network; "" otherwise."""

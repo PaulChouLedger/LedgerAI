@@ -159,7 +159,7 @@ def drawn(tmp_path, **shows):
 QUESTION, ANSWER = "Who is the plumber?", "The plumber is Dev Okafor, and you can reach him at 555 0177."
 HEARD = "She stopped halfway through the answer."      # what was said on the report page
 CONTROLS = {"files", "mute", "settings"}
-SETTINGS = {"volume", "wifi", "report", "shutdown", "back"}       # the glass of the settings page
+SETTINGS = {"name", "volume", "wifi", "report", "shutdown", "back"}       # the glass of the settings page
 WIFI = {"networks", "back"}                             # and of the Wi-Fi page; the keyboard has none
 # A list is given to look.py as JSON.
 NETWORKS = json.dumps([{"name": "Alder Home", "bars": 3, "locked": True, "joined": True},
@@ -195,6 +195,7 @@ STATES = {
     "the settings while she speaks": ({"page": "settings", "volume": 40, "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, SETTINGS),
     "the settings with the microphone muted": ({"page": "settings", "volume": 100, "muted": "true"}, SETTINGS),
     "the settings, an update is ready": ({"page": "settings", "volume": 75, "update": "c9ac689e"}, SETTINGS | {"update"}),
+    "the settings, naming the puck": ({"page": "settings", "naming": "true", "puck": "kitchen"}, {"back"}),
     # A report: the keys for the handle, then the words said or typed, then sent. (The words are given before
     # the state: the keys go on from the words there are when they come up.)
     "a report, the handle asked for": ({"page": "report", "report": "handle"}, {"back"}),
@@ -217,9 +218,15 @@ STATES = {
     "a password being typed": ({**ON_A_NETWORK, "choosing": "Number 9", "typed": "plum-tree"}, {"back"}),
     "the files page, with what a phone or a computer is let in with": (
         {"page": "files", "files": "connect", "where": "192.168.1.20:8080", "qr": QR, "code": "418 205", "network": "Alder Home"},
-        {"list", "back"}),
+        {"phone", "computer", "list", "back"}),
+    "the files page, from a phone": (
+        {"page": "files", "files": "connect", "way": "phone", "where": "kitchen.local", "qr": QR, "code": "418 205", "network": "Alder Home"},
+        {"back"}),
+    "the files page, from a computer": (
+        {"page": "files", "files": "connect", "way": "computer", "where": "kitchen.local", "code": "418 205", "network": "Alder Home"},
+        {"back"}),
     "the files page when the QR code has been used": (
-        {"page": "files", "files": "connect", "where": "192.168.1.20:8080", "code": "418 205"}, {"list", "back"}),
+        {"page": "files", "files": "connect", "way": "phone", "where": "kitchen.local", "code": "418 205"}, {"back"}),
     "the files page on no network": ({"page": "files", "files": "connect", "code": "418 205"}, {"list", "back"}),
     "the files page with a phone let in": (
         {"page": "files", "files": "documents", "where": "192.168.1.20:8080", "connected": "phone", "paired": 2, "documents": DOCUMENTS},
@@ -307,7 +314,7 @@ print(json.dumps({"ring": ring, "inside_the_ring": max(across(a, range(436, 446)
                   "under_the_name": count(300, 590, 780, 640, 300), "over_the_controls": count(300, 790, 780, 850, 300),
                   "left_of_a_number": count(290, 390, 350, 490, 700), "over_a_word": count(440, 262, 640, 352, 700),
                   "under_the_title": count(300, 262, 780, 322, 700),
-                  "along_the_volume": [light(x, 302) for x in range(240, 850, 10)],
+                  "along_the_volume": [light(x, 454) for x in range(240, 850, 10)],
                   "anywhere": count(0, 0, 1080, 1080, 0)}))
 '''
 
@@ -395,7 +402,7 @@ def test_when_no_second_is_left_the_face_says_goodbye_in_place_of_a_number(tmp_p
 def test_the_volume_is_light_from_its_left_end_as_far_as_the_level(tmp_path, level):
     """Looked at along a line near its top edge, clear of the icon and the figures, every ten pixels."""
     along = measured(tmp_path, page="settings", volume=level)["along_the_volume"]
-    reaches = 180 + 7.2 * level
+    reaches = 220 + 6.4 * level
     for x, light in zip(range(240, 850, 10), along):
         if abs(x - reaches) > 6:
             assert (light > 600) == (x < reaches), (x, light)
@@ -451,9 +458,9 @@ def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_pat
                                                  "documents": json.dumps([{"name": word, "state": "ready", "says": "Ready"}])},
                            "what is said of a document": {"page": "files", "files": "documents",
                                                           "documents": json.dumps([{"name": "x", "state": "refused", "says": word}])},
-                           "the address that is typed": {"page": "files", "files": "connect", "where": word, "code": "418 205"},
-                           "the network a phone must be on": {"page": "files", "files": "connect", "where": "192.168.1.20:8080",
-                                                              "network": word},
+                           "the address that is typed": {"page": "files", "files": "connect", "way": "computer", "where": word, "code": "418 205"},
+                           "the network a phone must be on": {"page": "files", "files": "connect", "way": "computer",
+                                                              "where": "192.168.1.20:8080", "network": word},
                            "the settings' row": {"page": "settings", "network": word}}[where])
         return kept(tmp_path, name)
     assert differ(picture("plain", "plum-tree"), picture("marked", "<span>plum-tree</span>")) > 60
@@ -724,21 +731,25 @@ def test_what_is_written_over_the_ring_is_reported_when_the_tool_is_told_where_t
 
 
 @needs_the_environment
-def test_what_lets_a_phone_or_a_computer_in_is_side_by_side_inside_the_ring(tmp_path):
-    """The QR code for a phone on the left and what a computer types on the right, across the middle of the
-    face where it is widest; with the code used up, what a computer types is in the middle."""
-    def picture(name, **shows):
+def test_sending_files_asks_which_and_then_shows_that_one(tmp_path):
+    """The question, then a phone (the code and the digits) or a computer (the address and the digits)."""
+    def picture(name, glass, **shows):
         found, _words = drawn(tmp_path, page="files", files="connect", **shows)
-        assert set(found) == {"list", "back"}
+        assert set(found) == glass, found
         return kept(tmp_path, name)
-    both = picture("both", where="aura-k7m2.local:8080", qr=QR, code="418 205", network="Alder Home")
-    typed = picture("typed", where="aura-k7m2.local:8080", code="418 205", network="Alder Home")
-    assert differ(both, typed) > 3000, "the QR code, and what is typed moved to the middle"
-    assert 20 < differ(both, picture("another code", where="aura-k7m2.local:8080", qr=QR, code="418 206", network="Alder Home")) < 400, "one digit"
-    assert differ(both, picture("the longest address", where="192.168.100.200:8080", qr=QR, code="418 205", network="Alder Home")) > 60
-    long_name = picture("a long name", where="aura-k7m2.local:8080", qr=QR, code="418 205",
+    choice = picture("choice", {"phone", "computer", "list", "back"},
+                     where="kitchen.local", qr=QR, code="418 205", network="Alder Home")
+    phone = picture("phone", {"back"}, way="phone", where="kitchen.local", qr=QR, code="418 205", network="Alder Home")
+    assert differ(choice, phone) > 3000, "the question gives way to the code"
+    assert 20 < differ(phone, picture("another code", {"back"}, way="phone", where="kitchen.local", qr=QR,
+                                      code="418 206", network="Alder Home")) < 800, "one digit, under the code"
+    computer = picture("computer", {"back"}, way="computer", where="kitchen.local", code="418 205", network="Alder Home")
+    assert differ(phone, computer) > 3000, "the address, in the code's place"
+    assert differ(computer, picture("another address", {"back"}, way="computer", where="hall.local",
+                                    code="418 205", network="Alder Home")) > 60
+    long_name = picture("a long name", {"back"}, way="computer", where="kitchen.local", code="418 205",
                         network="The Old Bakery Upstairs Flat Wireless Network Of Number Nine")
-    assert differ(both, long_name) > 60, "cut short, and still inside the ring (drawn() says)"
+    assert differ(computer, long_name) > 60, "cut short, and still inside the ring (drawn() says)"
 
 
 @needs_the_environment

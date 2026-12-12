@@ -183,7 +183,8 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "progress": 1.0, "status": "", "seconds": 0, "page": "", "volume": 75,
                                "networks": [], "network": "", "address": "", "radio": True, "looking": False,
                                "choosing": "", "about": "", "joining": "", "refused": "",
-                               "files": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
+                               "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
+                               "puck": "", "naming": False, "nameWhy": "",
                                "documents": [], "report": "", "words": "", "handle": "", "update": "",
                                "clock": result["clock"][0], "day": result["clock"][1]}
 
@@ -402,13 +403,13 @@ def step(steps):
 QTimer.singleShot(0, lambda: step(json.loads(sys.argv[2])))
 app.exec()
 '''
-# The rows are 720 wide from 180: the volume from 284 down, then the Wi-Fi, the report and "Shut down", 132 apart.
-THE_SETTINGS_CONTROL, BACK, SHUT_DOWN, BESIDE_THE_ROWS = (722, 830), (540, 830), (540, 740), (130, 600)
+# The rows are 640 wide from 220. The name is first, then the volume, whose middle is at 486.
+THE_SETTINGS_CONTROL, BACK, SHUT_DOWN, BESIDE_THE_ROWS = (722, 830), (540, 830), (540, 768), (130, 600)
 
 
 def on_the_volume(level):
-    '''Where on the face the volume's glass shows `level`: it is 720 wide, from 180.'''
-    return 180 + round(7.2 * level), 344
+    '''Where on the face the volume's glass shows `level`: it is 640 wide, from 220.'''
+    return 220 + round(6.4 * level), 486
 
 
 @pytest.fixture(scope="module")
@@ -420,8 +421,8 @@ def settings(tmp_path_factory):
         ["tap", *THE_SETTINGS_CONTROL], ["opened"],
         ["tap", *on_the_volume(40)], ["tapped at 40"],
         ["drag", on_the_volume(40), on_the_volume(80)], ["dragged to 80"],
-        ["drag", on_the_volume(80), (1010, 300)], ["dragged off its right end"],
-        ["drag", on_the_volume(98), (60, 344)], ["dragged off its left end"],
+        ["drag", on_the_volume(80), (1010, 486)], ["dragged off its right end"],
+        ["drag", on_the_volume(98), (60, 486)], ["dragged off its left end"],
         ["tap", *on_the_volume(23)], ["tapped between two steps"],
         ["the app says", "volume.changed", {"level": 55}], ["told by the app"],
         ["tap", *BESIDE_THE_ROWS], ["tapped beside the rows"],
@@ -479,14 +480,14 @@ def test_the_volume_goes_in_steps_of_five(settings):
 def test_the_volume_shows_a_level_the_app_set(settings):
     told = settings["told by the app"]
     assert (told["volume"], told["slider"], told["heard"]) == (55, 55, [])
-    assert told["figures"] == ["55%", "55%"] and round(told["light"]) == 396, "55 hundredths of its 720, in white on the dark part and dark on the light"
+    assert told["figures"] == ["55%", "55%"] and round(told["light"]) == 352, "55 hundredths of its 640, in white on the dark part and dark on the light"
 
 
 def test_the_volume_is_where_the_finger_put_it_before_the_app_has_answered(settings):
     """The app answers at once, a moment later. Here it never does, so that moment can be looked at."""
     waiting = settings["not answered"]
     assert waiting["heard"] == [["volume.set", 35]] and waiting["volume"] == 70, "the app has not said so"
-    assert waiting["slider"] == 35 and waiting["figures"] == ["35%", "35%"] and round(waiting["light"]) == 252
+    assert waiting["slider"] == 35 and waiting["figures"] == ["35%", "35%"] and round(waiting["light"]) == 224
 
 
 def test_a_tap_beside_the_rows_of_the_settings_does_nothing(settings):
@@ -691,11 +692,13 @@ def take(steps):
             **{name: face.property(name) for name in ("mode", "page", "network", "address", "radio", "choosing", "about", "joining",
                                                        "refused", "typed")},
             "switch": the("switch").property("on") if named("switch") else None, "its_address": words("its address"),
-            "files": face.property("files"), "where": words("where"), "code": words("code"), "connected": words("connected"),
+            "files": face.property("files"), "way": face.property("way"), "where": words("where"), "code": words("code"),
+            "connected": words("connected"), "puck": face.property("puck"),
             "which_network": words("which network"), "no_network": words("no network"), "none": words("none"),
             "qr": [the("qr").property("modules"), the("qr").property("module")] if named("qr") else None,
             "the_code_is_the_apps": words("code") == (pairing.shown()["code"][:3] + " " + pairing.shown()["code"][3:]),
-            "paired": pairing.shown()["paired"], "on_the_page": [name for name in ("list", "connect", "forget", "back") if name in named(name)],
+            "paired": pairing.shown()["paired"],
+            "on_the_page": [name for name in ("list", "connect", "forget", "back", "phone", "computer", "name") if name in named(name)],
             "documents": [[row.objectName()[9:], *(item.property("text" if item.objectName() == "says" else "name")
                                                    for name in ("says", "mark") for item in on_the_face(row) if item.objectName() == name)]
                           for row in sorted((item for item in on_the_face() if item.objectName().startswith("document ")),
@@ -709,7 +712,9 @@ def take(steps):
             "dimmed": sorted(row.objectName()[8:] for row in on_the_face()
                              if row.objectName().startswith("network ") and row.property("opacity") < 1),
             "capitals_key": bool(named("key capital")),
-            "standing": words("standing"), "asked": words("asked"), "password": words("password"), "detail": words("detail"),
+            "standing": words("standing"), "asked": words("asked"), "password": words("password"),
+            "detail": next((item.findChild(QObject, "detail").property("text") for item in on_the_face()
+                            if item.objectName() == "wifi"), words("detail")),
             "keys": sorted(key[4:] for key in named("key ") if len(key) == 5),
             "reach": [reach("key ", 16), reach("field", 36), reach("networks", 60), reach("back", 52), reach("forget", 32), reach("documents", 60),
                       reach("qr", 28), reach("connect", 52), reach("which network", 0), reach("warning", 0),
@@ -789,17 +794,22 @@ def wifi(tmp_path_factory):
                                            {"name": "holiday_photos.pdf", "error": "there is no text in it"},
                                            {"name": "jury_summons.pdf"}]],
         ["tap", "files"], ["the files"],
+        ["tap", "phone"], ["by phone"],
+        ["tap", "back"], ["tap", "computer"], ["by computer"],
+        ["tap", "back"],
         ["a phone scans the code"], ["wait", 2500], ["a phone was let in"],
         ["the files are", "192.168.1.20", [{"name": "car_insurance.pdf", "passages": 7},
                                            {"name": "holiday_photos.pdf", "error": "there is no text in it"},
                                            {"name": "jury_summons.pdf", "passages": 5}, {"name": "notes.txt"}]],
         ["wait", 2500], ["the files, later"],
-        ["tap", "connect"], ["another to be let in"],
-        ["tap", "list"], ["the documents instead"],
+        ["tap", "connect"], ["tap", "phone"], ["another to be let in"],
+        ["tap", "back"], ["tap", "list"], ["the documents instead"],
         ["tap", "forget"], ["every one forgotten"],
         ["the files are", "", []], ["wait", 2500], ["no network and no documents"],
         ["tap", "connect"], ["no network to be let in on"],
         ["tap", "back"], ["back from the files"],
+        ["tap", "settings"], ["tap", "name"], ["naming the puck"],
+        ["type", "Kitchen"], ["tap", "key enter"], ["the puck is named"],
     ])
     assert ran.returncode == 0, ran.stdout + ran.stderr
     return json.loads(ran.stdout.splitlines()[-1])
@@ -1018,15 +1028,20 @@ def test_while_the_list_is_shown_it_is_brought_up_to_date(wifi):
 
 def test_the_files_control_opens_the_files_page_on_what_a_phone_or_a_computer_is_let_in_with(wifi):
     files = wifi["the files"]
-    assert (files["page"], files["files"]) == ("files", "connect")
+    assert (files["page"], files["files"], files["way"]) == ("files", "connect", "")
     assert files["heard"] == [["wifi.look"], ["files.opened"], ["files.look"], ["wifi.look"]], "the first is the settings', on the way back"
-    assert files["qr"] == [33, 9], "the QR code of an address: 33 modules a side, nine of the face's pixels each, with four of margin"
-    assert files["where"] == "192.168.1.20:8080"
-    assert files["the_code_is_the_apps"] and re.fullmatch(r"\d{3} \d{3}", files["code"])
-    assert files["which_network"] == "Phone or computer must be on this device's network", "the Wi-Fi was forgotten: it is on the cable alone"
-    assert files["on_the_page"] == ["list", "back"] and files["documents"] == []
-    assert max(files["reach"][3], files["reach"][6], *files["reach"][8:]) < 448, "inside the ring, the title too"
-    assert files["reach"][10] > 380, "which is measured: it is near the top, where the circle is narrow"
+    assert files["on_the_page"] == ["list", "back", "phone", "computer"] and files["documents"] == []
+    assert files["qr"] is None and files["code"] is None, "the question shows neither yet"
+    phone = wifi["by phone"]
+    assert phone["way"] == "phone"
+    assert phone["qr"] == [33, 8], "the QR code of an address: 33 modules a side, eight of the face's pixels each, with four of margin"
+    assert phone["the_code_is_the_apps"] and re.fullmatch(r"\d{3} \d{3}", phone["code"]), "and the digits, under it"
+    computer = wifi["by computer"]
+    assert computer["way"] == "computer" and computer["where"] == "192.168.1.20:8080"
+    assert computer["which_network"] == "On this device's network", "the Wi-Fi was forgotten: it is on the cable alone"
+    assert computer["the_code_is_the_apps"]
+    assert max(files["reach"][3], phone["reach"][6], *computer["reach"][8:]) < 448, "inside the ring"
+    assert files["reach"][10] > 300, "the question is up, where the circle is narrower"
 
 
 def test_when_a_phone_is_let_in_the_page_says_so_and_lists_the_documents(wifi):
@@ -1053,7 +1068,7 @@ def test_another_phone_or_computer_is_let_in_from_the_list_with_a_new_code(wifi)
     again = wifi["another to be let in"]
     assert (again["files"], again["connected"]) == ("connect", None)
     assert again["heard"][:2] == [["files.opened"], ["files.look"]]
-    assert again["qr"] == [33, 9] and again["the_code_is_the_apps"]
+    assert again["qr"] == [33, 8] and again["the_code_is_the_apps"] and again["way"] == "phone"
     assert again["code"] != wifi["the files"]["code"]
 
 
@@ -1066,7 +1081,7 @@ def test_the_documents_are_listed_at_a_tap_and_the_code_is_then_good_no_longer(w
 
 def test_every_phone_and_computer_is_forgotten_at_a_tap(wifi):
     forgotten = wifi["every one forgotten"]
-    assert forgotten["heard"][0] == ["files.forget"] and forgotten["paired"] == 0
+    assert ["files.forget"] in forgotten["heard"] and forgotten["paired"] == 0
     assert forgotten["connected"] == "No phone or computer is connected"
     assert forgotten["on_the_page"] == ["list", "connect", "back"], "there is none left to forget"
 
@@ -1081,6 +1096,12 @@ def test_on_no_network_the_files_page_says_to_join_one_and_with_no_documents_tha
 
 def test_back_closes_the_files_page_and_what_it_showed_lets_nothing_in(wifi):
     assert wifi["back from the files"]["page"] == "" and wifi["back from the files"]["heard"] == [["files.closed"]]
+
+
+def test_a_name_typed_in_the_settings_is_the_pucks(wifi):
+    naming, named = wifi["naming the puck"], wifi["the puck is named"]
+    assert naming["page"] == "settings" and naming["asked"] == "Letters, numbers and a hyphen"
+    assert named["page"] == "settings" and named["puck"] == "kitchen"
 
 
 REPORT = r'''
@@ -1273,7 +1294,7 @@ def test_no_glass_of_the_report_page_bends_what_is_not_under_it_however_the_page
     Column they stood in, they bent the backdrop 360 to their right."""
     for step, shown in report.items():
         assert shown["bent"] == [], step
-    assert {"send", "again", "type", "back"} == {piece for shown in report.values() for piece in shown["glass"]} - {"volume", "wifi", "report", "shutdown"}
+    assert {"send", "again", "type", "back"} == {piece for shown in report.values() for piece in shown["glass"]} - {"name", "volume", "wifi", "report", "shutdown"}
 
 
 def test_what_was_heard_is_put_right_with_the_keys(report):

@@ -868,6 +868,9 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
         def __init__(self, address):
             self.address = address
 
+        def use(self, called):
+            self.called = called
+
         def start(self):
             self.started.append(self)
 
