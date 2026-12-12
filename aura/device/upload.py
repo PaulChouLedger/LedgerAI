@@ -1,7 +1,7 @@
 """
 device.upload -- the page for sending documents to the puck.
 
-A browser on the same network opens http://<puck>:8080 and drops files. It
+A browser on the same network opens https://<puck>:8080 and drops files. It
 has to be let in first, by somebody at the device: the screen's files page
 shows a QR code for a phone's camera and six digits for a computer, and a
 browser that was let in stays so while it is used once in 30 days
@@ -56,15 +56,28 @@ come from the page itself: a browser says where each such request comes
 from (Origin), and one from another site's page is refused, since that
 browser would send this device's cookie with it.
 
-There is no certificate. Who is let in is the code shown on the device
-(the QR code, or the six digits), or the password for a script. What is
-sent is not encrypted on the network. Standard library. Runs in a daemon
-thread.
+The page is HTTPS only, so the files and whatever lets a browser in are
+encrypted on the network. A request without TLS, as a browser sends when the
+address is typed without "https://", is answered with the same address with
+https and nothing else. The certificate also belongs to
+the device: it is made the first time the app starts (data/upload_cert.pem,
+with its key in data/upload_key.pem, readable by the app's account only).
+One that is there is used as it is, whatever names it has. No authority
+signed it, so a browser warns on the first visit. To be sure the browser
+reached this device and not another one, compare the SHA-256 fingerprint
+the browser shows for the certificate with the one in the log:
+
+    ops/logs.sh unit aura4.service 200 | grep fingerprint
+
+Who is let in is the code shown on the device (the QR code, or the six
+digits), or the password for a script. Standard library, and the openssl
+program to make the certificate. Runs in a daemon thread.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import hmac
 import html
 import json
@@ -73,6 +86,8 @@ import re
 import secrets
 import socket
 import socketserver
+import ssl
+import subprocess
 import sys
 import tempfile
 import threading
@@ -85,13 +100,16 @@ from urllib.parse import parse_qs, quote, urlsplit
 from core.bus import bus
 from core.config import DATA_DIR
 from device import qr
-from device.local_name import LocalName
+from device.local_name import LocalName, own_name
 from device.pairing import TOKEN_LASTS_S, Pairing
 
 PORT = 8080
 INPUT_DIR = DATA_DIR / "input"
 PASSWORD_FILE = DATA_DIR / "upload_password.txt"
+CERT_FILE = DATA_DIR / "upload_cert.pem"
+KEY_FILE = DATA_DIR / "upload_key.pem"
 SESSIONS_FILE = DATA_DIR / "upload_sessions.json"   # the phones and computers that were let in (device/pairing.py)
+CERT_DAYS = 3650                # how long a new certificate is valid
 
 # The file types the ingest reads (FILE_TYPES in rag/documents.py; a test keeps the two in step).
 # The page shows this list and the size limit below.
@@ -106,6 +124,11 @@ REQUEST_TIMEOUT_S = 60          # a stalled connection is dropped after this
 COOKIE = "aura"                 # what a browser that was let in keeps its token in
 KEY_PATH = "/p/"                # the address in the QR code is this and the key
 MAX_CODE_BYTES = 256            # the most that is read of a request that gives the code
+PLAIN_HEAD_BYTES = 8192         # the most that is read of a request that came without TLS
+# What may stand in a request's Host line and in the address it asks for,
+# for either to be said back in a "Location".
+HOST_GIVEN = re.compile(r"[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?")
+PATH_GIVEN = re.compile(r"/[!-~]{0,1024}")
 COPY_CHUNK_BYTES = 1024 * 1024
 
 # A generated password: four groups of four, without the look-alikes l/1, o/0, i.
@@ -540,6 +563,45 @@ def load_or_create_password(path: Path) -> str:
     return password
 
 
+def _openssl(*arguments: str) -> None:
+    done = subprocess.run(["openssl", *arguments], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if done.returncode != 0:
+        raise RuntimeError(f"openssl {arguments[0]} failed: {done.stderr.strip()}")
+
+
+def create_certificate(cert_path: Path, key_path: Path, announced: str = "") -> None:
+    """Make this device's key and a certificate for its name, with and
+    without ".local", and for the name it is `announced` under on the
+    network, if it has one (device/local_name.py)."""
+    cert_path.parent.mkdir(parents=True, exist_ok=True)
+    name = socket.gethostname().removesuffix(".local")
+    names = [name, f"{name}.local"] + ([announced] if announced else [])
+    key_path.unlink(missing_ok=True)        # a key whose certificate was never finished
+    os.close(os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    _openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-out", str(key_path))
+    unfinished = cert_path.with_name(cert_path.name + ".new")
+    _openssl("req", "-x509", "-new", "-key", str(key_path), "-out", str(unfinished), "-days", str(CERT_DAYS),
+             "-subj", f"/CN={name}", "-addext", "subjectAltName=" + ",".join(f"DNS:{each}" for each in names))
+    os.replace(unfinished, cert_path)       # the certificate appears last, so it never exists without its key
+
+
+def tls_settings(cert_path: Path, key_path: Path, announced: str = "") -> ssl.SSLContext:
+    """TLS with the device's certificate, which is made the first time. One
+    that is there is used as it is, whatever names it has: a browser that was
+    told to go on to it would warn anew at another."""
+    if not cert_path.exists():
+        create_certificate(cert_path, key_path, announced)
+    settings = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)      # TLS 1.2 and 1.3
+    settings.load_cert_chain(cert_path, key_path)
+    return settings
+
+
+def certificate_fingerprint(cert_path: Path) -> str:
+    """SHA-256 of the certificate, written the way browsers show it."""
+    digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert_path.read_text().strip())).hexdigest().upper()
+    return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
+
+
 def name_problem(name: str) -> str | None:
     """Why a file name is refused, or None if it is acceptable."""
     if not name or len(name.encode()) > MAX_NAME_BYTES:
@@ -574,23 +636,25 @@ class UploadServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
     def __init__(self, address: tuple[str, int], password: str, input_dir: Path, temp_dir: Path,
-                 listing: Callable[[], list], settings, pairing: Pairing | None = None):
+                 tls: ssl.SSLContext, listing: Callable[[], list], settings, pairing: Pairing | None = None):
         super().__init__(address, _Handler)
         self.password = password
         self.input_dir = input_dir
         self.temp_dir = temp_dir
+        self.tls = tls
         self.listing = listing      # the documents and what became of each, as rag.index.listing gives them
         self.settings = settings    # the app's settings (core.state); the user's name is one of them
         # The phones and computers that were let in, and the key and the code that let one in.
         self.pairing = pairing or Pairing(temp_dir / SESSIONS_FILE.name)
 
-    # A connection is read on its own thread, so one that connects and then
-    # says nothing does not hold up the others.
+    # A connection is looked at, and its TLS handshake made, on the
+    # connection's own thread (_Handler.setup), so a client that connects
+    # and then says nothing does not hold up the others.
 
     def handle_error(self, request, client_address):
         """One line for a connection that failed; the full report for a fault in this code."""
         error = sys.exc_info()[1]
-        if isinstance(error, OSError):      # a connection that stopped, or timed out
+        if isinstance(error, OSError):      # includes TLS errors and timeouts
             print(f"[upload] connection from {client_address[0]} ended: {error}")
         else:
             super().handle_error(request, client_address)
@@ -624,8 +688,64 @@ class _Handler(BaseHTTPRequestHandler):
     timeout = REQUEST_TIMEOUT_S
 
     def setup(self):
+        """What a connection begins with says what it is. A TLS handshake
+        begins with the byte 22; a request without TLS, as a browser sends
+        when the address is typed without "https://", with a letter."""
         self.request.settimeout(self.timeout)
+        self.plain = self.request.recv(1, socket.MSG_PEEK).isalpha()
+        if not self.plain:
+            self.request = self.server.tls.wrap_socket(self.request, server_side=True, do_handshake_on_connect=False)
+            try:
+                self.request.do_handshake()     # anything that is not TLS ends here
+            except BaseException:
+                self.request.close()
+                raise
         super().setup()
+
+    def handle(self):
+        if self.plain:
+            self._send_on_to_https()
+        else:
+            super().handle()
+
+    def finish(self):
+        # The server closes the socket it accepted; the encrypted one made of it in setup is this handler's to close.
+        try:
+            super().finish()
+        finally:
+            try:
+                self.request.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            self.request.close()
+
+    def _send_on_to_https(self) -> None:
+        """Answer a request that came without TLS with the same address with
+        https. Nothing else is said in the clear, and nothing in the request
+        is done. If it asked for the address in the QR code, the key has been
+        on the network for anybody to read, and is dead."""
+        head = b""
+        while b"\r\n\r\n" not in head and len(head) < PLAIN_HEAD_BYTES:
+            more = self.request.recv(PLAIN_HEAD_BYTES - len(head))
+            if not more:
+                break
+            head += more
+        lines = head.split(b"\r\n\r\n")[0].decode("latin-1").split("\r\n")
+        asked = lines[0].split(" ")
+        if len(asked) != 3 or not asked[2].startswith("HTTP/"):
+            return                              # not a request: no answer
+        path = asked[1] if PATH_GIVEN.fullmatch(asked[1]) else "/"
+        if path.startswith(KEY_PATH):
+            self.server.pairing.spoil(path[len(KEY_PATH):])
+        host = next((value.strip() for name, _, value in (line.partition(":") for line in lines[1:])
+                     if name.strip().lower() == "host"), "")
+        if not HOST_GIVEN.fullmatch(host):
+            host = self.request.getsockname()[0]
+        if ":" not in host:
+            host += f":{self.server.server_address[1]}"     # this port, not the one https has by itself
+        self.request.sendall(f"HTTP/1.1 301 Moved Permanently\r\nLocation: https://{host}{path}\r\n"
+                             f"Content-Length: 0\r\nConnection: close\r\n\r\n".encode("latin-1"))
+        print(f"[upload] {self.client_address[0]} asked without https and was sent on to it")
 
     def do_GET(self):
         path = urlsplit(self.path).path
@@ -760,9 +880,10 @@ class _Handler(BaseHTTPRequestHandler):
         self._page(200, _LET_IN_HTML, self._cookie(token))
 
     def _cookie(self, token: str) -> dict[str, str]:
-        """The headers that have a browser keep `token`: out of a script's
-        reach, and only with what this device's own pages ask for."""
-        return {"Set-Cookie": f"{COOKIE}={token}; Max-Age={TOKEN_LASTS_S}; Path=/; HttpOnly; SameSite=Strict",
+        """The headers that have a browser keep `token`: sent over TLS only,
+        out of a script's reach, and only with what this device's own pages
+        ask for."""
+        return {"Set-Cookie": f"{COOKIE}={token}; Max-Age={TOKEN_LASTS_S}; Path=/; Secure; HttpOnly; SameSite=Strict",
                 "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
     def _let_in_before(self) -> bool:
@@ -778,7 +899,7 @@ class _Handler(BaseHTTPRequestHandler):
         if origin is None:
             ours = not self.by_cookie
         else:
-            ours = origin.lower() == "http://" + self.headers.get("Host", "").lower()
+            ours = origin.lower() == "https://" + self.headers.get("Host", "").lower()
         if not ours:
             self._json(403, {"error": "not sent from this page"})
         return ours
@@ -904,7 +1025,7 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, port: int = P
         try:
             anew.clear()
             address = own_address()
-            link = f"http://{address}:{port}" if address else ""
+            link = f"https://{address}:{port}" if address else ""
             shown = pairing.shown()
             bus.emit("files.listed", link=link, name=name() if link else "", documents=listing(),
                      qr=qr_for(link + KEY_PATH + shown["key"]) if link and shown["key"] else [],
@@ -952,8 +1073,10 @@ def start(listing: Callable[[], list], settings) -> None:
         leftover.unlink()
     pairing = Pairing(SESSIONS_FILE)
     called = getattr(settings, "puck_name", None) or ""
-    server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR, listing, settings, pairing)
-    threading.Thread(target=server.serve_forever, daemon=True, name="upload-http").start()
+    server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR,
+                          tls_settings(CERT_FILE, KEY_FILE, f"{called}.local" if called else own_name()),
+                          listing, settings, pairing)
+    threading.Thread(target=server.serve_forever, daemon=True, name="upload-https").start()
     announcer = LocalName(own_address)
     announcer.use(called)
     announcer.start()
@@ -964,4 +1087,5 @@ def start(listing: Callable[[], list], settings) -> None:
 
     bus.on("puck.named", named)
     tell_the_screen(listing, pairing, PORT, announcer.announced)
-    print(f"[upload] Listening on port {PORT}; the password is in {PASSWORD_FILE}")
+    print(f"[upload] Listening on port {PORT} (HTTPS); the password is in {PASSWORD_FILE}")
+    print(f"[upload] Certificate fingerprint (SHA-256): {certificate_fingerprint(CERT_FILE)}")
