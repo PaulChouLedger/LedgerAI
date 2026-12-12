@@ -144,8 +144,7 @@ Item {
         horizontalAlignment: Text.AlignHCenter
         wrapMode: asking ? Text.WordWrap : Text.NoWrap
         text: !page.connecting ? "Files"
-            : page.way === "phone" ? "Phone"
-            : page.way === "computer" ? "Computer"
+            : page.way === "phone" || page.way === "computer" ? "Send documents"
             : page.where !== "" ? "How do you want to send files?" : ""
         size: asking ? Look.body : page.connecting ? Look.note : Look.title
         weight: page.connecting && page.way !== "" ? Look.plain : Look.strong
