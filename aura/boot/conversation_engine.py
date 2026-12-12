@@ -368,56 +368,20 @@ _LLM_REACT_SYS = (
     "question, just react. No emoji, no quotes, no preamble."
 )
 
-# What the boot asks for when it wants a greeting spoken. Pocket TTS only
-# says the sentence it is given, so the same sentence is the same line at
-# every boot. This asks for a new sentence each time.
-GREETING_INSTRUCTION = (
-    "You are Aura. You have just finished starting, and a person is there. "
-    "Say hello in one short sentence, under twelve words. "
-    "Begin with Hello, Hi, or Hey. "
-    "Word it differently each time. "
-    "Output only that sentence."
-)
+def write_greeting(llm=None, name: str = "", is_first: bool = False) -> str:
+    """One greeting from the list, spoken by the voice as it is.
 
-# A line is kept only when it is a hello. The 1.5B wrote "You have awakened."
-# and the 4B "Sweet, you lit something in me—just perfect."; neither is one.
-_GREETING_OPENS = ("hello", "hi", "hey")
-
-
-def _usable_greeting(text: str) -> bool:
-    words = text.replace("—", " ").replace("–", " ").split()
-    if not words or len(text) > 120:
-        return False
-    first = words[0].strip(".,!?:;\"'“”‘’").lower()
-    if first not in _GREETING_OPENS:
-        return False
-    lowered = text.lower()
-    return "assistant" not in lowered and "friendly" not in lowered
-
-
-def write_greeting(llm, name: str = "", is_first: bool = False) -> Optional[str]:
-    """One greeting, written now. None if the model is not ready or the line is unusable."""
-    if not llm or not getattr(llm, "loaded", False):
-        return None
-    ask = getattr(llm, "chat_direct", None)
-    if ask is None:
-        return None
-    if is_first and name and name not in ("User", "friend"):
-        asked = f"{name} just finished setting up. One greeting."
+    The model is not asked. On the Mac it was asked forty times: the 1.5B
+    read the instruction back eleven times, and the 4B wrote "Hey there!"
+    with an emoji every time. The list is what she says instead.
+    """
+    if is_first:
+        pool = WELCOME_FIRST_TIME
     elif name and name not in ("User", "friend"):
-        asked = f"This is {name}. One greeting."
+        pool = WELCOME_RETURNING
     else:
-        asked = "One greeting."
-    for _ in range(2):
-        try:
-            text = ask(GREETING_INSTRUCTION, asked, max_tokens=40, temperature=1.0)
-        except Exception as e:
-            print(f"[conversation] greeting was not written: {e}")
-            return None
-        text = EnrollmentConversation._clean(text or "")
-        if _usable_greeting(text):
-            return text
-    return None
+        pool = WELCOME_GUEST
+    return random.choice(pool).format(name=name)
 
 
 # ─────────────────────────────────────────────────────────────────────────
