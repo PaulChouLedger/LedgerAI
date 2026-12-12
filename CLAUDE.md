@@ -37,6 +37,26 @@ Several agents work in this checkout at the same time, each in its own chat. Unt
 - An issue that lies in two areas goes to the one where its cause most likely is, and the task says so (the Wi-Fi page's look is Aura UI's; a network that is not joined is Aura connectivity's). One that lies in none (the install, a board's disk, the boot) the lead takes to the user.
 - When an answer is dealt with, the task and the answer go to `scratch/reports/done/`.
 
+**Every chat keeps a loop on its part of `scratch/reports/`, the same one, every five minutes** (the user's word of 12 December). Until then each chat had made its own, at five, thirty and sixty minutes, and on the night of 11 December all of them stopped twice without a word: the agent host was started again at about 22:35 and at 01:00, which ends every chat's background jobs and tells nobody. The lead's stopped at 22:35, and five hand-overs lay in `builds/` from 00:17 until the user asked at 05:59. **It was not the Mac going to sleep**: it had not slept since 10 December (`sysctl kern.sleeptime`), and while it sleeps a loop stands still and goes on when it wakes.
+
+```bash
+sh scratch/reports/watch.sh NAME 300 'GLOB' ['GLOB' ...]   # in the background, with a notification on ^AGENT_LOOP_TICK_NAME
+sh scratch/reports/watch.sh --who                          # which loops are alive, and when each last looked
+```
+
+| Chat | NAME | What it looks at |
+|---|---|---|
+| The lead | `lead` | `'scratch/reports/builds/*' 'scratch/reports/tested/*' 'scratch/reports/*.md'` |
+| The builder | `builder` | `'scratch/reports/*.md'` (its intake) |
+| Aura UI | `ui` | `'scratch/reports/for_ui/*'` |
+| Aura Latency/quality | `latency_quality` | `'scratch/reports/for_latency_quality/*'` |
+| Aura connectivity | `connectivity` | `'scratch/reports/for_connectivity/*'` |
+| Aura testing | `testing` | `'scratch/reports/for_testing/*'` |
+
+- It writes a line, which wakes the chat, only when a file there is new or has changed, so a look that finds nothing costs nothing. A chat may add globs of its own (its reports, where the lead's notes go). What is there when it starts counts as known: read your folder yourself when you start it.
+- **At the start of every turn, see that yours is alive** (`--who`), and start it again if it is not: stop any loop of your own making first, so there is one.
+- At each look it notes the time in `scratch/reports/.loops/NAME.beat`. A loop whose note is older than fifteen minutes has stopped: the lead's loop is woken by any that has and tells the user which chat it is, and the other chats' loops are woken when the lead's has.
+
 ## What This Project Is
 
 **LedgerAI / Aura** is a voice-first conversational AI assistant designed for NVIDIA Jetson hardware. The system uses a Seeed XVF3800 4-mic array for far-field capture, runs inference locally on GPU, and shows a watch face on a round touch panel, drawn by the GPU with Qt Quick (PySide6). Everything runs on-device natively — no cloud, no containers.
