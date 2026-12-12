@@ -155,6 +155,61 @@ def test_without_a_microphone_it_waits_then_gives_up_and_sends_nothing(tuner, ca
     assert "No microphone on USB" in capsys.readouterr().out
 
 
+def test_a_microphone_that_comes_back_is_sent_its_settings_without_a_restart(tuner):
+    """Unplugged, then plugged back: the settings go out, and the microphone is not restarted."""
+    (tuner.state / "microphone_plugged_in").unlink()
+    looks = {"n": 0}
+
+    def sleep(seconds):
+        # The watch looks every 2 s, and so does the wait after the microphone
+        # is seen. The third of those is after the settings have been sent.
+        if seconds != 2:
+            return
+        looks["n"] += 1
+        if looks["n"] == 1:
+            (tuner.state / "microphone_plugged_in").touch()
+        if looks["n"] >= 3:
+            raise KeyboardInterrupt
+
+    tuner.monkeypatch.setattr(tuner.module.time, "sleep", sleep)
+    with pytest.raises(KeyboardInterrupt):
+        tuner.module.watch()
+    sent = tuner.sent()
+    assert "REBOOT 1" not in sent
+    assert "PP_AGCDESIREDLEVEL 0.22" in sent
+
+
+def test_a_microphone_that_comes_back_just_after_a_send_is_left_alone(tuner):
+    assert tuner.run("apply") == 0
+    sent = tuner.sent()
+    (tuner.state / "sent.log").unlink()
+    (tuner.state / "microphone_plugged_in").unlink()
+
+    looks = {"n": 0}
+
+    def sleep(seconds):
+        if seconds != 2:
+            return
+        looks["n"] += 1
+        if looks["n"] == 1:
+            (tuner.state / "microphone_plugged_in").touch()
+        if looks["n"] >= 3:
+            raise KeyboardInterrupt
+
+    tuner.monkeypatch.setattr(tuner.module.time, "sleep", sleep)
+    with pytest.raises(KeyboardInterrupt):
+        tuner.module.watch()
+    assert tuner.sent() == []
+    assert sent  # the earlier apply is what the stamp remembers
+
+
+def test_each_start_of_the_app_sends_the_settings_and_the_app_watches():
+    script = (REPO / "boot" / "start_aura.sh").read_text()
+    assert 'tune_xvf3800.py" agc_20_ec' in script
+    app = (REPO / "aura" / "aura.py").read_text()
+    assert "target=module.watch" in app
+
+
 def test_a_microphone_that_refuses_every_command_is_a_failure(tuner, capsys):
     """What a missing udev rule looks like: the tool cannot open the USB device."""
     tuner.state.joinpath("no_permission").touch()

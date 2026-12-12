@@ -372,10 +372,27 @@ _LLM_REACT_SYS = (
 # says the sentence it is given, so the same sentence is the same line at
 # every boot. This asks for a new sentence each time.
 GREETING_INSTRUCTION = (
-    "You are Aura. Someone just turned you on. "
-    "Say one short greeting, a single sentence, under sixteen words. "
-    "Word it differently each time. Output only the sentence."
+    "You are Aura. You have just finished starting, and a person is there. "
+    "Say hello in one short sentence, under twelve words. "
+    "Begin with Hello, Hi, or Hey. "
+    "Word it differently each time. "
+    "Output only that sentence."
 )
+
+# A line is kept only when it is a hello. The 1.5B wrote "You have awakened."
+# and the 4B "Sweet, you lit something in me—just perfect."; neither is one.
+_GREETING_OPENS = ("hello", "hi", "hey")
+
+
+def _usable_greeting(text: str) -> bool:
+    words = text.replace("—", " ").replace("–", " ").split()
+    if not words or len(text) > 120:
+        return False
+    first = words[0].strip(".,!?:;\"'“”‘’").lower()
+    if first not in _GREETING_OPENS:
+        return False
+    lowered = text.lower()
+    return "assistant" not in lowered and "friendly" not in lowered
 
 
 def write_greeting(llm, name: str = "", is_first: bool = False) -> Optional[str]:
@@ -398,8 +415,7 @@ def write_greeting(llm, name: str = "", is_first: bool = False) -> Optional[str]
             print(f"[conversation] greeting was not written: {e}")
             return None
         text = EnrollmentConversation._clean(text or "")
-        lowered = text.lower()
-        if text and len(text) <= 160 and "assistant" not in lowered and "friendly" not in lowered:
+        if _usable_greeting(text):
             return text
     return None
 
