@@ -47,7 +47,7 @@ import subprocess
 import threading
 
 from core.bus import bus
-from core.config import ALSA_MIXER_DEVICE
+from core.config import mixer_device
 from core.state import state
 
 # Halving the level takes this much off the sound. Ten decibels less is what
@@ -118,7 +118,9 @@ class Volume:
         kept = state.volume
         print(f"[volume] At {kept}%: {_in_words(kept)}")
         while True:
-            self._to_do.wait()
+            # While the card has not taken a level, look again: it may have
+            # been plugged in after the app started.
+            self._to_do.wait(None if self._control else 5)
             self._to_do.clear()
             if self._control is None:
                 self._set_the_card()        # until it has been done once
@@ -138,17 +140,17 @@ class Volume:
             return
         for control in CONTROLS:
             try:
-                subprocess.run([self._amixer, "-D", ALSA_MIXER_DEVICE, "sset", control, f"{CARD_AT}%"], close_fds=False,
+                subprocess.run([self._amixer, "-D", mixer_device(), "sset", control, f"{CARD_AT}%"], close_fds=False,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=2)
             except (OSError, subprocess.SubprocessError):
                 continue
             self._control = control
-            print(f"[volume] The card's own control is at {CARD_AT}% and stays there ({control} of {ALSA_MIXER_DEVICE})")
+            print(f"[volume] The card's own control is at {CARD_AT}% and stays there ({control} of {mixer_device()})")
             return
         self._could_not(f"amixer took none of {', '.join(CONTROLS)}")
 
     def _could_not(self, why: str) -> None:
         """Said once; it is tried again with each level the user sets."""
         if not self._said_why_not:
-            print(f"[volume] The control of {ALSA_MIXER_DEVICE} could not be put at {CARD_AT}%: {why}")
+            print(f"[volume] The control of {mixer_device()} could not be put at {CARD_AT}%: {why}")
             self._said_why_not = True

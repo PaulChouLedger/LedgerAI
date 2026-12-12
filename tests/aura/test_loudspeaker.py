@@ -57,8 +57,8 @@ def test_silence_is_played_to_the_loudspeaker_until_it_is_stopped(module, monkey
     asked = aplay_that(monkeypatch, tmp_path, "exec sleep 30")
     module.loudspeaker.keep_awake()
     wait_until(lambda: module.loudspeaker.awake() and starts(asked))
-    from core.config import ALSA_PLAYBACK_DEVICE
-    assert starts(asked) == [f"-q -D {ALSA_PLAYBACK_DEVICE} -f S16_LE -r 48000 -c 2 /dev/zero"], \
+    from core.config import playback_device
+    assert starts(asked) == [f"-q -D {playback_device()} -f S16_LE -r 48000 -c 2 /dev/zero"], \
         "silence in the card's own format, to the name everything else is played to"
     wait_until(lambda: "[loudspeaker] Kept awake" in capsys.readouterr().out)
     module.loudspeaker.stop()
@@ -103,7 +103,8 @@ def test_the_app_starts_the_silence_before_the_boot_makes_its_first_sound():
 def test_the_loudspeaker_is_named_so_that_several_can_play_to_it_at_once():
     """Opened as "plughw", the card takes one player: the silence would shut out every sentence."""
     config = (REPO / "aura" / "core" / "config.py").read_text()
-    assert re.search(r"^ALSA_PLAYBACK_DEVICE\s*=\s*f\"plug:SLAVE='dmix:CARD=\{_SPEAKER\},DEV=0'\"", config, re.MULTILINE)
+    assert "def playback_device()" in config
+    assert "plug:SLAVE='dmix:CARD={speaker_card()},DEV=0'" in config
 
 
 def test_the_boot_script_ends_what_a_start_before_left_playing():

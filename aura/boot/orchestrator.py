@@ -42,7 +42,7 @@ import numpy as np
 
 from core.bus import bus
 from core.config import (
-    ALSA_MIXER_DEVICE,
+    mixer_device,
     BOOT_MUSIC_PATH,
     BOOT_TOTAL_S,
     BOOT_SERVICE_TIMEOUT_S,
@@ -191,7 +191,7 @@ class BootOrchestrator:
     # ------------------------------------------------------------------
 
     def _start_music(self) -> None:
-        from core.config import ALSA_PLAYBACK_DEVICE
+        from core.config import playback_device
         from speech.volume import gain
         path = str(BOOT_MUSIC_PATH)
         if not os.path.isfile(path):
@@ -204,7 +204,7 @@ class BootOrchestrator:
                           "-af", f"volume={gain():.4f}",
                           "-f", "s16le", "-acodec", "pcm_s16le",
                           "-ac", "2", "-ar", "48000", "-"]
-                aplay_cmd = ["aplay", "-D", ALSA_PLAYBACK_DEVICE,
+                aplay_cmd = ["aplay", "-D", playback_device(),
                              "-f", "S16_LE", "-c", "2", "-r", "48000", "-q"]
                 ff_proc = subprocess.Popen(
                     ff_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -215,10 +215,10 @@ class BootOrchestrator:
                 )
                 ff_proc.stdout.close()  # allow SIGPIPE
                 self._music_ff_proc = ff_proc
-                print(f"[boot] Music started: ffmpeg|aplay → {ALSA_PLAYBACK_DEVICE}")
+                print(f"[boot] Music started: ffmpeg|aplay → {playback_device()}")
                 return
             elif shutil.which("aplay"):
-                cmd = ["aplay", "-D", ALSA_PLAYBACK_DEVICE, path]
+                cmd = ["aplay", "-D", playback_device(), path]
             else:
                 print("[boot] No audio player found for music")
                 return
@@ -285,7 +285,7 @@ class BootOrchestrator:
         """Set USB DAC PCM volume via amixer (hardware mixer, no device lock)."""
         try:
             subprocess.run(
-                ["amixer", "-D", ALSA_MIXER_DEVICE, "sset", "PCM", f"{pct}%"],
+                ["amixer", "-D", mixer_device(), "sset", "PCM", f"{pct}%"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1,
             )
         except Exception:
@@ -444,34 +444,11 @@ class BootOrchestrator:
     # Boot intro line — plays during the progress screen
     # ------------------------------------------------------------------
 
-    def _greeting_now(self) -> str:
-        """A greeting for this boot. The model writes it when it is already
-        loaded. The boot does not wait for that: the voice is ready first,
-        and a wait here would hold up the rest of the start."""
-        from boot.conversation_engine import write_greeting
-        from llm.engine import llm_engine
-
-        line = None
-        if getattr(llm_engine, "loaded", False):
-            try:
-                line = write_greeting(
-                    llm_engine,
-                    name=state.active_user_name or "",
-                    is_first=self._enrolled_this_boot,
-                )
-            except Exception as e:
-                print(f"[boot] Greeting was not written: {e}")
-        if line:
-            print(f"[boot] Greeting written: \"{line}\"")
-            return line
-        line = random.choice(("Hey. I'm Aura.", "Hi. I'm Aura.", "Hello. I'm Aura."))
-        print(f"[boot] Greeting from the short list: \"{line}\"")
-        return line
-
     def _play_boot_intro(self) -> None:
-        """Speak a greeting while the boot-progress screen is visible.
+        """Speak the same line while the boot-progress screen is visible.
         Waits up to 10 s for the voice to start; if it isn't ready by
         then we silently skip rather than block the rest of boot.
+        The greeting that changes is the one after this, when the face is up.
         """
         from speech.speaker import _local_tts_ready, _synth_to_file
 
@@ -482,7 +459,10 @@ class BootOrchestrator:
             print("[boot] The voice was not ready in 10 s — skipping boot intro line")
             return
 
-        intro_text = self._greeting_now()
+        intro_text = (
+            "Hey, as you know, I'm Aura. Just give me a minute or two "
+            "to set things up and then we can get to work."
+        )
         intro_wav = "/tmp/aura_boot_intro.wav"
         try:
             print(f"[boot] Synthesizing boot-intro: \"{intro_text}\"")
@@ -773,9 +753,8 @@ class BootOrchestrator:
         self._start_music()
 
         # ── Boot intro line — plays DURING the progress screen ──────
-        # The voice speaks a greeting written for this boot. A fixed
-        # sentence would be the same words every time, because the voice
-        # only says what it is given.
+        # This sentence does not change. The greeting that is written
+        # fresh is the one when the face comes up.
         self._play_boot_intro()
 
         # ── Voice phase (mic acquired + released here) ──────────────

@@ -35,8 +35,28 @@ from core import config           # noqa: E402
 from core.memlog import memlog  # noqa: E402
 
 
+def _watch_the_microphone() -> None:
+    """Send the microphone its settings whenever it comes back on USB.
+
+    The boot and each start of the app send them too (boot/start_aura.sh).
+    A return on USB is the one that happens while the app is already running.
+    """
+    import importlib.util
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "boot", "tune_xvf3800.py")
+    try:
+        spec = importlib.util.spec_from_file_location("tune_xvf3800", script)
+        if spec is None or spec.loader is None:
+            raise ImportError(script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        threading.Thread(target=module.watch, name="mic-tune", daemon=True).start()
+    except Exception as exc:
+        print(f"[aura] The microphone's settings will not be sent when it comes back: {exc}")
+
+
 def main() -> int:
     memlog("process start")
+    _watch_the_microphone()
 
     # 1. Load persisted settings
     state.load()

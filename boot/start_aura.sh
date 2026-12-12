@@ -77,6 +77,11 @@ sleep 2
 # An update that did not finish starting is put back before this one runs.
 "$(dirname "${BASH_SOURCE[0]}")/rollback_update.sh" "$AURA_REPO_DIR"
 
+# The microphone forgets its settings when it loses power. The boot's unit
+# sends them once; this sends them at every start of the app. A start that
+# follows the unit within a few minutes does not restart the microphone again.
+python3 -B "$AURA_REPO_DIR/boot/tune_xvf3800.py" agc_20_ec || true
+
 # Launch Aura
 cd "$AURA_REPO_DIR/aura"
 exec python3 -u aura.py

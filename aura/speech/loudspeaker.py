@@ -29,10 +29,13 @@ import atexit
 import subprocess
 import threading
 
-from core.config import ALSA_PLAYBACK_DEVICE
+from core.config import playback_device
 
 # The silence: what the loudspeaker's card takes as it is (48 kHz, two channels).
-SILENCE = ["aplay", "-q", "-D", ALSA_PLAYBACK_DEVICE, "-f", "S16_LE", "-r", "48000", "-c", "2", "/dev/zero"]
+# The card is named when the silence is started, not when this module loads,
+# so a loudspeaker plugged in after the app has started is the one kept awake.
+def _silence() -> list[str]:
+    return ["aplay", "-q", "-D", playback_device(), "-f", "S16_LE", "-r", "48000", "-c", "2", "/dev/zero"]
 
 # How long after the silence has ended it is started again.
 AGAIN_AFTER_S = 2.0
@@ -78,7 +81,7 @@ class Loudspeaker:
         said = None                 # what was last written in the log, so that it is written once
         while not self._stopped.is_set():
             try:
-                silence = subprocess.Popen(SILENCE, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                silence = subprocess.Popen(_silence(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                            stderr=subprocess.PIPE)
             except OSError as error:
                 print(f"[loudspeaker] Cannot keep the loudspeaker awake: {error}")
@@ -92,7 +95,7 @@ class Loudspeaker:
                 silence.wait(timeout=1.0)
             except subprocess.TimeoutExpired:
                 if said != "awake":
-                    print(f"[loudspeaker] Kept awake: silence is played to {ALSA_PLAYBACK_DEVICE}")
+                    print(f"[loudspeaker] Kept awake: silence is played to {playback_device()}")
                     said = "awake"
                 silence.wait()
             if self._stopped.is_set():

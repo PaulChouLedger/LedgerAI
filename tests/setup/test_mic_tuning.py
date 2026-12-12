@@ -25,6 +25,7 @@ if [ -e "$FAKE_STATE/no_permission" ]; then
   echo "Error  : Failed to open device. Ensure adequate permissions if using Linux," >&2
   exit 255
 fi
+echo "Device (USB)::device_init() -- Found device VID: 10374 PID: 26 interface: 3"
 if [ "$1" = GPO_READ_VALUES ]; then echo "GPO_READ_VALUES 0 0 0 1 0"; else echo "$1 1"; fi
 """,
     "lsusb": """
@@ -56,6 +57,7 @@ class Tuner:
         spec.loader.exec_module(self.module)
         self.slept = []
         monkeypatch.setattr(self.module, "XVF_HOST_PATH", str(self.bin / "xvf_host"))
+        monkeypatch.setattr(self.module, "STAMP", str(self.state / "stamp"))
         monkeypatch.setattr(self.module.time, "sleep", self.slept.append)
         monkeypatch.setenv("PATH", f"{self.bin}:/usr/bin:/bin")
         monkeypatch.setenv("FAKE_STATE", str(self.state))
@@ -81,8 +83,9 @@ def test_default_restarts_the_microphone_then_unmutes_and_tunes_it(tuner):
     # Restart first: everything sent before it would be lost.
     assert sent[:4] == ["REBOOT 1", "GPO_WRITE_VALUE 30 0", "GPO_WRITE_VALUE 31 0", "GPO_READ_VALUES"]
     # The settings the app's speech thresholds were chosen with.
-    assert sent[4:10] == ["AEC_HPFONOFF 1", "PP_AGCONOFF 1", "PP_AGCDESIREDLEVEL 0.22",
-                          "PP_AGCMAXGAIN 6.0", "PP_AGCTIME 0.1", "PP_ECHOONOFF 1"]
+    # PP_AGCTIME 0.1 is not sent: the microphone refuses it (the range is 0.5 to 4).
+    assert sent[4:9] == ["AEC_HPFONOFF 1", "PP_AGCONOFF 1", "PP_AGCDESIREDLEVEL 0.22",
+                         "PP_AGCMAXGAIN 6.0", "PP_ECHOONOFF 1"]
     # Then the LEDs go off, and nothing else is sent.
     assert set(sent[10:]) == {"LED_EFFECT 0", "LED_BRIGHTNESS 0", "LED_COLOR 0x000000", "LED_SPEED 1"}
     assert sent[-1] == "LED_BRIGHTNESS 0"
@@ -92,6 +95,7 @@ def test_the_unit_asks_for_the_default_preset(tuner):
     assert tuner.run() == 0
     by_default = tuner.sent()
     (tuner.state / "sent.log").unlink()
+    (tuner.state / "stamp").unlink()
     unit = (REPO / "setup" / "units" / "xvf3800-tuning.service.in").read_text()
     assert "boot/tune_xvf3800.py agc_20_ec\n" in unit
     assert tuner.run("agc_20_ec") == 0
@@ -102,7 +106,25 @@ def test_show_reads_the_settings_and_changes_nothing(tuner, capsys):
     assert tuner.run("show") == 0
     sent = tuner.sent()
     assert sent == ["AEC_HPFONOFF", "PP_AGCONOFF", "PP_AGCDESIREDLEVEL", "PP_AGCMAXGAIN", "PP_AGCTIME", "PP_ECHOONOFF"]
-    assert "PP_AGCONOFF 1" in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert "PP_AGCONOFF 1" in shown
+    assert "device_init" not in shown
+
+
+def test_apply_sends_the_settings_without_restarting_the_microphone(tuner):
+    assert tuner.run("apply") == 0
+    sent = tuner.sent()
+    assert "REBOOT 1" not in sent
+    assert "PP_AGCDESIREDLEVEL 0.22" in sent
+    assert "PP_AGCTIME 0.1" not in sent
+
+
+def test_a_start_soon_after_a_send_does_not_restart_the_microphone(tuner, capsys):
+    assert tuner.run() == 0
+    sent = tuner.sent()
+    assert tuner.run() == 0
+    assert tuner.sent() == sent
+    assert "not sent again" in capsys.readouterr().out
 
 
 def test_reset_switches_the_processing_off(tuner):

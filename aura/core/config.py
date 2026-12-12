@@ -59,17 +59,31 @@ def speaker_card(proc_asound: Path = Path("/proc/asound")) -> str:
 
 
 _SPEAKER = speaker_card()
+
+
+def playback_device() -> str:
+    """The loudspeaker as of now. Looked up again each time, so a card that
+    was not there when the app started is played to once it is plugged in."""
+    return f"plug:SLAVE='dmix:CARD={speaker_card()},DEV=0'"
+
+
+def mixer_device() -> str:
+    """The loudspeaker's own volume control, looked up the same way."""
+    return f"hw:CARD={speaker_card()}"
+
+
 # What aplay is told to play to: the card, through ALSA's "dmix", which lets
 # several programs play to it at once, and "plug", which brings each sound to
 # the card's rate and channels. Several have to: speech/loudspeaker.py plays
 # silence to the card for as long as the app runs, because the loudspeaker
 # brings its loudness up slowly each time the card is opened. No PipeWire or
 # PulseAudio. While anything plays to this, the card itself ("plughw:...")
-# is busy, and the other way round.
-ALSA_PLAYBACK_DEVICE = f"plug:SLAVE='dmix:CARD={_SPEAKER},DEV=0'"
+# is busy, and the other way round. This is the card at the moment the app
+# starts; what plays calls playback_device() so a card that arrives later is used.
+ALSA_PLAYBACK_DEVICE = playback_device()
 # The same card, for putting its own volume control at its top with amixer
 # (speech/volume.py; how loud the user has set Aura is in the samples).
-ALSA_MIXER_DEVICE    = f"hw:CARD={_SPEAKER}"
+ALSA_MIXER_DEVICE    = mixer_device()
 SAMPLE_RATE      = 16000
 MIC_GAIN         = 3.0    # digital gain on captured audio (XVF3800 AGC handles most amplification)
 

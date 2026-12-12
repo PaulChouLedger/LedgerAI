@@ -2,8 +2,9 @@
 """
 Send the XVF3800 microphone array its settings.
 
-The microphone forgets its settings when it loses power, so
-xvf3800-tuning.service runs this once at every boot, before the app starts.
+The microphone forgets its settings when it loses power. They are sent
+at boot by xvf3800-tuning.service, again whenever the app starts
+(boot/start_aura.sh), and whenever the microphone comes back on USB.
 It restarts the microphone, unmutes it, switches on its high-pass filter,
 automatic gain control and echo cancellation, and turns its LEDs off. The
 app's speech thresholds were set with these on.
@@ -16,9 +17,11 @@ Usage:
     python3 tune_xvf3800.py [preset]
 
 PRESETS:
-    - agc_20_ec  : automatic gain control and echo cancellation on (the default)
+    - agc_20_ec  : restart the microphone, then its settings (the default)
+    - apply      : the same settings, without the restart (it just came back on USB)
     - reset      : filter, gain control and echo cancellation off
     - show       : print the microphone's current settings; changes nothing
+    - watch      : send the settings whenever the microphone comes back on USB
 """
 
 import sys
@@ -36,6 +39,25 @@ USB_VENDOR = "2886"
 # the sound system to list it.
 USB_WAIT_S = 30
 SOUND_WAIT_S = 10
+
+# A start that follows a send this soon does not restart the microphone again.
+# The boot's unit and the app's own start would otherwise do it twice.
+STAMP = "/tmp/aura_mic_tuned"
+AGAIN_WITHIN_S = 180
+
+
+def _tuned_recently() -> bool:
+    try:
+        return time.time() - os.path.getmtime(STAMP) < AGAIN_WITHIN_S
+    except OSError:
+        return False
+
+
+def _mark_tuned() -> None:
+    try:
+        open(STAMP, "w").close()
+    except OSError:
+        pass
 
 
 def wait_for_microphone():
@@ -70,6 +92,11 @@ def run_xvf_command(cmd, *args):
         full_cmd = [XVF_HOST_PATH, cmd] + list(str(arg) for arg in args)
         result = subprocess.run(full_cmd, capture_output=True, text=True, timeout=5)
         if result.returncode == 0:
+            # The tool's first line is "Device (USB)::device_init()...".
+            # The value is the line that starts with the command.
+            for line in result.stdout.splitlines():
+                if line.split()[:1] == [cmd]:
+                    return line.strip()
             return result.stdout.strip()
         else:
             # Show stderr for debugging
@@ -238,22 +265,8 @@ def initialize_gpio_pins():
     
     return success_count >= 2
 
-def configure_agc_20_ec():
-    """Simplified: Reboot, configure DSP, disable LEDs"""
-    print("\n" + "="*80)
-    print("  🔊 XVF3800 Configuration: Reboot → DSP → LEDs")
-    print("="*80 + "\n")
-    
-    # Step 1: Reboot device (software reset to factory defaults)
-    print("[1/3] Rebooting device (software reset)...")
-    result = run_xvf_command("REBOOT", 1)
-    if result is not None:
-        print("  ✅ REBOOT command sent")
-        time.sleep(3)  # Wait for device to reboot
-    else:
-        print("  ⚠️  REBOOT command failed (device may already be reset)")
-    print()
-    
+def _send_the_settings():
+    """GPIO, the processing, and the LEDs. The microphone is not restarted."""
     # Step 2: Initialize GPIO pins (critical for audio capture)
     print("[2/3] Configuring GPIO pins for audio capture...")
     reached = initialize_gpio_pins()
@@ -264,12 +277,12 @@ def configure_agc_20_ec():
     print("  - High-Pass Filter: 70 Hz")
     run_xvf_command("AEC_HPFONOFF", 1)
     
-    print("  - AGC: ENABLED (target: 0.22 RMS, max gain: 6.0x linear = ~15.6 dB, response: 0.1s)")
-    print("  - NOTE: AGC minimum gain is 1.0x (unity), so it cannot attenuate loud signals below original level")
+    print("  - AGC: ENABLED (target: 0.22, max gain: 6)")
+    print("  - PP_AGCTIME is not sent: 0.1 is refused (it must be 0.5 to 4),")
+    print("    and after a restart the microphone keeps its own 0.9")
     run_xvf_command("PP_AGCONOFF", 1)
     run_xvf_command("PP_AGCDESIREDLEVEL", 0.22)
     run_xvf_command("PP_AGCMAXGAIN", 6.0)  # Linear gain factor (6.0x = ~15.6 dB)
-    run_xvf_command("PP_AGCTIME", 0.1)  # Faster response (0.1s) for better clipping prevention - hardware-only solution
     
     print("  - Echo Cancellation: ON")
     run_xvf_command("PP_ECHOONOFF", 1)
@@ -287,9 +300,54 @@ def configure_agc_20_ec():
         return False
 
     print("\n  ✅ Configuration Complete")
-    print("  🎯 Device rebooted, DSP configured, LEDs disabled\n")
+    print("  🎯 DSP configured, LEDs disabled\n")
 
     return True
+
+
+def configure_agc_20_ec():
+    """Restart the microphone, then send the settings. A restart forgets
+    anything sent before it, so the restart comes first."""
+    print("\n" + "="*80)
+    print("  🔊 XVF3800 Configuration: Reboot → DSP → LEDs")
+    print("="*80 + "\n")
+
+    print("[1/3] Rebooting device (software reset)...")
+    result = run_xvf_command("REBOOT", 1)
+    if result is not None:
+        print("  ✅ REBOOT command sent")
+        time.sleep(3)  # Wait for device to reboot
+    else:
+        print("  ⚠️  REBOOT command failed (device may already be reset)")
+    print()
+    return _send_the_settings()
+
+
+def apply_settings():
+    """The settings, without a restart. A microphone that just came back
+    on USB has already forgotten them; restarting it would drop USB again."""
+    print("\n" + "="*80)
+    print("  🔊 XVF3800 Configuration: DSP → LEDs")
+    print("="*80 + "\n")
+    return _send_the_settings()
+
+
+def watch():
+    """Send the settings each time the microphone comes back on USB."""
+    def present():
+        return subprocess.run(["lsusb", "-d", f"{USB_VENDOR}:"], capture_output=True).returncode == 0
+
+    seen = present()
+    print(f"[tune] Watching for the microphone on USB (there now: {seen})")
+    while True:
+        time.sleep(2)
+        now = present()
+        if now and not seen and not _tuned_recently():
+            print("[tune] The microphone came back on USB; sending its settings")
+            if wait_for_microphone() and apply_settings():
+                _mark_tuned()
+        seen = now
+
 
 def reset_defaults():
     """Reset to factory defaults"""
@@ -351,10 +409,18 @@ def main():
         return 1
 
     preset = sys.argv[1] if len(sys.argv) > 1 else "agc_20_ec"
-    if preset not in ("agc_20_ec", "reset", "show"):
+    if preset not in ("agc_20_ec", "apply", "reset", "show", "watch"):
         print(f"\n  ❌ Unknown preset: {preset}")
-        print("\n  Available presets: agc_20_ec (the default), reset, show")
+        print("\n  Available presets: agc_20_ec (the default), apply, reset, show, watch")
         return 1
+
+    if preset == "watch":
+        watch()
+        return 0
+
+    if preset == "agc_20_ec" and _tuned_recently():
+        print("[tune] Settings were sent moments ago; not sent again")
+        return 0
 
     if not wait_for_microphone():
         print(f"\n  ❌ No microphone on USB (vendor {USB_VENDOR}) after {USB_WAIT_S} s; nothing was sent\n")
@@ -371,11 +437,15 @@ def main():
         # Presets
         if preset == "agc_20_ec":
             success = configure_agc_20_ec()
+        elif preset == "apply":
+            success = apply_settings()
         elif preset == "reset":
             success = reset_defaults()
         else:
             success = show_current_settings()
-        
+
+        if success and preset in ("agc_20_ec", "apply"):
+            _mark_tuned()
         if success:
             return 0
         else:

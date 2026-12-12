@@ -40,7 +40,7 @@ from typing import Iterable, Iterator, Optional
 import numpy as np
 
 from core.bus import bus
-from core.config import ALSA_PLAYBACK_DEVICE, TTS_GAIN
+from core.config import playback_device, TTS_GAIN
 from core.state import state
 from core.diaglog import said as _diag_said
 from speech.in_words import written_out
@@ -973,7 +973,7 @@ class Speaker:
             sound.end()
 
     def _play_sounds(self) -> None:
-        print(f"[speaker] Started (aplay -> {ALSA_PLAYBACK_DEVICE})")
+        print(f"[speaker] Started (aplay -> {playback_device()})")
         while (ready := self._to_play.get()) is not None:
             stops, asked_at, sound = ready
             try:
@@ -991,7 +991,7 @@ class Speaker:
             if stops != self._stops:
                 return
             time.sleep(0.005)               # speech that has just begun to come: see LEAD_S
-        command = ["aplay", "-D", ALSA_PLAYBACK_DEVICE, "-f", "S16_LE", "-r", str(sound.rate), "-c", str(sound.channels),
+        command = ["aplay", "-D", playback_device(), "-f", "S16_LE", "-r", str(sound.rate), "-c", str(sound.channels),
                    "--buffer-size", str(APLAY_BUFFER)]
         with self._lock:
             if stops != self._stops:

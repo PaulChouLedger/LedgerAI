@@ -311,7 +311,7 @@ class BootMic:
         MP3s are decoded and turned down by ffmpeg and piped to aplay.
         WAVs are read and turned down here, and given to aplay.
         """
-        from core.config import ALSA_PLAYBACK_DEVICE
+        from core.config import playback_device
         from speech.volume import gain
         if not os.path.isfile(path):
             print(f"[boot_mic] Prompt not found: {path}")
@@ -333,7 +333,7 @@ class BootMic:
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 )
                 self._play_proc = subprocess.Popen(
-                    ["aplay", "-D", ALSA_PLAYBACK_DEVICE,
+                    ["aplay", "-D", playback_device(),
                      "-f", "S16_LE", "-c", "2", "-r", "48000", "-q"],
                     stdin=ff.stdout,
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
@@ -347,7 +347,7 @@ class BootMic:
                     samples = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2")
                 turned_down = np.rint(samples * gain()).astype("<i2").tobytes()
                 self._play_proc = subprocess.Popen(
-                    ["aplay", "-D", ALSA_PLAYBACK_DEVICE,
+                    ["aplay", "-D", playback_device(),
                      "-f", "S16_LE", "-c", str(channels), "-r", str(rate), "-q"],
                     stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
