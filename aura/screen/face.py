@@ -55,8 +55,8 @@ screen.py hands it the events and the taps and sets what it says on the face.
     joining     the name of the network that is being joined, or ""
     refused     why the last one was not joined, in words, until something else is tried
     files       what the files page shows: "connect" (which of a phone or a
-                computer, then that one's QR code or address, and the six
-                digits once the room is confirmed) or "documents" (the ones the
+                computer, then that one's QR code once the room is confirmed,
+                or the address and the six digits once it is) or "documents" (the ones the
                 device has); "" while the page is not open
     way         of "connect": "" asks which, "phone" or "computer"
     where       the address a computer types. The puck's name and ".local"

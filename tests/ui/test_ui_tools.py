@@ -220,10 +220,10 @@ STATES = {
         {"page": "files", "files": "connect", "where": "192.168.1.20:8080", "qr": QR, "code": "418 205", "network": "Alder Home"},
         {"phone", "computer", "list", "back"}),
     "the files page, from a phone": (
-        {"page": "files", "files": "connect", "way": "phone", "where": "kitchen.local", "qr": QR, "code": "418 205", "network": "Alder Home"},
+        {"page": "files", "files": "connect", "way": "phone", "where": "kitchen.local", "qr": QR, "code": "418 205", "network": "Alder Home", "room": "true"},
         {"back"}),
     "the files page, from a computer": (
-        {"page": "files", "files": "connect", "way": "computer", "where": "kitchen.local", "code": "418 205", "network": "Alder Home"},
+        {"page": "files", "files": "connect", "way": "computer", "where": "kitchen.local", "code": "418 205", "network": "Alder Home", "room": "true"},
         {"back"}),
     "the files page when the QR code has been used": (
         {"page": "files", "files": "connect", "way": "phone", "where": "kitchen.local", "code": "418 205"}, {"back"}),
@@ -240,7 +240,7 @@ STATES = {
     # The page is told a document to show alone only while it lists them: otherwise it shows what it showed.
     "the files page told of a document while it lets a phone in": (
         {"page": "files", "files": "connect", "way": "phone", "where": "192.168.1.20:8080", "qr": QR, "code": "418 205",
-         "documents": DOCUMENTS, "removing": "car_insurance.pdf"}, {"back"}),
+         "documents": DOCUMENTS, "removing": "car_insurance.pdf", "room": "true"}, {"back"}),
     "a password that was refused": ({**ON_A_NETWORK, "choosing": "Number 9", "typed": "plum-tree-24", "refused": "The password was not accepted."}, {"back"}),
     # There is no page while she starts or shuts down, whatever the face is told (asleep it is dark: below).
     "starting, told to show a page": ({"mode": "boot", "progress": 0.3, "page": "settings"}, set()),
@@ -747,7 +747,7 @@ def test_what_is_written_over_the_ring_is_reported_when_the_tool_is_told_where_t
 
 @needs_the_environment
 def test_sending_files_asks_which_and_then_shows_that_one(tmp_path):
-    """The question, then a phone (the code, and the digits once the room is confirmed) or a computer
+    """The question, then a phone (the QR code once the room is confirmed, and no digits) or a computer
     (the address, and the digits once the room is confirmed)."""
     def picture(name, glass, **shows):
         found, _words = drawn(tmp_path, page="files", files="connect", **shows)
@@ -758,13 +758,17 @@ def test_sending_files_asks_which_and_then_shows_that_one(tmp_path):
     phone = picture("phone", {"back"}, way="phone", where="kitchen.local", qr=QR, code="418 205", network="Alder Home")
     assert differ(choice, phone) > 3000, "the question gives way to the code"
     assert differ(phone, picture("another code", {"back"}, way="phone", where="kitchen.local", qr=QR,
-                                 code="418 206", network="Alder Home")) == 0, "the digits stay off until the slide is at the right"
+                                 code="418 206", network="Alder Home")) == 0, "neither the QR code nor the digits, until the slide is at the right"
     shown = picture("the code", {"back"}, way="phone", where="kitchen.local", qr=QR, code="418 205",
                     network="Alder Home", room="true")
-    assert 20 < differ(shown, picture("one digit", {"back"}, way="phone", where="kitchen.local", qr=QR,
-                                      code="418 206", network="Alder Home", room="true")) < 800, "one digit, once the room is confirmed"
+    assert differ(phone, shown) > 3000, "the QR code, once the room is confirmed"
+    assert differ(shown, picture("no digits", {"back"}, way="phone", where="kitchen.local", qr=QR,
+                                 code="418 206", network="Alder Home", room="true")) == 0, "a phone page has no digits"
     computer = picture("computer", {"back"}, way="computer", where="kitchen.local", code="418 205", network="Alder Home")
     assert differ(phone, computer) > 3000, "the address, in the code's place"
+    typed = picture("the digits", {"back"}, way="computer", where="kitchen.local", code="418 205", network="Alder Home", room="true")
+    assert 20 < differ(typed, picture("one digit", {"back"}, way="computer", where="kitchen.local", code="418 206",
+                                      network="Alder Home", room="true")) < 800, "one digit, once the room is confirmed"
     assert differ(computer, picture("another address", {"back"}, way="computer", where="hall.local",
                                     code="418 205", network="Alder Home")) > 60
     long_name = picture("a long name", {"back"}, way="computer", where="kitchen.local", code="418 205",

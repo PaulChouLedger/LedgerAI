@@ -268,15 +268,16 @@ Item {
                 onPicked: page.computerTapped()
             }
         }
-        // A phone. The code is dark on white, and not on glass: a camera needs the contrast. The digits
-        // stay hidden until the slide is at the right.
+        // A phone. The QR code stays off until the slide is at the right. It is dark on white, and not on
+        // glass: a camera needs the contrast. A phone is let in by that code alone, so the six digits are
+        // not on this page.
         Item {
             anchors.fill: parent
             visible: page.way === "phone"
             Rectangle {
                 id: square
                 objectName: "qr"
-                visible: page.qr.length > 0
+                visible: page.open && page.qr.length > 0
                 anchors.horizontalCenter: parent.horizontalCenter; y: 196
                 width: 360; height: 360; radius: Look.medium
                 color: "white"
@@ -311,19 +312,9 @@ Item {
             }
             RoomSlide {
                 id: phoneSlide
-                anchors.horizontalCenter: parent.horizontalCenter; y: 612
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: square.visible ? 640 : 456
                 onArmedChanged: if (page.way === "phone") page.room = armed
-            }
-            Type {
-                visible: page.open && page.code !== ""
-                anchors.horizontalCenter: parent.horizontalCenter; y: 700
-                text: "Or type"; size: Look.note; color: Look.dim
-            }
-            Digits {
-                objectName: "code"
-                visible: page.open && page.code !== ""
-                anchors.horizontalCenter: parent.horizontalCenter; y: 732
-                code: page.code
             }
         }
         // A computer. The address, then the same slide. The digits come on when it is at the right.
