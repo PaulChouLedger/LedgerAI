@@ -357,6 +357,16 @@ def test_a_follow_up_gets_the_passages_of_the_question_itself_first_whatever_cam
     assert engine.find("When is the dentist?", ["Who is the plumber?"])[:len(alone)] == alone
 
 
+def test_the_instructions_name_the_documents_as_the_user_is_to_hear_them(engine_module):
+    """Measured with Qwen3-4B-Instruct-2507 on the 227 household questions:
+    told to say that it did not find something "in their documents", it said
+    those words to the user eight times ("I did not find it in their
+    documents"), and once "You did not find it". With "your documents" named
+    it said neither, and answered as many as expected."""
+    assert "their documents" not in engine_module.INSTRUCTIONS
+    assert '"your documents"' in engine_module.INSTRUCTIONS
+
+
 def test_with_nothing_found_the_model_is_told_so_before_the_question(engine_module):
     """Measured: told after the question, the model answered general knowledge
     and small talk with "I did not find it in your documents" too; told in the
