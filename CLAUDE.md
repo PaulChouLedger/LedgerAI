@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to any agent working in this repository, whichever model it runs on and whichever tool runs it. It keeps the name it has always had; `AGENTS.md`, which other tools look for, points here.
 
 ## One agent leads: only the lead pushes to GitHub and changes a board
 
