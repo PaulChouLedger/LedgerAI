@@ -12,7 +12,9 @@ started, and up to the end of each thing she says:
 
 The app's parts say what they do on the bus, each from its own thread. The
 screen hears them there, carries each over to Qt's thread, has face.py work
-out what the face shows now, and sets that on the face. A tap goes the
+out what the face shows now, and sets that on the face. On the board it
+also tells the display driver when the face is to be drawn less often, which
+is while she listens and thinks (face.drawn_every(), pace.py). A tap goes the
 other way: onto the bus, or to face.py when it is one on a page, which
 says what it wants of the app for it (face.asks()).
 
@@ -50,16 +52,20 @@ if sys.platform == "linux":
     os.environ["__GL_YIELD"] = "USLEEP"
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtQuick import QQuickItem, QQuickView
 
 from core.bus import bus
 from core.state import state
 from screen.face import EVENTS, Face, clock, day
+from screen.pace import Pace
 
 HERE = Path(__file__).resolve().parent
 SIDE = 1080                 # the face is drawn for the round panel: 1080 by 1080
 CLOCK_MS = 250              # how often the time and the conversation's stay are looked at
+# Where the window is one of the X server's, as on the board, the driver is told how often to draw it
+# (face.drawn_every(), pace.py). A Mac draws it another way and at every refresh.
+PACED_ON = "xcb"
 # With logs=True: after which events the log says how the face was drawn up to then, and in what words.
 SAYS_HOW_IT_WAS_DRAWN = {"boot.complete": "While she started", "tts.finished": "Up to the end of what she said"}
 
@@ -106,6 +112,8 @@ class Screen(QObject):
         self._hears = {event: (lambda event=event, **said: self._heard.emit(event, said)) for event in EVENTS}
         for event, carry_over in self._hears.items():
             bus.on(event, carry_over)
+        self._pace = Pace(int(self.view.winId())) if QGuiApplication.platformName() == PACED_ON else None
+        self._drawn_every = 1
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._show)
         self._timer.start(CLOCK_MS)
@@ -151,8 +159,9 @@ class Screen(QObject):
         bus.emit("volume.set", level=level)
 
     def _show(self) -> None:
-        """Set on the face whatever is not what it shows already, and put
-        on the bus what the face wants of the app."""
+        """Set on the face whatever is not what it shows already, put on
+        the bus what the face wants of the app, and tell the driver when the
+        face is to be drawn more or less often than it is."""
         self._face.tick()
         for event, said in self._face.asks():
             bus.emit(event, **said)
@@ -161,6 +170,9 @@ class Screen(QObject):
             if self._shown.get(name) != value:
                 self._shown[name] = value
                 self._root.setProperty(name, value)
+        if self._pace and self._face.drawn_every() != self._drawn_every:
+            self._drawn_every = self._face.drawn_every()
+            self._pace.every(self._drawn_every)
 
     def shows(self) -> dict:
         """What the face has been told to show."""

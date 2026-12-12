@@ -119,6 +119,15 @@ BOOT_MARKS = (          # its name in "boot.service_up", how far round the ring 
 BOOT_LAST_WORDS = "Almost ready"        # from the last mark until she has started
 BOOT_SHORT_OF_A_MARK = 0.02
 
+# While she listens and thinks the face is drawn at every second refresh of
+# the display, 30 times a second where it is 60 otherwise: that is when
+# Whisper and the model have the GPU, and they wait while a frame is drawn.
+# Beside the face on the Orin Nano (1.5B model), Whisper took 0.33 s longer
+# over a recording with the face drawn at every refresh and 0.11 s longer at
+# every second; the model's first words came 0.18 s and 0.03 s later.
+DRAWN_LESS_OFTEN = ("listening", "thinking")
+THEN_DRAWN_EVERY = 2
+
 # The events of the bus the face is told.
 EVENTS = ("boot.service_up", "boot.complete",
           "listener.state", "transcript.heard", "llm.started", "llm.finished",
@@ -180,6 +189,13 @@ class Face:
                 "link": self.link, "password": self.password, "documents": self.documents,
                 "report": self.report, "words": self.words, "handle": self.handle,
                 "update": self.update[:8]}
+
+    def drawn_every(self) -> int:
+        """How many refreshes of the display each frame of the face waits
+        for: two while she listens and thinks, one at any other time, and
+        one whenever a page is open, where a finger drags the volume and
+        moves the lists."""
+        return THEN_DRAWN_EVERY if self.mode in DRAWN_LESS_OFTEN and not self.page else 1
 
     def asks(self) -> list:
         """What the face wants of the app since this was last asked: each

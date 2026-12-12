@@ -1169,3 +1169,37 @@ def test_an_update_is_offered_and_a_tap_asks_for_it_unless_she_is_speaking(told)
     assert told.face.asks() == []
     told.on("update.ready", commit="")
     assert told.face.shows()["update"] == ""
+
+
+# --- How often the face is drawn -------------------------------------------------------
+def test_the_face_is_drawn_at_every_second_refresh_while_she_listens_and_thinks_and_at_every_one_otherwise(told):
+    """Whisper and the model have the GPU then, and wait while a frame is drawn."""
+    assert told.face.drawn_every() == 1, "at rest"
+    assert told.wake_phrase().face.drawn_every() == 2, "from the wake phrase"
+    assert told.listener("transcribing").on("transcript.heard", text=QUESTION).face.drawn_every() == 2
+    assert told.on("llm.started", text=QUESTION).listener("waiting").face.drawn_every() == 2, "while the model works"
+    assert told.on("tts.started").face.drawn_every() == 2, "and while the voice makes the first sentence"
+    assert told.on("tts.sentence", text="The plumber is Dev Okafor.").face.drawn_every() == 1, "as it sounds"
+    assert told.on("tts.finished").face.drawn_every() == 2, "the model is still writing the next one"
+    assert told.says("His number is 555 0177.").on("llm.finished").on("tts.finished").face.drawn_every() == 1
+    assert told.wait(face_module.STAYS_AFTER_AN_ANSWER_S + 0.1).face.drawn_every() == 1
+
+
+def test_with_a_page_open_the_face_is_drawn_at_every_refresh_whatever_she_does(told):
+    """A finger drags the volume and moves the lists there."""
+    told.question()
+    assert told.shows[0] == "thinking" and told.face.drawn_every() == 2
+    assert told.opens().face.drawn_every() == 1
+    told.face.back()
+    assert told.shows[0] == "thinking" and told.face.drawn_every() == 2
+
+
+@pytest.mark.parametrize("does", ["starts", "sleeps", "shuts down"])
+def test_the_face_is_drawn_at_every_refresh_while_she_starts_sleeps_and_shuts_down(does):
+    told = Told(started=does != "starts")
+    if does == "sleeps":
+        told.on("sleep.begin")
+    elif does == "shuts down":
+        told.on("shutdown.tick", secs_left=10, of=10)
+    assert told.shows[0] == {"starts": "boot", "sleeps": "asleep", "shuts down": "shutdown"}[does]
+    assert told.face.drawn_every() == 1
