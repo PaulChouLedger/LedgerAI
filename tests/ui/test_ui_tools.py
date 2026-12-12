@@ -224,13 +224,17 @@ STATES = {
         {"page": "files", "files": "connect", "where": "192.168.1.20:8080", "qr": QR, "code": "418 205", "network": "Alder Home"},
         {"phone", "computer", "list", "back"}),
     "the files page, from a phone": (
-        {"page": "files", "files": "connect", "way": "phone", "where": "kitchen.local", "qr": QR, "code": "418 205", "network": "Alder Home", "room": "true"},
+        {"page": "files", "files": "connect", "way": "phone", "where": "kitchen.local:8080", "qr": QR, "code": "418 205", "network": "Alder Home", "room": "true"},
         {"back"}),
     "the files page, from a computer": (
-        {"page": "files", "files": "connect", "way": "computer", "where": "kitchen.local", "code": "418 205", "network": "Alder Home", "room": "true"},
+        {"page": "files", "files": "connect", "way": "computer", "where": "kitchen.local:8080", "code": "418 205", "network": "Alder Home", "room": "true"},
         {"back"}),
+    # The longest name a puck may have, with its port: whole, smaller, and inside the ring (drawn() says).
+    "the files page, from a computer, the longest address": (
+        {"page": "files", "files": "connect", "way": "computer", "where": "a-name-as-long-as-may-be.local:8080", "code": "418 205",
+         "network": "Alder Home"}, {"back"}),
     "the files page when the QR code has been used": (
-        {"page": "files", "files": "connect", "way": "phone", "where": "kitchen.local", "code": "418 205"}, {"back"}),
+        {"page": "files", "files": "connect", "way": "phone", "where": "kitchen.local:8080", "code": "418 205"}, {"back"}),
     "the files page on no network": ({"page": "files", "files": "connect", "code": "418 205"}, {"list", "back"}),
     "the files page with a phone let in": (
         {"page": "files", "files": "documents", "where": "192.168.1.20:8080", "connected": "phone", "paired": 2, "documents": DOCUMENTS},
@@ -850,24 +854,26 @@ def test_sending_files_asks_which_and_then_shows_that_one(tmp_path):
         assert set(found) == glass, found
         return kept(tmp_path, name)
     choice = picture("choice", {"phone", "computer", "list", "back"},
-                     where="kitchen.local", qr=QR, code="418 205", network="Alder Home")
-    phone = picture("phone", {"back"}, way="phone", where="kitchen.local", qr=QR, code="418 205", network="Alder Home")
+                     where="kitchen.local:8080", qr=QR, code="418 205", network="Alder Home")
+    phone = picture("phone", {"back"}, way="phone", where="kitchen.local:8080", qr=QR, code="418 205", network="Alder Home")
     assert differ(choice, phone) > 3000, "the question gives way to the code"
-    assert differ(phone, picture("another code", {"back"}, way="phone", where="kitchen.local", qr=QR,
+    assert differ(phone, picture("another code", {"back"}, way="phone", where="kitchen.local:8080", qr=QR,
                                  code="418 206", network="Alder Home")) == 0, "neither the QR code nor the digits, until the slide is at the right"
-    shown = picture("the code", {"back"}, way="phone", where="kitchen.local", qr=QR, code="418 205",
+    shown = picture("the code", {"back"}, way="phone", where="kitchen.local:8080", qr=QR, code="418 205",
                     network="Alder Home", room="true")
     assert differ(phone, shown) > 3000, "the QR code, once the room is confirmed"
-    assert differ(shown, picture("no digits", {"back"}, way="phone", where="kitchen.local", qr=QR,
+    assert differ(shown, picture("no digits", {"back"}, way="phone", where="kitchen.local:8080", qr=QR,
                                  code="418 206", network="Alder Home", room="true")) == 0, "a phone page has no digits"
-    computer = picture("computer", {"back"}, way="computer", where="kitchen.local", code="418 205", network="Alder Home")
+    computer = picture("computer", {"back"}, way="computer", where="kitchen.local:8080", code="418 205", network="Alder Home")
     assert differ(phone, computer) > 3000, "the address, in the code's place"
-    typed = picture("the digits", {"back"}, way="computer", where="kitchen.local", code="418 205", network="Alder Home", room="true")
-    assert 20 < differ(typed, picture("one digit", {"back"}, way="computer", where="kitchen.local", code="418 206",
+    typed = picture("the digits", {"back"}, way="computer", where="kitchen.local:8080", code="418 205", network="Alder Home", room="true")
+    assert 20 < differ(typed, picture("one digit", {"back"}, way="computer", where="kitchen.local:8080", code="418 206",
                                       network="Alder Home", room="true")) < 800, "one digit, once the room is confirmed"
-    assert differ(computer, picture("another address", {"back"}, way="computer", where="hall.local",
+    assert differ(computer, picture("another address", {"back"}, way="computer", where="hall.local:8080",
                                     code="418 205", network="Alder Home")) > 60
-    long_name = picture("a long name", {"back"}, way="computer", where="kitchen.local", code="418 205",
+    assert differ(computer, picture("another port", {"back"}, way="computer", where="kitchen.local:8443",
+                                    code="418 205", network="Alder Home")) > 20, "the port is part of what is typed, and is shown"
+    long_name = picture("a long name", {"back"}, way="computer", where="kitchen.local:8080", code="418 205",
                         network="The Old Bakery Upstairs Flat Wireless Network Of Number Nine")
     assert differ(computer, long_name) > 60, "cut short, and still inside the ring (drawn() says)"
 

@@ -328,10 +328,12 @@ Item {
             Type {
                 objectName: "where"
                 anchors.horizontalCenter: parent.horizontalCenter; y: 242
-                width: 640; height: page.where.length > 16 ? 56 : 80
+                // Whole, with its port, and as large as its line has room for: it is read across a
+                // room and typed sign by sign.
+                width: 640; height: 80
                 horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                 text: page.where; weight: Look.plain; textFormat: Text.PlainText
-                size: page.where.length > 16 ? Look.body : Look.title
+                size: Look.title
                 fontSizeMode: Text.HorizontalFit; minimumPixelSize: 28
             }
             Type {

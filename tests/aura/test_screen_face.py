@@ -1009,10 +1009,15 @@ def test_the_files_page_opens_on_what_a_phone_or_a_computer_is_let_in_with(told)
 
 
 def test_a_name_set_for_the_puck_is_the_address_a_computer_types(told):
-    """kitchen.local, with no port. The QR code keeps the numbers, which a phone's camera reads."""
+    """kitchen.local:8080, with the port: a browser given the name alone asks port 443 or 80, where nothing
+    answers (the user, 12 December: "missing :8080"). The QR code keeps the numbers, which a phone's camera reads."""
     told.face.puck = "kitchen"
     told.opens("files").on("files.listed", **{**LETS_IN, "name": "aura-k7m2.local"})
-    assert files(told)["where"] == "kitchen.local"
+    assert files(told)["where"] == "kitchen.local:8080" and files(told)["qr"] == QR
+    assert files(told.on("files.listed", **{**LETS_IN, "name": ""}))["where"] == "kitchen.local:8080", "announced or not"
+    assert files(told.on("files.listed", **{**LETS_IN, "link": "https://192.168.1.20:8443"}))["where"] == "kitchen.local:8443", "the port the page is on"
+    assert files(told.on("files.listed", **{**LETS_IN, "link": "", "qr": []}))["where"] == "", "on no network there is nothing to type"
+    told.on("files.listed", **LETS_IN)
     told.face.by_phone()
     assert told.face.way == "phone"
     told.face.back()
@@ -1036,6 +1041,15 @@ def test_a_name_for_the_puck_is_letters_numbers_and_hyphens(told):
     assert told.face.puck == "living-room" and told.face.name_why == "Use letters, numbers and a hyphen"
     told.face.back()
     assert told.face.naming is False and told.page == "settings", "back from the keys returns to the settings"
+
+
+def test_a_name_set_while_the_address_is_known_takes_its_place_before_the_port(told):
+    """The address is the page's from then on, before the app says the files again."""
+    told.opens("files").on("files.listed", **{**LETS_IN, "name": "aura-k7m2.local"})
+    told.face.back()
+    told.opens("settings").face.name_the_puck()
+    told.face.use_puck_name("Hall")
+    assert told.face.shows()["where"] == "hall.local:8080"
 
 
 def test_where_the_device_has_a_name_on_the_network_it_is_what_a_computer_is_given(told):

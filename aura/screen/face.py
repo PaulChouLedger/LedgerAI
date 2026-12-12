@@ -59,9 +59,10 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 or the address and the six digits once it is) or "documents" (the ones the
                 device has); "" while the page is not open
     way         of "connect": "" asks which, "phone" or "computer"
-    where       the address a computer types. The puck's name and ".local"
-                once one is set; otherwise the name it is announced under,
-                with the port, or the numbers. "" while on no network
+    where       the address a computer types, whole, with its port: the
+                puck's name and ".local" once one is set ("kitchen.local:8080"),
+                otherwise the name it is announced under, or the numbers.
+                "" while on no network
     puck        that name, as the settings' Name row has it, or ""
     qr          the QR code a phone's camera is pointed at, row by row ("1"
                 is a dark module); [] when there is none
@@ -163,6 +164,11 @@ EVENTS = ("boot.service_up", "boot.complete",
           "volume.changed", "wifi.networks", "wifi.joined", "wifi.refused", "files.listed",
           "report.heard", "report.missed", "report.sent", "report.saved",
           "update.ready", "update.failed")
+
+
+def _port(address: str) -> str:
+    """The port an address ends with, as it is typed (":8080"), or "" when it has none."""
+    return address[address.rfind(":"):] if ":" in address else ""
 
 
 class Face:
@@ -394,15 +400,18 @@ class Face:
             self.touched()
 
     def _typed(self, link: str, announced: str) -> str:
-        """The address a computer types. The puck's own name, once one is set;
-        otherwise the name it is announced under, or the numbers, with the port."""
+        """The address a computer types, with the port the page is on: a browser
+        given a name alone asks another port, where nothing answers. The puck's
+        own name, once one is set; otherwise the name it is announced under, or
+        the numbers."""
         if not link:
             return ""
-        if self.puck:
-            return self.puck + ".local"
         numbers = link.removeprefix("https://").removeprefix("http://")
-        if announced and ":" in numbers:
-            return announced + numbers[numbers.rfind(":"):]
+        port = _port(numbers)
+        if self.puck:
+            return self.puck + ".local" + port
+        if announced and port:
+            return announced + port
         return numbers
 
     def by_phone(self) -> None:
@@ -433,7 +442,7 @@ class Face:
             return
         self.puck, self.naming, self.name_why = name, False, ""
         if self.where:
-            self.where = name + ".local"
+            self.where = name + ".local" + _port(self.where)
         self._asks.append(("puck.named", {"name": name}))
         self.touched()
 
@@ -559,8 +568,8 @@ class Face:
                     self.open("wifi")
                     self._page_closes_at = float("inf")     # until it is touched
         elif event == "files.listed":
-            # What is typed on a computer. With a name set for the puck, that name
-            # ("kitchen.local"); otherwise the announced name, or the numbers, with the port.
+            # What is typed on a computer, with the port. With a name set for the puck, that
+            # name ("kitchen.local:8080"); otherwise the announced name, or the numbers.
             self.where = self._typed(said.get("link", ""), said.get("name", ""))
             self.paired = int(said.get("paired", 0))
             self.documents = [as_the_page_says(document) for document in said["documents"]]
