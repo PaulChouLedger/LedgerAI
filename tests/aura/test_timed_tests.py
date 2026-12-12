@@ -124,7 +124,8 @@ def test_not_timed(request):
         "test_a_sentence_whose_sound_comes_in_lumps_is_played_without_a_break",
         "test_a_voice_that_keeps_ahead_of_the_loudspeaker_is_not_said_to_fall_behind",
         "test_the_log_has_what_is_needed_to_time_a_sentence",
-        "test_the_screen_is_told_how_loud_the_sound_is_as_it_plays"]),
+        "test_the_screen_is_told_how_loud_the_sound_is_as_it_plays",
+        "test_the_screen_is_told_each_sentence_as_its_sound_begins_and_as_it_is_written"]),
     ("tests/simulate/test_simulation.py", [
         "test_a_wav_file_takes_as_long_as_playing_it_and_is_kept",
         "test_speech_takes_as_long_as_it_lasts_however_it_arrives",

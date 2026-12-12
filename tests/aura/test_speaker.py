@@ -734,6 +734,7 @@ def test_the_screen_is_told_how_loud_the_sound_is_as_it_plays(app, tmp_path):
 LONG = "This sentence goes on for some time, so that it can be stopped while it is being said out loud."
 
 
+@pytest.mark.times_a_sound
 def test_the_screen_is_told_each_sentence_as_its_sound_begins_and_as_it_is_written(app, tmp_path):
     """What the voice is given is not what was written: "020 7946 0143" is given digit by digit, in words. The screen
     shows the sentence as the model wrote it, without the marks that are not read out."""
