@@ -140,3 +140,21 @@ def test_a_newer_pack_is_offered_and_one_that_does_not_match_is_not_put_in_place
         assert not (root / "aura" / "marker.txt").exists()
     finally:
         made.close()
+
+
+def test_the_app_is_restarted_by_ending_it_which_needs_no_sudo(monkeypatch):
+    """The first updater ran `sudo -n systemctl restart aura4.service`, which the app's account is not
+    allowed: the pack would have been put in place and the old code gone on running. The unit starts the
+    app again whenever it ends, so ending it is enough, and it ends as it does when systemd stops it."""
+    import os
+    import signal
+
+    from device import update
+    sent = []
+    monkeypatch.setattr(update.os, "kill", lambda pid, sign: sent.append((pid, sign)))
+    update._restart()
+    assert sent == [(os.getpid(), signal.SIGTERM)]
+    assert "sudo" not in (REPO / "aura" / "device" / "update.py").read_text().replace("no sudo rule", "")
+    unit = (REPO / "setup" / "units" / "aura4.service.in").read_text()
+    assert "\nRestart=always\n" in unit, "or an app that ended for an update stays ended"
+    assert "signal.signal(signal.SIGTERM, _quit)" in (REPO / "aura" / "aura.py").read_text(), "and it ends in order"

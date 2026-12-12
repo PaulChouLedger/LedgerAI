@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
+import signal
 import tarfile
 import threading
 import urllib.error
@@ -196,5 +198,8 @@ def _fetch(url: str, raw: bool = False):
 
 
 def _restart() -> None:
-    import subprocess
-    subprocess.run(["sudo", "-n", "systemctl", "restart", "aura4.service"], check=False)
+    """End the app, as systemd does when it stops the unit. The unit starts
+    it again ten seconds later (Restart=always in aura4.service), from the
+    tree that is in place by then. The app's account has no sudo rule for
+    `systemctl restart`, and needs none for this."""
+    os.kill(os.getpid(), signal.SIGTERM)
