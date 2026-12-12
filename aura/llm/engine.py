@@ -194,6 +194,17 @@ def _first_part(text: str) -> Optional[int]:
     return None
 
 
+def _with_a_capital(beginning: str) -> str:
+    """The beginning of a reply, its first letter a capital. The instructions
+    tell the model to say "your documents", in small letters as they stand in
+    the middle of a sentence, and the 4B begins its answer with them as they
+    are written: "your documents do not contain information about your
+    plumber." (every answer of 14 about the user's own life on a device with
+    no documents, 12 December). The screen shows a sentence as it is given,
+    and the turns the model sees next have it so too."""
+    return beginning[:1].upper() + beginning[1:]
+
+
 def _now() -> str:
     """The date and time as the model is told them, in the words it should
     say them in: "Today is Thursday 10 December 2026. The time is 3:42 PM." """
@@ -458,8 +469,8 @@ class LLMEngine:
                 while (end := _next_to_give(text, begun)) is not None:
                     sentence, text = text[:end].strip(), text[end:]
                     if sentence:
+                        yield sentence if begun else _with_a_capital(sentence)
                         begun = True
-                        yield sentence
         if first is not None:
             # Where the wait went: the search, the prompt being read (to the first token), the writing.
             print(f"[llm_engine] Reply: the search {timing['search_s']:.2f} s, the prompt's "
@@ -468,7 +479,7 @@ class LLMEngine:
         if cut:
             print(f"[llm_engine] The reply reached {MAX_TOKENS} tokens; not spoken: {text.strip()!r}")
         elif text.strip():
-            yield text.strip()
+            yield text.strip() if begun else _with_a_capital(text.strip())
 
     def chat_direct(
         self,

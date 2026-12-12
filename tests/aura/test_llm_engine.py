@@ -515,6 +515,31 @@ def test_the_reply_is_given_in_whole_sentences(engine_module, reply, expected):
 
 
 @pytest.mark.parametrize("reply, expected", [
+    # what the 4B wrote on a device with no documents, 14 times of 14
+    ("your documents do not contain information about your plumber.",
+     ["Your documents do not contain information about your plumber."]),
+    # the first letter of the reply, and of no later sentence
+    ("your documents do not say. it may be in the lease.", ["Your documents do not say.", "it may be in the lease."]),
+    # a first sentence given in two parts: the first letter of the first
+    ("your documents do not contain information about your plumber, or about his number.",
+     ["Your documents do not contain information about your plumber,", "or about his number."]),
+    # a reply with no full stop, and one that is one letter
+    ("okay", ["Okay"]),
+    ("a", ["A"]),
+    # what does not begin with a small letter is given as it is written
+    ("The capital of France is Paris.", ["The capital of France is Paris."]),
+    ("750 dollars. that is the excess.", ["750 dollars.", "that is the excess."]),
+    ('"yes" is what the letter says.', ['"yes" is what the letter says.']),
+    ("élan is the word.", ["Élan is the word."]),
+])
+def test_a_reply_begins_with_a_capital_letter(engine_module, reply, expected):
+    """The screen shows the sentence as the engine gives it, and so do the turns the model sees next."""
+    assert sentences(engine_module, words(reply)) == expected
+    assert sentences(engine_module, [reply]) == expected, "however the model cuts it into pieces"
+    assert sentences(engine_module, list(reply)) == expected
+
+
+@pytest.mark.parametrize("reply, expected", [
     # a comma thirty characters in or further: the sentence comes in two parts
     ("The plumber is Dev Okafor of Okafor and Sons, and his number is 555 0177. He comes on Tuesdays.",
      ["The plumber is Dev Okafor of Okafor and Sons,", "and his number is 555 0177.", "He comes on Tuesdays."]),
