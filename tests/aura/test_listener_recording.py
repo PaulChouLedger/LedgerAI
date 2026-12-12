@@ -79,7 +79,7 @@ EVENTS = ("transcript.heard", "transcript.ready", "bargein", "listener.state", "
 def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, aura_speaks=(), muted=(), lost_before=(),
         whisper_says=(), muted_while_whisper_runs=False, emitted=None, events=EVENTS[:2], user_over_aura=(),
         wake_word=None, conversation_until_frame=0, unreadable=(), whole=None, begun=None, whisper_thread=False,
-        whisper_works_until_frame=0, report_at=None, cancel_at=None):
+        whisper_works_until_frame=0, report_at=None, cancel_at=None, she_says=()):
     """Feed `frames` microphone frames to the listener's loop.
 
     speech       frame numbers that are loud
@@ -104,6 +104,10 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
                  microphone has been read as far as this frame
     report_at    the frame on which the report page starts listening, with no wake phrase
     cancel_at    the frame on which that page is closed
+    she_says     what Aura says, as the speaker and the conversation tell it on the bus: (first, last,
+                 replied_to) for each thing, frame numbers. "tts.started" with the first frame,
+                 "tts.finished" with the one after the last, and with it, if `replied_to`, the
+                 conversation's "follow_up.open" (an answer or her greeting, not a command's reply)
     Returns the list of recordings Whisper transcribed, each a list of frame numbers. A recording Whisper
     was begun on early is in it as far as Whisper was given it: up to WHISPER_BEGINS_AFTER_S into the
     silence that ended it. (With `whisper_thread`, what the listener dropped is in the list too.)
@@ -141,6 +145,13 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
                 listener._arm_report()
             if number == cancel_at:
                 listener._cancel_report()
+            for first, last, replied_to in she_says:
+                if number == first:
+                    module.bus.emit("tts.started")
+                if number == last + 1:
+                    module.bus.emit("tts.finished")
+                    if replied_to:
+                        module.bus.emit("follow_up.open", since=Clock.now)
             if number in unreadable:
                 raise OSError("No such device")
             samples = np.zeros(count, np.int16)
@@ -148,8 +159,9 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
                 samples[1::2], samples[2::2] = LOUD, -LOUD
             other = samples // 2 if number in user_over_aura else samples.copy()
             samples[0] = number
-            app_state.playing = number in aura_speaks
-            listener._muted = number in muted
+            app_state.playing = number in aura_speaks or any(first <= number <= last for first, last, _ in she_says)
+            if (number in muted) != listener._muted:
+                listener._on_mute(muted=number in muted)
             channels = [other, other]
             channels[module.MIC_CHANNEL] = samples
             return np.stack(channels, axis=1), number in lost_before
@@ -202,7 +214,7 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
             whole.append([int(frame[0, module.MIC_CHANNEL]) for frame in frames]), transcript(frames, *more))[1]
 
     def note(name):
-        return lambda **values: emitted.append((name, next((values[key] for key in ("text", "state", "active")
+        return lambda **values: emitted.append((name, next((values[key] for key in ("text", "state", "active", "open")
                                                               if key in values), None)))
 
     handlers = {name: note(name) for name in events if emitted is not None}
@@ -849,3 +861,223 @@ def test_the_listeners_thread_runs_nothing_but_listening(listener_module, monkey
     monkeypatch.setattr(listener_module.bus, "emit", lambda name, **values: sent.append(name) or plain_emit(name, **values))
     run(listener_module, monkeypatch, frames=600, wake_word_on=False, speech=())
     assert set(sent) == {"listener.state", "mic.level"}
+
+
+# ----- After an answer and after her greeting: what is said in the next five seconds needs no wake phrase -----
+
+FOLLOW_UP = ("listener.state", "listener.follow_up", "listener.wake", "listener.vad", "transcript.ready")
+ANSWER = (40, 80, True)             # she says something that may be replied to, to its end, in these frames
+SHE_STOPS = ANSWER[1] + 1           # the frame "tts.finished" comes with
+
+
+def frames_of(seconds):
+    return seconds / (FRAME / 16000)
+
+
+def first_heard_after_her(module):
+    """The first frame the listener takes again: ECHO_HOLDOFF_S after she stopped."""
+    return SHE_STOPS + int(np.ceil(frames_of(module.ECHO_HOLDOFF_S)))
+
+
+def last_inside_the_window(module):
+    """The last frame read less than FOLLOW_UP_S after she stopped."""
+    return SHE_STOPS + int(np.ceil(frames_of(module.FOLLOW_UP_S))) - 1
+
+
+def test_what_is_said_after_an_answer_is_recorded_with_no_wake_phrase(listener_module, monkeypatch):
+    """The user's word of 12 December: the microphone stays open after she has answered, so a conversation
+    is not broken by the wake phrase at every turn. The face is told that she listens ("listener.follow_up"),
+    and that a question is being heard only once somebody speaks: the answer stays on it until then."""
+    said = frames_between(first_heard_after_her(listener_module) + 20, first_heard_after_her(listener_module) + 70)
+    emitted = []
+    [recording] = run(listener_module, monkeypatch, frames=400, speech=said, she_says=[ANSWER],
+                      whisper_says=[("And the electrician?", -0.2, 0.0)], emitted=emitted, events=FOLLOW_UP)
+    assert said <= set(recording)
+    assert emitted == [
+        ("listener.state", "waiting"),
+        ("listener.follow_up", True),
+        ("listener.state", "listening"), ("listener.vad", True), ("listener.vad", False),
+        ("listener.state", "transcribing"),
+        ("listener.follow_up", False), ("transcript.ready", "And the electrician?"),
+        ("listener.state", "waiting"),
+    ]
+
+
+def test_what_is_said_after_anything_else_she_says_needs_the_wake_phrase(listener_module, monkeypatch):
+    """ "Going to sleep.", "Shutdown cancelled.", "Got it, I'll keep quiet.": the conversation does not say
+    to listen on, and the listener does not."""
+    said = frames_between(first_heard_after_her(listener_module) + 20, first_heard_after_her(listener_module) + 70)
+    emitted = []
+    assert run(listener_module, monkeypatch, frames=400, speech=said, she_says=[ANSWER[:2] + (False,)],
+               emitted=emitted, events=FOLLOW_UP) == []
+    assert emitted == [("listener.state", "waiting")]
+
+
+def test_the_five_seconds_are_counted_from_her_last_sound_and_then_it_takes_the_wake_phrase(listener_module, monkeypatch):
+    module = listener_module
+    assert module.FOLLOW_UP_S == 5.0, "the user's five seconds"
+    last = last_inside_the_window(module)
+    emitted = []
+    too_late = frames_between(last + 1, last + 60)
+    assert run(module, monkeypatch, frames=500, speech=too_late, she_says=[ANSWER], emitted=emitted, events=FOLLOW_UP) == []
+    assert emitted == [("listener.state", "waiting"), ("listener.follow_up", True),
+                       ("listener.follow_up", False), ("listener.state", "waiting")]
+    # ... and a question begun just inside them is recorded to its end, however long it goes on
+    just_in_time = frames_between(last - FRAMES_TO_BE_SURE, last + 120)
+    [recording] = run(module, monkeypatch, frames=500, speech=just_in_time, she_says=[ANSWER])
+    assert just_in_time <= set(recording)
+    # ... and after them the wake phrase opens its own eight seconds, as ever
+    [recording] = run(module, monkeypatch, frames=600, wake_at={last + 30}, speech=frames_between(last + 60, last + 110),
+                      she_says=[ANSWER])
+    assert frames_between(last + 60, last + 110) <= set(recording)
+
+
+def test_a_reply_begun_in_the_wait_after_her_is_whole_and_has_nothing_from_while_she_spoke(listener_module, monkeypatch):
+    """The microphone has her voice while she speaks, and the room may have it for ECHO_HOLDOFF_S more:
+    nothing begins a recording until then. What is heard in that wait is kept, so somebody who replies a
+    fifth of a second after her last word (people do) is heard from the reply's first sound."""
+    module = listener_module
+    assert module.ECHO_HOLDOFF_S <= 0.3, "longer than the frames a recording starts with reach back, and a quick reply is cut"
+    at_once = frames_between(SHE_STOPS + 3, SHE_STOPS + 60)             # 0.1 s after she stopped
+    [recording] = run(module, monkeypatch, frames=400, speech=at_once, she_says=[ANSWER])
+    assert at_once <= set(recording) and recording[0] == SHE_STOPS
+    # ... and somebody who began while she was still speaking is heard from where she stopped
+    over_her_end = frames_between(ANSWER[1] - 5, SHE_STOPS + 60)
+    [recording] = run(module, monkeypatch, frames=400, speech=over_her_end, she_says=[ANSWER])
+    assert recording[0] == SHE_STOPS
+    assert frames_between(SHE_STOPS, SHE_STOPS + 60) <= set(recording)
+
+
+def test_with_a_wait_of_a_second_a_reply_begun_at_once_loses_its_beginning(listener_module, monkeypatch):
+    """What it was until 12 December. A recording starts with the half second before the speech detector
+    was sure, and that reaches no further back than half way into such a wait."""
+    module = listener_module
+    monkeypatch.setattr(module, "ECHO_HOLDOFF_S", 1.0)
+    at_once = frames_between(SHE_STOPS + 3, SHE_STOPS + 80)
+    [recording] = run(module, monkeypatch, frames=400, speech=at_once, she_says=[ANSWER])
+    sure_at = first_heard_after_her(module) + FRAMES_TO_BE_SURE - 1
+    assert recording[0] == sure_at - (module.PRE_ROLL_FRAMES - 1) > SHE_STOPS + 3
+
+
+def test_nothing_begins_a_recording_in_the_wait_after_each_time_she_stops(listener_module, monkeypatch):
+    """The wait is counted from "tts.finished", each one. (A thread used to sleep it out and then open the
+    microphone: after two ends close together, as when the model is slower than the voice, the first end's
+    thread opened it before the second end's wait was over.)"""
+    module = listener_module
+    wait = int(np.ceil(frames_of(module.ECHO_HOLDOFF_S)))
+    second = (ANSWER[1] + 6, ANSWER[1] + 10, True)                  # a second sentence, a fifth of a second after the first
+    her_echo = frames_between(second[1] + 1, second[1] + wait)      # the room sounds on for the whole of the wait
+    emitted = []
+    assert run(module, monkeypatch, frames=400, speech=her_echo, she_says=[ANSWER[:2] + (False,), second],
+               emitted=emitted, events=FOLLOW_UP) == []
+    assert ("listener.vad", True) not in emitted and ("listener.follow_up", True) in emitted
+
+
+def test_she_speaks_again_and_the_listening_is_over(listener_module, monkeypatch):
+    """A second sentence of the answer, or anything else she says: what was open is closed, and her voice
+    is not recorded as the reply to herself."""
+    module = listener_module
+    open_at = first_heard_after_her(module)
+    again = (open_at + 10, open_at + 40, False)
+    emitted = []
+    assert run(module, monkeypatch, frames=400, speech=frames_between(again[0], again[1]) | frames_between(again[1] + 60, 399),
+               she_says=[ANSWER, again], emitted=emitted, events=FOLLOW_UP) == []
+    assert emitted == [("listener.state", "waiting"), ("listener.follow_up", True),
+                       ("listener.follow_up", False), ("listener.state", "waiting")]
+
+
+def test_muted_nothing_is_listened_for_after_she_has_spoken(listener_module, monkeypatch):
+    module = listener_module
+    open_at = first_heard_after_her(module)
+    said = frames_between(open_at + 40, open_at + 90)
+    # muted before she had finished: nothing opens, and nothing does when the mute is taken off
+    emitted = []
+    assert run(module, monkeypatch, frames=400, speech=said, she_says=[ANSWER], muted=frames_between(60, open_at + 20),
+               emitted=emitted, events=FOLLOW_UP) == []
+    assert emitted == [("listener.state", "waiting")]
+    # muted while she listened: that is the end of it
+    emitted = []
+    assert run(module, monkeypatch, frames=400, speech=said, she_says=[ANSWER], muted=frames_between(open_at + 10, open_at + 20),
+               emitted=emitted, events=FOLLOW_UP) == []
+    assert emitted == [("listener.state", "waiting"), ("listener.follow_up", True),
+                       ("listener.follow_up", False), ("listener.state", "waiting")]
+
+
+def test_a_noise_after_her_answer_leaves_the_five_seconds_running(listener_module, monkeypatch):
+    """As after the wake phrase: a door closing before the reply does not cost the reply. When the five
+    seconds are over the face is told, whether or not there was a noise in them."""
+    module = listener_module
+    open_at = first_heard_after_her(module)
+    noise, reply = frames_between(open_at + 10, open_at + 25), frames_between(open_at + 80, open_at + 130)
+    emitted = []
+    recordings = run(module, monkeypatch, frames=500, speech=noise | reply, she_says=[ANSWER],
+                     whisper_says=[("you", -0.3, 0.16), ("What about Friday?", -0.2, 0.0)], emitted=emitted, events=FOLLOW_UP)
+    assert len(recordings) == 2 and reply <= set(recordings[1])
+    assert [event for event in emitted if event[0] in ("listener.follow_up", "transcript.ready")] == [
+        ("listener.follow_up", True), ("listener.follow_up", False), ("transcript.ready", "What about Friday?")]
+    # ... and with the noise alone
+    emitted = []
+    run(module, monkeypatch, frames=500, speech=noise, she_says=[ANSWER], whisper_says=[("you", -0.3, 0.16)],
+        emitted=emitted, events=("listener.follow_up", "listener.state"))
+    assert emitted[-2:] == [("listener.follow_up", False), ("listener.state", "waiting")]
+    assert emitted.count(("listener.follow_up", False)) == 1
+
+
+@pytest.mark.parametrize("pause", [0, 12, 40])
+def test_the_wake_phrase_said_where_none_was_needed_is_not_part_of_the_question(listener_module, monkeypatch, pause):
+    """People say it from habit, a moment after her answer. The speech detector has begun a recording on the
+    phrase by the time the wake word reports it: that recording is dropped, and what follows the phrase is
+    recorded as after the phrase anywhere, in one breath with it or after a pause, with its eight seconds."""
+    module = listener_module
+    open_at = first_heard_after_her(module)
+    phrase = frames_between(open_at + 20, open_at + 45)
+    reported = open_at + 46
+    question = frames_between(reported + 1 + pause, reported + 1 + pause + 60)
+    emitted, whole = [], []
+    [recording] = run(module, monkeypatch, frames=500, speech=phrase | question, wake_at={reported}, she_says=[ANSWER],
+                      whisper_says=[("Who is the plumber?", -0.2, 0.0)], emitted=emitted, events=FOLLOW_UP, whole=whole)
+    assert question <= set(recording)
+    assert whole[0][0] > reported - module.WAKE_LEAD_FRAMES - 1, "more of the phrase than after the phrase anywhere"
+    assert emitted == [
+        ("listener.state", "waiting"),
+        ("listener.follow_up", True),
+        ("listener.state", "listening"), ("listener.vad", True), ("listener.vad", False),      # the phrase
+        ("listener.follow_up", False), ("listener.state", "listening"), ("listener.wake", None),
+        ("listener.state", "listening"), ("listener.vad", True), ("listener.vad", False),      # the question
+        ("listener.state", "transcribing"), ("transcript.ready", "Who is the plumber?"),
+        ("listener.state", "waiting"),
+    ]
+
+
+def test_the_wake_phrase_in_the_five_seconds_opens_its_own_eight(listener_module, monkeypatch):
+    """Reported before the speech detector was sure of anything (a phrase said softly), or in a recording:
+    either way the question may come eight seconds after it, which is past the five."""
+    module = listener_module
+    open_at = first_heard_after_her(module)
+    late = last_inside_the_window(module) + 40
+    for phrase in (set(), frames_between(open_at + 20, open_at + 45)):
+        emitted = []
+        [recording] = run(module, monkeypatch, frames=600, speech=phrase | frames_between(late, late + 50),
+                          wake_at={open_at + 46}, she_says=[ANSWER], emitted=emitted, events=("listener.wake", "listener.follow_up"))
+        assert frames_between(late, late + 50) <= set(recording)
+        assert emitted == [("listener.follow_up", True), ("listener.follow_up", False), ("listener.wake", None)]
+
+
+def test_with_the_wake_word_switched_off_nothing_changes(listener_module, monkeypatch):
+    """Everything is listened to then, and there is nothing to open."""
+    emitted = []
+    run(listener_module, monkeypatch, frames=400, wake_word_on=False, speech=(), she_says=[ANSWER], emitted=emitted,
+        events=FOLLOW_UP)
+    assert emitted == [("listener.state", "waiting")]
+
+
+def test_the_report_page_takes_over_what_was_open_after_her_answer(listener_module, monkeypatch):
+    """What is said then is the report, and is not answered."""
+    module = listener_module
+    open_at = first_heard_after_her(module)
+    said = frames_between(open_at + 40, open_at + 90)
+    emitted = []
+    run(module, monkeypatch, frames=400, speech=said, she_says=[ANSWER], report_at=open_at + 10,
+        whisper_says=[("The screen flickers.", -0.2, 0.0)], emitted=emitted,
+        events=("listener.follow_up", "transcript.ready", "report.heard"))
+    assert emitted == [("listener.follow_up", True), ("listener.follow_up", False), ("report.heard", "The screen flickers.")]

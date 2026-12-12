@@ -43,10 +43,20 @@ class Utterance:
 # once is taken from there, so a machine without macOS's `say` (a board) can
 # ask what a Mac has said before.
 KEPT: Path | None = None
+# What has been said in this run: `say` takes half a second over a sentence,
+# and a reply that is to come a fifth of a second after Aura's last sound is
+# made before she has finished (simulate.py).
+_said: dict[str, np.ndarray] = {}
 
 
 def speak(text: str) -> np.ndarray:
     """`text` in the simulated user's voice: mono float samples, no silence at either end."""
+    if text not in _said:
+        _said[text] = _speak(text)
+    return _said[text]
+
+
+def _speak(text: str) -> np.ndarray:
     kept = KEPT / f"{hashlib.sha1(f'{VOICE}: {text}'.encode()).hexdigest()[:16]}.wav" if KEPT else None
     if kept and kept.exists():
         return read_wav(kept)
@@ -88,24 +98,30 @@ def speech_span(sound: np.ndarray) -> tuple[int, int]:
     return int(loud[0]), int(loud[-1]) + 1
 
 
-def asking(wake_phrase: str, question: str) -> Utterance:
-    """The user says the wake phrase, pauses, and asks `question`."""
+def asking(wake_phrase: str, question: str, quiet_before_s: float = QUIET_BEFORE_S) -> Utterance:
+    """The user says the wake phrase, pauses, and asks `question`. The first
+    sound comes `quiet_before_s` after the start."""
     wake = speak(wake_phrase.title() + ".")
     asked = speak(question)
-    quiet, pause = int(QUIET_BEFORE_S * RATE), int(PAUSE_AFTER_WAKE_S * RATE)
+    quiet, pause = int(quiet_before_s * RATE), int(PAUSE_AFTER_WAKE_S * RATE)
     sound = np.concatenate([np.zeros(quiet, np.float32), wake, np.zeros(pause, np.float32), asked])
     wake_ends = quiet + len(wake)
     return Utterance(sound, wake_ends / RATE, (wake_ends + pause) / RATE, len(sound) / RATE)
 
 
-def saying(words: str, then: np.ndarray | None = None) -> Utterance:
+def saying(words: str, then: np.ndarray | None = None, quiet_before_s: float = QUIET_BEFORE_S,
+           a_question: bool = False) -> Utterance:
     """The user says exactly `words`: no wake phrase unless it is among them.
-    `then` is a sound heard a moment later that is not the user speaking."""
-    parts = [np.zeros(int(QUIET_BEFORE_S * RATE), np.float32), speak(words)]
+    `then` is a sound heard a moment later that is not the user speaking.
+    The first sound comes `quiet_before_s` after the start. With
+    `a_question` the words are a question said with no wake phrase (a reply
+    to what Aura has just said), and where it starts is kept."""
+    quiet = int(quiet_before_s * RATE)
+    parts = [np.zeros(quiet, np.float32), speak(words)]
     if then is not None:
         parts += [np.zeros(int(PAUSE_BEFORE_SOUND_S * RATE), np.float32), then]
     sound = np.concatenate(parts)
-    return Utterance(sound, None, None, len(sound) / RATE)
+    return Utterance(sound, None, quiet / RATE if a_question else None, len(sound) / RATE)
 
 
 def recorded(path: Path) -> Utterance:

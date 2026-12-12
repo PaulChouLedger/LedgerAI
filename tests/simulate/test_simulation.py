@@ -30,6 +30,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import types
 import wave
@@ -235,6 +236,37 @@ def test_a_silence_between_two_sounds_is_as_long_as_the_wait_for_the_second(tmp_
     assert process.wait() == 0
     assert second - began >= 1.0
     assert 0.5 <= time.time() - second < 0.65, "the second sound begins when it arrives, and lasts as long as it is"
+
+
+def test_the_loudspeaker_notes_when_a_sound_had_been_played_out(sim, tmp_path):
+    """A reply is said so long after Aura's last sound, and that sound ends later than its start and its
+    length say when its samples come slower than they are played: on a busy Mac a sentence of 2.4 s took
+    3.4 s, and replies meant for half a second after it were said into its end."""
+    samples = (tone(0.4, rate=22050) * 32767).astype(np.int16).tobytes()
+    process = aplay(tmp_path, "-D", "dev", "-f", "S16_LE", "-r", "22050", "-c", "1", stdin=subprocess.PIPE)
+    process.stdin.write(samples[:len(samples) // 2])
+    process.stdin.flush()
+    time.sleep(0.8)                                       # the voice is slow over the second half
+    second = time.time()
+    process.stdin.write(samples[len(samples) // 2:])
+    process.stdin.close()
+    assert process.wait() == 0
+    [(about, pcm)] = played(tmp_path)
+    assert pcm == samples
+    assert about["started"] + 0.4 < second + 0.2 <= about["ended"] <= time.time()
+    assert sim.simulate.her_last_sound_ended(tmp_path) == about["ended"]
+
+    # One that is stopped (the app kills the player to stop her) ended where it had got to
+    process = aplay(tmp_path, "-D", "dev", "-f", "S16_LE", "-r", "22050", "-c", "1", stdin=subprocess.PIPE)
+    process.stdin.write(samples * 5)
+    process.stdin.flush()
+    began = time.time()
+    while len(played(tmp_path)) < 2 and time.time() - began < 10:      # until it has begun to sound
+        time.sleep(0.05)
+    process.terminate()
+    process.wait(timeout=5)
+    [stopped] = [about for about, pcm in played(tmp_path) if "ended" not in about]
+    assert stopped["started"] < sim.simulate.her_last_sound_ended(tmp_path) <= time.time() + 0.2
 
 
 def test_speech_piped_in_is_kept_with_the_time_its_first_sound_arrived(tmp_path):
@@ -457,14 +489,15 @@ def one_question(sim, **changes):
         {"started": 1100.0, "file": None, "seconds": 9.0, "pcm": b"later", "rate": 22050},
     ]
     question = {"ask": "What day is the rubbish collected?", "expect": ["Tuesday"], "source": "household_notes.txt"}
-    reply = changes.pop("reply", None)
+    reply, after_her = changes.pop("reply", None), changes.pop("after_her", None)
     for name, value in changes.items():
         if name in ("events", "wake_scores", "transcriptions", "searches"):
             setattr(probes, name, value(getattr(probes, name)))
         elif name == "question":
             question = value if "ask" in value or "say" in value else {**question, **value}
     utterance = sim.user.Utterance(np.zeros(64000, np.float32), 1.3, 1.6, 4.0)
-    return sim.simulate.measure(question, utterance, SAID_AT, 1050.0, probes, sounds, wake_threshold=0.5, reply=reply)
+    return sim.simulate.measure(question, utterance, SAID_AT, 1050.0, probes, sounds, wake_threshold=0.5, reply=reply,
+                                after_her=after_her)
 
 
 # What the app's LLM engine says of a reply (its `timing`), counted from when the reply was asked for.
@@ -677,13 +710,17 @@ def test_what_the_user_says_is_kept_so_a_machine_without_a_voice_can_say_it(sim,
     first = user.speak("Who is the plumber?")
     assert said == ["Who is the plumber?"] and len(list(tmp_path.glob("*.wav"))) == 1
     assert np.abs(first).max() == pytest.approx(user.SPOKEN_PEAK, abs=0.01)
+    assert user.speak("Who is the plumber?") is first and said == ["Who is the plumber?"], \
+        "said once in a run: a reply that is to come at once after Aura's last sound is made beforehand"
 
-    monkeypatch.setattr(user.shutil, "which", lambda program: None)          # a board
+    monkeypatch.setattr(user.shutil, "which", lambda program: None)          # a board,
+    user._said.clear()                                                       # which is another run
     assert np.array_equal(user.speak("Who is the plumber?"), first), "the same samples, from the folder"
     assert said == ["Who is the plumber?"], "not spoken again"
     with pytest.raises(SystemExit, match="does not have it"):
         user.speak("What is his number?")
     monkeypatch.setattr(user, "KEPT", None)
+    user._said.clear()
     with pytest.raises(SystemExit, match="--spoken"):
         user.speak("Who is the plumber?")
 
@@ -1225,6 +1262,101 @@ def test_the_wake_phrase_alone_is_reported_by_what_the_app_did_and_said(sim):
     asleep_still = one_question(sim, **NOT_HEARD, question={"say": "Hey Jarvis.", "does": ["sleep.wake"], "unanswered": True})
     assert sim.simulate.failed([asleep_still]) == [1]
     assert not re.search(r"^   (command|said) ", sim.simulate.describe(2, asleep_still), re.M)
+
+
+# --- A reply said just after she has spoken, with no wake phrase ("after") ----------------
+
+def test_an_entry_said_after_her_last_sound_begins_when_what_is_left_of_that_time_is_over(sim, monkeypatch, tmp_path):
+    """The simulation works out how much of the entry's "after" is left when it says the entry, and that
+    is the quiet before its first sound. A reply's first sound is where the question starts, so the report
+    can say where the recording began."""
+    simulate, user = sim.simulate, sim.user
+    monkeypatch.setattr(user, "speak", lambda text: tone(1.0 if "Jarvis" in text else 2.0))
+    reply = simulate.heard_by_the_microphone({"say": "And the recycling?", "after": 0.5}, "hey jarvis", tmp_path, 0.2)
+    assert not reply.sound[:3200].any() and reply.sound[3200:3300].any()
+    assert reply.question_starts_s == pytest.approx(0.2) and reply.ends_s == pytest.approx(2.2) and reply.wake_ends_s is None
+    from_habit = simulate.heard_by_the_microphone({"ask": "And the recycling?", "after": 2.0}, "hey jarvis", tmp_path, 0.0)
+    assert from_habit.sound[:100].any() and from_habit.wake_ends_s == pytest.approx(1.0)
+    assert from_habit.question_starts_s == pytest.approx(1.0 + user.PAUSE_AFTER_WAKE_S)
+    as_ever = simulate.heard_by_the_microphone({"say": "And the recycling?"}, "hey jarvis", tmp_path)
+    assert as_ever.question_starts_s is None and as_ever.ends_s == pytest.approx(user.QUIET_BEFORE_S + 2.0)
+
+
+def test_she_may_take_what_is_said_for_a_reply_until_the_listener_says_that_is_over(sim):
+    """The next entry is said when she no longer listens with no wake phrase, so that it is heard as it
+    would be on its own (a question without the phrase is not answered, a hum is not a reply)."""
+    listens = sim.simulate.listens_for_a_reply
+    told, opened, over = (100.0, "follow_up.open", {"since": 99.9}), (100.3, "listener.follow_up", {"open": True}), \
+        (105.0, "listener.follow_up", {"open": False})
+    assert not listens([(99.0, "tts.finished", {})], 5.0, now=101.0), "what she said was not to be replied to"
+    assert listens([told], 5.0, now=100.1) and listens([told, opened], 5.0, now=104.9)
+    assert not listens([told, opened, over], 5.0, now=105.1)
+    assert not listens([told], 5.0, now=106.5), "the listener never listened (muted, or she spoke again), and says nothing"
+    again = (110.0, "follow_up.open", {"since": 109.9})
+    assert listens([told, opened, over, again], 5.0, now=111.0), "the next answer"
+
+
+def test_the_wait_for_an_answer_ends_at_her_last_sound_when_a_reply_follows_and_after_the_listening_when_not(sim, monkeypatch):
+    simulate = sim.simulate
+    monkeypatch.setattr(simulate, "QUIET_FOR_S", 0.05)
+    probes, now = simulate.Probes(), time.time()
+    probes.events = [(now, "transcript.ready", {"text": "Who is the plumber?"}), (now, "llm.started", {}),
+                     (now, "llm.finished", {}), (now, "tts.started", {}), (now, "tts.finished", {})]
+    waiting = threading.Thread(target=simulate.wait_until_answered, args=(probes, now - 1, now, True, 5.0), daemon=True)
+    waiting.start()
+    waiting.join(2)
+    assert not waiting.is_alive(), "what she said is not replied to (a command's reply): the wait is as ever"
+
+    probes.events.append((time.time(), "follow_up.open", {"since": now}))
+    began = time.time()
+    simulate.wait_until_answered(probes, now - 1, now, True, 5.0)
+    assert time.time() - began < 1.0, "the reply is said a given time after her last sound: no waiting after it"
+
+    waiting = threading.Thread(target=simulate.wait_until_answered, args=(probes, now - 1, now, False, 5.0), daemon=True)
+    waiting.start()
+    waiting.join(0.5)
+    assert waiting.is_alive(), "she listens for a reply, and the next entry is not one"
+    probes.events.append((time.time(), "listener.follow_up", {"open": False}))
+    waiting.join(5)
+    assert not waiting.is_alive()
+
+
+def test_a_reply_is_reported_by_how_long_after_her_last_sound_it_was_said_and_where_its_recording_began(sim):
+    """Her last sound ended at 999.0; the reply's first sound came 0.5 s later, and she listened from 0.35 s
+    after it. The made-up recording (3.2 s, ended at 1004.6) begins 0.2 s before the question does."""
+    reply = {"say": "What day is the rubbish collected?", "after": 0.5, "expect": ["Tuesday"]}
+    listened = lambda events: sorted(events + [(999.35, "listener.follow_up", {"open": True})])
+    result = one_question(sim, question=reply, events=listened, after_her=(999.0, 999.5))
+    assert result["after_her"] == {"said_s": 0.5, "listened_from_s": 0.35}
+    assert result["recording"]["began_before_question_s"] == 0.2
+    text = sim.simulate.describe(3, result)
+    assert re.search(r"^   after her +said 0.50 s after her last sound; she listened for a reply from 0.35 s after it$", text, re.M), text
+    assert "from 0.20 s before the question" in text
+    # ... said too late, she no longer listened; and a recording that begins after the reply did says so
+    late = one_question(sim, question={**reply, "after": 7.0, "unanswered": True}, **NOT_HEARD, after_her=(990.0, 997.0))
+    assert late["after_her"] == {"said_s": 7.0, "listened_from_s": None}
+    assert "said 7.00 s after her last sound; she did not listen for a reply" in sim.simulate.describe(3, late)
+    result["recording"]["began_before_question_s"] = -0.12
+    assert "from 0.12 s INTO the question" in sim.simulate.describe(3, result)
+    assert "after her" not in sim.simulate.describe(1, one_question(sim))
+
+
+@pytest.mark.parametrize("scenario", ["commands", "hearing"])
+def test_the_spoken_scenarios_say_a_reply_at_once_one_after_a_few_seconds_and_one_too_late(scenario):
+    questions = json.loads((SIMULATE / scenario / "questions.json").read_text())
+    replies = [question for question in questions if "after" in question]
+    assert all(questions[index - 1].get("expect") or questions[index - 1].get("does") == ["sleep.wake"]
+               or "after" in questions[index - 1]
+               for index, question in enumerate(questions) if "after" in question), \
+        "a reply follows an answer or her greeting: nothing else she says is listened after"
+    answered = [question["after"] for question in replies if not question.get("unanswered")]
+    assert min(answered) <= 1.0 and all(after < 5.0 for after in answered)
+    assert all("hears" in question for question in replies if not question.get("unanswered")), "heard whole"
+    assert [question["after"] for question in replies if question.get("unanswered")] and all(
+        question["after"] > 6.0 for question in replies if question.get("unanswered")), "five seconds, and the wait before them"
+    if scenario == "hearing":
+        assert any("ask" in question for question in replies), "the wake phrase said from habit where none is needed"
+        assert any(2.0 <= question["after"] <= 4.0 and "say" in question for question in replies), "after a few seconds"
 
 
 @pytest.mark.parametrize("command, the_screen_says", [("sleep.begin", "sleep.wake"), ("shutdown.begin", "shutdown.abort")])

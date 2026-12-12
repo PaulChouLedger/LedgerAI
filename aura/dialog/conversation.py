@@ -9,15 +9,24 @@ She is asleep when she was told to sleep, or when nothing has happened for
 ASLEEP_AFTER_S. The wake phrase wakes her, at the moment it is heard, and so
 does a tap on the screen; she then says AWAKE.
 
+After an answer, and after that greeting, the user may go on without the
+wake phrase: when the last of it has sounded, the listener is told to listen
+("follow_up.open"; how long is the listener's, FOLLOW_UP_S). Nothing else she
+says is followed so: not the reply to a command, not a shutdown's lines, not
+an answer that was stopped, and nothing while she is muted or asleep.
+
     listens: "transcript.ready"  text=str
              "mute.toggled"      muted=bool
              "listener.wake"     the wake phrase was heard
              "sleep.wake"        the screen was tapped while she slept
+             "tts.started", "tts.finished"   she speaks
              and what else shows that somebody is there (SOMEBODY_IS_THERE)
              or that she is in the middle of something (BEGINS, ENDS)
     emits:   "shutdown.begin"    she was told to shut down (shutdown.py counts the seconds)
              "sleep.begin"       she was told to sleep, or was left alone: the screen goes dark
              "sleep.wake"        the wake phrase was heard while she slept
+             "follow_up.open"    since=float     an answer or the greeting has been said to its end,
+                                 at `since` by time.monotonic(): what is said next needs no wake phrase
 
 Zero Qt imports. Whether she is asleep is kept here; a screen shows it.
 """
@@ -50,6 +59,11 @@ BEGINS = {"llm.started": "an answer", "shutdown.begin": "a shutdown", "report.ar
 ENDS = {"llm.finished": "an answer", "shutdown.called_off": "a shutdown",
         "report.heard": "a report", "report.missed": "a report", "report.cancel": "a report"}
 
+# What begins here is not an answer, and what she says from then on is not
+# replied to without the wake phrase (a shutdown's lines, the report page's):
+# an answer that was being said when it began is not either.
+NOT_REPLIED_TO = ("shutdown.begin", "report.arm")
+
 GOING_TO_SLEEP = "Going to sleep. Say my name when you need me."
 # What she says when she is woken, by the wake phrase or by a tap: short, and
 # right at any hour (it was "Good morning. I'm here.", at four in the afternoon too).
@@ -62,10 +76,17 @@ class Conversation:
     def __init__(self, speaker, llm_client) -> None:
         self._speaker = speaker
         self._llm_client = llm_client
-        self._lock = threading.RLock()      # for the three that follow
+        self._lock = threading.RLock()      # for what follows
         self._asleep = False
         self._last_happened = time.monotonic()      # when somebody was last there
         self._in_the_middle_of: set = set()         # of BEGINS, what has not ended
+        # What she is doing now, counted: an answer, the greeting, a command.
+        # An answer that ends after something else has begun is no longer
+        # what the user would reply to.
+        self._turn = 0
+        self._then_listens = False      # what she says in this turn is all asked for, and may be replied to
+        self._sounded = False           # she has begun to say something in this turn
+        self._spoke_at = 0.0            # when her last sound ended
         # The listener stops the mic stream when muted, but a frame captured
         # just before the toggle can still produce a transcript. This flag
         # makes sure it is discarded.
@@ -76,6 +97,10 @@ class Conversation:
         bus.on("sleep.wake", self._on_wake)
         for event in {*SOMEBODY_IS_THERE, *BEGINS, *ENDS}:
             bus.on(event, lambda event=event, **_kw: self._happened(event))
+        bus.on("tts.started", self._on_speech)
+        bus.on("tts.finished", self._on_speech_over)
+        for event in NOT_REPLIED_TO:
+            bus.on(event, lambda **_kw: self._something_else())
         self._stopped = threading.Event()
         threading.Thread(target=self._watch, daemon=True, name="asleep-after").start()
 
@@ -107,6 +132,7 @@ class Conversation:
             if self._asleep or left_alone_s < ASLEEP_AFTER_S or self._in_the_middle_of or self._speaker.is_playing():
                 return
             self._asleep = True
+            self._something_else()
             print(f"[conversation] Nothing has happened for {left_alone_s / 60:.0f} minutes: asleep")
             bus.emit("sleep.begin")
 
@@ -117,18 +143,73 @@ class Conversation:
             bus.emit("sleep.wake")
 
     def _on_wake(self, **_kw) -> None:
-        """Woken, by the wake phrase (above) or by a tap on the dark screen: she says so."""
+        """Woken, by the wake phrase (above) or by a tap on the dark screen:
+        she says so, and then listens for what the user wants of her."""
         with self._lock:
             if not self._asleep:
                 return
             self._asleep = False
+            self._something_else()
+            self._then_listens = True
         print("[conversation] Awake")
         self._speaker.enqueue(AWAKE)
+        with self._lock:
+            # She may have been speaking still ("Going to sleep...", and a
+            # tap at once), and the greeting then begins no new speech.
+            self._sounded = self._sounded or self._speaker.is_playing()
+            if not self._sounded:
+                self._then_listens = False      # the speaker did not take it
+
+    # ----- Listening on after she has spoken -----
+
+    def _something_else(self) -> int:
+        """She begins on something new: what she was saying is no longer what
+        the user would reply to. Returns the new turn's number."""
+        with self._lock:
+            self._turn += 1
+            self._then_listens = self._sounded = False
+            return self._turn
+
+    def _answer(self, text: str, turn: int) -> None:
+        """Have the LLM answer, and when the answer is all written, listen on
+        once it has been said. On a thread of its own."""
+        self._llm_client.stream_chat(text)
+        with self._lock:
+            if turn != self._turn:
+                return          # stopped, or the next question has come
+            # Every sentence was given to the speaker as it was written, so
+            # an answer of which nothing has begun to sound has none.
+            self._then_listens = self._sounded
+        self._listen_on()
+
+    def _on_speech(self, **_kw) -> None:
+        with self._lock:
+            self._sounded = True
+
+    def _on_speech_over(self, **_kw) -> None:
+        with self._lock:
+            self._spoke_at = time.monotonic()
+        self._listen_on()
+
+    def _listen_on(self) -> None:
+        """If an answer or the greeting has now been said to its end, tell
+        the listener, once. Her last sound ends when the speaker says so,
+        which may be before the model has written the answer's last token."""
+        with self._lock:
+            if not (self._then_listens and self._sounded) or self._speaker.is_playing():
+                return
+            self._then_listens = False
+            if self._muted or self._asleep:
+                return
+            since = self._spoke_at
+        bus.emit("follow_up.open", since=since)
 
     # ----- What is said to her -----
 
     def _on_mute(self, muted: bool = False, **_kw) -> None:
         self._muted = muted
+        if muted:
+            self._something_else()
 
     def _on_transcript(self, text: str = "", **_kw) -> None:
         if not text:
@@ -163,6 +244,7 @@ class Conversation:
             return
         if intent == "sleep":
             print(f"[conversation] Sleep intent detected: \"{text}\"")
+            self._something_else()
             speaker.enqueue(GOING_TO_SLEEP)
             with self._lock:
                 self._asleep = True
@@ -171,6 +253,7 @@ class Conversation:
         if intent == "quiet":
             # Stop the answer being worked out and the one being spoken. The
             # silence is the reply; with nothing to stop, say it was heard.
+            self._something_else()
             stopped = llm_client.abort()
             stopped = speaker.is_playing() or stopped
             speaker.interrupt()
@@ -189,6 +272,7 @@ class Conversation:
 
         # Anything else is the next question: the reply being worked out and
         # the one being spoken end here.
+        turn = self._something_else()
         llm_client.abort()
         if speaker.is_playing():
             speaker.interrupt()
@@ -197,8 +281,8 @@ class Conversation:
         # Nothing is said while the answer is worked out: the first thing the
         # user hears is its first sentence.
         threading.Thread(
-            target=llm_client.stream_chat,
-            args=(text,),
+            target=self._answer,
+            args=(text, turn),
             daemon=True,
             name="llm-stream",
         ).start()

@@ -14,10 +14,15 @@ Bus events:
             "audio.captured"    audio, sr    the recording behind that transcript
             "listener.state"    state        "waiting" | "listening" | "transcribing"
             "listener.wake"                  the wake phrase was heard, whatever follows it
+            "listener.follow_up" open        she has spoken and what is said now needs no wake phrase (True),
+                                             until something is said or FOLLOW_UP_S are over (False)
             "listener.vad"      active       a recording began / ended
             "mic.level"         rms          each frame heard while listening
             "bargein"                        the user spoke over Aura
     hears:  "tts.started", "tts.finished"    Aura is speaking
+            "follow_up.open"    since        what she has just said may be replied to (an answer, her
+                                             greeting): listen without the wake phrase. `since` is when
+                                             her last sound ended, by time.monotonic()
             "mute.toggled"                   the microphone is muted
 """
 
@@ -55,6 +60,12 @@ MIC_CHANNEL         = 0                             # XVF3800 channel 0 (AEC-pro
 
 # After the wake phrase, what is said within this many seconds is recorded.
 WAKE_WINDOW_S       = 8.0
+# After an answer, and after her greeting when she is woken, what is said
+# within this many seconds of her last sound is recorded with no wake phrase,
+# so a conversation is not broken by the phrase at every turn. The
+# conversation says when (the "follow_up.open" event); nothing else she says
+# opens it. A recording begun in that time goes on to its end.
+FOLLOW_UP_S         = 5.0
 # A report from the settings is the same, without the wake phrase, and no
 # longer than this. What is said is not answered: it is sent on, with the log.
 REPORT_S            = 20.0
@@ -133,9 +144,14 @@ BARGEIN_FRAMES        = 6             # consecutive frames (~192ms)
 BARGEIN_RATIO_MIN     = 1.2            # ch0 must be louder than ch1 — proves it's the user, not echo
 BARGEIN_RMS_MIN       = 0.10          # minimum ch0 RMS
 BARGEIN_AEC_WARMUP    = 1.0           # seconds after TTS starts before enabling barge-in
-# After Aura stops speaking the microphone stays shut this long, so the
-# room's echo of her voice does not start a recording.
-ECHO_HOLDOFF_S        = 1.0
+# After Aura stops speaking nothing begins a recording for this long, so the
+# room's echo of her voice does not. The FOLLOW_UP_S are counted from her
+# last sound, and this is taken off their start. What the microphone hears
+# meanwhile is kept, and a recording begun when the wait is over starts with
+# it (PRE_ROLL_FRAMES): a reply said a fifth of a second after her last word
+# is whole. With the wait longer than those frames reach (it was 1.0 until
+# 12 December) such a reply loses its beginning.
+ECHO_HOLDOFF_S        = 0.3
 
 # A transcript Whisper itself is this unsure of is not passed on. The
 # simulation says little about where these belong. Words scored -0.07 to
@@ -380,7 +396,9 @@ class Listener:
     def __init__(self) -> None:
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
-        self._playing = False                  # Aura is speaking, or stopped less than ECHO_HOLDOFF_S ago
+        self._playing = False                  # Aura is speaking
+        self._hears_again_at = 0.0             # she stopped, and until then the room may still have her voice
+        self._follow_up_until = 0.0            # what is said until then needs no wake phrase
         self._muted = False
         self._tts_started = 0.0
         self._bargein_frames = 0               # frames in a row that sounded like the user over Aura
@@ -393,6 +411,7 @@ class Listener:
         self._report_until = 0.0            # it is listened for until then
         bus.on("tts.started", self._on_tts_start)
         bus.on("tts.finished", self._on_tts_end)
+        bus.on("follow_up.open", self._open_follow_up)
         bus.on("mute.toggled", self._on_mute)
         bus.on("report.arm", self._arm_report)
         bus.on("report.cancel", self._cancel_report)
@@ -403,25 +422,35 @@ class Listener:
         print("[listener] tts.started → echo gate ON")
         self._playing = True
         self._tts_started = time.monotonic()
+        self._follow_up_until = 0.0         # she speaks again: what she said before is not what is replied to
 
     def _on_tts_end(self, **_kw):
+        # The moment she may be heard again is kept, and looked at with each
+        # frame. (A thread used to sleep the time and then open the
+        # microphone: two ends close together, as when the model is slower
+        # than the voice, and the first one's thread opened it too early
+        # for the second.)
         print(f"[listener] tts.finished → holdoff {ECHO_HOLDOFF_S}s")
+        self._hears_again_at = time.monotonic() + ECHO_HOLDOFF_S
+        self._playing = False
 
-        def _delayed_release():
-            time.sleep(ECHO_HOLDOFF_S)
-            # Only release if no new TTS started during the holdoff
-            if not state.playing:
-                self._playing = False
-                print("[listener] Echo gate released")
-            else:
-                print("[listener] Echo gate holdoff: state.playing still True, NOT releasing")
-        threading.Thread(target=_delayed_release, daemon=True,
-                         name="echo-holdoff").start()
+    def _aura_is_heard(self) -> bool:
+        """She is speaking, or stopped less than ECHO_HOLDOFF_S ago: what the
+        microphone hears is her voice, or may be the room's echo of it."""
+        return self._playing or state.playing or time.monotonic() < self._hears_again_at
+
+    def _open_follow_up(self, since: Optional[float] = None, **_kw) -> None:
+        """She has said something that may be replied to: what is said in the
+        FOLLOW_UP_S after her last sound (`since`) needs no wake phrase."""
+        if self._muted:
+            return
+        self._follow_up_until = (time.monotonic() if since is None else since) + FOLLOW_UP_S
 
     def _arm_report(self, **_kw) -> None:
         """The report page is open: the next thing said is the report."""
         self._report += 1
         self._report_until = time.monotonic() + REPORT_S
+        self._follow_up_until = 0.0
         print("[listener] Report — listening without the wake phrase")
 
     def _cancel_report(self, **_kw) -> None:
@@ -430,6 +459,8 @@ class Listener:
 
     def _on_mute(self, muted: bool = False, **_kw):
         self._muted = muted
+        if muted:
+            self._follow_up_until = 0.0
         print("[listener] MUTED" if muted else "[listener] UNMUTED")
 
     # ----- Control -----
@@ -498,6 +529,7 @@ class Listener:
         listening = not wake_enabled       # False while waiting for the wake phrase
         window_ends = 0.0                  # the wake phrase was heard, and what is said until then is recorded
         report_window = False              # this listen was opened by the report page, not by the wake phrase
+        follow_up = False                  # this one by her having spoken (FOLLOW_UP_S), with no wake phrase either
         # The last frames heard; a recording starts with them. While the app
         # waits for the wake phrase it holds WAKE_LEAD_FRAMES at most, so a
         # recording reaches no further back than that before the phrase was
@@ -528,10 +560,22 @@ class Listener:
             if self._muted:
                 # Muted: what the microphone hears is read and thrown away.
                 recent.clear()
+                if follow_up:
+                    follow_up = listening = False
+                    window_ends = 0.0
+                    speech_frames = 0
+                    bus.emit("listener.follow_up", open=False)
+                    bus.emit("listener.state", state="waiting")
                 continue
 
-            if self._playing or state.playing:
-                recent.clear()
+            if self._aura_is_heard():
+                if self._playing or state.playing:
+                    recent.clear()
+                else:
+                    # The wait after her last sound. Nothing begins a
+                    # recording in it, and what is heard is kept, so a reply
+                    # begun in it has its beginning when the wait is over.
+                    recent.append(data)
                 if wake_enabled and listening and not report_window:
                     # She has begun to speak with a listen open and nothing
                     # recorded in it: the wake phrase woke her and she greets,
@@ -539,6 +583,9 @@ class Listener:
                     listening = False
                     window_ends = 0.0
                     speech_frames = 0
+                    if follow_up:
+                        follow_up = False
+                        bus.emit("listener.follow_up", open=False)
                     bus.emit("listener.state", state="waiting")
                 self._while_aura_speaks(data, vad)
                 continue
@@ -550,6 +597,9 @@ class Listener:
             # page drops it at once: the time it had left is not kept.
             if self._report and time.monotonic() < self._report_until:
                 report_window = True
+                if follow_up:
+                    follow_up = False       # what is said now is the report
+                    bus.emit("listener.follow_up", open=False)
                 if not listening:
                     listening = True
                     vad.reset_states()
@@ -577,19 +627,45 @@ class Listener:
                 elif wake_word.heard(mono):
                     listening = True
                     window_ends = time.monotonic() + WAKE_WINDOW_S
+                    self._follow_up_until = 0.0
                     vad.reset_states()
                     bus.emit("listener.state", state="listening")
                     # Asleep, this wakes her and she greets: she is speaking
                     # by the time the next frame is read.
                     bus.emit("listener.wake")
+                elif time.monotonic() < self._follow_up_until:
+                    # She has just answered, or greeted: what is said now is
+                    # for her. The face is told so, and not that a question is
+                    # being listened to ("listener.state"), which would take
+                    # her answer off it before anything is said.
+                    listening = follow_up = True
+                    window_ends = self._follow_up_until
+                    vad.reset_states()
+                    bus.emit("listener.follow_up", open=True)
+                    print(f"[listener] Listening for a follow-up, {window_ends - time.monotonic():.1f} s more, "
+                          "with no wake phrase")
                 else:
                     recent.append(data)
                     while len(recent) > WAKE_LEAD_FRAMES:
                         recent.popleft()
                     continue
+            elif follow_up and wake_word.heard(mono):
+                # The wake phrase, said where none was needed: from here on
+                # it is as after the phrase anywhere.
+                follow_up = False
+                self._follow_up_until = 0.0
+                window_ends = time.monotonic() + WAKE_WINDOW_S
+                speech_frames = 0
+                while len(recent) > WAKE_LEAD_FRAMES - 1:
+                    recent.popleft()
+                vad.reset_states()
+                bus.emit("listener.follow_up", open=False)
+                bus.emit("listener.state", state="listening")
+                bus.emit("listener.wake")
 
-            # Nothing was said in the time allowed (after the wake phrase, or
-            # after a question from Aura): back to the wake phrase.
+            # Nothing was said in the time allowed (after the wake phrase,
+            # after she spoke, or after a question from Aura): back to the
+            # wake phrase.
             if wake_enabled and time.monotonic() >= max(window_ends, state.conversation_mode_until):
                 listening = False
                 window_ends = 0.0
@@ -599,6 +675,10 @@ class Listener:
                 if self._report:
                     self._report = 0
                     bus.emit("report.missed")
+                if follow_up:
+                    follow_up = False
+                    self._follow_up_until = 0.0
+                    bus.emit("listener.follow_up", open=False)
                 bus.emit("listener.state", state="waiting")
                 print("[listener] Nothing was said in the time allowed — waiting for the wake phrase")
                 continue
@@ -620,11 +700,27 @@ class Listener:
             # heard (this one is the last of them).
             bus.emit("listener.state", state="listening")
             bus.emit("listener.vad", active=True)
-            print(f"[listener] Recording started (vad={speech:.3f}, rms={level:.4f})")
+            print(f"[listener] Recording started (vad={speech:.3f}, rms={level:.4f})"
+                  + (f", {time.monotonic() - (window_ends - FOLLOW_UP_S):.1f} s after she stopped, with no wake phrase"
+                     if follow_up else ""))
             report_token = self._report
-            frames, spoke_s, begun = self._record(stream, vad, list(recent))
+            frames, spoke_s, begun, woken = self._record(stream, vad, list(recent), wake_word if follow_up else None)
             recent.clear()
             bus.emit("listener.vad", active=False)
+            if woken:
+                # What was being recorded was the wake phrase, said where none
+                # was needed. It is dropped, and from here on it is as after
+                # the phrase anywhere: what follows it is recorded, with the
+                # frames just heard to begin it.
+                follow_up = False
+                self._follow_up_until = 0.0
+                window_ends = time.monotonic() + WAKE_WINDOW_S
+                recent.extend(frames)
+                vad.reset_states()
+                bus.emit("listener.follow_up", open=False)
+                bus.emit("listener.state", state="listening")
+                bus.emit("listener.wake")
+                continue
 
             text = self._transcript(frames, spoke_s, begun)
             vad.reset_states()
@@ -639,14 +735,23 @@ class Listener:
                     bus.emit("report.heard", text=text)
                 elif outcome == "answer":
                     window_ends = 0.0
+                    if follow_up:
+                        follow_up = False
+                        self._follow_up_until = 0.0
+                        bus.emit("listener.follow_up", open=False)
                     bus.emit("transcript.ready", text=text)
             # A recording that was not answered (a noise, a word cut short)
-            # leaves the wake window running: the question may still come.
-            # A report the page was closed on does not.
+            # leaves the window running, the wake phrase's or the one after
+            # she spoke: the question may still come. A report the page was
+            # closed on does not.
             if report_window and not self._report:
                 report_window = False
                 window_ends = 0.0
             still_asked = wake_enabled and time.monotonic() < window_ends
+            if follow_up and not still_asked:
+                follow_up = False
+                self._follow_up_until = 0.0
+                bus.emit("listener.follow_up", open=False)
             bus.emit("listener.state", state="listening" if still_asked else "waiting")
             listening = still_asked or not wake_enabled
 
@@ -683,12 +788,20 @@ class Listener:
             print(f"[listener] Echo gate (vad={speech:.2f}, rms0={level:.4f}, "
                   f"ratio={ratio:.2f}, cnt={self._bargein_frames})")
 
-    def _record(self, stream, vad, frames: list) -> tuple[list, float, Optional[concurrent.futures.Future]]:
+    def _record(self, stream, vad, frames: list, wake_word: Optional[WakeWord] = None
+                ) -> tuple[list, float, Optional[concurrent.futures.Future], bool]:
         """Add what the microphone hears to `frames` until the speaker has
         been silent for SILENCE_TIMEOUT. Returns the frames (none if the
         microphone was muted meanwhile), how long the sound lasted, in
-        seconds (from now to the start of the silence that ended it), and
-        Whisper's work on the recording, if it was begun in that silence."""
+        seconds (from now to the start of the silence that ended it),
+        Whisper's work on the recording, if it was begun in that silence, and
+        False.
+
+        With a `wake_word` (a recording begun with no wake phrase, after she
+        spoke) the recording ends when the wake phrase is heard in it: people
+        say it from habit, and what follows it is the question. Then it
+        returns the last WAKE_LEAD_FRAMES frames, nothing of Whisper's, and
+        True."""
         started = time.monotonic()
         silent_since: Optional[float] = None
         # Whisper's work on the frames so far, begun in the silence there is
@@ -717,6 +830,13 @@ class Listener:
                 print(LOST_AUDIO)
             frames.append(data)
 
+            if wake_word is not None and wake_word.heard(_voice(data)):
+                print("[listener] The wake phrase, in a recording that needed none: the recording is dropped, "
+                      "and what follows the phrase is recorded")
+                if begun:
+                    begun.cancel()
+                return frames[-WAKE_LEAD_FRAMES:], 0.0, None, True
+
             speech = float(vad(torch.from_numpy(_voice(data)), SAMPLE_RATE).detach())
             if time.monotonic() - started >= MAX_RECORD_S:
                 print(f"[listener] Recording hit {MAX_RECORD_S}s cap — stopping")
@@ -742,7 +862,7 @@ class Listener:
         print(f"[listener] Recording ended: {ended - started:.1f}s, {len(frames)} frames")
         if begun and not frames:
             begun.cancel()
-        return frames, spoke_s, begun if begun and frames else None
+        return frames, spoke_s, (begun if begun and frames else None), False
 
     def _not_for_whisper(self, frames: list, spoke_s: float) -> Optional[str]:
         """Why a recording is not given to Whisper, as the log says it; None if it is."""
@@ -751,7 +871,7 @@ class Listener:
         level = _rms(_channel(np.concatenate(frames)))
         if level < MIN_RMS_TO_RECORD:
             return f"Rejected (too quiet): rms={level:.4f} < {MIN_RMS_TO_RECORD}"
-        if self._playing or state.playing:
+        if self._aura_is_heard():
             return "TTS active after recording — discarding"
         return None
 

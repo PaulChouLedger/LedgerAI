@@ -16,11 +16,19 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 class Speaker:
+    """Notes what it is asked. Given the bus (`app.speaker_speaks()`), it also says there what the
+    real one says: "tts.started" when it is given something with nothing to say, and "tts.finished"
+    when the test has it finish or it is stopped."""
+
     def __init__(self):
         self.said, self.played, self.interrupted, self.playing = [], [], 0, False
+        self.bus = None
 
     def enqueue(self, text):
         self.said.append(text)
+        if self.bus and not self.playing:
+            self.playing = True
+            self.bus.emit("tts.started")
 
     def enqueue_wav(self, wav_path):
         self.played.append(wav_path)
@@ -30,12 +38,20 @@ class Speaker:
 
     def interrupt(self):
         self.interrupted += 1
+        self.finishes()
+
+    def finishes(self):
+        """All it was given has been said."""
+        if self.bus and self.playing:
+            self.playing = False
+            self.bus.emit("tts.finished")
 
 
 class LLMClient:
     def __init__(self):
         self.asked, self.aborted, self.answered = [], 0, threading.Event()
         self.replying = False
+        self.writes = None          # what happens while it writes a reply, if a test says
 
     def abort(self):
         """As the real one: says whether a reply was being generated."""
@@ -45,6 +61,8 @@ class LLMClient:
 
     def stream_chat(self, text):
         self.asked.append((text, self.aborted))
+        if self.writes:
+            self.writes(text)
         self.answered.set()
 
 
@@ -100,9 +118,33 @@ def app(monkeypatch):
         def asleep(self):
             return self.events.count("sleep.begin") > self.events.count("sleep.wake")
 
+        # For what follows an answer: the speaker says on the bus when it speaks, the LLM client
+        # gives the speaker a sentence, and the clock goes on while she says it.
+        listens_on = []         # each time the listener was told to listen on: `since`, counted from the test's start
+
+        def speaker_speaks(self):
+            self.speaker.bus = bus
+            self.llm.writes = lambda text: self.speaker.enqueue("An answer to: " + text)
+            return self
+
+        def answer_is_written(self):
+            """The LLM client has returned, and what the conversation does then is done."""
+            for thread in threading.enumerate():
+                if thread.name == "llm-stream":
+                    thread.join(2)
+
+        def seconds_pass(self, seconds):
+            Clock.now += seconds
+
+        def she_has_said_it(self, after=2.0):
+            self.seconds_pass(after)
+            self.speaker.finishes()
+            return round(Clock.now - 5_000.0, 3)
+
     app = App()
     for event in ("shutdown.begin", "sleep.begin", "sleep.wake"):
         bus.on(event, lambda event=event, **kw: app.events.append(event))
+    bus.on("follow_up.open", lambda since, **kw: app.listens_on.append(round(since - 5_000.0, 3)))
     monkeypatch.setattr(module, "time", Clock)
     monkeypatch.setattr(module, "LOOKS_EVERY_S", 3600.0)
     app.conversation = module.Conversation(app.speaker, app.llm)
@@ -381,6 +423,170 @@ def test_it_is_looked_at_every_second_whether_she_has_been_left_alone(monkeypatc
     for thread in looking:
         thread.join(1)
     assert not any(thread.is_alive() for thread in looking)
+
+
+# ── After an answer and after her greeting the user may go on without the wake phrase ───────────────
+
+def test_when_an_answer_has_been_said_to_its_end_the_listener_is_told_to_listen_on(app):
+    """Once, with the moment her last sound ended: the listener counts its five seconds from there."""
+    app.speaker_speaks().hears("Who is the plumber?")
+    app.answer_is_written()
+    assert app.listens_on == [], "she is still saying it"
+    ended = app.she_has_said_it()
+    assert app.listens_on == [ended]
+    app.seconds_pass(3)
+    app.says("tts.started"), app.says("tts.finished")       # something else is said later: not an answer
+    assert app.listens_on == [ended]
+
+
+def test_a_pause_between_two_sentences_of_an_answer_is_not_its_end(app):
+    """The speaker says "tts.finished" whenever it has nothing more to say, and the model may be slower
+    than the voice. The listener is told when the answer is all written and all said."""
+    def writes(text):
+        app.speaker.enqueue("Its first sentence.")
+        app.she_has_said_it()
+        assert app.listens_on == []
+        app.seconds_pass(1)
+        app.speaker.enqueue("Its second.")
+
+    app.speaker_speaks().llm.writes = writes
+    app.hears("Tell me about the lease.")
+    app.answer_is_written()
+    assert app.listens_on == []
+    assert app.listens_on == [app.she_has_said_it()]
+
+
+def test_an_answer_the_voice_was_done_with_before_the_model_was_is_counted_from_her_last_sound(app):
+    """The model writes on after its last whole sentence (a reply cut at the token limit): the five
+    seconds are not begun anew when it stops."""
+    ended = []
+
+    def writes(text):
+        app.speaker.enqueue("All of it.")
+        ended.append(app.she_has_said_it())
+        app.seconds_pass(1.5)
+
+    app.speaker_speaks().llm.writes = writes
+    app.hears("Tell me about the lease.")
+    app.answer_is_written()
+    assert app.listens_on == ended
+
+
+@pytest.mark.parametrize("woken_by", ["a tap", "the wake phrase"])
+def test_after_her_greeting_she_listens_for_what_the_user_wants(app, woken_by):
+    app.speaker_speaks().hears("Go to sleep.")
+    app.she_has_said_it()
+    assert app.listens_on == [], '"Going to sleep." is not to be replied to'
+    app.taps_the_dark_screen() if woken_by == "a tap" else app.hears_the_wake_phrase()
+    assert app.speaker.said[-1] == AWAKE and app.listens_on == []
+    assert app.listens_on == [app.she_has_said_it()]
+
+
+def test_woken_while_she_was_still_saying_that_she_goes_to_sleep_she_listens_after_the_greeting(app):
+    """A tap at once: the greeting is said after what she was saying, and begins no new speech."""
+    app.speaker_speaks().hears("Go to sleep.")
+    app.taps_the_dark_screen()
+    assert app.speaker.said == [GOING_TO_SLEEP, AWAKE]
+    assert app.listens_on == [app.she_has_said_it()]
+
+
+@pytest.mark.parametrize("said, reply", [
+    ("Go to sleep.", GOING_TO_SLEEP),
+    ("Stop.", "Got it, I'll keep quiet."),
+])
+def test_the_reply_to_a_command_is_not_followed_by_listening(app, said, reply):
+    app.speaker_speaks().hears(said)
+    assert app.speaker.said == [reply]
+    app.she_has_said_it()
+    assert app.listens_on == []
+
+
+def test_what_she_says_at_a_shutdown_is_not_followed_by_listening(app):
+    """Told to by voice, or from the settings while she was answering: neither the answer that was being
+    said nor "Shutting down in ten seconds." nor "Shutdown cancelled." is to be replied to."""
+    app.speaker_speaks().hears("Who is the plumber?")
+    app.answer_is_written()
+    app.says("shutdown.begin")                      # from the screen; dialog/shutdown.py then speaks
+    app.speaker.enqueue("Shutting down in ten seconds. Tap the screen to cancel.")
+    app.she_has_said_it()
+    app.says("shutdown.called_off")
+    app.speaker.enqueue("Shutdown cancelled.")
+    app.she_has_said_it()
+    assert app.listens_on == []
+    app.hears("Turn yourself off.")
+    app.speaker.enqueue("Shutting down in ten seconds. Tap the screen to cancel.")
+    app.she_has_said_it()
+    assert app.listens_on == []
+
+
+def test_the_report_page_opened_while_she_answers_is_not_followed_by_listening(app):
+    app.speaker_speaks().hears("Who is the plumber?")
+    app.answer_is_written()
+    app.says("report.arm")
+    app.she_has_said_it()
+    assert app.listens_on == []
+
+
+def test_what_is_said_with_nothing_asked_is_not_followed_by_listening(app):
+    """The boot's lines, a recorded welcome: nobody asked, and nobody is expected to reply."""
+    app.speaker_speaks().speaker.enqueue("Welcome back.")
+    app.she_has_said_it()
+    assert app.listens_on == []
+
+
+def test_an_answer_that_was_stopped_is_not_followed_by_listening(app):
+    """ "Stop." means stop: she is not to wait for more."""
+    app.speaker_speaks().hears("Tell me about the lease.")
+    app.answer_is_written()
+    app.seconds_pass(1)
+    app.hears("Stop.")
+    assert app.speaker.interrupted == 1 and not app.speaker.is_playing()
+    assert app.listens_on == []
+
+
+def test_an_answer_cut_off_by_the_next_question_is_not_followed_by_listening_and_the_next_one_is(app):
+    stopped = threading.Event()
+
+    def writes(text):
+        app.speaker.enqueue("An answer to: " + text)
+        if "lease" in text:
+            stopped.wait(2)             # still writing when the next question comes; ends when it is told to
+
+    app.speaker_speaks().llm.writes = writes
+    app.hears("Tell me about the lease.")
+    app.llm.answered.wait(0.5)
+    app.seconds_pass(1)
+    app.hears("Actually, who is the plumber?")          # she is stopped, and the first reply ends
+    stopped.set()
+    app.answer_is_written()
+    assert app.speaker.interrupted == 1 and app.listens_on == []
+    assert app.listens_on == [app.she_has_said_it()]
+
+
+def test_muted_while_she_answers_nothing_is_listened_for_after_it(app):
+    app.speaker_speaks().hears("Who is the plumber?")
+    app.answer_is_written()
+    app.mute(True)
+    app.she_has_said_it()
+    app.mute(False)
+    assert app.listens_on == []
+
+
+def test_an_answer_of_which_nothing_was_said_is_not_followed_by_listening(app):
+    """The model wrote nothing that could be spoken. Something said later is not that answer."""
+    app.speaker_speaks().llm.writes = lambda text: None
+    app.hears("Who is the plumber?")
+    app.answer_is_written()
+    app.speaker.enqueue("Welcome back.")
+    app.she_has_said_it()
+    assert app.listens_on == []
+
+
+def test_a_word_of_agreement_while_she_answers_leaves_the_listening_after_it(app):
+    app.speaker_speaks().hears("Tell me about the lease.")
+    app.answer_is_written()
+    app.hears("Yeah.")
+    assert app.listens_on == [app.she_has_said_it()]
 
 
 def test_awake_she_says_nothing_to_being_woken(app):

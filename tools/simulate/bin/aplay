@@ -7,7 +7,8 @@ program first on PATH. It takes the same arguments, takes as long as playing
 the sound would, and keeps what was played, so the simulation can report when
 each sound began and save it:
 
-    $AURA_SIM_PLAYED/<start>.json   when it began, its format, the file played (if any)
+    $AURA_SIM_PLAYED/<start>.json   when it began, its format, the file played (if any), and when
+                                    it had been played to its end (not there if it was stopped)
     $AURA_SIM_PLAYED/<start>.pcm    the samples, written as they are "played"
 
 The samples are written as they go because the app stops speech by killing
@@ -80,13 +81,21 @@ def main() -> int:
 
     name = os.path.join(os.environ["AURA_SIM_PLAYED"], f"{time.time_ns()}")
     played_until = 0.0
+    about: dict = {}
+
+    def note() -> None:
+        # Beside the file and put in place whole: it is read while this runs.
+        with open(name + ".json.part", "w") as part:
+            json.dump(about, part)
+        os.replace(name + ".json.part", name + ".json")
+
     with open(name + ".pcm", "wb") as samples:
         for data in pieces():
             now = time.time()
             if not played_until:
-                with open(name + ".json", "w") as about:
-                    json.dump({"started": now, "rate": rate, "channels": channels, "width": width,
-                               "file": files[0] if files else None}, about)
+                about = {"started": now, "rate": rate, "channels": channels, "width": width,
+                         "file": files[0] if files else None}
+                note()
             samples.write(data)
             samples.flush()
             # Each piece starts when the one before it ends, or now if the
@@ -94,6 +103,11 @@ def main() -> int:
             played_until = max(played_until, now) + len(data) / bytes_per_second
             time.sleep(max(0.0, played_until - BUFFER_S - time.time()))
     time.sleep(max(0.0, played_until - time.time()))       # what was taken ahead is played to its end
+    if about:
+        # When its last sample was played: later than its start and its
+        # length say, if the samples came slower than they are played.
+        about["ended"] = max(played_until, time.time())
+        note()
     return 0
 
 

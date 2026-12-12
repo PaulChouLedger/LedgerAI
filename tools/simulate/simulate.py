@@ -44,6 +44,13 @@ questions.json is a list. Each entry is one thing the microphone hears:
     "say": "Hey Jarvis, what ..."   exactly these words: the phrase in one breath with the question, or no phrase
     "then": "sounds/chords.wav"     with "say": a sound that follows the words (a 16 kHz mono WAV file in the scenario)
     "wav": "kitchen.wav"            a recording of the wake phrase and the question (16 kHz, in the scenario folder)
+    "after": 0.5                    with "say" or "ask": its first sound comes this many seconds after Aura's
+                                    last sound of the entry before ended. After an answer and after her
+                                    greeting the app listens for a few seconds with no wake phrase
+                                    (FOLLOW_UP_S in aura/speech/listener.py): this is a reply said then, or
+                                    said too late. The report says how long after her last sound it was
+                                    said, from when she listened, and where the recording began. Any other
+                                    entry is said when she no longer listens so
 
 and optionally what must come of it:
 
@@ -139,8 +146,10 @@ from room import RATE, Room, install
 
 NO_TRANSCRIPT_AFTER_S = 15.0    # with no transcript this long after a question ended, it was not heard
 QUIET_FOR_S = 1.5               # an answer is over when nothing has happened for this long (the listener
-                                # stays deaf for 1 s after speech, so the next question must not come sooner)
+                                # stays deaf for a while after speech, so the next question must not come sooner)
 ANSWER_LIMIT_S = 120.0          # no answer is waited for longer than this
+LOOKS_EVERY_S = 0.1             # how often it is looked at whether the app has finished with a question, and
+LOOKS_FOR_HER_END_EVERY_S = 0.02    # how often when the next entry is said a given time after her last sound
 # What a voice command does, as the app says it on the bus. After
 # "shutdown.execute" the app powers the board off (aura.py); here nothing
 # follows it, and the screen stays dark.
@@ -149,6 +158,7 @@ EVENTS = (
     "listener.state", "listener.vad", "audio.captured", "transcript.ready",
     "llm.started", "llm.sentence", "llm.finished", "llm.error",
     "tts.started", "tts.sentence", "tts.finished", "bargein", "shutdown.tick",
+    "listener.wake", "follow_up.open", "listener.follow_up",
 ) + COMMANDS
 
 
@@ -304,13 +314,23 @@ def wake_phrase() -> str:
     return model.get_modelmeta().custom_metadata_map["wake_word"]
 
 
-def wait_until_answered(probes: Probes, said_at: float, ended_at: float) -> None:
-    """Return when the app has finished with the question said at `said_at`."""
+def wait_until_answered(probes: Probes, said_at: float, ended_at: float, a_reply_follows: bool = False,
+                        reply_within_s: float = 0.0) -> None:
+    """Return when the app has finished with the question said at `said_at`:
+    it has answered, and it no longer listens for a reply with no wake
+    phrase (which it does for `reply_within_s`, the listener's FOLLOW_UP_S),
+    so what the next entry says is heard as it would be on its own.
+
+    With `a_reply_follows` the next entry is such a reply, said a given time
+    after her last sound ("after"): return the moment she has said an
+    answer or her greeting to its end. If what she says is neither, as ever."""
     from core.state import state
     while time.time() - ended_at < ANSWER_LIMIT_S:
-        time.sleep(0.1)
+        time.sleep(LOOKS_FOR_HER_END_EVERY_S if a_reply_follows else LOOKS_EVERY_S)
         events = [event for event in probes.events if event[0] >= said_at]
         names = [name for _, name, _ in events]
+        if a_reply_follows and "follow_up.open" in names:
+            return
         # Without a transcript the app may still have done something: the wake
         # phrase alone wakes her, and she greets.
         if "transcript.ready" not in names and not any(name in COMMANDS for name in names):
@@ -318,8 +338,32 @@ def wait_until_answered(probes: Probes, said_at: float, ended_at: float) -> None
             if time.time() - ended_at > NO_TRANSCRIPT_AFTER_S and listening[-1:] != ["transcribing"]:
                 return
         elif (names.count("llm.started") == names.count("llm.finished") and not state.playing
-                and time.time() - events[-1][0] > QUIET_FOR_S):
+                and time.time() - events[-1][0] > QUIET_FOR_S
+                and not listens_for_a_reply(events, reply_within_s, time.time())):
             return
+
+
+def listens_for_a_reply(events: list, within_s: float, now: float) -> bool:
+    """Whether the app may still take what is said for a reply to what she
+    has just said, with no wake phrase: the conversation has told the
+    listener to listen on ("follow_up.open"), and the listener has not said
+    that it is over, nor has the time passed in which it would have (it
+    says nothing when it never listened: muted, or she spoke again)."""
+    told = [at for at, name, _ in events if name == "follow_up.open"]
+    if not told:
+        return False
+    over = any(at >= told[-1] and name == "listener.follow_up" and not values["open"] for at, name, values in events)
+    return not over and now - told[-1] < within_s + 1.0
+
+
+def her_last_sound_ended(played: Path) -> float | None:
+    """When the last sound she made ended, as time.time(): by what the
+    loudspeaker played, which is what somebody in the room hears. None if
+    she has said nothing yet. A sound whose samples came slower than they are
+    played ended later than its start and its length say (the voice, on a
+    machine that is busy): the loudspeaker notes when it had played it out."""
+    ends = [sound.get("ended", sound["started"] + sound["seconds"]) for sound in sounds_played(played)]
+    return max(ends) if ends else None
 
 
 def tap_the_screen(probes: Probes, said_at: float, after_s: float, screen, took: list) -> None:
@@ -439,16 +483,27 @@ def sounds_played(folder: Path) -> list[dict]:
 
 
 def measure(question: dict, utterance: user.Utterance, said_at: float, until: float,
-            probes: Probes, sounds: list[dict], wake_threshold: float, reply: dict | None = None) -> dict:
+            probes: Probes, sounds: list[dict], wake_threshold: float, reply: dict | None = None,
+            after_her: tuple[float, float] | None = None) -> dict:
     """What each stage did with one question, from what was noted between
     `said_at` and `until`. Times in the result are in seconds. `reply` is
     what the app's LLM engine says of how its last reply went (its
-    `timing`), if that reply was to this question."""
+    `timing`), if that reply was to this question. `after_her` is for an
+    entry said a given time after Aura's last sound ("after"): when that
+    sound ended and when the entry's first sound came."""
     events = [event for event in probes.events if said_at <= event[0] < until]
     ended_at = said_at + utterance.ends_s
     result: dict = {"asked": question.get("ask") or question.get("wav")
                              or question["say"] + (f' [then {question["then"]}]' if "then" in question else ""),
                     "to_be_answered": not question.get("unanswered", False)}
+    if after_her:
+        her_end, first_sound_at = after_her
+        # The speaker says she has finished a moment after her last sound, the listener waits its
+        # ECHO_HOLDOFF_S from there, and then says that it listens for a reply.
+        listens = [at for at, event, values in probes.events
+                   if event == "listener.follow_up" and values["open"] and her_end <= at < until]
+        result["after_her"] = {"said_s": round(first_sound_at - her_end, 2),
+                               "listened_from_s": round(listens[0] - her_end, 2) if listens else None}
 
     def when(name: str, **having) -> float | None:
         return next((at for at, event, values in events if event == name
@@ -686,6 +741,11 @@ def describe(number: int, result: dict) -> str:
         line("wake word", f"heard {seconds(wake['after_phrase_s'])} after the phrase ended (score {wake['score']:.2f})")
     else:
         line("wake word", f"heard (score {wake['score']:.2f})")
+    if "after_her" in result:
+        after = result["after_her"]
+        line("after her", f"said {seconds(after['said_s'])} after her last sound; "
+             + ("she did not listen for a reply" if after["listened_from_s"] is None
+                else f"she listened for a reply from {seconds(after['listened_from_s'])} after it"))
 
     def with_checks() -> str:
         if "screen" in result:
@@ -707,8 +767,9 @@ def describe(number: int, result: dict) -> str:
         what_it_did()       # the wake phrase alone wakes her
         return with_checks()
     recording = result["recording"]
-    began = (f"from {seconds(recording['began_before_question_s'])} before the question "
-             if "began_before_question_s" in recording else "")
+    before = recording.get("began_before_question_s")
+    began = ("" if before is None else f"from {seconds(before)} before the question " if before >= 0
+             else f"from {seconds(-before)} INTO the question ")
     line("recording", f"{seconds(recording['length_s'])}, {began}to {seconds(recording['ended_s'])} after the last word")
     line("transcript", f'"{transcript["text"]}" (Whisper took {seconds(transcript["whisper_s"])}, '
                        f'begun {seconds(transcript["begun_s"])} after the last word)')
@@ -769,12 +830,16 @@ def as_int16(sound: np.ndarray) -> bytes:
     return np.clip(sound * 32767.0, -32768, 32767).astype(np.int16).tobytes()
 
 
-def heard_by_the_microphone(question: dict, phrase: str, scenario: Path) -> user.Utterance:
-    """The audio of one entry of questions.json."""
+def heard_by_the_microphone(question: dict, phrase: str, scenario: Path, quiet_before_s: float | None = None) -> user.Utterance:
+    """The audio of one entry of questions.json. `quiet_before_s` is how long
+    after the start its first sound comes, for an entry that is said a given
+    time after Aura's last sound ("after"); otherwise as long as ever."""
+    quiet = {} if quiet_before_s is None else {"quiet_before_s": quiet_before_s}
     if "ask" in question:
-        return user.asking(phrase, question["ask"])
+        return user.asking(phrase, question["ask"], **quiet)
     if "say" in question:
-        return user.saying(question["say"], user.read_wav(scenario / question["then"]) if "then" in question else None)
+        return user.saying(question["say"], user.read_wav(scenario / question["then"]) if "then" in question else None,
+                           a_question="after" in question, **quiet)
     return user.recorded(scenario / question["wav"])
 
 
@@ -870,7 +935,7 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
     # The app, wired as aura.py wires it.
     from dialog.conversation import Conversation
     from dialog.shutdown import Shutdown
-    from speech.listener import Listener
+    from speech.listener import FOLLOW_UP_S, Listener
     from llm.client import LLMClient
     from speech.speaker import Speaker
     from speech.volume import Volume
@@ -890,7 +955,11 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
     phrase = wake_phrase()
     tell(f'The app is listening for "{phrase}".\n')
     for number, question in enumerate(questions, 1):
-        utterance = heard_by_the_microphone(question, phrase, scenario)
+        # An entry with "after" is said that long after her last sound ended: the quiet before its
+        # first sound is what is left of that time now. (With nothing said by her yet, as any entry.)
+        her_end = her_last_sound_ended(played) if "after" in question else None
+        quiet = max(0.0, her_end + question["after"] - time.time()) if her_end else None
+        utterance = heard_by_the_microphone(question, phrase, scenario, quiet)
         if screen:
             screen.question(number)
         said_at = room.say(utterance.sound)
@@ -898,12 +967,16 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
             tap_took: list = []
             tap = threading.Thread(target=tap_the_screen, args=(probes, said_at, question["tap"], screen, tap_took))
             tap.start()
-        wait_until_answered(probes, said_at, said_at + utterance.ends_s)
+        a_reply_follows = "after" in (questions[number] if number < len(questions) else {})
+        if a_reply_follows:
+            # The reply's voice is made now (user.py keeps it), not in the time it is to be said in.
+            heard_by_the_microphone(questions[number], phrase, scenario, 0.0)
+        wait_until_answered(probes, said_at, said_at + utterance.ends_s, a_reply_follows, FOLLOW_UP_S)
         if "tap" in question:
             tap.join()
-            wait_until_answered(probes, said_at, said_at + utterance.ends_s)
+            wait_until_answered(probes, said_at, said_at + utterance.ends_s, a_reply_follows, FOLLOW_UP_S)
         result = measure(question, utterance, said_at, time.time(), probes, sounds_played(played), THRESHOLD,
-                         reply=dict(llm_engine.timing))
+                         reply=dict(llm_engine.timing), after_her=(her_end, said_at + quiet) if her_end else None)
         # Which sentence the answer rests on is worked out now, with nothing waiting for it.
         searched = [search for search in probes.searches if search[0] >= said_at]
         if searched and result["answer"]["text"]:
