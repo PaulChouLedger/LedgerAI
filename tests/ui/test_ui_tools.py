@@ -232,6 +232,15 @@ STATES = {
         {"page": "files", "files": "documents", "where": "192.168.1.20:8080", "connected": "phone", "paired": 2, "documents": DOCUMENTS},
         {"documents", "forget", "connect", "back"}),
     "the files page with nothing let in and no documents": ({"page": "files", "files": "documents"}, {"documents", "connect", "back"}),
+    "a document, alone": (
+        {"page": "files", "files": "documents", "where": "192.168.1.20:8080", "paired": 2, "documents": DOCUMENTS,
+         "removing": "car_insurance.pdf"}, {"remove", "back"}),
+    "a document nothing could be made of, alone": (
+        {"page": "files", "files": "documents", "documents": DOCUMENTS, "removing": "holiday_photos.pdf"}, {"remove", "back"}),
+    # The page is told a document to show alone only while it lists them: otherwise it shows what it showed.
+    "the files page told of a document while it lets a phone in": (
+        {"page": "files", "files": "connect", "way": "phone", "where": "192.168.1.20:8080", "qr": QR, "code": "418 205",
+         "documents": DOCUMENTS, "removing": "car_insurance.pdf"}, {"back"}),
     "a password that was refused": ({**ON_A_NETWORK, "choosing": "Number 9", "typed": "plum-tree-24", "refused": "The password was not accepted."}, {"back"}),
     # There is no page while she starts or shuts down, whatever the face is told (asleep it is dark: below).
     "starting, told to show a page": ({"mode": "boot", "progress": 0.3, "page": "settings"}, set()),
@@ -444,6 +453,7 @@ def test_the_wifi_page_shows_what_it_is_told(tmp_path):
 @needs_the_environment
 @pytest.mark.parametrize("where", ["a network's name in the list", "the name over the password", "what was typed",
                                    "the network shown alone", "a document's name", "what is said of a document",
+                                   "the document shown alone", "what is said of the document shown alone",
                                    "the address that is typed", "the network a phone must be on", "the settings' row"])
 def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_path, where):
     """A network's name is what its owner made it, and a password may have any sign in it. Read as markup,
@@ -458,6 +468,11 @@ def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_pat
                                                  "documents": json.dumps([{"name": word, "state": "ready", "says": "Ready"}])},
                            "what is said of a document": {"page": "files", "files": "documents",
                                                           "documents": json.dumps([{"name": "x", "state": "refused", "says": word}])},
+                           "the document shown alone": {"page": "files", "files": "documents", "removing": word,
+                                                        "documents": json.dumps([{"name": word, "state": "ready", "says": "Ready"}])},
+                           "what is said of the document shown alone": {
+                               "page": "files", "files": "documents", "removing": "x",
+                               "documents": json.dumps([{"name": "x", "state": "refused", "says": word}])},
                            "the address that is typed": {"page": "files", "files": "connect", "way": "computer", "where": word, "code": "418 205"},
                            "the network a phone must be on": {"page": "files", "files": "connect", "way": "computer",
                                                               "where": "192.168.1.20:8080", "network": word},
@@ -881,7 +896,8 @@ def coloured(picture: Path) -> float:
 
 @needs_the_environment
 @pytest.mark.parametrize("name", ["the settings", "the Wi-Fi page", "the files page with a phone let in", "a report, the words read back",
-                                  "the files page, with what a phone or a computer is let in with", "a password being typed"])
+                                  "the files page, with what a phone or a computer is let in with", "a password being typed",
+                                  "a document, alone"])
 def test_a_page_is_read_on_black(tmp_path, name):
     """The ring is the one thing with colour while a page is open. (Until 12 December the clouds of a
     conversation came up behind every page: two thirds of the dial had colour.)"""

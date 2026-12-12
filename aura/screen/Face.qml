@@ -66,6 +66,7 @@ Item {
     property string connected: ""
     property int paired: 0
     property var documents: []
+    property string removing: ""             // the document the files page shows alone, to be removed
     // For the report page (ReportPage.qml says what each is).
     property string report: ""
     property string words: ""
@@ -99,6 +100,8 @@ Item {
     signal nameTapped()                      // on the settings: the puck's name
     signal puckNamed(string name)            // the name that was typed
     signal forgetDevicesTapped()             // forget every phone and computer that was let in
+    signal documentTapped(string name)       // a document in the files page's list
+    signal removeTapped()                    // remove the document that is shown alone
     signal touched()                         // a page was touched in a way that is no tap: it stays open
     signal tapped()                          // anywhere on the face; asleep it wakes her, and while she shuts
                                              // down it calls that off (screen.py)
@@ -351,11 +354,14 @@ Item {
         visible: opacity > 0.01; opacity: face.page === "files" ? face.paging : 0
         backdrop: backdrop; view: face.files; way: face.way; where: face.where; qr: face.qr; code: face.code
         connected: face.connected; paired: face.paired; network: face.network; documents: face.documents
+        removing: face.removing
         onConnectTapped: face.connectTapped()
         onPhoneTapped: face.phoneTapped()
         onComputerTapped: face.computerTapped()
         onDocumentsTapped: face.documentsTapped()
         onForgetTapped: face.forgetDevicesTapped()
+        onDocumentTapped: (name) => face.documentTapped(name)
+        onRemoveTapped: face.removeTapped()
         onBackTapped: face.backTapped()
         onTouched: face.touched()
     }

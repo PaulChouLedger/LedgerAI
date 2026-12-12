@@ -7,7 +7,8 @@ the server presents it. The certificates are made by the server's own code,
 which needs the openssl program.
 
 What became of each document is told by the real ingest and index
-(aura/rag/), with a stand-in for the embedding model. The user's name is kept
+(aura/rag/), with a stand-in for the embedding model, and so is what the
+ingest keeps of a document that was removed. The user's name is kept
 by a stand-in for the app's settings, and in one test by the settings
 themselves (aura/core/state.py). The page's script is not run here: no test
 opens the page in a browser.
@@ -28,6 +29,7 @@ import threading
 import time
 import types
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -661,9 +663,178 @@ def test_the_page_asks_what_became_of_the_documents_and_says_it(upload):
     assert "fetch(location.origin + '/documents')" in page
     for said in ("'Being read'", "'Ready to be asked about'", "'Cannot be used: ' + d.error"):
         assert said in page, said
-    # asked when the page opens, after each upload, and again while a document is being read
-    assert page.count("showDocuments();") == 2
+    # asked when the page opens, after each upload, after one was removed, and again while a document is being read
+    assert page.count("showDocuments();") == 3
     assert page.count(f"setTimeout(showDocuments, {upload.LISTING_EVERY_MS})") == 2
+
+
+# --- removing a document ------------------------------------------------------------
+
+def remove(server, name, **how):
+    status, _headers, body = request(server, "POST", "/remove?name=" + quote(name), **how)
+    return status, json.loads(body)
+
+
+def test_a_document_is_removed_and_the_ingest_forgets_what_it_said(server, ingest, data, capsys):
+    request(server, "POST", "/upload?name=notes.txt", body=b"The plumber is Dev Okafor.\n")
+    request(server, "POST", "/upload?name=Lisbon%20trip.txt", body=b"The flight leaves at seven.\n")
+    ingest.read()
+    assert ingest.passages() == 2
+    capsys.readouterr()
+
+    assert remove(server, "Lisbon trip.txt") == (200, {"ok": True, "file": "Lisbon trip.txt"})
+    assert files_under(data / "input") == ["notes.txt"]
+    assert documents(server) == [{"name": "notes.txt", "passages": 1}], "gone from the list at once"
+    assert "[upload] Lisbon trip.txt was removed, from 127.0.0.1\n" in capsys.readouterr().out
+    ingest.read()       # the ingest's next look, two seconds later at the most
+    assert "[ingest] Forgot Lisbon trip.txt\n" in capsys.readouterr().out
+    from rag.index import Index, index_file
+    index = Index.load(index_file(data))
+    assert [passage["file"] for passage in index.passages] == ["notes.txt"] and list(index.files) == ["notes.txt"]
+
+
+def test_a_browser_that_was_let_in_removes_a_document_from_the_page(server, data):
+    token = let_in_by_key(server)
+    (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    status, _headers, body = with_cookie(server, "POST", "/remove?name=notes.txt", token)
+    assert (status, json.loads(body)) == (200, {"ok": True, "file": "notes.txt"})
+    assert files_under(data / "input") == []
+
+
+def test_a_document_there_is_not_cannot_be_removed(server, data):
+    (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    assert remove(server, "other.txt") == (404, {"error": "there is no such document"})
+    assert remove(server, "notes.txt")[0] == 200
+    assert remove(server, "notes.txt") == (404, {"error": "there is no such document"}), "removed twice: the second finds none"
+    (data / "input" / "folder.txt").mkdir()
+    assert remove(server, "folder.txt") == (404, {"error": "there is no such document"})
+    assert (data / "input" / "folder.txt").is_dir()
+
+
+@pytest.mark.parametrize("name", [
+    "", "..", "../upload_password.txt", "../input/notes.txt", "input/notes.txt", "/etc/hostname", ".hidden.txt",
+    "notes.txt\x00", "line\nbreak.txt", "x" * 256,
+])
+def test_nothing_but_a_document_can_be_removed(server, data, tmp_path, name):
+    """The name is one of a file in the input folder, and never a way to another file."""
+    (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    (data / "input" / ".hidden.txt").write_text("not a document: the ingest and the list pass over it")
+    (data / "upload_password.txt").write_text(PASSWORD + "\n")
+    before = files_under(tmp_path)
+    assert remove(server, name) == (400, {"error": "bad file name"})
+    assert files_under(tmp_path) == before
+
+
+def test_whatever_the_list_shows_can_be_removed(server, ingest, data):
+    """A file that was put there another way, of a type the page does not take: it is listed, with the reason."""
+    (data / "input" / "program.exe").write_bytes(b"MZ")
+    ingest.read()
+    assert documents(server) == [{"name": "program.exe", "error": ".exe is not a kind of file that is read"}]
+    assert remove(server, "program.exe")[0] == 200
+    assert documents(server) == []
+
+
+def test_a_document_is_not_removed_without_being_let_in(server, data):
+    (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    for password in (None, "wrong"):
+        status, _headers, body = request(server, "POST", "/remove?name=notes.txt", password=password)
+        assert status == 401 and b"notes.txt" not in body
+    assert request(server, "POST", "/remove?name=notes.txt", password=None, headers={"Cookie": "aura=" + "A" * 43})[0] == 401
+    assert files_under(data / "input") == ["notes.txt"]
+
+
+@pytest.mark.parametrize("origin", [None, "https://evil.example", "null", "http://127.0.0.1:{port}"])
+def test_another_sites_page_cannot_have_a_document_removed(server, data, origin):
+    """As with a document sent: the browser that was let in would send its cookie with the request."""
+    token = let_in_by_key(server)
+    (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    origin = origin and origin.format(port=server.server_address[1])
+    status, _headers, body = with_cookie(server, "POST", "/remove?name=notes.txt", token, origin=origin)
+    assert (status, json.loads(body)) == (403, {"error": "not sent from this page"})
+    status, _headers, _body = request(server, "POST", "/remove?name=notes.txt", headers={"Origin": "https://evil.example"})
+    assert status == 403, "and with the password"
+    assert files_under(data / "input") == ["notes.txt"]
+
+
+def test_following_a_link_removes_nothing(server, data):
+    """Only a request that changes something (POST) removes: an address that is merely opened, or fetched
+    as a picture by another page, does not."""
+    token = let_in_by_key(server)
+    (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    assert with_cookie(server, "GET", "/remove?name=notes.txt", token, origin=None)[0] == 404
+    assert request(server, "GET", "/remove?name=notes.txt")[0] == 404
+    assert files_under(data / "input") == ["notes.txt"]
+
+
+def test_a_document_that_cannot_be_deleted_is_said_so_and_stays_listed(server, upload, data, monkeypatch, capsys):
+    (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+
+    def refuses(self, *args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    with monkeypatch.context() as for_now:
+        for_now.setattr(Path, "unlink", refuses)
+        assert remove(server, "notes.txt") == (500, {"error": "it could not be deleted (Permission denied)"})
+    assert files_under(data / "input") == ["notes.txt"] and "was removed" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("removed", ["before it is opened", "when it has been read"])
+def test_a_document_removed_while_the_ingest_reads_it_is_forgotten_at_the_next_look(server, ingest, data, monkeypatch, capsys, removed):
+    """The ingest reads a file for as long as it takes (a scan, minutes). Removed meanwhile, the document
+    is in no list from that moment, the ingest goes on, and at its next look it has nothing of it."""
+    from rag import documents as reader
+    request(server, "POST", "/upload?name=notes.txt", body=b"The plumber is Dev Okafor.\n")
+    request(server, "POST", "/upload?name=other.txt", body=b"The flight leaves at seven.\n")
+    read = reader.passages
+
+    def read_while_it_is_removed(path):
+        if path.name != "notes.txt":
+            return read(path)
+        if removed == "before it is opened":
+            assert remove(server, "notes.txt")[0] == 200
+            return read(path)
+        found = read(path)
+        assert remove(server, "notes.txt")[0] == 200
+        return found
+
+    monkeypatch.setattr(reader, "passages", read_while_it_is_removed)
+    ingest.read()       # the look in which it is removed
+    assert documents(server) == [{"name": "other.txt", "passages": 1}], "not listed, whatever the ingest made of it"
+    log = capsys.readouterr().out
+    assert ("[ingest] Cannot use notes.txt: it is damaged, or is not a .txt file (FileNotFoundError" in log
+            if removed == "before it is opened" else "[ingest] Indexed notes.txt: 1 passages" in log)
+    ingest.read()       # the next, two seconds later
+    assert "[ingest] Forgot notes.txt\n" in capsys.readouterr().out
+    assert ingest.passages() == 1 and ingest.unreadable() == {}
+    from rag.index import Index, index_file
+    index = Index.load(index_file(data))
+    assert [passage["file"] for passage in index.passages] == ["other.txt"] and list(index.files) == ["other.txt"]
+    ingest.read()
+    assert documents(server) == [{"name": "other.txt", "passages": 1}] and capsys.readouterr().out.count("[ingest]") == 0
+
+
+def test_the_page_has_a_control_on_each_document_that_asks_before_it_removes(upload):
+    page = upload.page_html()
+    script = page[page.index("<script>"):]
+    # The control: the screen's bin, named for somebody who cannot see it.
+    assert "const bin = button('', 'remove', () => { asking = d.name; draw(); });" in script
+    assert "bin.setAttribute('aria-label', 'Remove ' + d.name);" in script
+    assert upload._icon("trash") in page and "mask: var(--trash) center / contain no-repeat;" in page
+    # Tapped, the row asks, and has the two answers; only "Remove" removes.
+    assert "says.textContent = 'Remove?';" in script
+    assert "button('Remove', 'glass err', () => removeIt(d.name))" in script
+    assert "button('Keep', 'glass', () => { asking = null; draw(); })" in script
+    assert script.count("removeIt(") == 2, "what removes is called from that one place"
+    assert "fetch(location.origin + '/remove?name=' + encodeURIComponent(name), { method: 'POST' })" in script
+    assert script.count("/remove") == 1
+    # While the puck is asked the row has nothing to tap, and what the puck answered when it was not
+    # removed is said in the row.
+    assert "asking = null; going = name;\n  draw();" in script and "says.textContent = 'Being removed';" in script
+    assert "says.textContent = 'Not removed: ' + failed[d.name];" in script
+    # The rows are made anew when something changed, and not every two seconds under a finger.
+    assert "if (said || JSON.stringify(listed) !== drawn) draw();" in script
+    # A name is shown as it is, and never as markup.
+    assert "innerHTML" not in script
 
 
 def test_aura_gives_the_page_the_ingests_own_account_of_the_documents():
@@ -965,7 +1136,7 @@ def screen(upload, data):
     from device.pairing import Pairing
     pairing = Pairing(data / "upload_sessions.json")
     announced = [""]            # the device's name on the network, while it is announced
-    upload.tell_the_screen(lambda: listing(data), pairing, port=8080, name=lambda: announced[0])
+    upload.tell_the_screen(lambda: listing(data), pairing, data / "input", port=8080, name=lambda: announced[0])
     yield types.SimpleNamespace(bus=bus, said=said, upload=upload, pairing=pairing, announced=announced)
     bus.clear()
 
@@ -1063,7 +1234,7 @@ def test_what_lets_one_in_is_not_in_the_log_when_the_screen_is_told(screen, monk
 
 def test_the_app_starts_the_page_with_the_screen_told(upload):
     source = (REPO / "aura" / "device" / "upload.py").read_text()
-    assert "    tell_the_screen(listing, pairing, PORT, announcer.announced)\n" in source.split("def start(")[1]
+    assert "    tell_the_screen(listing, pairing, INPUT_DIR, PORT, announcer.announced)\n" in source.split("def start(")[1]
 
 
 # --- being let in at the screen ------------------------------------------------------
@@ -1233,9 +1404,10 @@ def test_when_the_files_page_has_closed_what_was_let_in_keeps_the_page_and_nothi
     assert status == 403 and "Set-Cookie" not in headers and b"There is no code just now" in body
     status, headers, _body = request(server, "GET", "/", password=None)
     assert (status, headers["Location"]) == (303, "/pair")
-    for method, path in (("GET", "/documents"), ("GET", "/user"), ("POST", "/upload?name=other.txt"), ("POST", "/user")):
+    for method, path in (("GET", "/documents"), ("GET", "/user"), ("POST", "/upload?name=other.txt"), ("POST", "/user"),
+                         ("POST", "/remove?name=notes.txt")):
         assert request(server, method, path, body=b"{}" if method == "POST" else None, password=None)[0] == 401, path
-    assert "input/other.txt" not in files_under(data)
+    assert files_under(data / "input") == ["notes.txt"]
 
 
 @pytest.mark.parametrize("origin", [None, "https://evil.example", "null", "http://127.0.0.1:{port}", "https://127.0.0.1",
@@ -1379,6 +1551,50 @@ def test_forgetting_at_the_screen_takes_every_phone_and_computer_away(screen, mo
     assert "[upload] Every phone and computer was forgotten at the screen (1)\n" in capsys.readouterr().out
 
 
+def test_a_document_removed_at_the_screen_is_deleted_and_the_screen_is_told_the_rest(screen, data, monkeypatch, capsys):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
+    (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    (data / "input" / "Lisbon trip.txt").write_text("The flight leaves at seven.")
+    screen.bus.emit("files.remove", name="Lisbon trip.txt")
+    assert answered(screen)["documents"] == [{"name": "notes.txt"}], "and the screen is told at once"
+    assert files_under(data / "input") == ["notes.txt"]
+    assert "[upload] Lisbon trip.txt was removed at the screen\n" in capsys.readouterr().out
+
+
+def test_the_screen_is_not_kept_waiting_while_a_document_is_deleted(screen, data, monkeypatch):
+    """Whatever hears the screen is run between two frames."""
+    (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    delete = Path.unlink
+
+    def slowly(self, *args, **kwargs):
+        time.sleep(0.4)
+        return delete(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", slowly)
+    began = time.monotonic()
+    screen.bus.emit("files.remove", name="notes.txt")
+    assert time.monotonic() - began < 0.2
+    assert answered(screen)["documents"] == [] and files_under(data / "input") == []
+
+
+@pytest.mark.parametrize("name", ["other.txt", "", "../upload_sessions.json", "../input/notes.txt", ".hidden.txt", None, 7,
+                                  ["notes.txt"]])
+def test_what_is_not_a_document_is_not_removed_at_the_screen(screen, data, monkeypatch, capsys, name):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
+    (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    (data / "input" / ".hidden.txt").write_text("not a document")
+    screen.pairing.open()       # which writes the file of what was let in
+    screen.pairing.take_key(screen.pairing.shown()["key"])
+    before = files_under(data)
+    assert "upload_sessions.json" in before
+    screen.bus.emit("files.remove", name=name)
+    assert answered(screen)["documents"] == [{"name": "notes.txt"}], "the screen is told what there is"
+    assert files_under(data) == before
+    log = capsys.readouterr().out
+    assert ("[upload] other.txt was not removed at the screen: there is no such document\n" in log if name == "other.txt"
+            else "[upload] The screen asked for a document to be removed by a name no document can have\n" in log)
+
+
 def test_neither_the_key_nor_the_code_is_in_the_log_when_the_screen_is_told(screen, monkeypatch, capsys):
     monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
     screen.bus.on("files.listed", lambda **about: 1 / 0)       # a listener that fails: the bus prints the error
@@ -1476,7 +1692,7 @@ def test_what_is_written_on_both_pages_is_of_two_weights_and_a_few_sizes(upload)
 
 def test_the_pages_icons_are_the_screens(upload):
     page = upload.page_html()
-    for name in ("upload", "file-text", "file-x"):
+    for name in ("upload", "file-text", "file-x", "trash"):
         drawn = " ".join((KIT / "icons" / f"{name}.svg").read_text().split())
         assert drawn.startswith("<svg") and upload._icon(name) in page, name
         assert upload._icon(name) == 'url("data:image/svg+xml,' + upload.quote(drawn, safe="") + '")'

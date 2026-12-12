@@ -124,7 +124,7 @@ NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking
            "joining": "", "refused": "", "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
            "puck": "", "naming": False, "nameWhy": "",
            "documents": [], "report": "", "words": "",
-           "handle": "", "update": ""}
+           "handle": "", "update": "", "removing": ""}
 AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": "",
            "seconds": 0, "page": "", "volume": 75, **NO_WIFI}
 # The settings, opened before the app has said which networks there are.
@@ -1130,12 +1130,123 @@ def test_every_phone_and_computer_is_forgotten_at_a_tap(told):
     assert told.face.asks() == [], "there is none to forget"
 
 
-@pytest.mark.parametrize("what", ["connect", "list_documents", "forget_devices"])
+@pytest.mark.parametrize("what", ["connect", "list_documents", "forget_devices", "remove_document"])
 def test_nothing_is_done_for_the_files_page_while_it_is_not_open(told, what):
     told.opens("files").on("files.listed", **{**LETS_IN, "paired": 2}).face.back()
     told.face.asks()
     getattr(told.opens().face, what)()
     assert "files" not in str(told.face.asks())
+
+
+# --- A document is removed
+
+REMOVES = ("files.remove", {"name": "car_insurance.pdf"})
+
+
+def listing(told):
+    """The files page with the documents listed, as after a phone was let in."""
+    told.opens("files").on("files.listed", **LETS_IN).on("files.listed", **{**LETS_IN, "let_in": "phone", "paired": 1})
+    told.face.asks()
+    return told
+
+
+def names(told) -> list:
+    return [document["name"] for document in told.face.shows()["documents"]]
+
+
+def test_a_tap_on_a_document_shows_it_alone_and_removes_nothing(told):
+    assert listing(told).face.shows()["removing"] == ""
+    told.face.choose_document("car_insurance.pdf")
+    assert told.face.shows()["removing"] == "car_insurance.pdf"
+    assert told.face.asks() == [], "nothing is asked of the app by one tap"
+    assert len(names(told)) == 4 and files(told)["files"] == "documents"
+
+
+def test_the_control_that_removes_it_has_the_app_delete_it_and_the_list_is_without_it_at_once(told):
+    listing(told).face.choose_document("car_insurance.pdf")
+    told.face.remove_document()
+    assert told.face.asks() == [REMOVES]
+    assert told.face.shows()["removing"] == "" and names(told) == ["holiday_photos.pdf", "jury_summons.pdf", "empty.txt"], \
+        "before the app has said so"
+    told.face.remove_document()
+    assert told.face.asks() == [], "there is none shown to remove"
+    told.on("files.listed", **{**LISTED, "documents": DOCUMENTS[1:], "paired": 1})
+    assert names(told) == ["holiday_photos.pdf", "jury_summons.pdf", "empty.txt"] and told.page == "files"
+
+
+def test_a_document_of_any_state_can_be_removed(told):
+    """One that nothing could be made of above all: it is of no use on the device."""
+    for name in ("holiday_photos.pdf", "jury_summons.pdf", "empty.txt"):
+        listing(told).face.choose_document(name)
+        told.face.remove_document()
+        assert told.face.asks() == [("files.remove", {"name": name})]
+        told.face.back()
+
+
+def test_back_from_a_document_goes_to_the_list_and_the_document_stays(told):
+    listing(told).face.choose_document("car_insurance.pdf")
+    told.face.back()
+    assert told.face.shows()["removing"] == "" and told.page == "files" and len(names(told)) == 4
+    assert told.face.asks() == []
+    told.face.back()
+    assert told.page == "", "and from the list to the face"
+
+
+def test_only_a_document_that_is_listed_is_shown_alone(told):
+    listing(told).face.choose_document("no_such.pdf")
+    assert told.face.shows()["removing"] == ""
+    told.face.choose_document("car_insurance.pdf")
+    told.face.choose_document("empty.txt")
+    assert told.face.shows()["removing"] == "car_insurance.pdf", "the list is not shown while one is: nothing in it is tapped"
+    # While the page shows what a phone is let in with there is no list to tap in.
+    told.opens("files").on("files.listed", **LETS_IN).face.choose_document("car_insurance.pdf")
+    assert told.face.shows()["removing"] == ""
+    # And on another page, or none.
+    told.opens().face.choose_document("car_insurance.pdf")
+    assert told.face.shows()["removing"] == ""
+
+
+def test_a_document_that_went_while_it_was_shown_alone_is_shown_no_longer(told):
+    """Removed in a browser meanwhile: there is nothing left to remove here."""
+    listing(told).face.choose_document("car_insurance.pdf")
+    told.on("files.listed", **{**LISTED, "paired": 1})
+    assert told.face.shows()["removing"] == "car_insurance.pdf", "still there: it stays"
+    told.on("files.listed", **{**LISTED, "documents": DOCUMENTS[1:], "paired": 1})
+    assert told.face.shows()["removing"] == "" and len(names(told)) == 3
+    told.face.remove_document()
+    assert told.face.asks() == []
+
+
+def test_while_a_document_is_shown_alone_no_phone_is_let_in(told):
+    """The control that lets one in is not on the screen then."""
+    listing(told).face.choose_document("car_insurance.pdf")
+    told.face.connect()
+    assert files(told)["files"] == "documents" and told.face.asks() == []
+
+
+def test_a_document_shown_alone_is_not_kept_when_the_page_closes(told):
+    """By the wake phrase, by itself when nobody touches it, or for another page: opened again, it is the
+    list, and a tap on "remove" removes nothing that is not on the screen."""
+    listing(told).face.choose_document("car_insurance.pdf")
+    assert told.wait(PAGE_STAYS_S - 1).page == "files", "a tap on a document is a touch: the page stays its while"
+    assert told.wait(1).page == "" and told.face.shows()["removing"] == ""
+    listing(told).face.choose_document("car_insurance.pdf")
+    assert told.wake_phrase().page == "" and told.face.shows()["removing"] == ""
+    told.listener("waiting")
+    listing(told).face.choose_document("car_insurance.pdf")
+    assert told.opens().face.shows()["removing"] == ""
+    told.face.remove_document()
+    assert "files.remove" not in str(told.face.asks())
+
+
+def test_a_documents_name_goes_to_the_app_as_it_is(told):
+    name = "Mum's letters (2) & <b>notes</b>.pdf"
+    told.opens("files").on("files.listed", **{**LISTED, "documents": [{"name": name, "passages": 2}]})
+    told.face.list_documents()
+    told.face.asks()
+    told.face.choose_document(name)
+    told.face.remove_document()
+    assert told.face.asks() == [("files.remove", {"name": name})]
 
 
 def test_the_files_page_closes_as_the_settings_do_and_what_it_showed_lets_nothing_in(told):

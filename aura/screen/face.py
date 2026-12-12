@@ -73,6 +73,8 @@ screen.py hands it the events and the taps and sets what it says on the face.
     documents   the documents on the device: each its "name", its "state"
                 ("ready" to be asked about, "reading", or "refused": nothing
                 could be made of it) and what the page "says" of it
+    removing    the name of the document the page shows alone, with the
+                control that removes it; or ""
 
 A page is opened and closed by the user (open, back). It also closes by
 itself: when the wake phrase is heard, since what is said then is shown on
@@ -94,8 +96,8 @@ the Wi-Fi is switched off (somebody did that), when there is a cable, or
 when the wake phrase has been heard before the networks are known.
 
 What the face wants of the app besides (which networks there are, a network
-joined, the documents there are, every phone and computer forgotten) it says
-in asks(), for screen.py to put on the bus.
+joined, the documents there are, a document removed, every phone and computer
+forgotten) it says in asks(), for screen.py to put on the bus.
 """
 
 import re
@@ -196,6 +198,7 @@ class Face:
         self.connected = ""
         self.paired = 0
         self.documents: list = []
+        self.removing = ""          # the document the files page shows alone, to be removed
         self.report = ""            # where a report has got to, while its page is open
         self.words = ""             # what was said, for the user to send or say again
         self.handle = ""            # the Telegram name that goes with it
@@ -222,6 +225,7 @@ class Face:
                 "files": self.files, "way": self.way, "where": self.where, "qr": self.qr, "code": self.code,
                 "puck": self.puck, "naming": self.naming, "nameWhy": self.name_why,
                 "connected": self.connected, "paired": self.paired, "documents": self.documents,
+                "removing": self.removing,
                 "report": self.report, "words": self.words, "handle": self.handle,
                 "update": self.update[:8]}
 
@@ -285,7 +289,8 @@ class Face:
         from the network the device is on, to the networks; from the
         networks to the settings; and from the settings to the face. From
         the keys a report is typed with it goes to the words as they were,
-        or, if there are none yet, to listening for them."""
+        or, if there are none yet, to listening for them. From a document
+        that is shown alone it goes to the documents, and the document stays."""
         if self.page == "settings" and self.naming:
             self.naming, self.name_why = False, ""
         elif self.page == "files" and self.way:
@@ -293,6 +298,8 @@ class Face:
         elif self.page == "wifi" and (self.choosing or self.about):
             self.choosing = self.about = self.refused = ""
             self._look()
+        elif self.page == "files" and self.removing:
+            self.removing = ""
         elif self.page == "report" and self.report == "typing":
             if self.words:
                 self.report = "ready"
@@ -365,7 +372,7 @@ class Face:
     def connect(self) -> None:
         """The user tapped the control that lets another phone or computer
         in, where the documents are listed: a new QR code and new digits."""
-        if self.page == "files" and self.files == "documents":
+        if self.page == "files" and self.files == "documents" and not self.removing:
             self._let_in()
             self.touched()
 
@@ -427,6 +434,24 @@ class Face:
             self.where = name + ".local"
         self._asks.append(("puck.named", {"name": name}))
         self.touched()
+
+    def choose_document(self, name: str) -> None:
+        """The user tapped a document in the list: it is shown alone, with
+        the control that removes it. Nothing is removed by one tap."""
+        if (self.page == "files" and self.files == "documents" and not self.removing
+                and any(document["name"] == name for document in self.documents)):
+            self.removing = name
+            self.touched()
+
+    def remove_document(self) -> None:
+        """The user tapped the control that removes the document that is
+        shown alone: the app deletes it, Aura no longer answers from it, and
+        the documents are shown again, without it."""
+        if self.page == "files" and self.removing:
+            self._asks.append(("files.remove", {"name": self.removing}))
+            self.documents = [document for document in self.documents if document["name"] != self.removing]
+            self.removing = ""
+            self.touched()
 
     def _let_in(self) -> None:
         self.files, self.way, self.qr, self.code, self.connected = "connect", "", [], "", ""
@@ -502,6 +527,7 @@ class Face:
         self.report = self.words = self.handle = ""
         self.page = self.choosing = self.about = self.refused = ""
         self.looking = False
+        self.removing = ""
 
     def on(self, event: str, **said) -> None:
         if event == "tts.amplitude":
@@ -536,6 +562,8 @@ class Face:
             self.where = self._typed(said.get("link", ""), said.get("name", ""))
             self.paired = int(said.get("paired", 0))
             self.documents = [as_the_page_says(document) for document in said["documents"]]
+            if not any(document["name"] == self.removing for document in self.documents):
+                self.removing = ""      # it is gone already: removed in a browser
             if self.files == "connect":
                 had, code = bool(self.qr or self.code), said.get("code", "")
                 self.qr = list(said.get("qr", []))

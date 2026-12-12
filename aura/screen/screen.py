@@ -32,6 +32,7 @@ drag, says "screen.touched", once a second at the most.
              "files.opened"                the files page shows what a phone or computer is let in with, from now
              "files.closed"                and no longer
              "files.forget"                every phone and computer that was let in is to be forgotten
+             "files.remove"  name          "Remove this document" was tapped on the files page, for that document
              "report.arm"                  the handle is in: listen, and what is said is the report
              "report.cancel"               the report page was closed while it was listening, or the keys
                                            were taken in the microphone's place
@@ -119,6 +120,8 @@ class Screen(QObject):
         self._root.nameTapped.connect(lambda: self._turn(self._face.name_the_puck))
         self._root.puckNamed.connect(lambda name: self._turn(lambda: self._face.use_puck_name(name)))
         self._root.forgetDevicesTapped.connect(lambda: self._turn(self._face.forget_devices))
+        self._root.documentTapped.connect(lambda name: self._turn(lambda: self._face.choose_document(name)))
+        self._root.removeTapped.connect(lambda: self._turn(self._face.remove_document))
         self._root.touched.connect(self._finger)
         self._touched_at = 0.0
 

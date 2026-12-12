@@ -186,7 +186,7 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
                                "puck": "", "naming": False, "nameWhy": "",
                                "documents": [], "report": "", "words": "", "handle": "", "update": "",
-                               "clock": result["clock"][0], "day": result["clock"][1]}
+                               "removing": "", "clock": result["clock"][0], "day": result["clock"][1]}
 
 
 def test_while_the_app_starts_the_ring_goes_as_far_round_as_what_is_loaded(result):
@@ -602,16 +602,20 @@ from screen.screen import Screen
 
 app = QGuiApplication([])
 Wifi()
-# The upload page's answer to the files page, with the address and the documents the test says.
+# The upload page's answer to the files page, with the address and the documents the test says. Each
+# document is a file in a folder, as on the device, and is listed while its file is there.
 about_the_files = {"address": "", "documents": []}
 upload.own_address = lambda: about_the_files["address"]
 pairing = Pairing(folder / "upload_sessions.json")
-upload.tell_the_screen(lambda: about_the_files["documents"], pairing)
+input_dir = folder / "input"
+input_dir.mkdir()
+upload.tell_the_screen(lambda: [document for document in about_the_files["documents"] if (input_dir / document["name"]).is_file()],
+                       pairing, input_dir)
 shown = Screen(side=540)
 face = shown.view.rootObject()
 heard, result = [], {}
 for event in ("wifi.look", "wifi.join", "wifi.forget", "wifi.switch", "files.look", "files.opened", "files.closed", "files.forget",
-              "mute.toggled", "shutdown.begin", "volume.set"):
+              "files.remove", "mute.toggled", "shutdown.begin", "volume.set"):
     bus.on(event, lambda event=event, **said: heard.append([event, *said.values()]))
 
 def on_the_face(item=None):
@@ -684,6 +688,8 @@ def take(steps):
         (folder / "joining_takes").write_text(str(about[0]))
     elif what == "the files are":                # the device's address, and the documents as the app lists them
         about_the_files["address"], about_the_files["documents"] = about
+        for document in about[1]:
+            (input_dir / document["name"]).write_text("")
     elif what == "a phone scans the code":      # as the upload page does when the address in the QR code is asked for
         result["let in"] = bool(pairing.take_key(pairing.shown()["key"]))
     elif what == "a cable is in":
@@ -737,6 +743,10 @@ def take(steps):
                       reach("title", 0), reach("where", 0), reach("code", 0), reach("phone", 0)],
             "capital": the("keys").property("capital") if face.property("choosing") else None,
             "moved": face.findChild(QObject, "list").property("contentY"),
+            "removing": face.property("removing"), "its_name": words("its name"), "what_became_of_it": words("what became of it"),
+            "removes": "remove" in named("remove"), "bins": len(named("bin")),
+            "reach_alone": [reach("remove", 60), reach("its name", 0), reach("what became of it", 0)],
+            "in_the_folder": sorted(file.name for file in input_dir.iterdir()),
             "heard": list(heard), "nmcli": asked.read_text().splitlines() if asked.exists() else []}
         heard.clear()
         asked.unlink(missing_ok=True)
@@ -821,6 +831,11 @@ def wifi(tmp_path_factory):
         ["tap", "connect"], ["tap", "phone"], ["another to be let in"],
         ["tap", "back"], ["tap", "list"], ["the documents instead"],
         ["tap", "forget"], ["every one forgotten"],
+        # A document is shown alone at a tap, and removed by the control that is then there.
+        ["tap", "document holiday_photos.pdf"], ["a document tapped"],
+        ["tap", "back"], ["back from the document"],
+        ["tap", "document holiday_photos.pdf"], ["tap", "remove"], ["as it is removed"],
+        ["wait", 2500], ["a document removed"],
         ["the files are", "", []], ["wait", 2500], ["no network and no documents"],
         ["tap", "connect"], ["no network to be let in on"],
         ["tap", "back"], ["back from the files"],
@@ -1100,6 +1115,35 @@ def test_every_phone_and_computer_is_forgotten_at_a_tap(wifi):
     assert ["files.forget"] in forgotten["heard"] and forgotten["paired"] == 0
     assert forgotten["connected"] == "No phone or computer is connected"
     assert forgotten["on_the_page"] == ["list", "connect", "back"], "there is none left to forget"
+
+
+def test_a_tap_on_a_document_shows_it_alone_with_the_control_that_removes_it(wifi):
+    listed, alone = wifi["every one forgotten"], wifi["a document tapped"]
+    assert listed["bins"] == 4 and not listed["removes"], "each row of the list says that it can be removed"
+    assert (alone["page"], alone["files"], alone["removing"]) == ("files", "documents", "holiday_photos.pdf")
+    assert (alone["its_name"], alone["what_became_of_it"]) == ("holiday_photos.pdf", "Cannot be used: there is no text in it")
+    assert alone["removes"] and alone["on_the_page"] == ["back"] and alone["documents"] == [], "in the list's place"
+    assert alone["connected"] is None and alone["bins"] == 0
+    assert ["files.remove", "holiday_photos.pdf"] not in alone["heard"] and len(alone["in_the_folder"]) == 4, "nothing is removed by one tap"
+    assert max(alone["reach_alone"]) < 448 and alone["reach"][3] < 448, "inside the ring"
+
+
+def test_back_from_a_document_shows_the_list_and_the_document_is_still_there(wifi):
+    back = wifi["back from the document"]
+    assert (back["page"], back["removing"], back["its_name"]) == ("files", "", None)
+    assert [row[0] for row in back["documents"]] == ["car_insurance.pdf", "holiday_photos.pdf", "jury_summons.pdf", "notes.txt"]
+    assert len(back["in_the_folder"]) == 4 and not any(said[0] == "files.remove" for said in back["heard"])
+
+
+def test_the_control_removes_the_document_from_the_list_at_once_and_from_the_device(wifi):
+    at_once, removed = wifi["as it is removed"], wifi["a document removed"]
+    for after in (at_once, removed):
+        assert (after["page"], after["removing"], after["removes"]) == ("files", "", False)
+        assert [row[0] for row in after["documents"]] == ["car_insurance.pdf", "jury_summons.pdf", "notes.txt"]
+        assert after["in_the_folder"] == ["car_insurance.pdf", "jury_summons.pdf", "notes.txt"], "the file is deleted"
+    assert ["files.remove", "holiday_photos.pdf"] in at_once["heard"]
+    assert not any(said[0] == "files.remove" for said in removed["heard"]), "once"
+    assert removed["on_the_page"] == ["list", "connect", "back"], "the list is as it was, without it, when the app has answered"
 
 
 def test_on_no_network_the_files_page_says_to_join_one_and_with_no_documents_that_there_are_none(wifi):

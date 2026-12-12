@@ -10,7 +10,9 @@ service (aura-ingest) picks it up. Under the drop area the page lists every
 document on the device and what became of it: being read, ready to be asked
 about, or that it cannot be used and why (it needs a password, say). What
 became of them is the ingest's to know; the page is given a function that
-tells it (rag.index.listing, by aura.py).
+tells it (rag.index.listing, by aura.py). Each has a control that removes
+it, which asks "Remove?" first: the file is deleted from data/input/, and
+the ingest forgets what it said within two seconds.
 
 The page and the one that asks for the six digits look as a page of the
 device's screen does (aura/screen/): black, with its typeface, its ring of
@@ -48,11 +50,11 @@ asks for it at /login.
     /pair       asks for the six digits; needs nothing
     /p/KEY      what the QR code says: lets the first browser in, once
     /login      the browser's own box for the password
-    /upload, /documents, /user      what the page uses
+    /upload, /remove, /documents, /user     what the page uses
     /kit/inter.ttf, /kit/aura.png   the screen's typeface and Aura's name; need nothing
 
-A request that changes something (a document sent, the user's name) must
-come from the page itself: a browser says where each such request comes
+A request that changes something (a document sent or removed, the user's
+name) must come from the page itself: a browser says where each such request comes
 from (Origin), and one from another site's page is refused, since that
 browser would send this device's cookie with it.
 
@@ -199,6 +201,7 @@ _LOOK_CSS = """\
     --upload: __ICON_UPLOAD__;
     --file: __ICON_FILE__;
     --file-refused: __ICON_FILE_REFUSED__;
+    --trash: __ICON_TRASH__;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html { background: #000; }
@@ -252,7 +255,7 @@ def _drawn(page: str) -> str:
     """A page with the look put in."""
     return (page.replace("__LOOK__", _LOOK_CSS).replace("__AURA__", _AURA_HTML)
             .replace("__ICON_UPLOAD__", _icon("upload")).replace("__ICON_FILE__", _icon("file-text"))
-            .replace("__ICON_FILE_REFUSED__", _icon("file-x")))
+            .replace("__ICON_FILE_REFUSED__", _icon("file-x")).replace("__ICON_TRASH__", _icon("trash")))
 
 
 _UPLOAD_HTML = _drawn("""\
@@ -303,7 +306,7 @@ _UPLOAD_HTML = _drawn("""\
   h2:has(+ .documents:empty) { display: none; }
   .documents { padding: 4px 0; overflow-wrap: anywhere; }
   .documents:empty { display: none; }
-  .documents div { position: relative; padding: 14px 20px 14px 64px; }     /* a long name goes over two lines */
+  .documents div { position: relative; padding: 14px 64px; }               /* a long name goes over two lines */
   .documents div::before {
     content: ""; position: absolute; left: 20px; top: 16px; width: 1.75em; height: 1.75em; background: #fff;
     -webkit-mask: var(--file) center / contain no-repeat; mask: var(--file) center / contain no-repeat;
@@ -319,6 +322,16 @@ _UPLOAD_HTML = _drawn("""\
     -webkit-mask-image: var(--file-refused); mask-image: var(--file-refused);
   }
   .documents .refused span { color: var(--warm); }
+  /* What removes a document: at the end of its row, as large as a finger. It asks first, in the row. */
+  .documents .remove { position: absolute; right: 8px; top: 8px; width: 3em; height: 3em; background: none; border: 0; }
+  .documents .remove::before {
+    content: ""; display: block; width: 1.25em; height: 1.25em; margin: auto; background: var(--dim);
+    -webkit-mask: var(--trash) center / contain no-repeat; mask: var(--trash) center / contain no-repeat;
+  }
+  .documents .asking span { color: #fff; }
+  .documents .err { color: var(--warm); }
+  .documents footer { display: flex; gap: 8px; margin-top: 10px; }
+  .documents footer button { padding: 12px 20px; font-weight: 500; }       /* as tall as a finger */
   .documents p { padding: 32px 20px; text-align: center; color: var(--dim); }
   .who { margin-top: 32px; font-size: 16px; color: var(--dim); }
   .who label { display: block; margin: 0 0 8px 4px; }
@@ -403,6 +416,11 @@ async function upload(files) {
 // it afterwards, and a file it can make nothing of is said here. While one is
 // still being read, ask again.
 let asked = 0, again = null;
+let listed = [];        // the documents as the puck last gave them,
+let drawn = null;       // and as the rows were last made from them
+let asking = null;      // the name of the one whose row asks "Remove?",
+let going = null;       // and of the one the puck is being asked to remove
+let failed = {};        // name -> why it could not be removed, until the puck is asked again
 async function showDocuments() {
   const mine = ++asked;
   clearTimeout(again);
@@ -417,21 +435,72 @@ async function showDocuments() {
     again = setTimeout(showDocuments, __LISTING_EVERY_MS__);
     return;
   }
-  list.replaceChildren(...found.map(d => {
+  // Drawn anew only when something changed: a row that is drawn again under a finger loses the tap.
+  const said = Object.keys(failed).length > 0;
+  listed = found;
+  failed = {};
+  if (said || JSON.stringify(listed) !== drawn) draw();
+  if (found.some(d => !('error' in d) && !('passages' in d))) again = setTimeout(showDocuments, __LISTING_EVERY_MS__);
+}
+
+// The rows, from what the puck last gave. Each has a control that removes
+// its document; tapped, the row asks first, and only "Remove" removes.
+// While the puck is asked, the row has nothing to tap.
+function draw() {
+  if (!listed.some(d => d.name === asking)) asking = null;       // it is gone: there is nothing to ask about
+  drawn = JSON.stringify(listed);
+  const button = (words, kind, tapped) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = kind; b.textContent = words;
+    b.addEventListener('click', tapped);
+    return b;
+  };
+  list.replaceChildren(...listed.map(d => {
     const line = document.createElement('div'), name = document.createElement('b'), says = document.createElement('span');
     name.textContent = d.name;
     if ('error' in d) { says.textContent = 'Cannot be used: ' + d.error; line.className = 'refused'; }
     else if ('passages' in d) { says.textContent = 'Ready to be asked about'; line.className = 'ready'; }
     else { says.textContent = 'Being read'; line.className = 'reading'; }
     line.append(name, says);
+    if (d.name === asking) {
+      const answers = document.createElement('footer');
+      says.textContent = 'Remove?';
+      line.className += ' asking';
+      answers.append(button('Remove', 'glass err', () => removeIt(d.name)),
+                     button('Keep', 'glass', () => { asking = null; draw(); }));
+      line.append(answers);
+    } else if (d.name === going) {
+      says.textContent = 'Being removed';
+    } else {
+      if (d.name in failed) { says.textContent = 'Not removed: ' + failed[d.name]; says.className = 'err'; }
+      const bin = button('', 'remove', () => { asking = d.name; draw(); });
+      bin.setAttribute('aria-label', 'Remove ' + d.name);
+      line.append(bin);
+    }
     return line;
   }));
-  if (!found.length) {
+  if (!listed.length) {
     const none = document.createElement('p');
     none.textContent = 'No documents yet';
     list.append(none);
   }
-  if (found.some(d => !('error' in d) && !('passages' in d))) again = setTimeout(showDocuments, __LISTING_EVERY_MS__);
+}
+
+// The puck deletes the file, and forgets what it said within two seconds.
+async function removeIt(name) {
+  asking = null; going = name;
+  draw();
+  let why = null;
+  try {
+    const r = await fetch(location.origin + '/remove?name=' + encodeURIComponent(name), { method: 'POST' });
+    if (!r.ok) why = (await r.json()).error;
+  } catch(e) {
+    why = 'connection error';
+  }
+  await showDocuments();
+  going = null;
+  if (why !== null && listed.some(d => d.name === name)) failed[name] = why;
+  draw();
 }
 showDocuments();
 
@@ -602,16 +671,39 @@ def certificate_fingerprint(cert_path: Path) -> str:
     return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
 
 
+def not_a_documents_name(name: object) -> bool:
+    """True if `name` cannot be the name of a file in the input folder: it
+    is none, or would be a file somewhere else, or one the folder does not
+    show (the ingest and the listing pass over a name that begins with a dot)."""
+    return (not isinstance(name, str) or not name or len(name.encode()) > MAX_NAME_BYTES
+            or name != os.path.basename(name) or name.startswith(".")
+            or any(ord(character) < 32 for character in name))
+
+
 def name_problem(name: str) -> str | None:
     """Why a file name is refused, or None if it is acceptable."""
-    if not name or len(name.encode()) > MAX_NAME_BYTES:
-        return "bad file name"
-    if name != os.path.basename(name) or name.startswith("."):
-        return "bad file name"
-    if any(ord(character) < 32 for character in name):
+    if not_a_documents_name(name):
         return "bad file name"
     if Path(name).suffix.lower() not in ALLOWED_SUFFIXES:
         return "file type not accepted"
+    return None
+
+
+def remove_document(input_dir: Path, name: object) -> str | None:
+    """Take the document of that name off the device: its file is deleted
+    from the input folder, and the ingest forgets what it said when it next
+    looks. Returns why it was not removed, or None when it is gone. Whatever
+    the listing shows can be removed, a file of a type that is not read too."""
+    if not_a_documents_name(name):
+        return "bad file name"
+    try:
+        if not (input_dir / name).is_file():
+            return "there is no such document"
+        (input_dir / name).unlink()
+    except FileNotFoundError:           # removed by somebody else in this moment
+        return "there is no such document"
+    except OSError as error:
+        return f"it could not be deleted ({error.strerror or type(error).__name__})"
     return None
 
 
@@ -793,6 +885,9 @@ class _Handler(BaseHTTPRequestHandler):
         if url.path == "/user":
             self._set_user()
             return
+        if url.path == "/remove":
+            self._remove(parse_qs(url.query).get("name", [""])[0])
+            return
         if url.path != "/upload":
             self._json(404, {"error": "not found"})
             return
@@ -833,6 +928,16 @@ class _Handler(BaseHTTPRequestHandler):
             raise
         print(f"[upload] {name} ({length} bytes) → {self.server.input_dir / name}")
         self._json(200, {"ok": True, "file": name, "bytes": length})
+
+    def _remove(self, name: str) -> None:
+        """Take the document of that name off the device."""
+        problem = remove_document(self.server.input_dir, name)
+        if problem:
+            self._json(400 if problem == "bad file name" else 404 if problem == "there is no such document" else 500,
+                       {"error": problem})
+            return
+        print(f"[upload] {name} was removed, from {self.client_address[0]}")
+        self._json(200, {"ok": True, "file": name})
 
     def _set_user(self) -> None:
         """Keep the name the request gives: {"name": "Elena Marsh"}, or "" for none."""
@@ -979,14 +1084,16 @@ def own_address() -> str:
         return outward.getsockname()[0]
 
 
-def tell_the_screen(listing: Callable[[], list], pairing: Pairing, port: int = PORT,
+def tell_the_screen(listing: Callable[[], list], pairing: Pairing, input_dir: Path, port: int = PORT,
                     name: Callable[[], str] = lambda: "") -> None:
     """Answer the screen's files page from now on.
 
     The page says when it is opened ("files.opened") and closed
     ("files.closed"): only between the two is there a key and a code to be
     let in with (`pairing`). "files.forget" takes every phone and computer
-    that was let in away again.
+    that was let in away again. "files.remove", with the `name` of a
+    document, takes that document off the device (its file in `input_dir`),
+    as the page in a browser does, and the answer that follows is without it.
 
     It asks with "files.look" and is told, with "files.listed":
 
@@ -1007,9 +1114,9 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, port: int = P
 
     Whoever asks is not kept waiting: the answer is worked out on a thread
     of its own, one at a time, and a question asked meanwhile adds nothing.
-    But when the page was opened or the phones forgotten while an answer was
-    being worked out, another follows it: that one may not have it yet, and
-    the QR code would come two seconds late. If an answer cannot be worked
+    But when the page was opened, the phones forgotten or a document removed
+    while an answer was being worked out, another follows it: that one may
+    not have it yet, and the QR code would come two seconds late. If an answer cannot be worked
     out (the index is read from its file each time), the log says why and
     the screen keeps what it had."""
     one_at_a_time = threading.Lock()
@@ -1056,10 +1163,24 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, port: int = P
         print(f"[upload] Every phone and computer was forgotten at the screen ({pairing.forget_all()})")
         asked_anew()
 
+    def remove(name: object = "", **_said) -> None:
+        # On a thread of its own: the screen says it between two frames, and a disk can be slow.
+        def removed() -> None:
+            problem = remove_document(input_dir, name)
+            if problem == "bad file name":
+                print("[upload] The screen asked for a document to be removed by a name no document can have")
+            else:
+                print(f"[upload] {name} was not removed at the screen: {problem}" if problem
+                      else f"[upload] {name} was removed at the screen")
+            asked_anew()
+
+        threading.Thread(target=removed, daemon=True, name="files-remove").start()
+
     bus.on("files.look", asked)
     bus.on("files.opened", opened)
     bus.on("files.closed", closed)
     bus.on("files.forget", forget)
+    bus.on("files.remove", remove)
 
 
 def start(listing: Callable[[], list], settings) -> None:
@@ -1086,6 +1207,6 @@ def start(listing: Callable[[], list], settings) -> None:
         announcer.use(name or "")
 
     bus.on("puck.named", named)
-    tell_the_screen(listing, pairing, PORT, announcer.announced)
+    tell_the_screen(listing, pairing, INPUT_DIR, PORT, announcer.announced)
     print(f"[upload] Listening on port {PORT} (HTTPS); the password is in {PASSWORD_FILE}")
     print(f"[upload] Certificate fingerprint (SHA-256): {certificate_fingerprint(CERT_FILE)}")

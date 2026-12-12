@@ -7,7 +7,8 @@
 // and ".local", and the same digits. Both are good only while they are shown here. When a phone or a computer
 // has been let in, the page says so and lists every document on the device (`view` "documents") with what
 // became of it: it can be asked about, it is still being read, or nothing could be made of it and why. From
-// there another can be let in, and every one that was let in forgotten.
+// there another can be let in, and every one that was let in forgotten. A tap on a document (`removing`)
+// shows it alone, with the control that removes it: nothing is removed by one tap.
 import QtQuick
 import LiquidGlass
 import AuraKit
@@ -25,14 +26,25 @@ Item {
     property int paired: 0                   // how many phones and computers are let in, in all
     property string network: ""              // the Wi-Fi network the device is on
     property var documents: []               // each its name, its state ("ready", "reading" or "refused") and what is said of it
+    property string removing: ""             // the document that is shown alone, with the control that removes it
     signal backTapped()
     signal connectTapped()                   // where the documents are listed: let another phone or computer in
     signal phoneTapped()
     signal computerTapped()
     signal documentsTapped()                 // where a phone or a computer is let in: list the documents
     signal forgetTapped()                    // forget every phone and computer that was let in
+    signal documentTapped(string name)       // a document in the list
+    signal removeTapped()                    // remove the document that is shown alone
     signal touched()                         // the list was moved: the page is in use
     readonly property bool connecting: view === "connect"
+    readonly property bool alone: !connecting && removing !== ""
+    // What the page says of the document that is shown alone, and whether nothing could be made of it.
+    readonly property var shown: {
+        for (let i = 0; i < documents.length; i++)
+            if (documents[i].name === removing)
+                return documents[i]
+        return ({ "name": "", "state": "", "says": "" })
+    }
     // The list begins at its top each time the page is opened, and stays where the finger left it while its
     // rows change (WifiPage.qml does the same, and says why).
     onVisibleChanged: if (visible) list.positionViewAtBeginning()
@@ -137,6 +149,7 @@ Item {
     // where the circle is wide enough for two lines of it.
     Type {
         objectName: "title"
+        visible: !page.alone
         readonly property bool asking: page.connecting && page.way === "" && page.where !== ""
         anchors.horizontalCenter: parent.horizontalCenter
         y: asking ? 168 : page.connecting ? 150 : 132
@@ -279,7 +292,7 @@ Item {
     // --- The documents.
     Item {
         anchors.fill: parent
-        visible: !page.connecting
+        visible: !page.connecting && !page.alone
         Type {
             objectName: "connected"
             anchors.horizontalCenter: parent.horizontalCenter; y: 204
@@ -317,6 +330,7 @@ Item {
                     required property string says
                     objectName: "document " + name
                     width: list.width; height: 104    // three and most of the fourth are seen: there are more
+                    opacity: touch.pressed ? 0.5 : 1
                     Icon {
                         objectName: "mark"
                         x: 40; anchors.verticalCenter: parent.verticalCenter
@@ -327,19 +341,30 @@ Item {
                     // A document's name is what its owner called it: shown as it is, not as markup.
                     Type {
                         x: 112; y: 14
-                        width: parent.width - x - 44; elide: Text.ElideMiddle
+                        width: parent.width - x - 112; elide: Text.ElideMiddle
                         text: row.name; size: Look.body; weight: Look.strong; textFormat: Text.PlainText
                     }
                     Type {
                         objectName: "says"
                         x: 112; y: 56
-                        width: parent.width - x - 44; elide: Text.ElideRight
+                        width: parent.width - x - 112; elide: Text.ElideRight
                         text: row.says; size: Look.note; textFormat: Text.PlainText
                         color: row.state === "refused" ? Look.warm : Look.dim
+                    }
+                    // What a tap on the row leads to: the document alone, with the control that removes it.
+                    Icon {
+                        objectName: "bin"
+                        anchors.right: parent.right; anchors.rightMargin: 44; anchors.verticalCenter: parent.verticalCenter
+                        name: "trash"; size: 32; color: Look.faint
                     }
                     Rectangle {
                         visible: row.index > 0
                         x: 112; width: parent.width - x - 44; height: 1; color: Look.line
+                    }
+                    TapHandler {
+                        id: touch
+                        gesturePolicy: TapHandler.ReleaseWithinBounds
+                        onTapped: page.documentTapped(row.name)
                     }
                 }
             }
@@ -371,9 +396,41 @@ Item {
             onTapped: page.connectTapped()
         }
     }
+
+    // --- One document, alone, and the control that removes it (WifiPage.qml shows the network the device
+    // is on the same way). The control that goes back, alone under it, leaves the document where it is.
+    Item {
+        anchors.fill: parent
+        visible: page.alone
+        Type {
+            objectName: "its name"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 196
+            width: Math.min(implicitWidth, 560); elide: Text.ElideMiddle
+            text: page.removing; size: Look.title; weight: Look.strong; textFormat: Text.PlainText
+        }
+        Type {
+            objectName: "what became of it"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 264
+            width: Math.min(implicitWidth, 620); elide: Text.ElideRight
+            text: page.shown.says; size: Look.note; textFormat: Text.PlainText
+            color: page.shown.state === "refused" ? Look.warm : Look.dim
+        }
+        GlassRow {
+            objectName: "remove"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 400
+            backdrop: page.backdrop; icon: "trash"; label: "Remove this document"
+            onTapped: page.removeTapped()
+        }
+        Type {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 552
+            width: 620; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+            text: "It is taken off the device, and Aura no longer answers from it"
+            size: Look.note; color: Look.dim
+        }
+    }
     GlassButton {
         objectName: "back"
-        x: page.connecting && page.way !== "" ? (1080 - Look.control) / 2 : 420; y: 844
+        x: page.alone || (page.connecting && page.way !== "") ? (1080 - Look.control) / 2 : 420; y: 844
         backdrop: page.backdrop; icon: "chevron-left"; size: Look.control
         onTapped: page.backTapped()
     }
