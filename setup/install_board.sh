@@ -8,16 +8,17 @@
 #   ssh -t jetson LedgerAI/setup/install_board.sh
 #
 #   setup/install_board.sh                     run every stage, then the check
-#   setup/install_board.sh --model 7b|1.5b     which language model to install
+#   setup/install_board.sh --model 4b|7b|1.5b  which language model to install
 #   setup/install_board.sh --check             change nothing; report what is and is not in place
 #   setup/install_board.sh --stage NAME        run one stage: system, python, models or units
 #   setup/install_board.sh --render-units DIR  write the filled-in unit files to DIR; installs nothing
 #
 # Run it as the account the app will run under, not as root. It asks for the
 # sudo password (stages system and units) and, when a terminal is attached and
-# no model has been chosen yet, which language model to download. 7b is
-# Qwen2.5-7B for an Orin NX 16 GB. 1.5b is Qwen2.5-1.5B for an Orin Nano
-# Super 8 GB. With no terminal it installs 7b. It is safe to run again: a
+# no model has been chosen yet, which language model to download. 4b is
+# Qwen3-4B-Instruct-2507 and 7b is Qwen2.5-7B, both for an Orin NX 16 GB.
+# 1.5b is Qwen2.5-1.5B for an Orin Nano Super 8 GB. With no terminal it
+# installs 4b. It is safe to run again: a
 # stage that is already done is quick, and a stage that failed can be
 # repeated on its own with --stage. Pass --model to change the model.
 #
@@ -88,12 +89,16 @@ NO_DEPS_PACKAGES="faster-whisper"
 OPTIONAL_PACKAGES="resemblyzer"
 
 # Models. The names must match what the app loads; a test compares them.
-# 7b is the Orin NX 16 GB model and the one installed when nobody is there to
-# answer. 1.5b is for an 8 GB Orin Nano Super. The choice is written to
+# 4b is the one installed when nobody is there to answer: on the Orin NX 16 GB
+# it answers as well as 7b, the model before it, and sooner. 7b is still a
+# choice there. 1.5b is for an 8 GB Orin Nano Super. The choice is written to
 # models/$LLM_CHOICE_NAME and that is the file the app loads.
-LLM_MODEL_FILE="Qwen2.5-7B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_URL="https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_SHA256="65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423"
+LLM_MODEL_FILE="Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+LLM_MODEL_URL="https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+LLM_MODEL_SHA256="2fde00ce69dd4899c70d020845e2638353015bba0fdf161b3eb965f2bca4464e"
+LLM_MODEL_7B_FILE="Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_7B_URL="https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_7B_SHA256="65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423"
 LLM_MODEL_NANO_FILE="Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
 LLM_MODEL_NANO_URL="https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
 LLM_MODEL_NANO_SHA256="1adf0b11065d8ad2e8123ea110d1ec956dab4ab038eab665614adba04b6c3370"
@@ -766,29 +771,35 @@ stage_python() {
 # Stage: models
 # ----------------------------------------------------------------------------
 
-# 7b or 1.5b, from a flag, a prompt answer or a saved file name.
+# 4b, 7b or 1.5b, from a flag, a prompt answer or a saved file name.
 normalize_model_pick() {
     case "$1" in
-        1|7b|7B) printf '%s\n' 7b ;;
-        2|1.5b|1.5B) printf '%s\n' 1.5b ;;
+        1|4b|4B) printf '%s\n' 4b ;;
+        2|7b|7B) printf '%s\n' 7b ;;
+        3|1.5b|1.5B) printf '%s\n' 1.5b ;;
         *) return 1 ;;
     esac
 }
 
 llm_id_for_file() {
     case "$1" in
-        "$LLM_MODEL_FILE") printf '%s\n' 7b ;;
+        "$LLM_MODEL_FILE") printf '%s\n' 4b ;;
+        "$LLM_MODEL_7B_FILE") printf '%s\n' 7b ;;
         "$LLM_MODEL_NANO_FILE") printf '%s\n' 1.5b ;;
         *) return 1 ;;
     esac
 }
 
-# $1 is 7b or 1.5b, $2 is file, url, sha256 or note.
+# $1 is 4b, 7b or 1.5b, $2 is file, url, sha256 or note.
 llm_model_field() {
     case "$1:$2" in
-        7b:file) printf '%s\n' "$LLM_MODEL_FILE" ;;
-        7b:url) printf '%s\n' "$LLM_MODEL_URL" ;;
-        7b:sha256) printf '%s\n' "$LLM_MODEL_SHA256" ;;
+        4b:file) printf '%s\n' "$LLM_MODEL_FILE" ;;
+        4b:url) printf '%s\n' "$LLM_MODEL_URL" ;;
+        4b:sha256) printf '%s\n' "$LLM_MODEL_SHA256" ;;
+        4b:note) printf '%s\n' "about 2.5 GB, Orin NX 16 GB" ;;
+        7b:file) printf '%s\n' "$LLM_MODEL_7B_FILE" ;;
+        7b:url) printf '%s\n' "$LLM_MODEL_7B_URL" ;;
+        7b:sha256) printf '%s\n' "$LLM_MODEL_7B_SHA256" ;;
         7b:note) printf '%s\n' "about 4.7 GB, Orin NX 16 GB" ;;
         1.5b:file) printf '%s\n' "$LLM_MODEL_NANO_FILE" ;;
         1.5b:url) printf '%s\n' "$LLM_MODEL_NANO_URL" ;;
@@ -804,25 +815,26 @@ ask_llm_model() {
     local answer id
     {
         printf '\nWhich language model should this board run?\n'
-        printf '  1) 7b    Qwen2.5-7B    about 4.7 GB   Orin NX 16 GB\n'
-        printf '  2) 1.5b  Qwen2.5-1.5B  about 1 GB     Orin Nano Super 8 GB\n'
+        printf '  1) 4b    Qwen3-4B-Instruct-2507  about 2.5 GB   Orin NX 16 GB\n'
+        printf '  2) 7b    Qwen2.5-7B              about 4.7 GB   Orin NX 16 GB, the model before; slower\n'
+        printf '  3) 1.5b  Qwen2.5-1.5B            about 1 GB     Orin Nano Super 8 GB\n'
         printf 'Choice [1]: '
     } >/dev/tty
     IFS= read -r answer </dev/tty || answer=""
     if [ -z "$answer" ]; then
-        printf '%s\n' 7b
+        printf '%s\n' 4b
         return 0
     fi
     if id="$(normalize_model_pick "$answer")"; then
         printf '%s\n' "$id"
         return 0
     fi
-    printf "unknown choice '%s' (expected 1, 7b, 2 or 1.5b)\n" "$answer" >/dev/tty
+    printf "unknown choice '%s' (expected 1, 4b, 2, 7b, 3 or 1.5b)\n" "$answer" >/dev/tty
     ask_llm_model
 }
 
 # Set LLM_SELECTED_FILE, _URL, _SHA256 and _NOTE from --model, the saved
-# choice, or the NX model. Prints a MISSING line and returns 1 when the saved
+# choice, or 4b. Prints a MISSING line and returns 1 when the saved
 # choice names a file this installer does not know.
 resolve_llm_model() {
     local id="" saved=""
@@ -835,7 +847,7 @@ resolve_llm_model() {
             return 1
         fi
     else
-        id="7b"
+        id="4b"
     fi
     LLM_SELECTED_FILE="$(llm_model_field "$id" file)"
     LLM_SELECTED_URL="$(llm_model_field "$id" url)"
@@ -852,8 +864,8 @@ choose_llm_model() {
         if [ -t 0 ]; then
             LLM_MODEL_PICK="$(ask_llm_model)"
         else
-            LLM_MODEL_PICK="7b"
-            note "No terminal, so the Orin NX model was chosen (about 4.7 GB)."
+            LLM_MODEL_PICK="4b"
+            note "No terminal, so the Orin NX model was chosen (4b, about 2.5 GB)."
             note "For an Orin Nano Super, run: setup/install_board.sh --stage models --model 1.5b"
         fi
     fi
@@ -1152,7 +1164,7 @@ main() {
             --model)
                 [ $# -ge 2 ] || usage
                 if ! LLM_MODEL_PICK="$(normalize_model_pick "$2")"; then
-                    echo "unknown model '$2' (expected 7b or 1.5b)" >&2
+                    echo "unknown model '$2' (expected 4b, 7b or 1.5b)" >&2
                     exit 64
                 fi
                 shift

@@ -320,6 +320,7 @@ class Board:
             CTRANSLATE2_LIB_SHA256="{hashlib.sha256(self.tarball).hexdigest()}"
             MIN_FREE_GB=0
             LLM_MODEL_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
+            LLM_MODEL_7B_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
             LLM_MODEL_NANO_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
             WAKE_WORD_MODEL_SHA256="{hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}"
             OCR_DATA_SHA256="{hashlib.sha256(OCR_DATA_BYTES).hexdigest()}"
@@ -474,10 +475,34 @@ def test_the_model_can_be_chosen_for_the_board(board):
     assert not board.model.exists()
 
 
+def test_the_model_before_can_still_be_chosen(board):
+    """7b was what a board got until the 4B took its place. A board that has
+    it keeps it, and one can be given it."""
+    result = board.run("--model", "7b")
+    assert result.returncode == 0, result.stdout + result.stderr
+    before = board.repo / "models" / setting("LLM_MODEL_7B_FILE")
+    assert before.read_bytes() == MODEL_BYTES
+    assert not board.model.exists()
+    assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == before.name
+    calls = "\n".join(board.calls())
+    assert setting("LLM_MODEL_7B_URL") in calls
+    assert setting("LLM_MODEL_URL") not in calls
+
+    again = board.run()
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert f"Keeping the model chosen earlier: {before.name}" in again.stdout
+    assert not board.model.exists()
+
+    changed = board.run("--stage", "models", "--model", "4b")
+    assert changed.returncode == 0, changed.stdout + changed.stderr
+    assert board.model.read_bytes() == MODEL_BYTES
+    assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == board.model.name
+
+
 def test_an_unknown_model_choice_is_rejected(board):
     result = board.run("--model", "13b")
     assert result.returncode == 64
-    assert "expected 7b or 1.5b" in result.stderr
+    assert "expected 4b, 7b or 1.5b" in result.stderr
     assert board.changes() == []
 
 
@@ -1454,11 +1479,14 @@ def test_model_names_are_the_ones_the_app_loads():
         return values
 
     assert constant("aura/llm/engine.py", r'^LLM_MODEL_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_FILE")}
+    assert constant("aura/llm/engine.py", r'^LLM_MODEL_7B_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_7B_FILE")}
     assert constant("aura/llm/engine.py", r'^LLM_MODEL_NANO_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_NANO_FILE")}
     assert constant("aura/llm/engine.py", r'^LLM_CHOICE_NAME\s*=\s*"([^"]+)"') == {setting("LLM_CHOICE_NAME")}
     assert setting("LLM_MODEL_URL").endswith("/" + setting("LLM_MODEL_FILE"))
+    assert setting("LLM_MODEL_7B_URL").endswith("/" + setting("LLM_MODEL_7B_FILE"))
     assert setting("LLM_MODEL_NANO_URL").endswith("/" + setting("LLM_MODEL_NANO_FILE"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_SHA256"))
+    assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_7B_SHA256"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_NANO_SHA256"))
     assert constant("aura/speech/whisper_engine.py", r'^MODEL_NAME\s*=\s*"([^"]+)"') == {setting("WHISPER_MODEL")}
     assert constant("aura/speech/wake_word.py", r'^MODEL_FILE\s*=\s*"([^"]+)"') == {setting("WAKE_WORD_MODEL_FILE")}

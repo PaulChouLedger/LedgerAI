@@ -621,6 +621,17 @@ def test_the_model_chosen_at_install_is_the_one_loaded(engine_module, llama, mon
     assert how["model_path"] == str(tmp_path / engine_module.LLM_MODEL_NANO_FILE)
 
 
+def test_the_model_before_is_still_loaded_where_it_was_chosen(engine_module, llama, monkeypatch, tmp_path):
+    """A board installed with the 7B has its name in models/llm_model, and
+    goes on with it when the app's own choice becomes another."""
+    monkeypatch.setattr(engine_module, "MODELS_DIR", tmp_path)
+    (tmp_path / engine_module.LLM_CHOICE_NAME).write_text(engine_module.LLM_MODEL_7B_FILE + "\n")
+    assert engine_module.LLM_MODEL_7B_FILE != engine_module.LLM_MODEL_FILE
+    assert engine_module.LLMEngine().load() is True
+    [(how, _model)] = llama.loaded
+    assert how["model_path"] == str(tmp_path / engine_module.LLM_MODEL_7B_FILE)
+
+
 def test_an_unknown_model_choice_loads_the_nx_model(engine_module, llama, monkeypatch, tmp_path):
     monkeypatch.setattr(engine_module, "MODELS_DIR", tmp_path)
     (tmp_path / engine_module.LLM_CHOICE_NAME).write_text("../other.gguf\n")
