@@ -297,9 +297,19 @@ def test_a_question_that_follows_others_is_also_searched_for_together_with_them(
     list(engine.reply("What is his number?", PLUMBER))
     assert engine._search.queries == [("What is his number?", 6, 0.5), (TOGETHER, 6, 0.5)]
     [(messages, _settings)] = engine._llm.asked
-    # the passages for the question itself first, then two found with the
-    # conversation; six at most, and none twice
-    assert re.findall(r"From (\d)\.txt", messages[-1]["content"]) == ["1", "2", "3", "4", "7", "8"]
+    # the passages for the question itself first, all of them, then two
+    # found with the conversation, and none twice
+    assert re.findall(r"From (\d)\.txt", messages[-1]["content"]) == ["1", "2", "3", "4", "5", "6", "7", "8"]
+
+
+def test_what_the_conversation_finds_takes_no_place_from_the_questions_own_passages(rule):
+    """Asked one after another, 6 of 168 household questions lost the passage with their answer, their
+    own fifth or sixth, to two passages about what had been asked before."""
+    own = scored(0.66, 0.65, 0.64, 0.62, 0.60, 0.58)
+    about_the_others = [passage(f"Passage {number}.", file=f"{number}.txt", score=0.63) for number in (7, 8, 9)]
+    engine = engine_with(rule, Model(), {"When is the dentist?": own, DENTIST: about_the_others})
+    assert files(engine.find("When is the dentist?", EARLIER)) == \
+        ["1.txt", "2.txt", "3.txt", "4.txt", "5.txt", "6.txt", "7.txt", "8.txt"]
 
 
 def test_a_follow_up_with_one_clear_passage_gets_it_and_two_from_the_conversation(rule):
@@ -328,8 +338,7 @@ def test_a_question_about_something_new_gets_nothing_from_the_conversation(rule,
     """Measured on 168 household questions each asked after four unrelated
     ones: alone their best passage scored 0.74 in the middle, with the
     earlier questions 0.68, and what that search found was about those. So
-    they get 4.3 passages each where they got 5.1, and the model less to
-    read."""
+    the model has less to read that the question is not about."""
     together = [passage(f"Passage {number}.", file=f"{number}.txt", score=with_the_others - place * 0.01)
                 for place, number in enumerate((7, 8, 9))]
     engine = engine_with(rule, Model(), {"When is the dentist?": scored(0.74, 0.60, 0.59), DENTIST: together})

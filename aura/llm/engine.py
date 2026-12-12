@@ -61,10 +61,11 @@ PASSAGES_ALWAYS = 2
 PASSAGE_SCORE_SPAN = 0.1
 PASSAGE_MIN_SCORE = 0.5
 # A question that follows others ("What is his number?") is also searched for
-# together with them, and this many of its PASSAGES come from that search,
-# unless that search's best passage scores more than FOLLOW_UP_WITHIN under
-# the question's own best: a question about something new scores higher on
-# its own, and gets what it would get at the start of a conversation.
+# together with them, and this many passages of that search are given after
+# the question's own (so eight at the most), unless that search's best
+# passage scores more than FOLLOW_UP_WITHIN under the question's own best: a
+# question about something new scores higher on its own, and gets what it
+# would get at the start of a conversation.
 PASSAGES_FOR_FOLLOW_UP = 2
 FOLLOW_UP_WITHIN = 0.05
 
@@ -308,8 +309,17 @@ class LLMEngine:
 
         The question is searched for on its own first. "What is his
         number?" finds nothing useful that way: searched for together with
-        the questions before it, it does, and two of its places go to what
-        that search finds.
+        the questions before it, it does, and the best two of that search
+        are given after the question's own.
+
+        After them, and not in their place. Until 12 December they took the
+        fifth and the sixth place, and a question whose answer was in its
+        own fifth or sixth passage lost it whenever the questions before it
+        happened to score as well with it as it did alone: 6 of 168
+        household questions asked one after another, and with the passage
+        the answer (5 or 6 of the answers each of three models lost in a
+        row). Now all 168 keep theirs, with 4.9 passages each where they had
+        4.4, and a follow-up of the conversations has 6.6 where it had 5.4.
 
         Not when the question is about something new. Then it scores
         higher on its own than with the questions before it (0.74 against
@@ -320,7 +330,6 @@ class LLMEngine:
         conversations the search with the earlier questions scored higher
         every time, by 0.12 in the middle and by 0.005 at the least, so it
         is left out only when it scores more than FOLLOW_UP_WITHIN lower.
-        The 168 then get 4.3 passages each where they got 5.1.
         """
         found = self._search.find(question, PASSAGES, PASSAGE_MIN_SCORE)
         found = [passage for place, passage in enumerate(found)
@@ -328,7 +337,6 @@ class LLMEngine:
         if earlier:
             together = self._search.find(" ".join([*earlier, question]), PASSAGES, PASSAGE_MIN_SCORE)
             if together and (not found or together[0].score >= found[0].score - FOLLOW_UP_WITHIN):
-                found = found[:PASSAGES - PASSAGES_FOR_FOLLOW_UP]
                 have = {(passage.file, passage.text) for passage in found}
                 found += [passage for passage in together
                           if (passage.file, passage.text) not in have][:PASSAGES_FOR_FOLLOW_UP]
