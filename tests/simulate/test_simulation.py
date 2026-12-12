@@ -254,6 +254,7 @@ def test_speech_piped_in_is_kept_with_the_time_its_first_sound_arrived(tmp_path)
     assert time.time() - sent >= 0.2
 
 
+@pytest.mark.times_a_sound
 def test_speech_begins_when_the_player_has_been_given_as_much_as_its_buffer_holds(tmp_path):
     """aplay does not play the first samples it is given: it waits until its
     buffer is full. Speech that is made while it is played begins that much later."""

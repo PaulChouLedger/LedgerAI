@@ -132,7 +132,8 @@ def test_not_timed(request):
         "test_audio_arrives_at_the_speed_it_happens",
         "test_a_wav_file_takes_as_long_as_playing_it_and_is_kept",
         "test_speech_takes_as_long_as_it_lasts_however_it_arrives",
-        "test_a_silence_between_two_sounds_is_as_long_as_the_wait_for_the_second"]),
+        "test_a_silence_between_two_sounds_is_as_long_as_the_wait_for_the_second",
+        "test_speech_begins_when_the_player_has_been_given_as_much_as_its_buffer_holds"]),
 ])
 def test_the_tests_seen_to_fail_with_held_back_timers_are_the_ones_marked(path, names):
     source = (REPO / path).read_text()
