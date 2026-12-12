@@ -611,6 +611,34 @@ def test_a_level_set_while_she_speaks_is_heard_a_third_of_a_second_later_and_com
     assert np.abs(np.diff(sound["samples"])).max() <= tone_alone * 1.02, "no step in it"
 
 
+def test_a_speaker_that_is_held_up_while_it_gives_aplay_the_sound_says_so_in_the_log(app, monkeypatch, capsys):
+    """aplay has a third of a second in hand. Through "dmix" it says nothing when it runs out, so the speaker does."""
+    asked, level = [], app.module.gain
+
+    def held_up_once():
+        asked.append(time.monotonic())
+        if len(asked) == 40:                    # 0.8 s into the sentence
+            time.sleep(0.8)
+        return level()
+
+    monkeypatch.setattr(app.module, "gain", held_up_once)
+    app.speaker.enqueue(LONG)
+    app.wait()
+    said = capsys.readouterr().out
+    late = re.search(r"\[speaker\] The sound was there and aplay was given it late: "
+                     r"the loudspeaker had nothing to play for about (\d\.\d\d) s", said)
+    assert late and 0.4 <= float(late.group(1)) <= 0.7, said    # 0.8 s, less what aplay had in hand
+    assert app.sounds()[0]["seconds"] == pytest.approx(seconds_of(LONG, app.module)), "all of it is played all the same"
+
+
+def test_a_sentence_given_to_aplay_in_time_has_no_such_line_in_the_log(app, capsys):
+    app.pace = 0.5                              # the voice gives it in pieces, twice as fast as it is played
+    app.speaker.enqueue(LONG)
+    app.speaker.enqueue("And a short one.")
+    app.wait()
+    assert "given it late" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("channels", [1, 2])
 def test_a_recording_is_played_as_loud_as_the_user_has_set_too(app, tmp_path, channels):
     clip = recording(tmp_path / "welcome.wav", rate=22050, channels=channels)

@@ -93,9 +93,11 @@ LEVEL_S = 0.02
 # and a half of sound at once (the pipe 64 KB, 1.37 s of it), all at the level
 # of that moment. What is ahead is more than aplay keeps in hand
 # (APLAY_BUFFER), so it has what it needs, and whoever gives it may be 0.3 s
-# late before the loudspeaker has nothing to play.
+# late before the loudspeaker has nothing to play. If that happens the log
+# says so (_feed), since aplay does not.
 FED_S = 0.02
 FED_AHEAD_S = 0.3
+FED_LATE_S = 0.01               # given to aplay this long after the loudspeaker ran out of sound, it is late
 
 # ---------------------------------------------------------------------------
 # What is said: the text as the voice is given it
@@ -687,20 +689,21 @@ class _Sound:
         self.whole = bool(file)                 # speech: all of it has been made, or no more is coming
         self.made_s = 0.0                       # speech: how long the voice took over it
         self.came = 0.0                         # speech: when the first of it came (time.monotonic)
-        # The samples as they are at the loudest volume, float32 from -1 to 1,
-        # channel beside channel; None after the last.
+        # (when it came, the samples as they are at the loudest volume:
+        # float32 from -1 to 1, channel beside channel); None after the last.
         self._pieces: queue.Queue = queue.Queue()
         self._for_levels = np.zeros(0, dtype=np.float32)
         if samples is not None:
-            self._pieces.put(samples)
+            self._pieces.put((time.monotonic(), samples))
             self._pieces.put(None)
 
     def add(self, samples: np.ndarray) -> None:
         """More of the speech, float32 at SAMPLE_RATE and as loud as it is at the loudest volume."""
         if not samples.size:
             return
-        self.came = self.came or time.monotonic()
-        self._pieces.put(samples)
+        now = time.monotonic()
+        self.came = self.came or now
+        self._pieces.put((now, samples))
         heard = np.concatenate([self._for_levels, samples])
         measured = heard.size - heard.size % int(SAMPLE_RATE * LEVEL_S)
         self.levels.extend(_levels(heard[:measured], SAMPLE_RATE, _LOUDEST).tolist())
@@ -712,8 +715,9 @@ class _Sound:
         self.whole = True
         self._pieces.put(None)
 
-    def pieces(self) -> Iterator[np.ndarray]:
-        """Its pieces, each when it has been made, until its end."""
+    def pieces(self) -> Iterator[tuple[float, np.ndarray]]:
+        """Its pieces, each when it has been made, until its end, and when
+        each came (time.monotonic)."""
         while (piece := self._pieces.get()) is not None:
             yield piece
 
@@ -778,8 +782,9 @@ def _feed(aplay: subprocess.Popen, sound: _Sound) -> None:
     step = max(1, int(sound.rate * FED_S)) * sound.channels
     was = gain()
     sounds_until = 0.0                          # when what aplay has been given will have been played
+    late_s = 0.0                                # how long it had nothing to play with the sound there to be given
     try:
-        for piece in sound.pieces():
+        for came, piece in sound.pieces():
             for at in range(0, piece.size, step):
                 part = piece[at:at + step]
                 early = sounds_until - FED_AHEAD_S - time.monotonic()
@@ -790,8 +795,16 @@ def _feed(aplay: subprocess.Popen, sound: _Sound) -> None:
                 aplay.stdin.flush()
                 was = now
                 # It is played when what came before it has been, or from
-                # now if the loudspeaker had run out of sound.
-                sounds_until = max(sounds_until, time.monotonic()) + part.size / sound.channels / sound.rate
+                # now if the loudspeaker had run out of sound. If it ran
+                # out before the piece came, it waited for the voice (_play
+                # counts that); with the piece there, for this thread.
+                given = time.monotonic()
+                if came <= sounds_until < given - FED_LATE_S:
+                    late_s += given - sounds_until
+                sounds_until = max(sounds_until, given) + part.size / sound.channels / sound.rate
+        if late_s:
+            print(f"[speaker] The sound was there and aplay was given it late: "
+                  f"the loudspeaker had nothing to play for about {late_s:.2f} s")
     except (OSError, ValueError):
         pass                                    # aplay has ended: it was stopped, or it failed
     finally:
