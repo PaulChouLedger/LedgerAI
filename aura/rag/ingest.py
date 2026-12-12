@@ -113,7 +113,8 @@ class Ingest:
                     self._embed = Embedder()
                 vectors = self._embed([as_embedded(name, passage.heading, passage.text) for passage in found])
                 self.model_used_at = time.monotonic()
-                self._index.add(name, [{"heading": passage.heading, "text": passage.text} for passage in found], vectors)
+                self._index.add(name, [{"heading": passage.heading, "text": passage.text, "parts": [list(part) for part in passage.parts]}
+                                        for passage in found], vectors)
                 print(f"[ingest] Indexed {name}: {len(found)} passages in {time.monotonic() - began:.1f} s")
             self._index.save(self._file)
             changed = True

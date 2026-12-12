@@ -244,6 +244,37 @@ def test_what_was_found_for_a_question_is_in_the_log(engine_module, capsys):
     assert "[llm_engine] Passages: none" in capsys.readouterr().out
 
 
+def test_the_log_says_where_in_its_document_each_passage_stands(engine_module, capsys):
+    """From the log of a board, an answer can be traced to the page it was given."""
+    from rag.search import Found
+    policy = Found("policy.pdf", "Deductibles", "You pay the first 500 dollars.\nGlass is not counted.", 0.861,
+                   parts=((0, 3, 2, 1), (31, 3, 3, 1)))
+    notes = Found("notes.txt", "", "The code is 2749.", 0.82, parts=((0, None, 7, 1),))
+    over_a_page = Found("policy.pdf", "", "It goes on\nover the page.", 0.81, parts=((0, 3, 9, 2), (11, 4, 1, 1)))
+    engine = engine_with(engine_module, Model(), [policy, notes, over_a_page])
+    engine.find("What is the deductible?", [])
+    assert ("[llm_engine] Passages: policy.pdf (page 3, paragraphs 2 to 3) 0.86, notes.txt (paragraph 7) 0.82, "
+            "policy.pdf (pages 3 to 4) 0.81") in capsys.readouterr().out
+
+
+def test_the_engine_says_where_the_wait_for_a_reply_went(engine_module, monkeypatch, capsys):
+    """The search, the prompt being read (to the first token) and the writing: in the log, for a
+    board's journal, and in `timing`, for the tools that measure the wait."""
+    clock = iter([10.0, 10.05,              # the reply is asked for; the search is over
+                  11.25, 11.35, 11.45, 11.55])    # the model's four tokens
+    monkeypatch.setattr(engine_module, "time", types.SimpleNamespace(
+        monotonic=lambda: next(clock), localtime=time.localtime, strftime=time.strftime))
+    model = Model()
+    model.n_tokens = 913                    # what llama.cpp has read when it gives its first token: the prompt and that token
+    engine = engine_with(engine_module, model, [passage(PASSAGE)])
+    assert engine.timing == {}
+    assert list(engine.reply("What is the deductible?", [])) == ["It is 750 dollars."]
+    assert engine.timing == {"search_s": pytest.approx(0.05), "first_token_s": pytest.approx(1.25), "prompt_tokens": 912,
+                             "tokens": 4, "written_s": pytest.approx(0.3)}
+    assert ("[llm_engine] Reply: the search 0.05 s, the prompt's 912 tokens read in 1.20 s, 4 tokens written in 0.30 s"
+            in capsys.readouterr().out)
+
+
 def scored(*scores):
     return [passage(f"Passage {number}.", file=f"{number}.txt", score=score) for number, score in enumerate(scores, 1)]
 
@@ -414,7 +445,8 @@ def test_the_model_is_loaded_with_the_chat_format_this_relies_on(engine_module):
 ])
 def test_the_model_is_told_the_date_and_time_in_the_words_it_should_say(engine_module, monkeypatch, clock, said):
     at = time.localtime(time.mktime((*clock, 0, 0, 0, -1)))
-    monkeypatch.setattr(engine_module, "time", types.SimpleNamespace(localtime=lambda: at, strftime=time.strftime))
+    monkeypatch.setattr(engine_module, "time", types.SimpleNamespace(localtime=lambda: at, strftime=time.strftime,
+                                                                     monotonic=time.monotonic))
     assert engine_module._now() == said
     assert ask(engine_module, "What time is it?", [])[0]["content"].endswith("\n\n" + said)
 

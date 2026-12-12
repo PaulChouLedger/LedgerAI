@@ -12,12 +12,13 @@ the ingest has indexed it, and no longer found once it is deleted.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
 import numpy as np
 
+from rag import where
 from rag.index import Embedder, Index, index_file
 
 
@@ -27,6 +28,9 @@ class Found:
     heading: str        # the heading it stands under; "" when there is none
     text: str
     score: float        # how close the passage is to the question, 1 at most
+    # Where its text stands in the document: (where in `text` it begins, page, paragraph, sentence) of
+    # each paragraph in it or part of one, as rag/documents.py counts them. rag/where.py reads it.
+    parts: tuple = field(default=(), compare=False)
 
 
 class Search:
@@ -58,5 +62,11 @@ class Search:
             return []
         scores = index.vectors @ self._embed([question])[0]
         best = np.argsort(-scores)[:most]
-        return [Found(score=float(scores[number]), **index.passages[number])
+        return [Found(score=float(scores[number]), **{**index.passages[number],
+                                                       "parts": tuple(map(tuple, index.passages[number].get("parts", ())))})
                 for number in best if scores[number] >= least_score]
+
+    def said_in(self, answer: str, found: list[Found], question: str = "") -> list:
+        """The sentences of the passages in `found` that `answer`, given to
+        `question`, most likely rests on, likeliest first: rag/where.py."""
+        return where.said_in(answer, found, self._embed, question)

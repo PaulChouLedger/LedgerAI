@@ -5,6 +5,17 @@ A passage is the piece of a document that the search finds and the LLM is
 given: a few sentences that belong together, with the heading they stand
 under. `passages(path)` is all of a file's, in the order of the file.
 
+A passage also says where its words stand in the document (`parts`): the
+page, the paragraph on that page and the sentence of that paragraph each
+part of it begins with, so that an answer can be traced to the sentence it
+rests on (rag/where.py). They are counted from 1, as a reader would count
+them: a page as a PDF viewer numbers it (the first page of the file is 1,
+whatever is printed on it), a paragraph from the top of its page, each item
+of a list and each row of a table as one, with the headings, the running
+title and the page number not counted. A file without pages (a text file, a
+Word file, a sheet) has no page, and its paragraphs are counted through the
+file.
+
 How each kind of file is read:
 
     .txt    paragraphs are separated by blank lines; a paragraph that is one
@@ -13,7 +24,8 @@ How each kind of file is read:
     .pdf    the text blocks and the tables of each page (PyMuPDF); a block
             in larger or bolder type than the body is a heading; lines
             repeated on the pages (a running title, "Page 3 of 9") are left
-            out. A page that is a picture (a scan) is read with Tesseract,
+            out; a block that is a list is read item by item. A page that
+            is a picture (a scan) is read with Tesseract,
             which is inside PyMuPDF, after the lines ruled on the page
             have been taken out of the picture.
     .docx   paragraphs and tables in the order of the document; the
@@ -33,10 +45,11 @@ Nothing here knows the app; the ingest (rag/ingest.py) runs it.
 
 from __future__ import annotations
 
+import bisect
 import datetime
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 # The longest a passage gets, in characters. Paragraphs under one heading are
@@ -93,6 +106,12 @@ class Unreadable(Exception):
 class Passage:
     heading: str        # the heading it stands under; "" when the document has none there
     text: str
+    # Where the text stands in the document: for each paragraph in it, or
+    # part of a paragraph, (where in `text` it begins, the page, the
+    # paragraph on that page, the sentence of that paragraph it begins
+    # with), counted as the top of this file says. Two passages with the
+    # same heading and text are the same passage.
+    parts: tuple = field(default=(), compare=False)
 
 
 def passages(path: Path) -> list[Passage]:
@@ -107,8 +126,14 @@ def passages(path: Path) -> list[Passage]:
         raise
     except Exception as error:      # a damaged file: each library has its own errors
         raise Unreadable(f"it is damaged, or is not a {path.suffix.lower()} file") from error
-    blocks = [(_clean(heading), _clean(text)) for heading, text in blocks]
-    cut = _cut([(heading, text) for heading, text in blocks if any(character.isalnum() for character in text)])
+    # A reader gives (heading, text) for each paragraph, and the page after them if the file has pages.
+    paragraphs, on_page = [], Counter()
+    for heading, text, *page in blocks:
+        heading, text, page = _clean(heading), _clean(text), page[0] if page else None
+        if any(character.isalnum() for character in text):
+            on_page[page] += 1
+            paragraphs.append((heading, text, page, on_page[page]))
+    cut = _cut(paragraphs)
     if not cut:
         raise Unreadable("there is no text in it")
     return cut
@@ -116,48 +141,139 @@ def passages(path: Path) -> list[Passage]:
 
 def _clean(text: str) -> str:
     """`text` with one space wherever it has several or a no-break one, and
-    none at the ends of a line."""
-    return "\n".join(" ".join(line.split()) for line in text.strip().splitlines())
+    none at the ends of a line. The row of dots that leads from a line of a
+    table of contents to its page number is three: a contents page of a
+    dozen lines was 1,700 characters of dots, in three passages."""
+    return "\n".join(" ".join(_DOTS.sub(" ... ", line).split()) for line in text.strip().splitlines())
 
 
-def _cut(blocks: list[tuple[str, str]]) -> list[Passage]:
-    """Blocks of (heading, text) as passages: neighbours under one heading
-    together, up to PASSAGE_CHARS."""
+_DOTS = re.compile(r"\s*\.{4,}\s*")
+
+# A later piece of a paragraph that was cut begins with the paragraph's first
+# sentence, this much of it at the most: "Previously, he co-founded ..." says
+# whom it is about neither to the search nor to the model.
+LEAD_CHARS = 120
+
+
+def _cut(paragraphs: list[tuple]) -> list[Passage]:
+    """Paragraphs, each (heading, text, page, its number on the page), as
+    passages: neighbours under one heading together, up to PASSAGE_CHARS."""
     cut: list[Passage] = []
-    heading, texts, size = "", [], 0
+    heading, texts, parts, size = "", [], [], 0
 
     def end() -> None:
         if texts:
-            cut.append(Passage(heading, "\n".join(texts)))
+            cut.append(Passage(heading, "\n".join(texts), tuple(parts)))
 
-    for block_heading, text in blocks:
-        for piece in _pieces(text):
+    for block_heading, text, page, number in paragraphs:
+        lead = _lead(text)
+        for piece, sentence in _pieces(text, PASSAGE_CHARS - len(lead) - 1 if lead else PASSAGE_CHARS):
             if texts and (block_heading != heading or size + len(piece) + 1 > PASSAGE_CHARS):
                 end()
-                texts, size = [], 0
+                texts, parts, size = [], [], 0
             heading = block_heading
+            if lead and not texts and sentence > 1:
+                # a part of its own, so that the sentence is known for the paragraph's first
+                parts.append((size, page, number, 1))
+                texts.append(lead)
+                size += len(lead) + 1
+            parts.append((size, page, number, sentence))
             texts.append(piece)
             size += len(piece) + 1
     end()
     return cut
 
 
-def _pieces(text: str) -> list[str]:
-    """`text` whole if it fits a passage; otherwise cut after sentences, and
-    where a sentence alone is too long, between words."""
+def _lead(text: str) -> str:
+    """What the later pieces of the paragraph `text` begin with: its first
+    sentence, cut between words if it is long. "" for a paragraph that fits
+    a passage, or is one sentence."""
+    most = min(LEAD_CHARS, PASSAGE_CHARS // 4)
+    if most <= 0 or len(text) <= PASSAGE_CHARS or len(_sentence_starts(text)) < 2:
+        return ""
+    first = sentences(text)[0]
+    if len(first) <= most:
+        return first
+    return first[:max(first.rfind(" ", 0, most - 4), 0)].rstrip(" ,;:") + " ..."
+
+
+def _pieces(text: str, most: int = 0) -> list[tuple[str, int]]:
+    """`text` whole if it fits a passage; otherwise in pieces of `most`
+    characters at the most (PASSAGE_CHARS if not given), cut after sentences and
+    at the ends of lines; a sentence that alone is too long is cut after a
+    ";", and failing that between words. With each piece, the number of the
+    sentence of `text` it begins with (or begins inside).
+
+    "After a sentence" is where sentences() says one ends. Until 12
+    December it was after any full stop, and "he co-founded Tallyco, the
+    first U.S. exchange of its kind" was cut
+    after "U.S.", half in one passage and half in the next."""
     if len(text) <= PASSAGE_CHARS:
-        return [text]
-    pieces, piece = [], ""
-    for sentence in re.split(r"(?<=[.!?;])\s+|\n", text):
-        while len(sentence) > PASSAGE_CHARS:
-            at = sentence.rfind(" ", 0, PASSAGE_CHARS)
-            at = at if at > 0 else PASSAGE_CHARS
-            pieces, piece = pieces + ([piece] if piece else []) + [sentence[:at]], ""
-            sentence = sentence[at:].strip()
-        if piece and len(piece) + len(sentence) + 1 > PASSAGE_CHARS:
-            pieces, piece = pieces + [piece], ""
+        return [(text, 1)]
+    most = most or PASSAGE_CHARS
+    begin = _sentence_starts(text)
+    cuts = sorted({*begin, *(line.end() for line in re.finditer(r"\n", text))})
+    fragments: list[tuple[int, str]] = []               # (where in `text` it begins, its words)
+    for start, end in zip(cuts, [*cuts[1:], len(text)]):
+        if end - start > most:
+            inside = [start, *(start + gap.end() for gap in re.finditer(r"(?<=;)\s+", text[start:end]))]
+            fragments += [(at, text[at:until]) for at, until in zip(inside, [*inside[1:], end])]
+        else:
+            fragments.append((start, text[start:end]))
+
+    pieces: list[tuple[str, int]] = []
+    piece, began = "", 0                # the piece being made, and where in `text` it began
+
+    def end_piece() -> None:
+        nonlocal piece
+        if piece:
+            pieces.append((piece, bisect.bisect_right(begin, began)))
+        piece = ""
+
+    for start, sentence in fragments:
+        start, sentence = start + len(sentence) - len(sentence.lstrip()), sentence.strip()
+        while len(sentence) > most:
+            cut = sentence.rfind(" ", 0, most)
+            cut = cut if cut > 0 else most
+            end_piece()
+            piece, began = sentence[:cut], start
+            end_piece()
+            rest = sentence[cut:].strip()
+            start, sentence = start + len(sentence) - len(rest), rest
+        if piece and len(piece) + len(sentence) + 1 > most:
+            end_piece()
+        if not piece:
+            began = start
         piece = f"{piece} {sentence}".strip()
-    return pieces + ([piece] if piece else [])
+    end_piece()
+    return pieces
+
+
+# What may stand between the full stop that ends a sentence and the space
+# after it, and what the next sentence may begin with besides a capital
+# letter or a figure: quotation marks, brackets, a list's mark, "$".
+_SENTENCE_END = re.compile(r"[.!?]+[\"'”’)\]]*\s+(?=[A-Z0-9\"'“‘(\[$●•○◦▪■])")
+# A full stop after one of these does not end a sentence: a single letter
+# ("U.S. Securities", "J. Smith"), a title or the short form of a word, and
+# a number that stands alone, which numbers a heading or an item ("1. Scope").
+_NO_END = re.compile(r"(?:\b[A-Za-z]|\b(?:Mr|Mrs|Ms|Dr|Prof|Inc|Ltd|Corp|Co|vs|St|No|Jr|Sr|e\.g|i\.e)|(?:^|\s)\(?\d{1,3})$")
+
+
+def _sentence_starts(text: str) -> list[int]:
+    """Where in `text` each of its sentences begins."""
+    starts = [0]
+    for end in _SENTENCE_END.finditer(text):
+        if text[end.start()] == "." and not text.startswith("..", end.start()) and _NO_END.search(text[:end.start()]):
+            continue
+        starts.append(end.end())
+    return starts
+
+
+def sentences(text: str) -> list[str]:
+    """The sentences of `text`, in order. A text that ends in none (the
+    item of a list, the row of a table) is one."""
+    starts = _sentence_starts(text)
+    return [text[start:end].strip() for start, end in zip(starts, [*starts[1:], len(text)])]
 
 
 def _table(rows: list[list], pairs: bool = False) -> list[str]:
@@ -239,11 +355,17 @@ class _Block:
     size: float         # of its largest type
     bold: bool
     text: str
+    page: int           # the page it is on, the first of the file being 1
     picture: bool       # read from a picture of the page: the size of the type is a guess there, and nothing is bold
     short: bool         # one line that ends well before the right-hand edge of the page's text
 
 
-def _read_pdf(path: Path) -> list[tuple[str, str]]:
+# What an item of a list begins with in a PDF. PyMuPDF gives a whole list as
+# one block of text, and so do some programs that write PDFs.
+_PDF_LIST_MARK = "●•○◦▪■"
+
+
+def _read_pdf(path: Path) -> list[tuple[str, str, int]]:
     import pymupdf
     pymupdf.no_recommend_layout()       # or it prints an advertisement for another package
 
@@ -286,20 +408,24 @@ def _read_pdf(path: Path) -> list[tuple[str, str]]:
                 if inside:              # the table's own reading of its cells takes the place of the blocks in it
                     if inside[0] not in placed:
                         placed.add(inside[0])
-                        found.append((page.number, tables[inside[0]][1]))
+                        found.append((page.number + 1, tables[inside[0]][1]))
                     continue
-                text = ""
+                texts = [""]            # the block's text; each item of a list on its own
                 for line in block["lines"]:
                     line = " ".join("".join(span["text"] for span in line["spans"]).split())
                     # a word broken at the end of a line ("deduct-", "ible") is whole again
-                    if re.search(r"[a-z]-$", text) and line[:1].islower():
-                        text = text[:-1] + line
+                    if re.search(r"[a-z]-$", texts[-1]) and line[:1].islower():
+                        texts[-1] = texts[-1][:-1] + line
+                    elif line[:1] in _PDF_LIST_MARK and line[:1] and texts[-1].strip(_PDF_LIST_MARK + " "):
+                        texts.append(line)
                     else:
-                        text = f"{text} {line}".strip()
-                found.append(_Block(box.y1 < page.rect.height * PDF_MARGIN or box.y0 > page.rect.height * (1 - PDF_MARGIN),
-                                    max(span["size"] for span in spans),
-                                    all(span["flags"] & pymupdf.TEXT_FONT_BOLD for span in spans),
-                                    text, scan, len(block["lines"]) == 1 and box.x1 < left + (right - left) * HEADING_WIDTH))
+                        texts[-1] = f"{texts[-1]} {line}".strip()
+                found += [_Block(box.y1 < page.rect.height * PDF_MARGIN or box.y0 > page.rect.height * (1 - PDF_MARGIN),
+                                 max(span["size"] for span in spans),
+                                 all(span["flags"] & pymupdf.TEXT_FONT_BOLD for span in spans),
+                                 text, page.number + 1, scan,
+                                 len(block["lines"]) == 1 and box.x1 < left + (right - left) * HEADING_WIDTH)
+                          for text in texts]
     if pictures:
         print(f"[documents] {path.name}: {pictures} of {pages} pages are pictures; their text was read with Tesseract")
 
@@ -311,7 +437,7 @@ def _read_pdf(path: Path) -> list[tuple[str, str]]:
         return re.sub(r"\d+", "#", text)
 
     repeated = Counter(furniture(block.text) for block in found if isinstance(block, _Block) and block.margin)
-    pieces: list = []           # (heading, text), and (heading, rows) for a table
+    pieces: list = []           # (heading, text, page), and (heading, rows, page) for a table
     heading = ""
     open_table = None           # (page, rows) of the table just read, while only page furniture has followed it
     for block in found:
@@ -323,7 +449,7 @@ def _read_pdf(path: Path) -> list[tuple[str, str]]:
                 open_table = (page, open_table[1])
             else:
                 open_table = (page, list(rows))
-                pieces.append((heading, open_table[1]))
+                pieces.append((heading, open_table[1], page))
             continue
         if block.margin and pages > 1 and repeated[furniture(block.text)] > pages / 2:
             continue
@@ -338,8 +464,8 @@ def _read_pdf(path: Path) -> list[tuple[str, str]]:
         if is_heading:
             heading = block.text
         else:
-            pieces.append((heading, block.text.replace("|", " ") if block.picture else block.text))
-    return [(heading, text) for heading, piece in pieces
+            pieces.append((heading, block.text.replace("|", " ") if block.picture else block.text, block.page))
+    return [(heading, text, page) for heading, piece, page in pieces
             for text in (_table(piece, pairs=True) if isinstance(piece, list) else [piece])]
 
 

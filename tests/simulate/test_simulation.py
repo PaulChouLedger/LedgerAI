@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import types
 import wave
 from pathlib import Path
 
@@ -456,13 +457,377 @@ def one_question(sim, **changes):
         {"started": 1100.0, "file": None, "seconds": 9.0, "pcm": b"later", "rate": 22050},
     ]
     question = {"ask": "What day is the rubbish collected?", "expect": ["Tuesday"], "source": "household_notes.txt"}
+    reply = changes.pop("reply", None)
     for name, value in changes.items():
         if name in ("events", "wake_scores", "transcriptions", "searches"):
             setattr(probes, name, value(getattr(probes, name)))
         elif name == "question":
             question = value if "ask" in value or "say" in value else {**question, **value}
     utterance = sim.user.Utterance(np.zeros(64000, np.float32), 1.3, 1.6, 4.0)
-    return sim.simulate.measure(question, utterance, SAID_AT, 1050.0, probes, sounds, wake_threshold=0.5)
+    return sim.simulate.measure(question, utterance, SAID_AT, 1050.0, probes, sounds, wake_threshold=0.5, reply=reply)
+
+
+# What the app's LLM engine says of a reply (its `timing`), counted from when the reply was asked for.
+REPLY = {"search_s": 0.1, "first_token_s": 0.9, "prompt_tokens": 812, "tokens": 17, "written_s": 1.1}
+
+
+def test_the_wait_for_the_first_sound_is_given_in_the_parts_it_is_made_of(sim):
+    """From the question's last word (1004.0): the recording ended 0.6 s later, the transcript was ready
+    after 1.44 s, the passages found after 1.6 s, the model's first token after 2.4 s (the engine says:
+    0.9 s after the search began), its first sentence after 2.9 s, and her first word sounded after 3.1 s."""
+    result = one_question(sim, reply=REPLY)
+    assert result["answer"] == {"text": "It is collected on Tuesday. Bins go out by seven.", "first_sentence_s": 2.9,
+                                "finished_s": 3.2, "first_token_s": 2.4, "prompt_tokens": 812, "tokens": 17, "written_s": 1.1}
+    assert result["wait"] == {"listening": 0.6, "whisper": 0.84, "search": 0.16, "reading": 0.8, "writing": 0.5,
+                              "voice": 0.2, "in_all": 3.1}
+    assert sum(result["wait"][name] for name, _ in sim.simulate.WAIT) == pytest.approx(result["wait"]["in_all"])
+    assert "passages 1.60 s, first token 2.40 s, first sentence 2.90 s, first words 3.10 s" in sim.simulate.describe(1, result)
+
+
+def test_the_wait_is_not_given_in_parts_when_a_part_was_not_measured(sim):
+    assert one_question(sim)["wait"] is None, "the engine did not say when its first token came"
+    assert one_question(sim, reply=REPLY, events=lambda events: [])["wait"] is None, "nothing was heard"
+    assert one_question(sim, reply=REPLY, searches=lambda found: [])["wait"] is None
+
+
+def test_the_report_says_where_the_wait_went_over_all_the_questions(sim):
+    simulate = sim.simulate
+    quick = {"listening": 0.6, "whisper": 0.8, "search": 0.1, "reading": 0.5, "writing": 0.5, "voice": 0.5, "in_all": 3.0}
+    slow = {"listening": 0.6, "whisper": 1.0, "search": 0.1, "reading": 1.5, "writing": 1.3, "voice": 0.5, "in_all": 5.0}
+    lines = simulate.where_the_wait_went([{"wait": quick}, {"wait": None}, {}, {"wait": slow}, {"wait": quick}])
+    assert lines[0] == ("Where the wait went, from the question's last word to the answer's first sound (3 questions; "
+                        "the middle one, the longest):")
+    assert [" ".join(line.split()) for line in lines[1:]] == [
+        "the listener waits for silence 0.60 s 0.60 s 20 %", "Whisper, to the transcript 0.80 s 1.00 s 27 %",
+        "the search in the documents 0.10 s 0.10 s 3 %", "the model reads the prompt 0.50 s 1.50 s 17 %",
+        "the model writes its first sentence 0.50 s 1.30 s 17 %", "the voice, to its first sound 0.50 s 0.50 s 17 %",
+        "in all 3.00 s 5.00 s"]
+    assert simulate.where_the_wait_went([{"wait": None}, {}]) == []
+
+
+# --- Where an answer comes from ---------------------------------------------------
+
+def with_places(found: list) -> list:
+    """The search of one_question() with a passage that says where it stands: page 2, its second and
+    third paragraphs."""
+    from rag.search import Found
+    [(start, end, _)] = found
+    return [(start, end, [Found("household_notes.txt", "Bins", "Rubbish is collected on Tuesday morning. Recycling goes "
+                                "every second Friday.\nThe bins have to be at the kerb by seven.", 0.6149,
+                                parts=((0, 2, 2, 1), (77, 2, 3, 1)))])]
+
+
+TUESDAY = {"page": 2, "paragraph": 2, "sentence": 1, "words": "Tuesday morning"}
+
+
+def test_the_report_has_where_each_passage_stands_and_every_sentence_of_it_with_its_place(sim):
+    [passage] = one_question(sim, searches=with_places)["passages"]["found"]
+    assert passage["where"] == "page 2, paragraphs 2 to 3"
+    assert passage["sentences"] == [
+        {"file": "household_notes.txt", "page": 2, "paragraph": 2, "sentence": 1, "text": "Rubbish is collected on Tuesday morning."},
+        {"file": "household_notes.txt", "page": 2, "paragraph": 2, "sentence": 2, "text": "Recycling goes every second Friday."},
+        {"file": "household_notes.txt", "page": 2, "paragraph": 3, "sentence": 1, "text": "The bins have to be at the kerb by seven."}]
+    [plain] = one_question(sim)["passages"]["found"]
+    assert "where" not in plain and "sentences" not in plain, "an index that does not say where a passage stands"
+
+
+@pytest.mark.parametrize("place, found", [
+    (TUESDAY, True),
+    ({"page": 2, "paragraph": 3, "sentence": 1}, True),
+    ({"page": 2, "paragraph": 2, "sentence": 3}, False),                               # no such sentence was found
+    ({"page": 2, "paragraph": 2, "sentence": 2, "words": "Tuesday morning"}, False),   # the sentence there says something else
+    ({"page": 3, "paragraph": 2, "sentence": 1}, False),
+])
+def test_a_question_may_name_the_page_the_paragraph_and_the_sentence_its_answer_is_in(sim, place, found):
+    result = one_question(sim, searches=with_places, question={"where": [place]})
+    words = ", ".join(f"{part} {place[part]}" for part in ("page", "paragraph", "sentence"))
+    assert result["checks"][-1] == {"what": f"a passage that was found has {words}", "ok": found}
+    assert (sim.simulate.failed([result]) == []) is found
+
+
+def test_an_answer_that_is_in_several_places_needs_one_of_them_or_all(sim):
+    elsewhere = {"page": 7, "paragraph": 1, "sentence": 1}
+    either = one_question(sim, searches=with_places, question={"where": [elsewhere, TUESDAY]})
+    assert either["checks"][-1] == {"what": "a passage that was found has page 7, paragraph 1, sentence 1 or "
+                                            "page 2, paragraph 2, sentence 1", "ok": True}
+    both = one_question(sim, searches=with_places, question={"where": [elsewhere, TUESDAY], "all": True})
+    assert both["checks"][-1] == {"what": "a passage that was found has page 7, paragraph 1, sentence 1 and "
+                                          "page 2, paragraph 2, sentence 1", "ok": False}
+    one = one_question(sim, searches=with_places, question={"where": TUESDAY})
+    assert one["checks"][-1]["ok"], "a single place need not be a list"
+
+
+def test_what_came_back_is_compared_with_the_place_by_page_by_paragraph_and_by_sentence(sim):
+    simulate = sim.simulate
+    question = {"ask": "When do the bins have to be out?", "where": [{"page": 2, "paragraph": 3, "sentence": 1}]}
+    result = one_question(sim, searches=with_places, question=question)
+    assert simulate.where_it_was(question, result) == {
+        "expected": question["where"], "found": {"page": True, "paragraph": True, "sentence": True}}
+
+    sentences = result["passages"]["found"][0]["sentences"]
+    result["answer"]["from"] = [{**sentences[1], "score": 0.7}, {**sentences[2], "score": 0.6}]   # the likeliest first
+    assert simulate.where_it_was(question, result) == {
+        "expected": question["where"], "found": {"page": True, "paragraph": True, "sentence": True},
+        "answer": {"page": True, "paragraph": False, "sentence": False}, "answer_among_three": True}
+    result["answer"]["from"] = []
+    assert simulate.where_it_was(question, result)["answer"] == {"page": False, "paragraph": False, "sentence": False}
+
+    other_page = {"ask": "?", "where": [{"page": 3, "paragraph": 3, "sentence": 1}]}
+    assert simulate.where_it_was(other_page, result)["found"] == {"page": False, "paragraph": False, "sentence": False}, \
+        "the third paragraph of another page is another paragraph"
+    assert simulate.where_it_was({"ask": "Hello."}, result) is None
+
+
+def test_a_sentence_that_is_in_two_passages_a_part_in_each_is_found_when_its_words_are(sim):
+    """A sentence too long for a passage, as in a notice of a page: the words the question names may be in its second part."""
+    from rag.search import Found
+    first = Found("paper.pdf", "Notice", "The risks are these: (1) a ruling that goes against us;", 0.7, parts=((0, 27, 6, 3),))
+    second = Found("paper.pdf", "Notice", "The risks are ...\n(2) a deal that is not completed.", 0.6, parts=((0, 27, 6, 3), (18, 27, 6, 3)))
+    question = {"where": [{"page": 27, "paragraph": 6, "sentence": 3, "words": "a deal that is not completed"}]}
+    both = one_question(sim, searches=lambda found: [(*found[0][:2], [first, second])], question=question)
+    assert both["checks"][-1]["ok"], "the two parts that were found count together"
+    only_the_first = one_question(sim, searches=lambda found: [(*found[0][:2], [first])], question=question)
+    assert not only_the_first["checks"][-1]["ok"], "the part with the words was not found"
+    assert sim.simulate.where_it_was({"ask": "?", **question}, only_the_first)["found"] == {
+        "page": True, "paragraph": True, "sentence": False}
+
+
+def test_the_sentence_an_answer_rests_on_is_asked_of_the_apps_search(sim, monkeypatch):
+    engine = importlib.import_module("llm.engine")      # the one in sys.modules, which is where the simulation takes it from
+    from rag.where import Sentence
+    asked = []
+    monkeypatch.setattr(engine.llm_engine, "said_in", lambda *given: asked.append(given) or [
+        (Sentence("notes.txt", "Bins", 2, 3, 1, "The bins have to be at the kerb by seven."), 0.8349)])
+    rests = sim.simulate.rests_on("By seven.", ["a passage"], "When do the bins go out?")
+    assert asked == [("By seven.", ["a passage"], "When do the bins go out?")]
+    assert rests["from"] == [{"file": "notes.txt", "page": 2, "paragraph": 3, "sentence": 1,
+                              "text": "The bins have to be at the kerb by seven.", "score": 0.83}]
+    assert rests["from_s"] >= 0
+    assert sim.simulate.rests_on("", ["a passage"])["from"] == [] and sim.simulate.rests_on("By seven.", [])["from"] == []
+    assert len(asked) == 1, "nothing is asked for no answer, or with nothing found"
+
+
+def test_the_report_counts_how_the_places_agree(sim):
+    yes, no = dict(page=True, paragraph=True, sentence=True), dict(page=True, paragraph=False, sentence=False)
+    lines = sim.simulate.where_the_answers_came_from([
+        {"where": {"found": yes, "answer": yes, "answer_among_three": True}},
+        {"where": {"found": yes, "answer": no, "answer_among_three": True}},
+        {"where": {"found": no}},                    # not answered
+        {"where": None}, {}])
+    assert lines == [
+        "Where the answers are, for the 3 questions that name the place:",
+        "  in the passages found:       the page 3 of 3, the paragraph 2 of 3, the sentence 2 of 3",
+        "  the sentence the answer is said to rest on: the page 2 of 2, the paragraph 1 of 2, the sentence 1 of 2 "
+        "(among the first three: 2 of 2)"]
+    assert sim.simulate.where_the_answers_came_from([{"where": None}]) == []
+
+
+# --- On a board --------------------------------------------------------------------
+
+def test_a_board_is_asked_with_its_own_index_which_is_copied_and_left_as_it_is(sim, tmp_path, capsys):
+    from rag.index import Index, index_file
+    theirs = tmp_path / "board" / "index.npz"
+    theirs.parent.mkdir()
+    index = Index()
+    index.add("whitepaper.pdf", [{"heading": "", "text": "The supply is fixed.", "parts": [[0, 19, 2, 1]]},
+                                 {"heading": "", "text": "It is built on ERC-20."}], np.zeros((2, 4), np.float32))
+    index.save(theirs)
+    before = theirs.read_bytes()
+    data = tmp_path / "out" / "data"
+    about = sim.simulate.index_documents(tmp_path / "no scenario documents are read", data, theirs)
+    assert about == {"index": str(theirs), "files": 1, "names": ["whitepaper.pdf"], "passages": 2, "with_their_place": 1,
+                     "unreadable": {}}
+    assert index_file(data).read_bytes() == before == theirs.read_bytes()
+    assert not (data / "input").exists()
+
+
+def test_an_index_made_another_way_is_refused_with_what_to_do(sim, tmp_path, monkeypatch):
+    from rag import index as index_module
+    from rag.index import Index
+    theirs = tmp_path / "index.npz"
+    index = Index()
+    index.add("whitepaper.pdf", [{"heading": "", "text": "The supply is fixed."}], np.zeros((1, 4), np.float32))
+    monkeypatch.setattr(index_module, "MADE_THE_WAY", index_module.MADE_THE_WAY - 1)
+    index.save(theirs)
+    monkeypatch.undo()
+    with pytest.raises(SystemExit, match="made another way"):
+        sim.simulate.index_documents(tmp_path, tmp_path / "data", theirs)
+
+
+def test_what_the_user_says_is_kept_so_a_machine_without_a_voice_can_say_it(sim, tmp_path, monkeypatch):
+    """The Mac's `say` speaks for the user. A board has none: the clips are made on the Mac and taken along."""
+    user = sim.user
+    said = []
+
+    def say(command, check):
+        said.append(command[-1])
+        write_wav(Path(command[command.index("-o") + 1]),
+                  np.concatenate([np.zeros(1600, np.float32), tone(1.0), np.zeros(1600, np.float32)]))
+    monkeypatch.setattr(user.subprocess, "run", say)
+    monkeypatch.setattr(user.shutil, "which", lambda program: "/usr/bin/say")
+    monkeypatch.setattr(user, "KEPT", tmp_path)
+    first = user.speak("Who is the plumber?")
+    assert said == ["Who is the plumber?"] and len(list(tmp_path.glob("*.wav"))) == 1
+    assert np.abs(first).max() == pytest.approx(user.SPOKEN_PEAK, abs=0.01)
+
+    monkeypatch.setattr(user.shutil, "which", lambda program: None)          # a board
+    assert np.array_equal(user.speak("Who is the plumber?"), first), "the same samples, from the folder"
+    assert said == ["Who is the plumber?"], "not spoken again"
+    with pytest.raises(SystemExit, match="does not have it"):
+        user.speak("What is his number?")
+    monkeypatch.setattr(user, "KEPT", None)
+    with pytest.raises(SystemExit, match="--spoken"):
+        user.speak("Who is the plumber?")
+
+
+# on_board.sh, on a stand-in for a board: a home with the app's environment and the repo, and
+# stand-ins for systemctl and tegrastats on the PATH. The Python of the environment notes what it was run with.
+ON_BOARD = SIMULATE / "on_board.sh"
+BOARD_PYTHON = r"""#!/bin/sh
+{ echo "arguments: $*"; echo "offline: $HF_HUB_OFFLINE $TRANSFORMERS_OFFLINE threads: $OMP_NUM_THREADS"; } > "$HOME/python.ran"
+while [ $# -gt 0 ]; do [ "$1" = "--out" ] && out="$2"; shift; done
+mkdir -p "$out" && echo '{}' > "$out/report.json"
+echo "70 of 86 questions came out as expected"
+exit 1
+"""
+
+
+class Board:
+    def __init__(self, folder: Path, app: str = "inactive") -> None:
+        self.home, self.repo = folder / "home", folder / "home" / "LedgerAI"
+        for path in ("tools/simulate/on_board.sh", "boot/paths.sh"):
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_bytes((REPO / path).read_bytes())
+        self.program(self.home / "aura-env" / "bin" / "python", BOARD_PYTHON)
+        (self.home / "aura-env" / "bin" / "activate").write_text(f'PATH="{self.home}/aura-env/bin:$PATH"\n')
+        self.program(folder / "bin" / "systemctl", f'#!/bin/sh\n[ "$1 $2 $3" = "is-active --quiet aura4.service" ] && [ {app} = active ]\n')
+        self.program(folder / "bin" / "tegrastats", '#!/bin/sh\necho "$*" >> "$HOME/tegrastats.ran"\n'
+                     'while [ $# -gt 0 ]; do [ "$1" = "--logfile" ] && echo "RAM 5000/15656MB" > "$2"; shift; done\n')
+        (self.repo / "models").mkdir()
+        (self.repo / "models" / "Qwen3-4B-Instruct-2507-Q4_K_M.gguf").write_text("the 4B")
+        (self.repo / "data" / "embeddings").mkdir(parents=True)
+        self.index = self.repo / "data" / "embeddings" / "index.npz"
+        self.index.write_text("the board's index")
+        self.scenario = folder / "whitepaper"
+        self.scenario.mkdir()
+        (self.scenario / "questions.json").write_text("[]")
+        self.path = f"{folder / 'bin'}:/usr/bin:/bin"
+
+    @staticmethod
+    def program(path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def run(self, *arguments: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(self.repo / "tools" / "simulate" / "on_board.sh"), *arguments],
+                              env={"HOME": str(self.home), "PATH": self.path}, capture_output=True, text=True, timeout=30)
+
+    def python_ran(self) -> str:
+        return (self.home / "python.ran").read_text()
+
+
+def test_on_a_board_the_questions_are_put_to_the_boards_own_index_in_the_apps_environment(tmp_path):
+    board = Board(tmp_path)
+    ran = board.run("first", str(board.scenario), "--only", "3,14")
+    out = board.home / "rag-runs" / "first"
+    assert ran.returncode == 1, "the tool's own exit code: a question did not come out as expected"
+    assert board.python_ran().splitlines() == [
+        f"arguments: {board.repo}/tools/simulate/ask.py {board.scenario} --out {out} --only 3,14 --index {board.index}",
+        "offline: 1 1 threads: 2"]
+    assert sorted(path.name for path in out.iterdir()) == ["report.json", "run.log", "tegrastats.log"]
+    assert "70 of 86 questions came out as expected" in (out / "run.log").read_text() and "70 of 86" in ran.stdout
+    assert (out / "tegrastats.log").read_text() == "RAM 5000/15656MB\n"
+    assert (board.home / "tegrastats.ran").read_text().splitlines()[-1] == "--stop"
+    assert board.index.read_text() == "the board's index"
+    assert sorted(path.name for path in (board.home / "rag-runs").iterdir()) == ["first"], "nothing is left beside the run"
+
+
+def test_on_a_board_the_questions_are_said_when_the_users_voice_is_given(tmp_path):
+    board = Board(tmp_path)
+    board.run("spoken", str(board.scenario), "--spoken", "/tmp/voice")
+    assert board.python_ran().splitlines()[0] == (
+        f"arguments: {board.repo}/tools/simulate/simulate.py {board.scenario} --out {board.home}/rag-runs/spoken "
+        f"--spoken /tmp/voice --index {board.index}")
+
+
+def test_on_a_board_another_model_file_answers_for_the_run_and_the_board_stays_set_as_it_is(tmp_path):
+    board = Board(tmp_path)
+    (board.repo / "models" / "llm_model").write_text("Qwen2.5-7B-Instruct-Q4_K_M.gguf\n")
+    board.run("4b", str(board.scenario), "--model", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", "--documents")
+    assert board.python_ran().splitlines()[0] == (
+        f"arguments: {board.repo}/tools/simulate/ask.py {board.scenario} --out {board.home}/rag-runs/4b "
+        '--set llm.engine.LLM_MODEL_FILE="Qwen3-4B-Instruct-2507-Q4_K_M.gguf" '
+        '--set llm.engine.LLM_CHOICE_NAME="not_the_boards_choice_for_this_run"'), "and with --documents no index is given"
+    assert (board.repo / "models" / "llm_model").read_text() == "Qwen2.5-7B-Instruct-Q4_K_M.gguf\n"
+    refused = board.run("other", str(board.scenario), "--model", "Qwen9.gguf")
+    assert refused.returncode == 2 and "models/ has no Qwen9.gguf" in refused.stderr
+    assert "Qwen3-4B-Instruct-2507-Q4_K_M.gguf" in refused.stderr, "it says which files there are"
+
+
+def test_the_run_on_a_board_is_refused_while_the_app_runs_or_there_is_nothing_to_ask(tmp_path):
+    busy = Board(tmp_path / "busy", app="active")
+    refused = busy.run("first", str(busy.scenario))
+    assert refused.returncode == 2 and "The app is running" in refused.stderr
+    assert not (busy.home / "python.ran").exists() and not (busy.home / "rag-runs").exists()
+
+    board = Board(tmp_path / "board")
+    board.index.unlink()
+    refused = board.run("first", str(board.scenario))
+    assert refused.returncode == 2 and "The board has no index yet" in refused.stderr
+    assert board.run("first", str(tmp_path)).returncode == 2, "a folder without questions.json"
+    board.index.write_text("the board's index")
+    assert board.run("first", str(board.scenario)).returncode == 1
+    again = board.run("first", str(board.scenario))
+    assert again.returncode == 2 and "give the run another name" in again.stderr
+    assert board.run().returncode == 2
+
+
+def test_the_model_file_named_for_a_run_is_how_the_engine_is_told(sim):
+    """on_board.sh's --model sets two constants of the engine; they are still there, and a choice file
+    of that name is not, so the engine loads the file that was named."""
+    engine = (REPO / "aura" / "llm" / "engine.py").read_text()
+    script = ON_BOARD.read_text()
+    for constant in ("LLM_MODEL_FILE", "LLM_CHOICE_NAME"):
+        assert re.search(rf"^{constant} = ", engine, re.M) and f"llm.engine.{constant}=" in script
+
+
+def test_some_entries_only_are_said(sim, monkeypatch, tmp_path):
+    simulate = sim.simulate
+    (tmp_path / "questions.json").write_text(json.dumps(
+        [{"ask": "One?"}, [{"ask": "Two?"}, {"ask": "And then?"}], {"ask": "Three?"}]))
+    asked = []
+
+    def run(scenario, questions, out, log, **options):
+        asked.append([question["ask"] for question in questions])
+        return {"questions": []}
+    monkeypatch.setattr(simulate, "run", run)
+    for only, expected in (("2,3", ["Two?", "And then?", "Three?"]), ("1", ["One?"]), (None, ["One?", "Two?", "And then?", "Three?"])):
+        out = tmp_path / f"out-{only}"
+        monkeypatch.setattr(sys, "argv", ["simulate.py", str(tmp_path), "--out", str(out)] + (["--only", only] if only else []))
+        assert simulate.main() == 0
+        assert asked[-1] == expected
+
+
+def test_a_constant_of_the_app_is_given_another_value_for_a_run(sim, tmp_path, monkeypatch):
+    (tmp_path / "made_up.py").write_text("PASSAGES = 6\nMODEL_FILE = 'one.gguf'\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert sim.simulate.set_constants(["made_up.PASSAGES=4", 'made_up.MODEL_FILE="other.gguf"']) == {
+        "made_up.PASSAGES": 4, "made_up.MODEL_FILE": "other.gguf"}
+    import made_up
+    assert (made_up.PASSAGES, made_up.MODEL_FILE) == (4, "other.gguf")
+    with pytest.raises(SystemExit, match="made_up.PASAGES does not exist"):
+        sim.simulate.set_constants(["made_up.PASAGES=4"])
+    monkeypatch.delitem(sys.modules, "made_up")
+
+
+def test_whisper_runs_on_the_gpu_where_its_engine_has_one(sim, monkeypatch):
+    monkeypatch.setitem(sys.modules, "ctranslate2", types.SimpleNamespace(get_cuda_device_count=lambda: 1))
+    assert sim.simulate.gpu_for_whisper() is True
+    monkeypatch.setitem(sys.modules, "ctranslate2", types.SimpleNamespace(get_cuda_device_count=lambda: 0))
+    assert sim.simulate.gpu_for_whisper() is False
+    monkeypatch.setitem(sys.modules, "ctranslate2", None)      # not installed
+    assert sim.simulate.gpu_for_whisper() is False
 
 
 def test_each_stage_of_a_question_is_measured_from_what_the_app_did(sim):
@@ -866,7 +1231,9 @@ REACHED_INTO = {
     "aura/speech/listener.py": ["_find_alsa_card"],
     "aura/speech/whisper_engine.py": ["DEVICE", "COMPUTE_TYPE", "WhisperEngine.transcribe", "WhisperEngine.load", "whisper_engine"],
     "aura/speech/wake_word.py": ["WakeWord._score", "MODELS_DIR"],
-    "aura/llm/engine.py": ["LLMEngine.load", "LLMEngine.load_search", "LLMEngine.find", "llm_engine"],
+    "aura/llm/engine.py": ["LLMEngine.load", "LLMEngine.load_search", "LLMEngine.find", "LLMEngine.said_in", "llm_engine"],
+    "aura/rag/where.py": ["Sentence.place", "sentences", "span"],
+    "aura/rag/index.py": ["Index.load", "index_file"],
     "aura/llm/client.py": ["LLMClient.stream_chat"],
     "aura/speech/speaker.py": ["warm_local_tts_background", "_local_tts_ready"],
     "aura/speech/voice.py": ["Voice.is_running", "voice"],

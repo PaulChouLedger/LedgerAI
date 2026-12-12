@@ -21,9 +21,9 @@ microphone to running `aplay`. The voice's program is the board's at the
 same version, built for this machine.
 
 Stood in for: the microphone (room.py), the loudspeaker (bin/aplay) and the
-user's voice (user.py). Whisper runs on the CPU. The
-app's data folder is a new one inside the output folder, so the repository's
-data/ is not touched.
+user's voice (user.py). Whisper runs on the CPU unless the machine has a
+GPU it can use (a board). The app's data folder is a new one inside the
+output folder, so the repository's data/ is not touched.
 
 The times are this machine's, not the board's. They show which stage the time
 goes to and whether a change made one faster or slower.
@@ -55,6 +55,15 @@ and optionally what must come of it:
     "not_found": true               the answer says that it was not found in the documents
     "source": "household_notes.txt" a passage from this file was found (a list: from one of these)
     "passage": "is 750 dollars"     these words, as the document has them, are in a passage that was found
+    "where": {"page": 3, "paragraph": 2, "sentence": 1, "words": "the first 500 dollars"}
+                                    where in the document the answer is: the sentence there (counted as
+                                    aura/rag/documents.py counts, and with these words in it, if given) is in
+                                    a passage that was found. A list of places: one of them is, or with
+                                    "all": true every one (an answer that is a list of things). The report
+                                    also says which sentence the answer most likely rests on
+                                    (aura/rag/where.py) and whether that is one of these places, by page,
+                                    by paragraph and by sentence. That is told, not checked: it is an
+                                    estimate, and a right answer does not fail for it
     "unanswered": true              nothing is passed on to be answered
     "does": ["sleep.begin"]         it is a command: the app does this and nothing else (the events of the bus
                                     in COMMANDS, in order), and the LLM is not asked
@@ -72,6 +81,27 @@ The words are spoken by macOS's `say`, so its commands work in them:
 
 The questions are one conversation: the app remembers the last few turns.
 
+Three options make a run on a board possible, where there is no `say` and
+the documents are already there:
+
+    --spoken DIR    the user's voice is kept in DIR: what has been said once is taken from there. Run
+                    on a Mac first, the folder holds every question's sound for a machine without `say`
+    --index FILE    ask the index at FILE (a board's data/embeddings/index.npz, made by its own ingest
+                    from what was uploaded) in place of indexing the scenario's documents. It is copied
+                    into the output folder; the board's data is not touched
+    --set llm.engine.PASSAGES=4
+                    give a constant of the app this value (JSON) for the run, before anything is loaded
+    --only 3,14,78  say only these entries of questions.json, counted from 1
+
+tools/simulate/on_board.sh runs this or ask.py on a board, in the app's
+environment and with the board's index, and keeps tegrastats beside it.
+
+At the end the report says where the wait went: from the question's last
+word to the answer's first sound, in the parts it is made of (the listener's
+wait for silence, Whisper, the search, the model reading the prompt, the
+model writing its first sentence, the voice), in the middle of the
+questions that were answered and at the longest.
+
 Output folder (scratch/simulate/<time> unless --out names one): report.json,
 app.log (everything the app printed, with times), stderr.log (what the
 libraries under it wrote to the error stream), and for each question
@@ -85,10 +115,12 @@ from __future__ import annotations
 import argparse
 import contextlib
 import functools
+import importlib
 import json
 import os
 import re
 import shutil
+import statistics
 import sys
 import threading
 import time
@@ -118,6 +150,18 @@ EVENTS = (
     "llm.started", "llm.sentence", "llm.finished", "llm.error",
     "tts.started", "tts.sentence", "tts.finished", "bargein", "shutdown.tick",
 ) + COMMANDS
+
+
+# The wait from the question's last word to the answer's first sound, in the
+# parts it is made of, in order: each ends where the next begins.
+WAIT = (
+    ("listening", "the listener waits for silence"),
+    ("whisper", "Whisper, to the transcript"),
+    ("search", "the search in the documents"),
+    ("reading", "the model reads the prompt"),
+    ("writing", "the model writes its first sentence"),
+    ("voice", "the voice, to its first sound"),
+)
 
 
 class AppLog:
@@ -221,9 +265,35 @@ def prepare(data_dir: Path, played_dir: Path) -> Room:
     install(room)
     from speech import listener, whisper_engine
     listener._find_alsa_card = lambda *_args, **_kw: "simulated"
-    whisper_engine.DEVICE = "cpu"
-    whisper_engine.COMPUTE_TYPE = "int8"         # a CPU has no float16, the precision the board's GPU runs it in
+    if not gpu_for_whisper():
+        whisper_engine.DEVICE = "cpu"
+        whisper_engine.COMPUTE_TYPE = "int8"     # a CPU has no float16, the precision the board's GPU runs it in
     return room
+
+
+def gpu_for_whisper() -> bool:
+    """Whether Whisper's engine has a GPU here, as on a board. On a Mac it has none."""
+    try:
+        import ctranslate2
+        return ctranslate2.get_cuda_device_count() > 0
+    except Exception:
+        return False
+
+
+def set_constants(settings: list[str]) -> dict:
+    """Give constants of the app's modules other values: each setting is
+    "module.NAME=value", the value in JSON. Returns what was set. Runs
+    after use_data_folder() and before anything is loaded."""
+    made = {}
+    for setting in settings:
+        name, _, value = setting.partition("=")
+        module, _, constant = name.rpartition(".")
+        module = importlib.import_module(module)
+        if not hasattr(module, constant):
+            raise SystemExit(f"{name} does not exist")
+        setattr(module, constant, json.loads(value))
+        made[name] = json.loads(value)
+    return made
 
 
 def wake_phrase() -> str:
@@ -277,8 +347,81 @@ def tap_the_screen(probes: Probes, said_at: float, after_s: float, screen, took:
 def passages_found(found: list) -> list[dict]:
     """What the app's search gave back, as the report has it: each passage
     with its heading before its text."""
+    from rag import where
     return [{"file": passage.file, "score": round(passage.score, 2),
-             "text": " ".join(f"{passage.heading} {passage.text}".split())} for passage in found]
+             "text": " ".join(f"{passage.heading} {passage.text}".split()),
+             # where it stands in its document, and each of its sentences with its place, if the index says
+             **({"where": where.span(passage), "sentences": [as_place(sentence) for sentence in where.sentences(passage)]}
+                if passage.parts else {})}
+            for passage in found]
+
+
+def as_place(sentence, score: float | None = None) -> dict:
+    """A sentence of a document (rag.where.Sentence) as the report has it."""
+    return {"file": sentence.file, "page": sentence.page, "paragraph": sentence.paragraph,
+            "sentence": sentence.sentence, "text": sentence.text,
+            **({} if score is None else {"score": round(score, 2)})}
+
+
+def rests_on(answer: str, found: list, question: str = "") -> dict:
+    """The sentences of the passages `found` that `answer`, given to
+    `question`, most likely rests on, likeliest first, as the app's search
+    works it out, and how long that took."""
+    from llm.engine import llm_engine
+    began = time.time()
+    given = llm_engine.said_in(answer, found, question) if answer and found else []
+    return {"from": [as_place(sentence, score) for sentence, score in given], "from_s": round(time.time() - began, 2)}
+
+
+def places_of(question: dict) -> list[dict]:
+    """The places a question names for its answer ("where")."""
+    places = question.get("where", [])
+    return places if isinstance(places, list) else [places]
+
+
+def in_words(place: dict) -> str:
+    """"page 19, paragraph 2, sentence 1"."""
+    return ", ".join(f"{part} {place[part]}" for part in ("page", "paragraph", "sentence") if place.get(part) is not None)
+
+
+def agrees(expected: dict, given: dict, to: str) -> bool:
+    """Whether the sentence `given` is at the place `expected`, as far as
+    `to`: "page", "paragraph" or "sentence". To the sentence it also has
+    the words the place names, if it names any."""
+    parts = ("page", "paragraph", "sentence")
+    parts = parts[:parts.index(to) + 1]
+    return (all(given.get(part) == expected.get(part) for part in parts)
+            and (to != "sentence" or plain(expected.get("words", "")) in plain(given["text"])))
+
+
+def where_it_was(question: dict, result: dict) -> dict | None:
+    """How what came back agrees with the places the question names for
+    its answer: whether the passages found have them, and whether the
+    sentence the answer is said to rest on is one of them, each by page,
+    by paragraph and by sentence. None if the question names no place."""
+    places = places_of(question)
+    if not places:
+        return None
+    need = all if question.get("all") else any
+    # A sentence too long for a passage is in two, a part in each: what was found of it counts together.
+    parts: dict[tuple, dict] = {}
+    for passage in (result.get("passages") or {}).get("found", []):
+        for sentence in passage.get("sentences", []):
+            place = (sentence["file"], sentence["page"], sentence["paragraph"], sentence["sentence"])
+            if place in parts:
+                parts[place]["text"] += " " + sentence["text"]
+            else:
+                parts[place] = dict(sentence)
+    given = list(parts.values())
+    about = {"expected": places,
+             "found": {to: need(any(agrees(place, sentence, to) for sentence in given) for place in places)
+                       for to in ("page", "paragraph", "sentence")}}
+    rests = (result.get("answer") or {}).get("from")
+    if rests is not None:
+        about["answer"] = {to: bool(rests) and any(agrees(place, rests[0], to) for place in places)
+                           for to in ("page", "paragraph", "sentence")}
+        about["answer_among_three"] = any(agrees(place, one, "sentence") for place in places for one in rests[:3])
+    return about
 
 
 def sounds_played(folder: Path) -> list[dict]:
@@ -294,9 +437,11 @@ def sounds_played(folder: Path) -> list[dict]:
 
 
 def measure(question: dict, utterance: user.Utterance, said_at: float, until: float,
-            probes: Probes, sounds: list[dict], wake_threshold: float) -> dict:
+            probes: Probes, sounds: list[dict], wake_threshold: float, reply: dict | None = None) -> dict:
     """What each stage did with one question, from what was noted between
-    `said_at` and `until`. Times in the result are in seconds."""
+    `said_at` and `until`. Times in the result are in seconds. `reply` is
+    what the app's LLM engine says of how its last reply went (its
+    `timing`), if that reply was to this question."""
     events = [event for event in probes.events if said_at <= event[0] < until]
     ended_at = said_at + utterance.ends_s
     result: dict = {"asked": question.get("ask") or question.get("wav")
@@ -347,9 +492,10 @@ def measure(question: dict, utterance: user.Utterance, said_at: float, until: fl
     # Passages found in the documents for the question.
     searches = [search for search in probes.searches if said_at <= search[0] < until]
     result["passages"] = None
+    found_at = None
     if searches:
-        start, end, found = searches[0]
-        result["passages"] = {"search_s": round(end - start, 2), "found_s": after_question(end),
+        start, found_at, found = searches[0]
+        result["passages"] = {"search_s": round(found_at - start, 2), "found_s": after_question(found_at),
                               "found": passages_found(found)}
 
     # Answer: the sentences the LLM client sent to the speaker.
@@ -358,6 +504,11 @@ def measure(question: dict, utterance: user.Utterance, said_at: float, until: fl
                         "first_sentence_s": after_question(sentences[0][0] if sentences else None),
                         "finished_s": after_question(when("llm.finished"))}
     result["asked_the_llm"] = when("llm.started") is not None
+    if reply and "first_token_s" in reply and found_at is not None and sentences:
+        # the engine counts from when the reply was asked for, which is when the search began
+        first_token_at = found_at - reply["search_s"] + reply["first_token_s"]
+        result["answer"].update(first_token_s=after_question(first_token_at), prompt_tokens=reply["prompt_tokens"],
+                                tokens=reply["tokens"], written_s=round(reply["written_s"], 2))
     result["commands"] = [event for _, event, _ in events if event in COMMANDS]
     result["said"] = [values["text"] for _, event, values in events if event == "tts.sentence"]
 
@@ -373,10 +524,63 @@ def measure(question: dict, utterance: user.Utterance, said_at: float, until: fl
                                                 for before, after in zip(words, words[1:])],
                         "ended_s": after_question(words[-1]["started"] + words[-1]["seconds"] if words else None)}
     result["_spoken"] = words
+    result["wait"] = wait_in_parts(result)
 
     result["asked_at"] = said_at
     result["checks"] = checks(question, result)
     return result
+
+
+def wait_in_parts(result: dict) -> dict | None:
+    """The wait from the question's last word to the answer's first sound,
+    in the parts of WAIT, and "in_all". None if there was no answer in
+    words, or the model's first token was not timed."""
+    if not result.get("transcript") or not result.get("passages"):
+        return None
+    marks = [result["recording"]["ended_s"], result["transcript"]["ready_s"], result["passages"]["found_s"],
+             result["answer"].get("first_token_s"), result["answer"]["first_sentence_s"], result["speech"]["first_words_s"]]
+    if None in marks:
+        return None
+    parts = {name: round(mark - before, 2) for (name, _), before, mark in zip(WAIT, [0.0, *marks], marks)}
+    return {**parts, "in_all": marks[-1]}
+
+
+def where_the_wait_went(results: list[dict]) -> list[str]:
+    """The parts of the wait over all the questions that have them, as
+    lines of the report: each part in the middle of the questions and at
+    its longest, and its share of the whole."""
+    waits = [result["wait"] for result in results if result.get("wait")]
+    if not waits:
+        return []
+    whole = statistics.median(wait["in_all"] for wait in waits)
+    lines = [f"Where the wait went, from the question's last word to the answer's first sound ({len(waits)} questions; "
+             "the middle one, the longest):"]
+    for name, what in WAIT:
+        took = [wait[name] for wait in waits]
+        lines.append(f"  {what:<36} {statistics.median(took):5.2f} s  {max(took):5.2f} s  "
+                     f"{100 * statistics.median(took) / whole:3.0f} %")
+    lines.append(f"  {'in all':<36} {whole:5.2f} s  {max(wait['in_all'] for wait in waits):5.2f} s")
+    return lines
+
+
+def where_the_answers_came_from(results: list[dict]) -> list[str]:
+    """How the places the questions name for their answers agree with what
+    came back, over all the questions that name one, as lines of the report."""
+    about = [result["where"] for result in results if result.get("where")]
+    if not about:
+        return []
+    def count(which: str, to: str) -> str:
+        have = [one[which][to] for one in about if which in one]
+        return f"{sum(have)} of {len(have)}"
+    lines = [f"Where the answers are, for the {len(about)} questions that name the place:",
+             f"  in the passages found:       the page {count('found', 'page')}, the paragraph {count('found', 'paragraph')}, "
+             f"the sentence {count('found', 'sentence')}"]
+    if any("answer" in one for one in about):
+        among = [one["answer_among_three"] for one in about if "answer" in one]
+        lines.append(f"  the sentence the answer is said to rest on: the page {count('answer', 'page')}, "
+                     f"the paragraph {count('answer', 'paragraph')}, the sentence {count('answer', 'sentence')} "
+                     f"(among the first three: {sum(among)} of {len(among)})")
+    return lines
 
 
 def words(text: str) -> list[str]:
@@ -429,6 +633,12 @@ def checks(question: dict, result: dict, answered: bool = True) -> list[dict]:
     if "passage" in question:
         outcome.append({"what": f'a passage with "{question["passage"]}" was found',
                         "ok": any(plain(question["passage"]) in plain(passage["text"]) for passage in found)})
+    places = places_of(question)
+    if places:
+        about = where_it_was(question, result)
+        outcome.append({"what": "a passage that was found has " + (" and " if question.get("all") else " or ").join(
+                                    in_words(place) for place in places),
+                        "ok": about["found"]["sentence"]})
     if question.get("unanswered"):
         outcome.append({"what": "nothing was passed on to be answered", "ok": result["transcript"] is None})
     if "does" in question:
@@ -501,10 +711,19 @@ def describe(number: int, result: dict) -> str:
     else:
         line("passages", f"{len(passages['found'])} found (the search took {seconds(passages['search_s'])})")
         for passage in passages["found"]:
-            line("", f"{passage['score']:.2f}  {passage['file']}: {passage['text'][:90]}...")
+            line("", f"{passage['score']:.2f}  {passage['file']}"
+                     + (f" ({passage['where']})" if passage.get("where") else "") + f": {passage['text'][:90]}...")
 
     answer, speech = result["answer"], result["speech"]
     line("answer", f'"{answer["text"]}"' if answer["text"] else "none from the LLM")
+    for rests in answer.get("from", [])[:1]:
+        line("from", f'{in_words(rests)} of {rests["file"]} ({rests["score"]:.2f}): "{" ".join(rests["text"].split())[:90]}"')
+    if result.get("where") and "answer" in result["where"]:
+        agreed = result["where"]["answer"]
+        line("", "the place the scenario names: " + ("the same sentence" if agreed["sentence"]
+             else "the same paragraph, another sentence" if agreed["paragraph"]
+             else "the same page, another paragraph" if agreed["page"] else "another page")
+             + " (" + " or ".join(in_words(place) for place in result["where"]["expected"]) + ")")
     if result["commands"]:
         line("command", ", ".join(result["commands"]))
         line("said", " ".join(f'"{sentence}"' for sentence in result["said"]) or "nothing")
@@ -516,6 +735,7 @@ def describe(number: int, result: dict) -> str:
          + f"recorded {seconds(recording['ended_s'])}, transcribed {seconds(transcript['ready_s'])}, "
          + f"first sound {seconds(speech['first_sound_s'])}, "
          + (f"passages {seconds(passages['found_s'])}, " if passages else "")
+         + (f"first token {seconds(answer['first_token_s'])}, " if "first_token_s" in answer else "")
          + f"first sentence {seconds(answer['first_sentence_s'])}, first words {seconds(speech['first_words_s'])}")
     return with_checks()
 
@@ -552,9 +772,26 @@ def heard_by_the_microphone(question: dict, phrase: str, scenario: Path) -> user
     return user.recorded(scenario / question["wav"])
 
 
-def index_documents(scenario: Path, data: Path) -> dict:
+def index_documents(scenario: Path, data: Path, index: Path | None = None) -> dict:
     """Copy the scenario's documents into the app's data folder and index
-    them with the app's ingest (what aura-ingest.service runs)."""
+    them with the app's ingest (what aura-ingest.service runs). With
+    `index`, an index that is already made (a board's, by its own ingest
+    from what was uploaded) is copied there in their place."""
+    if index:
+        from rag.index import Index, index_file
+        index_file(data).parent.mkdir(parents=True)
+        shutil.copy(index, index_file(data))
+        made = Index.load(index_file(data))
+        if not made.passages:
+            raise SystemExit(f"{index} has no passages this app can use: it is empty, or was made another way "
+                             "(the app's log says; the ingest makes it again when it is started with this code)")
+        files = sorted({passage["file"] for passage in made.passages})
+        placed = sum(bool(passage.get("parts")) for passage in made.passages)
+        tell(f"Documents: the index at {index}, {len(made.passages)} passages of {len(files)} files "
+             f"({', '.join(files)}); {placed} of the passages say where they stand in their document")
+        return {"index": str(index), "files": len(files), "names": files, "passages": len(made.passages),
+                "with_their_place": placed, "unreadable": {name: about["error"] for name, about in made.files.items()
+                                                           if "error" in about}}
     (data / "input").mkdir(parents=True)
     for document in sorted((scenario / "documents").iterdir()):
         shutil.copy(document, data / "input")
@@ -577,16 +814,22 @@ def questions_of(scenario: Path) -> list:
     return json.loads((scenario / "questions.json").read_text())
 
 
-def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=None) -> dict:
+def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=None,
+        settings: list[str] = (), index: Path | None = None) -> dict:
     """Index the scenario's documents, start the app and ask the questions.
-    `screen` is the app's screen if it is shown (watching.Watching)."""
+    `screen` is the app's screen if it is shown (watching.Watching);
+    `settings` and `index` are what --set and --index gave."""
     data, played = out / "data", out / "played"
     played.mkdir()
     room = prepare(data, played)
     probes = Probes()
     probes.attach()
-    report: dict = {"scenario": str(scenario), "questions": []}
-    report["documents"] = index_documents(scenario, data)
+    report: dict = {"scenario": str(scenario), "set": set_constants(list(settings)), "questions": []}
+    if report["set"]:
+        tell("Set for this run: " + ", ".join(f"{name} = {value!r}" for name, value in report["set"].items()))
+    from speech import whisper_engine as whisper_module
+    report["whisper_on"] = whisper_module.DEVICE
+    report["documents"] = index_documents(scenario, data, index)
 
     # The models, in the order the boot loads them. The app's boot says on
     # the bus when each is loaded and when it is done (boot/orchestrator.py),
@@ -652,7 +895,13 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
         if "tap" in question:
             tap.join()
             wait_until_answered(probes, said_at, said_at + utterance.ends_s)
-        result = measure(question, utterance, said_at, time.time(), probes, sounds_played(played), THRESHOLD)
+        result = measure(question, utterance, said_at, time.time(), probes, sounds_played(played), THRESHOLD,
+                         reply=dict(llm_engine.timing))
+        # Which sentence the answer rests on is worked out now, with nothing waiting for it.
+        searched = [search for search in probes.searches if search[0] >= said_at]
+        if searched and result["answer"]["text"]:
+            result["answer"].update(rests_on(result["answer"]["text"], searched[0][2], result["transcript"]["text"]))
+        result["where"] = where_it_was(question, result)
         result["app_log_from_s"] = round(said_at - log.began, 1)
         if screen:
             result["screen"] = {**screen.drawn(), "pictures": screen.pictures()}
@@ -680,26 +929,40 @@ def main() -> int:
     parser.add_argument("--out", type=Path, help="folder for the report and the audio (must not exist)")
     parser.add_argument("--screen", action="store_true",
                         help="show the app's new screen in a window, and report how smoothly it was drawn")
+    parser.add_argument("--spoken", type=Path, metavar="DIR",
+                        help="keep the user's voice in DIR, and take from there what has been said before")
+    parser.add_argument("--index", type=Path, metavar="FILE",
+                        help="ask this index (a board's data/embeddings/index.npz) in place of the scenario's documents")
+    parser.add_argument("--set", action="append", default=[], metavar="MODULE.NAME=VALUE",
+                        help="for this run, give a constant of the app this value (JSON)")
+    parser.add_argument("--only", metavar="N,N", help="say only the entries with these numbers, counted from 1")
     arguments = parser.parse_args()
+    if arguments.spoken:
+        user.KEPT = arguments.spoken.resolve()
+        user.KEPT.mkdir(parents=True, exist_ok=True)
 
+    only = {int(number) for number in (arguments.only or "").split(",") if number}
     questions = ([{"ask": text} for text in arguments.ask] if arguments.ask
-                 else [question for entry in questions_of(arguments.scenario)
+                 else [question for number, entry in enumerate(questions_of(arguments.scenario), 1)
+                       if not only or number in only
                        for question in (entry if isinstance(entry, list) else [entry])])
     out = (arguments.out or REPO / "scratch" / "simulate" / time.strftime("%Y%m%d-%H%M%S")).resolve()
     out.mkdir(parents=True)
 
-    tell(f"Output: {out}\nTimes are this machine's, not the board's.\n")
+    tell(f"Output: {out}\nTimes are this machine's" + ("" if gpu_for_whisper() else ", not the board's") + ".\n")
     with app_output_in(out) as log:
+        options = {"settings": arguments.set, "index": arguments.index and arguments.index.resolve()}
         if arguments.screen:
             # Qt has this thread, and the simulation one of its own.
             sys.path.insert(0, str(REPO / "aura"))
             from watching import Watching
             screen = Watching(out)
-            report = screen.run(lambda: run(arguments.scenario.resolve(), questions, out, log, screen))
+            report = screen.run(lambda: run(arguments.scenario.resolve(), questions, out, log, screen, **options))
         else:
-            report = run(arguments.scenario.resolve(), questions, out, log)
+            report = run(arguments.scenario.resolve(), questions, out, log, **options)
 
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print("\n".join(where_the_wait_went(report["questions"]) + where_the_answers_came_from(report["questions"])))
     wrong = failed(report["questions"])
     print(f"{len(report['questions']) - len(wrong)} of {len(report['questions'])} questions came out as expected"
           + (f"; not: {', '.join(map(str, wrong))}" if wrong else "") + f". Details: {out}")

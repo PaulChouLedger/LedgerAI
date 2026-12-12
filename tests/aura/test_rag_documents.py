@@ -152,6 +152,7 @@ def test_a_long_list_is_cut_between_its_items(tmp_path, monkeypatch):
 
 def test_no_passage_is_longer_than_the_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(documents, "PASSAGE_CHARS", 100)
+    monkeypatch.setattr(documents, "LEAD_CHARS", 0)     # the paragraph's first sentence before each later piece: below
     sentences = [f"Sentence number {number} says a little about the house." for number in range(30)]
     word = "x" * 250
     text = "# Long\n\n" + " ".join(sentences) + f"\n\nA word that never ends: {word} and then it does.\n"
@@ -197,6 +198,160 @@ def test_a_damaged_file_is_refused_with_the_reason(tmp_path, name):
 def test_spaces_are_single_whatever_kind_they_were(tmp_path):
     path = written(tmp_path, "notes.txt", "The  alarm code\u00a0is 2749.   \n\tThe box is by the   front door.\n")
     assert documents.passages(path) == [Passage("", "The alarm code is 2749.\nThe box is by the front door.")]
+
+
+# --- where a passage stands ------------------------------------------------------
+
+def places(found: list) -> list:
+    """(page, paragraph, sentence, the sentence) for every sentence of the passages `found`."""
+    from rag import where
+    return [(sentence.page, sentence.paragraph, sentence.sentence, sentence.text)
+            for passage in found for sentence in where.sentences(passage)]
+
+
+def test_a_passage_says_which_paragraph_and_sentence_each_part_of_it_begins_with(tmp_path):
+    """A text file has no pages: its paragraphs are counted through the file, headings not among them."""
+    found = documents.passages(written(tmp_path, "notes.txt", NOTES))
+    assert [passage.parts for passage in found] == [((0, None, 1, 1), (85, None, 2, 1)), ((0, None, 3, 1),)]
+    assert places(found) == [
+        (None, 1, 1, "Rubbish is collected on Tuesday morning."),
+        (None, 1, 2, "Recycling is collected every second\nFriday."),
+        (None, 2, 1, "The bins have to be at the kerb by seven."),
+        (None, 3, 1, "The plumber is Dev Okafor, 555 0177.")]
+
+
+def test_where_it_stands_does_not_make_two_passages_differ():
+    assert Passage("Alarm", "The code is 2749.", ((0, 3, 2, 1),)) == Passage("Alarm", "The code is 2749.")
+
+
+@pytest.mark.parametrize("text, cut", [
+    ("He founded it in 2014. It was the first.", ["He founded it in 2014.", "It was the first."]),
+    ("Is it covered? Yes! Glass is not.", ["Is it covered?", "Yes!", "Glass is not."]),
+    # a full stop that ends no sentence
+    ("Tallyco was the first U.S. privately chartered exchange. It closed.",
+     ["Tallyco was the first U.S. privately chartered exchange.", "It closed."]),
+    ("It is defined in 18 U.S.C. § 1839(3). Read it.", ["It is defined in 18 U.S.C. § 1839(3).", "Read it."]),
+    ("Dr. Park and Mr. Okafor came. J. Marsh did not.", ["Dr. Park and Mr. Okafor came.", "J. Marsh did not."]),
+    ("See e.g. the notes. They say so.", ["See e.g. the notes.", "They say so."]),
+    ("1. Scope of the cover. 2. What you pay.", ["1. Scope of the cover.", "2. What you pay."]),
+    ("The total is 3,141.59 dollars. Pay by 4.30 p.m. on Friday.", ["The total is 3,141.59 dollars.", "Pay by 4.30 p.m. on Friday."]),
+    ('She said "it is done." Then she left.', ['She said "it is done."', "Then she left."]),
+    ("● Team allocation 12.25%", ["● Team allocation 12.25%"]),
+    ("Column: value; Other: 12", ["Column: value; Other: 12"]),
+])
+def test_a_text_is_cut_into_its_sentences(text, cut):
+    assert documents.sentences(text) == cut
+
+
+def test_a_long_paragraph_is_cut_where_a_sentence_ends_and_each_piece_says_which_sentence_it_begins_with(tmp_path, monkeypatch):
+    """Until 12 December it was cut after any full stop, and "the first U.S. privately chartered
+    exchange" was cut after "U.S.", half in one passage and half in the next."""
+    monkeypatch.setattr(documents, "PASSAGE_CHARS", 90)
+    monkeypatch.setattr(documents, "LEAD_CHARS", 0)
+    text = ("Omar studied mathematics. Before that he founded Tallyco, the first U.S. privately chartered "
+            "exchange. He was a trader. He gives talks.")
+    found = documents.passages(written(tmp_path, "people.md", text + "\n"))
+    assert [passage.text for passage in found] == [
+        "Omar studied mathematics.",
+        "Before that he founded Tallyco, the first U.S. privately chartered exchange.",
+        "He was a trader. He gives talks."]
+    assert [passage.parts for passage in found] == [((0, None, 1, 1),), ((0, None, 1, 2),), ((0, None, 1, 3),)]
+    assert places(found)[-1] == (None, 1, 4, "He gives talks.")
+
+
+def test_a_sentence_too_long_for_a_passage_is_cut_after_a_semicolon_and_its_parts_have_its_number(tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "PASSAGE_CHARS", 60)
+    monkeypatch.setattr(documents, "LEAD_CHARS", 0)
+    text = "It is short. The risks are these: (1) the outcome of a ruling; (2) a deal that is not completed; (3) the weather."
+    found = documents.passages(written(tmp_path, "risks.md", text + "\n"))
+    assert [passage.text for passage in found] == ["It is short.", "The risks are these: (1) the outcome of a ruling;",
+                                                   "(2) a deal that is not completed; (3) the weather."]
+    assert [passage.parts for passage in found] == [((0, None, 1, 1),), ((0, None, 1, 2),), ((0, None, 1, 2),)]
+
+
+BIOGRAPHY = ("Omar Lind is a leader in finance. As its founder he runs LedgerAI, which makes Aura. "
+             "Previously, he co-founded Tallyco, the first exchange of its kind. Before that he was a trader. "
+             "He gives talks.")
+
+
+def test_a_later_piece_of_a_long_paragraph_begins_with_the_paragraphs_first_sentence(tmp_path, monkeypatch):
+    """ "Previously, he co-founded Tallyco" says whom it is about neither to the search nor to the model:
+    asked what Omar Lind co-founded, the search did not find it and she said it was not in the documents."""
+    monkeypatch.setattr(documents, "PASSAGE_CHARS", 140)
+    found = documents.passages(written(tmp_path, "people.md", "# Founders\n\nThey are five.\n\n" + BIOGRAPHY + "\n"))
+    assert [passage.text for passage in found] == [
+        "They are five.\nOmar Lind is a leader in finance. As its founder he runs LedgerAI, which makes Aura.",
+        "Omar Lind is a leader in finance.\nPreviously, he co-founded Tallyco, the first exchange of its kind. "
+        "Before that he was a trader.",
+        "Omar Lind is a leader in finance.\nHe gives talks."]
+    assert all(len(passage.text) <= 140 and passage.heading == "Founders" for passage in found)
+    assert [passage.parts for passage in found] == [((0, None, 1, 1), (15, None, 2, 1)),
+                                                    ((0, None, 2, 1), (34, None, 2, 3)), ((0, None, 2, 1), (34, None, 2, 5))]
+    assert places(found)[3:] == [(None, 2, 1, "Omar Lind is a leader in finance."),
+                                 (None, 2, 3, "Previously, he co-founded Tallyco, the first exchange of its kind."),
+                                 (None, 2, 4, "Before that he was a trader."),
+                                 (None, 2, 1, "Omar Lind is a leader in finance."), (None, 2, 5, "He gives talks.")]
+
+
+def test_a_long_first_sentence_is_cut_between_words_to_begin_the_later_pieces_with(tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "PASSAGE_CHARS", 140)
+    monkeypatch.setattr(documents, "LEAD_CHARS", 30)
+    found = documents.passages(written(tmp_path, "people.md", BIOGRAPHY + "\n"))
+    assert [passage.text.splitlines()[0] for passage in found[1:]] == ["Omar Lind is a leader in ..."] * (len(found) - 1)
+    assert len(found) >= 2 and all(len(passage.text) <= 140 for passage in found)
+
+
+def test_a_paragraph_that_fits_a_passage_and_one_that_is_a_single_sentence_begin_with_nothing_more(tmp_path, monkeypatch):
+    monkeypatch.setattr(documents, "PASSAGE_CHARS", 160)
+    one_sentence = "The risks are these: " + "; ".join(f"({number}) a ruling that goes against us" for number in range(1, 9)) + "."
+    found = documents.passages(written(tmp_path, "risks.md", "It is short. It fits.\n\n" + one_sentence + "\n"))
+    assert "\n".join(passage.text for passage in found).count("The risks are these") == 1
+    assert found[0].text.startswith("It is short. It fits.") and len(found) > 2
+
+
+def test_the_dots_of_a_table_of_contents_are_three(tmp_path):
+    """A contents page of thirteen lines was 1,700 characters of dots, in three passages; found for a
+    question, it was hundreds of tokens of dots for the model to read."""
+    found = documents.passages(written(tmp_path, "paper.txt", "Contents\n\n1. Introduction " + "." * 140 + " 2\n\n"
+                                       "2. The challenges today" + "." * 90 + "6\n\nIt costs 3.50 dollars... or so.\n"))
+    assert [passage.text for passage in found] == [
+        "1. Introduction ... 2\n2. The challenges today ... 6\nIt costs 3.50 dollars... or so."]
+
+
+def test_the_pages_and_paragraphs_of_a_pdf_are_counted_as_a_reader_counts_them(tmp_path):
+    """The first page of the file is 1; a paragraph is counted from the top of its page, each item of
+    a list as one; the headings, the running title and the page number are not counted."""
+    html = ("<h1>1. Cover</h1><p>We insure the house. We insure the shed.</p><ul><li>Fences are not covered.</li>"
+            "<li>Glass is covered.</li></ul>" + "<p>Filler to fill the page. It goes on and on.</p>" * 6
+            + "<h1>2. What you pay</h1><p>The deductible is 750 dollars. Storm damage is 1,500 dollars.</p>")
+    path = pdf(tmp_path / "policy.pdf", html, title="Home insurance", pages_numbered=True)
+    assert pages_of(path) == 2
+    found = places(documents.passages(path))
+    assert found[:4] == [(1, 1, 1, "We insure the house."), (1, 1, 2, "We insure the shed."),
+                         (1, 2, 1, "• Fences are not covered."), (1, 3, 1, "• Glass is covered.")]
+    assert found[-2:] == [(2, found[-1][1], 1, "The deductible is 750 dollars."),
+                          (2, found[-1][1], 2, "Storm damage is 1,500 dollars.")]
+    first_on_page_two = next(place for place in found if place[0] == 2)
+    assert first_on_page_two[1] == 1, "the paragraphs of each page are counted from 1"
+    assert not any("Home insurance" in text or "Page" in text or "Cover" == text for *_, text in found)
+
+
+def test_a_list_that_a_pdf_gives_as_one_block_is_read_item_by_item(tmp_path):
+    """A whitepaper's lists came as one block each, "● A ... ● B ...", and a long one was cut in the
+    middle of an item."""
+    import pymupdf
+    path = tmp_path / "list.pdf"
+    document = pymupdf.open()
+    page = document.new_page(width=400, height=300)
+    page.insert_textbox((30, 30, 370, 200), "What to bring:\n● Walking boots, which are kept\nin the hall "
+                        "cupboard.\n● A torch.\n● Dry socks.", fontsize=10, fontname="china-s")
+    document.save(path)
+    document.close()
+    found = documents.passages(path)
+    assert [passage.text for passage in found] == [
+        "What to bring:\n● Walking boots, which are kept in the hall cupboard.\n● A torch.\n● Dry socks."]
+    assert places(found) == [(1, 1, 1, "What to bring:"), (1, 2, 1, "● Walking boots, which are kept in the hall cupboard."),
+                             (1, 3, 1, "● A torch."), (1, 4, 1, "● Dry socks.")]
 
 
 # --- PDF -----------------------------------------------------------------------

@@ -19,6 +19,7 @@ from typing import Iterator, Optional
 from core.config import DATA_DIR, MODELS_DIR
 from core.gpu import gpu_lock
 from core.state import state
+from rag import where
 from rag.search import Found, Search
 
 # The model a board gets unless another is chosen: Qwen3-4B-Instruct-2507
@@ -290,6 +291,10 @@ class LLMEngine:
         self._llm = None
         self._loaded = False
         self._search: Optional[Search] = None
+        # How the last reply went, for whoever measures the wait (tools/simulate): "search_s", then
+        # from the moment the reply was asked for "first_token_s" (the search and the prompt being
+        # read), "prompt_tokens", and "tokens" written in "written_s". Empty until a reply has begun.
+        self.timing: dict = {}
 
     @property
     def loaded(self) -> bool:
@@ -340,9 +345,21 @@ class LLMEngine:
                 have = {(passage.file, passage.text) for passage in found}
                 found += [passage for passage in together
                           if (passage.file, passage.text) not in have][:PASSAGES_FOR_FOLLOW_UP]
-        print("[llm_engine] Passages: "
-              + (", ".join(f"{passage.file} {passage.score:.2f}" for passage in found) or "none"))
+        # with where each stands in its document, when the index says: "policy.pdf (page 3, paragraphs 2 to 4) 0.86"
+        print("[llm_engine] Passages: " + (", ".join(
+            f"{passage.file} {f'({where.span(passage)}) ' if passage.parts else ''}{passage.score:.2f}"
+            for passage in found) or "none"))
         return found
+
+    def said_in(self, answer: str, found: list[Found], question: str = "") -> list:
+        """The sentences of the passages in `found` that `answer`, given
+        to `question`, most likely rests on, likeliest first, each with
+        its file, page, paragraph and number and how nearly it says what
+        the answer says (rag/where.py). It runs the embedding model, on
+        the CPU, which the voice runs on too, so not while an answer is
+        awaited or spoken: the app does not call it, the tools that
+        measure do (tools/simulate/)."""
+        return self._search.said_in(answer, found, question)
 
     def load(self) -> bool:
         """Load the model onto the GPU. Called once, during the boot."""
@@ -395,11 +412,16 @@ class LLMEngine:
             turn_history: the turns before it, as {"role": ..., "content": ...} dicts
             abort_event: set to stop generating; nothing more is given then
         """
+        asked = time.monotonic()
         earlier = [turn["content"] for turn in turn_history if turn["role"] == "user"]
-        messages = _build_messages(_as_passages(self.find(prompt, earlier)), turn_history, prompt)
+        found = self.find(prompt, earlier)
+        self.timing = timing = {"search_s": time.monotonic() - asked}
+        messages = _build_messages(_as_passages(found), turn_history, prompt)
         print(f"[llm_engine] Replying: {len(turn_history)//2} turn(s) of history")
 
         text, cut, begun = "", False, False         # begun: something of the reply has been given
+        first = last = None                         # when the model wrote its first token and its latest
+        tokens = 0
         with gpu_lock:
             chunks = self._llm.create_chat_completion(
                 messages=messages,
@@ -413,6 +435,14 @@ class LLMEngine:
                     print("[llm_engine] Aborted during generation")
                     return
                 choice = chunk["choices"][0]
+                if choice["delta"].get("content"):
+                    last = time.monotonic()
+                    tokens += 1
+                    if first is None:
+                        first = last
+                        timing.update(first_token_s=first - asked,
+                                      prompt_tokens=max(getattr(self._llm, "n_tokens", 0) - 1, 0))
+                    timing.update(tokens=tokens, written_s=last - first)
                 text += choice["delta"].get("content") or ""
                 cut = choice["finish_reason"] == "length"
                 while (end := _next_to_give(text, begun)) is not None:
@@ -420,6 +450,11 @@ class LLMEngine:
                     if sentence:
                         begun = True
                         yield sentence
+        if first is not None:
+            # Where the wait went: the search, the prompt being read (to the first token), the writing.
+            print(f"[llm_engine] Reply: the search {timing['search_s']:.2f} s, the prompt's "
+                  f"{timing['prompt_tokens']} tokens read in {first - asked - timing['search_s']:.2f} s, "
+                  f"{tokens} tokens written in {last - first:.2f} s")
         if cut:
             print(f"[llm_engine] The reply reached {MAX_TOKENS} tokens; not spoken: {text.strip()!r}")
         elif text.strip():

@@ -8,6 +8,8 @@ be played back through the app here.
 
 from __future__ import annotations
 
+import hashlib
+import shutil
 import subprocess
 import tempfile
 import wave
@@ -37,14 +39,35 @@ class Utterance:
     ends_s: float                   # where the last word ends
 
 
+# A folder the voice is kept in (simulate.py --spoken): what has been said
+# once is taken from there, so a machine without macOS's `say` (a board) can
+# ask what a Mac has said before.
+KEPT: Path | None = None
+
+
 def speak(text: str) -> np.ndarray:
     """`text` in the simulated user's voice: mono float samples, no silence at either end."""
+    kept = KEPT / f"{hashlib.sha1(f'{VOICE}: {text}'.encode()).hexdigest()[:16]}.wav" if KEPT else None
+    if kept and kept.exists():
+        return read_wav(kept)
+    if not shutil.which("say"):
+        raise SystemExit(f'There is no `say` on this machine to speak "{text}" with'
+                         + (f", and {KEPT} does not have it." if KEPT else
+                            "; run the scenario on a Mac with --spoken DIR and give that folder here."))
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "spoken.wav"
         subprocess.run(["say", "-v", VOICE, "-o", str(path), f"--data-format=LEI16@{RATE}", text], check=True)
         sound = read_wav(path)
     first, last = speech_span(sound)
-    return sound[first:last] * (SPOKEN_PEAK / np.abs(sound).max())
+    sound = sound[first:last] * (SPOKEN_PEAK / np.abs(sound).max())
+    if kept:
+        with wave.open(str(kept), "wb") as file:
+            file.setnchannels(1)
+            file.setsampwidth(2)
+            file.setframerate(RATE)
+            file.writeframes(np.clip(sound * 32768.0, -32768, 32767).astype(np.int16).tobytes())
+        return read_wav(kept)       # what a machine that takes it from the folder is given
+    return sound
 
 
 def read_wav(path: Path) -> np.ndarray:

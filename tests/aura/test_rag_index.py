@@ -30,7 +30,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
-from rag import index as index_module, ingest as ingest_module, search as search_module   # noqa: E402
+from rag import index as index_module, ingest as ingest_module, search as search_module, where   # noqa: E402
 from rag.index import Index, index_file, listing                                                   # noqa: E402
 from rag.ingest import Ingest                                                             # noqa: E402
 from rag.search import Found, Search                                                      # noqa: E402
@@ -135,7 +135,8 @@ def test_a_changed_file_is_read_again_and_what_it_said_before_is_gone(data, embe
     stored = Index.load(index_file(data))
     assert len(stored.passages) == len(stored.vectors) == 2
     for passage, vector in zip(stored.passages, stored.vectors):
-        assert np.allclose(vector, words_vector([index_module.as_embedded(**passage)])[0]), "each passage keeps its own vector"
+        embedded = index_module.as_embedded(passage["file"], passage["heading"], passage["text"])
+        assert np.allclose(vector, words_vector([embedded])[0]), "each passage keeps its own vector"
 
 
 def test_a_file_changed_without_changing_its_size_is_read_again(data, embedder):
@@ -266,7 +267,29 @@ def test_a_passage_is_embedded_under_the_name_of_its_file_and_its_heading(data, 
                                       "notes\nThe code is 2749."]
     assert indexed(data)["car_insurance-2026.md"] == ["You pay the first 500 dollars."], "the passage itself is kept as it is"
     assert Index.load(index_file(data)).passages[0] == {
-        "file": "car_insurance-2026.md", "heading": "Deductibles", "text": "You pay the first 500 dollars."}
+        "file": "car_insurance-2026.md", "heading": "Deductibles", "text": "You pay the first 500 dollars.",
+        "parts": [[0, None, 1, 1]]}
+
+
+def test_what_the_search_finds_says_where_it_stands_in_its_document(data, embedder):
+    """The page, the paragraph and the sentence go from the reader through the index to what is found."""
+    put(data, "notes.txt", "Alarm\n\nThe burglar alarm is by the front door. The code is 2749.\n\n"
+                           "It is tested on the first Monday of the month.\n")
+    Ingest(data).sync(settled_only=False)
+    [found] = Search(data).find("alarm code", most=1, least_score=0.1)
+    assert found.parts == ((0, None, 1, 1), (58, None, 2, 1))
+    assert [(sentence.page, sentence.paragraph, sentence.sentence, sentence.text) for sentence in where.sentences(found)] == [
+        (None, 1, 1, "The burglar alarm is by the front door."), (None, 1, 2, "The code is 2749."),
+        (None, 2, 1, "It is tested on the first Monday of the month.")]
+    assert {sentence.file for sentence in where.sentences(found)} == {"notes.txt"}
+
+
+def test_a_passage_of_an_index_that_does_not_say_where_it_stands_is_still_found(data, embedder):
+    index = Index()
+    index.add("old.txt", [{"heading": "", "text": "The code is 2749."}], words_vector(["The code is 2749."]))
+    index.save(index_file(data))
+    [found] = Search(data).find("code", most=1, least_score=0.1)
+    assert found.parts == () and where.sentences(found) == [] and where.span(found) == ""
 
 
 def test_the_index_is_one_file_replaced_whole(data, embedder, monkeypatch):

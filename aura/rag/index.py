@@ -33,9 +33,12 @@ import numpy as np
 # on the CPU and reads English.
 EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 
-# Changed when passages are cut or embedded differently, so that an index
-# made the old way is made again.
-MADE_THE_WAY = 1
+# Changed when passages are cut or embedded differently, or more is kept
+# of each, so that an index made the old way is made again. 2: each passage
+# says where its words stand in the document (the page, the paragraph and
+# the sentence; "parts" below), a list in a PDF is read item by item, and a
+# long paragraph is cut where a sentence ends.
+MADE_THE_WAY = 2
 
 
 def index_file(data_dir: Path) -> Path:
@@ -108,7 +111,9 @@ class Index:
     # name of each file in the input folder -> {"size", "mtime_ns"} as it was
     # when read, and "error" if nothing could be made of it
     files: dict = field(default_factory=dict)
-    # {"file", "heading", "text"} of each passage, in the order of `vectors`
+    # {"file", "heading", "text", "parts"} of each passage, in the order of
+    # `vectors`; "parts" is where its text stands in the document
+    # (documents.Passage.parts)
     passages: list = field(default_factory=list)
     vectors: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), np.float32))
 
@@ -153,7 +158,7 @@ class Index:
         self.files.pop(file, None)
 
     def add(self, file: str, passages: list, vectors: np.ndarray) -> None:
-        """Add the passages of `file`, each a {"heading", "text"}, and their vectors."""
+        """Add the passages of `file`, each a {"heading", "text", "parts"}, and their vectors."""
         self.passages += [{"file": file, **passage} for passage in passages]
         self.vectors = vectors if not self.vectors.size else np.vstack([self.vectors, vectors])
 

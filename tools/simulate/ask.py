@@ -47,6 +47,24 @@ value is JSON), before the documents are indexed:
 
     ... ask.py tools/simulate/household --set llm.engine.PASSAGES=5 --set rag.documents.PASSAGE_CHARS=400
 
+With --index the scenario's documents are not indexed: the index at that
+path is asked, a board's own data/embeddings/index.npz, which its ingest made
+from what was uploaded to it. It is copied into the output folder, and the
+board's data is not touched.
+
+    ... ask.py scratch/whitepaper --index ~/LedgerAI/data/embeddings/index.npz
+
+A question that names where in the document its answer is ("where": the
+page, the paragraph, the sentence; simulate.py's top describes it) is also
+told which sentence the answer most likely rests on, as the app's search
+works it out (aura/rag/where.py), and the summary says how often the two are
+the same page, the same paragraph and the same sentence.
+
+The summary also says where the wait for the first sentence went: the
+search, the model reading the prompt (to its first token) and the model
+writing the sentence. What comes before and after on a device (the
+listener's wait for silence, Whisper, the voice) is simulate.py's to measure.
+
 Output goes to scratch/ask/<time>/ (or --out): report.json and app.log. Exit
 code 1 if a question did not come out as expected.
 """
@@ -54,7 +72,6 @@ code 1 if a question did not come out as expected.
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import random
 import statistics
@@ -103,10 +120,16 @@ def describe(result: dict, whole: bool) -> str:
         lines.append("            the documents were not searched")
     else:
         lines.append(f"            {len(passages['found'])} passages found in {passages['search_s']:.2f} s")
-        lines += [f"              {passage['score']:.2f}  {passage['file']}: {passage['text'][:100]}..."
+        lines += [f"              {passage['score']:.2f}  {passage['file']}"
+                  + (f" ({passage['where']})" if passage.get("where") else "") + f": {passage['text'][:100]}..."
                   for passage in passages["found"]]
     if answer:
         lines.append(f'            answer: "{answer["text"]}"' if answer["text"] else "            no answer from the LLM")
+        lines += [f'            from: {simulate.in_words(rests)} of {rests["file"]} ({rests["score"]:.2f}): "{" ".join(rests["text"].split())[:100]}"'
+                  for rests in answer.get("from", [])[:1]]
+    if result.get("where"):
+        lines.append("            the scenario names: " + " or ".join(
+            simulate.in_words(place) for place in result["where"]["expected"]))
     lines += [f"            {'ok' if check['ok'] else 'FAILED'}: {check['what']}" for check in result["checks"]]
     return "\n".join(lines)
 
@@ -133,27 +156,22 @@ def summary(results: list[dict], answered: bool) -> list[str]:
         if first:
             lines.append(f"         The first sentence came after {statistics.median(first):.2f} s "
                          f"(the longest {max(first):.2f} s).")
-    return lines
-
-
-def set_constants(settings: list[str]) -> dict:
-    """Give constants of the app's modules other values: each setting is
-    "module.NAME=value", the value in JSON. Returns what was set."""
-    made = {}
-    for setting in settings:
-        name, _, value = setting.partition("=")
-        module, _, constant = name.rpartition(".")
-        module = importlib.import_module(module)
-        if not hasattr(module, constant):
-            raise SystemExit(f"ask: {name} does not exist")
-        setattr(module, constant, json.loads(value))
-        made[name] = json.loads(value)
-    return made
+        timed = [result["answer"] for result in results if result["answer"].get("reading_s") is not None]
+        if timed:
+            def middle(name: str) -> str:
+                took = [answer[name] for answer in timed]
+                return f"{statistics.median(took):.2f} s (the longest {max(took):.2f} s)"
+            lines += ["         Of that: the search " + middle("search_s") + ", the model reading the prompt "
+                      + middle("reading_s") + ",",
+                      "         the model writing its first sentence " + middle("writing_s") + ". A prompt was "
+                      f"{statistics.median(answer['prompt_tokens'] for answer in timed):.0f} tokens, and the model "
+                      f"wrote {statistics.median(answer['tokens_a_second'] for answer in timed):.1f} tokens a second."]
+    return lines + simulate.where_the_answers_came_from(results)
 
 
 def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered: bool, whole: bool,
-        settings: list[str], user: str | None) -> dict:
-    """Index the scenario's documents and ask the questions."""
+        settings: list[str], user: str | None, index: Path | None = None) -> dict:
+    """Index the scenario's documents, or take the index at `index`, and ask the questions."""
     data = out / "data"
     simulate.use_data_folder(data)
     from core.bus import bus
@@ -162,10 +180,10 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
     from llm.engine import llm_engine
     from llm.engine import LLMEngine
 
-    report: dict = {"scenario": str(scenario), "set": set_constants(settings)}
+    report: dict = {"scenario": str(scenario), "set": simulate.set_constants(settings)}
     if report["set"]:
         tell("Set for this run: " + ", ".join(f"{name} = {value!r}" for name, value in report["set"].items()))
-    report["documents"] = simulate.index_documents(scenario, data)
+    report["documents"] = simulate.index_documents(scenario, data, index)
     report["questions"] = []
 
     searches: list = []         # (from, to, passages) each time the app looks in the documents
@@ -206,6 +224,18 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
             result["answer"] = {"text": " ".join(text for _, text in sentences),
                                 "first_sentence_s": round(sentences[0][0] - asked_at, 2) if sentences else None,
                                 "finished_s": round(finished_at - asked_at, 2)}
+            # Where the wait for the first sentence went, as the engine timed the reply.
+            timing = llm_engine.timing
+            if sentences and "first_token_s" in timing:
+                result["answer"].update(
+                    search_s=round(timing["search_s"], 3),
+                    reading_s=round(timing["first_token_s"] - timing["search_s"], 2),
+                    writing_s=round(max(sentences[0][0] - asked_at - timing["first_token_s"], 0.0), 2),
+                    prompt_tokens=timing["prompt_tokens"], tokens=timing["tokens"],
+                    tokens_a_second=round((timing["tokens"] - 1) / timing["written_s"], 1) if timing["written_s"] else 0.0)
+            if searches and result["answer"]["text"]:
+                result["answer"].update(simulate.rests_on(result["answer"]["text"], searches[0][2], question["ask"]))
+        result["where"] = simulate.where_it_was(question, result)
         result["search_checks"] = simulate.checks(question, result, answered=False)
         result["checks"] = simulate.checks(question, result, answered=answered)
         report["questions"].append(result)
@@ -225,6 +255,8 @@ def main() -> int:
     parser.add_argument("--set", action="append", default=[], metavar="MODULE.NAME=VALUE",
                         help="for this run, give a constant of the app this value (JSON)")
     parser.add_argument("--user", metavar="NAME", help="the name the app has for the user, for the questions that give none")
+    parser.add_argument("--index", type=Path, metavar="FILE",
+                        help="ask this index (a board's data/embeddings/index.npz) in place of the scenario's documents")
     parser.add_argument("--out", type=Path, help="folder for the report (must not exist)")
     arguments = parser.parse_args()
 
@@ -240,7 +272,8 @@ def main() -> int:
     tell(f"Output: {out}\nTimes are this machine's, not the board's.\n")
     with simulate.app_output_in(out):
         report = run(arguments.scenario.resolve(), asked, out, answered=not arguments.search,
-                     whole=bool(arguments.ask), settings=arguments.set, user=arguments.user)
+                     whole=bool(arguments.ask), settings=arguments.set, user=arguments.user,
+                     index=arguments.index and arguments.index.resolve())
 
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     wrong = [result["number"] for result in report["questions"] if not all(check["ok"] for check in result["checks"])]
