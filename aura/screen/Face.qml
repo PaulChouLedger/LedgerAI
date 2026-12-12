@@ -67,6 +67,7 @@ Item {
     property int paired: 0
     property var documents: []
     property string removing: ""             // the document the files page shows alone, to be removed
+    property bool room: false                // a picture shows the code; on the device the page decides
     // For the report page (ReportPage.qml says what each is).
     property string report: ""
     property string words: ""
@@ -353,6 +354,7 @@ Item {
     FilesPage {
         visible: opacity > 0.01; opacity: face.page === "files" ? face.paging : 0
         backdrop: backdrop; view: face.files; way: face.way; where: face.where; qr: face.qr; code: face.code
+        reveal: face.room
         connected: face.connected; paired: face.paired; network: face.network; documents: face.documents
         removing: face.removing
         onConnectTapped: face.connectTapped()

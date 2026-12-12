@@ -3,8 +3,9 @@
 //
 // Documents are sent from a browser on the same network (aura/device/upload.py), which somebody at this
 // screen has to let in. The page opens by asking which (`view` "connect", `way` ""): a phone, or a computer.
-// A phone is shown a QR code and the six digits. A computer is shown the address, which is the puck's name
-// and ".local", and the same digits. Both are good only while they are shown here. When a phone or a computer
+// A phone is shown a slide, "Room is secure", and a computer a switch with the same words. The QR code
+// and the six digits stay off the screen until that is done, so a glance does not give them away. The
+// computer's address is shown with the switch. Both are good only while they are shown here. When a phone or a computer
 // has been let in, the page says so and lists every document on the device (`view` "documents") with what
 // became of it: it can be asked about, it is still being read, or nothing could be made of it and why. From
 // there another can be let in, and every one that was let in forgotten. A tap on a document (`removing`)
@@ -27,6 +28,10 @@ Item {
     property string network: ""              // the Wi-Fi network the device is on
     property var documents: []               // each its name, its state ("ready", "reading" or "refused") and what is said of it
     property string removing: ""             // the document that is shown alone, with the control that removes it
+    property bool reveal: false              // a picture shows the code; the slide decides on the device
+    property bool room: false                // the room was confirmed here: the code may be shown
+    readonly property bool open: room || reveal
+    onWayChanged: { room = false; phoneSlide.reset() }
     signal backTapped()
     signal connectTapped()                   // where the documents are listed: let another phone or computer in
     signal phoneTapped()
@@ -73,6 +78,70 @@ Item {
             at = end
         }
         return found
+    }
+
+    // "Room is secure", slid to the right as a phone is turned off. The words sit in the track. The knob
+    // starts at the left, springs back if it is let go short of the end, and stays there once it arrives.
+    component RoomSlide: Item {
+        id: slide
+        property bool armed: false
+        readonly property real span: width - knob.width - 16
+        width: 640; height: 88
+        function reset() { spring.stop(); knob.x = 8; armed = false }
+        Rectangle {
+            anchors.fill: parent; radius: height / 2
+            color: Look.field; border.width: 2; border.color: Look.rim
+        }
+        Type {
+            objectName: "room"
+            anchors.centerIn: parent
+            text: "Room is secure"; size: Look.note; weight: Look.strong; color: Look.dim
+            opacity: 1 - (knob.x - 8) / Math.max(1, slide.span)
+        }
+        Rectangle {
+            id: knob
+            objectName: "knob"
+            x: 8; y: 8; width: 72; height: 72; radius: height / 2
+            color: Look.light
+            Icon { anchors.centerIn: parent; name: "chevron-right"; size: 32; color: Look.dark }
+        }
+        NumberAnimation {
+            id: spring
+            target: knob; property: "x"; to: 8; duration: 220
+            easing.type: Easing.BezierSpline; easing.bezierCurve: Look.settles
+        }
+        MouseArea {
+            anchors.fill: parent
+            preventStealing: true
+            property real grab
+            onPressed: (mouse) => {
+                if (mouse.x < knob.x - 8 || mouse.x > knob.x + knob.width + 8)
+                    mouse.accepted = false
+                else {
+                    spring.stop()
+                    grab = mouse.x - knob.x
+                    page.touched()
+                }
+            }
+            onPositionChanged: (mouse) => {
+                if (!pressed)
+                    return
+                let x = mouse.x - grab
+                if (x < 8) x = 8
+                if (x > 8 + slide.span) x = 8 + slide.span
+                knob.x = x
+            }
+            onReleased: {
+                if (knob.x >= 8 + slide.span - 12) {
+                    knob.x = 8 + slide.span
+                    slide.armed = true
+                } else {
+                    slide.armed = false
+                    spring.start()
+                }
+            }
+            onCanceled: { slide.armed = false; spring.start() }
+        }
     }
 
     // The six digits, each in a place of its own, as they are read out and typed: three and three.
@@ -192,15 +261,21 @@ Item {
                 onPicked: page.computerTapped()
             }
         }
-        // A phone. The code is dark on white, and not on glass: a camera needs the contrast. The digits
-        // are there too, to be typed when the camera does not take the phone in.
+        // A phone. Until the room is confirmed, only the slide. Then the code, dark on white and not on
+        // glass: a camera needs the contrast. The digits are there too, for when the camera does not take it.
         Item {
             anchors.fill: parent
             visible: page.way === "phone"
+            RoomSlide {
+                id: phoneSlide
+                visible: !page.open
+                anchors.horizontalCenter: parent.horizontalCenter; y: 456
+                onArmedChanged: if (armed) page.room = true
+            }
             Rectangle {
                 id: square
                 objectName: "qr"
-                visible: page.qr.length > 0
+                visible: page.open && page.qr.length > 0
                 anchors.horizontalCenter: parent.horizontalCenter; y: 196
                 width: 360; height: 360; radius: Look.medium
                 color: "white"
@@ -234,19 +309,19 @@ Item {
                 text: "Open the camera and scan"; size: Look.note; color: Look.dim
             }
             Type {
-                visible: page.code !== ""
+                visible: page.open && page.code !== ""
                 anchors.horizontalCenter: parent.horizontalCenter; y: square.visible ? 612 : 400
                 text: "Or type"; size: Look.note; color: Look.dim
             }
             Digits {
                 objectName: "code"
-                visible: page.code !== ""
+                visible: page.open && page.code !== ""
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: square.visible ? 648 : 444
                 code: page.code
             }
         }
-        // A computer. Two things, in order: the address, then the digits.
+        // A computer. The address, then the switch: the digits come on when it is on. A click, not a drag.
         Item {
             anchors.fill: parent
             visible: page.way === "computer"
@@ -264,17 +339,34 @@ Item {
                 fontSizeMode: Text.HorizontalFit; minimumPixelSize: 28
             }
             Type {
+                visible: page.open
                 anchors.horizontalCenter: parent.horizontalCenter; y: 400
                 text: "Type"; size: Look.note; color: Look.dim
             }
             Digits {
                 objectName: "code"
+                visible: page.open && page.code !== ""
                 anchors.horizontalCenter: parent.horizontalCenter; y: 444
                 code: page.code
             }
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: page.open ? 640 : 468
+                spacing: 28
+                Type {
+                    objectName: "room"
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Room is secure"; size: Look.body; weight: Look.strong; color: Look.ink
+                }
+                Toggle {
+                    objectName: "secure"
+                    on: page.open
+                    onTapped: { page.touched(); page.room = !page.room }
+                }
+            }
             Type {
                 objectName: "which network"
-                anchors.horizontalCenter: parent.horizontalCenter; y: 548
+                anchors.horizontalCenter: parent.horizontalCenter; y: page.open ? 548 : 620
                 width: Math.min(implicitWidth, 700); elide: Text.ElideRight
                 text: page.network !== "" ? "On " + page.network : "On this device's network"
                 size: Look.note; color: Look.dim; textFormat: Text.PlainText

@@ -3,7 +3,7 @@ device.upload -- the page for sending documents to the puck.
 
 A browser on the same network opens https://<puck>:8080 and drops files. It
 has to be let in first, by somebody at the device: the screen's files page
-shows a QR code for a phone's camera and six digits for a computer, and a
+shows a QR code and six digits once the room has been confirmed there, and a
 browser that was let in stays so while it is used once in 30 days
 (device/pairing.py says how). Each file is saved to data/input/, where the ingest
 service (aura-ingest) picks it up. Under the drop area the page lists every
@@ -525,7 +525,10 @@ document.getElementById('who').addEventListener('submit', async e => {
 </html>
 """)
 
-# What a browser that has not been let in is shown. No script: a form.
+# What a browser that has not been let in is shown. The script only arranges
+# the form: the six boxes stay hidden until the slide or the switch sets
+# `room` to 1, and are then written into the one field the server already
+# reads. Connect stays quiet until then.
 _PAIR_HTML = _drawn("""\
 <!DOCTYPE html>
 <html>
@@ -536,35 +539,69 @@ _PAIR_HTML = _drawn("""\
 <title>Aura</title>
 <style>
   __LOOK__
-  form { width: 100%; max-width: 420px; padding: 40px 24px 48px; text-align: center; }
+  form { display: flex; flex-direction: column; width: 100%; max-width: 420px; padding: 40px 24px 48px; text-align: center; }
   p { margin-top: 12px; font-size: 16px; line-height: 1.5; color: var(--dim); }
   input, button { width: 100%; }
-  /* The digits each of one width, as on the screen they are read from. */
-  input[name="code"] {
-    margin-top: 28px; padding: 12px; font-size: 32px; font-weight: 500; letter-spacing: 8px; text-align: center;
-    font-variant-numeric: tabular-nums;
+  /* Six boxes, as the screen shows the digits. Hidden until the room is confirmed, then a wider gap after the third. */
+  .digits { display: none; justify-content: center; gap: 8px; margin-top: 28px; order: 2; }
+  .digits.on { display: flex; }
+  .digits input {
+    width: 48px; height: 64px; padding: 0; text-align: center;
+    font-size: 32px; font-weight: 500; font-variant-numeric: tabular-nums;
   }
-  /* A bar. Its knob starts at the left and is slid to the right. */
-  label.room { display: block; margin-top: 28px; font-size: 16px; line-height: 1.5; color: var(--dim); }
-  label.room input {
-    -webkit-appearance: none; appearance: none; height: 60px; margin-top: 12px; padding: 0;
-    background: transparent; border: 0;
+  .digits input:nth-child(4) { margin-left: 8px; }
+  /* The slide. The words sit in the track and the knob starts at the left, as a phone is turned off.
+     A computer (a fine pointer) gets the switch below instead: there it is a click. */
+  label.track {
+    position: relative; display: block; order: 1; margin-top: 28px; height: 60px; touch-action: none;
+    background: var(--glass); border: 2px solid var(--edge); border-radius: 30px;
   }
-  label.room input::-webkit-slider-runnable-track {
-    height: 60px; background: var(--glass); border: 2px solid var(--edge); border-radius: 30px;
+  label.track span {
+    position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center;
+    font-size: 16px; color: var(--dim); pointer-events: none;
   }
-  label.room input::-webkit-slider-thumb {
-    -webkit-appearance: none; appearance: none; width: 44px; height: 44px; margin-top: 6px;
-    border: 0; border-radius: 22px; background: #fff;
+  label.track b {
+    position: absolute; z-index: 2; top: 6px; left: 6px; width: 44px; height: 44px;
+    border-radius: 22px; background: #fff; pointer-events: none;
   }
-  label.room input::-moz-range-track {
-    height: 60px; background: var(--glass); border: 2px solid var(--edge); border-radius: 30px;
+  label.track b::after {
+    content: ""; position: absolute; top: 16px; left: 15px; width: 10px; height: 10px;
+    border-right: 3px solid var(--ink); border-bottom: 3px solid var(--ink); transform: rotate(-45deg);
   }
-  label.room input::-moz-range-thumb {
-    width: 44px; height: 44px; border: 0; border-radius: 22px; background: #fff;
+  label.track input { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; border: 0; opacity: 0; }
+  label.track:focus-within { border-color: rgba(255,255,255,0.5); }
+  label.track b, label.track span { transition: left 0.25s var(--settles), opacity 0.25s var(--settles); }
+  label.track.held b, label.track.held span { transition: none; }
+  .switch { display: none; order: 1; }
+  @media (pointer: fine) {
+    label.track { display: none; }
+    .switch {
+      position: relative; display: flex; align-items: center; justify-content: space-between;
+      margin-top: 28px; padding: 0 16px 0 20px; height: 60px; text-align: left; cursor: pointer;
+      background: var(--glass); border: 1px solid var(--edge); border-radius: 30px;
+      font-size: 16px; color: #fff;
+    }
   }
-  button { margin-top: 12px; padding: 16px; font-size: 18px; }
-  .err { margin-top: 20px; min-height: 24px; color: var(--warm); }
+  .switch input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  .switch i {
+    position: relative; width: 52px; height: 32px; flex: none; border-radius: 16px; background: var(--edge);
+  }
+  .switch i::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 28px; height: 28px;
+    border-radius: 14px; background: #fff;
+  }
+  .switch input:checked + i { background: #fff; }
+  .switch input:checked + i::after { left: 22px; background: var(--ink); }
+  .switch input:focus-visible + i { outline: 2px solid rgba(255,255,255,0.8); outline-offset: 3px; }
+  /* Quiet until the room is confirmed. `.lit` is the one thing to do next. */
+  button {
+    order: 3; margin-top: 12px; padding: 16px; font-size: 18px;
+    color: var(--dim); background: var(--glass); border: 1px solid var(--edge);
+  }
+  button:disabled { cursor: default; }
+  button:disabled:active { opacity: 1; }
+  .err { order: 4; margin-top: 20px; min-height: 24px; color: var(--warm); }
+  @media (prefers-reduced-motion: reduce) { label.track b, label.track span { transition: none; } }
 </style>
 </head>
 <body>
@@ -572,13 +609,137 @@ _PAIR_HTML = _drawn("""\
   __AURA__
   <h1>Connect to Aura</h1>
   <p>Open Files on Aura's screen, and type the six digits it shows.</p>
-  <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" autofocus aria-label="The six digits">
-  <label class="room">Room is secure
+  <input type="hidden" name="code" value="">
+  <div class="digits" role="group" aria-label="The six digits">
+    <input class="box" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-label="Digit 1">
+    <input class="box" inputmode="numeric" maxlength="1" aria-label="Digit 2">
+    <input class="box" inputmode="numeric" maxlength="1" aria-label="Digit 3">
+    <input class="box" inputmode="numeric" maxlength="1" aria-label="Digit 4">
+    <input class="box" inputmode="numeric" maxlength="1" aria-label="Digit 5">
+    <input class="box" inputmode="numeric" maxlength="1" aria-label="Digit 6">
+  </div>
+  <label class="track">
+    <span>Room is secure</span>
+    <b></b>
     <input type="range" name="room" min="0" max="1" value="0" step="1" aria-valuemin="0" aria-valuemax="1" aria-label="Room is secure">
   </label>
-  <button class="lit">Connect</button>
+  <label class="switch">Room is secure
+    <input type="checkbox" aria-label="Room is secure">
+    <i></i>
+  </label>
+  <button disabled>Connect</button>
   <p class="err">__SAYS__</p>
 </form>
+<script>
+(function () {
+  var boxes = document.querySelectorAll(".box");
+  var code = document.querySelector('input[name="code"]');
+  var room = document.querySelector('input[name="room"]');
+  var track = document.querySelector("label.track");
+  var knob = track.querySelector("b");
+  var words = track.querySelector("span");
+  var toggle = document.querySelector(".switch input");
+  var go = document.querySelector("button");
+  var boxesWrap = document.querySelector(".digits");
+  var drag = null;
+  function digitsOf(text) { return text.replace(/[^0-9]/g, ""); }
+  function write() {
+    var text = "";
+    for (var i = 0; i < boxes.length; i++) text += digitsOf(boxes[i].value).charAt(0);
+    code.value = text;
+  }
+  function spread(text) {
+    var n = digitsOf(text).slice(0, boxes.length);
+    for (var i = 0; i < boxes.length; i++) boxes[i].value = n.charAt(i);
+    boxes[Math.min(n.length, boxes.length - 1)].focus();
+    write();
+  }
+  function arm() {
+    var on = room.value === "1";
+    go.disabled = !on;
+    go.classList.toggle("lit", on);
+    var was = boxesWrap.classList.contains("on");
+    boxesWrap.classList.toggle("on", on);
+    if (on && !was) boxes[0].focus();
+  }
+  function endX() { return track.clientWidth - knob.offsetWidth - 6; }
+  function at(x) {
+    var end = endX();
+    if (end < 6) return;
+    if (x < 6) x = 6;
+    if (x > end) x = end;
+    knob.style.left = x + "px";
+    words.style.opacity = String(1 - (x - 6) / (end - 6));
+  }
+  for (var i = 0; i < boxes.length; i++) {
+    (function (box, i) {
+      box.addEventListener("input", function () {
+        var n = digitsOf(box.value);
+        if (n.length > 1) {
+          var before = "";
+          for (var j = 0; j < i; j++) before += boxes[j].value;
+          spread(before + n);
+          return;
+        }
+        box.value = n;
+        if (n && boxes[i + 1]) boxes[i + 1].focus();
+        write();
+      });
+      box.addEventListener("paste", function (e) {
+        var text = e.clipboardData ? e.clipboardData.getData("text") : "";
+        if (!text) return;
+        e.preventDefault();
+        var before = "";
+        for (var j = 0; j < i; j++) before += boxes[j].value;
+        spread(before + text);
+      });
+      box.addEventListener("keydown", function (e) {
+        if (e.key === "Backspace" && box.value === "" && boxes[i - 1]) {
+          boxes[i - 1].value = "";
+          boxes[i - 1].focus();
+          write();
+        }
+      });
+    })(boxes[i], i);
+  }
+  track.addEventListener("pointerdown", function (e) {
+    if (e.button) return;
+    var knobBox = knob.getBoundingClientRect();
+    if (e.clientX < knobBox.left - 12 || e.clientX > knobBox.right + 12 || e.clientY < knobBox.top - 12 || e.clientY > knobBox.bottom + 12) return;
+    drag = e.clientX - knobBox.left;
+    track.classList.add("held");
+    track.setPointerCapture(e.pointerId);
+    at(e.clientX - track.getBoundingClientRect().left - drag);
+  });
+  track.addEventListener("pointermove", function (e) {
+    if (drag === null) return;
+    at(e.clientX - track.getBoundingClientRect().left - drag);
+  });
+  function release() {
+    if (drag === null) return;
+    drag = null;
+    track.classList.remove("held");
+    var end = endX();
+    var x = parseFloat(knob.style.left) || 6;
+    var on = x >= end - 8;
+    room.value = on ? "1" : "0";
+    at(on ? end : 6);
+    arm();
+  }
+  track.addEventListener("pointerup", release);
+  track.addEventListener("pointercancel", release);
+  room.addEventListener("input", function () { at(room.value === "1" ? endX() : 6); arm(); });
+  toggle.addEventListener("change", function () {
+    room.value = toggle.checked ? "1" : "0";
+    arm();
+  });
+  document.querySelector("form").addEventListener("submit", function (e) {
+    write();
+    if (room.value !== "1") e.preventDefault();
+  });
+  arm();
+})();
+</script>
 </body>
 </html>
 """)

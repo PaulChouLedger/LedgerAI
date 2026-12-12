@@ -1305,11 +1305,16 @@ def test_the_page_that_asks_for_the_code_needs_nothing_and_gives_nothing_away(se
     status, headers, body = request(server, "GET", "/pair", password=None)
     assert status == 200 and headers["Content-Type"].startswith("text/html")
     assert b'<form method="post" action="/pair">' in body and b'name="code"' in body
-    assert b"<script" not in body, "a form: it works without the page's script"
+    # The script writes the six boxes into that one field and arms Connect. It asks for nothing.
+    script = body[body.index(b"<script>"):body.index(b"</script>")]
+    assert body.count(b"<script>") == 1 and b"fetch" not in script and b"XMLHttpRequest" not in script
     assert shown["code"].encode() not in body and shown["key"].encode() not in body and PASSWORD.encode() not in body
     assert b"__" not in body
     assert body.index(b'name="code"') < body.index(b"Room is secure") < body.index(b'name="room"')
     assert b'type="range"' in body and b'min="0"' in body and b'max="1"' in body and b'value="0"' in body
+    assert body.count(b'class="box"') == 6 and b"<button disabled>Connect</button>" in body
+    assert b".digits { display: none;" in body and b".digits.on { display: flex; }" in body
+    assert b"(pointer: fine)" in body and b'class="switch"' in body
 
 
 def test_the_code_is_taken_only_after_room_is_secure_has_been_slid_to_the_right(server):

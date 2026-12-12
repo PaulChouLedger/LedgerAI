@@ -702,6 +702,16 @@ def take(steps):
         result["as the tap ends"] = [words("standing"), face.findChild(QObject, "wifi").findChild(QObject, "detail").property("text")]
     elif what == "type":
         type_it(about[0])
+    elif what == "slide the room":               # the knob, from the left of the track to the right
+        knob = the("knob")
+        track = knob.parentItem()
+        start = knob.mapToScene(QPointF(knob.width() / 2, knob.height() / 2)).toPoint()
+        end = track.mapToScene(QPointF(track.width() - 8, track.height() / 2)).toPoint()
+        QTest.mousePress(shown.view, Qt.LeftButton, Qt.NoModifier, start)
+        for moved in range(1, 11):
+            QTest.mouseMove(shown.view, start + QPoint((end.x() - start.x()) * moved // 10,
+                                                       (end.y() - start.y()) * moved // 10), 16)
+        QTest.mouseRelease(shown.view, Qt.LeftButton, Qt.NoModifier, end, 16)
     elif what == "move the list":                # a finger put on it, moved up, and lifted
         middle = the("list").mapToScene(QPointF(360, 190)).toPoint()
         QTest.mousePress(shown.view, Qt.LeftButton, Qt.NoModifier, middle)
@@ -717,6 +727,7 @@ def take(steps):
             "files": face.property("files"), "way": face.property("way"), "where": words("where"), "code": words("code"),
             "connected": words("connected"), "puck": face.property("puck"),
             "which_network": words("which network"), "no_network": words("no network"), "none": words("none"),
+            "room": words("room"),
             "qr": [the("qr").property("modules"), the("qr").property("module")] if named("qr") else None,
             "the_code_is_the_apps": words("code") == (pairing.shown()["code"][:3] + " " + pairing.shown()["code"][3:]),
             "paired": pairing.shown()["paired"],
@@ -740,7 +751,7 @@ def take(steps):
             "keys": sorted(key[4:] for key in named("key ") if len(key) == 5),
             "reach": [reach("key ", 16), reach("field", 36), reach("networks", 60), reach("back", 52), reach("forget", 32), reach("documents", 60),
                       reach("qr", 28), reach("connect", 52), reach("which network", 0), reach("warning", 0),
-                      reach("title", 0), reach("where", 0), reach("code", 0), reach("phone", 0)],
+                      reach("title", 0), reach("where", 0), reach("code", 0), reach("phone", 0), reach("room", 0)],
             "capital": the("keys").property("capital") if face.property("choosing") else None,
             "moved": face.findChild(QObject, "list").property("contentY"),
             "removing": face.property("removing"), "its_name": words("its name"), "what_became_of_it": words("what became of it"),
@@ -821,14 +832,16 @@ def wifi(tmp_path_factory):
                                            {"name": "jury_summons.pdf"}]],
         ["tap", "files"], ["the files"],
         ["tap", "phone"], ["by phone"],
+        ["slide the room"], ["the code, by phone"],
         ["tap", "back"], ["tap", "computer"], ["by computer"],
+        ["tap", "secure"], ["the computer's code"],
         ["tap", "back"],
         ["a phone scans the code"], ["wait", 2500], ["a phone was let in"],
         ["the files are", "192.168.1.20", [{"name": "car_insurance.pdf", "passages": 7},
                                            {"name": "holiday_photos.pdf", "error": "there is no text in it"},
                                            {"name": "jury_summons.pdf", "passages": 5}, {"name": "notes.txt"}]],
         ["wait", 2500], ["the files, later"],
-        ["tap", "connect"], ["tap", "phone"], ["another to be let in"],
+        ["tap", "connect"], ["tap", "phone"], ["slide the room"], ["another to be let in"],
         ["tap", "back"], ["tap", "list"], ["the documents instead"],
         ["tap", "forget"], ["every one forgotten"],
         # A document is shown alone at a tap, and removed by the control that is then there.
@@ -1064,14 +1077,20 @@ def test_the_files_control_opens_the_files_page_on_what_a_phone_or_a_computer_is
     assert files["on_the_page"] == ["list", "back", "phone", "computer"] and files["documents"] == []
     assert files["qr"] is None and files["code"] is None, "the question shows neither yet"
     phone = wifi["by phone"]
-    assert phone["way"] == "phone"
-    assert phone["qr"] == [33, 8], "the QR code of an address: 33 modules a side, eight of the face's pixels each, with four of margin"
-    assert phone["the_code_is_the_apps"] and re.fullmatch(r"\d{3} \d{3}", phone["code"]), "and the digits, under it"
+    assert phone["way"] == "phone" and phone["qr"] is None and phone["code"] is None
+    assert phone["room"] == "Room is secure", "the slide, and nothing of the code, until it is at the right"
+    shown = wifi["the code, by phone"]
+    assert shown["qr"] == [33, 8], "the QR code of an address: 33 modules a side, eight of the face's pixels each, with four of margin"
+    assert shown["the_code_is_the_apps"] and re.fullmatch(r"\d{3} \d{3}", shown["code"]), "and the digits, under it"
+    assert shown["room"] is None, "the slide has done its work"
     computer = wifi["by computer"]
     assert computer["way"] == "computer" and computer["where"] == "192.168.1.20:8080"
+    assert computer["code"] is None and computer["room"] == "Room is secure"
     assert computer["which_network"] == "On this device's network", "the Wi-Fi was forgotten: it is on the cable alone"
-    assert computer["the_code_is_the_apps"]
-    assert max(files["reach"][3], phone["reach"][6], *computer["reach"][8:]) < 448, "inside the ring"
+    typed = wifi["the computer's code"]
+    assert typed["the_code_is_the_apps"] and re.fullmatch(r"\d{3} \d{3}", typed["code"])
+    assert max(files["reach"][3], phone["reach"][6], phone["reach"][14], *computer["reach"][8:]) < 448, "inside the ring"
+    assert phone["reach"][14] > 0, "the slide is on the page"
     assert files["reach"][10] > 300, "the question is up, where the circle is narrower"
 
 
