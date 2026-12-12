@@ -342,6 +342,35 @@ def test_a_join_nmcli_calls_done_is_not_one_until_the_wifi_is_on_the_network(app
     assert "Joined" not in log
 
 
+DELETE = "connection delete id Alder Home"
+CONNECT = "--wait 30 device wifi connect Alder Home password plum-tree-42"
+
+
+@pytest.mark.parametrize("nmcli", [{"gives_up": GAVE_UP}, {"refuses": GAVE_UP}, {"refuses": "Error: Timeout 30 sec expired."}])
+def test_a_password_that_was_refused_is_not_kept(app, nmcli):
+    """nmcli leaves the profile it made for a join that failed, with the password that was refused: on the
+    Orin Nano one was left for a neighbour's network (11 December). It is deleted once the user is told."""
+    app.nmcli(**nmcli).starts().joins("Alder Home", "plum-tree-42")
+    assert until(lambda: any(event == "wifi.networks" for event, _ in app.said))
+    asked = app.nmcli_was_asked()
+    assert [line for line in asked if "delete" in line or "connect" in line] == [DELETE, CONNECT, DELETE]
+    assert asked.index(RADIO) > len(asked) - 1 - asked[::-1].index(DELETE), "it looks at the networks after that"
+    assert app.said[0][0] == "wifi.refused"
+
+
+def test_a_profile_is_kept_when_nmcli_calls_the_join_done_though_the_wifi_is_not_on_the_network(app):
+    """If that is NetworkManager being slow to list it as joined, the profile is a good one."""
+    app.nmcli(once_joined=HEARD).starts().joins("Alder Home", "plum-tree-42")
+    assert until(lambda: any(event == "wifi.networks" for event, _ in app.said))
+    assert app.nmcli_was_asked().count(DELETE) == 1, "only what was kept before the join is forgotten"
+
+
+def test_nothing_is_deleted_for_a_network_without_a_password_that_is_not_joined(app):
+    app.nmcli(refuses="Error: Connection activation failed: (5) IP configuration could not be reserved.").starts().joins("AlderGuest")
+    assert until(lambda: any(event == "wifi.networks" for event, _ in app.said))
+    assert not any("delete" in asked for asked in app.nmcli_was_asked())
+
+
 def test_the_password_is_never_in_the_log(app):
     app.nmcli(refuses="Error: the secret 'plum-tree-42' was refused: Secrets were required").starts()
     app.joins("Alder Home", "plum-tree-42")

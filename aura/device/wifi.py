@@ -46,6 +46,16 @@ Connection activation failed: (7) Secrets were required, but not
 provided.") and ends as if all were well. So after nmcli, NetworkManager
 is asked whether the Wi-Fi is on the network, and only then is it joined.
 
+**A password that was refused is not kept.** nmcli makes a profile for the
+network before it joins, and leaves it when the join fails: the refused
+password, to be tried again by NetworkManager whenever it hears the
+network. On 11 December one was left on the Orin Nano for a neighbour's
+network. So when nmcli says a join with a password failed, the profile of
+that name is deleted; it is this join's, since the one before was forgotten
+first. Not when nmcli says the join was done and the Wi-Fi is not on the
+network: if that is NetworkManager being slow to say so, the profile is a
+good one.
+
 The password is given to nmcli on its command line, where the board's
 other programs can see it while nmcli runs. It is never printed here.
 
@@ -209,6 +219,8 @@ class Wifi:
             why = why_not(wrote)
             print(f"[wifi] Could not join {name}: " + (wrote.replace(password, "(the password)") if password else wrote))
             bus.emit("wifi.refused", name=name, why=why)
+            if password and wrote.startswith("Error"):
+                self._run("connection", "delete", "id", name, within_s=LIST_S)   # what nmcli kept of the join
         self._look()
 
     def _is_on(self, name: str) -> bool:
