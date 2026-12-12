@@ -4,10 +4,10 @@ import QtQuick
 
 Text {
     id: type
-    property real size: 32
-    property int weight: 400           // 100 thin to 900 black
+    property real size: Look.body
+    property int weight: Look.plain    // 100 thin to 900 black
     FontLoader { id: inter; source: Qt.resolvedUrl("fonts/InterVariable.ttf") }
-    color: "white"
+    color: Look.ink
     font.family: inter.name
     font.pixelSize: size
     font.weight: weight

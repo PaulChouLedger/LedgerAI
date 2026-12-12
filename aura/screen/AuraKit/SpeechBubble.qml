@@ -15,19 +15,20 @@ GlassSurface {
     property bool pale: false                // pale glass with dark type, for what the user said
     property bool keepsTheEnd: true          // which words are shown when not all fit
     property real t: 0                       // seconds, for the dots
-    property real size: 44                   // the type's size when the words fit
+    property real size: Look.title           // the type's size when the words fit
     property real smallest: 30               // the least it shrinks to before words are left out
     property real widest: 716                // the most the bubble grows to, its padding included
     property real tallest: 250
     readonly property real padding: 48       // left and right of the words
     readonly property real paddingAbove: 28  // above and below them
     readonly property bool waiting: words === ""
-    readonly property color ink: pale ? "#101326" : "white"
+    readonly property real least: 112        // as high as one line of words makes it
+    readonly property color ink: pale ? Look.dark : Look.ink
     dark: !pale
     backdropColor: "black"
-    radius: 56
+    radius: least / 2                        // round at its ends when it is one line; the face's limits for it count on that
     width: waiting ? 220 : Math.ceil(type.contentWidth) + 2 * padding
-    height: waiting ? 2 * radius : Math.max(2 * radius, Math.ceil(type.contentHeight) + 2 * paddingAbove)
+    height: waiting ? least : Math.max(least, Math.ceil(type.contentHeight) + 2 * paddingAbove)
     Row {
         visible: bubble.waiting
         anchors.centerIn: parent; spacing: 18
@@ -48,7 +49,7 @@ GlassSurface {
         width: bubble.widest - 2 * bubble.padding; height: bubble.tallest - 2 * bubble.paddingAbove
         onWidthChanged: if (bubble.ready) bubble.fit()      // the room has changed, and with it what fits
         onHeightChanged: if (bubble.ready) bubble.fit()
-        size: bubble.size; weight: bubble.pale ? 600 : 500
+        size: bubble.size; weight: Look.strong
         color: bubble.ink
         wrapMode: Text.Wrap; elide: Text.ElideRight
         fontSizeMode: Text.Fit; minimumPixelSize: bubble.smallest

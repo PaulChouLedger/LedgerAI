@@ -17,21 +17,22 @@ GlassSurface {
     property bool opens: false               // it opens a page
     property string detail: ""               // how things stand on that page, in a word or two
     property bool lit: false                 // light glass with dark ink: the thing to do next
-    readonly property color ink: lit ? "#101326" : "white"
+    readonly property color ink: lit ? Look.dark : Look.ink
     signal tapped()
-    width: 720; height: 120; radius: height / 2
+    width: 720; height: 120; radius: Math.min(Look.large, height / 2)
     dark: !lit
+    tint: lit ? Look.lit : null
     backdropColor: "black"
     Item {
         anchors.fill: parent
         opacity: touch.pressed ? 0.5 : 1     // what is on the glass dims while it is held
-        Icon { x: 40; anchors.verticalCenter: parent.verticalCenter; name: row.icon; size: 52; color: row.ink }
-        Type { id: words; x: 124; anchors.verticalCenter: parent.verticalCenter; text: row.label; size: 40; weight: 500; color: row.ink }
+        Icon { x: 40; anchors.verticalCenter: parent.verticalCenter; name: row.icon; size: Look.icon; color: row.ink }
+        Type { id: words; x: 112; anchors.verticalCenter: parent.verticalCenter; text: row.label; size: Look.body; weight: Look.strong; color: row.ink }
         Icon {
             id: arrow
             visible: row.opens
-            anchors.right: parent.right; anchors.rightMargin: 32; anchors.verticalCenter: parent.verticalCenter
-            name: "chevron-right"; size: 44; color: Qt.rgba(1, 1, 1, 0.5)
+            anchors.right: parent.right; anchors.rightMargin: 36; anchors.verticalCenter: parent.verticalCenter
+            name: "chevron-right"; size: 32; color: Look.faint
         }
         // As much of it as there is room for between the words and the arrow.
         Type {
@@ -39,7 +40,7 @@ GlassSurface {
             anchors.left: words.right; anchors.leftMargin: 32
             anchors.right: arrow.left; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
             horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
-            text: row.detail; size: 32; color: Qt.rgba(1, 1, 1, 0.6); textFormat: Text.PlainText
+            text: row.detail; size: Look.note; color: Look.dim; textFormat: Text.PlainText
         }
     }
     TapHandler {

@@ -21,9 +21,9 @@ Item {
     signal backTapped()
 
     Type {
-        anchors.horizontalCenter: parent.horizontalCenter; y: 180
+        anchors.horizontalCenter: parent.horizontalCenter; y: 184
         visible: page.update === ""
-        text: "Settings"; size: 48; weight: 600
+        text: "Settings"; size: Look.title; weight: Look.strong
     }
     GlassRow {
         objectName: "update"
@@ -59,8 +59,8 @@ Item {
     }
     GlassButton {
         objectName: "back"
-        anchors.horizontalCenter: parent.horizontalCenter; y: 820
-        backdrop: page.backdrop; icon: "chevron-left"; size: 120
+        anchors.horizontalCenter: parent.horizontalCenter; y: 828
+        backdrop: page.backdrop; icon: "chevron-left"; size: Look.control
         onTapped: page.backTapped()
     }
 }

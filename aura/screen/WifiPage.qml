@@ -32,7 +32,8 @@ Item {
     signal backTapped()
     signal touched()                         // the list was moved or a key typed: the page is in use
     readonly property bool typing: choosing !== ""
-    readonly property color warm: "#ffb4a8"  // what went wrong is said in this
+    // Why a network was not joined, as a line of the page: the device says it as a sentence, with its full stop.
+    readonly property string why: refused.replace(/\.$/, "")
     // A password typed for one network is not kept for the next; one that was refused stays, to be put right.
     onChoosingChanged: { keys.text = ""; keys.signs = false; keys.capital = false }
     // The list begins at its top each time the page is opened. While it is shown its rows are changed one by
@@ -56,7 +57,7 @@ Item {
         visible: !page.typing && page.about === ""
         Row {
             anchors.horizontalCenter: parent.horizontalCenter; y: 190; spacing: 28
-            Type { anchors.verticalCenter: parent.verticalCenter; text: "Wi-Fi"; size: 48; weight: 600 }
+            Type { anchors.verticalCenter: parent.verticalCenter; text: "Wi-Fi"; size: Look.title; weight: Look.strong }
             Toggle {
                 objectName: "switch"
                 anchors.verticalCenter: parent.verticalCenter
@@ -71,23 +72,23 @@ Item {
             width: Math.min(implicitWidth, 600); elide: Text.ElideRight
             text: !page.radio ? "Wi-Fi is off"
                 : page.joining !== "" ? "Joining " + page.joining
-                : page.refused !== "" ? page.refused
+                : page.refused !== "" ? page.why
                 : page.network !== "" ? (page.address !== "" ? "Connected  ·  " + page.address : "Connected")
                 : page.looking ? "Looking for networks"
                 : page.networks.length ? "Not connected" : "No networks found"
-            size: 30; color: page.radio && page.refused !== "" && page.joining === "" ? page.warm : Qt.rgba(1, 1, 1, 0.6)
+            size: Look.note; color: page.radio && page.refused !== "" && page.joining === "" ? Look.warm : Look.dim
             textFormat: Text.PlainText       // a network's name is what its owner made it: shown as it is, not as markup
         }
         GlassSurface {
             objectName: "networks"
             visible: page.radio
             anchors.horizontalCenter: parent.horizontalCenter; y: 320
-            width: 720; height: 410; radius: 60
+            width: 720; height: 410; radius: Look.large
             backdrop: page.backdrop; dark: true; backdropColor: "black"
             ListView {
                 id: list
                 objectName: "list"
-                anchors.fill: parent; anchors.topMargin: 13; anchors.bottomMargin: 13
+                anchors.fill: parent; anchors.topMargin: 12; anchors.bottomMargin: 12
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 model: rows
@@ -104,23 +105,23 @@ Item {
                     opacity: touch.pressed || (page.joining !== "" && page.joining !== name) ? 0.5 : 1
                     Icon {
                         x: 40; anchors.verticalCenter: parent.verticalCenter
-                        name: row.bars >= 3 ? "wifi" : row.bars === 2 ? "wifi-high" : "wifi-low"; size: 44
+                        name: row.bars >= 3 ? "wifi" : row.bars === 2 ? "wifi-high" : "wifi-low"; size: Look.icon
                     }
                     Type {
                         x: 112; anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - x - 112; elide: Text.ElideRight
-                        text: row.name; size: 36; weight: row.joined ? 600 : 500; textFormat: Text.PlainText
+                        text: row.name; size: Look.body; weight: Look.strong; textFormat: Text.PlainText
                     }
                     Icon {
                         objectName: "mark"
                         visible: row.joined || row.locked
                         anchors.right: parent.right; anchors.rightMargin: 44; anchors.verticalCenter: parent.verticalCenter
-                        name: row.joined ? "check" : "lock"; size: row.joined ? 40 : 32
-                        color: row.joined ? "white" : Qt.rgba(1, 1, 1, 0.5)
+                        name: row.joined ? "check" : "lock"; size: 32
+                        color: row.joined ? Look.ink : Look.faint
                     }
                     Rectangle {
                         visible: row.index > 0
-                        x: 112; width: parent.width - x - 44; height: 1; color: Qt.rgba(1, 1, 1, 0.1)
+                        x: 112; width: parent.width - x - 44; height: 1; color: Look.line
                     }
                     TapHandler {
                         id: touch
@@ -139,13 +140,13 @@ Item {
         Type {
             anchors.horizontalCenter: parent.horizontalCenter; y: 196
             width: Math.min(implicitWidth, 560); elide: Text.ElideRight
-            text: page.about; size: 48; weight: 600; textFormat: Text.PlainText
+            text: page.about; size: Look.title; weight: Look.strong; textFormat: Text.PlainText
         }
         Type {
             objectName: "its address"
             anchors.horizontalCenter: parent.horizontalCenter; y: 264
             text: page.address !== "" ? "Connected  ·  " + page.address : "Connected"
-            size: 30; color: Qt.rgba(1, 1, 1, 0.6)
+            size: Look.note; color: Look.dim
         }
         GlassRow {
             objectName: "forget"
@@ -156,8 +157,8 @@ Item {
         Type {
             anchors.horizontalCenter: parent.horizontalCenter; y: 552
             width: 620; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
-            text: "The device leaves it, and its password is not kept."
-            size: 28; color: Qt.rgba(1, 1, 1, 0.5)
+            text: "The device leaves it, and its password is not kept"
+            size: Look.note; color: Look.dim
         }
     }
 
@@ -166,21 +167,21 @@ Item {
         anchors.fill: parent
         visible: page.typing
         Type {
-            anchors.horizontalCenter: parent.horizontalCenter; y: 146
+            anchors.horizontalCenter: parent.horizontalCenter; y: 140
             width: Math.min(implicitWidth, 400); elide: Text.ElideRight
-            text: page.choosing; size: 38; weight: 600; textFormat: Text.PlainText
+            text: page.choosing; size: Look.title; weight: Look.strong; textFormat: Text.PlainText
         }
         Type {
             objectName: "asked"
             anchors.horizontalCenter: parent.horizontalCenter; y: 200
-            text: page.joining !== "" ? "Joining" : page.refused !== "" ? page.refused : "Password"
-            size: 26; color: page.refused !== "" && page.joining === "" ? page.warm : Qt.rgba(1, 1, 1, 0.6)
+            text: page.joining !== "" ? "Joining" : page.refused !== "" ? page.why : "Password"
+            size: Look.note; color: page.refused !== "" && page.joining === "" ? Look.warm : Look.dim
         }
         Rectangle {
             objectName: "field"
             anchors.horizontalCenter: parent.horizontalCenter; y: 244
-            width: 560; height: 72; radius: 36
-            color: Qt.rgba(1, 1, 1, 0.1); border.width: 2; border.color: Qt.rgba(1, 1, 1, 0.28)
+            width: 560; height: 72; radius: Look.medium
+            color: Look.field; border.width: 2; border.color: Look.edge
             // Of a password too long for the field, its end: what is being typed.
             Item {
                 anchors.fill: parent; anchors.leftMargin: 32; anchors.rightMargin: 32
@@ -189,8 +190,8 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     x: Math.min((parent.width - width) / 2, parent.width - width)
                     spacing: 4
-                    Type { objectName: "password"; text: keys.text; size: 34; weight: 500; textFormat: Text.PlainText }
-                    Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 3; height: 40; radius: 1.5; color: Qt.rgba(1, 1, 1, 0.8) }
+                    Type { objectName: "password"; text: keys.text; size: Look.body; weight: Look.strong; textFormat: Text.PlainText }
+                    Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 3; height: 40; radius: 1.5; color: Look.ink }
                 }
             }
         }
@@ -209,8 +210,8 @@ Item {
 
     GlassButton {
         objectName: "back"
-        anchors.horizontalCenter: parent.horizontalCenter; y: page.typing ? 764 : 770
-        backdrop: page.backdrop; icon: "chevron-left"; size: page.typing ? 104 : 120
+        anchors.horizontalCenter: parent.horizontalCenter; y: 768
+        backdrop: page.backdrop; icon: "chevron-left"; size: Look.control
         onTapped: page.backTapped()
     }
 }

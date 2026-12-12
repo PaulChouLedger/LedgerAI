@@ -28,8 +28,6 @@ Item {
     signal documentsTapped()                 // where the QR code is: list the documents
     signal forgetTapped()                    // forget every phone and computer that was let in
     signal touched()                         // the list was moved: the page is in use
-    readonly property color warm: "#ffb4a8"  // what went wrong is said in this
-    readonly property color dim: Qt.rgba(1, 1, 1, 0.6)
     readonly property bool connecting: view === "connect"
     // The list begins at its top each time the page is opened, and stays where the finger left it while its
     // rows change (WifiPage.qml does the same, and says why).
@@ -66,7 +64,7 @@ Item {
     Type {
         objectName: "title"
         anchors.horizontalCenter: parent.horizontalCenter; y: 132
-        text: page.connecting ? "Send documents" : "Files"; size: 44; weight: 500
+        text: page.connecting ? "Send documents" : "Files"; size: Look.title; weight: Look.strong
     }
 
     // --- What a phone or a computer is let in with: the QR code for a phone on the left, and on the right
@@ -82,14 +80,14 @@ Item {
             objectName: "no network"
             visible: page.where === ""
             anchors.centerIn: parent
-            text: "Join a network to send documents"; size: 34; weight: 500; color: page.dim
+            text: "Join a network to send documents"; size: Look.body; color: Look.dim
         }
         // Dark on white with a white margin, and not on glass: a camera needs the contrast.
         Rectangle {
             id: square
             objectName: "qr"
             visible: ways.scanned
-            x: 174; y: 272; width: 369; height: 369; radius: 28
+            x: 174; y: 272; width: 369; height: 369; radius: Look.medium
             color: "white"
             readonly property int modules: page.qr.length
             // Whole pixels to a module, and four modules of margin at the least.
@@ -120,7 +118,7 @@ Item {
             objectName: "phone"
             visible: square.visible
             anchors.horizontalCenter: square.horizontalCenter; y: 657
-            text: "Scan with a phone"; size: 28; color: page.dim
+            text: "Scan with a phone"; size: Look.note; color: Look.dim
         }
         // Beside the code; in the middle when the code has been used and this is all there is.
         Column {
@@ -130,20 +128,20 @@ Item {
             x: alone ? 370 : 567; y: 346; width: 340; spacing: 8
             Type {
                 width: parent.width; horizontalAlignment: computer.alone ? Text.AlignHCenter : Text.AlignLeft
-                text: computer.alone ? "On a computer, open" : "Or on a computer, open"; size: 28; color: page.dim
+                text: computer.alone ? "On a computer, open" : "Or on a computer, open"; size: Look.note; color: Look.dim
             }
             // The address in full: a long one is set smaller, not cut.
             Type {
                 objectName: "where"
                 width: parent.width; height: 44; horizontalAlignment: computer.alone ? Text.AlignHCenter : Text.AlignLeft
                 verticalAlignment: Text.AlignVCenter
-                text: page.where; size: 34; weight: 500; textFormat: Text.PlainText
+                text: page.where; size: Look.body; weight: Look.strong; textFormat: Text.PlainText
                 fontSizeMode: Text.HorizontalFit; minimumPixelSize: 24
             }
             Item { width: 1; height: 8 }
             Type {
                 width: parent.width; horizontalAlignment: computer.alone ? Text.AlignHCenter : Text.AlignLeft
-                text: "and type"; size: 28; color: page.dim
+                text: "and type"; size: Look.note; color: Look.dim
             }
             // The six digits, each in a place of its own, as they are read out and typed: three and three.
             Row {
@@ -159,12 +157,12 @@ Item {
                         width: gap ? 10 : 50; height: 72
                         Rectangle {
                             visible: !parent.gap
-                            anchors.fill: parent; radius: 14
-                            color: Qt.rgba(1, 1, 1, 0.1); border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.16)
+                            anchors.fill: parent; radius: Look.small
+                            color: Look.field; border.width: 1; border.color: Look.rim
                         }
                         Type {
                             anchors.centerIn: parent
-                            text: parent.modelData; size: 44; weight: 500; font.features: ({ "tnum": 1 })
+                            text: parent.modelData; size: Look.title; weight: Look.strong; font.features: ({ "tnum": 1 })
                         }
                     }
                 }
@@ -177,18 +175,18 @@ Item {
             width: Math.min(implicitWidth, 740); elide: Text.ElideRight
             text: page.network !== "" ? "Phone or computer must be on the Wi-Fi  " + page.network
                                       : "Phone or computer must be on this device's network"
-            size: 28; color: page.dim; textFormat: Text.PlainText
+            size: Look.note; color: Look.dim; textFormat: Text.PlainText
         }
         Type {
             objectName: "warning"
             visible: page.where !== ""
             anchors.horizontalCenter: parent.horizontalCenter; y: 762
-            text: "The browser warns the first time. Choose to go on"; size: 28; color: page.dim
+            text: "The browser warns the first time. Choose to go on"; size: Look.note; color: Look.dim
         }
         GlassButton {
             objectName: "list"
-            x: 556; y: 842
-            backdrop: page.backdrop; icon: "file-text"; size: 104
+            x: 556; y: 844
+            backdrop: page.backdrop; icon: "file-text"; size: Look.control
             onTapped: page.documentsTapped()
         }
     }
@@ -205,23 +203,23 @@ Item {
                 : page.paired === 0 ? "No phone or computer is connected"
                 : page.paired === 1 ? "1 phone or computer can send documents"
                 : page.paired + " phones and computers can send documents"
-            size: 32; weight: 500; color: page.connected !== "" ? "white" : page.dim
+            size: Look.note; color: page.connected !== "" ? Look.ink : Look.dim
         }
         GlassSurface {
             objectName: "documents"
             x: 180; y: 268
-            width: 720; height: 430; radius: 60
+            width: 720; height: 430; radius: Look.large
             backdrop: page.backdrop; dark: true; backdropColor: "black"
             Type {
                 objectName: "none"
                 visible: page.documents.length === 0
                 anchors.centerIn: parent
-                text: "No documents yet"; size: 32; color: Qt.rgba(1, 1, 1, 0.5)
+                text: "No documents yet"; size: Look.body; color: Look.dim
             }
             ListView {
                 id: list
                 objectName: "list"
-                anchors.fill: parent; anchors.topMargin: 13; anchors.bottomMargin: 13
+                anchors.fill: parent; anchors.topMargin: 12; anchors.bottomMargin: 12
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 model: rows
@@ -237,26 +235,26 @@ Item {
                     Icon {
                         objectName: "mark"
                         x: 40; anchors.verticalCenter: parent.verticalCenter
-                        name: row.state === "refused" ? "file-x" : "file-text"; size: 44
-                        color: row.state === "refused" ? page.warm : "white"
+                        name: row.state === "refused" ? "file-x" : "file-text"; size: Look.icon
+                        color: row.state === "refused" ? Look.warm : Look.ink
                         opacity: row.state === "reading" ? 0.5 : 1
                     }
                     // A document's name is what its owner called it: shown as it is, not as markup.
                     Type {
-                        x: 112; y: 16
+                        x: 112; y: 14
                         width: parent.width - x - 44; elide: Text.ElideMiddle
-                        text: row.name; size: 34; weight: 500; textFormat: Text.PlainText
+                        text: row.name; size: Look.body; weight: Look.strong; textFormat: Text.PlainText
                     }
                     Type {
                         objectName: "says"
-                        x: 112; y: 60
+                        x: 112; y: 56
                         width: parent.width - x - 44; elide: Text.ElideRight
-                        text: row.says; size: 26; textFormat: Text.PlainText
-                        color: row.state === "refused" ? page.warm : Qt.rgba(1, 1, 1, 0.6)
+                        text: row.says; size: Look.note; textFormat: Text.PlainText
+                        color: row.state === "refused" ? Look.warm : Look.dim
                     }
                     Rectangle {
                         visible: row.index > 0
-                        x: 112; width: parent.width - x - 44; height: 1; color: Qt.rgba(1, 1, 1, 0.1)
+                        x: 112; width: parent.width - x - 44; height: 1; color: Look.line
                     }
                 }
             }
@@ -268,12 +266,12 @@ Item {
             objectName: "forget"
             visible: page.paired > 0
             x: 270; y: 716
-            width: 540; height: 64; radius: 32
+            width: 540; height: 64; radius: Look.medium
             backdrop: page.backdrop; dark: true; backdropColor: "black"
             Type {
                 anchors.centerIn: parent
                 opacity: forgetting.pressed ? 0.5 : 1
-                text: "Forget every phone and computer"; size: 28; weight: 500
+                text: "Forget every phone and computer"; size: Look.note; weight: Look.strong
             }
             TapHandler {
                 id: forgetting
@@ -283,15 +281,15 @@ Item {
         }
         GlassButton {
             objectName: "connect"
-            x: 556; y: 842
-            backdrop: page.backdrop; icon: "upload"; size: 104
+            x: 556; y: 844
+            backdrop: page.backdrop; icon: "upload"; size: Look.control
             onTapped: page.connectTapped()
         }
     }
     GlassButton {
         objectName: "back"
-        x: 420; y: 842
-        backdrop: page.backdrop; icon: "chevron-left"; size: 104
+        x: 420; y: 844
+        backdrop: page.backdrop; icon: "chevron-left"; size: Look.control
         onTapped: page.backTapped()
     }
 }

@@ -6,6 +6,10 @@
 // over, it is dark. The settings control opens the settings in place of the clock and the conversation, and
 // they open the Wi-Fi page; the ring stays, and goes on saying what she is doing.
 //
+// The dial is dark and the ring is the one thing on it with colour. Colour comes into the dial itself only
+// in a conversation: behind a page it stays dark, so what a page says is read on black. What the pages and
+// the face have in common (sizes of type, tones, how round a thing is) is AuraKit's Look.
+//
 // It draws what it is told and decides nothing: screen/face.py works out `mode`, `heard` and `answer` from
 // what the app does, and screen/screen.py sets them here and hears the taps. So it can be drawn in any state
 // without the app:  tools/ui/look.py aura/screen/Face.qml --picture x.png --set mode=thinking --set "heard=..."
@@ -129,7 +133,7 @@ Item {
     // How much of the ring is drawn: as much as she has come while she starts, as much as there is time left
     // while she shuts down, and all of it otherwise.
     property real drawnRound: booting || leaving ? progress : 1
-    // 0 at rest, 1 in a conversation: where the clock is, and how much colour is behind it.
+    // 0 at rest, 1 in a conversation: where the clock is, and how much colour is in the dial.
     property real wake: userShown || auraShown ? 1 : 0
     // How much of each the ring shows.
     property real hearing: mode === "listening" ? 1 : 0
@@ -140,11 +144,12 @@ Item {
     Behavior on starting { enabled: face.moving; NumberAnimation { duration: 900; easing.type: Easing.InOutCubic } }
     Behavior on going { enabled: face.moving; NumberAnimation { duration: 400; easing.type: Easing.InOutCubic } }
     Behavior on darkness { enabled: face.moving; NumberAnimation { duration: 1200; easing.type: Easing.InOutCubic } }
-    Behavior on paging { enabled: face.moving; NumberAnimation { duration: 300; easing.type: Easing.InOutCubic } }
+    // A page and the conversation come in the same way: quickly, and slowly to rest (Look.settles).
+    Behavior on paging { enabled: face.moving; NumberAnimation { duration: 300; easing.type: Easing.BezierSpline; easing.bezierCurve: Look.settles } }
     // At a quarter of the ring a second: it follows her smoothly, and catches up in a second with what came early.
     // While she shuts down, a tenth of the ring a second: it goes as the seconds go.
     Behavior on drawnRound { enabled: face.moving; SmoothedAnimation { velocity: face.leaving ? 0.1 : 0.25 } }
-    Behavior on wake { enabled: face.moving; NumberAnimation { duration: 450; easing.type: Easing.OutCubic } }
+    Behavior on wake { enabled: face.moving; NumberAnimation { duration: 450; easing.type: Easing.BezierSpline; easing.bezierCurve: Look.settles } }
     Behavior on hearing { enabled: face.moving; NumberAnimation { duration: 300 } }
     Behavior on working { enabled: face.moving; NumberAnimation { duration: 300 } }
     Behavior on saying { enabled: face.moving; NumberAnimation { duration: 300 } }
@@ -160,7 +165,7 @@ Item {
         anchors.fill: parent
         ColourField {
             anchors.fill: parent; t: face.t; reach: 1.25
-            strength: (0.08 + 0.3 * Math.max(face.wake, face.paging)) * (1 - 0.7 * face.silenced) * (1 - 0.5 * face.starting * (1 - face.drawnRound))
+            strength: (0.08 + 0.3 * face.wake) * (1 - 0.7 * face.silenced) * (1 - 0.5 * face.starting * (1 - face.drawnRound))
             groundTop: "#04050b"; groundBottom: "#000000"
         }
         // Where the ring will be, while she starts, and where it was, while she shuts down.
@@ -201,7 +206,7 @@ Item {
         Type {
             objectName: "status"
             anchors.horizontalCenter: parent.horizontalCenter; y: 590
-            text: face.status; size: 32; weight: 500; color: Qt.rgba(1, 1, 1, 0.55)
+            text: face.status; size: Look.body; color: Look.dim
         }
     }
     // While she shuts down: the seconds that are left where the time was, and how to call it off.
@@ -221,11 +226,11 @@ Item {
         }
         Type {
             anchors.horizontalCenter: parent.horizontalCenter; y: 584
-            text: "Shutting down"; size: 40; weight: 500; color: Qt.rgba(1, 1, 1, 0.6)
+            text: "Shutting down"; size: Look.body; color: Look.dim
         }
         Type {
             anchors.horizontalCenter: parent.horizontalCenter; y: 800
-            text: "Tap to cancel"; size: 34; weight: 500; color: Qt.rgba(1, 1, 1, 0.85)
+            text: "Tap to cancel"; size: Look.body; weight: Look.strong
         }
     }
     // The time: large in the middle at rest, small at the top in a conversation.
@@ -238,7 +243,7 @@ Item {
         }
         Type {
             anchors.horizontalCenter: parent.horizontalCenter; y: 584 - 344 * face.wake
-            text: face.day; size: 40 - 10 * face.wake; weight: 500; color: Qt.rgba(1, 1, 1, 0.6)
+            text: face.day; size: Look.body - (Look.body - Look.note) * face.wake; color: Look.dim
         }
     }
 
@@ -281,17 +286,17 @@ Item {
         enabled: !face.booting && !face.leaving && !face.dark && !face.paged
         GlassButton {
             objectName: "files"; anchors.verticalCenter: parent.verticalCenter
-            backdrop: backdrop; icon: "folder-open"; size: 104
+            backdrop: backdrop; icon: "folder-open"; size: Look.control
             onTapped: face.filesTapped()
         }
         GlassButton {
             objectName: "mute"
-            backdrop: backdrop; icon: "mic-off"; label: face.muted ? "MUTED" : "MUTE"; size: 164; lit: face.muted
+            backdrop: backdrop; icon: "mic-off"; label: face.muted ? "Muted" : "Mute"; size: 164; lit: face.muted
             onTapped: face.muteTapped()
         }
         GlassButton {
             objectName: "settings"; anchors.verticalCenter: parent.verticalCenter
-            backdrop: backdrop; icon: "settings"; size: 104
+            backdrop: backdrop; icon: "settings"; size: Look.control
             onTapped: face.settingsTapped()
         }
     }

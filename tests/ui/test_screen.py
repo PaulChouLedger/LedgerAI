@@ -935,7 +935,8 @@ def test_a_password_that_is_not_accepted_is_said_and_stays_to_be_put_right(wifi)
     refused = wifi["refused"]
     assert refused["heard"] == [["wifi.join", "Alder Home", "plum-tre"]], "eight signs are enough to be tried"
     assert refused["nmcli"][:2] == ["connection delete id Alder Home", "--wait 30 device wifi connect Alder Home password plum-tre"]
-    assert (refused["refused"], refused["asked"]) == ("The password was not accepted.", "The password was not accepted.")
+    # The device says why as a sentence; the page shows it as a line, without the full stop.
+    assert (refused["refused"], refused["asked"]) == ("The password was not accepted.", "The password was not accepted")
     assert (refused["choosing"], refused["joining"], refused["typed"]) == ("Alder Home", "", "plum-tre")
     put_right = wifi["put right"]
     assert put_right["typed"] == "plum-tree-42" and put_right["refused"] == "The password was not accepted.", "until it is tried again"
@@ -1199,7 +1200,7 @@ def take(steps):
 QTimer.singleShot(0, lambda: step(json.loads(sys.argv[2])))
 app.exec()
 '''
-ASKS_FOR_THE_HANDLE = "Type your Telegram handle, so we can reply"
+ASKS_FOR_THE_HANDLE = "Type your Telegram handle, for the reply"
 
 
 @pytest.fixture(scope="module")
@@ -1242,7 +1243,7 @@ def test_the_report_page_says_that_it_wants_the_telegram_handle(report):
 
 def test_a_handle_telegram_would_not_give_is_said_until_it_is_typed_on(report):
     refused, typed_on = report["not a handle"], report["typed on"]
-    assert (refused["report"], refused["asked"], refused["name"]) == ("handle", "That is not a Telegram handle.", "1elena-m")
+    assert (refused["report"], refused["asked"], refused["name"]) == ("handle", "That is not a Telegram handle", "1elena-m")
     assert refused["heard"] == [], "nothing is asked of the app"
     assert (typed_on["asked"], typed_on["name"]) == (ASKS_FOR_THE_HANDLE, "1elena-")
 
@@ -1291,7 +1292,7 @@ def test_send_sends_the_words_with_the_handle_once_and_says_when_they_are_sent(r
     sending, sent = report["sending"], report["sent"]
     assert sending["heard"] == [["report.send", "She stopped halfway.", "Elena_Marsh"]]
     assert (sending["report"], sending["note"], sending["glass"]) == ("sending", "Sending", ["back"])
-    assert (sent["report"], sent["over"], sent["glass"]) == ("sent", "Sent. Thank you.", ["again", "back"])
+    assert (sent["report"], sent["over"], sent["glass"]) == ("sent", "Sent, thank you", ["again", "back"])
     assert sent["labels"] == {"again": "Report another"}
 
 
@@ -1312,7 +1313,7 @@ def test_the_keys_in_place_of_the_microphone_stop_the_listening_and_begin_with_a
 
 def test_what_was_not_heard_can_be_said_again_or_typed(report):
     missed = report["missed"]
-    assert (missed["report"], missed["said"], missed["note"]) == ("missed", "I didn't hear that.", "Say it again, or type it")
+    assert (missed["report"], missed["said"], missed["note"]) == ("missed", "I didn't hear that", "Say it again, or type it")
     assert missed["glass"] == ["again", "back", "type"] and missed["labels"] == {"again": "Again", "type": "Type"}
 
 

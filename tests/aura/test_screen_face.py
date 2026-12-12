@@ -1152,7 +1152,7 @@ def test_a_report_asks_for_a_handle_and_then_listens(told):
     told.opens("report")
     assert told.page == "report" and told.face.shows()["report"] == "handle"
     told.face.use_handle("no")
-    assert told.face.shows()["report"] == "handle" and told.face.shows()["words"] == "That is not a Telegram handle."
+    assert told.face.shows()["report"] == "handle" and told.face.shows()["words"] == "That is not a Telegram handle"
     told.wake_phrase()
     assert told.page == "report", "typing a handle is not cut off by the wake phrase"
     told.face.use_handle("@Elena_Marsh")

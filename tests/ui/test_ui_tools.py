@@ -59,7 +59,7 @@ def test_the_glass_asks_for_the_compiled_shaders_that_are_there():
 def test_every_component_a_module_lists_has_its_file(module):
     lines = (SCREEN / module / "qmldir").read_text().splitlines()
     assert lines[0] == f"module {module}"
-    files = [line.split()[2] for line in lines[1:] if line.strip()]
+    files = [line.split()[-1] for line in lines[1:] if line.strip()]      # "Type 1.0 Type.qml", "singleton Look 1.0 Look.qml"
     assert files
     for name in files:
         assert (SCREEN / module / name).is_file()
@@ -199,7 +199,7 @@ STATES = {
     # the state: the keys go on from the words there are when they come up.)
     "a report, the handle asked for": ({"page": "report", "report": "handle"}, {"back"}),
     "a report, the handle being typed": ({"page": "report", "report": "handle", "written": "Elena_Marsh"}, {"back"}),
-    "a report, a handle that was not taken": ({"page": "report", "report": "handle", "written": "1elena-m", "words": "That is not a Telegram handle."}, {"back"}),
+    "a report, a handle that was not taken": ({"page": "report", "report": "handle", "written": "1elena-m", "words": "That is not a Telegram handle"}, {"back"}),
     "a report, listening": ({"page": "report", "report": "listening", "handle": "Elena_Marsh"}, {"type", "back"}),
     "a report, listening with the microphone muted": ({"page": "report", "report": "listening", "muted": "true"}, {"type", "back"}),
     "a report, the words read back": ({"page": "report", "handle": "Elena_Marsh", "words": HEARD, "report": "ready"}, {"send", "again", "type", "back"}),
@@ -768,7 +768,7 @@ def test_the_report_page_asks_for_the_handle_and_shows_the_words_in_a_field_of_t
     asked = picture("asked", report="handle")
     assert 60 < differ(asked, picture("too short", report="handle", written="Elen")) < 600, "the field alone"
     assert 1200 < differ(asked, picture("typed", report="handle", written="Elena_Marsh")) < 4000, "the field, and the key that goes on is lit"
-    assert 300 < differ(asked, picture("refused", report="handle", words="That is not a Telegram handle.")) < 1500, "the line over the field"
+    assert 300 < differ(asked, picture("refused", report="handle", words="That is not a Telegram handle")) < 1500, "the line over the field"
     read_back = picture("read back", handle="Elena_Marsh", words=HEARD, report="ready")
     assert differ(read_back, asked) > 10000, "the keys are gone"
     assert 300 < differ(read_back, picture("other words", handle="Elena_Marsh", words="The screen went dark.", report="ready")) < 3000, "the field alone"
@@ -786,3 +786,125 @@ def test_an_icon_that_is_not_there_is_reported(tmp_path):
     result = look(screens / "Face.qml", "--picture", tmp_path / "face.png", tool=tool)
     assert result.returncode == 1
     assert "NOT RIGHT" in result.stdout and "settings.svg" in result.stdout
+
+
+# --- the look: a dark dial, the ring its one colour, and the pages of a piece -------
+
+PAGES = [SCREEN / name for name in ("SettingsPage.qml", "WifiPage.qml", "FilesPage.qml", "ReportPage.qml")]
+PIECES = [SCREEN / "AuraKit" / name for name in ("GlassButton.qml", "GlassRow.qml", "GlassSlider.qml", "Toggle.qml",
+                                                 "Keyboard.qml", "SpeechBubble.qml")]
+
+
+def the_looks(name: str) -> str:
+    """What AuraKit's Look gives a property."""
+    found = re.search(rf"readonly property \w+ {name}: (.+?)(?:\s+//.*)?$", (SCREEN / "AuraKit" / "Look.qml").read_text(), re.M)
+    assert found, f"Look.qml has no {name}"
+    return found.group(1)
+
+
+def test_what_is_written_is_of_three_sizes_and_two_weights():
+    """Said once, in AuraKit's Look: a page that set its own would part from the others, as they had (twelve
+    sizes, and titles at 600)."""
+    assert [the_looks(name) for name in ("title", "body", "note", "plain", "strong")] == ["44", "34", "28", "400", "500"]
+    for path in PAGES + PIECES:
+        source = path.read_text()
+        assert not re.search(r"\bweight: \d", source), f"{path.name} has a weight of its own"
+        assert "letterSpacing" not in source and "font.capitalization" not in source, path.name
+        for line in source.splitlines():
+            if re.search(r"\btext: ", line) and re.search(r"\bsize: ", line):
+                size = re.search(r"\bsize: ([^;]+)", line).group(1).strip()
+                assert ("Look." in size or size == "bubble.size") and not re.search(r"\d\d", size), f"{path.name}: {line.strip()}"
+            # No tone of its own either. (But a key's: there are forty, plain, and one that is held is lighter.)
+            assert "Qt.rgba(1, 1, 1, 0." not in line or path.name == "Keyboard.qml", f"{path.name}: {line.strip()}"
+    face = (SCREEN / "Face.qml").read_text()
+    # The dial's numerals are its own: the clock, the seconds and "Goodbye", large and thin.
+    assert sorted(set(re.findall(r"\bweight: (\d+)", face))) == ["200"]
+    assert '"MUTE' not in face and '"Mute"' in face and '"Muted"' in face, "a word, not capitals"
+
+
+def test_no_short_line_of_a_page_ends_with_a_full_stop():
+    for path in PAGES + [SCREEN / "Face.qml"]:
+        for words in re.findall(r'"([A-Z][^"\n]*)"', path.read_text()):
+            assert not words.endswith((".", "!")), f"{path.name}: {words!r}"
+    assert '"That is not a Telegram handle"' in (SCREEN / "face.py").read_text()
+    # Why a network was not joined is the device's sentence (device/wifi.py); the page takes its full stop off.
+    assert 'refused.replace(/\\.$/, "")' in (SCREEN / "WifiPage.qml").read_text()
+
+
+def test_how_round_a_thing_is_goes_by_its_size():
+    """A key or a digit, a field, a row or a list: three, and what is round altogether. A list was 60 and a
+    row round at its ends, so everything on a page was a pill."""
+    assert [the_looks(name) for name in ("small", "medium", "large")] == ["16", "24", "40"]
+    for path in PAGES + PIECES:
+        for rounding in re.findall(r"\bradius: ([^;\n]+)", path.read_text()):
+            rounding = rounding.split("//")[0].strip()
+            assert rounding.startswith(("Look.", "Math.min(Look.large,")) or rounding in (
+                "1.5",                                  # the mark where the next letter goes
+                "11", "22", "height / 2", "size / 2",   # round altogether: a dot, the knob, the switch, a control
+                "slider.radius", "least / 2"), f"{path.name}: radius: {rounding}"
+
+
+COLOURED = r'''
+import sys
+from PySide6.QtGui import QImage
+image = QImage(sys.argv[1])
+points = coloured = 0
+for x in range(100, 980, 4):
+    for y in range(100, 980, 4):
+        if (x - 540) ** 2 + (y - 540) ** 2 > 440 ** 2:          # inside the ring
+            continue
+        colour = image.pixelColor(x, y)
+        points += 1
+        coloured += max(colour.red(), colour.green(), colour.blue()) - min(colour.red(), colour.green(), colour.blue()) > 40
+print(coloured / points)
+'''
+
+
+def coloured(picture: Path) -> float:
+    """How much of the dial inside the ring has colour: the part of the points looked at that are not a grey."""
+    result = subprocess.run([str(PYTHON), "-c", COLOURED, str(picture)], capture_output=True, text=True,
+                            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+    assert result.returncode == 0, result.stderr
+    return float(result.stdout)
+
+
+@needs_the_environment
+@pytest.mark.parametrize("name", ["the settings", "the Wi-Fi page", "the files page with a phone let in", "a report, the words read back",
+                                  "the files page, with what a phone or a computer is let in with", "a password being typed"])
+def test_a_page_is_read_on_black(tmp_path, name):
+    """The ring is the one thing with colour while a page is open. (Until 12 December the clouds of a
+    conversation came up behind every page: two thirds of the dial had colour.)"""
+    drawn(tmp_path, **STATES[name][0])
+    assert coloured(tmp_path / "face.png") < 0.05, name
+
+
+@needs_the_environment
+def test_colour_comes_into_the_dial_when_she_is_spoken_to_and_goes_with_the_conversation(tmp_path):
+    for name, most_or_least in (("at rest", "most"), ("muted", "most"), ("listening, before any words", "least"),
+                                ("thinking", "least"), ("speaking", "least")):
+        drawn(tmp_path, **STATES[name][0])
+        part = coloured(tmp_path / "face.png")
+        assert part < 0.05 if most_or_least == "most" else part > 0.4, (name, part)
+    # A page over a conversation is dark too: she goes on speaking, and the ring says so.
+    drawn(tmp_path, **STATES["the settings while she speaks"][0])
+    assert coloured(tmp_path / "face.png") < 0.05
+
+
+@needs_the_environment
+def test_what_is_lit_is_one_light_tone_whatever_is_under_it(tmp_path):
+    """Send, and the mute control when the microphone is off: light, with dark ink, and no colour of the
+    dial's in them (Look.lit). Looked at left of the icon, where nothing is written."""
+    look_at = r'''
+import sys
+from PySide6.QtGui import QImage
+colour = QImage(sys.argv[1]).pixelColor(int(sys.argv[2]), int(sys.argv[3]))
+print(colour.red(), colour.green(), colour.blue())
+'''
+    for shows, x, y in (({"muted": "true"}, 478, 830), ({"page": "report", "handle": "Elena_Marsh", "words": HEARD, "report": "ready"}, 760, 530),
+                        ({"muted": "true", "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, 478, 830)):
+        found, _words = drawn(tmp_path, **shows)
+        result = subprocess.run([str(PYTHON), "-c", look_at, str(tmp_path / "face.png"), str(x), str(y)], capture_output=True, text=True,
+                                env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+        assert result.returncode == 0, result.stderr
+        red, green, blue = map(int, result.stdout.split())
+        assert min(red, green, blue) > 190 and max(red, green, blue) - min(red, green, blue) < 30, (shows, red, green, blue)

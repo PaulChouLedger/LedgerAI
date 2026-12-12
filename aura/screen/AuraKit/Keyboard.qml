@@ -34,18 +34,18 @@ Item {
         property bool lit: false             // light, with dark ink: what is on, and the key that enters
         property bool dim: false             // it cannot be tapped now
         signal tapped()
-        width: keyboard.key; height: keyboard.tall; radius: 16
-        color: lit ? Qt.rgba(1, 1, 1, touch.pressed ? 0.7 : 0.92) : Qt.rgba(1, 1, 1, touch.pressed ? 0.38 : 0.14)
+        width: keyboard.key; height: keyboard.tall; radius: Look.small
+        color: lit ? Qt.alpha(Look.light, touch.pressed ? 0.75 : 1) : Qt.rgba(1, 1, 1, touch.pressed ? 0.38 : 0.14)
         opacity: dim ? 0.35 : 1
         Type {
             anchors.centerIn: parent
-            text: one.sign; size: one.sign.length > 1 ? 28 : 34; weight: 500
-            color: one.lit ? "#101326" : "white"
+            text: one.sign; size: one.sign.length > 1 ? Look.note : Look.body; weight: Look.strong
+            color: one.lit ? Look.dark : Look.ink
         }
         Icon {
             visible: one.icon !== ""
             anchors.centerIn: parent
-            name: one.icon; size: 36; color: one.lit ? "#101326" : "white"
+            name: one.icon; size: 36; color: one.lit ? Look.dark : Look.ink
         }
         TapHandler {
             id: touch

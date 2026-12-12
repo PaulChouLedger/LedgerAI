@@ -388,7 +388,7 @@ class Face:
         if self.page != "report" or self.report != "handle":
             return
         if not HANDLE.match(name):
-            self.words = "That is not a Telegram handle."
+            self.words = "That is not a Telegram handle"
             return
         self.handle = name
         self._arm_report()

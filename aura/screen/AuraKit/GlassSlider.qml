@@ -14,7 +14,7 @@ GlassSurface {
     property int shown: level                // what it shows
     signal moved(int level)
     onLevelChanged: if (!touch.pressed) shown = level
-    width: 720; height: 120; radius: height / 2
+    width: 720; height: 120; radius: Math.min(Look.large, height / 2)
     dark: true
     backdropColor: "black"
 
@@ -22,20 +22,21 @@ GlassSurface {
     component Ink: Item {
         property color colour
         width: slider.width; height: slider.height
-        Icon { x: 40; anchors.verticalCenter: parent.verticalCenter; name: slider.icon; size: 52; color: parent.colour }
+        Icon { x: 40; anchors.verticalCenter: parent.verticalCenter; name: slider.icon; size: Look.icon; color: parent.colour }
         Type {
             objectName: "figures"
-            anchors.right: parent.right; anchors.rightMargin: 44; anchors.verticalCenter: parent.verticalCenter
-            text: slider.shown + "%"; size: 38; weight: 600; color: parent.colour
+            anchors.right: parent.right; anchors.rightMargin: 40; anchors.verticalCenter: parent.verticalCenter
+            // Figures of one width each: they do not shift as the level is dragged.
+            text: slider.shown + "%"; size: Look.body; weight: Look.strong; color: parent.colour; font.features: ({ "tnum": 1 })
         }
     }
-    Ink { colour: "white" }
+    Ink { colour: Look.ink }
     Item {
         objectName: "light"
         clip: true
         width: slider.width * slider.shown / 100; height: slider.height
-        Rectangle { width: slider.width; height: slider.height; radius: slider.radius; color: Qt.rgba(1, 1, 1, 0.92) }
-        Ink { colour: "#101326" }
+        Rectangle { width: slider.width; height: slider.height; radius: slider.radius; color: Look.light }
+        Ink { colour: Look.dark }
     }
     MouseArea {
         id: touch

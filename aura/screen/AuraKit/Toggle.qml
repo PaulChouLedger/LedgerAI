@@ -8,15 +8,15 @@ Rectangle {
     property bool on: false
     signal tapped()
     width: 108; height: 60; radius: height / 2
-    color: on ? "#f0f1f4" : Qt.rgba(1, 1, 1, 0.16)
-    border.width: on ? 0 : 2; border.color: Qt.rgba(1, 1, 1, 0.28)
+    color: on ? Look.light : Look.rim
+    border.width: on ? 0 : 2; border.color: Look.edge
     opacity: touch.pressed ? 0.5 : 1
     Rectangle {
         objectName: "knob"
         width: 44; height: 44; radius: 22
         anchors.verticalCenter: parent.verticalCenter
         x: toggle.on ? toggle.width - width - 8 : 8
-        color: toggle.on ? "#101326" : "white"
+        color: toggle.on ? Look.dark : Look.ink
     }
     TapHandler {
         id: touch

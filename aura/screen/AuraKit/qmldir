@@ -1,4 +1,5 @@
 module AuraKit
+singleton Look 1.0 Look.qml
 Icon 1.0 Icon.qml
 Type 1.0 Type.qml
 ColourField 1.0 ColourField.qml

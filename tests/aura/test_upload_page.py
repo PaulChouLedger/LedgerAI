@@ -1415,25 +1415,45 @@ def test_a_document_is_said_to_be_what_the_screens_files_page_says_it_is(upload,
 
 
 def test_both_pages_have_the_screens_colours(upload):
+    """A page of the screen is black, with white type, and the ring of light is
+    the one thing on it with colour (Face.qml); so it is here."""
     ring = json.loads(the_screens("AuraKit/Halo.qml", "colours"))
-    assert len(ring) == 4 and json.loads(the_screens("AuraKit/ColourField.qml", "colours")) == ring
-    warm = json.loads(the_screens("FilesPage.qml", "warm"))
-    ink = re.search(r'ink: lit \? "(#\w+)"', (KIT / "GlassRow.qml").read_text()).group(1)
+    assert len(ring) == 4
+    warm, ink = (json.loads(the_screens("AuraKit/Look.qml", name)) for name in ("warm", "dark"))
     for page in (upload.page_html(), upload.pair_html("code")):
         style = page[page.index("<style>"):page.index("</style>")]
         assert f"conic-gradient({', '.join(ring)}, {ring[0]})" in style, "the ring of light"
-        for colour in ring:
-            red, green, blue = (int(colour[at:at + 2], 16) for at in (1, 3, 5))
-            assert f"radial-gradient(closest-side, rgba({red},{green},{blue}," in style, f"a cloud of {colour}"
         assert f"--warm: {warm};" in style and f"--ink: {ink};" in style
         assert 'font-family: "Inter"' in style and 'url("/kit/inter.ttf")' in style
         assert 'url("/kit/aura.png")' in style
         assert "html { background: #000; }" in style
-        # the look before this one: navy, gold and the browser's own typeface
-        for gone in ("#06091a", "#dac89b", "Helvetica"):
+        # Nothing else has colour: every colour the style names is the ring's, the warm one, the ink, or
+        # white or black, and of gradients there is the ring's and the two that cut it out, in black.
+        named = set(re.findall(r"#[0-9a-fA-F]{3,8}\b", style)) - set(ring) - {warm, ink}
+        assert {colour.lower() for colour in named} <= {"#000", "#fff"}, named
+        for red, green, blue in re.findall(r"rgba\((\d+),\s*(\d+),\s*(\d+),", style):
+            assert red == green == blue == "255", (red, green, blue)
+        assert style.count("conic-gradient(") == 1 and "linear-gradient(" not in style
+        assert set(re.findall(r"radial-gradient\(([^;]+);", style)) <= {
+            "closest-side, transparent calc(100% - 3px), #000 calc(100% - 2px))",
+            "closest-side, transparent calc(100% - 7px), #000 calc(100% - 5px))"}
+        assert "box-shadow" not in style and "backdrop-filter" not in style
+        # the looks before this one: navy, gold and the browser's own typeface; then clouds of colour behind it
+        for gone in ("#06091a", "#dac89b", "Helvetica", 'class="field"', "drift"):
             assert gone not in page, gone
         assert "__" not in page
     assert "#ffb4a8" == warm and ".err { color: var(--warm); }" in upload.pair_html("code")
+
+
+def test_what_is_written_on_both_pages_is_of_two_weights_and_a_few_sizes(upload):
+    """As on the screen (AuraKit's Look.qml): nothing heavier than 500, and no more sizes than can be told apart."""
+    sizes = set()
+    for page in (upload.page_html(), upload.pair_html("code")):
+        style = page[page.index("<style>"):page.index("</style>")]
+        assert set(re.findall(r"font-weight: (\d+)(?: \d+)?;", style)) <= {"100", "400", "500"}, "the typeface's own range, and 400 and 500"
+        assert "font-weight: 100 900;" in style and "letter-spacing" not in style.replace("letter-spacing: 8px", "")
+        sizes |= set(re.findall(r"font-size: (\d+)px", style))
+    assert sizes == {"14", "16", "18", "24", "32"}
 
 
 def test_the_pages_icons_are_the_screens(upload):
@@ -1480,4 +1500,5 @@ def test_the_page_a_qr_code_opens_is_black_before_it_goes_on(upload):
 def test_what_moves_on_the_pages_stops_for_somebody_who_asked_for_less_motion(upload):
     for page in (upload.page_html(), upload.pair_html("")):
         assert "animation: turn 12s linear infinite" in page, "once round in twelve seconds, as on the screen"
-        assert "@media (prefers-reduced-motion: reduce) { .field i, .aura i { animation: none; } }" in page
+        assert "@media (prefers-reduced-motion: reduce) { .aura i { animation: none; } }" in page
+        assert page.count("animation:") == 2, "the ring, and nothing else"

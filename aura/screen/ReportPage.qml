@@ -36,8 +36,6 @@ Item {
     readonly property bool over: phase === "sent" || phase === "saved"
     readonly property bool composing: phase !== "" && !keyed && !over
     readonly property bool has: phase === "ready" || phase === "sending"     // there are words in the field
-    readonly property color warm: "#ffb4a8"  // what went wrong is said in this
-    readonly property color faint: Qt.rgba(1, 1, 1, 0.6)
     // Why the handle was not taken is shown from when Next is tapped until the next key.
     property bool told: false
     onWordsChanged: if (phase === "handle") told = words !== ""
@@ -57,22 +55,22 @@ Item {
     // --- With the keys: the handle, or the words -----------------------------------------------------------
     Type {
         visible: page.keyed
-        anchors.horizontalCenter: parent.horizontalCenter; y: page.naming ? 146 : 132
-        text: page.naming ? "Report a problem" : "What went wrong?"; size: 38; weight: 600
+        anchors.horizontalCenter: parent.horizontalCenter; y: page.naming ? 140 : 128
+        text: page.naming ? "Report a problem" : "What went wrong?"; size: Look.title; weight: Look.strong
     }
     Type {
         objectName: "asked"
         visible: page.naming
         anchors.horizontalCenter: parent.horizontalCenter; y: 200
-        text: page.told && page.words !== "" ? page.words : "Type your Telegram handle, so we can reply"
-        size: 27; weight: 500; color: page.told && page.words !== "" ? page.warm : Qt.rgba(1, 1, 1, 0.9)
+        text: page.told && page.words !== "" ? page.words : "Type your Telegram handle, for the reply"
+        size: Look.note; color: page.told && page.words !== "" ? Look.warm : Look.dim
     }
     // The handle, with the sign Telegram writes before one. One typed with the sign has it once.
     Rectangle {
         visible: page.naming
         anchors.horizontalCenter: parent.horizontalCenter; y: 244
-        width: 560; height: 72; radius: 36
-        color: Qt.rgba(1, 1, 1, 0.1); border.width: 2; border.color: Qt.rgba(1, 1, 1, 0.28)
+        width: 560; height: 72; radius: Look.medium
+        color: Look.field; border.width: 2; border.color: Look.edge
         Item {
             anchors.fill: parent; anchors.leftMargin: 32; anchors.rightMargin: 32
             clip: true
@@ -80,9 +78,9 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 x: Math.min((parent.width - width) / 2, parent.width - width)     // of one too long, its end
                 spacing: 4
-                Type { text: "@"; size: 34; weight: 500; color: Qt.rgba(1, 1, 1, 0.45) }
-                Type { objectName: "name"; text: keys.text.replace(/^@+/, ""); size: 34; weight: 500; textFormat: Text.PlainText }
-                Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 3; height: 40; radius: 1.5; color: Qt.rgba(1, 1, 1, 0.8) }
+                Type { text: "@"; size: Look.body; weight: Look.strong; color: Look.faint }
+                Type { objectName: "name"; text: keys.text.replace(/^@+/, ""); size: Look.body; weight: Look.strong; textFormat: Text.PlainText }
+                Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 3; height: 40; radius: 1.5; color: Look.ink }
             }
         }
     }
@@ -90,9 +88,9 @@ Item {
     Rectangle {
         visible: page.writing
         anchors.horizontalCenter: parent.horizontalCenter; y: 190
-        width: 560; height: 128; radius: 36
-        color: Qt.rgba(1, 1, 1, 0.1); border.width: 2; border.color: Qt.rgba(1, 1, 1, 0.28)
-        Type { id: hand; visible: false; size: 30; weight: 500 }      // the type the words are written in
+        width: 560; height: 128; radius: Look.medium
+        color: Look.field; border.width: 2; border.color: Look.edge
+        Type { id: hand; visible: false; size: Look.note; weight: Look.strong }   // the type the words are written in
         Item {
             anchors.fill: parent; anchors.margins: 10; anchors.leftMargin: 30; anchors.rightMargin: 30
             clip: true
@@ -104,9 +102,9 @@ Item {
                 y: Math.min(0, parent.height - height)
                 enabled: false; readOnly: true; activeFocusOnPress: false
                 text: keys.text; textFormat: TextEdit.PlainText; wrapMode: TextEdit.Wrap
-                color: "white"; font: hand.font
+                color: Look.ink; font: hand.font
                 cursorVisible: page.writing; cursorPosition: length
-                cursorDelegate: Rectangle { width: 3; radius: 1.5; color: Qt.rgba(1, 1, 1, 0.8) }
+                cursorDelegate: Rectangle { width: 3; radius: 1.5; color: Look.ink }
             }
         }
     }
@@ -133,15 +131,15 @@ Item {
     Type {
         visible: !page.keyed
         anchors.horizontalCenter: parent.horizontalCenter; y: 140
-        text: "Report a problem"; size: 42; weight: 600
+        text: "Report a problem"; size: Look.title; weight: Look.strong
     }
     // The words, in a field of their own, as large as they fit. Until there are words, what the page is doing.
     Rectangle {
         objectName: "said"
         visible: page.composing
         anchors.horizontalCenter: parent.horizontalCenter; y: 212
-        width: 620; height: 196; radius: 36
-        color: Qt.rgba(0, 0, 0, 0.38); border.width: 2; border.color: Qt.rgba(1, 1, 1, page.has ? 0.45 : 0.2)
+        width: 620; height: 196; radius: Look.medium
+        color: page.has ? Look.field : "transparent"; border.width: 2; border.color: page.has ? Look.edge : Look.rim
         Type {
             objectName: "saidWords"
             anchors.fill: parent; anchors.margins: 22; anchors.leftMargin: 32; anchors.rightMargin: 32
@@ -149,10 +147,10 @@ Item {
             wrapMode: Text.WordWrap; elide: Text.ElideRight
             fontSizeMode: Text.Fit; minimumPixelSize: 24
             text: page.has ? page.words
-                : page.phase === "missed" ? "I didn't hear that."
-                : page.muted ? "The microphone is muted." : "Say what went wrong"
-            size: 38; weight: 500; textFormat: Text.PlainText
-            color: page.has ? "white" : page.faint
+                : page.phase === "missed" ? "I didn't hear that"
+                : page.muted ? "The microphone is muted" : "Say what went wrong"
+            size: Look.title; weight: Look.strong; textFormat: Text.PlainText
+            color: page.has ? Look.ink : Look.dim
         }
     }
     Type {
@@ -164,7 +162,7 @@ Item {
             : page.phase === "sending" ? "Sending"
             : page.phase === "missed" ? "Say it again, or type it"
             : page.muted ? "It can be typed" : "Listening"
-        size: 26; color: page.faint; textFormat: Text.PlainText
+        size: Look.note; color: Look.dim; textFormat: Text.PlainText
     }
     Icon {
         visible: page.phase === "sent"
@@ -176,8 +174,8 @@ Item {
         visible: page.over
         width: 640; anchors.horizontalCenter: parent.horizontalCenter; y: page.phase === "sent" ? 344 : 262
         horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
-        text: page.phase === "sent" ? "Sent. Thank you." : "Saved. It will be sent when the device is online."
-        size: 44; weight: 500
+        text: page.phase === "sent" ? "Sent, thank you" : "Saved, to be sent when the device is online"
+        size: Look.title; weight: Look.strong
     }
     GlassRow {
         objectName: "send"
@@ -207,8 +205,8 @@ Item {
     }
     GlassButton {
         objectName: "back"
-        anchors.horizontalCenter: parent.horizontalCenter; y: page.keyed ? 764 : 820
-        backdrop: page.backdrop; icon: "chevron-left"; size: page.keyed ? 104 : 120
+        anchors.horizontalCenter: parent.horizontalCenter; y: page.keyed ? 768 : 828
+        backdrop: page.backdrop; icon: "chevron-left"; size: Look.control
         onTapped: page.backTapped()
     }
 }
