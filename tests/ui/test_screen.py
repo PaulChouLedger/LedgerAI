@@ -563,9 +563,8 @@ case "$*" in
     sleep "$(cat "$here/joining_takes")"
     if [ "$6" = AlderGuest ] || [ "$8" = plum-tree-42 ]; then
         echo "$6" > "$here/joined"
-    else
-        echo "Error: Connection activation failed: (7) Secrets were required, but not provided." >&2
-        exit 4
+    else        # as the boards' nmcli (1.36.6) says a wrong password: where its answer goes, and it ends with 0
+        echo "Error: Connection activation failed: (7) Secrets were required, but not provided."
     fi ;;
 esac
 """)
@@ -823,7 +822,7 @@ def test_a_tap_on_a_network_without_a_password_joins_it(wifi):
     assert joined["standing"] == "Connected  \u00b7  192.168.1.20"
     assert joined["names"] == joined["rows"] == ["AlderGuest", "Alder Home", *STREET[2:]], "the one it is on comes first"
     assert (joined["marks"]["AlderGuest"], joined["marks"]["Alder Home"], joined["dimmed"]) == ("check", "lock", [])
-    assert joined["nmcli"] == LOOKED_AND_KNEW, "the networks are looked at again once it has joined"
+    assert joined["nmcli"] == [LIST_THEM + "no", *LOOKED_AND_KNEW], "it asks whether the Wi-Fi is on it, and looks at the networks again"
 
 
 def test_while_a_network_is_joined_a_tap_on_another_does_nothing(wifi):

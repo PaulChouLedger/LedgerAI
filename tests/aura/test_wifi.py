@@ -2,7 +2,8 @@
 
 The module is run for real, with a stand-in for `nmcli` first on PATH: a program that notes what it was
 run with and writes what the test told it to. So what is held here is what the module asks of nmcli and what
-it makes of the answers, as NetworkManager's manual has them.
+it makes of the answers, as NetworkManager's manual has them, and for a join that NetworkManager gives
+up, as the boards' nmcli (1.36.6) has it: the error where the answer goes, and an end as if all were well.
 
 Limit: nothing here shows that NetworkManager on the board answers so, or joins anything. Not run on a board.
 """
@@ -18,9 +19,10 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 
 # What it writes for each thing it is asked is in the files beside it: `known` and `heard` for the list
-# (without listening anew, and with), `devices`, `refuses` (what it writes when it will not join), `radio`
-# (whether the Wi-Fi is switched on), and `keeps` and `stuck` (what it writes when it will not delete a
-# profile, or switch).
+# (without listening anew, and with), `devices`, `refuses` (what it writes when it will not join),
+# `gives_up` (what it writes when it began to join and NetworkManager gave it up), `radio` (whether the
+# Wi-Fi is switched on), and `keeps` and `stuck` (what it writes when it will not delete a profile, or
+# switch). Once it has joined a network, the lists have the Wi-Fi on it (or are `once_joined`).
 NMCLI = '''#!{python}
 import sys, time
 from pathlib import Path
@@ -54,9 +56,15 @@ elif "device wifi connect" in asked:
     time.sleep(float(wrote("joining_takes") or 0))
     if wrote("refuses"):
         sys.exit(wrote("refuses"))
+    if wrote("gives_up"):
+        print(wrote("gives_up"))
+        sys.exit(0)
     print("Device 'wlan0' successfully activated with '6f2c'.")
-    (here / "heard").write_text(wrote("once_joined") or wrote("heard"))
-    (here / "known").write_text(wrote("once_joined") or wrote("known"))
+    name = asked.split(" connect ", 1)[1].split(" password ")[0]
+    on_it = "".join(("yes:" if line.split(":", 3)[3] == name else "no:") + line.split(":", 1)[1] + "\\n"
+                    for line in wrote("heard").splitlines())
+    (here / "heard").write_text(wrote("once_joined") or on_it)
+    (here / "known").write_text(wrote("once_joined") or on_it)
 '''
 
 HEARD = """no:82:WPA2:Alder Home
@@ -284,7 +292,7 @@ def test_a_network_is_joined_with_the_password_typed_and_then_it_looks_again(app
     assert app.was_said(("wifi.joined", {"name": "Alder Home"}), (JOINED[0], {**JOINED[1], "more": True}), JOINED)
     assert app.nmcli_was_asked() == ["connection delete id Alder Home",
                                      "--wait 30 device wifi connect Alder Home password plum-tree-42",
-                                     RADIO, LIST + "no", SHOW, LIST + "yes", SHOW]
+                                     LIST + "no", RADIO, LIST + "no", SHOW, LIST + "yes", SHOW]
     assert "[wifi] Joined Alder Home" in app.log()
 
 
@@ -306,6 +314,32 @@ def test_a_network_that_is_not_joined_is_refused_with_the_reason_in_the_users_wo
     assert app.was_said(("wifi.refused", {"name": "Alder Home", "why": why}),
                         networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
     assert f"[wifi] Could not join Alder Home: {nmcli_wrote}" in app.log()
+
+
+GAVE_UP = "Error: Connection activation failed: (7) Secrets were required, but not provided."
+
+
+def test_a_join_networkmanager_gave_up_is_refused_though_nmcli_ends_as_if_all_were_well(app):
+    """The boards' nmcli (1.36.6) writes the error of a join that failed part way where its answer goes, and
+    ends with 0. On the Orin Nano a wrong password was answered "Joined" (11 December). So NetworkManager
+    is asked whether the Wi-Fi is on the network."""
+    app.nmcli(gives_up=GAVE_UP).starts().joins("Alder Home", "plum-tree-42")
+    assert app.was_said(("wifi.refused", {"name": "Alder Home", "why": "The password was not accepted."}),
+                        networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
+    assert app.nmcli_was_asked()[:3] == ["connection delete id Alder Home",
+                                         "--wait 30 device wifi connect Alder Home password plum-tree-42", LIST + "no"]
+    log = app.log()
+    assert f"[wifi] Could not join Alder Home: {GAVE_UP}" in log and "Joined" not in log
+
+
+def test_a_join_nmcli_calls_done_is_not_one_until_the_wifi_is_on_the_network(app):
+    app.nmcli(once_joined=HEARD).starts().joins("Alder Home", "plum-tree-42")
+    assert app.was_said(("wifi.refused", {"name": "Alder Home", "why": "It could not be joined."}),
+                        (networks(ALDER_HOME, ALDER_GUEST, NUMBER_9)[0], {**networks(ALDER_HOME, ALDER_GUEST, NUMBER_9)[1], "more": True}),
+                        networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
+    log = app.log()
+    assert "[wifi] Could not join Alder Home: the Wi-Fi is not on it, and nmcli wrote: Device 'wlan0' successfully activated" in log
+    assert "Joined" not in log
 
 
 def test_the_password_is_never_in_the_log(app):

@@ -39,6 +39,13 @@ NetworkManager kept: what it kept for that network is forgotten first, or
 it would go on trying the old password. So a wrong password for the
 network the device is on leaves it on none until the right one is typed.
 
+**That nmcli ends with 0 does not say the network was joined.** The boards'
+nmcli (1.36.6) says a join that NetworkManager began and gave up, which
+is what a wrong password comes to, where its answer goes ("Error:
+Connection activation failed: (7) Secrets were required, but not
+provided.") and ends as if all were well. So after nmcli, NetworkManager
+is asked whether the Wi-Fi is on the network, and only then is it joined.
+
 The password is given to nmcli on its command line, where the board's
 other programs can see it while nmcli runs. It is never printed here.
 
@@ -191,6 +198,10 @@ class Wifi:
             self._run("connection", "delete", "id", name, within_s=LIST_S)      # there may be nothing to forget
         joined, wrote = self._run("--wait", str(JOIN_S), "device", "wifi", "connect", name,
                                   *(["password", password] if password else []), within_s=JOIN_S + 10)
+        if joined and not self._is_on(name):
+            joined = False
+            if not wrote.startswith("Error"):
+                wrote = f"the Wi-Fi is not on it, and nmcli wrote: {wrote}"
         if joined:
             print(f"[wifi] Joined {name}")
             bus.emit("wifi.joined", name=name)
@@ -199,6 +210,10 @@ class Wifi:
             print(f"[wifi] Could not join {name}: " + (wrote.replace(password, "(the password)") if password else wrote))
             bus.emit("wifi.refused", name=name, why=why)
         self._look()
+
+    def _is_on(self, name: str) -> bool:
+        """Whether the Wi-Fi is on this network, as NetworkManager has it."""
+        return any(network["joined"] and network["name"] == name for network in self._networks(anew=False) or [])
 
     def _forget(self, name: str) -> None:
         """Delete what NetworkManager keeps for the network the Wi-Fi is on."""
