@@ -857,13 +857,28 @@ def test_the_page_that_asks_for_the_code_needs_nothing_and_gives_nothing_away(se
     assert b"<script" not in body, "a form: it works without the page's script"
     assert shown["code"].encode() not in body and shown["key"].encode() not in body and PASSWORD.encode() not in body
     assert b"__" not in body
+    assert body.index(b'name="code"') < body.index(b"Room is secure") < body.index(b'name="room"')
+    assert b'type="range"' in body and b'min="0"' in body and b'max="1"' in body and b'value="0"' in body
+
+
+def test_the_code_is_taken_only_after_room_is_secure_has_been_slid_to_the_right(server):
+    """The knob starts at the left. Until it is at the right the code stays, and nobody is let in."""
+    server.pairing.open()
+    code = server.pairing.shown()["code"]
+    status, headers, body = request(server, "POST", "/pair", body=f"code={code}&room=0".encode(), password=None)
+    assert status == 403 and "Set-Cookie" not in headers and b"Slide Room is secure to the right." in body
+    assert server.pairing.shown()["code"] == code
+    status, headers, body = request(server, "POST", "/pair", body=f"code={code}".encode(), password=None)
+    assert status == 403 and "Set-Cookie" not in headers and server.pairing.shown()["code"] == code
+    status, headers, body = request(server, "POST", "/pair", body=f"code={code}&room=1".encode(), password=None)
+    assert status == 200 and b"location.replace('/')" in body and cookie_of(headers)
 
 
 @pytest.mark.parametrize("typed", ["{code}", "{a} {b}", " {a}-{b} "])
 def test_the_code_lets_a_computer_in_once(server, typed):
     server.pairing.open()
     code = server.pairing.shown()["code"]
-    form = "code=" + typed.format(code=code, a=code[:3], b=code[3:]).replace(" ", "+")       # "418 205", as the screen shows it
+    form = "code=" + typed.format(code=code, a=code[:3], b=code[3:]).replace(" ", "+") + "&room=1"
     status, headers, body = request(server, "POST", "/pair", body=form.encode(), password=None)
     assert status == 200 and b"location.replace('/')" in body
     token = cookie_of(headers)
@@ -921,7 +936,7 @@ def test_when_the_files_page_has_closed_what_was_let_in_keeps_the_page_and_nothi
     once in 30 days, or until it is forgotten at the screen."""
     server.pairing.open()
     key, code = server.pairing.shown()["key"], server.pairing.shown()["code"]
-    status, headers, _body = request(server, "POST", "/pair", body=f"code={code}".encode(), password=None)
+    status, headers, _body = request(server, "POST", "/pair", body=f"code={code}&room=1".encode(), password=None)
     assert status == 200
     token = cookie_of(headers)
     server.pairing.close()
@@ -987,7 +1002,7 @@ def test_the_log_says_what_was_let_in_and_never_what_with(server, capfd):
     shown = server.pairing.shown()
     by_key = cookie_of(request(server, "GET", "/p/" + shown["key"], password=None)[1])
     request(server, "POST", "/pair", body=b"code=000000" if shown["code"] != "000000" else b"code=111111", password=None)
-    by_code = cookie_of(request(server, "POST", "/pair", body=b"code=" + shown["code"].encode(), password=None)[1])
+    by_code = cookie_of(request(server, "POST", "/pair", body=b"code=" + shown["code"].encode() + b"&room=1", password=None)[1])
     with_cookie(server, "GET", "/", by_key, origin=None)
     with_cookie(server, "POST", "/upload?name=notes.txt", by_code, body=b"hello", origin="https://evil.example")
     request(server, "GET", "/p/" + shown["key"], password=None)

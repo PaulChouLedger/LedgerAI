@@ -448,9 +448,28 @@ _PAIR_HTML = _drawn("""\
   p { margin-top: 12px; font-size: 16px; line-height: 1.5; color: var(--dim); }
   input, button { width: 100%; }
   /* The digits each of one width, as on the screen they are read from. */
-  input {
+  input[name="code"] {
     margin-top: 28px; padding: 12px; font-size: 32px; font-weight: 500; letter-spacing: 8px; text-align: center;
     font-variant-numeric: tabular-nums;
+  }
+  /* A bar. Its knob starts at the left and is slid to the right. */
+  label.room { display: block; margin-top: 28px; font-size: 16px; line-height: 1.5; color: var(--dim); }
+  label.room input {
+    -webkit-appearance: none; appearance: none; height: 60px; margin-top: 12px; padding: 0;
+    background: transparent; border: 0;
+  }
+  label.room input::-webkit-slider-runnable-track {
+    height: 60px; background: var(--glass); border: 2px solid var(--edge); border-radius: 30px;
+  }
+  label.room input::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none; width: 44px; height: 44px; margin-top: 6px;
+    border: 0; border-radius: 22px; background: #fff;
+  }
+  label.room input::-moz-range-track {
+    height: 60px; background: var(--glass); border: 2px solid var(--edge); border-radius: 30px;
+  }
+  label.room input::-moz-range-thumb {
+    width: 44px; height: 44px; border: 0; border-radius: 22px; background: #fff;
   }
   button { margin-top: 12px; padding: 16px; font-size: 18px; }
   .err { margin-top: 20px; min-height: 24px; color: var(--warm); }
@@ -462,6 +481,9 @@ _PAIR_HTML = _drawn("""\
   <h1>Connect to Aura</h1>
   <p>Open Files on Aura's screen, and type the six digits it shows.</p>
   <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" autofocus aria-label="The six digits">
+  <label class="room">Room is secure
+    <input type="range" name="room" min="0" max="1" value="0" step="1" aria-valuemin="0" aria-valuemax="1" aria-label="Room is secure">
+  </label>
   <button class="lit">Connect</button>
   <p class="err">__SAYS__</p>
 </form>
@@ -471,6 +493,7 @@ _PAIR_HTML = _drawn("""\
 
 # Why a code or a QR code was not taken, as the page says it.
 NOT_LET_IN = {
+    "room": "Slide Room is secure to the right.",
     "wrong": "That is not the code on Aura's screen.",
     "wait": "Too many wrong codes. Aura's screen shows a new one; try it in half a minute.",
     "closed": "There is no code just now. Open Files on Aura's screen.",
@@ -718,10 +741,12 @@ class _Handler(BaseHTTPRequestHandler):
         """The six digits were typed on the page that asks for them: code=418205, as a form sends it."""
         length_text = self.headers.get("Content-Length", "")
         given = ""
+        confirmed = False
         if length_text.isdigit() and int(length_text) <= MAX_CODE_BYTES:
             fields = parse_qs(self.rfile.read(int(length_text)).decode("latin-1"))
             given = "".join(sign for sign in fields.get("code", [""])[0] if sign in "0123456789")   # "418 205" is the same
-        token, why = self.server.pairing.take_code(given)
+            confirmed = fields.get("room", [""])[0] == "1"   # the knob has been slid to the right
+        token, why = self.server.pairing.take_code(given, confirmed=confirmed)
         if token:
             print(f"[upload] {self.client_address[0]} was let in by the code on the screen")
             self._let_in(token)

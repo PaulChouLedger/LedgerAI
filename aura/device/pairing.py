@@ -112,10 +112,11 @@ class Pairing:
             self._key, self._let_in = "", BY_KEY
             return self._new_token()
 
-    def take_code(self, given: str) -> tuple[str, str]:
+    def take_code(self, given: str, confirmed: bool = True) -> tuple[str, str]:
         """A token for whoever gives the code, once: (the token, ""). For
         anything else ("", why): "closed" when there is no code to give,
-        "wait" during the pause after too many wrong ones, "wrong"."""
+        "wait" during the pause after too many wrong ones, "room" when the
+        code is right and the room has not been confirmed, "wrong"."""
         with self._lock:
             self._expire()
             if self._timer() < self._paused_until:
@@ -123,6 +124,8 @@ class Pairing:
             if not self._code:
                 return "", "closed"
             if _same(given, self._code):
+                if not confirmed:
+                    return "", "room"
                 self._code, self._let_in = "", BY_CODE
                 return self._new_token(), ""
             self._wrong += 1

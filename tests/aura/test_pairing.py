@@ -101,6 +101,16 @@ def test_the_key_and_the_code_die_five_minutes_after_the_page_was_opened_whateve
     assert pairing.take_key(pairing.shown()["key"]), "the page opened again has a key again"
 
 
+def test_the_right_code_is_not_taken_until_the_room_is_confirmed(pairing):
+    pairing.open()
+    code = pairing.shown()["code"]
+    assert pairing.take_code(code, confirmed=False) == ("", "room")
+    assert pairing.shown()["code"] == code and pairing.shown()["let_in"] == ""
+    assert pairing.take_code(wrong_code(pairing), confirmed=False) == ("", "wrong")
+    token, why = pairing.take_code(code, confirmed=True)
+    assert token and why == "" and pairing.knows(token)
+
+
 def test_the_code_lets_one_in_once_and_the_key_is_still_good_for_another(pairing):
     pairing.open()
     shown = pairing.shown()
