@@ -1,8 +1,8 @@
 # Aura document ingest (template for aura-ingest.service)
 #
 # Keeps the index of the user's documents in step with data/input/, whether
-# or not the app is running. The upload page and the Bluetooth transfer put
-# files into data/input/; this service reads and embeds them, and the app's
+# or not the app is running. The upload page puts files into data/input/;
+# this service reads and embeds them, and the app's
 # search reads the index again whenever it has changed.
 #
 # This file is a template. setup/install_board.sh replaces each @NAME@ and

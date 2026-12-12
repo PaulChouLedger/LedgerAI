@@ -24,9 +24,6 @@ numpy>=1.24,<2
 pyalsaaudio
 scipy
 
-# App
-dbus-next
-
 # The screen drawn by the GPU (aura/screen), which the app does not show yet.
 # Qt 6 with Qt Quick and no more; the Addons package is 150 MB the screen has
 # no use for. The version is the newest pip offers the board: later ones need

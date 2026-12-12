@@ -54,14 +54,12 @@ def set_at_the_top_of(file: str, name: str):
     raise AssertionError(f"{file} does not set {name}")
 
 
-def test_files_from_bluetooth_go_to_the_folder_the_ingest_watches():
-    assert set_at_the_top_of("aura/device/ble_server.py", "RAG_INPUT_DIR") == REPO / "data" / "input"
-
-
-def test_the_app_starts_the_bluetooth_server_where_it_is_and_looks_for_it_where_it_says_it_is():
-    assert set_at_the_top_of("aura/device/bluetooth.py", "SERVER") == REPO / "aura" / "device" / "ble_server.py"
-    assert (REPO / "aura" / "device" / "ble_server.py").is_file()
-    assert set_at_the_top_of("aura/device/bluetooth.py", "PID_FILE") == set_at_the_top_of("aura/device/ble_server.py", "PID_FILE")
+def test_nothing_in_the_app_takes_files_by_bluetooth():
+    """The server that did asked nothing of whoever sent: anything in radio range could have put a file among
+    the user's documents, round the upload page and its letting in. It was taken out on 12 December."""
+    speaks_bluetooth = [str(path.relative_to(REPO)) for path in sorted((REPO / "aura").rglob("*.py"))
+                        if any(word in path.read_text() for word in ("org.bluez", "btmgmt", "bluetoothctl", "dbus_next"))]
+    assert speaks_bluetooth == []
 
 
 @pytest.mark.parametrize("what", sorted(FIXED_LOCATIONS))

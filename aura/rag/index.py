@@ -43,8 +43,7 @@ def index_file(data_dir: Path) -> Path:
 
 
 def input_dir(data_dir: Path) -> Path:
-    """Where the user's files arrive (the upload page and the Bluetooth
-    transfer put them here)."""
+    """Where the user's files arrive (the upload page puts them here)."""
     return Path(data_dir) / "input"
 
 

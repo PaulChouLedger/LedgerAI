@@ -130,10 +130,6 @@ def main() -> int:
         except Exception as exc:
             print(f"[aura] upload page NOT started: {exc}")
 
-        # The Bluetooth server, so the AuraConnect app on a Mac finds the puck
-        from device import bluetooth
-        bluetooth.start()
-
         # Store references for shutdown
         _on_boot_complete._listener = listener
         _on_boot_complete._speaker = speaker

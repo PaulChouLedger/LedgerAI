@@ -38,7 +38,6 @@ REQUIRED_IMPORTS = {
     "numpy": "pip: numpy",
     "scipy": "pip: scipy",
     "alsaaudio": "pip: pyalsaaudio",
-    "dbus_next": "pip: dbus-next",
     "torch": "pytorch-cpu: torch",
     "llama_cpp": "jetson: llama-cpp-python",
     "onnxruntime": "jetson: onnxruntime-gpu",

@@ -918,10 +918,7 @@ def test_sudo_rule_allows_exactly_what_deploy_and_the_app_run(board):
 
 # Commands the app runs through sudo that the install script does not grant
 # yet, with the reason. An entry the app stops running fails the test below.
-SUDO_NOT_GRANTED = {
-    # Bluetooth file transfer; waits for the USB adapter's driver to be sorted out on the board.
-    "btmgmt": "aura/device/ble_server.py",
-}
+SUDO_NOT_GRANTED: dict[str, str] = {}
 
 
 def sudo_calls_in_the_app() -> dict[str, set[str]]:
