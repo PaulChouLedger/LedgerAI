@@ -419,6 +419,17 @@ def test_the_instructions_name_the_documents_as_the_user_is_to_hear_them(engine_
     assert '"your documents"' in engine_module.INSTRUCTIONS
 
 
+def test_the_instructions_say_not_to_tell_how_general_knowledge_is_known(engine_module):
+    """Measured with Qwen3-4B-Instruct-2507 on a device with no documents: in a
+    conversation that began with a question heard without its first word, it
+    ended five answers of seven "I know this from general knowledge.", the
+    instructions' own words for what it may answer from. With this sentence
+    after those words, none. "Do not say how you know it." and "Say the answer
+    and not how you know it." in its place changed nothing."""
+    assert ("- General knowledge, for questions that are not about the user. "
+            "Give the answer, without saying how you know it.\n") in engine_module.INSTRUCTIONS
+
+
 def test_with_nothing_found_the_model_is_told_so_before_the_question(engine_module):
     """Measured: told after the question, the model answered general knowledge
     and small talk with "I did not find it in your documents" too; told in the
