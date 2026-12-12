@@ -4,10 +4,22 @@ device.local_name -- the name a computer's browser is given for the device.
 A phone is let in to the upload page by a QR code, which has the device's
 address in it as numbers. On a computer the address is typed, and a name is
 typed more easily than numbers: "aura-k7m2.local". The four signs after
-"aura-" are worked out from the machine's id (/etc/machine-id), so they are
+"aura-" are worked out from the serial number of the Jetson module
+(/proc/device-tree/serial-number, which any account may read), so they are
 the same after every start and differ from one device to the next. (The
 boards all call themselves "ubuntu", and the Orin Nano's avahi had been
 through 46 names by 11 December for it: "ubuntu-46.local".)
+
+**Not from /etc/machine-id, which is on the disk and so is whatever the
+disk was copied from.** Until 12 December the name was made from it, and
+the Orin Nano and the Orin NX both called themselves "aura-ckzz.local":
+the two have the same machine id, a file dated August 2025 on both, months
+before either was installed, so most likely it came in the image they were
+flashed with, and every board flashed with it has it (and so has every
+puck whose disk is a copy of a finished one, tools/clone_factory/). The
+module's number is the hardware's and is not on the disk. The machine's id
+is still what the name is made from where there is no such number, a
+development machine; two of those could have one name.
 
 The name is announced on the network (mDNS) by avahi, which the board runs:
 
@@ -23,6 +35,15 @@ the log says why, once, and it is tried again a minute later.
     ops/logs.sh unit aura4.service 200 | grep '\\[name\\]'
     # [name] aura-k7m2.local is 10.0.0.2 on this network
     # [name] aura-k7m2.local is not announced: Failed to create client object: Daemon not running
+    # [name] aura-k7m2.local is not announced: another device on this network has that name (avahi-publish: ...)
+
+**When another device holds the name, the program stops on an assertion**
+("avahi_entry_group_add_address: Assertion `name' failed"), which is what
+the two boards with one name wrote in turn. As avahi's source reads: told of
+the collision, the program asks avahi for another name, avahi makes one only
+of a name without a dot, and the program goes on with none. That it is the
+collision was not tried with two devices on purpose; the log says it in
+words and keeps what the program wrote.
 
 What avahi-publish does was looked at in a Linux container with the board's
 version of it (0.8), not on a board: it says "Established under name" on its
@@ -47,7 +68,8 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-MACHINE_ID = Path("/etc/machine-id")
+SERIAL = Path("/proc/device-tree/serial-number")   # the Jetson module's own number; it is not on the disk
+MACHINE_ID = Path("/etc/machine-id")               # what a machine without that number has; a copied disk has the same
 SIGNS = 4                                       # of the name, after "aura-"
 ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"    # without the look-alikes l/1, o/0, i
 PROGRAM = "avahi-publish"
@@ -55,31 +77,48 @@ ESTABLISHED = "Established under name"          # what the program writes once t
 LOOKS_EVERY_S = 5.0                             # how often the device's address is looked at
 TRIES_AGAIN_AFTER_S = 60.0                      # after the program ended by itself
 ENDS_WITHIN_S = 2.0                             # the program, told to end
+# What the program writes when another device has the name (the module's text says how it comes to this).
+# "Local name collision" is another thing: this machine's own avahi has the name already.
+TAKEN = ("Assertion `name' failed", "Name collision, picking new name")
 
 
-def name_of(machine_id: str) -> str:
-    """The device's name on the network, from the machine's id; "" without one."""
-    if not machine_id.strip():
+def name_of(number: str) -> str:
+    """The device's name on the network, from a number that is the device's
+    own (the module's serial number, or the machine's id); "" without one."""
+    number = number.replace("\0", "").strip()
+    if not number:
         return ""
-    digest = hashlib.sha256(machine_id.strip().encode()).digest()
+    digest = hashlib.sha256(number.encode()).digest()
     return "aura-" + "".join(ALPHABET[byte % len(ALPHABET)] for byte in digest[:SIGNS]) + ".local"
 
 
-def own_name(machine_id: Path = MACHINE_ID) -> str:
-    """This device's name; "" on a machine that has no id to make one from."""
-    try:
-        return name_of(machine_id.read_text())
-    except OSError:
-        return ""
+def own_name(machine_id: Optional[Path] = None, serial: Optional[Path] = None) -> str:
+    """This device's name: from the module's serial number, and where there
+    is none from the machine's id; "" on a machine that has neither."""
+    for number in (serial or SERIAL, machine_id or MACHINE_ID):
+        try:
+            name = name_of(number.read_text(errors="replace"))
+        except OSError:
+            continue
+        if name:
+            return name
+    return ""
+
+
+def in_words(wrote: str) -> str:
+    """Why the name is not announced, from what the program wrote."""
+    if any(words in wrote for words in TAKEN):
+        return f"another device on this network has that name ({wrote})"
+    return wrote
 
 
 class LocalName:
     """Keeps the device's name announced at the address it has. `address`
     gives that address, "" on no network."""
 
-    def __init__(self, address: Callable[[], str], machine_id: Path = MACHINE_ID,
-                 timer: Callable[[], float] = time.monotonic) -> None:
-        self.name = own_name(machine_id)
+    def __init__(self, address: Callable[[], str], machine_id: Optional[Path] = None,
+                 timer: Callable[[], float] = time.monotonic, serial: Optional[Path] = None) -> None:
+        self.name = own_name(machine_id, serial)
         self._address = address
         self._timer = timer
         self._path = shutil.which(PROGRAM)
@@ -95,7 +134,7 @@ class LocalName:
     def start(self) -> None:
         """Announce the name from now on, on a thread of its own."""
         if not self.name:
-            print(f"[name] This device has no name on the network: {MACHINE_ID} cannot be read")
+            print(f"[name] This device has no name on the network: neither {SERIAL} nor {MACHINE_ID} can be read")
         elif self._path is None:
             print(f"[name] {self.name} is not announced: there is no {PROGRAM} here")
         else:
@@ -171,7 +210,7 @@ class LocalName:
         self._not_before = self._timer() + TRIES_AGAIN_AFTER_S
         if why != self._said:
             self._said = why
-            print(f"[name] {self.name} is not announced: {why}")
+            print(f"[name] {self.name} is not announced: {in_words(why)}")
 
     def _end(self) -> None:
         program, self._program, self._holds = self._program, None, False

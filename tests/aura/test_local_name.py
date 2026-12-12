@@ -68,6 +68,7 @@ class Clock:
 def module(monkeypatch):
     monkeypatch.syspath_prepend(str(REPO / "aura"))
     from device import local_name
+    monkeypatch.setattr(local_name, "SERIAL", Path("/there/is/no/such/number"))     # a development machine has none
     return local_name
 
 
@@ -144,6 +145,29 @@ def test_the_name_is_the_same_every_time_and_another_for_another_machine(module)
 def test_a_machine_without_an_id_has_no_name(module, tmp_path):
     assert module.name_of("") == "" and module.name_of("\n") == ""
     assert module.own_name(tmp_path / "there is none") == ""
+
+
+SERIAL = b"1421624039558\x00"         # as the board has it: thirteen digits and a zero byte
+
+
+def test_the_name_is_made_from_the_modules_serial_number_where_there_is_one(module, tmp_path):
+    """Both boards called themselves aura-ckzz.local on 11 December: they have one machine id, which is on
+    the disk and so is whatever the disk was copied from. The module's number is the hardware's."""
+    (tmp_path / "machine-id").write_text(MACHINE_ID + "\n")
+    (tmp_path / "serial").write_bytes(SERIAL)
+    (tmp_path / "another").write_bytes(b"1421624039559\x00")
+    name = module.own_name(tmp_path / "machine-id", tmp_path / "serial")
+    assert name == module.name_of("1421624039558") != module.name_of(MACHINE_ID)
+    assert module.own_name(tmp_path / "machine-id", tmp_path / "another") != name, "one disk in two devices"
+    assert module.LocalName(lambda: "10.0.0.2", tmp_path / "machine-id", serial=tmp_path / "serial").name == name
+
+
+def test_a_machine_without_such_a_number_makes_the_name_from_its_id(module, tmp_path):
+    (tmp_path / "machine-id").write_text(MACHINE_ID + "\n")
+    (tmp_path / "serial").write_bytes(b"\x00")
+    assert module.own_name(tmp_path / "machine-id", tmp_path / "there is none") == module.name_of(MACHINE_ID)
+    assert module.own_name(tmp_path / "machine-id", tmp_path / "serial") == module.name_of(MACHINE_ID), "an empty one"
+    assert module.own_name(tmp_path / "there is none", tmp_path / "nor this") == ""
 
 
 def test_the_name_is_made_from_the_machines_id_and_nothing_of_the_id_is_in_it(module, device):
@@ -240,6 +264,17 @@ def test_a_name_that_cannot_be_announced_is_not_said_and_the_log_has_why_once(de
     assert name.announced() == ""
     assert device.log().count(f"[name] {name.name} is not announced: {wrote}") == 1
     assert len(device.ran()) == 1, "and it is not tried again at every look"
+
+
+TAKEN = "avahi-publish: entrygroup.c:738: avahi_entry_group_add_address: Assertion `name' failed."
+
+
+def test_a_name_another_device_has_is_said_so_in_words_with_what_the_program_wrote(device):
+    """What the Orin NX's log had while the Orin Nano held the name both had made for themselves."""
+    name = device.avahi(fails=TAKEN, exit=-6).name()
+    assert gave_up(device, name)
+    assert name.announced() == ""
+    assert f"[name] {name.name} is not announced: another device on this network has that name ({TAKEN})" in device.log()
 
 
 def test_it_is_tried_again_a_minute_later(module, device):
