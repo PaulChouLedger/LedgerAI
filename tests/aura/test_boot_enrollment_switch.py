@@ -72,7 +72,7 @@ class Boot:
             monkeypatch.delitem(sys.modules, name, raising=False)
 
         self.whisper, self.llm = Engine(), Engine()
-        self.enrollments_made, self.conversations, self.phases, self.events = [], [], [], []
+        self.enrollments_made, self.conversations, self.phases, self.events, self.spoken = [], [], [], [], []
         ready = threading.Event()
         ready.set()
 
@@ -85,7 +85,8 @@ class Boot:
             "llm.engine": types.SimpleNamespace(llm_engine=self.llm),
             "speech.speaker": types.SimpleNamespace(
                 warm_local_tts_background=lambda: None, _local_tts_ready=ready,
-                voice=types.SimpleNamespace(is_running=lambda: True), _synth_to_file=lambda text, style, path: 1.0),
+                voice=types.SimpleNamespace(is_running=lambda: True),
+                _synth_to_file=lambda text, style, path: self.spoken.append(text) or 1.0),
             "speech.voicelines": types.SimpleNamespace(
                 random_voiceline=lambda category: (f"/x/{category}.wav", "Hi.", "warm"),
                 category_size=lambda category: 1),
@@ -173,10 +174,23 @@ def test_with_it_off_the_boot_asks_nobody_anything_and_completes(boot, profiles)
 
 
 def test_with_it_off_the_intro_line_and_the_welcome_are_still_there(boot):
+    """The intro line is the one that does not change. The welcome is a line of the list,
+    made by the voice at this boot: the recorded welcomes are the old voice, and there are
+    none on a board. Making it costs the boot the time the voice takes, about half a second."""
     off = boot(enabled=False)
     assert off.run()
     assert "play_prompt" in off.mic.calls, "the intro line is spoken during the boot screen"
-    assert off.orchestrator._welcome_wav == "/x/welcome_guest.wav"
+    assert off.orchestrator._welcome_wav == "/tmp/aura_welcome.wav"
+    from boot.conversation_engine import WELCOME_FIRST_TIME, WELCOME_GUEST, WELCOME_RETURNING
+    from core.state import state
+    name = state.active_user_name or "friend"
+    if off.orchestrator._enrolled_this_boot:
+        pool = WELCOME_FIRST_TIME
+    elif name not in ("User", "friend"):
+        pool = WELCOME_RETURNING
+    else:
+        pool = WELCOME_GUEST
+    assert off.spoken[-1] in [line.format(name=name) for line in pool]
     assert off.orchestrator._enrolled_this_boot is False, "so the welcome is the one for someone she knows or a guest"
 
 
