@@ -986,7 +986,6 @@ def test_the_screen_is_told_the_address_to_open_and_the_documents_and_not_the_pa
 
 def test_on_no_network_the_screen_is_given_no_address(screen, monkeypatch):
     monkeypatch.setattr(screen.upload, "own_address", lambda: "")
-    screen.bus.emit("files.look")
     screen.announced[0] = "aura-k7m2.local"     # as it may still be said for a moment after the network went
     screen.bus.emit("files.look")
     assert answered(screen) == {"link": "", "name": "", "documents": [],
