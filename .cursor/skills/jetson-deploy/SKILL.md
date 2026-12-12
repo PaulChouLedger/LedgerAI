@@ -5,6 +5,8 @@ description: Deploy this repo to the Jetson over SSH - copy code, restart the ap
 
 # Jetson deploy
 
+**Only the lead agent deploys** (CLAUDE.md, "One agent leads": you are the lead only if the user told you so in your chat). If you are not, stop here: `ops/deploy.sh` refuses anything but `--dry-run`. Write what should be deployed, and to which board, in a report in `scratch/reports/` and tell the user. The lead puts `AURA_LEAD=1` in front of the commands below.
+
 `ops/deploy.sh` copies the working tree (committed or not) to the board and writes `.deploy_stamp` there with the commit, branch and any uncommitted files. Everything on the board runs natively under systemd; there are no containers to build.
 
 ## Workflow

@@ -5,6 +5,8 @@ description: Fix a bug seen on the Jetson end to end - capture evidence, reprodu
 
 # Bug loop
 
+**Only the lead agent deploys and restarts the app on a board** (CLAUDE.md, "One agent leads"). If you are not the lead, do the steps that read the board and the ones on the Mac, commit the fix, and ask the lead in your report (`scratch/reports/`) to deploy it and re-run the reproduction.
+
 A bug is fixed only when the same reproduction that failed now passes on the board.
 
 ## 1. Capture

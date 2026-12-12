@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Only the lead agent pushes (CLAUDE.md, "One agent leads"). Several agents
+# work in this checkout; each pushed when its own task was done, so GitHub
+# got whatever was committed at that moment, checked by nobody.
+#
+# Installed once per clone:  cp ops/hooks/pre-push .git/hooks/pre-push
+# The lead, and the user at his own terminal:  AURA_LEAD=1 git push
+if [ "${AURA_LEAD:-}" != 1 ]; then
+    cat >&2 <<'SAY'
+Not pushed: only the lead agent pushes (CLAUDE.md, "One agent leads").
+Commit your work, write what you did in scratch/reports/ and tell the user
+the report is there. The lead checks it and pushes.
+SAY
+    exit 1
+fi

@@ -11,13 +11,16 @@
 # Never copied: .env files, model weights, .git (see ops/deploy.exclude).
 # data/ only gains files the board is missing; existing files are untouched.
 #
+# Only the lead agent changes a board (CLAUDE.md, "One agent leads"): anything
+# but --dry-run needs AURA_LEAD=1 in front of it.
+#
 # Exit code: 0 ok, 1 a restart failed or a unit is not up,
-# 2 the board is unreachable, 64 bad arguments.
+# 2 the board is unreachable, 64 bad arguments, 77 not the lead.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 usage() {
-    sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
     exit "${1:-64}"
 }
 
@@ -34,6 +37,15 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+if [ "$dry_run" != 1 ] && [ "${AURA_LEAD:-}" != 1 ]; then
+    cat >&2 <<'SAY'
+Not deployed: only the lead agent changes a board (CLAUDE.md, "One agent leads").
+Write what should be deployed, and to which board, in scratch/reports/ and
+tell the user the report is there. A --dry-run is open to everyone.
+SAY
+    exit 77
+fi
 
 require_board
 

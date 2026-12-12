@@ -140,8 +140,10 @@ class Board:
         self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def run(self, script: str, *args: str) -> subprocess.CompletedProcess:
-        env = dict(os.environ)
+    def run(self, script: str, *args: str, lead: bool = True) -> subprocess.CompletedProcess:
+        env = {name: value for name, value in os.environ.items() if name != "AURA_LEAD"}
+        if lead:
+            env["AURA_LEAD"] = "1"      # only the lead agent changes a board
         env.update({
             "PATH": f"{self.bin}{os.pathsep}{env['PATH']}",
             "FAKE_HOME": str(self.home),
@@ -232,11 +234,51 @@ def test_a_commit_is_deployed_from_a_worktree_of_it_and_not_from_a_checkout_with
 
     result = subprocess.run([str(tree / "ops" / "deploy.sh")], capture_output=True, text=True, timeout=120,
                             env={**os.environ, "PATH": f"{board.bin}{os.pathsep}{os.environ['PATH']}",
-                                 "FAKE_HOME": str(board.home), "OPS_CONF": str(board.conf)})
+                                 "FAKE_HOME": str(board.home), "OPS_CONF": str(board.conf), "AURA_LEAD": "1"})
     assert result.returncode == 0, result.stdout + result.stderr
     assert (board.remote / "boot" / "start_aura.sh").read_text() == "#!/bin/bash\nexec python3 aura.py\n"
     assert (board.remote / ".git" / "config").read_text() == "the board's own, from a clone made long ago\n"
     assert f"commit: {commit}" in board.stamp() and "uncommitted_changes: no" in board.stamp()
+
+
+# --- Only the lead agent pushes and changes a board ----------------------------------
+
+def test_an_agent_that_is_not_the_lead_cannot_deploy_and_can_still_look(board):
+    """Several agents work in the checkout. Each deployed when its own task was done, and the board ran
+    whatever was there at that moment."""
+    for arguments in ([], ["--restart"], ["--delete"]):
+        result = board.run("deploy.sh", *arguments, lead=False)
+        assert result.returncode == 77 and "only the lead agent" in result.stderr, arguments
+        assert "scratch/reports/" in result.stderr, "it is told what to do instead"
+    assert not board.remote.exists() and board.calls() == [], "nothing was copied and nothing restarted"
+
+    looked = board.run("deploy.sh", "--dry-run", lead=False)
+    assert looked.returncode == 0 and "DRY RUN" in looked.stdout
+    assert board.run("status.sh", lead=False).returncode in (0, 1), "reading a board is open to everyone"
+
+
+def test_a_push_is_refused_to_all_but_the_lead(board, tmp_path):
+    """The hook is ops/hooks/pre-push, copied into .git/hooks of the clone the agents work in."""
+    hook = REAL_OPS / "hooks" / "pre-push"
+    assert os.access(hook, os.X_OK)
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    board.git("remote", "add", "origin", str(origin))
+    shutil.copy(hook, board.repo / ".git" / "hooks" / "pre-push")
+
+    def push(**more):
+        env = {name: value for name, value in os.environ.items() if name != "AURA_LEAD"}
+        return subprocess.run(["git", "push", "-q", "origin", "main"], cwd=board.repo, env={**env, **more},
+                              capture_output=True, text=True)
+
+    def pushed():
+        return subprocess.run(["git", "--git-dir", str(origin), "rev-parse", "-q", "--verify", "main"],
+                              capture_output=True, text=True).stdout.strip()
+
+    refused = push()
+    assert refused.returncode != 0 and "only the lead agent pushes" in refused.stderr and pushed() == ""
+    assert "scratch/reports/" in refused.stderr
+    assert push(AURA_LEAD="1").returncode == 0 and pushed() == board.git("rev-parse", "HEAD")
 
 
 def test_copy_only_deploy_restarts_nothing_and_says_so(board):

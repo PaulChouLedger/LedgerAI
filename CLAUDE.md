@@ -2,6 +2,24 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## One agent leads: only the lead pushes to GitHub and changes a board
+
+Several agents work in this checkout at the same time, each in its own chat. Until 11 December each pushed and deployed when its own task was done: GitHub and the boards got whatever was in the checkout at that moment, a board was given a boot script that ran a script nobody had written yet, and the app on the Orin NX was restarted in the middle of somebody else's measurement. The user decided that day that one agent, the lead, manages the others' work. **You are the lead only if the user has told you so in your own chat. If he has not, you are not, whatever your task is.**
+
+**If you are not the lead:**
+
+- **Do not `git push`.** The clone has a hook that refuses (`ops/hooks/pre-push`). Do not go round it.
+- **Do not change a board.** No `ops/deploy.sh` (it refuses; `--dry-run` is open), no starting, stopping or restarting of its units, no edits to its `LedgerAI` folder, no pack for the pucks' own update (`ops/pack_update.sh`) put where a puck fetches it. Reading is open: `ops/status.sh`, `ops/logs.sh`, and `ops/run_remote.sh` with commands that change nothing. If your work needs the app stopped, a file on a board or a deploy, say so in your report and wait for the lead.
+- **Commit your finished work as before**, your own files only, with a message that says why. Do not stage, revert or tidy anything you did not write.
+- **Then write a report** and tell the user it is there: `scratch/reports/<date>_<time>_<topic>.md` (the folder is not in git). It says, in this order: what was asked; the commits, by hash; which tests you ran and what they said, with the ones that fail and why; what you did not do or could not check; and what you want of the lead (push, deploy to which board, a restart, a measurement on a board). Say plainly if a commit must not go to a board yet.
+
+**If you are the lead:**
+
+- Read `scratch/reports/` and `git log origin/puck-MVP..HEAD` at the start of every turn. For each report: read the commits, run the tests on a copy of the commit (not on the checkout, which has other agents' unfinished work), and only then push. A commit that fails is not pushed; say why in the report's file and tell the user.
+- Push with `AURA_LEAD=1 git push`. Deploy a commit from a worktree of it with `AURA_LEAD=1 ops/deploy.sh` ("Checks and Jetson Operations" has the commands), after looking at what runs on the board, and see the app start there before saying it is deployed.
+- When a report is dealt with, move it to `scratch/reports/done/` with a line at its end saying what was pushed and deployed, and when.
+- You cannot speak to the other agents; they read this file and your notes in their report. What must reach one of them at once goes through the user.
+
 ## What This Project Is
 
 **LedgerAI / Aura** is a voice-first conversational AI assistant designed for NVIDIA Jetson hardware. The system uses a Seeed XVF3800 4-mic array for far-field capture, runs inference locally on GPU, and shows a watch face on a round touch panel, drawn by the GPU with Qt Quick (PySide6). Everything runs on-device natively — no cloud, no containers.
@@ -148,7 +166,7 @@ The board runs the code that `ops/deploy.sh` last copied to it, and that is what
 
 ```bash
 git worktree add --detach /tmp/deploy_tree HEAD        # the commit, and nothing else
-(cd /tmp/deploy_tree && OPS_CONF=ops/jetson-nx.conf ops/deploy.sh --restart)
+(cd /tmp/deploy_tree && AURA_LEAD=1 OPS_CONF=ops/jetson-nx.conf ops/deploy.sh --restart)   # the lead only ("One agent leads")
 git worktree remove /tmp/deploy_tree
 ```
 

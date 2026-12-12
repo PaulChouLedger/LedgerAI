@@ -44,7 +44,7 @@ The alias `jetson` must match `JETSON_SSH_HOST` in `ops/jetson.conf`. Check with
 ## 3. First copy (Mac)
 
 ```bash
-ops/deploy.sh          # creates ~/LedgerAI on the board (JETSON_REMOTE_DIR in ops/jetson.conf)
+AURA_LEAD=1 ops/deploy.sh   # the lead only; creates ~/LedgerAI on the board (JETSON_REMOTE_DIR in ops/jetson.conf)
 ```
 
 ## 4. Install (user)
