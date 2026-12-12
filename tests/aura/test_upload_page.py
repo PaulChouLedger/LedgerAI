@@ -1193,6 +1193,33 @@ def test_a_browser_that_was_forgotten_is_sent_to_the_page_that_asks_for_the_code
     assert with_cookie(server, "POST", "/upload?name=notes.txt", token, body=b"hello")[0] == 401
 
 
+def test_when_the_files_page_has_closed_what_was_let_in_keeps_the_page_and_nothing_else_gets_in(server, data):
+    """Closing the files page ends the key and the code, not what they let in: that holds while it is used
+    once in 30 days, or until it is forgotten at the screen."""
+    server.pairing.open()
+    key, code = server.pairing.shown()["key"], server.pairing.shown()["code"]
+    status, headers, _body = request(server, "POST", "/pair", body=f"code={code}".encode(), password=None)
+    assert status == 200
+    token = cookie_of(headers)
+    server.pairing.close()
+
+    status, _headers, body = with_cookie(server, "GET", "/", token, origin=None)
+    assert status == 200 and b"Choose files" in body
+    assert with_cookie(server, "POST", "/upload?name=notes.txt", token, body=b"hello")[0] == 200
+    assert (data / "input" / "notes.txt").read_bytes() == b"hello"
+
+    # Another browser, with what the screen showed a moment ago, and with nothing.
+    status, headers, body = request(server, "GET", "/p/" + key, password=None)
+    assert status == 403 and "Set-Cookie" not in headers and b"Choose files" not in body
+    status, headers, body = request(server, "POST", "/pair", body=f"code={code}".encode(), password=None)
+    assert status == 403 and "Set-Cookie" not in headers and b"There is no code just now" in body
+    status, headers, _body = request(server, "GET", "/", password=None)
+    assert (status, headers["Location"]) == (303, "/pair")
+    for method, path in (("GET", "/documents"), ("GET", "/user"), ("POST", "/upload?name=other.txt"), ("POST", "/user")):
+        assert request(server, method, path, body=b"{}" if method == "POST" else None, password=None)[0] == 401, path
+    assert "input/other.txt" not in files_under(data)
+
+
 @pytest.mark.parametrize("origin", [None, "https://evil.example", "null", "http://127.0.0.1:{port}", "https://127.0.0.1",
                                     "https://127.0.0.1:{port}.evil.example"])
 def test_with_a_cookie_a_request_that_changes_something_must_come_from_the_page_itself(server, data, origin):
