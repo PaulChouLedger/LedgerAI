@@ -197,6 +197,53 @@ def test_while_the_app_starts_the_ring_goes_as_far_round_as_what_is_loaded(resul
     assert result["words"] == ["Getting ready to answer", ""]
 
 
+FIRST = r'''
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QGuiApplication
+from screen.screen import Screen
+
+app = QGuiApplication([])
+shown = Screen(side=540)
+face = shown.view.rootObject()
+def as_it_is():
+    return {name: face.property(name) for name in ("mode", "starting", "drawnRound", "progress", "wake", "paging")}
+result = {"as it is made": as_it_is()}
+first = shown.view.grabWindow()
+
+def later():
+    result["a second later"] = as_it_is()
+    now = shown.view.grabWindow()
+    def apart(x, y):
+        a, b = first.pixelColor(x, y), now.pixelColor(x, y)
+        return abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue())
+    result["points"] = sum(1 for x in range(0, first.width(), 3) for y in range(0, first.height(), 3))
+    result["not the same"] = sum(apart(x, y) > 40 for x in range(0, first.width(), 3) for y in range(0, first.height(), 3))
+    print(json.dumps(result))
+    app.quit()
+
+QTimer.singleShot(1200, later)
+app.exec()
+'''
+
+
+def test_the_first_thing_on_the_screen_is_her_start_and_not_the_face(tmp_path):
+    """The user filmed a board's start on 12 December: the clock and the controls for a second, and then
+    AuraVision's mark and name. The face was made as it is at rest and told of her start after, and went
+    over to it as it goes from one thing to the next. It is made showing her start."""
+    ran = run(REPO / "aura", tmp_path / "face.png", script=FIRST)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    first = json.loads(ran.stdout.splitlines()[-1])
+    made, later = first["as it is made"], first["a second later"]
+    assert made["mode"] == "boot"
+    assert made["starting"] == 1, "her mark and name are there whole, and no clock under them"
+    assert made["drawnRound"] <= made["progress"] < 0.02, "and the ring begins where her start is, not whole"
+    assert (made["wake"], made["paging"]) == (0, 0)
+    assert later["starting"] == 1 and made["drawnRound"] <= later["drawnRound"] < 0.1, "from there it only goes on"
+    assert first["points"] > 30_000 and first["not the same"] < 40, "the first picture is the one that stays"
+
+
 def test_while_the_app_starts_the_controls_are_not_there_to_be_tapped(tmp_path):
     ran = run(REPO / "aura", tmp_path / "face.png", events=[])
     assert ran.returncode == 0, ran.stdout + ran.stderr
@@ -1351,7 +1398,7 @@ def report(tmp_path_factory):
     """The screen with the report page gone through as a user does, with taps: a handle that is not one and
     then one that is, a report said, put right with the keys and sent, and another typed from nothing."""
     ran = run(REPO / "aura", tmp_path_factory.mktemp("report") / "face.png", script=REPORT, events=[
-        ["the app says", "boot.complete"],
+        ["the app says", "boot.complete"], ["wait", 1200],        # the face takes 0.9 s to come in place of her start
         ["tap", "settings"], ["tap", "report"], ["opened"],
         ["tap", "key enter"], ["nothing typed"],
         ["type", "1elena-m"], ["tap", "key enter"], ["not a handle"],

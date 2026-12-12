@@ -96,6 +96,11 @@ class Screen(QObject):
         self.view = QQuickView()
         self.view.setColor(QColor("black"))
         self.view.engine().addImportPath(str(HERE))
+        # The face is made showing what it is to show, and turned as it was left. Told after it is
+        # made, it began as it is at rest and went over to her start as it goes from one thing to
+        # the next: for its first second the panel had the clock and the controls, and then the ring
+        # whole, running back to where her start had come.
+        self.view.setInitialProperties({**self._told(), "turned": state.face_turned})
         self.view.setSource(QUrl.fromLocalFile(str(HERE / "Face.qml")))
         if self.view.status() != QQuickView.Status.Ready:
             raise RuntimeError("; ".join(error.toString() for error in self.view.errors()))
@@ -130,7 +135,6 @@ class Screen(QObject):
         self._root.removeTapped.connect(lambda: self._turn(self._face.remove_document))
         self._root.touched.connect(self._finger)
         self._touched_at = 0.0
-        self._root.setProperty("turned", state.face_turned)
         self._root.turnedTo.connect(self._turned)
         self._root.turningChanged.connect(self._paced)
 
@@ -210,6 +214,12 @@ class Screen(QObject):
             self._paced_for = every
             self._pace.every(every)
 
+    def _told(self) -> dict:
+        """What the face is to show now, which it then counts as shown."""
+        now = time.localtime()
+        self._shown = {**self._face.shows(), "clock": clock(now), "day": day(now)}
+        return dict(self._shown)
+
     def _show(self) -> None:
         """Set on the face whatever is not what it shows already, put on
         the bus what the face wants of the app, and tell the driver when the
@@ -217,10 +227,9 @@ class Screen(QObject):
         self._face.tick()
         for event, said in self._face.asks():
             bus.emit(event, **said)
-        now = time.localtime()
-        for name, value in {**self._face.shows(), "clock": clock(now), "day": day(now)}.items():
-            if self._shown.get(name) != value:
-                self._shown[name] = value
+        shown = self._shown
+        for name, value in self._told().items():
+            if name not in shown or shown[name] != value:
                 self._root.setProperty(name, value)
         self._drawn_every = self._face.drawn_every()
         self._paced()
