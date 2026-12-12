@@ -16,9 +16,10 @@ Several agents work in this checkout at the same time, each in its own chat. Unt
 **If you are the lead:**
 
 - **The lead does not build.** It reads the reports, keeps the agents that build to what was asked and to this file, and pushes and deploys what they hand over. A plan that reaches the lead goes back to an agent that builds, through the user, with the lead's notes in it.
-- Read `scratch/reports/` and `git log origin/puck-MVP..HEAD` at the start of every turn. For each report: read the commits, run the tests on a copy of the commit (not on the checkout, which has other agents' unfinished work), and only then push. A commit that fails is not pushed; say why in the report's file and tell the user. **A commit no report has handed over is not pushed and not deployed**, whatever its tests say: its agent may not be done with it.
+- **Since 11 December, 21:36, a builder chat stands between the other agents and the lead, and the lead takes its work from `scratch/reports/builds/`**, not from the top of `scratch/reports/`: a hand-over that is still at the top has not been built yet. Each file in `builds/` names the hand-over it answers, the commits by hash, and what the tests said on a copy of each commit.
+- Read `scratch/reports/builds/` and `git log origin/puck-MVP..HEAD` at the start of every turn. For each file there: read the commits, run the tests on a copy of the commit (not on the checkout, which has other agents' unfinished work), and only then push. A commit that fails is not pushed; say why in the file and tell the user. **A commit no file in `builds/` has handed over is not pushed and not deployed**, whatever its tests say: its agent may not be done with it.
 - Push with `AURA_LEAD=1 git push`. Deploy a commit from a worktree of it with `AURA_LEAD=1 ops/deploy.sh` ("Checks and Jetson Operations" has the commands), after looking at what runs on the board, and see the app start there before saying it is deployed.
-- When a report is dealt with, move it to `scratch/reports/done/` with a line at its end saying what was pushed and deployed, and when.
+- When a file of `builds/` is dealt with, move it to `scratch/reports/done/` with a line at its end saying what was pushed and deployed, and when.
 - You cannot speak to the other agents; they read this file and your notes in their report. What must reach one of them at once goes through the user.
 
 ## What This Project Is
