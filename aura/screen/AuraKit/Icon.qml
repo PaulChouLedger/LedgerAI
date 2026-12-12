@@ -8,7 +8,7 @@ Item {
     id: icon
     property string name
     property real size: 32
-    property color color: "white"
+    property color color: Look.ink
     width: size; height: size
 
     Image {

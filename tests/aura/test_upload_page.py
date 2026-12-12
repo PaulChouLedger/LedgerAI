@@ -822,8 +822,8 @@ def test_the_page_has_a_control_on_each_document_that_asks_before_it_removes(upl
     assert upload._icon("trash") in page and "mask: var(--trash) center / contain no-repeat;" in page
     # Tapped, the row asks, and has the two answers; only "Remove" removes.
     assert "says.textContent = 'Remove?';" in script
-    assert "button('Remove', 'glass err', () => removeIt(d.name))" in script
-    assert "button('Keep', 'glass', () => { asking = null; draw(); })" in script
+    assert "button('Remove', 'err', () => removeIt(d.name))" in script
+    assert "button('Keep', '', () => { asking = null; draw(); })" in script
     assert script.count("removeIt(") == 2, "what removes is called from that one place"
     assert "fetch(location.origin + '/remove?name=' + encodeURIComponent(name), { method: 'POST' })" in script
     assert script.count("/remove") == 1
@@ -963,17 +963,57 @@ def test_the_page_is_made_for_a_phone_first(upload):
     enlarge the page for (16 px, where something is typed), and nothing that shows only under a pointer."""
     page = upload.page_html()
     style = page.split("<style>")[1].split("</style>")[0]
+    phone = style.split("@media (min-width:")[0]            # what holds before a window is called a computer's
     assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in page
-    assert ".column { width: 100%; max-width: 460px;" in style
-    assert not re.search(r"\bwidth: \d+px", style.replace("max-width: 460px", "")), "nothing is a fixed number of pixels wide"
-    assert '<button type="button" class="choose">Choose files</button>' in page.split('id="drop"')[1].split("</div>")[0]
+    sheet = phone.split(".sheet {")[1].split("}")[0]
+    assert "grid-template-columns: minmax(0, 1fr);" in sheet and '"send" "have" "who"' in sheet, "one column, sending first"
+    assert "width: 100%; max-width: 560px;" in sheet
+    # Nothing that holds words is a fixed number of pixels wide: the mark, an icon and the bin are.
+    fixed = set(re.findall(r"([^{}]+)\{[^{}]*?(?<![-\w])width: \d+px", phone))
+    assert {rule.split("*/")[-1].strip() for rule in fixed} <= {".documents .remove", ".documents .remove::before"}, fixed
+    assert '<button type="button" class="choose lit">Choose files</button>' in page.split('id="drop"')[1].split("</div>")[0]
+    assert ".choose { display: block; width: 100%;" in phone, "as wide as the column, for a thumb"
     assert ":hover" not in style
     # Dropping is said only where there is a pointer to drop with.
     assert ".drop .drops { display: none;" in style
     assert "@media (hover: hover) and (pointer: fine) { .drop .drops { display: block; } }" in style
+    # 12 px is a label in capitals, which stand as tall as 16 px of small letters; nothing that is read is under 14.
     sizes = {int(size) for size in re.findall(r"font-size: (\d+)px", style)}
-    assert min(sizes) >= 14 and "font: inherit" in style.split(".who input, .who button {")[1].split("}")[0]
-    assert re.search(r"\.who \{[^}]*font-size: 16px", style)
+    assert min(sizes) == 12 and re.findall(r"([^{};]+)\{[^{}]*font-size: 12px", style) == ["\n  .label "]
+    assert "text-transform: uppercase;" in style.split(".label, button {")[1].split("}")[0]
+    assert re.search(r"\.who input \{[^}]*font-size: 16px", style) and re.search(r"\.who \{[^}]*font-size: 16px", style)
+
+
+def test_the_page_has_a_layout_of_its_own_for_a_computers_window(upload):
+    """On a computer the one column was a narrow strip in the middle of the window. From 900 px it is
+    laid out side by side: sending, with a wide place to drop on, and beside it what the device has."""
+    page = upload.page_html()
+    style = page.split("<style>")[1].split("</style>")[0]
+    assert style.count("@media (min-width: 900px) {") == 1
+    wide = style.split("@media (min-width: 900px) {")[1]
+    sheet = wide.split(".sheet {")[1].split("}")[0]
+    assert "grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);" in sheet
+    assert 'grid-template-areas: "send have" "who have";' in sheet, "the documents beside sending and the name"
+    assert "max-width: 1200px;" in sheet
+    assert ".choose { display: inline-block; width: auto; }" in wide
+    for area in ("send", "have", "who"):
+        assert f".{area} {{ grid-area: {area}; }}" in style and f'class="{area}"' in page, area
+    # The name across the top stands in line with what is under it, in both.
+    assert '<header class="top">' + upload._BRAND_HTML + "</header>" in page
+    assert ".top .brand { max-width: 520px; margin: 0 auto; }" in style and ".top .brand { max-width: 1120px; }" in wide
+    # And so has the page that asks for the code: what to do on the left, the panel that is worked beside it.
+    pair = upload.pair_html("")
+    style = pair.split("<style>")[1].split("</style>")[0]
+    assert style.count("@media (min-width: 900px) {") == 1
+    phone, wide = style.split("@media (min-width: 900px) {")
+    assert "grid-template-columns: minmax(0, 1fr);" in phone.split("\n  form {")[1].split("}")[0]
+    assert "max-width: 420px;" in phone.split("\n  form {")[1].split("}")[0]
+    assert "grid-template-columns: minmax(0, 1fr) minmax(0, 460px);" in wide.split("form {")[1].split("}")[0]
+    assert "border: 1px solid var(--ember-deep);" in wide.split(".panel {")[1].split("}")[0]
+    said, worked = pair.split('<div class="panel">')
+    assert '<div class="say">' in said and "<h1>Connect to Aura</h1>" in said and upload._BRAND_HTML in said
+    for held in ('name="code"', 'class="digits"', 'class="track"', 'class="switch"', "<button disabled>Connect</button>", 'class="err"'):
+        assert held in worked, held
 
 
 def test_the_page_shows_the_name_and_sends_a_new_one(upload):
@@ -1656,45 +1696,68 @@ def test_a_document_is_said_to_be_what_the_screens_files_page_says_it_is(upload,
 
 
 def test_both_pages_have_the_screens_colours(upload):
-    """A page of the screen is black, with white type, and the ring of light is
-    the one thing on it with colour (Face.qml); so it is here."""
+    """AuraVision's, as its website has them and as the screen has them (Look.qml): a near-black ground,
+    warm off-white ink, and the ember as the one light."""
     ring = json.loads(the_screens("AuraKit/Halo.qml", "colours"))
-    assert len(ring) == 4
-    warm, ink = (json.loads(the_screens("AuraKit/Look.qml", name)) for name in ("warm", "dark"))
+    look = {name: json.loads(the_screens("AuraKit/Look.qml", name))
+            for name in ("ink", "dim", "light", "dark", "warm", "groundBottom")}
+    assert look == {"ink": "#ece6de", "dim": "#a79f93", "light": "#f2a25c", "dark": "#171007", "warm": "#ff8a70",
+                    "groundBottom": "#08070a"}, "the website's own, but for what went wrong"
+    assert look["light"] in ring and "#c97e3d" in ring, "the ring is of the ember"
     for page in (upload.page_html(), upload.pair_html("code")):
         style = page[page.index("<style>"):page.index("</style>")]
-        assert f"conic-gradient({', '.join(ring)}, {ring[0]})" in style, "the ring of light"
-        assert f"--warm: {warm};" in style and f"--ink: {ink};" in style
-        assert 'font-family: "Inter"' in style and 'url("/kit/inter.ttf")' in style
-        assert 'url("/kit/aura.png")' in style
-        assert "html { background: #000; }" in style
-        # Nothing else has colour: every colour the style names is the ring's, the warm one, the ink, or
-        # white or black, and of gradients there is the ring's and the two that cut it out, in black.
-        named = set(re.findall(r"#[0-9a-fA-F]{3,8}\b", style)) - set(ring) - {warm, ink}
-        assert {colour.lower() for colour in named} <= {"#000", "#fff"}, named
-        for red, green, blue in re.findall(r"rgba\((\d+),\s*(\d+),\s*(\d+),", style):
-            assert red == green == blue == "255", (red, green, blue)
-        assert style.count("conic-gradient(") == 1 and "linear-gradient(" not in style
-        assert set(re.findall(r"radial-gradient\(([^;]+);", style)) <= {
-            "closest-side, transparent calc(100% - 3px), #000 calc(100% - 2px))",
-            "closest-side, transparent calc(100% - 7px), #000 calc(100% - 5px))"}
-        assert "box-shadow" not in style and "backdrop-filter" not in style
-        # the looks before this one: navy, gold and the browser's own typeface; then clouds of colour behind it
-        for gone in ("#06091a", "#dac89b", "Helvetica", 'class="field"', "drift"):
+        for name, colour in (("--ground", look["groundBottom"]), ("--ink", look["ink"]), ("--muted", look["dim"]),
+                             ("--ember", look["light"]), ("--on-ember", look["dark"]), ("--warm", look["warm"]),
+                             ("--panel", "#111017"), ("--rule", "#26232b"), ("--ember-deep", "#c97e3d")):
+            assert f"{name}: {colour};" in style, name
+        assert f"html {{ background: {look['groundBottom']}; }}" in style
+        assert f'<meta name="theme-color" content="{look["groundBottom"]}">' in page
+        # Every colour is named once, at the top, and what follows takes it by its name.
+        rules = style.split("* { margin: 0;")[1]
+        assert set(re.findall(r"#[0-9a-fA-F]{3,8}\b", rules)) == {look["groundBottom"]}, "the ground, said for the html"
+        assert re.findall(r"rgba\(([^)]+)\)", style) == ["242,162,92,0.14"], "the ember, faint"
+        assert "gradient(" not in style and "box-shadow" not in style and "backdrop-filter" not in style
+        # The thing to do next is of the ember, with dark ink.
+        assert ".lit { color: var(--on-ember); background: var(--ember); border-color: var(--ember); }" in style
+        # the looks before this one: navy and gold; clouds of colour; then black and white with a ring in four colours
+        for gone in ("#06091a", "#dac89b", "Helvetica", 'class="field"', "drift", "#3d7bff", 'class="aura"', "#fff", "#000;"):
             assert gone not in page, gone
         assert "__" not in page
-    assert "#ffb4a8" == warm and ".err { color: var(--warm); }" in upload.pair_html("code")
+    assert ".err { color: var(--warm); }" in upload.pair_html("code")
 
 
-def test_what_is_written_on_both_pages_is_of_two_weights_and_a_few_sizes(upload):
-    """As on the screen (AuraKit's Look.qml): nothing heavier than 500, and no more sizes than can be told apart."""
+def test_both_pages_say_auravision_with_its_mark(upload):
+    """The product is AuraVision; Aura is who is spoken to. The pages have the first as their name and
+    the second in what they tell somebody to do."""
+    assert upload._BRAND_HTML == '<div class="brand"><img src="/kit/mark.png" alt=""><span>AURAVISION</span></div>'
+    for page in (upload.page_html(), upload.pair_html("")):
+        assert "<title>AuraVision</title>" in page and "<title>Aura</title>" not in page
+        assert page.count(upload._BRAND_HTML) == 1
+        assert '<link rel="icon" href="/kit/mark.png">' in page
+    assert "<title>AuraVision</title>" in upload._LET_IN_HTML
+    assert "<h1>Connect to Aura</h1>" in upload.pair_html("") and "on Aura's screen" in upload.pair_html("")
+
+
+def test_what_is_written_on_both_pages_is_in_three_typefaces_and_a_few_sizes(upload):
+    """As the website: its name's typeface for the name and for what a page is, the one of its labels,
+    in capitals with room between them, for what is tapped and for a small label, and the screen's
+    for everything that is read. No more sizes than can be told apart."""
     sizes = set()
     for page in (upload.page_html(), upload.pair_html("code")):
         style = page[page.index("<style>"):page.index("</style>")]
-        assert set(re.findall(r"font-weight: (\d+)(?: \d+)?;", style)) <= {"100", "400", "500"}, "the typeface's own range, and 400 and 500"
-        assert "font-weight: 100 900;" in style and "letter-spacing" not in style.replace("letter-spacing: 8px", "")
+        faces = dict(re.findall(r'@font-face \{\s*font-family: "(\w+)"; font-weight: ([\d ]+);', style))
+        assert faces == {"Inter": "100 900", "Michroma": "400", "Orbitron": "400 900"}
+        for face in faces:
+            assert f'url("/kit/{face.lower()}.ttf") format("truetype")' in style, face
+        rules = style.split(":root {")[1]
+        assert set(re.findall(r"font-weight: (\d+);", rules)) == {"400", "500", "700"}, "Michroma's one, Inter's two, Orbitron's"
+        assert 'body {\n    font-family: "Inter", system-ui, sans-serif;' in style
+        assert 'h1, h2 { font-family: "Michroma", "Inter", sans-serif; font-weight: 400; }' in style
+        labels = style.split(".label, button {")[1].split("}")[0]
+        assert 'font-family: "Orbitron", "Inter", sans-serif; font-weight: 700; letter-spacing: 0.14em;' in labels
+        assert set(re.findall(r"letter-spacing: ([^;]+);", style)) <= {"0.14em", "0.52em"}, "the website's two: a label's, and the name's when it stands alone"
         sizes |= set(re.findall(r"font-size: (\d+)px", style))
-    assert sizes == {"14", "16", "18", "24", "32"}
+    assert sizes == {"12", "14", "16", "18", "24", "32", "36"}
 
 
 def test_the_pages_icons_are_the_screens(upload):
@@ -1706,17 +1769,21 @@ def test_the_pages_icons_are_the_screens(upload):
     assert upload._icon("no-such-icon") == 'url("data:image/svg+xml,")', "a page without the icon, not no page"
 
 
-def test_the_screens_typeface_and_auras_name_are_given_to_any_browser(server, upload):
+def test_the_screens_typefaces_and_the_mark_are_given_to_any_browser(server, upload):
     """The page that asks for the six digits is drawn with them, so they are
     given before a browser is let in. They are the screen's own files."""
     for path, file, kind in (("/kit/inter.ttf", KIT / "fonts" / "InterVariable.ttf", "font/ttf"),
-                             ("/kit/aura.png", KIT / "AuraLogo.png", "image/png")):
+                             ("/kit/michroma.ttf", KIT / "fonts" / "Michroma-Regular.ttf", "font/ttf"),
+                             ("/kit/orbitron.ttf", KIT / "fonts" / "Orbitron.ttf", "font/ttf"),
+                             ("/kit/mark.png", KIT / "AuraVisionMark.png", "image/png")):
         status, headers, body = request(server, "GET", path, password=None)
         assert status == 200 and body == file.read_bytes(), path
         assert headers["Content-Type"] == kind and headers["Content-Length"] == str(len(body))
         assert headers["Cache-Control"] == f"public, max-age={upload.KIT_KEPT_S}"
         assert "Set-Cookie" not in headers
-    assert sorted(upload.KIT_FILES) == ["/kit/aura.png", "/kit/inter.ttf"], "these two, and nothing else of the device"
+    assert sorted(upload.KIT_FILES) == ["/kit/inter.ttf", "/kit/mark.png", "/kit/michroma.ttf", "/kit/orbitron.ttf"], \
+        "these four, and nothing else of the device"
+    assert request(server, "GET", "/kit/aura.png", password=None)[0] != 200, "the name as it was drawn before"
 
 
 @pytest.mark.parametrize("path", ["/kit/", "/kit/icons/upload.svg", "/kit/Halo.qml", "/kit/../../device/upload.py",
@@ -1734,12 +1801,15 @@ def test_a_screens_file_that_is_missing_is_not_found_and_the_page_still_opens(se
     assert request(server, "GET", "/")[0] == 200
 
 
-def test_the_page_a_qr_code_opens_is_black_before_it_goes_on(upload):
-    assert "html { background: #000; }" in upload._LET_IN_HTML and "location.replace('/')" in upload._LET_IN_HTML
+def test_the_page_a_qr_code_opens_is_of_the_grounds_colour_before_it_goes_on(upload):
+    assert "html { background: #08070a; }" in upload._LET_IN_HTML and "location.replace('/')" in upload._LET_IN_HTML
 
 
-def test_what_moves_on_the_pages_stops_for_somebody_who_asked_for_less_motion(upload):
+def test_nothing_on_the_pages_moves_by_itself(upload):
+    """The ring that turned at the top is gone with the look it was of. What still moves is what a finger
+    moves, and that stops for somebody who asked for less motion."""
     for page in (upload.page_html(), upload.pair_html("")):
-        assert "animation: turn 12s linear infinite" in page, "once round in twelve seconds, as on the screen"
-        assert "@media (prefers-reduced-motion: reduce) { .aura i { animation: none; } }" in page
-        assert page.count("animation:") == 2, "the ring, and nothing else"
+        assert "animation" not in page and "@keyframes" not in page
+    pair = upload.pair_html("")
+    assert "transition: left 0.25s var(--settles), opacity 0.25s var(--settles);" in pair
+    assert "@media (prefers-reduced-motion: reduce) { label.track b, label.track span { transition: none; } }" in pair

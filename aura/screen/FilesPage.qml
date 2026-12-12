@@ -185,18 +185,18 @@ Item {
             width: phone ? 30 : 56; height: phone ? 48 : 36
             Rectangle {
                 anchors.fill: parent; radius: Look.small; color: "transparent"
-                border.width: 2; border.color: "white"
+                border.width: 2; border.color: Look.ink
             }
             Rectangle {
                 visible: phone
                 anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: 5
-                width: 10; height: 2; radius: 1.5; color: "white"
+                width: 10; height: 2; radius: 1.5; color: Look.ink
             }
         }
         Rectangle {
             visible: !phone
             anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom
-            width: 24; height: 2; radius: 1.5; color: "white"
+            width: 24; height: 2; radius: 1.5; color: Look.ink
         }
     }
 
@@ -235,8 +235,8 @@ Item {
         text: !page.connecting ? "Files"
             : page.way === "phone" || page.way === "computer" ? "Send documents"
             : page.where !== "" ? "How do you want to send files?" : ""
-        size: asking ? Look.body : page.connecting ? Look.note : Look.title
-        weight: page.connecting && page.way !== "" ? Look.plain : Look.strong
+        display: true
+        size: page.connecting && !asking ? Look.note : Look.head
         color: page.connecting && page.way !== "" ? Look.dim : Look.ink
     }
 

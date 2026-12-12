@@ -46,7 +46,7 @@ Item {
     Type {
         anchors.horizontalCenter: parent.horizontalCenter; y: page.naming ? 140 : 148
         visible: page.update === "" || page.naming
-        text: page.naming ? "Name" : "Settings"; size: Look.title; weight: Look.strong
+        text: page.naming ? "Name" : "Settings"; display: true; size: Look.head
     }
     Type {
         objectName: "asked"

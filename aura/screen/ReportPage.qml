@@ -56,7 +56,7 @@ Item {
     Type {
         visible: page.keyed
         anchors.horizontalCenter: parent.horizontalCenter; y: page.naming ? 140 : 128
-        text: page.naming ? "Report a problem" : "What went wrong?"; size: Look.title; weight: Look.strong
+        text: page.naming ? "Report a problem" : "What went wrong?"; display: true; size: Look.head
     }
     Type {
         objectName: "asked"
@@ -131,7 +131,7 @@ Item {
     Type {
         visible: !page.keyed
         anchors.horizontalCenter: parent.horizontalCenter; y: 140
-        text: "Report a problem"; size: Look.title; weight: Look.strong
+        text: "Report a problem"; display: true; size: Look.head
     }
     // The words, in a field of their own, as large as they fit. Until there are words, what the page is doing.
     Rectangle {

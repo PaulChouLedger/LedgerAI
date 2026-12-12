@@ -1,14 +1,16 @@
 // The watch face. At rest: a dark face with the time large, Aura a thin ring of light at the edge, and the
 // controls. In a conversation the ring thickens, the clock goes small to the top, and the middle is the
-// conversation: what the user said on the left, what Aura says on the right. While she starts it is her
-// name, and the ring as far round as she has come; when it closes, the name gives way to the clock. Told to
+// conversation: what the user said on the left, what Aura says on the right. While she starts it is
+// AuraVision's mark and name, and the ring as far round as she has come; when it closes, they give way to the clock. Told to
 // shut down, it is the seconds that are left, and the ring goes as they go. Asleep, and when the seconds are
 // over, it is dark. The settings control opens the settings in place of the clock and the conversation, and
 // they open the Wi-Fi page; the ring stays, and goes on saying what she is doing.
 //
-// The dial is dark and the ring is the one thing on it with colour. Colour comes into the dial itself only
-// in a conversation: behind a page it stays dark, so what a page says is read on black. What the pages and
-// the face have in common (sizes of type, tones, how round a thing is) is AuraKit's Look.
+// The look is AuraVision's (auravision.co): the room at night, with one warm light. The dial is near black,
+// what is written a warm white, and the ring is the ember; what is lit on a page is of the same tone. Warm
+// light comes into the dial itself only in a conversation: behind a page it stays dark. While she starts it
+// is the mark, the psi in its ring, with the name under it. What the pages and the face have in common
+// (sizes of type, tones, how round a thing is) is AuraKit's Look.
 //
 // It draws what it is told and decides nothing: screen/face.py works out `mode`, `heard` and `answer` from
 // what the app does, and screen/screen.py sets them here and hears the taps. So it can be drawn in any state
@@ -178,8 +180,7 @@ Item {
         anchors.fill: parent
         ColourField {
             anchors.fill: parent; t: face.t; reach: 1.25
-            strength: (0.08 + 0.3 * face.wake) * (1 - 0.7 * face.silenced) * (1 - 0.5 * face.starting * (1 - face.drawnRound))
-            groundTop: "#04050b"; groundBottom: "#000000"
+            strength: (0.04 + 0.14 * face.wake) * (1 - 0.7 * face.silenced) * (1 - 0.5 * face.starting * (1 - face.drawnRound))
         }
         // Where the ring will be, while she starts, and where it was, while she shuts down.
         Halo {
@@ -207,19 +208,25 @@ Item {
             anchors.centerIn: parent; size: 1134
             visible: face.silenced > 0; opacity: 0.8 * face.silenced
             thickness: 5; glow: 0.3
-            colours: ["#ff453a", "#c2332b", "#ff453a", "#c2332b"]
+            colours: ["#ff5a3c", "#b53a24", "#ff5a3c", "#b53a24"]
         }
     }
 
-    // While she starts: her name, and under it what she is doing.
+    // While she starts: AuraVision's mark and name, as the website has them, and under them what she is doing.
     Item {
         anchors.fill: parent
         visible: opacity > 0.01; opacity: Math.max(0, 2 * face.starting - 1)
-        Mark { anchors.horizontalCenter: parent.horizontalCenter; y: 478; wide: 440; color: Qt.rgba(1, 1, 1, 0.95) }
+        Mark { anchors.horizontalCenter: parent.horizontalCenter; y: 296; size: 208 }
+        Type {
+            objectName: "name"
+            anchors.horizontalCenter: parent.horizontalCenter; anchors.horizontalCenterOffset: font.letterSpacing / 2
+            y: 560
+            text: "AURAVISION"; display: true; size: 40; font.letterSpacing: 20
+        }
         Type {
             objectName: "status"
-            anchors.horizontalCenter: parent.horizontalCenter; y: 590
-            text: face.status; size: Look.body; color: Look.dim
+            anchors.horizontalCenter: parent.horizontalCenter; y: 660
+            text: face.status; size: Look.note; color: Look.dim
         }
     }
     // While she shuts down: the seconds that are left where the time was, and how to call it off.

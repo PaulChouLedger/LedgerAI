@@ -1,4 +1,4 @@
-// A ring of light in turning colours, with its glow. With `sweep` under 360 it is a part of the ring,
+// A ring of light, with its glow: the ember, in the three tones of it that turn. With `sweep` under 360 it is a part of the ring,
 // clockwise from the top, with round ends.
 //     Halo { anchors.centerIn: parent; size: 1040; thickness: 10; turn: face.t * 30; glow: 0.8 }
 //
@@ -17,7 +17,7 @@ Item {
     property real sweep: 360                 // degrees of the ring that are drawn
     property real turn: 0                    // degrees
     property real glow: 0.6                  // 0 none, 1 strong
-    property var colours: ["#3d7bff", "#b04bff", "#ff4f8b", "#22d3c5"]
+    property var colours: ["#f2a25c", "#ffce70", "#f2a25c", "#c97e3d"]
     width: size; height: size
 
     readonly property real middle: size / 2

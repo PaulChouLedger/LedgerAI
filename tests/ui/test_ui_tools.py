@@ -84,12 +84,15 @@ def test_every_icon_a_screen_names_is_in_the_kit():
 
 def test_what_others_wrote_is_named_with_its_source_and_its_licence():
     listed = (SCREEN / "THIRD_PARTY.txt").read_text()
-    for source in ("github.com/shayann07/liquidglass", "github.com/rsms/inter", "github.com/lucide-icons/lucide"):
+    for source in ("github.com/shayann07/liquidglass", "github.com/rsms/inter", "github.com/lucide-icons/lucide",
+                   "github.com/google/fonts/tree/main/ofl/michroma", "github.com/google/fonts/tree/main/ofl/orbitron",
+                   "auravision.co"):
         assert source in listed
     assert re.search(r"commit\s+[0-9a-f]{40}", listed)
     assert "Apache License" in (SCREEN / "LiquidGlass" / "LICENSE").read_text()
     assert (SCREEN / "LiquidGlass" / "NOTICE").is_file()
-    assert "SIL Open Font License" in (SCREEN / "AuraKit" / "fonts" / "LICENSE.txt").read_text()
+    for licence in ("LICENSE.txt", "Michroma-OFL.txt", "Orbitron-OFL.txt"):
+        assert "SIL Open Font License" in (SCREEN / "AuraKit" / "fonts" / licence).read_text(), licence
     assert "ISC License" in (SCREEN / "AuraKit" / "icons" / "LICENSE").read_text()
 
 
@@ -97,7 +100,8 @@ def test_nothing_of_apples_is_in_the_kit():
     """The look may be like iOS; Apple's fonts and symbols are licensed for Apple's platforms only."""
     for path in qml_files():
         assert not re.search(r"SF Pro|SF Compact|San Francisco|SFSymbol|\.SF NS|Helvetica Neue", path.read_text()), path.name
-    assert [p.name for p in (SCREEN / "AuraKit" / "fonts").glob("*.ttf")] == ["InterVariable.ttf"]
+    assert sorted(p.name for p in (SCREEN / "AuraKit" / "fonts").glob("*.ttf")) == [
+        "InterVariable.ttf", "Michroma-Regular.ttf", "Orbitron.ttf"], "each under the SIL Open Font License"
 
 
 def test_the_app_shows_this_screen_and_no_other():
@@ -313,16 +317,26 @@ def light(x, y):
     return colour.red() + colour.green() + colour.blue()
 def count(x0, y0, x1, y1, over):
     return sum(light(x, y) > over for x in range(x0, x1, 4) for y in range(y0, y1, 4))
+def gold(x0, y0, x1, y1):
+    found = 0
+    for x in range(x0, x1, 4):
+        for y in range(y0, y1, 4):
+            colour = image.pixelColor(x, y)
+            found += colour.red() - colour.blue() > 60 and light(x, y) > 250
+    return found
 # The ring every ten degrees from the top, clockwise: the most light across where it is drawn.
 def across(a, radii):
     return max(light(540 + r * math.sin(math.radians(a)), 540 - r * math.cos(math.radians(a))) for r in radii)
 ring = [across(a, range(456, 478)) for a in range(0, 360, 10)]
 # And the most light just inside where its inner edge is at its thickest, where the bubbles may come.
+# What is written is the ink (688 of 765); the ember, what is lit and the ring, is 496, and its lightest 573.
 print(json.dumps({"ring": ring, "inside_the_ring": max(across(a, range(436, 446)) for a in range(0, 360, 10)),
-                  "name": count(320, 478, 760, 537, 700), "above_the_name": count(280, 270, 800, 460, 700),
+                  "the_mark": gold(436, 296, 644, 504), "beside_the_mark": count(280, 300, 424, 460, 600),
+                  "name": count(240, 556, 840, 620, 600), "what_she_is_doing": count(300, 656, 780, 704, 300),
+                  "above_the_name": count(280, 270, 800, 460, 600),
                   "under_the_name": count(300, 590, 780, 640, 300), "over_the_controls": count(300, 790, 780, 850, 300),
-                  "left_of_a_number": count(290, 390, 350, 490, 700), "over_a_word": count(440, 262, 640, 352, 700),
-                  "under_the_title": count(300, 262, 780, 322, 700),
+                  "left_of_a_number": count(290, 390, 350, 490, 600), "over_a_word": count(440, 262, 640, 352, 600),
+                  "under_the_title": count(300, 262, 780, 322, 600),
                   "along_the_volume": [light(x, 454) for x in range(240, 850, 10)],
                   "anywhere": count(0, 0, 1080, 1080, 0)}))
 '''
@@ -330,13 +344,17 @@ print(json.dumps({"ring": ring, "inside_the_ring": max(across(a, range(436, 446)
 
 def measured(tmp_path, **shows):
     """Draw the face showing `shows` and measure the picture: how much light the ring has every ten degrees
-    (0 to 765), how many white or grey points there are where her name, the clock, the words under her name
-    and the controls are, and how many points anywhere are not black."""
+    (0 to 765), how many points of the ink there are where the name, the clock, the words under the name
+    and the controls are, how many of gold where the mark is, and how many points anywhere are not black."""
     found, _ = drawn(tmp_path, **shows)
     result = subprocess.run([str(PYTHON), "-c", MEASURE, str(tmp_path / "face.png")], capture_output=True, text=True,
                             env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
     assert result.returncode == 0, result.stderr
     return {**json.loads(result.stdout), "glass": set(found)}
+
+
+# The ring is the ember, and where it is deepest (#c97e3d) its light is 388 of 765; where it is not drawn there is under 150.
+THE_RING_IS_DRAWN = 330
 
 
 @needs_the_environment
@@ -348,7 +366,7 @@ def test_while_she_starts_or_shuts_down_the_ring_is_as_far_round_as_it_is_told(t
     ring = measured(tmp_path, mode=mode, progress=progress, **more)["ring"]
     for degrees, light in zip(range(0, 360, 10), ring):
         if degrees <= 360 * progress:
-            assert light > 400, f"{degrees} degrees round, the ring is not drawn ({light})"
+            assert light > THE_RING_IS_DRAWN, f"{degrees} degrees round, the ring is not drawn ({light})"
         elif degrees >= 360 * progress + 10:
             assert light < 150, f"{degrees} degrees round, there is more than where the ring will be ({light})"
 
@@ -358,7 +376,7 @@ def test_once_she_has_started_the_ring_is_whole_whatever_it_was_told_of_how_far_
     at_rest = measured(tmp_path, progress=0.2)["ring"]
     assert min(at_rest) > 200, at_rest
     listening = measured(tmp_path, mode="listening", progress=0.2)["ring"]
-    assert min(listening) > 400, listening
+    assert min(listening) > THE_RING_IS_DRAWN, listening
 
 
 @needs_the_environment
@@ -366,21 +384,30 @@ def test_the_ring_at_its_thickest_leaves_the_room_the_bubbles_are_held_to(tmp_pa
     """The ring is drawn smaller than its size says (Halo.qml says why), so where it is is measured here:
     at her loudest its light is where the bubbles' limit takes it to be, and not inside that."""
     loudest = measured(tmp_path, mode="speaking", level=1, answer="Yes.")
-    assert min(loudest["ring"]) > 400, loudest["ring"]
+    assert min(loudest["ring"]) > THE_RING_IS_DRAWN, loudest["ring"]
     assert loudest["inside_the_ring"] < 330, "the ring reaches further in than 448 from the middle"
 
 
 @needs_the_environment
-def test_while_she_starts_the_face_shows_her_name_and_what_she_is_doing_and_no_clock(tmp_path):
+def test_while_she_starts_the_face_shows_auravisions_mark_and_name_and_what_she_is_doing_and_no_clock(tmp_path):
+    """The product is AuraVision: until 12 December the face said AURA while she started."""
+    result = look(FACE, "--picture", tmp_path / "words.png", "--within", INSIDE_THE_RING, "--set", "mode=boot", "--set", "progress=0.3")
+    assert result.returncode == 0 and "'AURAVISION'" in result.stdout, result.stdout + result.stderr
+    face = FACE.read_text()
+    assert 'text: "AURAVISION"; display: true' in face and "Mark {" in face and "AuraLogo" not in face
+    assert 'source: Qt.resolvedUrl("AuraVisionMark.png")' in (SCREEN / "AuraKit" / "Mark.qml").read_text()
+    assert not (SCREEN / "AuraKit" / "AuraLogo.png").exists(), "the name as it was drawn before"
     starting = measured(tmp_path, mode="boot", progress=0.3, status="Getting ready to listen")
-    assert starting["name"] > 300 and starting["under_the_name"] > 60
-    assert starting["above_the_name"] == 0 and starting["glass"] == set()
-    assert measured(tmp_path, mode="boot", progress=0.3)["under_the_name"] == 0, "the words are the ones it is told"
+    assert starting["the_mark"] > 300 and starting["name"] > 80 and starting["what_she_is_doing"] > 60
+    assert starting["beside_the_mark"] == 0 and starting["glass"] == set()
+    assert measured(tmp_path, mode="boot", progress=0.3)["what_she_is_doing"] == 0, "the words are the ones it is told"
     at_rest = measured(tmp_path)
-    assert at_rest["above_the_name"] > 500 and at_rest["glass"] == CONTROLS, "the clock and the controls"
+    assert at_rest["above_the_name"] > 500 and at_rest["beside_the_mark"] > 60 and at_rest["glass"] == CONTROLS, "the clock and the controls"
+    assert at_rest["the_mark"] == 0, "the mark is there while she starts only"
     # In a conversation the clock is small at the top, and the middle is empty until something is said.
     listening = measured(tmp_path, mode="listening", status="Getting ready to listen")
-    assert listening["name"] == 0 and listening["under_the_name"] == 0, "her name is there while she starts only"
+    assert listening["name"] == 0 and listening["what_she_is_doing"] == 0, "and so is the name"
+    assert listening["the_mark"] == 0
 
 
 @needs_the_environment
@@ -414,7 +441,7 @@ def test_the_volume_is_light_from_its_left_end_as_far_as_the_level(tmp_path, lev
     reaches = 220 + 6.4 * level
     for x, light in zip(range(240, 850, 10), along):
         if abs(x - reaches) > 6:
-            assert (light > 600) == (x < reaches), (x, light)
+            assert (light > 400) == (x < reaches), (x, light)        # the ember is 496, the glass beside it under 200
 
 
 @needs_the_environment
@@ -823,7 +850,7 @@ def test_an_icon_that_is_not_there_is_reported(tmp_path):
     assert "NOT RIGHT" in result.stdout and "settings.svg" in result.stdout
 
 
-# --- the look: a dark dial, the ring its one colour, and the pages of a piece -------
+# --- the look: AuraVision's. A dark dial, the ember its one light, and the pages of a piece -------
 
 PAGES = [SCREEN / name for name in ("SettingsPage.qml", "WifiPage.qml", "FilesPage.qml", "ReportPage.qml")]
 PIECES = [SCREEN / "AuraKit" / name for name in ("GlassButton.qml", "GlassRow.qml", "GlassSlider.qml", "Toggle.qml",
@@ -839,8 +866,8 @@ def the_looks(name: str) -> str:
 
 def test_what_is_written_is_of_three_sizes_and_two_weights():
     """Said once, in AuraKit's Look: a page that set its own would part from the others, as they had (twelve
-    sizes, and titles at 600)."""
-    assert [the_looks(name) for name in ("title", "body", "note", "plain", "strong")] == ["44", "34", "28", "400", "500"]
+    sizes, and titles at 600). What a page is, is in the name's typeface, at the one size Look has for it."""
+    assert [the_looks(name) for name in ("title", "body", "note", "head", "plain", "strong")] == ["44", "34", "28", "30", "400", "500"]
     for path in PAGES + PIECES:
         source = path.read_text()
         assert not re.search(r"\bweight: \d", source), f"{path.name} has a weight of its own"
@@ -849,12 +876,44 @@ def test_what_is_written_is_of_three_sizes_and_two_weights():
             if re.search(r"\btext: ", line) and re.search(r"\bsize: ", line):
                 size = re.search(r"\bsize: ([^;]+)", line).group(1).strip()
                 assert ("Look." in size or size == "bubble.size") and not re.search(r"\d\d", size), f"{path.name}: {line.strip()}"
+            if "display: true" in line:
+                assert "Look.head" in source[source.index(line):][:400] and "weight:" not in line, f"{path.name}: {line.strip()}"
             # No tone of its own either. (But a key's: there are forty, plain, and one that is held is lighter.)
             assert "Qt.rgba(1, 1, 1, 0." not in line or path.name == "Keyboard.qml", f"{path.name}: {line.strip()}"
+            assert '"white"' not in line or "QR" in line or path.name == "FilesPage.qml" and "color: \"white\"" in line, f"{path.name}: {line.strip()}"
+    for path, titles in ((SCREEN / "SettingsPage.qml", ['"Settings"']), (SCREEN / "WifiPage.qml", ['"Wi-Fi"']),
+                         (SCREEN / "ReportPage.qml", ['"Report a problem" : "What went wrong?"', 'text: "Report a problem"']),
+                         (SCREEN / "FilesPage.qml", ['objectName: "title"'])):
+        source = path.read_text()
+        for title in titles:
+            assert "display: true" in source[source.index(title):][:700].split("}")[0], f"{path.name}: {title}"
+    kit = (SCREEN / "AuraKit" / "Type.qml").read_text()
+    assert 'Qt.resolvedUrl("fonts/Michroma-Regular.ttf")' in kit and "font.family: display ? michroma.name : inter.name" in kit
     face = (SCREEN / "Face.qml").read_text()
     # The dial's numerals are its own: the clock, the seconds and "Goodbye", large and thin.
     assert sorted(set(re.findall(r"\bweight: (\d+)", face))) == ["200"]
     assert '"MUTE' not in face and '"Mute"' in face and '"Muted"' in face, "a word, not capitals"
+
+
+def test_the_colours_are_auravisions():
+    """As its website has them (auravision.co): the room at night, warm off-white ink, and one warm light,
+    the ember. The ring is of the ember, and so is what is lit; what went wrong is a red that is not it."""
+    assert [the_looks(name) for name in ("ink", "dim", "faint", "light", "dark", "groundTop", "groundBottom")] == [
+        '"#ece6de"', '"#a79f93"', '"#6e675d"', '"#f2a25c"', '"#171007"', '"#0d0c10"', '"#08070a"']
+    assert the_looks("lit") == "[0.949, 0.635, 0.361, 0.94]", "the ember, as glass takes a tint"
+    assert [round(part * 255) for part in (0.949, 0.635, 0.361)] == [0xf2, 0xa2, 0x5c]
+    assert the_looks("warm") == '"#ff8a70"'
+    halo = (SCREEN / "AuraKit" / "Halo.qml").read_text()
+    assert 'property var colours: ["#f2a25c", "#ffce70", "#f2a25c", "#c97e3d"]' in halo
+    clouds = (SCREEN / "AuraKit" / "ColourField.qml").read_text()
+    assert "groundTop: Look.groundTop" in clouds and "groundBottom: Look.groundBottom" in clouds
+    # The colours the face had until 12 December: a ring in blue, violet, pink and green, on black, with white type.
+    for path in qml_files():
+        if path.parent.name == "LiquidGlass":
+            continue
+        source = path.read_text()
+        for gone in ("#3d7bff", "#b04bff", "#ff4f8b", "#22d3c5", "#f0f1f4", "#101326", "#ffb4a8"):
+            assert gone not in source, f"{path.name}: {gone}"
 
 
 def test_no_short_line_of_a_page_ends_with_a_full_stop():
@@ -890,13 +949,15 @@ for x in range(100, 980, 4):
             continue
         colour = image.pixelColor(x, y)
         points += 1
-        coloured += max(colour.red(), colour.green(), colour.blue()) - min(colour.red(), colour.green(), colour.blue()) > 40
+        coloured += max(colour.red(), colour.green(), colour.blue()) - min(colour.red(), colour.green(), colour.blue()) > 16
 print(coloured / points)
 '''
 
 
 def coloured(picture: Path) -> float:
-    """How much of the dial inside the ring has colour: the part of the points looked at that are not a grey."""
+    """How much of the dial inside the ring is lit by the warm light: the part of the points looked at that
+    are not the ground, the ink or the grey of dark glass (the ink's three parts are 14 apart, the ember's 150,
+    and the warm light of a conversation's 17 to 40)."""
     result = subprocess.run([str(PYTHON), "-c", COLOURED, str(picture)], capture_output=True, text=True,
                             env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
     assert result.returncode == 0, result.stderr
@@ -907,40 +968,43 @@ def coloured(picture: Path) -> float:
 @pytest.mark.parametrize("name", ["the settings", "the Wi-Fi page", "the files page with a phone let in", "a report, the words read back",
                                   "the files page, with what a phone or a computer is let in with", "a password being typed",
                                   "a document, alone"])
-def test_a_page_is_read_on_black(tmp_path, name):
-    """The ring is the one thing with colour while a page is open. (Until 12 December the clouds of a
-    conversation came up behind every page: two thirds of the dial had colour.)"""
+def test_a_page_is_read_on_the_dark_ground(tmp_path, name):
+    """While a page is open the warm light is in the ring and in what is lit on the page (the volume as far as
+    its level, the thing to do next: a sixth of the dial at the most, measured), and not behind it. (Until
+    12 December the clouds of a conversation came up behind every page: two thirds of the dial had colour.)"""
     drawn(tmp_path, **STATES[name][0])
-    assert coloured(tmp_path / "face.png") < 0.05, name
+    assert coloured(tmp_path / "face.png") < 0.2, name
 
 
 @needs_the_environment
-def test_colour_comes_into_the_dial_when_she_is_spoken_to_and_goes_with_the_conversation(tmp_path):
+def test_warm_light_comes_into_the_dial_when_she_is_spoken_to_and_goes_with_the_conversation(tmp_path):
     for name, most_or_least in (("at rest", "most"), ("muted", "most"), ("listening, before any words", "least"),
                                 ("thinking", "least"), ("speaking", "least")):
         drawn(tmp_path, **STATES[name][0])
         part = coloured(tmp_path / "face.png")
-        assert part < 0.05 if most_or_least == "most" else part > 0.4, (name, part)
+        assert part < 0.06 if most_or_least == "most" else part > 0.5, (name, part)
     # A page over a conversation is dark too: she goes on speaking, and the ring says so.
     drawn(tmp_path, **STATES["the settings while she speaks"][0])
-    assert coloured(tmp_path / "face.png") < 0.05
+    assert coloured(tmp_path / "face.png") < 0.2
 
 
 @needs_the_environment
-def test_what_is_lit_is_one_light_tone_whatever_is_under_it(tmp_path):
-    """Send, and the mute control when the microphone is off: light, with dark ink, and no colour of the
-    dial's in them (Look.lit). Looked at left of the icon, where nothing is written."""
+def test_what_is_lit_is_the_ember_whatever_is_under_it(tmp_path):
+    """Send, and the mute control when the microphone is off: of the ember, with dark ink, and the same
+    with a conversation's light under it (Look.lit). Looked at left of the icon, where nothing is written."""
     look_at = r'''
 import sys
 from PySide6.QtGui import QImage
 colour = QImage(sys.argv[1]).pixelColor(int(sys.argv[2]), int(sys.argv[3]))
 print(colour.red(), colour.green(), colour.blue())
 '''
+    ember = (0xf2, 0xa2, 0x5c)
+    assert the_looks("light") == '"#f2a25c"'
     for shows, x, y in (({"muted": "true"}, 478, 830), ({"page": "report", "handle": "Elena_Marsh", "words": HEARD, "report": "ready"}, 760, 530),
                         ({"muted": "true", "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, 478, 830)):
         found, _words = drawn(tmp_path, **shows)
         result = subprocess.run([str(PYTHON), "-c", look_at, str(tmp_path / "face.png"), str(x), str(y)], capture_output=True, text=True,
                                 env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
         assert result.returncode == 0, result.stderr
-        red, green, blue = map(int, result.stdout.split())
-        assert min(red, green, blue) > 190 and max(red, green, blue) - min(red, green, blue) < 30, (shows, red, green, blue)
+        seen = tuple(map(int, result.stdout.split()))
+        assert all(abs(part - of_the_ember) < 24 for part, of_the_ember in zip(seen, ember)), (shows, seen)

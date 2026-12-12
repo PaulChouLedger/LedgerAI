@@ -1,20 +1,11 @@
-// The name: Aura's wordmark (AuraLogo.png), in any colour.
-//     Mark { wide: 440; color: "white" }
+// AuraVision's mark: the psi in its ring (AuraVisionMark.png, the website's own picture of it).
+//     Mark { size: 200 }
 import QtQuick
-import QtQuick.Effects
 
-Item {
-    id: mark
-    property real wide: 440
-    property color color: "white"
-    width: wide; height: wide * 245 / 1842  // the picture's own shape
-
-    Image {
-        id: picture
-        anchors.fill: parent
-        source: Qt.resolvedUrl("AuraLogo.png")
-        mipmap: true
-        visible: false
-    }
-    MultiEffect { anchors.fill: parent; source: picture; brightness: 1; colorization: 1; colorizationColor: mark.color }
+Image {
+    property real size: 200
+    width: size; height: size
+    source: Qt.resolvedUrl("AuraVisionMark.png")
+    sourceSize: Qt.size(512, 512)
+    mipmap: true; smooth: true
 }

@@ -12,6 +12,25 @@ AuraKit/fonts/InterVariable.ttf
                github.com/rsms/inter, release v4.1. SIL Open Font License 1.1
                (AuraKit/fonts/LICENSE.txt). Unchanged.
 
+AuraKit/fonts/Michroma-Regular.ttf
+               github.com/google/fonts/tree/main/ofl/michroma, commit
+               4ca0406654c07735784e64d40b1b1c4f94f9ea29 (version 1.100). SIL Open Font
+               License 1.1 (AuraKit/fonts/Michroma-OFL.txt). Unchanged. The typeface of
+               AuraVision's name: the name, what a page is, and the same on the pages a
+               browser is shown.
+
+AuraKit/fonts/Orbitron.ttf
+               github.com/google/fonts/tree/main/ofl/orbitron, the file Orbitron[wght].ttf,
+               commit abf71245949027c279caff7c2cb988c97e7d0b11 (version 2.001). SIL Open
+               Font License 1.1 (AuraKit/fonts/Orbitron-OFL.txt). Unchanged but for the
+               file's name. The typeface of AuraVision's labels. The screen does not use
+               it; the pages a browser is shown do (device/upload.py), for what is tapped.
+
+AuraKit/AuraVisionMark.png
+               AuraVision's own mark, the psi in its ring, as its website has it
+               (auravision.co/media/mark.png, 12 December 2026). Not written by others:
+               it is listed so that it is known where the file came from.
+
 AuraKit/icons/*.svg
                github.com/lucide-icons/lucide, release 1.89.0. ISC, and MIT for the icons
                that come from Feather (AuraKit/icons/LICENSE). Unchanged. To add one:

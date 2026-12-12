@@ -57,7 +57,7 @@ Item {
         visible: !page.typing && page.about === ""
         Row {
             anchors.horizontalCenter: parent.horizontalCenter; y: 190; spacing: 28
-            Type { anchors.verticalCenter: parent.verticalCenter; text: "Wi-Fi"; size: Look.title; weight: Look.strong }
+            Type { anchors.verticalCenter: parent.verticalCenter; text: "Wi-Fi"; display: true; size: Look.head }
             Toggle {
                 objectName: "switch"
                 anchors.verticalCenter: parent.verticalCenter

@@ -14,13 +14,15 @@ tells it (rag.index.listing, by aura.py). Each has a control that removes
 it, which asks "Remove?" first: the file is deleted from data/input/, and
 the ingest forgets what it said within two seconds.
 
-The page and the one that asks for the six digits look as a page of the
-device's screen does (aura/screen/): black, with its typeface, its ring of
-light with Aura's name in it as the one thing with colour, dark surfaces,
-a light one with dark ink for the thing to do next, and the screen's own
-words for what became of a document. The typeface and the name are the screen's own files, which a
-browser fetches from the device (/kit/...), and the icons are the screen's,
-written into the page.
+The page and the one that asks for the six digits look as AuraVision's
+website does (auravision.co), and as the device's screen does (aura/screen/):
+a near-black ground, warm off-white ink, AuraVision's mark and name at the
+top, the ember as the one light (the thing to do next, with dark ink), and
+the screen's own words for what became of a document. Each is laid out
+twice: for a phone, one column; for a computer's window, side by side. The
+typefaces and the mark are the screen's own files, which a browser fetches
+from the device (/kit/...), and the icons are the screen's, written into
+the page.
 
 The device's screen has a files page, which is told the address to open, the
 QR code and the digits, and lists the same documents (tell_the_screen). The
@@ -51,7 +53,8 @@ asks for it at /login.
     /p/KEY      what the QR code says: lets the first browser in, once
     /login      the browser's own box for the password
     /upload, /remove, /documents, /user     what the page uses
-    /kit/inter.ttf, /kit/aura.png   the screen's typeface and Aura's name; need nothing
+    /kit/inter.ttf, /kit/michroma.ttf, /kit/orbitron.ttf, /kit/mark.png
+                                    the screen's typefaces and AuraVision's mark; need nothing
 
 A request that changes something (a document sent or removed, the user's
 name) must come from the page itself: a browser says where each such request comes
@@ -146,18 +149,24 @@ LISTING_EVERY_MS = 2000
 
 # --- How the pages look ------------------------------------------------------
 #
-# As a page of the device's screen does (aura/screen/, and AuraKit's Look.qml
-# there): a black ground, white type in the screen's typeface in two weights,
-# one tone under white for what is said about a thing, plain dark surfaces
-# with a fine rim, the one thing to do next light with dark ink, what went
-# wrong in the screen's warm colour. The one thing with colour is the ring of
-# light, at the top, with her name in it: the screen as it is while she
-# starts. The typeface, the name and the icons are the screen's own files, so
-# the two cannot drift apart; the colours are written here, and
-# tests/aura/test_upload_page.py holds them to the screen's.
+# As AuraVision's website does (auravision.co), and so as the device's screen
+# (aura/screen/, and AuraKit's Look.qml there): the room at night. A
+# near-black ground, warm off-white ink with one tone under it for what is
+# said about a thing, dark panels with a fine line round them, and one warm
+# light, the ember: the thing to do next is of it, with dark ink. What went
+# wrong is in the screen's warm red. AuraVision's mark and name are at the
+# top. The name and what a page is are in Michroma, what is tapped and a
+# small label in Orbitron, capitals with room between them, and everything
+# that is read in Inter. The typefaces, the mark and the icons are the
+# screen's own files, so the two cannot drift apart; the colours are written
+# here, and tests/aura/test_upload_page.py holds them to the screen's.
 #
-# Nothing is behind the page and nothing on it blurs what is under it, so a
-# phone draws it once and then only the ring, which turns.
+# Each page is laid out twice. For a phone, which is what the rules say
+# first: one column as wide as the screen. For a window 900 px wide and
+# more, a computer's: two columns side by side, as wide as the website's.
+#
+# Nothing is behind a page, nothing on it blurs what is under it and nothing
+# moves by itself, so a phone draws it once.
 
 KIT = Path(__file__).resolve().parents[1] / "screen" / "AuraKit"
 
@@ -166,7 +175,9 @@ KIT = Path(__file__).resolve().parents[1] / "screen" / "AuraKit"
 # with them, and they say nothing of this device.
 KIT_FILES = {
     "/kit/inter.ttf": (KIT / "fonts" / "InterVariable.ttf", "font/ttf"),
-    "/kit/aura.png": (KIT / "AuraLogo.png", "image/png"),
+    "/kit/michroma.ttf": (KIT / "fonts" / "Michroma-Regular.ttf", "font/ttf"),
+    "/kit/orbitron.ttf": (KIT / "fonts" / "Orbitron.ttf", "font/ttf"),
+    "/kit/mark.png": (KIT / "AuraVisionMark.png", "image/png"),
 }
 KIT_KEPT_S = 7 * 24 * 3600      # how long a browser may keep one without asking again
 
@@ -186,17 +197,28 @@ _LOOK_CSS = """\
     font-family: "Inter"; font-weight: 100 900; font-display: swap;
     src: url("/kit/inter.ttf") format("truetype");
   }
+  @font-face {
+    font-family: "Michroma"; font-weight: 400; font-display: swap;
+    src: url("/kit/michroma.ttf") format("truetype");
+  }
+  @font-face {
+    font-family: "Orbitron"; font-weight: 400 900; font-display: swap;
+    src: url("/kit/orbitron.ttf") format("truetype");
+  }
   :root {
     color-scheme: dark;
-    --dim: rgba(255,255,255,0.6);           /* what is said beside the main thing */
-    --warm: #ffb4a8;                        /* what went wrong */
-    --ink: #101326;                         /* on light glass */
-    --glass: rgba(255,255,255,0.08);        /* a surface on the black, */
-    --edge: rgba(255,255,255,0.14);         /* its rim, */
-    --line: rgba(255,255,255,0.1);          /* and the line between two rows of it */
-    --lit: rgba(255,255,255,0.94);          /* the thing to do next */
-    --panel: 20px;                          /* how round: a surface that holds things, */
-    --control: 12px;                        /* and a thing that is tapped or typed in */
+    --ground: #08070a;                      /* the room at night */
+    --panel: #111017;                       /* a surface on it, */
+    --rule: #26232b;                        /* and the line round it and between two rows of it */
+    --ink: #ece6de;                         /* what is written */
+    --muted: #a79f93;                       /* what is said beside the main thing */
+    --ember: #f2a25c;                       /* the one light: the thing to do next, */
+    --ember-deep: #c97e3d;                  /* the line round what matters most, */
+    --ember-glow: rgba(242,162,92,0.14);    /* and what is held over */
+    --on-ember: #171007;                    /* what is written on the ember */
+    --warm: #ff8a70;                        /* what went wrong */
+    --round: 16px;                          /* how round: a surface that holds things, */
+    --control: 12px;                        /* and a thing that is typed in */
     --settles: cubic-bezier(0.22, 1, 0.36, 1);          /* how a thing moves: quickly, and slowly to rest */
     --upload: __ICON_UPLOAD__;
     --file: __ICON_FILE__;
@@ -204,56 +226,50 @@ _LOOK_CSS = """\
     --trash: __ICON_TRASH__;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
-  html { background: #000; }
+  html { background: #08070a; }
   body {
-    font-family: "Inter", system-ui, sans-serif; font-size: 16px; color: #fff;
-    display: flex; justify-content: center; align-items: center;
+    font-family: "Inter", system-ui, sans-serif; font-size: 16px; line-height: 1.5; color: var(--ink);
     min-height: 100vh;
     -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent;
   }
-  /* The screen while she starts, in small: the ring (Halo.qml), turning as it does there, and her name.
-     It is the one thing on the page with colour. */
-  .aura { position: relative; width: 8.5rem; height: 8.5rem; margin: 0 auto 24px; }
-  .aura i {
-    position: absolute; inset: 0; border-radius: 50%;
-    background: conic-gradient(#3d7bff, #b04bff, #ff4f8b, #22d3c5, #3d7bff);
-    -webkit-mask: radial-gradient(closest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
-    mask: radial-gradient(closest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
-    animation: turn 12s linear infinite;
+  /* Type: 12 for a small label, 14 for what is said about a thing and on what is tapped, 16 to read,
+     18 and 24 for what a part and the page are (36 in a computer's window), 32 for the digits. */
+  .brand {
+    display: flex; align-items: center; gap: 12px;
+    font-family: "Michroma", "Inter", sans-serif; font-size: 14px; letter-spacing: 0.14em;
   }
-  .aura span { position: absolute; inset: 0; filter: blur(9px); opacity: 0.55; }
-  .aura span i {
-    -webkit-mask: radial-gradient(closest-side, transparent calc(100% - 7px), #000 calc(100% - 5px));
-    mask: radial-gradient(closest-side, transparent calc(100% - 7px), #000 calc(100% - 5px));
+  .brand img { display: block; width: 2em; height: 2em; }
+  h1, h2 { font-family: "Michroma", "Inter", sans-serif; font-weight: 400; }
+  h1 { font-size: 24px; line-height: 1.3; }
+  .label, button {
+    font-family: "Orbitron", "Inter", sans-serif; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase;
   }
-  .aura b {
-    position: absolute; left: 27%; right: 27%; top: 50%; aspect-ratio: 1842 / 245;
-    transform: translateY(-50%); background: rgba(255,255,255,0.95);
-    -webkit-mask: url("/kit/aura.png") center / contain no-repeat;
-    mask: url("/kit/aura.png") center / contain no-repeat;
+  .label { display: block; font-size: 12px; color: var(--ember); }
+  input { font: inherit; color: var(--ink); -webkit-appearance: none; appearance: none; }
+  input { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--control); caret-color: var(--ember); outline: none; }
+  input:focus { border-color: var(--ember); }
+  /* What is tapped is a pill, as the website's: a line round it, or the ember when it is the thing to do next. */
+  button {
+    font-size: 14px; color: var(--ink); background: none; border: 1px solid var(--rule); border-radius: 999px;
+    cursor: pointer; -webkit-appearance: none; appearance: none;
   }
-  @keyframes turn { to { transform: rotate(360deg); } }
-  @media (prefers-reduced-motion: reduce) { .aura i { animation: none; } }
-  /* Type: 14 for what is said about a thing, 16 to read, 18 on what is tapped, 24 for what the page is;
-     weights 400 and 500. */
-  h1 { font-size: 24px; font-weight: 500; text-align: center; }
-  input, button { font: inherit; color: #fff; border-radius: var(--control); -webkit-appearance: none; appearance: none; }
-  .glass, input { background: var(--glass); border: 1px solid var(--edge); }
-  input { caret-color: #fff; outline: none; }
-  input:focus { background: rgba(255,255,255,0.13); border-color: rgba(255,255,255,0.5); }
-  button { cursor: pointer; }
   button:active { opacity: 0.5; }           /* what is held dims, as on the screen */
-  button:focus-visible { outline: 2px solid rgba(255,255,255,0.8); outline-offset: 3px; }
-  /* Light with dark ink: the one thing to do next (GlassRow.qml, `lit`). */
-  .lit { color: var(--ink); background: var(--lit); border: 0; font-weight: 500; }
+  button:focus-visible { outline: 2px solid var(--ember); outline-offset: 3px; }
+  .lit { color: var(--on-ember); background: var(--ember); border-color: var(--ember); }
   .err { color: var(--warm); }"""
 
-_AURA_HTML = '<div class="aura"><span><i></i></span><i></i><b></b></div>'
+_BRAND_HTML = '<div class="brand"><img src="/kit/mark.png" alt=""><span>AURAVISION</span></div>'
+_HEAD_HTML = """\
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#08070a">
+<link rel="icon" href="/kit/mark.png">
+<title>AuraVision</title>"""
 
 
 def _drawn(page: str) -> str:
     """A page with the look put in."""
-    return (page.replace("__LOOK__", _LOOK_CSS).replace("__AURA__", _AURA_HTML)
+    return (page.replace("__HEAD__", _HEAD_HTML).replace("__LOOK__", _LOOK_CSS).replace("__BRAND__", _BRAND_HTML)
             .replace("__ICON_UPLOAD__", _icon("upload")).replace("__ICON_FILE__", _icon("file-text"))
             .replace("__ICON_FILE_REFUSED__", _icon("file-x")).replace("__ICON_TRASH__", _icon("trash")))
 
@@ -262,60 +278,62 @@ _UPLOAD_HTML = _drawn("""\
 <!DOCTYPE html>
 <html>
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#000000">
-<title>Aura</title>
+__HEAD__
 <style>
   __LOOK__
   /* Made for a phone first: one column as wide as the screen, controls a
      finger finds, type that is read at arm's length, and nothing that
      shows only under a pointer. (Under 16 px a phone enlarges the page
-     when a field is typed in.) */
-  .column { width: 100%; max-width: 460px; padding: 40px 20px 48px; }
-  .drop, .documents { background: var(--glass); border: 1px solid var(--edge); border-radius: var(--panel); }
-  /* The control is as round as the surface it is in, less the room between the two. */
+     when a field is typed in.) Sending comes first, then the documents
+     the device has, then the name. */
+  .top { padding: 18px 20px; border-bottom: 1px solid var(--rule); }
+  .top .brand { max-width: 520px; margin: 0 auto; }               /* in line with what is under it */
+  .sheet {
+    display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: "send" "have" "who"; gap: 36px;
+    width: 100%; max-width: 560px; margin: 0 auto; padding: 32px 20px 48px;
+  }
+  .send { grid-area: send; }
+  .have { grid-area: have; }
+  .who { grid-area: who; }
+  .send > p { margin-top: 8px; color: var(--muted); }
+  .drop, .documents { background: var(--panel); border: 1px solid var(--rule); border-radius: var(--round); }
   .drop {
-    margin-top: 24px; padding: 8px 8px 16px;
+    margin-top: 24px; padding: 20px 20px 18px;
     text-align: center; transition: background-color 0.2s var(--settles), border-color 0.2s var(--settles);
     cursor: pointer;
   }
-  .drop.over { background: rgba(255,255,255,0.18); border-color: rgba(255,255,255,0.55); }
-  .drop p { margin-top: 12px; font-size: 14px; color: var(--dim); }
-  .choose {
-    display: block; width: 100%; padding: 16px;
-    font-size: 18px; font-weight: 500; color: var(--ink); background: var(--lit);
-    border: 0; border-radius: var(--control);
-  }
+  .drop.over { background: var(--ember-glow); border-color: var(--ember); }
+  .drop p { margin-top: 12px; font-size: 14px; color: var(--muted); }
+  .choose { display: block; width: 100%; padding: 17px 28px; }
   .choose::before {
-    content: ""; display: inline-block; width: 1.2em; height: 1.2em; margin-right: 0.5em;
-    vertical-align: -0.22em; background: currentColor;
+    content: ""; display: inline-block; width: 1.3em; height: 1.3em; margin-right: 0.7em;
+    vertical-align: -0.28em; background: currentColor;
     -webkit-mask: var(--upload) center / contain no-repeat; mask: var(--upload) center / contain no-repeat;
   }
   /* Dropping is for a computer: said only where there is a pointer to drop with. */
-  .drop .drops { display: none; font-size: 16px; color: var(--dim); }
+  .drop .drops { display: none; font-size: 16px; color: var(--ink); }
   @media (hover: hover) and (pointer: fine) { .drop .drops { display: block; } }
   .status {
     margin-top: 12px; font-size: 16px; line-height: 1.6;
-    color: var(--dim); overflow-wrap: anywhere;
+    color: var(--muted); overflow-wrap: anywhere;
   }
   .status:empty { margin-top: 0; }
-  .ok { color: #fff; }
+  .ok { color: var(--ink); }
   /* The documents, as the screen's files page lists them: each its name, and under it what became of it. */
-  h2 { margin: 32px 0 12px; font-size: 18px; font-weight: 500; text-align: center; }
+  h2 { margin-bottom: 14px; font-size: 18px; line-height: 1.3; }
   h2:has(+ .documents:empty) { display: none; }
   .documents { padding: 4px 0; overflow-wrap: anywhere; }
   .documents:empty { display: none; }
   .documents div { position: relative; padding: 14px 64px; }               /* a long name goes over two lines */
   .documents div::before {
-    content: ""; position: absolute; left: 20px; top: 16px; width: 1.75em; height: 1.75em; background: #fff;
+    content: ""; position: absolute; left: 20px; top: 16px; width: 1.75em; height: 1.75em; background: var(--ember);
     -webkit-mask: var(--file) center / contain no-repeat; mask: var(--file) center / contain no-repeat;
   }
   .documents div + div::after {
-    content: ""; position: absolute; left: 64px; right: 20px; top: 0; border-top: 1px solid var(--line);
+    content: ""; position: absolute; left: 64px; right: 20px; top: 0; border-top: 1px solid var(--rule);
   }
-  .documents b { display: block; font-size: 18px; font-weight: 500; line-height: 1.3; }
-  .documents span { display: block; margin-top: 2px; font-size: 14px; line-height: 1.4; color: var(--dim); }
+  .documents b { display: block; font-size: 16px; font-weight: 500; line-height: 1.4; }
+  .documents span { display: block; margin-top: 2px; font-size: 14px; line-height: 1.4; color: var(--muted); }
   .documents .reading::before { opacity: 0.5; }
   .documents .refused::before {
     background: var(--warm);
@@ -323,46 +341,67 @@ _UPLOAD_HTML = _drawn("""\
   }
   .documents .refused span { color: var(--warm); }
   /* What removes a document: at the end of its row, as large as a finger. It asks first, in the row. */
-  .documents .remove { position: absolute; right: 8px; top: 8px; width: 3em; height: 3em; background: none; border: 0; }
+  .documents .remove { position: absolute; right: 8px; top: 8px; width: 48px; height: 48px; border: 0; }
   .documents .remove::before {
-    content: ""; display: block; width: 1.25em; height: 1.25em; margin: auto; background: var(--dim);
+    content: ""; display: block; width: 20px; height: 20px; margin: auto; background: var(--muted);
     -webkit-mask: var(--trash) center / contain no-repeat; mask: var(--trash) center / contain no-repeat;
   }
-  .documents .asking span { color: #fff; }
+  .documents .asking span { color: var(--ink); }
   .documents .err { color: var(--warm); }
   .documents footer { display: flex; gap: 8px; margin-top: 10px; }
-  .documents footer button { padding: 12px 20px; font-weight: 500; }       /* as tall as a finger */
-  .documents p { padding: 32px 20px; text-align: center; color: var(--dim); }
-  .who { margin-top: 32px; font-size: 16px; color: var(--dim); }
-  .who label { display: block; margin: 0 0 8px 4px; }
-  .who p { margin: 12px 4px 0; font-size: 14px; line-height: 1.5; }
+  .documents footer button { padding: 13px 22px; }                         /* as tall as a finger */
+  .documents p { padding: 40px 20px; text-align: center; color: var(--muted); }
+  .who { font-size: 16px; color: var(--muted); }
+  .who .label { margin-bottom: 12px; }
+  .who p { margin-top: 12px; font-size: 14px; }
   .who .row { display: flex; gap: 8px; }
-  .who input, .who button { font: inherit; color: #fff; padding: 14px 20px; }
-  .who input { flex: 1; min-width: 0; }
-  .who button { font-weight: 500; }
-  .who span { display: block; margin: 8px 4px 0; min-height: 20px; }
+  .who input { flex: 1; min-width: 0; padding: 14px 18px; font-size: 16px; }
+  .who button { padding: 14px 24px; }
+  .who span { display: block; margin-top: 8px; min-height: 24px; }
   input[type=file] { display: none; }
+  /* In a computer's window: AuraVision's name across the top, sending on the left with a wide place to
+     drop on, and the documents the device has beside it, as wide as the website. */
+  @media (min-width: 900px) {
+    .top { padding: 22px 40px; }
+    .top .brand { max-width: 1120px; }
+    .sheet {
+      grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); grid-template-rows: auto 1fr;
+      grid-template-areas: "send have" "who have"; gap: 48px 64px; align-items: start;
+      max-width: 1200px; padding: 64px 40px 80px;
+    }
+    h1 { font-size: 36px; }
+    .send > p { font-size: 18px; }
+    .drop { margin-top: 36px; padding: 56px 32px 48px; }
+    .choose { display: inline-block; width: auto; }
+    h2 { margin: 12px 0 22px; }
+    .documents p { padding: 96px 20px; }
+  }
 </style>
 </head>
 <body>
-<div class="column">
-__AURA__
+<header class="top">__BRAND__</header>
+<main class="sheet">
+<section class="send">
 <h1>Send documents</h1>
+<p>Aura reads each one, and can then be asked about it.</p>
 <div class="drop" id="drop">
-  <button type="button" class="choose">Choose files</button>
+  <button type="button" class="choose lit">Choose files</button>
   <p class="drops">or drop them here</p>
   <p>__TYPES_SHOWN__</p>
   <div class="status" id="status"></div>
 </div>
+</section>
+<section class="have">
 <h2>Files</h2>
 <div class="documents" id="documents"></div>
+</section>
 <form class="who" id="who">
-  <label for="name">Your name</label>
-  <div class="row"><input type="text" id="name" maxlength="__MAX_USER_NAME_CHARS__" autocomplete="off"><button class="glass">Save</button></div>
+  <label class="label" for="name">Your name</label>
+  <div class="row"><input type="text" id="name" maxlength="__MAX_USER_NAME_CHARS__" autocomplete="off"><button>Save</button></div>
   <span id="saved"></span>
   <p>As your documents have it. Aura takes "I" and "my" in a question to mean this person.</p>
 </form>
-</div>
+</main>
 <input type="file" id="file" multiple
        accept="__TYPES_ACCEPTED__">
 <script>
@@ -466,8 +505,8 @@ function draw() {
       const answers = document.createElement('footer');
       says.textContent = 'Remove?';
       line.className += ' asking';
-      answers.append(button('Remove', 'glass err', () => removeIt(d.name)),
-                     button('Keep', 'glass', () => { asking = null; draw(); }));
+      answers.append(button('Remove', 'err', () => removeIt(d.name)),
+                     button('Keep', '', () => { asking = null; draw(); }));
       line.append(answers);
     } else if (d.name === going) {
       says.textContent = 'Being removed';
@@ -533,17 +572,24 @@ _PAIR_HTML = _drawn("""\
 <!DOCTYPE html>
 <html>
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#000000">
-<title>Aura</title>
+__HEAD__
 <style>
   __LOOK__
-  form { display: flex; flex-direction: column; width: 100%; max-width: 420px; padding: 40px 24px 48px; text-align: center; }
-  p { margin-top: 12px; font-size: 16px; line-height: 1.5; color: var(--dim); }
-  input, button { width: 100%; }
+  /* For a phone first: AuraVision's mark and name as the website's first page has them, what to do,
+     and under it the slide, the digits and Connect, in one column. */
+  body { display: flex; justify-content: center; align-items: center; }
+  form {
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 32px;
+    width: 100%; max-width: 420px; padding: 40px 24px 48px; text-align: center;
+  }
+  .brand { flex-direction: column; gap: 20px; font-size: 12px; letter-spacing: 0.52em; }
+  .brand img { width: 96px; height: 96px; }
+  .brand span { margin-right: -0.52em; }                /* the room after the last letter is not part of the name */
+  h1 { margin-top: 28px; }
+  p { margin-top: 12px; font-size: 16px; color: var(--muted); }
+  .panel { display: flex; flex-direction: column; }
   /* Six boxes, as the screen shows the digits. Hidden until the room is confirmed, then a wider gap after the third. */
-  .digits { display: none; justify-content: center; gap: 8px; margin-top: 28px; order: 2; }
+  .digits { display: none; justify-content: center; gap: 8px; margin-top: 24px; order: 2; }
   .digits.on { display: flex; }
   .digits input {
     width: 48px; height: 64px; padding: 0; text-align: center;
@@ -553,64 +599,85 @@ _PAIR_HTML = _drawn("""\
   /* The slide. The words sit in the track and the knob starts at the left, as a phone is turned off.
      A computer (a fine pointer) gets the switch below instead: there it is a click. */
   label.track {
-    position: relative; display: block; order: 1; margin-top: 28px; height: 60px; touch-action: none;
-    background: var(--glass); border: 2px solid var(--edge); border-radius: 30px;
+    position: relative; display: block; order: 1; height: 60px; touch-action: none;
+    background: var(--panel); border: 2px solid var(--rule); border-radius: 30px;
   }
   label.track span {
     position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center;
-    font-size: 16px; color: var(--dim); pointer-events: none;
+    font-size: 16px; color: var(--muted); pointer-events: none;
   }
   label.track b {
     position: absolute; z-index: 2; top: 6px; left: 6px; width: 44px; height: 44px;
-    border-radius: 22px; background: #fff; pointer-events: none;
+    border-radius: 22px; background: var(--ember); pointer-events: none;
   }
   label.track b::after {
     content: ""; position: absolute; top: 16px; left: 15px; width: 10px; height: 10px;
-    border-right: 3px solid var(--ink); border-bottom: 3px solid var(--ink); transform: rotate(-45deg);
+    border-right: 3px solid var(--on-ember); border-bottom: 3px solid var(--on-ember); transform: rotate(-45deg);
   }
   label.track input { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; border: 0; opacity: 0; }
-  label.track:focus-within { border-color: rgba(255,255,255,0.5); }
+  label.track:focus-within { border-color: var(--ember); }
   label.track b, label.track span { transition: left 0.25s var(--settles), opacity 0.25s var(--settles); }
   label.track.held b, label.track.held span { transition: none; }
-  label.track.done { background: #fff; border-color: #fff; }
-  label.track.done span { color: var(--ink); opacity: 1; }
+  label.track.done { background: var(--ember); border-color: var(--ember); }
+  label.track.done b { background: var(--on-ember); }
+  label.track.done b::after { border-color: var(--ember); }
+  label.track.done span { color: var(--on-ember); font-weight: 500; opacity: 1; }
   .switch { display: none; order: 1; }
   @media (pointer: fine) {
     label.track { display: none; }
     .switch {
       position: relative; display: flex; align-items: center; justify-content: space-between;
-      margin-top: 28px; padding: 0 16px 0 20px; height: 60px; text-align: left; cursor: pointer;
-      background: var(--glass); border: 1px solid var(--edge); border-radius: 30px;
-      font-size: 16px; color: #fff;
+      padding: 0 14px 0 24px; height: 60px; text-align: left; cursor: pointer;
+      background: var(--panel); border: 1px solid var(--rule); border-radius: 30px;
+      font-size: 16px; color: var(--ink);
     }
   }
   .switch input { position: absolute; width: 1px; height: 1px; opacity: 0; }
   .switch i {
-    position: relative; width: 52px; height: 32px; flex: none; border-radius: 16px; background: var(--edge);
+    position: relative; width: 52px; height: 32px; flex: none; border-radius: 16px; background: var(--rule);
   }
   .switch i::after {
-    content: ""; position: absolute; top: 2px; left: 2px; width: 28px; height: 28px;
-    border-radius: 14px; background: #fff;
+    content: ""; position: absolute; top: 3px; left: 3px; width: 26px; height: 26px;
+    border-radius: 13px; background: var(--ink);
   }
-  .switch input:checked + i { background: #fff; }
-  .switch input:checked + i::after { left: 22px; background: var(--ink); }
-  .switch input:focus-visible + i { outline: 2px solid rgba(255,255,255,0.8); outline-offset: 3px; }
+  .switch input:checked + i { background: var(--ember); }
+  .switch input:checked + i::after { left: 23px; background: var(--on-ember); }
+  .switch input:focus-visible + i { outline: 2px solid var(--ember); outline-offset: 3px; }
   /* Quiet until all six digits are typed. `.lit` is the one thing to do next. */
-  button {
-    order: 3; margin-top: 12px; padding: 16px; font-size: 18px;
-    color: var(--dim); background: var(--glass); border: 1px solid var(--edge);
-  }
+  button { order: 3; width: 100%; margin-top: 12px; padding: 18px 28px; color: var(--muted); }
+  button.lit { color: var(--on-ember); }
   button:disabled { cursor: default; }
   button:disabled:active { opacity: 1; }
   .err { order: 4; margin-top: 20px; min-height: 24px; color: var(--warm); }
+  /* In a computer's window: the name and what to do on the left, and beside it a panel, with the
+     ember's line round it, that holds the switch, the digits and Connect. */
+  @media (min-width: 900px) {
+    form {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 460px); gap: 96px; align-items: center;
+      max-width: 1120px; padding: 64px 40px; text-align: left;
+    }
+    .brand { align-items: flex-start; gap: 28px; }
+    .brand img { width: 128px; height: 128px; }
+    h1 { margin-top: 44px; font-size: 36px; }
+    .say p { margin-top: 18px; max-width: 24em; font-size: 18px; }
+    .panel {
+      padding: 44px 40px 28px; text-align: center;
+      background: var(--panel); border: 1px solid var(--ember-deep); border-radius: var(--round);
+    }
+    .panel .switch, .panel input { background: var(--ground); }
+    .digits input { width: 52px; height: 68px; }
+  }
   @media (prefers-reduced-motion: reduce) { label.track b, label.track span { transition: none; } }
 </style>
 </head>
 <body>
 <form method="post" action="/pair">
-  __AURA__
+  <div class="say">
+  __BRAND__
   <h1>Connect to Aura</h1>
   <p>Open Files on Aura's screen, and type the six digits it shows.</p>
+  </div>
+  <div class="panel">
   <input type="hidden" name="code" value="">
   <div class="digits" role="group" aria-label="The six digits">
     <input class="box" inputmode="numeric" autocomplete="one-time-code" maxlength="6" aria-label="Digit 1">
@@ -631,6 +698,7 @@ _PAIR_HTML = _drawn("""\
   </label>
   <button disabled>Connect</button>
   <p class="err">__SAYS__</p>
+  </div>
 </form>
 <script>
 (function () {
@@ -768,19 +836,19 @@ NOT_LET_IN = {
 # and from this page, not from the camera or the form that brought it here:
 # the cookie is sent only with what one of this device's own pages asks for.
 # The address with the key in it is not kept in the browser's history.
-# Black, as the page it goes on to: it is seen for a moment.
+# Of the ground's colour, as the page it goes on to: it is seen for a moment.
 _LET_IN_HTML = """\
 <!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
 <meta http-equiv="refresh" content="1;url=/">
-<meta name="theme-color" content="#000000">
-<title>Aura</title>
-<style>html { background: #000; } a { color: #fff; }</style>
+<meta name="theme-color" content="#08070a">
+<title>AuraVision</title>
+<style>html { background: #08070a; } a { color: #ece6de; }</style>
 <script>location.replace('/');</script>
 </head>
-<body><a href="/">Aura</a></body>
+<body><a href="/">AuraVision</a></body>
 </html>
 """
 

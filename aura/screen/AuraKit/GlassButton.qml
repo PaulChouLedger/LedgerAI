@@ -11,7 +11,7 @@ GlassSurface {
     property string label: ""
     property real size: 132
     property bool lit: false                 // light glass with a dark icon: the thing that is on
-    property color ink: "white"
+    property color ink: Look.ink
     signal tapped()
     width: size; height: size; radius: size / 2
     dark: !lit

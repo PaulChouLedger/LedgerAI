@@ -1,14 +1,14 @@
-// Slow clouds of colour on a dark ground: what the glass has to bend.
-//     ColourField { anchors.fill: parent; t: face.t; colours: ["#3d7bff", "#b04bff"]; strength: 0.6 }
+// Slow clouds of warm light on a dark ground: what the glass has to bend.
+//     ColourField { anchors.fill: parent; t: face.t; strength: 0.6 }
 import QtQuick
 import QtQuick.Shapes
 
 Item {
     id: field
     property real t: 0                       // seconds
-    property var colours: ["#3d7bff", "#b04bff", "#ff4f8b", "#22d3c5"]
-    property color groundTop: "#0b1026"
-    property color groundBottom: "#02030a"
+    property var colours: ["#f2a25c", "#c97e3d", "#8a4a1c", "#ffce70"]
+    property color groundTop: Look.groundTop
+    property color groundBottom: Look.groundBottom
     property real strength: 1                // 0 none, 1 full
     property real reach: 1                   // how far from the middle the clouds wander and how big they are
 
