@@ -212,6 +212,7 @@ def test_a_sentence_of_the_reply_on_the_bus_is_said(app):
     assert app.made == ["The plumber is Dev Okafor."] and len(app.sounds()) == 1
 
 
+@pytest.mark.times_a_sound
 def test_the_next_sentence_is_made_while_the_one_before_is_played(app):
     """Made only when the one before had ended, each sentence would begin
     half a second and more after the last."""
@@ -347,6 +348,7 @@ def test_a_first_part_whose_sentence_never_came_is_not_the_beginning_of_the_next
 SOME_SECONDS = "This sentence takes the voice a good while to make, all of four seconds, as the long ones do on the board."
 
 
+@pytest.mark.times_a_sound
 def test_a_sentence_begins_to_sound_while_the_rest_of_it_is_still_being_made(app):
     """Made whole first, a sentence of four seconds that takes two to make
     would begin two seconds after it was asked for."""
@@ -360,6 +362,7 @@ def test_a_sentence_begins_to_sound_while_the_rest_of_it_is_still_being_made(app
     assert time.time() - asked < sound["seconds"] + 1.0
 
 
+@pytest.mark.times_a_sound
 def test_a_sentence_whose_sound_comes_in_lumps_is_played_without_a_break(app, capsys):
     """The voice's program gives a little sound, nothing for half a second,
     and then a second or two at once. Played from the first lump, the
@@ -433,6 +436,7 @@ def test_a_voice_slower_than_the_loudspeaker_is_in_the_log(app, capsys):
     assert float(re.search(r"play for (\d+\.\d+) s", line).group(1)) > 0.3
 
 
+@pytest.mark.times_a_sound
 def test_a_voice_that_keeps_ahead_of_the_loudspeaker_is_not_said_to_fall_behind(app, capsys):
     app.pace = 0.25
     app.speaker.enqueue("This one the voice makes four times as fast as it is played.")
@@ -704,6 +708,7 @@ def test_a_real_answer_is_not_taken_for_that(app, text):
     assert not app.module._is_garbage(app.module.spoken(text))
 
 
+@pytest.mark.times_a_sound
 def test_the_log_has_what_is_needed_to_time_a_sentence(app, capsys):
     app.making_s = 0.2
     app.speaker.enqueue("The capital of France is Paris.")
@@ -714,6 +719,7 @@ def test_the_log_has_what_is_needed_to_time_a_sentence(app, capsys):
     assert re.fullmatch(r"\[speaker\] Said 0\.8 s, made in 0\.2\d s", lines[1]), lines[1]
 
 
+@pytest.mark.times_a_sound
 def test_the_screen_is_told_how_loud_the_sound_is_as_it_plays(app, tmp_path):
     app.speaker.enqueue_wav(recording(tmp_path / "clip.wav", seconds=0.6))
     app.wait()

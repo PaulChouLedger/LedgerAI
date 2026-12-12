@@ -172,6 +172,7 @@ def aplay(folder: Path, *arguments: str, **kwargs) -> subprocess.Popen:
                             stderr=subprocess.PIPE, **kwargs)
 
 
+@pytest.mark.times_a_sound
 def test_a_wav_file_takes_as_long_as_playing_it_and_is_kept(tmp_path):
     samples = (tone(0.3, rate=22050) * 32767).astype(np.int16).tobytes()
     clip = tmp_path / "breath.wav"
@@ -200,6 +201,7 @@ def test_the_silence_that_keeps_the_loudspeaker_awake_goes_on_until_it_is_ended_
     assert played(tmp_path) == []
 
 
+@pytest.mark.times_a_sound
 @pytest.mark.parametrize("pieces", [1, 40])
 def test_speech_takes_as_long_as_it_lasts_however_it_arrives(tmp_path, pieces):
     """Three seconds used to take four: every piece began a few milliseconds late."""
@@ -216,6 +218,7 @@ def test_speech_takes_as_long_as_it_lasts_however_it_arrives(tmp_path, pieces):
     assert pcm == samples
 
 
+@pytest.mark.times_a_sound
 def test_a_silence_between_two_sounds_is_as_long_as_the_wait_for_the_second(tmp_path):
     samples = (tone(0.5, rate=22050) * 32767).astype(np.int16).tobytes()
     process = aplay(tmp_path, "-D", "dev", "-f", "S16_LE", "-r", "22050", "-c", "1", stdin=subprocess.PIPE)

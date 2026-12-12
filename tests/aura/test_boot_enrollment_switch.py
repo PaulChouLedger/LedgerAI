@@ -93,6 +93,11 @@ class Boot:
         }
         for name, module in stand_ins.items():
             monkeypatch.setitem(sys.modules, name, module)
+            # "import speech.speaker as x" takes the module from its package, where a test that ran
+            # before in this process has left the real one: the boot then waited for a voice nobody starts.
+            package, _, part = name.rpartition(".")
+            if package in sys.modules:
+                monkeypatch.setattr(sys.modules[package], part, module, raising=False)
 
         self.module = importlib.import_module("boot.orchestrator")
         monkeypatch.setattr(self.module, "VOICE_ENROLLMENT_ENABLED", enabled)
