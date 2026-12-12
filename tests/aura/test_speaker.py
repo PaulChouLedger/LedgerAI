@@ -615,6 +615,7 @@ def test_a_level_set_while_she_speaks_is_heard_a_third_of_a_second_later_and_com
     assert np.abs(np.diff(sound["samples"])).max() <= tone_alone * 1.02, "no step in it"
 
 
+@pytest.mark.times_a_sound
 def test_a_speaker_that_is_held_up_while_it_gives_aplay_the_sound_says_so_in_the_log(app, monkeypatch, capsys):
     """aplay has a third of a second in hand. Through "dmix" it says nothing when it runs out, so the speaker does."""
     asked, level = [], app.module.gain

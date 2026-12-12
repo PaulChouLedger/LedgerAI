@@ -123,6 +123,7 @@ def test_not_timed(request):
         "test_a_sentence_begins_to_sound_while_the_rest_of_it_is_still_being_made",
         "test_a_sentence_whose_sound_comes_in_lumps_is_played_without_a_break",
         "test_a_voice_that_keeps_ahead_of_the_loudspeaker_is_not_said_to_fall_behind",
+        "test_a_speaker_that_is_held_up_while_it_gives_aplay_the_sound_says_so_in_the_log",
         "test_the_log_has_what_is_needed_to_time_a_sentence",
         "test_the_screen_is_told_how_loud_the_sound_is_as_it_plays",
         "test_the_screen_is_told_each_sentence_as_its_sound_begins_and_as_it_is_written"]),
