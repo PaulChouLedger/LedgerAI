@@ -33,8 +33,9 @@ from pathlib import Path
 from core.bus import bus
 from core.config import DATA_DIR, WORKSPACE_ROOT
 
-# The chat the boot diagnostic on puck-native sent to.
-CHAT_ID = "5460850697"
+# The feedback group. The number in the Telegram Web address is this without
+# the -100 prefix a supergroup has.
+CHAT_ID = "-1005858985522"
 ENV_FILE = WORKSPACE_ROOT / ".env"
 QUEUE = DATA_DIR / "reports"
 TOKEN_NAME = "TELEGRAM_BOT_TOKEN"
