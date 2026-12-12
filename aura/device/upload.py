@@ -61,11 +61,8 @@ encrypted on the network. A request without TLS, as a browser sends when the
 address is typed without "https://", is answered with the same address with
 https and nothing else. The certificate also belongs to
 the device: it is made the first time the app starts (data/upload_cert.pem,
-with its key in data/upload_key.pem, readable by the app's account only),
-for the machine's name and for the name the device is announced under. One
-that is already there and does not name the announced name is made again,
-and a browser that was told to go on to the old one warns once more. No
-authority signed it, so a browser warns on the first visit. To be sure the
+with its key in data/upload_key.pem, readable by the app's account only).
+No authority signed it, so a browser warns on the first visit. To be sure the
 browser reached this device and not another one, compare the SHA-256
 fingerprint the browser shows for the certificate with the one in the log:
 
@@ -547,60 +544,27 @@ def _openssl(*arguments: str) -> None:
         raise RuntimeError(f"openssl {arguments[0]} failed: {done.stderr.strip()}")
 
 
-def certificate_names(cert_path: Path) -> list[str]:
-    """The DNS names a certificate is for. Empty when it cannot be read, so a
-    certificate that is there is then kept rather than replaced on a guess."""
-    done = subprocess.run(["openssl", "x509", "-noout", "-text", "-in", str(cert_path)],
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    if done.returncode != 0:
-        return []
-    return re.findall(r"DNS:([^,\s]+)", done.stdout)
-
-
 def create_certificate(cert_path: Path, key_path: Path, announced: str = "") -> None:
     """Make this device's key and a certificate for its name, with and
     without ".local", and for the name it is `announced` under on the
-    network, if it has one (device/local_name.py). The new files replace the
-    old only when both are finished, so a start that is stopped leaves the
-    pair that was there."""
+    network, if it has one (device/local_name.py)."""
     cert_path.parent.mkdir(parents=True, exist_ok=True)
     name = socket.gethostname().removesuffix(".local")
-    names = [name, f"{name}.local"]
-    if announced and announced not in names:
-        names.append(announced)
-    # The subject is what a browser shows. The announced name, when it is a
-    # plain DNS name; the machine's name otherwise (a puck name may have a space).
-    subject = announced if announced and re.fullmatch(r"[A-Za-z0-9.-]+", announced) else name
-    new_key = key_path.with_name(key_path.name + ".new")
-    new_cert = cert_path.with_name(cert_path.name + ".new")
-    new_key.unlink(missing_ok=True)
-    new_cert.unlink(missing_ok=True)
-    os.close(os.open(new_key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-    try:
-        _openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-out", str(new_key))
-        _openssl("req", "-x509", "-new", "-key", str(new_key), "-out", str(new_cert), "-days", str(CERT_DAYS),
-                 "-subj", f"/CN={subject}", "-addext", "subjectAltName=" + ",".join(f"DNS:{each}" for each in names))
-    except Exception:
-        new_key.unlink(missing_ok=True)
-        new_cert.unlink(missing_ok=True)
-        raise
-    os.replace(new_key, key_path)
-    os.replace(new_cert, cert_path)         # the certificate appears last, so it never exists without its key
+    names = [name, f"{name}.local"] + ([announced] if announced else [])
+    key_path.unlink(missing_ok=True)        # a key whose certificate was never finished
+    os.close(os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    _openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-out", str(key_path))
+    unfinished = cert_path.with_name(cert_path.name + ".new")
+    _openssl("req", "-x509", "-new", "-key", str(key_path), "-out", str(unfinished), "-days", str(CERT_DAYS),
+             "-subj", f"/CN={name}", "-addext", "subjectAltName=" + ",".join(f"DNS:{each}" for each in names))
+    os.replace(unfinished, cert_path)       # the certificate appears last, so it never exists without its key
 
 
 def tls_settings(cert_path: Path, key_path: Path, announced: str = "") -> ssl.SSLContext:
-    """TLS with the device's certificate. It is made the first time, and
-    again when `announced` is not one of its names: a browser that opens
-    that name is then warned only that no authority signed it, not that the
-    certificate is for another name. A browser that was told to go on to the
-    old one warns once more. With no announced name, or when the names
-    cannot be read, a certificate that is there is kept."""
-    names = certificate_names(cert_path) if cert_path.exists() else []
+    """TLS with the device's certificate, which is made the first time. One
+    that is there is used as it is, whatever names it has: a browser that was
+    told to go on to it would warn anew at another."""
     if not cert_path.exists():
-        create_certificate(cert_path, key_path, announced)
-    elif announced and names and announced not in names:
-        print(f"[upload] The certificate does not name {announced}, so a new one is made. "
-              "A browser that was told to go on to the old one warns once more.")
         create_certificate(cert_path, key_path, announced)
     settings = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)      # TLS 1.2 and 1.3
     settings.load_cert_chain(cert_path, key_path)

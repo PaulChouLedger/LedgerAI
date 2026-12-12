@@ -264,37 +264,23 @@ def test_the_certificate_is_for_the_devices_name_with_and_without_local(upload, 
     assert re.search(r"Subject: CN ?= ?puck-a1b2c3\n", text)
 
 
-def test_a_certificate_that_does_not_name_the_announced_name_is_made_again(upload, tmp_path, monkeypatch):
-    """What is typed on a computer (aura/device/local_name.py). The boards' certificates were made
-    when the machine's name was all there was, so a browser opening the announced name is told the
-    certificate is for another name. It is made again once, and kept after that."""
+def test_a_new_certificate_is_also_for_the_name_the_device_is_announced_under(upload, tmp_path, monkeypatch):
+    """What is typed on a computer (aura/device/local_name.py). One that is there is left as it is: a browser
+    that was told to go on to it would warn anew at another."""
     monkeypatch.setattr(socket, "gethostname", lambda: "ubuntu")
     cert, key = tmp_path / "upload_cert.pem", tmp_path / "upload_key.pem"
 
-    def shown():
+    def names():
         text = subprocess.run(["openssl", "x509", "-noout", "-text", "-in", str(cert)], capture_output=True, text=True, check=True).stdout
-        return re.findall(r"DNS:([^,\s]+)", text), text
+        return re.findall(r"DNS:([^,\s]+)", text)
 
     upload.tls_settings(cert, key)
     made = cert.read_bytes()
-    dns, text = shown()
-    assert dns == ["ubuntu", "ubuntu.local"]
-    assert re.search(r"Subject: CN ?= ?ubuntu\n", text)
     upload.tls_settings(cert, key, "aura-k7m2.local")
-    assert cert.read_bytes() != made
-    dns, text = shown()
-    assert dns == ["ubuntu", "ubuntu.local", "aura-k7m2.local"]
-    assert re.search(r"Subject: CN ?= ?aura-k7m2.local\n", text)
-    kept = cert.read_bytes(), key.read_bytes()
-    upload.tls_settings(cert, key, "aura-k7m2.local")
-    assert (cert.read_bytes(), key.read_bytes()) == kept, "a start that finds the name made another certificate"
-    upload.tls_settings(cert, key)          # no announced name: the one that is there stays
-    assert (cert.read_bytes(), key.read_bytes()) == kept
+    assert cert.read_bytes() == made and names() == ["ubuntu", "ubuntu.local"]
     cert.unlink()
     upload.tls_settings(cert, key, "aura-k7m2.local")
-    dns, text = shown()
-    assert dns == ["ubuntu", "ubuntu.local", "aura-k7m2.local"]
-    assert re.search(r"Subject: CN ?= ?aura-k7m2.local\n", text)
+    assert names() == ["ubuntu", "ubuntu.local", "aura-k7m2.local"]
 
 
 def test_each_device_gets_its_own_key(certificate, another_devices_certificate):
