@@ -15,7 +15,7 @@ sys.path.insert(0, str(REPO / "aura"))
 from typing import Optional                       # noqa: E402
 
 from core.bus import bus                          # noqa: E402
-from device.report import (CHAT_ID, INSTALLED, Reporter,     # noqa: E402
+from device.report import (CHAT_ID, INSTALLED, Reporter, deliver,     # noqa: E402
                            token_in, without_what_was_said)
 
 
@@ -132,17 +132,19 @@ def test_a_start_says_nothing_to_the_chat(tmp_path):
 
 def test_the_first_start_from_a_new_pack_is_said_once_without_a_word_about_a_log(tmp_path, monkeypatch):
     monkeypatch.setattr("device.report._stamp", lambda: "commit: 4f2a9c1\nbranch: HEAD\n")
-    monkeypatch.setattr("device.report.socket.gethostname", lambda: "puck-7")
+    monkeypatch.setattr("device.report.own_name", lambda: "aura-k7m2.local")
     sent = []
     made = Reporter(token="123:abc", queue=tmp_path, post=_posts(sent))
     made._start(installed=True)
     made._start()
     made.close()
-    assert sent == [("sendMessage", f"From puck-7\ncommit: 4f2a9c1\n\n{INSTALLED}")]
+    assert sent == [("sendMessage", f"From aura-k7m2\ncommit: 4f2a9c1\n\n{INSTALLED}")]
     assert list(tmp_path.glob("*.json")) == []
 
 
-def test_a_pack_installed_without_a_network_is_said_when_there_is_one(tmp_path):
+def test_a_pack_installed_without_a_network_is_said_when_there_is_one(tmp_path, monkeypatch):
+    monkeypatch.setattr("device.report.own_name", lambda: "aura-k7m2.local")
+
     def offline(url, fields, filename="", file_bytes=b""):
         raise OSError("offline")
     made = Reporter(token="123:abc", queue=tmp_path, post=offline)
@@ -152,9 +154,26 @@ def test_a_pack_installed_without_a_network_is_said_when_there_is_one(tmp_path):
     made._post = _posts(sent)
     made._start()
     made.close()
-    assert [text.splitlines()[0] for _, text in sent] == ["From " + __import__("socket").gethostname()]
+    assert [text.splitlines()[0] for _, text in sent] == ["From aura-k7m2"]
     assert INSTALLED in sent[0][1] and "log" not in sent[0][1]
     assert list(tmp_path.glob("*.json")) == []
+
+
+def test_a_report_says_which_device_it_is_from_by_the_name_the_device_has_on_the_network(monkeypatch):
+    """Both boards call themselves "ubuntu", so the group could not tell whose report it had."""
+    monkeypatch.setattr("device.report.socket.gethostname", lambda: "ubuntu")
+    monkeypatch.setattr("device.report.own_name", lambda: "aura-k7m2.local")
+    sent = []
+    assert deliver("The clock is wrong.", "a log", "123:abc", post=_posts(sent), handle="rafael")
+    assert sent[0][1].splitlines()[:2] == ["Report from aura-k7m2", "@rafael"]
+
+
+def test_a_machine_with_no_id_to_make_a_name_from_says_its_hostname(monkeypatch):
+    monkeypatch.setattr("device.report.socket.gethostname", lambda: "a-mac")
+    monkeypatch.setattr("device.report.own_name", lambda: "")
+    sent = []
+    assert deliver("The clock is wrong.", "", "123:abc", post=_posts(sent))
+    assert sent[0][1].splitlines()[0] == "Report from a-mac"
 
 
 def test_the_app_tells_the_reporter_whether_this_start_is_from_a_new_pack():

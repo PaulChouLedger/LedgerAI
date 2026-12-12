@@ -15,6 +15,10 @@ Besides reports the chat gets one other thing: a line when the device
 has put a new pack in place and started from it (device/update.py). A
 start is not said, and neither is a deploy from a developer's machine.
 
+Every message begins with which device it is from, by the name the device
+has on the network ("Report from aura-k7m2"): the boards' hostnames are all
+"ubuntu".
+
 A report that cannot be sent is kept in data/reports/ until one can, and
 so is that line. What was said in the house (the lines the diagnostic log
 marks HEARD and SAID, and the transcripts the listener prints) is not in
@@ -37,6 +41,7 @@ from pathlib import Path
 
 from core.bus import bus
 from core.config import DATA_DIR, WORKSPACE_ROOT
+from device.local_name import own_name
 
 # The feedback group. The number in the Telegram Web address is this without
 # the -100 prefix a supergroup has.
@@ -103,6 +108,14 @@ def _message(hostname: str, text: str, stamp: str, attached: bool, handle: str =
     return "\n".join(lines)[:4096]
 
 
+def signs_as() -> str:
+    """Which device a message is from: its name on the network, without the
+    ".local" ("aura-k7m2"; device/local_name.py), which no other device has.
+    The hostname is "ubuntu" on every board; it is said only on a machine
+    that has no id to make a name from."""
+    return own_name().removesuffix(".local") or socket.gethostname()
+
+
 def _post(url: str, fields: dict, filename: str = "", file_bytes: bytes = b"") -> dict:
     """POST `fields` to the Bot API. With `filename`, the body is a file upload."""
     if filename:
@@ -125,7 +138,7 @@ def deliver(text: str, log: str, token: str, chat_id: str = CHAT_ID, post=_post,
             hostname: str = "", stamp: str = "", handle: str = "", report: bool = True) -> bool:
     """Send `text` to `chat_id`, and `log` after it as a file. False when
     the message does not go: the caller keeps the report and tries again."""
-    host = hostname or socket.gethostname()
+    host = hostname or signs_as()
     note = _message(host, text, stamp, bool(log.strip()), handle, report)
     api = f"https://api.telegram.org/bot{token}"
     try:
