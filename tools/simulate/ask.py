@@ -6,6 +6,7 @@ Ask the app a scenario's questions in text and check what comes back.
     .venv-sim/bin/python tools/simulate/ask.py tools/simulate/household --search
     .venv-sim/bin/python tools/simulate/ask.py tools/simulate/household --only 14,150
     .venv-sim/bin/python tools/simulate/ask.py tools/simulate/household --ask "Who is the plumber?" --ask "What is his number?"
+    .venv-sim/bin/python tools/simulate/ask.py tools/simulate/household --in-a-row
 
 simulate.py says each question to the microphone and so takes half a minute
 a question. This one starts where the transcript arrives: the documents go
@@ -25,6 +26,13 @@ conversation: its questions are asked in order with what was said before.
 Every other question starts a conversation of its own. Entries are numbered
 from 1, the questions of a conversation 150.1, 150.2 and so on; --only asks
 the entries with these numbers.
+
+A device is asked one thing after another, about this and then about that,
+and the model has the last few questions and answers before it each time.
+--in-a-row asks so: the questions that are asked on their own, in a mixed
+order that is the same every time, as one conversation that goes on. The
+conversations of the scenario are left out. What a question gets wrong here
+and not when it is asked alone, the turns before it did.
 
 The app is told who the user is by a name in its settings (the upload page
 sets it on the device), and the model is told it with each question. Here a
@@ -48,6 +56,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import random
 import statistics
 import sys
 import time
@@ -68,6 +77,13 @@ def entries_of(scenario: Path, only: set[int]) -> list[tuple[str, dict, bool]]:
         elif "ask" in entry:
             asked.append((str(number), entry, True))
     return asked
+
+
+def in_a_row(asked: list[tuple[str, dict, bool]]) -> list[tuple[str, dict, bool]]:
+    """The questions that are asked on their own, mixed, as one conversation that goes on."""
+    alone = [entry for entry in asked if "." not in entry[0]]
+    random.Random(1).shuffle(alone)
+    return [(number, question, place == 0) for place, (number, question, _) in enumerate(alone)]
 
 
 def describe(result: dict, whole: bool) -> str:
@@ -204,6 +220,8 @@ def main() -> int:
     parser.add_argument("--ask", action="append", metavar="QUESTION",
                         help="ask this in place of the scenario's questions (given more than once: one conversation)")
     parser.add_argument("--only", metavar="N,N", help="ask only the entries with these numbers")
+    parser.add_argument("--in-a-row", action="store_true",
+                        help="ask the questions that are asked on their own as one conversation that goes on")
     parser.add_argument("--set", action="append", default=[], metavar="MODULE.NAME=VALUE",
                         help="for this run, give a constant of the app this value (JSON)")
     parser.add_argument("--user", metavar="NAME", help="the name the app has for the user, for the questions that give none")
@@ -214,6 +232,8 @@ def main() -> int:
         asked = [(str(part), {"ask": text}, part == 1) for part, text in enumerate(arguments.ask, 1)]
     else:
         asked = entries_of(arguments.scenario, {int(number) for number in (arguments.only or "").split(",") if number})
+        if arguments.in_a_row:
+            asked = in_a_row(asked)
     out = (arguments.out or REPO / "scratch" / "ask" / time.strftime("%Y%m%d-%H%M%S")).resolve()
     out.mkdir(parents=True)
 

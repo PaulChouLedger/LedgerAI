@@ -184,8 +184,29 @@ def test_passages_come_with_the_question_and_after_it(engine_module):
     question = "What is the deductible on my home insurance?"
     said = ask(engine_module, question, [passage(PASSAGE)])[-1]["content"]
     assert said.startswith(question + "\n\n")
-    assert said.endswith("From home_insurance.txt:\n" + PASSAGE)
+    assert "From home_insurance.txt:\n" + PASSAGE in said
     assert engine_module.NO_PASSAGES not in said
+
+
+def test_the_question_is_said_again_after_the_passages(engine_module):
+    """Measured with the 1.5B model on 190 household questions asked one
+    after another: without this it gave 27 of them the answer to an earlier
+    question, word for word; with it, none."""
+    question = "Who is the plumber?"
+    said = ask(engine_module, question, [passage(PASSAGE), passage("The code is 2749.", file="notes.txt")],
+               history=HISTORY)[-1]["content"]
+    assert said.startswith(question + "\n\n[Found in my documents for this:]")
+    assert said.endswith("From notes.txt:\nThe code is 2749.\n\n[My question is: Who is the plumber?]")
+    assert said.count(question) == 2
+
+
+def test_with_nothing_found_the_question_is_said_once(engine_module):
+    assert ask(engine_module, "Who is the plumber?", [])[-1]["content"].count("Who is the plumber?") == 1
+
+
+def test_a_question_with_braces_in_it_is_given_as_it_was_said(engine_module):
+    said = ask(engine_module, "What is {this}?", [passage(PASSAGE)])[-1]["content"]
+    assert said.endswith("[My question is: What is {this}?]")
 
 
 def test_the_passages_are_given_to_the_model_best_first(engine_module):
@@ -203,7 +224,7 @@ def test_a_passage_is_given_with_its_file_and_the_heading_it_stands_under(engine
     said = ask(engine_module, "What is the deductible on the car?", found)[-1]["content"]
     assert said == ("What is the deductible on the car?\n\n[Found in my documents for this:]\n\n"
                     "From car_insurance.pdf, Deductibles:\nYou pay the first 500 dollars of every claim.\n\n"
-                    "From notes.txt:\nThe code is 2749.")
+                    "From notes.txt:\nThe code is 2749.\n\n[My question is: What is the deductible on the car?]")
 
 
 def test_the_search_is_asked_for_the_best_few_passages_above_the_least_score(engine_module, monkeypatch):
@@ -235,7 +256,7 @@ def files(found):
 def rule(engine_module, monkeypatch):
     """The rule with the values it was measured with."""
     for name, value in (("PASSAGES", 6), ("PASSAGES_ALWAYS", 2), ("PASSAGE_SCORE_SPAN", 0.1),
-                        ("PASSAGE_MIN_SCORE", 0.5), ("PASSAGES_FOR_FOLLOW_UP", 2)):
+                        ("PASSAGE_MIN_SCORE", 0.5), ("PASSAGES_FOR_FOLLOW_UP", 2), ("FOLLOW_UP_WITHIN", 0.05)):
         monkeypatch.setattr(engine_module, name, value)
     return engine_module
 
@@ -283,9 +304,42 @@ def test_a_question_that_follows_others_is_also_searched_for_together_with_them(
 
 def test_a_follow_up_with_one_clear_passage_gets_it_and_two_from_the_conversation(rule):
     engine = engine_with(rule, Model(), {"What is his number?": scored(0.83, 0.62, 0.61),
-                                         TOGETHER: numbered(7, 8, 9)})
+                                         TOGETHER: [passage(f"Passage {number}.", file=f"{number}.txt", score=0.85)
+                                                    for number in (7, 8, 9)]})
     assert files(engine.find("What is his number?", ["Who is the plumber?", "Is he any good?"])) == \
         ["1.txt", "2.txt", "7.txt", "8.txt"]
+
+
+EARLIER = ["Who is the plumber?", "Is he any good?"]
+DENTIST = "Who is the plumber? Is he any good? When is the dentist?"
+
+
+@pytest.mark.parametrize("with_the_others, given", [
+    # as good with the earlier questions as alone, or better: a follow-up
+    (0.84, ["1.txt", "2.txt", "7.txt", "8.txt"]),
+    (0.74, ["1.txt", "2.txt", "7.txt", "8.txt"]),
+    # a little worse still counts: two follow-ups of the household set were better by 0.005 and 0.01 only
+    (0.70, ["1.txt", "2.txt", "7.txt", "8.txt"]),
+    # plainly worse: the question is about something new
+    (0.68, ["1.txt", "2.txt"]),
+    (0.55, ["1.txt", "2.txt"]),
+])
+def test_a_question_about_something_new_gets_nothing_from_the_conversation(rule, with_the_others, given):
+    """Measured on 168 household questions each asked after four unrelated
+    ones: alone their best passage scored 0.74 in the middle, with the
+    earlier questions 0.68, and what that search found was about those. So
+    they get 4.3 passages each where they got 5.1, and the model less to
+    read."""
+    together = [passage(f"Passage {number}.", file=f"{number}.txt", score=with_the_others - place * 0.01)
+                for place, number in enumerate((7, 8, 9))]
+    engine = engine_with(rule, Model(), {"When is the dentist?": scored(0.74, 0.60, 0.59), DENTIST: together})
+    assert files(engine.find("When is the dentist?", EARLIER)) == given
+    assert [question for question, *_ in engine._search.queries] == ["When is the dentist?", DENTIST]
+
+
+def test_a_follow_up_that_finds_nothing_on_its_own_gets_what_the_conversation_finds(rule):
+    engine = engine_with(rule, Model(), {"And his?": [], "Who is the plumber? Is he any good? And his?": numbered(7, 8, 9)})
+    assert files(engine.find("And his?", EARLIER)) == ["7.txt", "8.txt"]
 
 
 def test_the_first_question_of_a_conversation_is_searched_for_once(rule):

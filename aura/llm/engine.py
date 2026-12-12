@@ -55,8 +55,12 @@ PASSAGES_ALWAYS = 2
 PASSAGE_SCORE_SPAN = 0.1
 PASSAGE_MIN_SCORE = 0.5
 # A question that follows others ("What is his number?") is also searched for
-# together with them, and this many of its PASSAGES come from that search.
+# together with them, and this many of its PASSAGES come from that search,
+# unless that search's best passage scores more than FOLLOW_UP_WITHIN under
+# the question's own best: a question about something new scores higher on
+# its own, and gets what it would get at the start of a conversation.
 PASSAGES_FOR_FOLLOW_UP = 2
+FOLLOW_UP_WITHIN = 0.05
 
 # The first part of every prompt, word for word the same each time, so the
 # model reads it once: llama.cpp keeps what it has read of a prompt and
@@ -86,6 +90,11 @@ What you can do: answer questions and tell the time. You cannot set reminders or
 NO_PASSAGES = ("[Nothing was found in my documents for this. That matters only if I am asking for a fact about my "
                "own life: unless you have already given it to me in this conversation, the only right answer is "
                "then that you did not find it in my documents. Do not work it out from what is usual.]")
+
+# What the user said, once more, after the passages found for it: they are
+# several hundred words, and the question is what the model must have before
+# it when it begins to write. Written as the user's own words, like them.
+QUESTION_AGAIN = "[My question is: {question}]"
 
 # What the model is told of the user when the app has their name. It comes
 # after the date and time; the instructions are the same words for every
@@ -202,6 +211,14 @@ def _build_messages(passages: str, turn_history: list, prompt: str) -> list:
       mind, the model picked the right entry of a dated list and gave every
       part of an answer; with the passages first, or in the system message,
       it often did not.
+    - After the passages the question is said once more (QUESTION_AGAIN).
+      Without that the 1.5B model, at the end of several hundred words of
+      passages, answered what the turns before had been about: of 190
+      household questions asked one after another it gave 27 the answer to
+      an earlier one, word for word ("Who is the plumber?" got what had to
+      be done before the trip to Lisbon), and 119 came out as expected. With
+      it, none and 160. The 7B model did not repeat itself; of the 190 it
+      got 175 right as it was, and 179 with this and the rule of `find`.
     - The note that nothing was found comes before the question. In the
       system message it was not heeded in follow-up questions, and the model
       made the fact up; after the question it was all the model answered to,
@@ -210,7 +227,8 @@ def _build_messages(passages: str, turn_history: list, prompt: str) -> list:
     now, name = _now(), state.active_user_name
     if name:
         now = f"{now} {USER.format(name=name)}"
-    said = f"{prompt}\n\n{passages}" if passages else f"{NO_PASSAGES}\n\n{prompt}"
+    said = (f"{prompt}\n\n{passages}\n\n{QUESTION_AGAIN.format(question=prompt)}" if passages
+            else f"{NO_PASSAGES}\n\n{prompt}")
     return [{"role": "system", "content": f"{INSTRUCTIONS}\n\n{now}"}, *turn_history,
             {"role": "user", "content": said}]
 
@@ -281,20 +299,32 @@ class LLMEngine:
         """The passages of the user's documents the model is given for
         `question`, which the user asked after the questions in `earlier`.
 
-        The question is searched for on its own first, so one about
-        something new gets the same passages as it would at the start of a
-        conversation. "What is his number?" finds nothing useful that way:
-        searched for together with the questions before it, it does.
+        The question is searched for on its own first. "What is his
+        number?" finds nothing useful that way: searched for together with
+        the questions before it, it does, and two of its places go to what
+        that search finds.
+
+        Not when the question is about something new. Then it scores
+        higher on its own than with the questions before it (0.74 against
+        0.68 in the middle, for 168 household questions each asked after
+        four that have nothing to do with it), and what the other search
+        finds is about those: it gets the passages it would get at the
+        start of a conversation. For the 23 follow-ups of the household
+        conversations the search with the earlier questions scored higher
+        every time, by 0.12 in the middle and by 0.005 at the least, so it
+        is left out only when it scores more than FOLLOW_UP_WITHIN lower.
+        The 168 then get 4.3 passages each where they got 5.1.
         """
         found = self._search.find(question, PASSAGES, PASSAGE_MIN_SCORE)
         found = [passage for place, passage in enumerate(found)
                  if place < PASSAGES_ALWAYS or passage.score >= found[0].score - PASSAGE_SCORE_SPAN]
         if earlier:
-            found = found[:PASSAGES - PASSAGES_FOR_FOLLOW_UP]
-            have = {(passage.file, passage.text) for passage in found}
             together = self._search.find(" ".join([*earlier, question]), PASSAGES, PASSAGE_MIN_SCORE)
-            found += [passage for passage in together
-                      if (passage.file, passage.text) not in have][:PASSAGES_FOR_FOLLOW_UP]
+            if together and (not found or together[0].score >= found[0].score - FOLLOW_UP_WITHIN):
+                found = found[:PASSAGES - PASSAGES_FOR_FOLLOW_UP]
+                have = {(passage.file, passage.text) for passage in found}
+                found += [passage for passage in together
+                          if (passage.file, passage.text) not in have][:PASSAGES_FOR_FOLLOW_UP]
         print("[llm_engine] Passages: "
               + (", ".join(f"{passage.file} {passage.score:.2f}" for passage in found) or "none"))
         return found

@@ -56,6 +56,17 @@ def test_only_the_entries_asked_for_are_asked_and_keep_their_numbers(ask, tmp_pa
     assert [number for number, _, _ in ask.entries_of(folder, {2, 3})] == ["2.1", "2.2", "3"]
 
 
+def test_in_a_row_the_questions_asked_alone_are_one_conversation_in_a_mixed_order(ask, tmp_path):
+    folder = scenario(tmp_path, [{"ask": f"Question {number}?"} for number in range(1, 9)]
+                      + [[{"ask": "Who is the plumber?"}, {"ask": "What is his number?"}]])
+    asked = ask.in_a_row(ask.entries_of(folder, set()))
+    numbers = [number for number, _, _ in asked]
+    assert sorted(numbers) == [str(number) for number in range(1, 9)], "the conversation is left out"
+    assert numbers != sorted(numbers), "asked in the order they are written, neighbours are about the same thing"
+    assert [begins for _, _, begins in asked] == [True] + [False] * 7
+    assert asked == ask.in_a_row(ask.entries_of(folder, set())), "the same order every time, to compare two runs"
+
+
 def test_what_cannot_be_asked_in_text_is_left_out(ask, tmp_path):
     folder = scenario(tmp_path, [{"say": "Hey Jarvis.", "then": "door.wav", "unanswered": True},
                                  {"wav": "question.wav"}, {"ask": "One?"}])
