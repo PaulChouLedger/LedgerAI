@@ -291,6 +291,75 @@ def kept(tmp_path, name: str) -> Path:
     return (tmp_path / "face.png").rename(tmp_path / f"{name}.png")
 
 
+TURNED = r'''
+import sys
+from PySide6.QtGui import QImage, QTransform
+upright, turned = QImage(sys.argv[1]).transformed(QTransform().rotate(float(sys.argv[3]))), QImage(sys.argv[2])
+def light(image, x, y):
+    colour = image.pixelColor(x, y)
+    return colour.red() + colour.green() + colour.blue()
+def elsewhere(x, y):
+    """This place of the turned face is not as light as it is on the face, there or a hair's breadth beside
+    it. Type is drawn anew when it is turned: the edges of its letters fall a little differently, and are
+    coloured on their other sides (each letter is drawn to the screen's red, green and blue apart)."""
+    here = light(turned, x, y)
+    beside = [(x + right, y + down) for right in (0, -1, 1, -2, 2) for down in (0, -1, 1, -2, 2)]
+    return all(abs(here - light(upright, *place)) > 60 for place in beside if 0 <= place[0] < 1080 and 0 <= place[1] < 1080)
+print(sum(elsewhere(x, y) for x in range(0, 1080, 3) for y in range(0, 1080, 3)))
+'''
+TURNS_WITH_THE_FACE = {name: STATES[name] for name in (
+    "at rest", "speaking", "muted", "starting", "shutting down", "the settings", "a password that was refused",
+    "the files page told of a document while it lets a phone in")}
+
+
+@needs_the_environment
+@pytest.mark.parametrize("shows,glass", TURNS_WITH_THE_FACE.values(), ids=TURNS_WITH_THE_FACE.keys())
+def test_the_face_turned_a_quarter_is_the_same_face_seen_from_the_side(tmp_path, shows, glass):
+    """Everything on it goes round with it, the glass with what it bends: the picture of the face turned a
+    quarter is the picture of the face, turned a quarter."""
+    drawn(tmp_path, **shows)
+    upright = kept(tmp_path, "upright")
+    found, _ = drawn(tmp_path, turned=90, **shows)
+    assert set(found) == glass
+    result = subprocess.run([str(PYTHON), "-c", TURNED, str(upright), str(tmp_path / "face.png"), "90"],
+                            capture_output=True, text=True, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout) < 100, "of 130,000 points; up to 44 are, all at the edges of letters"
+    assert differ(upright, tmp_path / "face.png") > 400, "and it is not the picture of the face as it was"
+
+
+@needs_the_environment
+@pytest.mark.parametrize("degrees", [37, 215.5])
+@pytest.mark.parametrize("shows,glass", TURNS_WITH_THE_FACE.values(), ids=TURNS_WITH_THE_FACE.keys())
+def test_turned_any_way_the_face_is_whole_and_nothing_on_it_reaches_the_ring(tmp_path, shows, glass, degrees):
+    """drawn() has look.py fail glass that is not drawn, glass that bends another part of the backdrop than
+    the one under it, and anything further from the middle than the ring's inner edge."""
+    found, words = drawn(tmp_path, turned=degrees, **shows)
+    assert set(found) == glass
+    assert words.get("heard", "") == (shows.get("heard", "") if "heard" in glass else "")
+
+
+@needs_the_environment
+@pytest.mark.parametrize("mode", ["asleep", "off"])
+def test_dark_the_face_is_dark_whichever_way_it_is_turned(tmp_path, mode):
+    assert measured(tmp_path, mode=mode, turned=120, heard=QUESTION, page="settings")["anywhere"] == 0
+
+
+def test_everything_the_face_shows_is_on_the_dial_that_turns():
+    """Under the root there is the black, the dial, the dark of her sleep, the tap that wakes her, the ring's
+    grip and the round edge, which are the same whichever way the face is turned; nothing that is drawn for
+    somebody to read may be put beside the dial, where it would stay as it was while the rest went round."""
+    face = FACE.read_text()
+    under_the_root = [kind for kind in re.findall(r"^    (\w+) \{", face, re.M) if kind not in ("Behavior", "NumberAnimation", "FrameAnimation")]
+    assert under_the_root == ["Rectangle", "Item", "Rectangle", "TapHandler", "Item", "RoundScreen"]
+    dial = face[face.index("        id: dial\n"):face.index("    // Asleep, and when she has shut down: dark.")]
+    assert "rotation: face.turned" in dial
+    for part in ("id: backdrop", "ColourField {", 'objectName: "ring"', "Mark {", "id: user", "id: aura", "SettingsPage {",
+                 "ReportPage {", "WifiPage {", "FilesPage {"):
+        assert part in dial, part
+    assert not re.search(r"^        (Rectangle|RoundScreen|TapHandler) ", dial, re.M)
+
+
 @needs_the_environment
 def test_the_states_of_the_face_look_different(tmp_path):
     """The ring is what tells listening from thinking from speaking when the words are the same."""

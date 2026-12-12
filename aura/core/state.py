@@ -36,6 +36,7 @@ class _State:
         "color_scheme":                    None,       # None → use DEFAULT_COLOR_SCHEME
         "volume":                          None,       # None → TTS_VOLUME
         "puck_name":                       None,       # the name in the address a computer types, "kitchen" of kitchen.local
+        "face_turned":                     None,       # how far round the user turned the face, in degrees; None → 0
     }
 
     def __init__(self) -> None:
@@ -159,6 +160,19 @@ class _State:
     @puck_name.setter
     def puck_name(self, name: Optional[str]) -> None:
         self.set("puck_name", name if name else None)
+
+    # How far round the face on the screen is turned, in degrees clockwise,
+    # 0 to 360 (screen/screen.py sets it when a finger has turned the face)
+    @property
+    def face_turned(self) -> float:
+        try:
+            return float(self.get("face_turned") or 0) % 360
+        except (TypeError, ValueError):
+            return 0.0
+
+    @face_turned.setter
+    def face_turned(self, degrees: float) -> None:
+        self.set("face_turned", round(float(degrees) % 360, 1))
 
     # ------------------------------------------------------------------
     # Color scheme

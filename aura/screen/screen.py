@@ -19,6 +19,12 @@ other way: onto the bus, or to face.py when it is one on a page, which
 says what it wants of the app for it (face.asks()). Any touch, a tap or a
 drag, says "screen.touched", once a second at the most.
 
+The face is turned by a finger on its ring (Face.qml), so that it is read
+from wherever somebody stands. That is between the finger and the face, and
+nothing of the app hears of it; where the face was left is kept in the
+settings (state.face_turned), and it starts there. While it is turned it is
+drawn at every refresh, whatever she is doing.
+
     listens: the events in face.EVENTS
     emits:   "screen.touched"              a finger is on the screen, at most once a second
              "mute.toggled"  muted=bool    the mute control was tapped
@@ -124,6 +130,9 @@ class Screen(QObject):
         self._root.removeTapped.connect(lambda: self._turn(self._face.remove_document))
         self._root.touched.connect(self._finger)
         self._touched_at = 0.0
+        self._root.setProperty("turned", state.face_turned)
+        self._root.turnedTo.connect(self._turned)
+        self._root.turningChanged.connect(self._paced)
 
         self._heard.connect(self._on_event)
         self._hears = {event: (lambda event=event, **said: self._heard.emit(event, said)) for event in EVENTS}
@@ -131,6 +140,7 @@ class Screen(QObject):
             bus.on(event, carry_over)
         self._pace = Pace(int(self.view.winId())) if QGuiApplication.platformName() == PACED_ON else None
         self._drawn_every = 1
+        self._paced_for = 1         # what the driver was last told
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._show)
         self._timer.start(CLOCK_MS)
@@ -186,10 +196,24 @@ class Screen(QObject):
         self._finger()
         bus.emit("volume.set", level=level)
 
+    def _turned(self, degrees: float) -> None:
+        """The face was turned and has come to rest: it is kept, for the next start."""
+        self._finger()
+        state.face_turned = degrees
+
+    def _paced(self) -> None:
+        """Tell the driver when the face is to be drawn more or less often
+        than it is: as often as what she is doing asks for, and at every
+        refresh while the face is turned, which is seen in every frame."""
+        every = 1 if self._root.property("turning") else self._drawn_every
+        if self._pace and every != self._paced_for:
+            self._paced_for = every
+            self._pace.every(every)
+
     def _show(self) -> None:
         """Set on the face whatever is not what it shows already, put on
         the bus what the face wants of the app, and tell the driver when the
-        face is to be drawn more or less often than it is."""
+        face is to be drawn more or less often than it is (_paced)."""
         self._face.tick()
         for event, said in self._face.asks():
             bus.emit(event, **said)
@@ -198,9 +222,8 @@ class Screen(QObject):
             if self._shown.get(name) != value:
                 self._shown[name] = value
                 self._root.setProperty(name, value)
-        if self._pace and self._face.drawn_every() != self._drawn_every:
-            self._drawn_every = self._face.drawn_every()
-            self._pace.every(self._drawn_every)
+        self._drawn_every = self._face.drawn_every()
+        self._paced()
 
     def shows(self) -> dict:
         """What the face has been told to show."""

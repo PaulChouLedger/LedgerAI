@@ -6,6 +6,11 @@
 // over, it is dark. The settings control opens the settings in place of the clock and the conversation, and
 // they open the Wi-Fi page; the ring stays, and goes on saying what she is doing.
 //
+// The face turns. The panel is round and lies flat, so there is no side of it that is the top: a finger on
+// the ring, at the edge, turns everything round the middle with it, as the bezel of a watch is turned, and
+// what is on the face stays under the finger. Let go while it is moving, the face runs on and comes to rest.
+// `turned` is how far round it is.
+//
 // The look is AuraVision's (auravision.co): the room at night, with one warm light. The dial is near black,
 // what is written a warm white, and the ring is the ember; what is lit on a page is of the same tone. Warm
 // light comes into the dial itself only in a conversation: behind a page it stays dark. While she starts it
@@ -79,6 +84,11 @@ Item {
     property string update: ""               // the commit of a pack that is ready, or none
     property string clock: "9:41"
     property string day: "Thursday 10 December"
+    // How far round the face is turned, in degrees, clockwise: where its top is. A finger on the ring turns
+    // it (below), and screen.py keeps where it was left.
+    property real turned: 0
+    readonly property bool turning: bezel.held || running.running       // by a finger, or still running on
+    readonly property real grip: 438         // from the middle: a finger put down from here outwards turns the face
     signal filesTapped()
     signal muteTapped()
     signal settingsTapped()
@@ -107,6 +117,7 @@ Item {
     signal documentTapped(string name)       // a document in the files page's list
     signal removeTapped()                    // remove the document that is shown alone
     signal touched()                         // a page was touched in a way that is no tap: it stays open
+    signal turnedTo(real degrees)            // the face was turned and has come to rest there, 0 to 360
     signal tapped()                          // anywhere on the face; asleep it wakes her, and while she shuts
                                              // down it calls that off (screen.py)
 
@@ -170,102 +181,11 @@ Item {
     Behavior on saying { enabled: face.moving; NumberAnimation { duration: 300 } }
     Behavior on voice { enabled: face.moving; NumberAnimation { duration: 90 } }
     Behavior on silenced { enabled: face.moving; NumberAnimation { duration: 300 } }
+    property real gripped: bezel.held ? 1 : 0                // a finger has the ring, and turns the face with it
+    Behavior on gripped { enabled: face.moving; NumberAnimation { duration: 160 } }
     NumberAnimation on t { running: face.moving; from: 0; to: 3600; duration: 3600000; loops: Animation.Infinite }
     // The ring's pulse: 0 to 1 and back, once in two seconds.
     readonly property real pulse: 0.5 + 0.5 * Math.sin(face.t * Math.PI)
-
-    Rectangle { anchors.fill: parent; color: "black" }
-    Item {
-        id: backdrop
-        anchors.fill: parent
-        ColourField {
-            anchors.fill: parent; t: face.t; reach: 1.25
-            strength: (0.04 + 0.14 * face.wake) * (1 - 0.7 * face.silenced) * (1 - 0.5 * face.starting * (1 - face.drawnRound))
-        }
-        // Where the ring will be, while she starts, and where it was, while she shuts down.
-        Halo {
-            anchors.centerIn: parent; size: 1134
-            visible: opacity > 0; opacity: 0.16 * Math.max(face.starting, face.going)
-            thickness: 3; glow: 0
-        }
-        // The ring: thin at rest; thick and pulsing while she listens; steady while she thinks; as thick as
-        // her voice is loud while she speaks. As drawn its outer edge is 474 from the middle and, at its
-        // thickest, 28, its inner edge 448 (Halo says why it is not what these numbers say).
-        // While she starts it is as far round as she has come, and while she shuts down as far as there is
-        // time left; then it moves with her voice if she says something.
-        Halo {
-            objectName: "ring"
-            anchors.centerIn: parent; size: 1134; turn: face.t * 30
-            sweep: 360 * face.drawnRound
-            thickness: 5 + 2 * face.wake + face.hearing * (11 + 10 * face.pulse) + face.working * (5 + 3 * face.pulse)
-                       + face.saying * (5 + 16 * face.voice) + (face.starting + face.going) * (5 + 8 * face.voice)
-            glow: 0.35 + face.hearing * (0.4 + 0.25 * face.pulse) + face.working * 0.3 + face.saying * (0.3 + 0.35 * face.voice)
-                  + (face.starting + face.going) * 0.35
-            opacity: (0.55 + 0.45 * Math.max(face.wake, face.saying, face.starting, face.going)) * (1 - face.silenced)
-        }
-        // Muted: the ring is one dull red, and still.
-        Halo {
-            anchors.centerIn: parent; size: 1134
-            visible: face.silenced > 0; opacity: 0.8 * face.silenced
-            thickness: 5; glow: 0.3
-            colours: ["#ff5a3c", "#b53a24", "#ff5a3c", "#b53a24"]
-        }
-    }
-
-    // While she starts: AuraVision's mark and name, as the website has them, and under them what she is doing.
-    Item {
-        anchors.fill: parent
-        visible: opacity > 0.01; opacity: Math.max(0, 2 * face.starting - 1)
-        Mark { anchors.horizontalCenter: parent.horizontalCenter; y: 296; size: 208 }
-        Type {
-            objectName: "name"
-            anchors.horizontalCenter: parent.horizontalCenter; anchors.horizontalCenterOffset: font.letterSpacing / 2
-            y: 560
-            text: "AURAVISION"; display: true; size: 40; font.letterSpacing: 20
-        }
-        Type {
-            objectName: "status"
-            anchors.horizontalCenter: parent.horizontalCenter; y: 660
-            text: face.status; size: Look.note; color: Look.dim
-        }
-    }
-    // While she shuts down: the seconds that are left where the time was, and how to call it off.
-    Item {
-        anchors.fill: parent
-        visible: opacity > 0.01; opacity: face.going
-        Type {
-            objectName: "seconds"
-            visible: face.seconds > 0
-            anchors.horizontalCenter: parent.horizontalCenter; y: 236
-            text: face.seconds; size: 310; weight: 200; font.letterSpacing: -12
-        }
-        Type {
-            visible: face.seconds <= 0
-            anchors.horizontalCenter: parent.horizontalCenter; y: 370
-            text: "Goodbye"; size: 120; weight: 200
-        }
-        Type {
-            anchors.horizontalCenter: parent.horizontalCenter; y: 584
-            text: "Shutting down"; size: Look.body; color: Look.dim
-        }
-        Type {
-            anchors.horizontalCenter: parent.horizontalCenter; y: 800
-            text: "Tap to cancel"; size: Look.body; weight: Look.strong
-        }
-    }
-    // The time: large in the middle at rest, small at the top in a conversation.
-    Item {
-        anchors.fill: parent
-        visible: opacity > 0.01; opacity: (1 - Math.min(1, 2 * face.starting)) * (1 - face.going) * (1 - face.paging)
-        Type {
-            anchors.horizontalCenter: parent.horizontalCenter; y: 236 - 144 * face.wake
-            text: face.clock; size: 310 - 186 * face.wake; weight: 200; font.letterSpacing: -12 + 8 * face.wake
-        }
-        Type {
-            anchors.horizontalCenter: parent.horizontalCenter; y: 584 - 344 * face.wake
-            text: face.day; size: Look.body - (Look.body - Look.note) * face.wake; color: Look.dim
-        }
-    }
 
     // The conversation has the room from under the date to above the controls, 318 to 724. What the user said
     // may take 250 of it; once Aura has words of her own it is held to two lines, so that hers have 240 at
@@ -274,114 +194,294 @@ Item {
     readonly property real roomTo: 724
     readonly property real between: 24
 
-    // What the user said: pale glass, on the left. Dots until the words have been written down.
-    SpeechBubble {
-        id: user
-        objectName: "heard"
-        visible: opacity > 0.01; opacity: face.userShown ? 1 : 0
-        Behavior on opacity { enabled: face.moving; NumberAnimation { duration: 250 } }
-        backdrop: backdrop; pale: true; t: face.t
-        words: face.heard
-        widest: 716; tallest: face.answer !== "" ? 142 : 250
-        x: 130; y: face.roomFrom + 40 * (1 - face.wake)
-    }
-    // What Aura says: dark glass, on the right, under what the user said. Dots until her first words.
-    SpeechBubble {
-        id: aura
-        objectName: "answer"
-        readonly property real from: face.userShown ? face.roomFrom + user.height + face.between : face.roomFrom
-        visible: opacity > 0.01; opacity: face.auraShown ? 1 : 0
-        Behavior on opacity { enabled: face.moving; NumberAnimation { duration: 250 } }
-        backdrop: backdrop; t: face.t
-        words: face.answer; keepsTheEnd: false
-        widest: 716; tallest: face.roomTo - from
-        x: 950 - width; y: from + 40 * (1 - face.wake)
-    }
+    Rectangle { anchors.fill: parent; color: "black" }
+    // Everything on the face, turned as far as the face is. What is not in it is the same whichever way it
+    // is turned: the black under it, the dark of her sleep, and the round edge.
+    Item {
+        id: dial
+        objectName: "dial"
+        anchors.fill: parent
+        rotation: face.turned
+        Item {
+            id: backdrop
+            anchors.fill: parent
+            ColourField {
+                anchors.fill: parent; t: face.t; reach: 1.25
+                strength: (0.04 + 0.14 * face.wake) * (1 - 0.7 * face.silenced) * (1 - 0.5 * face.starting * (1 - face.drawnRound))
+            }
+            // Where the ring will be, while she starts, and where it was, while she shuts down.
+            Halo {
+                anchors.centerIn: parent; size: 1134
+                visible: opacity > 0; opacity: 0.16 * Math.max(face.starting, face.going)
+                thickness: 3; glow: 0
+            }
+            // The ring: thin at rest; thick and pulsing while she listens; steady while she thinks; as thick as
+            // her voice is loud while she speaks. As drawn its outer edge is 474 from the middle and, at its
+            // thickest, 28, its inner edge 448 (Halo says why it is not what these numbers say).
+            // While she starts it is as far round as she has come, and while she shuts down as far as there is
+            // time left; then it moves with her voice if she says something. In a finger's grip it is a
+            // little thicker and brighter, whatever she is doing: it has been taken hold of.
+            Halo {
+                objectName: "ring"
+                anchors.centerIn: parent; size: 1134; turn: face.t * 30
+                sweep: 360 * face.drawnRound
+                thickness: Math.min(28, 5 + 2 * face.wake + face.hearing * (11 + 10 * face.pulse) + face.working * (5 + 3 * face.pulse)
+                                        + face.saying * (5 + 16 * face.voice) + (face.starting + face.going) * (5 + 8 * face.voice)
+                                        + 5 * face.gripped)
+                glow: 0.35 + face.hearing * (0.4 + 0.25 * face.pulse) + face.working * 0.3 + face.saying * (0.3 + 0.35 * face.voice)
+                      + (face.starting + face.going) * 0.35 + 0.3 * face.gripped
+                opacity: (0.55 + 0.45 * Math.max(face.wake, face.saying, face.starting, face.going, face.gripped)) * (1 - face.silenced)
+            }
+            // Muted: the ring is one dull red, and still.
+            Halo {
+                anchors.centerIn: parent; size: 1134
+                visible: face.silenced > 0; opacity: 0.8 * face.silenced
+                thickness: 5; glow: 0.3
+                colours: ["#ff5a3c", "#b53a24", "#ff5a3c", "#b53a24"]
+            }
+        }
 
-    // The controls, at rest and in a conversation. They come with the clock.
-    Row {
-        anchors.horizontalCenter: parent.horizontalCenter; y: 748; spacing: 48
-        visible: opacity > 0.01
-        opacity: (1 - Math.min(1, 2 * face.starting)) * (1 - face.going) * (1 - face.darkness) * (1 - face.paging)
-        enabled: !face.booting && !face.leaving && !face.dark && !face.paged
-        GlassButton {
-            objectName: "files"; anchors.verticalCenter: parent.verticalCenter
-            backdrop: backdrop; icon: "folder-open"; size: Look.control
-            onTapped: face.filesTapped()
+        // While she starts: AuraVision's mark and name, as the website has them, and under them what she is doing.
+        Item {
+            anchors.fill: parent
+            visible: opacity > 0.01; opacity: Math.max(0, 2 * face.starting - 1)
+            Mark { anchors.horizontalCenter: parent.horizontalCenter; y: 296; size: 208 }
+            Type {
+                objectName: "name"
+                anchors.horizontalCenter: parent.horizontalCenter; anchors.horizontalCenterOffset: font.letterSpacing / 2
+                y: 560
+                text: "AURAVISION"; display: true; size: 40; font.letterSpacing: 20
+            }
+            Type {
+                objectName: "status"
+                anchors.horizontalCenter: parent.horizontalCenter; y: 660
+                text: face.status; size: Look.note; color: Look.dim
+            }
         }
-        GlassButton {
-            objectName: "mute"
-            backdrop: backdrop; icon: "mic-off"; label: face.muted ? "Muted" : "Mute"; size: 164; lit: face.muted
-            onTapped: face.muteTapped()
+        // While she shuts down: the seconds that are left where the time was, and how to call it off.
+        Item {
+            anchors.fill: parent
+            visible: opacity > 0.01; opacity: face.going
+            Type {
+                objectName: "seconds"
+                visible: face.seconds > 0
+                anchors.horizontalCenter: parent.horizontalCenter; y: 236
+                text: face.seconds; size: 310; weight: 200; font.letterSpacing: -12
+            }
+            Type {
+                visible: face.seconds <= 0
+                anchors.horizontalCenter: parent.horizontalCenter; y: 370
+                text: "Goodbye"; size: 120; weight: 200
+            }
+            Type {
+                anchors.horizontalCenter: parent.horizontalCenter; y: 584
+                text: "Shutting down"; size: Look.body; color: Look.dim
+            }
+            Type {
+                anchors.horizontalCenter: parent.horizontalCenter; y: 800
+                text: "Tap to cancel"; size: Look.body; weight: Look.strong
+            }
         }
-        GlassButton {
-            objectName: "settings"; anchors.verticalCenter: parent.verticalCenter
-            backdrop: backdrop; icon: "settings"; size: Look.control
-            onTapped: face.settingsTapped()
+        // The time: large in the middle at rest, small at the top in a conversation.
+        Item {
+            anchors.fill: parent
+            visible: opacity > 0.01; opacity: (1 - Math.min(1, 2 * face.starting)) * (1 - face.going) * (1 - face.paging)
+            Type {
+                anchors.horizontalCenter: parent.horizontalCenter; y: 236 - 144 * face.wake
+                text: face.clock; size: 310 - 186 * face.wake; weight: 200; font.letterSpacing: -12 + 8 * face.wake
+            }
+            Type {
+                anchors.horizontalCenter: parent.horizontalCenter; y: 584 - 344 * face.wake
+                text: face.day; size: Look.body - (Look.body - Look.note) * face.wake; color: Look.dim
+            }
         }
-    }
-    // A page comes in as the face goes, and is gone at once when it is closed. It takes a tap only once it
-    // has arrived: until then a finger on it does nothing, and the back control is not hit where mute was.
-    SettingsPage {
-        visible: opacity > 0.01; opacity: face.page === "settings" ? face.paging : 0
-        enabled: opacity > 0.99
-        backdrop: backdrop; volume: face.volume; network: face.network; looking: face.looking; radio: face.radio
-        update: face.update; puck: face.puck; naming: face.naming; nameWhy: face.nameWhy
-        onVolumeMoved: (level) => face.volumeMoved(level)
-        onNameTapped: face.nameTapped()
-        onPuckNamed: (name) => face.puckNamed(name)
-        onTouched: face.touched()
-        onWifiTapped: face.wifiTapped()
-        onReportTapped: face.reportTapped()
-        onUpdateTapped: face.updateTapped()
-        onShutDownTapped: face.shutDownTapped()
-        onBackTapped: face.backTapped()
-    }
-    ReportPage {
-        id: reporting
-        visible: opacity > 0.01; opacity: face.page === "report" ? face.paging : 0
-        enabled: opacity > 0.99
-        backdrop: backdrop; phase: face.report; words: face.words; handle: face.handle; muted: face.muted
-        onHandleTapped: (handle) => face.handleTapped(handle)
-        onTypeTapped: face.typeTapped()
-        onWordsTyped: (words) => face.wordsTyped(words)
-        onSendTapped: face.sendTapped()
-        onAgainTapped: face.againTapped()
-        onBackTapped: face.backTapped()
-    }
-    WifiPage {
-        id: wifi
-        visible: opacity > 0.01; opacity: face.page === "wifi" ? face.paging : 0
-        enabled: opacity > 0.99
-        backdrop: backdrop
-        networks: face.networks; network: face.network; address: face.address; looking: face.looking
-        radio: face.radio; choosing: face.choosing; about: face.about; joining: face.joining; refused: face.refused
-        onNetworkTapped: (name) => face.networkTapped(name)
-        onJoinTapped: (password) => face.joinTapped(password)
-        onForgetTapped: face.forgetTapped()
-        onSwitchTapped: (on) => face.switchTapped(on)
-        onBackTapped: face.backTapped()
-        onTouched: face.touched()
-    }
-    FilesPage {
-        visible: opacity > 0.01; opacity: face.page === "files" ? face.paging : 0
-        enabled: opacity > 0.99
-        backdrop: backdrop; view: face.files; way: face.way; where: face.where; qr: face.qr; code: face.code
-        reveal: face.room
-        connected: face.connected; paired: face.paired; network: face.network; documents: face.documents
-        removing: face.removing
-        onConnectTapped: face.connectTapped()
-        onPhoneTapped: face.phoneTapped()
-        onComputerTapped: face.computerTapped()
-        onDocumentsTapped: face.documentsTapped()
-        onForgetTapped: face.forgetDevicesTapped()
-        onDocumentTapped: (name) => face.documentTapped(name)
-        onRemoveTapped: face.removeTapped()
-        onBackTapped: face.backTapped()
-        onTouched: face.touched()
+
+        // What the user said: pale glass, on the left. Dots until the words have been written down.
+        SpeechBubble {
+            id: user
+            objectName: "heard"
+            visible: opacity > 0.01; opacity: face.userShown ? 1 : 0
+            Behavior on opacity { enabled: face.moving; NumberAnimation { duration: 250 } }
+            backdrop: backdrop; pale: true; t: face.t
+            words: face.heard
+            widest: 716; tallest: face.answer !== "" ? 142 : 250
+            x: 130; y: face.roomFrom + 40 * (1 - face.wake)
+        }
+        // What Aura says: dark glass, on the right, under what the user said. Dots until her first words.
+        SpeechBubble {
+            id: aura
+            objectName: "answer"
+            readonly property real from: face.userShown ? face.roomFrom + user.height + face.between : face.roomFrom
+            visible: opacity > 0.01; opacity: face.auraShown ? 1 : 0
+            Behavior on opacity { enabled: face.moving; NumberAnimation { duration: 250 } }
+            backdrop: backdrop; t: face.t
+            words: face.answer; keepsTheEnd: false
+            widest: 716; tallest: face.roomTo - from
+            x: 950 - width; y: from + 40 * (1 - face.wake)
+        }
+
+        // The controls, at rest and in a conversation. They come with the clock.
+        Row {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 748; spacing: 48
+            visible: opacity > 0.01
+            opacity: (1 - Math.min(1, 2 * face.starting)) * (1 - face.going) * (1 - face.darkness) * (1 - face.paging)
+            enabled: !face.booting && !face.leaving && !face.dark && !face.paged
+            GlassButton {
+                objectName: "files"; anchors.verticalCenter: parent.verticalCenter
+                backdrop: backdrop; icon: "folder-open"; size: Look.control
+                onTapped: face.filesTapped()
+            }
+            GlassButton {
+                objectName: "mute"
+                backdrop: backdrop; icon: "mic-off"; label: face.muted ? "Muted" : "Mute"; size: 164; lit: face.muted
+                onTapped: face.muteTapped()
+            }
+            GlassButton {
+                objectName: "settings"; anchors.verticalCenter: parent.verticalCenter
+                backdrop: backdrop; icon: "settings"; size: Look.control
+                onTapped: face.settingsTapped()
+            }
+        }
+        // A page comes in as the face goes, and is gone at once when it is closed. It takes a tap only once it
+        // has arrived: until then a finger on it does nothing, and the back control is not hit where mute was.
+        SettingsPage {
+            visible: opacity > 0.01; opacity: face.page === "settings" ? face.paging : 0
+            enabled: opacity > 0.99
+            backdrop: backdrop; volume: face.volume; network: face.network; looking: face.looking; radio: face.radio
+            update: face.update; puck: face.puck; naming: face.naming; nameWhy: face.nameWhy
+            onVolumeMoved: (level) => face.volumeMoved(level)
+            onNameTapped: face.nameTapped()
+            onPuckNamed: (name) => face.puckNamed(name)
+            onTouched: face.touched()
+            onWifiTapped: face.wifiTapped()
+            onReportTapped: face.reportTapped()
+            onUpdateTapped: face.updateTapped()
+            onShutDownTapped: face.shutDownTapped()
+            onBackTapped: face.backTapped()
+        }
+        ReportPage {
+            id: reporting
+            visible: opacity > 0.01; opacity: face.page === "report" ? face.paging : 0
+            enabled: opacity > 0.99
+            backdrop: backdrop; phase: face.report; words: face.words; handle: face.handle; muted: face.muted
+            onHandleTapped: (handle) => face.handleTapped(handle)
+            onTypeTapped: face.typeTapped()
+            onWordsTyped: (words) => face.wordsTyped(words)
+            onSendTapped: face.sendTapped()
+            onAgainTapped: face.againTapped()
+            onBackTapped: face.backTapped()
+        }
+        WifiPage {
+            id: wifi
+            visible: opacity > 0.01; opacity: face.page === "wifi" ? face.paging : 0
+            enabled: opacity > 0.99
+            backdrop: backdrop
+            networks: face.networks; network: face.network; address: face.address; looking: face.looking
+            radio: face.radio; choosing: face.choosing; about: face.about; joining: face.joining; refused: face.refused
+            onNetworkTapped: (name) => face.networkTapped(name)
+            onJoinTapped: (password) => face.joinTapped(password)
+            onForgetTapped: face.forgetTapped()
+            onSwitchTapped: (on) => face.switchTapped(on)
+            onBackTapped: face.backTapped()
+            onTouched: face.touched()
+        }
+        FilesPage {
+            visible: opacity > 0.01; opacity: face.page === "files" ? face.paging : 0
+            enabled: opacity > 0.99
+            backdrop: backdrop; view: face.files; way: face.way; where: face.where; qr: face.qr; code: face.code
+            reveal: face.room
+            connected: face.connected; paired: face.paired; network: face.network; documents: face.documents
+            removing: face.removing
+            onConnectTapped: face.connectTapped()
+            onPhoneTapped: face.phoneTapped()
+            onComputerTapped: face.computerTapped()
+            onDocumentsTapped: face.documentsTapped()
+            onForgetTapped: face.forgetDevicesTapped()
+            onDocumentTapped: (name) => face.documentTapped(name)
+            onRemoveTapped: face.removeTapped()
+            onBackTapped: face.backTapped()
+            onTouched: face.touched()
+        }
     }
     // Asleep, and when she has shut down: dark.
     Rectangle { anchors.fill: parent; color: "black"; visible: opacity > 0; opacity: face.darkness }
     TapHandler { onTapped: face.tapped() }
+
+    // The ring is where the face is taken hold of. A finger put down on it, from `grip` outwards (nothing
+    // that is tapped reaches so far), and moved, turns the face by the angle the finger goes round the
+    // middle, so what was under the finger stays under it; it may then go anywhere on the face. A finger
+    // that does not move is a tap, as anywhere (it wakes her, it calls a shutdown off), and one put down
+    // further in is not this at all, wherever it goes. Not while the face is dark: there is nothing to turn.
+    Item {
+        id: bezel
+        anchors.fill: parent
+        enabled: !face.dark
+        containmentMask: QtObject {
+            function contains(point: point): bool { return bezel.fromTheMiddle(point) >= face.grip }
+        }
+        property bool held: false
+        property real was: 0                 // the angle the finger was at, the last time it was looked at
+        property var lately: []              // [ms, turned] of the last tenth of a second: how fast it is turned
+        function fromTheMiddle(point) { return Math.hypot(point.x - width / 2, point.y - height / 2) }
+        function angle(point) { return Math.atan2(point.y - height / 2, point.x - width / 2) * 180 / Math.PI }
+        function follow(point) {
+            const now = angle(point)
+            let more = now - was
+            more -= 360 * Math.round(more / 360)         // the short way round, past where 180 meets -180
+            was = now
+            if (fromTheMiddle(point) < 90)               // at the middle a hair's breadth is half a turn
+                return
+            face.turned += more
+            const at = Date.now()
+            lately = lately.filter((then) => at - then[0] <= 100).concat([[at, face.turned]])
+        }
+        // Degrees a second as the finger left it; nothing if it had stopped before it was lifted.
+        function speed() {
+            const at = Date.now()
+            const of = lately.filter((then) => at - then[0] <= 100)
+            if (of.length < 2 || at - of[of.length - 1][0] > 50 || of[of.length - 1][0] - of[0][0] < 16)
+                return 0
+            return 1000 * (of[of.length - 1][1] - of[0][1]) / (of[of.length - 1][0] - of[0][0])
+        }
+        function rest() {
+            face.turned = ((face.turned % 360) + 360) % 360
+            face.turnedTo(face.turned)
+        }
+        // A finger put down on the ring stops a face that is running on, there.
+        PointHandler { onActiveChanged: if (active) running.stop() }
+        DragHandler {
+            target: null
+            grabPermissions: PointerHandler.TakeOverForbidden      // what a finger already moves is not taken from it
+            onActiveChanged: {
+                if (active) {
+                    if (bezel.fromTheMiddle(centroid.pressPosition) < face.grip)
+                        return                                      // put down further in, and come out to the ring
+                    bezel.held = true
+                    bezel.was = bezel.angle(centroid.pressPosition)
+                    bezel.lately = []
+                    face.touched()
+                    bezel.follow(centroid.position)
+                } else if (bezel.held) {
+                    bezel.held = false
+                    // It runs on as fast as it was let go, and slows to rest: the curve begins at three
+                    // times its length over its time, so the length is a third of the speed times the time.
+                    const speed = Math.max(-720, Math.min(720, bezel.speed()))
+                    if (face.moving && Math.abs(speed) > 45) {
+                        running.to = face.turned + speed * running.duration / 3000
+                        running.start()
+                    } else {
+                        bezel.rest()
+                    }
+                }
+            }
+            onCentroidChanged: if (active && bezel.held) bezel.follow(centroid.position)
+        }
+        NumberAnimation {
+            id: running
+            target: face; property: "turned"
+            duration: 800; easing.type: Easing.OutCubic
+            onStopped: if (!bezel.held) bezel.rest()
+        }
+    }
     RoundScreen {}
 }

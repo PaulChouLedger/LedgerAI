@@ -10,6 +10,7 @@ Limit: offscreen there is no display to wait for, so the frames counted here say
 not how smoothly the face is drawn. The simulation measures that (tools/simulate/simulate.py --screen).
 """
 import json
+import math
 import os
 import re
 import shutil
@@ -1484,3 +1485,191 @@ def test_a_face_that_cannot_be_loaded_stops_the_screen_and_says_what_is_wrong(tm
     ran = run(tmp_path, tmp_path / "face.png")
     assert ran.returncode != 0
     assert "RuntimeError" in ran.stderr and "Face.qml" in ran.stderr and "nothing" in ran.stderr
+
+
+TURNED = r'''
+import json, math, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+folder = Path(sys.argv[3]).parent
+import core.config
+core.config.SETTINGS_FILE = folder / "app_settings.json"   # the settings of this run, not the repo's
+core.config.SETTINGS_FILE.write_text(json.dumps({"face_turned": 200.0}))    # where somebody left the face
+from PySide6.QtCore import QPointF, QTimer, Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
+from core.bus import bus
+from core.state import state
+from screen.screen import Screen
+
+app = QGuiApplication([])
+state.load()
+shown = Screen(side=540)
+face = shown.view.rootObject()
+heard, touches, came_to_rest, result = [], [], [], {}
+for event in ("mute.toggled", "sleep.wake"):
+    bus.on(event, lambda event=event, **_: heard.append(event))
+bus.on("screen.touched", lambda **_: touches.append(1))
+face.turnedTo.connect(came_to_rest.append)
+
+def at(x, y):                                   # a place on the face; the window is half the face's size
+    return (QPointF(x, y) / 2).toPoint()
+
+def on_a_circle(degrees, radius):               # clockwise from three o'clock, as the face counts
+    return at(540 + radius * math.cos(math.radians(degrees)), 540 + radius * math.sin(math.radians(degrees)))
+
+def now():
+    return {"turned": face.property("turned"), "turning": face.property("turning"), "kept": state.face_turned,
+            "in_the_file": json.loads(core.config.SETTINGS_FILE.read_text()).get("face_turned"),
+            "came_to_rest": list(came_to_rest), "mode": face.property("mode"), "page": face.property("page"),
+            "heard": list(heard), "touches": len(touches)}
+
+def step(steps):
+    if not steps:
+        print(json.dumps(result))
+        app.quit()
+        return
+    (what, *about), *rest = steps
+    if what == "the app says":
+        bus.emit(about[0], **(about[1] if len(about) > 1 else {}))
+    elif what == "tap":
+        QTest.mouseClick(shown.view, Qt.LeftButton, Qt.NoModifier, at(*about))
+    elif what == "round":
+        # A finger put down at an angle and a distance from the middle, taken round to another angle so
+        # many degrees at a time with so long between, held there so long, and lifted.
+        begins, ends, radius, at_a_time, between, held = about
+        QTest.mousePress(shown.view, Qt.LeftButton, Qt.NoModifier, on_a_circle(begins, radius))
+        for so_far in range(begins, ends, at_a_time if ends > begins else -at_a_time):
+            QTest.mouseMove(shown.view, on_a_circle(so_far, radius))
+            if between:
+                QTest.qWait(between)
+        QTest.mouseMove(shown.view, on_a_circle(ends, radius))
+        result["as it is held"] = now()
+        if held:
+            QTest.qWait(held)
+        QTest.mouseRelease(shown.view, Qt.LeftButton, Qt.NoModifier, on_a_circle(ends, radius))
+        result["as it is let go"] = now()
+    elif what == "across":                      # a finger put down at one place and taken straight to another
+        (x, y), (to_x, to_y) = about
+        QTest.mousePress(shown.view, Qt.LeftButton, Qt.NoModifier, at(x, y))
+        for part in range(1, 21):
+            QTest.mouseMove(shown.view, at(x + (to_x - x) * part / 20, y + (to_y - y) * part / 20))
+        QTest.qWait(150)
+        QTest.mouseRelease(shown.view, Qt.LeftButton, Qt.NoModifier, at(to_x, to_y))
+    elif what != "wait":
+        result[what] = {**now(), "held": result.get("as it is held"), "let_go": result.get("as it is let go")}
+        heard.clear()
+    QTimer.singleShot(about[0] if what == "wait" else 200, lambda: step(rest))
+
+result["at first"] = now()
+QTimer.singleShot(0, lambda: step(json.loads(sys.argv[2])))
+app.exec()
+'''
+ON_THE_RING = 470                                # from the middle; the ring is drawn from 456 to 478
+SLOWLY = [3, 0, 200]                             # three degrees at a time, and held still before it is lifted: nothing runs on
+QUICKLY = [12, 8, 0]                             # and lifted as it goes: 150 degrees a second at the least, on a slow machine
+THE_TOP_OF_THE_RING = (540, 70)
+MUTE_AFTER_A_QUARTER_TURN = (250, 540)           # the mute control is under the middle; a quarter on, it is left of it
+
+
+@pytest.fixture(scope="module")
+def turned(tmp_path_factory):
+    """The screen started with the face left at 200 degrees, and turned by a finger on its ring."""
+    ran = run(REPO / "aura", tmp_path_factory.mktemp("turned") / "face.png", script=TURNED, events=[
+        ["the app says", "boot.complete"],
+        ["round", 0, 60, ON_THE_RING, *SLOWLY], ["a sixth round"],
+        ["round", 90, -120, ON_THE_RING, *SLOWLY], ["the long way back"],
+        ["round", 180, 220, ON_THE_RING, *SLOWLY], ["a quarter turn"],
+        ["tap", *ON_THE_MUTE_CONTROL], ["tapped where mute was"],
+        ["tap", *MUTE_AFTER_A_QUARTER_TURN], ["tapped where mute is"],
+        ["tap", *MUTE_AFTER_A_QUARTER_TURN],
+        ["tap", *THE_TOP_OF_THE_RING], ["a tap on the ring"],
+        ["round", 0, 60, 300, *SLOWLY], ["round, further in"],
+        ["across", [540, 300], [1000, 600]], ["from further in, out to the ring"],
+        ["across", THE_TOP_OF_THE_RING, [300, 800]], ["from the ring, across the face"],
+        ["round", 0, 60, ON_THE_RING, *QUICKLY], ["let go as it went"],
+        ["wait", 1200], ["run out"],
+        ["round", 0, 60, ON_THE_RING, *QUICKLY], ["tap", *THE_TOP_OF_THE_RING], ["caught"],
+        ["wait", 1000], ["a second after it was caught"],
+        ["the app says", "sleep.begin"], ["wait", 1500],
+        ["round", 0, 60, ON_THE_RING, *SLOWLY], ["round, asleep"],
+        ["tap", *THE_TOP_OF_THE_RING], ["a tap on the ring, asleep"],
+    ])
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return json.loads(ran.stdout.splitlines()[-1])
+
+
+def about(degrees):
+    return pytest.approx(degrees, abs=0.5)
+
+
+def test_the_face_starts_turned_as_it_was_left(turned):
+    assert turned["at first"]["turned"] == 200 and not turned["at first"]["turning"]
+
+
+def test_a_finger_taken_round_the_ring_turns_the_face_by_as_much(turned):
+    sixth = turned["a sixth round"]
+    assert sixth["held"]["turned"] == about(260) and sixth["held"]["turning"], "with the finger, before it is lifted"
+    assert sixth["turned"] == about(260) and not sixth["turning"], "a finger that stops and is lifted leaves it there"
+    assert sixth["touches"] == 1, "and it is a finger on the screen, as a tap is"
+
+
+def test_it_goes_the_way_and_as_far_as_the_finger_does_and_is_counted_within_one_turn(turned):
+    assert turned["the long way back"]["turned"] == about(50), "210 degrees back, and not the 150 on that is as near"
+    assert turned["a quarter turn"]["turned"] == about(90)
+
+
+def test_where_it_was_left_is_kept_for_the_next_start_once_it_is_at_rest(turned):
+    sixth = turned["a sixth round"]
+    assert sixth["held"]["kept"] == 200 and sixth["held"]["came_to_rest"] == [], "not as the finger goes"
+    assert sixth["kept"] == about(260) and sixth["in_the_file"] == sixth["kept"]
+    assert sixth["came_to_rest"] == [about(260)]
+
+
+def test_what_is_on_the_face_is_tapped_where_it_now_is(turned):
+    assert turned["tapped where mute was"]["heard"] == []
+    assert turned["tapped where mute is"]["heard"] == ["mute.toggled"]
+
+
+def test_a_finger_that_does_not_move_is_a_tap_and_turns_nothing(turned):
+    tapped = turned["a tap on the ring"]
+    assert tapped["turned"] == turned["a quarter turn"]["turned"] and len(tapped["came_to_rest"]) == 3
+
+
+def test_only_a_finger_put_down_on_the_ring_turns_it(turned):
+    """Further in, a finger going round or out to the ring is moving something else, or nothing."""
+    for began in ("round, further in", "from further in, out to the ring"):
+        assert turned[began]["turned"] == turned["a quarter turn"]["turned"], began
+        assert len(turned[began]["came_to_rest"]) == 3, began
+
+
+def test_once_it_has_hold_of_the_ring_a_finger_turns_the_face_wherever_it_goes(turned):
+    """From the top straight across to the lower left: the angle of the finger from the middle is what counts."""
+    went = math.degrees(math.atan2(800 - 540, 300 - 540)) - 360 - -90        # the short way round: 137 degrees back
+    assert turned["from the ring, across the face"]["turned"] == about((turned["a quarter turn"]["turned"] + went) % 360)
+
+
+def test_let_go_as_it_goes_the_face_runs_on_and_comes_to_rest(turned):
+    before, going, at_rest = turned["from the ring, across the face"], turned["let go as it went"], turned["run out"]
+    with_the_finger = before["turned"] + 60
+    assert going["let_go"]["turned"] == about(with_the_finger) and going["let_go"]["turning"]
+    assert going["let_go"]["kept"] == before["kept"], "nothing is kept while it runs"
+    assert not at_rest["turning"]
+    on = (at_rest["turned"] - with_the_finger) % 360
+    assert 10 < on < 200, "the way it was going, and no more than half a turn"
+    assert 0 <= at_rest["turned"] < 360 and at_rest["kept"] == about(at_rest["turned"])
+    assert at_rest["in_the_file"] == at_rest["kept"]
+
+
+def test_a_finger_put_down_on_the_ring_stops_a_face_that_runs_on(turned):
+    caught, later = turned["caught"], turned["a second after it was caught"]
+    assert caught["let_go"]["turning"], "it ran on"
+    assert not caught["turning"], "it runs for 0.8 s, and this is 0.4 s after it was let go"
+    assert later["turned"] == caught["turned"] and later["kept"] == about(caught["turned"])
+
+
+def test_asleep_the_face_is_not_turned_and_a_tap_on_the_ring_wakes_her(turned):
+    asleep, woken = turned["round, asleep"], turned["a tap on the ring, asleep"]
+    assert asleep["mode"] == "asleep" and asleep["heard"] == []
+    assert asleep["turned"] == turned["a second after it was caught"]["turned"]
+    assert woken["mode"] == "rest" and woken["heard"] == ["sleep.wake"]

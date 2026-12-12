@@ -48,6 +48,12 @@ def step(steps):
     what, *about = steps[0]
     if what == "tap":
         QTest.mouseClick(shown.view, Qt.LeftButton, Qt.NoModifier, (QPointF(*about) / 2).toPoint())
+    elif what == "a finger turns the face":         # put down at the top of the ring, and taken to the right
+        QTest.mousePress(shown.view, Qt.LeftButton, Qt.NoModifier, (QPointF(540, 70) / 2).toPoint())
+        for along in range(540, 700, 20):
+            QTest.mouseMove(shown.view, (QPointF(along, 70) / 2).toPoint())
+    elif what == "and is lifted":                   # after it has been still
+        QTest.mouseRelease(shown.view, Qt.LeftButton, Qt.NoModifier, (QPointF(700, 70) / 2).toPoint())
     else:
         bus.emit(what, **(about[0] if about else {}))
     QTimer.singleShot(400, lambda: step(steps[1:]))
@@ -80,6 +86,17 @@ def test_the_driver_is_told_each_time_the_face_is_to_be_drawn_more_or_less_often
                               ["thinking", "settings", 1],      # a page opened while she thinks
                               ["thinking", "", 2],              # and closed
                               ["speaking", "", 1]]              # her first sentence sounds
+
+
+def test_while_the_face_is_turned_it_is_drawn_at_every_refresh_whatever_she_is_doing():
+    """Half as often, a face going round under a finger is seen to jump."""
+    screen = ran(paced=True, steps=[*A_QUESTION_ASKED, ["a finger turns the face"], ["and is lifted"],
+                                    ["tts.started"], ["tts.sentence", {"text": "The plumber is Dev Okafor."}],
+                                    ["a finger turns the face"], ["and is lifted"]])
+    assert screen["told"][1:] == [["listening", "", 2],
+                                  ["thinking", "", 1],          # the finger has the ring
+                                  ["thinking", "", 2],          # and has let it go
+                                  ["speaking", "", 1]]          # at every refresh as it is: nothing to tell
 
 
 def test_where_the_window_is_not_the_x_servers_no_driver_is_asked():

@@ -118,14 +118,26 @@ def main() -> int:
             print(f"look: {name} cannot be {value!r} in this scene (a number is a number, a list is JSON)", file=sys.stderr)
             return 1
 
-    def mean_difference(a_image, b_image, x, y, w, h) -> float:
+    def mean_difference(a_image, b_image, places) -> float:
         total, n = 0, 0
-        for j in range(max(y, 0), min(y + h, a_image.height()), 3):
-            for i in range(max(x, 0), min(x + w, a_image.width()), 3):
-                p, q = a_image.pixelColor(i, j), b_image.pixelColor(i, j)
-                total += abs(p.red() - q.red()) + abs(p.green() - q.green()) + abs(p.blue() - q.blue())
-                n += 3
+        for i, j in places:
+            p, q = a_image.pixelColor(i, j), b_image.pixelColor(i, j)
+            total += abs(p.red() - q.red()) + abs(p.green() - q.green()) + abs(p.blue() - q.blue())
+            n += 3
         return total / n if n else 0.0
+
+    def under(item, scale, wide, high) -> "list[tuple[int, int]]":
+        """The places of a picture of the scene that an item covers, every third each way: worked out in
+        the item's own measure, so they are the ones under it however it, or what it stands in, is turned."""
+        to_the_scene = item.itemTransform(root)
+        to_the_scene = to_the_scene[0] if isinstance(to_the_scene, tuple) else to_the_scene
+        places = []
+        for j in range(0, int(item.height() * scale), 3):
+            for i in range(0, int(item.width() * scale), 3):
+                at = to_the_scene.map(QPointF(i / scale, j / scale)) * scale
+                if 0 <= at.x() < wide and 0 <= at.y() < high:
+                    places.append((int(at.x()), int(at.y())))
+        return places
 
     def grab():
         """The scene as it is drawn now, as a picture of the scene's own size whatever the screen's scale is."""
@@ -230,23 +242,24 @@ def main() -> int:
         reaches = what_reaches_where()          # as it is drawn, before any glass is hidden (which moves what is in a Row)
         # Where each is in the scene, and what it bends, noted before any is hidden: hiding one inside a Row
         # moves the others, and a piece that is moved itself looks again at what is under it.
-        areas, offs = [], []
+        areas, covered, offs = [], [], []
         for g in shown:
             corner = g.mapToItem(root, QPointF(0, 0))
             areas.append([int(v * scale) for v in (corner.x(), corner.y(), g.property("width"), g.property("height"))])
+            covered.append(under(g, scale, with_glass.width(), with_glass.height()))
             offs.append(bends_elsewhere(g))
         for g in shown:
             g.setProperty("visible", False)
         without = grab()
         for g in shown:
             g.setProperty("visible", True)
-        for g, area, off in zip(shown, areas, offs):
+        for g, area, places, off in zip(shown, areas, covered, offs):
             name = g.objectName() or "glass"
             if g.property("shaderStatus") == 2:
                 print(f"NOT DRAWN: {name}: its shader did not compile: {g.property('shaderLog')}")
                 ok = False
                 continue
-            differs = mean_difference(with_glass, without, *area)
+            differs = mean_difference(with_glass, without, places)
             if os.environ.get("LOOK_SAYS_MORE"):
                 words = g.property("shown")              # a SpeechBubble's: its words as it shows them
                 print(f"   {name}: at {area}, differs by {differs:.1f} levels" + (f", shows {words!r}" if words is not None else ""))
