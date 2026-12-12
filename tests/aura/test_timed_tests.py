@@ -127,6 +127,8 @@ def test_not_timed(request):
         "test_the_screen_is_told_how_loud_the_sound_is_as_it_plays",
         "test_the_screen_is_told_each_sentence_as_its_sound_begins_and_as_it_is_written"]),
     ("tests/simulate/test_simulation.py", [
+        "test_the_apps_microphone_code_hears_what_is_said_in_the_room",
+        "test_audio_arrives_at_the_speed_it_happens",
         "test_a_wav_file_takes_as_long_as_playing_it_and_is_kept",
         "test_speech_takes_as_long_as_it_lasts_however_it_arrives",
         "test_a_silence_between_two_sounds_is_as_long_as_the_wait_for_the_second"]),

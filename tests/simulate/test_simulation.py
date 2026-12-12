@@ -74,6 +74,7 @@ def tone(seconds: float, level: float = 0.3, rate: int = 16000) -> np.ndarray:
 
 # --- The microphone -----------------------------------------------------------
 
+@pytest.mark.times_a_sound
 def test_the_apps_microphone_code_hears_what_is_said_in_the_room(sim):
     room = sim.room.Room()
     mic = sim.microphone(room)
@@ -95,6 +96,7 @@ def test_the_apps_microphone_code_hears_what_is_said_in_the_room(sim):
         "say() returns the time the sound reaches the microphone"
 
 
+@pytest.mark.times_a_sound
 def test_audio_arrives_at_the_speed_it_happens(sim):
     mic = sim.microphone(sim.room.Room())
     began = time.time()
