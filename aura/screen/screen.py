@@ -16,10 +16,12 @@ out what the face shows now, and sets that on the face. On the board it
 also tells the display driver when the face is to be drawn less often, which
 is while she listens and thinks (face.drawn_every(), pace.py). A tap goes the
 other way: onto the bus, or to face.py when it is one on a page, which
-says what it wants of the app for it (face.asks()).
+says what it wants of the app for it (face.asks()). Any touch, a tap or a
+drag, says "screen.touched", once a second at the most.
 
     listens: the events in face.EVENTS
-    emits:   "mute.toggled"  muted=bool    the mute control was tapped
+    emits:   "screen.touched"              a finger is on the screen, at most once a second
+             "mute.toggled"  muted=bool    the mute control was tapped
              "sleep.wake"                  the face was tapped while she slept
              "shutdown.abort"              the face was tapped while she counted the seconds to shutting down
              "volume.set"    level=0..100  the volume was moved on the settings page
@@ -66,6 +68,7 @@ from screen.pace import Pace
 HERE = Path(__file__).resolve().parent
 SIDE = 1080                 # the face is drawn for the round panel: 1080 by 1080
 CLOCK_MS = 250              # how often the time and the conversation's stay are looked at
+TOUCH_SAID_EVERY_S = 1      # a drag says the finger is there once a second, not at every step
 # Where the window is one of the X server's, as on the board, the driver is told how often to draw it
 # (face.drawn_every(), pace.py). A Mac draws it another way and at every refresh.
 PACED_ON = "xcb"
@@ -116,7 +119,8 @@ class Screen(QObject):
         self._root.nameTapped.connect(lambda: self._turn(self._face.name_the_puck))
         self._root.puckNamed.connect(lambda name: self._turn(lambda: self._face.use_puck_name(name)))
         self._root.forgetDevicesTapped.connect(lambda: self._turn(self._face.forget_devices))
-        self._root.touched.connect(self._face.touched)
+        self._root.touched.connect(self._finger)
+        self._touched_at = 0.0
 
         self._heard.connect(self._on_event)
         self._hears = {event: (lambda event=event, **said: self._heard.emit(event, said)) for event in EVENTS}
@@ -148,11 +152,21 @@ class Screen(QObject):
                   f"{drawn['seconds']:.1f} s ({drawn['frames'] / max(drawn['seconds'], 0.001):.0f} a second); "
                   f"the longest wait between two was {drawn['longest_wait_ms'] / 1000:.2f} s", flush=True)
 
+    def _finger(self) -> None:
+        """A finger is on the screen: the page stays open, and the bus hears
+        it once a second at the most, so a drag does not flood it."""
+        self._face.touched()
+        now = time.monotonic()
+        if now - self._touched_at >= TOUCH_SAID_EVERY_S:
+            self._touched_at = now
+            bus.emit("screen.touched")
+
     def _tapped(self) -> None:
         """A tap anywhere on the face. It means something while the face is
         dark with her asleep, and while it shows the seconds to shutting
-        down; and a page that is tapped stays open."""
-        self._face.touched()
+        down; and a page that is tapped stays open. One tap that wakes her
+        does nothing else: the page that was open has already been closed."""
+        self._finger()
         if self._face.mode == "asleep":
             bus.emit("sleep.wake")
         elif self._face.mode == "shutdown":
@@ -161,11 +175,12 @@ class Screen(QObject):
     def _turn(self, to) -> None:
         """Something was tapped on a page, or the control that opens one:
         face.py is told, and what it makes of it is shown."""
+        self._finger()
         to()
         self._show()
 
     def _volume_moved(self, level: int) -> None:
-        self._face.touched()
+        self._finger()
         bus.emit("volume.set", level=level)
 
     def _show(self) -> None:

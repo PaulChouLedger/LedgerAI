@@ -539,6 +539,25 @@ def test_going_to_sleep_closes_the_page(told):
     assert told.on("sleep.wake").page == ""
 
 
+def test_going_to_sleep_drops_a_password_a_code_and_a_report(told):
+    """The same close as the command. A code that was on the screen is good no longer."""
+    told.on_the_wifi_page().face.choose("Alder Home")
+    told.on("sleep.begin")
+    assert told.page == "" and told.face.choosing == "" and told.face.mode == "asleep"
+    told.on("sleep.wake").opens("files").on("files.listed", **LETS_IN)
+    told.face.by_phone()
+    told.face.asks()
+    told.on("sleep.begin")
+    assert ("files.closed", {}) in told.face.asks() and told.face.code == "" and told.page == ""
+    told.on("sleep.wake").opens("report").face.use_handle("Elena_Marsh")
+    told.face.asks()
+    told.on("sleep.begin")
+    assert ("report.cancel", {}) in told.face.asks() and told.page == ""
+    told.on("sleep.wake").opens("settings").face.name_the_puck()
+    told.on("sleep.begin")
+    assert told.face.naming is False and told.page == ""
+
+
 def test_shutting_down_closes_the_page_and_called_off_the_face_is_back_not_the_page(told):
     counted(told.opens(), 10)
     assert (told.shows[0], told.page) == ("shutdown", "")

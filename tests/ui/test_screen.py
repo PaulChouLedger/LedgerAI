@@ -254,9 +254,10 @@ class Speaker:                                  # the count's own, in the speake
 app = QGuiApplication([])
 shown = Screen(side=540)
 face = shown.view.rootObject()
-heard, result = [], {}
-for event in ("sleep.wake", "shutdown.abort", "shutdown.execute", "mute.toggled"):
+heard, touches, result = [], [], {}
+for event in ("sleep.wake", "shutdown.abort", "shutdown.begin", "shutdown.execute", "mute.toggled"):
     bus.on(event, lambda event=event, **_: heard.append(event))
+bus.on("screen.touched", lambda **_: touches.append(1))
 shutdown.Shutdown(Speaker())
 
 def step(steps):
@@ -273,6 +274,7 @@ def step(steps):
         QTest.mouseClick(shown.view, Qt.LeftButton, Qt.NoModifier, (QPointF(*about) / 2).toPoint())
     else:
         result[what] = {"mode": face.property("mode"), "seconds": face.property("seconds"),
+                        "page": face.property("page"), "touches": len(touches),
                         "heard": list(heard), "said": list(Speaker.said)}
     QTimer.singleShot(about[0] if what == "wait" else 200, lambda: step(rest))
 
@@ -288,8 +290,13 @@ def away(tmp_path_factory):
     ran = run(REPO / "aura", tmp_path_factory.mktemp("away") / "face.png", script=AWAY, events=[
         ["the app says", "boot.complete"],
         ["tap", *BESIDE_THE_CONTROLS], ["at rest"],
+        ["tap", *BESIDE_THE_CONTROLS], ["again at once"],
+        ["wait", 1100], ["tap", *BESIDE_THE_CONTROLS], ["after a second"],
         ["the app says", "sleep.begin"], ["asleep"],
         ["tap", *ON_THE_MUTE_CONTROL], ["woken"],
+        ["tap", 722, 830], ["the settings"],
+        ["the app says", "sleep.begin"], ["asleep, the page gone"],
+        ["tap", 540, 768], ["woken where shut down was"],
         ["a second lasts", 30], ["the app says", "shutdown.begin"], ["shutting down"],
         ["tap", *ON_THE_MUTE_CONTROL], ["called off"],
         ["a second lasts", 0.01], ["the app says", "shutdown.begin"], ["wait", 1500], ["off"],
@@ -300,19 +307,28 @@ def away(tmp_path_factory):
 
 
 def test_a_tap_on_the_face_at_rest_where_there_is_no_control_does_nothing(away):
-    assert away["at rest"] == {"mode": "rest", "seconds": 0, "heard": [], "said": []}
+    assert away["at rest"] == {"mode": "rest", "seconds": 0, "page": "", "touches": 1, "heard": [], "said": []}
+
+
+def test_a_finger_is_said_once_a_second_however_often_it_touches(away):
+    assert away["again at once"]["touches"] == 1
+    assert away["after a second"]["touches"] == 2
 
 
 def test_asleep_a_tap_anywhere_wakes_her_and_no_control_is_tapped_with_it(away):
     assert away["asleep"]["mode"] == "asleep" and away["asleep"]["heard"] == []
     assert away["woken"]["mode"] == "rest" and away["woken"]["heard"] == ["sleep.wake"]
+    assert away["the settings"]["page"] == "settings"
+    gone, woken = away["asleep, the page gone"], away["woken where shut down was"]
+    assert (gone["mode"], gone["page"]) == ("asleep", "")
+    assert woken["mode"] == "rest" and woken["page"] == "" and "shutdown.begin" not in woken["heard"]
 
 
 def test_while_she_counts_the_seconds_to_shutting_down_a_tap_anywhere_calls_it_off(away):
     counting, called_off = away["shutting down"], away["called off"]
     assert (counting["mode"], counting["seconds"]) == ("shutdown", 10)
     assert counting["said"] == ["Shutting down in ten seconds. Tap the screen to cancel."]
-    assert called_off["heard"] == ["sleep.wake", "shutdown.abort"], "and the mute control under the finger is not tapped"
+    assert called_off["heard"] == ["sleep.wake", "sleep.wake", "shutdown.begin", "shutdown.abort"], "and the mute control under the finger is not tapped"
     assert (called_off["mode"], called_off["seconds"]) == ("rest", 0)
     assert called_off["said"][-1] == "Shutdown cancelled."
 

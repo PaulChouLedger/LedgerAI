@@ -54,12 +54,15 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 it alone, with the control that forgets it; or ""
     joining     the name of the network that is being joined, or ""
     refused     why the last one was not joined, in words, until something else is tried
-    files       what the files page shows: "connect" (how a phone or a
-                computer is let in to send documents: a QR code and six
+    files       what the files page shows: "connect" (which of a phone or a
+                computer, then that one's QR code or address, and six
                 digits) or "documents" (the ones the device has); "" while
                 the page is not open
-    where       the address that is typed into a browser to send documents
-                ("192.168.1.20:8080"), or "" while the device is on no network
+    way         of "connect": "" asks which, "phone" or "computer"
+    where       the address a computer types. The puck's name and ".local"
+                once one is set; otherwise the name it is announced under,
+                with the port, or the numbers. "" while on no network
+    puck        that name, as the settings' Name row has it, or ""
     qr          the QR code a phone's camera is pointed at, row by row ("1"
                 is a dark module); [] when there is none
     code        the six digits a computer's browser asks for, as they are
