@@ -49,7 +49,8 @@ class Told:
         return self.on("listener.state", state=state)
 
     def wake_phrase(self):
-        return self.listener("listening")
+        """The wake phrase, as the listener says it: she is listening, and then `listener.wake`."""
+        return self.listener("listening").on("listener.wake")
 
     def question(self, text=QUESTION):
         """The listener, from the wake phrase to the transcript; the conversation asks the LLM before the
@@ -124,7 +125,7 @@ NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking
            "joining": "", "refused": "", "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
            "puck": "", "naming": False, "nameWhy": "",
            "documents": [], "report": "", "words": "",
-           "handle": "", "update": "", "removing": ""}
+           "handle": "", "update": "", "removing": "", "following": False}
 AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": "",
            "seconds": 0, "page": "", "volume": 75, **NO_WIFI}
 # The settings, opened before the app has said which networks there are.
@@ -505,6 +506,28 @@ def test_touching_the_face_with_no_page_open_changes_nothing(told):
 
 def test_the_wake_phrase_closes_the_page_and_the_conversation_is_shown(told):
     assert told.opens().wake_phrase().face.shows() == {**AT_REST, "mode": "listening"}
+
+
+def test_the_five_seconds_after_an_answer_listen_without_closing_a_page(told):
+    """The ring says she is listening and the answer stays. A reply beginning does not close the page.
+    The wake phrase does."""
+    told.question().says("The plumber is Dev Okafor.").on("llm.finished").on("tts.finished").opens()
+    told.on("listener.follow_up", open=True)
+    assert told.page == "settings" and told.face.following
+    assert told.shows == ("after", QUESTION, "The plumber is Dev Okafor.")
+    told.listener("listening")
+    assert told.page == "settings" and told.shows == ("listening", "", "")
+    told.on("listener.follow_up", open=False).listener("waiting")
+    assert told.page == "settings" and not told.face.following
+    assert told.wake_phrase().page == ""
+
+
+def test_when_the_five_seconds_pass_with_nothing_said_the_answer_stays(told):
+    told.question().says("The plumber is Dev Okafor.").on("llm.finished").on("tts.finished")
+    told.on("listener.follow_up", open=True)
+    assert told.face.following and told.shows == ("after", QUESTION, "The plumber is Dev Okafor.")
+    told.on("listener.follow_up", open=False).listener("waiting")
+    assert not told.face.following and told.shows == ("after", QUESTION, "The plumber is Dev Okafor.")
     told.question().says("The plumber is Dev Okafor.")
     assert (told.shows, told.page) == (("speaking", QUESTION, "The plumber is Dev Okafor."), "")
 

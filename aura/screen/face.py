@@ -156,7 +156,8 @@ THEN_DRAWN_EVERY = 2
 
 # The events of the bus the face is told.
 EVENTS = ("boot.service_up", "boot.complete",
-          "listener.state", "transcript.heard", "llm.started", "llm.finished",
+          "listener.state", "listener.wake", "listener.follow_up",
+          "transcript.heard", "llm.started", "llm.finished",
           "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled",
           "sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute",
           "volume.changed", "wifi.networks", "wifi.joined", "wifi.refused", "files.listed",
@@ -170,6 +171,7 @@ class Face:
         `puck` is the name set for it, the one in the address a computer types."""
         self._now = now
         self.mode = "boot"
+        self.following = False      # the five seconds after an answer, or after her greeting: she listens, and what is on the face stays
         self.heard = ""
         self.answer = ""
         self.level = 0.0
@@ -215,7 +217,7 @@ class Face:
 
     def shows(self) -> dict:
         """The properties of Face.qml and their values."""
-        return {"mode": self.mode, "heard": self.heard, "answer": self.answer,
+        return {"mode": self.mode, "following": self.following, "heard": self.heard, "answer": self.answer,
                 "level": self.level, "muted": self.muted,
                 "progress": round(self.progress, 4), "status": self.status, "seconds": self.seconds,
                 "page": self.page, "volume": self.volume,
@@ -597,10 +599,15 @@ class Face:
             self.report = "sent"
         elif event == "report.saved" and self.page == "report":
             self.report = "saved"
-        # What takes the place of a page that is open. A password that is
-        # being typed, and a report being spoken, are not lost to the wake phrase.
+        # What takes the place of a page that is open. The wake phrase does
+        # (`listener.wake`), and not the five seconds after an answer: those
+        # say `listener.follow_up`, and `listener.state` "listening" is also
+        # said when a reply in them begins. A password that is being typed,
+        # and a report, are not lost to the phrase.
+        if event == "listener.follow_up":
+            self.following = bool(said.get("open")) and not self.muted
         if event in ("sleep.begin", "shutdown.tick", "shutdown.execute") or (
-                event == "listener.state" and said.get("state") == "listening"
+                event == "listener.wake"
                 and not self.muted and not self.choosing and self.page != "report"):
             self._close()
             self._offers = False
@@ -628,6 +635,7 @@ class Face:
                 self._rest()
             # Until then the face is dark, whatever is heard or said.
         elif event == "mute.toggled":
+            self.following = False
             self._rest()
         elif self.muted and event in ("listener.state", "transcript.heard"):
             pass        # what the listener was in the middle of when it was muted is not shown

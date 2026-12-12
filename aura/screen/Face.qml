@@ -38,6 +38,7 @@ Item {
     property string answer: ""               // the sentence Aura is saying, or said last
     property real level: 0                   // how loud her voice is at this moment, 0 to 1
     property bool muted: false               // the microphone is off: nothing is heard and nothing is said
+    property bool following: false           // the five seconds after an answer: she listens, and what is on the face stays
     property real progress: 1                // how far round the ring is while she starts or shuts down, 0 to 1
     property string status: ""               // while she starts: what she is doing, in a few words
     property int seconds: 0                  // while she shuts down: the seconds that are left
@@ -148,7 +149,7 @@ Item {
     // 0 at rest, 1 in a conversation: where the clock is, and how much colour is in the dial.
     property real wake: userShown || auraShown ? 1 : 0
     // How much of each the ring shows.
-    property real hearing: mode === "listening" ? 1 : 0
+    property real hearing: mode === "listening" || following ? 1 : 0
     property real working: mode === "thinking" ? 1 : 0
     property real saying: mode === "speaking" ? 1 : 0
     property real voice: level

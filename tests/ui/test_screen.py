@@ -186,7 +186,7 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
                                "puck": "", "naming": False, "nameWhy": "",
                                "documents": [], "report": "", "words": "", "handle": "", "update": "",
-                               "removing": "", "clock": result["clock"][0], "day": result["clock"][1]}
+                               "removing": "", "following": False, "clock": result["clock"][0], "day": result["clock"][1]}
 
 
 def test_while_the_app_starts_the_ring_goes_as_far_round_as_what_is_loaded(result):
@@ -409,7 +409,8 @@ def step(steps):
         QTest.mouseMove(shown.view, at(*about[1]))
         QTest.mouseRelease(shown.view, Qt.LeftButton, Qt.NoModifier, at(*about[1]))
     elif what != "wait":
-        result[what] = {"mode": face.property("mode"), "page": face.property("page"), "volume": face.property("volume"),
+        result[what] = {"mode": face.property("mode"), "page": face.property("page"), "following": face.property("following"),
+                        "volume": face.property("volume"),
                         "page_as_the_tap_ended": result.get("the page as the tap ends"),
                         "slider": slider.property("shown"), "seconds": face.property("seconds"),
                         "figures": [figures.property("text") for figures in slider.findChildren(QObject, "figures")],
@@ -449,7 +450,13 @@ def settings(tmp_path_factory):
         # While the page is still coming a tap on it does nothing, and once it has gone what was on it is not tapped.
         ["tap", THE_SETTINGS_CONTROL, BACK], ["tapped again as it opened"],
         ["tap", BACK, on_the_volume(30)], ["tapped again as it closed"],
-        ["tap", *THE_SETTINGS_CONTROL], ["the app says", "listener.state", {"state": "listening"}], ["the wake phrase"],
+        ["tap", *THE_SETTINGS_CONTROL],
+        ["the app says", "listener.follow_up", {"open": True}], ["listening with the page open"],
+        ["the app says", "listener.state", {"state": "listening"}], ["a reply does not close it"],
+        ["the app says", "listener.follow_up", {"open": False}],
+        ["the app says", "listener.state", {"state": "waiting"}], ["she has stopped"],
+        ["the app says", "listener.state", {"state": "listening"}],
+        ["the app says", "listener.wake"], ["the wake phrase"],
         ["the app says", "listener.state", {"state": "waiting"}],
         ["tap", *THE_SETTINGS_CONTROL], ["tap", *SHUT_DOWN], ["shut down tapped"],
         ["tap", *BESIDE_THE_ROWS], ["called off"],
@@ -526,6 +533,14 @@ def test_while_the_settings_come_and_go_a_second_tap_does_nothing(settings):
     opening, closing = settings["tapped again as it opened"], settings["tapped again as it closed"]
     assert (opening["page"], opening["heard"]) == ("settings", []), "a tap while the page is still coming does nothing"
     assert (closing["page"], closing["heard"], closing["volume"]) == ("", [], 55), "nor the volume, once it has gone"
+
+
+def test_the_five_seconds_after_an_answer_do_not_close_the_settings(settings):
+    listening, reply, stopped = (settings["listening with the page open"], settings["a reply does not close it"],
+                                 settings["she has stopped"])
+    assert (listening["page"], listening["following"]) == ("settings", True)
+    assert (reply["page"], reply["mode"]) == ("settings", "listening"), "a reply beginning is not the wake phrase"
+    assert (stopped["page"], stopped["following"], stopped["mode"]) == ("settings", False, "rest")
 
 
 def test_the_wake_phrase_closes_the_settings(settings):
@@ -821,7 +836,8 @@ def wifi(tmp_path_factory):
         ["joining takes", 0], ["tap", "network Number 9"], ["type", "Ab c"], ["a capital"],
         ["tap", "key capital"], ["tap", "key signs"], ["the signs"],
         ["type", SIGNS_TYPED], ["signs typed"],
-        ["the app says", "listener.state", {"state": "listening"}], ["the wake phrase while typing"],
+        ["the app says", "listener.state", {"state": "listening"}],
+        ["the app says", "listener.wake"], ["the wake phrase while typing"],
         ["the app says", "listener.state", {"state": "waiting"}],
         ["tap", "back"], ["back on the list"],
         ["tap", "network Number 9"], ["chosen again"],
@@ -1344,7 +1360,8 @@ def report(tmp_path_factory):
         ["the app says", "report.heard", {"text": "She stopped half way."}], ["heard"],
         ["tap", "type"], ["putting it right"],
         ["tap", "key back", 9], ["type", "halfway."], ["tap", "key enter"], ["put right"],
-        ["the app says", "listener.state", {"state": "listening"}], ["the wake phrase"],
+        ["the app says", "listener.state", {"state": "listening"}],
+        ["the app says", "listener.wake"], ["the wake phrase"],
         ["the app says", "listener.state", {"state": "waiting"}],
         ["tap", "send"], ["sending"],
         ["the app says", "report.sent"], ["sent"],
