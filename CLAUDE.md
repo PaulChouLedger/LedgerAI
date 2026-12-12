@@ -12,7 +12,7 @@ Several agents work in this checkout at the same time, each in its own chat. Unt
 - **Do not change a board.** No `ops/deploy.sh` (it refuses; `--dry-run` is open), no starting, stopping or restarting of its units, no edits to its `LedgerAI` folder, no pack for the pucks' own update (`ops/pack_update.sh`) put where a puck fetches it. Reading is open: `ops/status.sh`, `ops/logs.sh`, and `ops/run_remote.sh` with commands that change nothing. If your work needs the app stopped, a file on a board or a deploy, say so in your report and wait for the lead.
 - **Commit your finished work as before**, your own files only, with a message that says why. Do not stage, revert or tidy anything you did not write.
 - **Then write a report** and tell the user it is there: `scratch/reports/<date>_<time>_<topic>.md` (the folder is not in git). It says, in this order: what was asked; the commits, by hash; which tests you ran and what they said, with the ones that fail and why; what you did not do or could not check; and what you want of the lead (push, deploy to which board, a restart, a measurement on a board). Say plainly if a commit must not go to a board yet.
-- **If your chat has an area ("Four chats have an area each" below), keep to it.** At the start of every turn read your folder there: each file in it is a task from the lead. What you come upon outside your area you do not fix: say it in your report, and the lead gives it to the chat whose area it is.
+- **If your chat has an area ("Five chats have an area each" below), keep to it.** At the start of every turn read your folder there: each file in it is a task from the lead. What you come upon outside your area you do not fix: say it in your report, and the lead gives it to the chat whose area it is.
 
 **If you are the lead:**
 
@@ -23,18 +23,19 @@ Several agents work in this checkout at the same time, each in its own chat. Unt
 - When a file of `builds/` is dealt with, move it to `scratch/reports/done/` with a line at its end saying what was pushed and deployed, and when.
 - You speak to the other agents in files only: this file, your notes in their reports, and the tasks you put in a chat's folder (below). A chat reads its folder when the user next writes in it and not before, so tell the user which chat has something waiting.
 
-**Four chats have an area each, and the lead gives every issue to the chat whose area it is** (the user's rule of 11 December, 22:42). A chat is one of the four when the user has told it so in that chat.
+**Five chats have an area each, and the lead gives every issue to the chat whose area it is** (the user's rule of 11 December, 22:42, for four of them; Aura sound is his of 12 December, 06:37). A chat is one of the five when the user has told it so in that chat.
 
 | Chat | What goes to it | The lead's tasks for it |
 |---|---|---|
 | **Aura UI** | Anything of the screen: how the face and its pages look, move and answer a finger (`aura/screen/`, `tools/ui/`, `tests/ui/`) | `scratch/reports/for_ui/` |
 | **Aura Latency/quality** | She is slow or she is wrong: how long the user waits for an answer, what she heard, what she answered, how she sounds (`aura/speech/`, `aura/llm/`, `aura/rag/`, `aura/dialog/`, `tools/simulate/`) | `scratch/reports/for_latency_quality/` |
 | **Aura connectivity** | How the puck reaches anything but the user's voice and is reached by it: the report by Telegram, the pucks' own update, documents sent to it (the upload page and who it lets in, Bluetooth), the network it joins (`aura/device/`) | `scratch/reports/for_connectivity/` |
+| **Aura sound** | The microphone's own settings and the script that sends them at each boot (`boot/tune_xvf3800.py`, `xvf3800-tuning.service`, Seeed's `xvf_host`): how loud and how whole a voice is when the microphone hands it to the app ("How loud a voice reaches the app" under "Audio Pipeline") | `scratch/reports/for_sound/` |
 | **Aura testing** | Every bug and every issue that has been resolved, to see that it is. It finds; it does not fix | `scratch/reports/for_testing/` |
 
 - **A task is a file in the chat's folder**, `<date>_<time>_<topic>.md`: what was seen and where (the board, the commit, the lines of the log), what is asked, and what is not known. The chat answers with a report as above, which names the task. What it builds reaches the boards as everything does: through the builder and `builds/`.
 - **What is resolved goes to Aura testing once a board has it.** The lead writes the task when the commit is pushed and deployed: what was wrong and how that was seen, the commit that is said to resolve it, which board has it, and what would show that it is resolved. Aura testing puts its answer in `scratch/reports/tested/`: resolved, not resolved, or not to be told and why. Not resolved goes back to the chat whose area it is, as a new task with that answer in it. What only somebody at a panel or in the room can tell (how the face looks, how she sounds) the lead asks of the user.
-- An issue that lies in two areas goes to the one where its cause most likely is, and the task says so (the Wi-Fi page's look is Aura UI's; a network that is not joined is Aura connectivity's). One that lies in none (the install, a board's disk, the boot) the lead takes to the user.
+- An issue that lies in two areas goes to the one where its cause most likely is, and the task says so (the Wi-Fi page's look is Aura UI's; a network that is not joined is Aura connectivity's; a question heard wrongly is Aura Latency/quality's until it is shown that the microphone handed it over spoilt, and Aura sound's from then). One that lies in none (the install, a board's disk, the boot) the lead takes to the user.
 - When an answer is dealt with, the task and the answer go to `scratch/reports/done/`.
 
 **Every chat keeps a loop on its part of `scratch/reports/`, the same one, each at the interval the user gave it on 12 December** (the table below; the lead had put all of them at five minutes that morning, and the user put them back). Until then each chat had made its own, and on the night of 11 December all of them stopped twice without a word: the agent host was started again at about 22:35 and at 01:00, which ends every chat's background jobs and tells nobody. The lead's stopped at 22:35, and five hand-overs lay in `builds/` from 00:17 until the user asked at 05:59. **It was not the Mac going to sleep**: it had not slept since 10 December (`sysctl kern.sleeptime`), and while it sleeps a loop stands still and goes on when it wakes.
@@ -51,7 +52,8 @@ sh scratch/reports/watch.sh --who                              # which loops are
 | Aura UI | `ui` | 1800 (30 minutes) | `'scratch/reports/for_ui/*'` |
 | Aura Latency/quality | `latency_quality` | 1800 (30 minutes) | `'scratch/reports/for_latency_quality/*'` |
 | Aura connectivity | `connectivity` | 1800 (30 minutes) | `'scratch/reports/for_connectivity/*'` |
-| Aura testing | `testing` | 1800 (30 minutes; the user named no interval for it, and it had no loop: the lead's choice, like the other three with an area) | `'scratch/reports/for_testing/*'` |
+| Aura sound | `sound` | 1800 (30 minutes) | `'scratch/reports/for_sound/*'` |
+| Aura testing | `testing` | 1800 (30 minutes; the user named no interval for it, and it had no loop: the lead's choice, like the other four with an area) | `'scratch/reports/for_testing/*'` |
 
 - It writes a line, which wakes the chat, only when a file there is new or has changed, so a look that finds nothing costs nothing. A chat may add globs of its own (its reports, where the lead's notes go). What is there when it starts counts as known: read your folder yourself when you start it.
 - **At the start of every turn, see that yours is alive** (`--who`), and start it again if it is not: stop any loop of your own making first, so there is one.
