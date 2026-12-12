@@ -747,7 +747,8 @@ def test_what_is_written_over_the_ring_is_reported_when_the_tool_is_told_where_t
 
 @needs_the_environment
 def test_sending_files_asks_which_and_then_shows_that_one(tmp_path):
-    """The question, then a phone (the code and the digits) or a computer (the address and the digits)."""
+    """The question, then a phone (the code, and the digits once the room is confirmed) or a computer
+    (the address, and the digits once the room is confirmed)."""
     def picture(name, glass, **shows):
         found, _words = drawn(tmp_path, page="files", files="connect", **shows)
         assert set(found) == glass, found
@@ -756,8 +757,12 @@ def test_sending_files_asks_which_and_then_shows_that_one(tmp_path):
                      where="kitchen.local", qr=QR, code="418 205", network="Alder Home")
     phone = picture("phone", {"back"}, way="phone", where="kitchen.local", qr=QR, code="418 205", network="Alder Home")
     assert differ(choice, phone) > 3000, "the question gives way to the code"
-    assert 20 < differ(phone, picture("another code", {"back"}, way="phone", where="kitchen.local", qr=QR,
-                                      code="418 206", network="Alder Home")) < 800, "one digit, under the code"
+    assert differ(phone, picture("another code", {"back"}, way="phone", where="kitchen.local", qr=QR,
+                                 code="418 206", network="Alder Home")) == 0, "the digits stay off until the slide is at the right"
+    shown = picture("the code", {"back"}, way="phone", where="kitchen.local", qr=QR, code="418 205",
+                    network="Alder Home", room="true")
+    assert 20 < differ(shown, picture("one digit", {"back"}, way="phone", where="kitchen.local", qr=QR,
+                                      code="418 206", network="Alder Home", room="true")) < 800, "one digit, once the room is confirmed"
     computer = picture("computer", {"back"}, way="computer", where="kitchen.local", code="418 205", network="Alder Home")
     assert differ(phone, computer) > 3000, "the address, in the code's place"
     assert differ(computer, picture("another address", {"back"}, way="computer", where="hall.local",
