@@ -761,6 +761,8 @@ def take(steps):
                              if row.objectName().startswith("network ") and row.property("opacity") < 1),
             "capitals_key": bool(named("key capital")),
             "standing": words("standing"), "asked": words("asked"), "password": words("password"),
+            "called": words("called"),
+            "local": any(item.property("text") == ".local" for item in on_the_face()),
             "detail": next((item.findChild(QObject, "detail").property("text") for item in on_the_face()
                             if item.objectName() == "wifi"), words("detail")),
             "keys": sorted(key[4:] for key in named("key ") if len(key) == 5),
@@ -868,7 +870,7 @@ def wifi(tmp_path_factory):
         ["tap", "connect"], ["no network to be let in on"],
         ["tap", "back"], ["back from the files"],
         ["tap", "settings"], ["tap", "name"], ["naming the puck"],
-        ["type", "Kitchen"], ["tap", "key enter"], ["the puck is named"],
+        ["type", "Kitchen"], ["the name as typed"], ["tap", "key enter"], ["the puck is named"],
     ])
     assert ran.returncode == 0, ran.stdout + ran.stderr
     return json.loads(ran.stdout.splitlines()[-1])
@@ -1193,8 +1195,9 @@ def test_back_closes_the_files_page_and_what_it_showed_lets_nothing_in(wifi):
 
 
 def test_a_name_typed_in_the_settings_is_the_pucks(wifi):
-    naming, named = wifi["naming the puck"], wifi["the puck is named"]
+    naming, typed, named = wifi["naming the puck"], wifi["the name as typed"], wifi["the puck is named"]
     assert naming["page"] == "settings" and naming["asked"] == "Letters, numbers and a hyphen"
+    assert typed["called"] == "kitchen" and not typed["local"], "the field shows the name alone"
     assert named["page"] == "settings" and named["puck"] == "kitchen"
 
 

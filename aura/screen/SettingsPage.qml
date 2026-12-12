@@ -2,8 +2,8 @@
 // her down. A page of the face (Face.qml), which shows it in place of the clock and the conversation, gives
 // it what it shows, and passes on what is done on it.
 //
-// The name is what a computer types, before ".local". Tapping it brings the keys up in the place of the
-// rows; Done keeps the name when it is one a browser can be given.
+// The field shows the name. ".local" is the address on the files page, not part of the name. Tapping the
+// row brings the keys up in the place of the rows; Done keeps the name when it is one a browser can be given.
 import QtQuick
 import AuraKit
 
@@ -16,7 +16,7 @@ Item {
     property bool looking: false             // which one is not known yet
     property bool radio: true                // the Wi-Fi is switched on
     property string update: ""               // the commit of a pack that is ready, or none
-    property string puck: ""                 // the name, before ".local"; "" until one is set
+    property string puck: ""                 // the name; "" until one is set
     property bool naming: false              // the keys are up, for that name
     property string nameWhy: ""              // why the one that was typed was not taken
     property alias typed: keys.text          // what has been typed of the name
@@ -70,10 +70,6 @@ Item {
                 Type {
                     objectName: "called"
                     text: page.called; size: Look.body; weight: Look.strong; textFormat: Text.PlainText
-                }
-                Type {
-                    visible: page.nameFits
-                    text: ".local"; size: Look.body; color: Look.dim
                 }
                 Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 3; height: 40; radius: 1.5; color: Look.ink }
             }
