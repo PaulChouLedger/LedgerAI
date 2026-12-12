@@ -411,7 +411,10 @@ def test_nmcli_is_started_without_the_apps_process_being_copied(app, monkeypatch
     def fork(*_, **__):
         raise AssertionError("the app's process was copied to start a program")
 
-    monkeypatch.setattr(subprocess, "_fork_exec", fork)
+    if hasattr(subprocess, "_fork_exec"):
+        monkeypatch.setattr(subprocess, "_fork_exec", fork)
+    else:                               # Python 3.10, the board's
+        monkeypatch.setattr(subprocess._posixsubprocess, "fork_exec", fork)
     assert app.starts().looks().was_said(networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
 
 
