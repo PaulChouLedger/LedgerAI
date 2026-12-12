@@ -368,6 +368,41 @@ _LLM_REACT_SYS = (
     "question, just react. No emoji, no quotes, no preamble."
 )
 
+# What the boot asks for when it wants a greeting spoken. Pocket TTS only
+# says the sentence it is given, so the same sentence is the same line at
+# every boot. This asks for a new sentence each time.
+GREETING_INSTRUCTION = (
+    "You are Aura. Someone just turned you on. "
+    "Say one short greeting, a single sentence, under sixteen words. "
+    "Word it differently each time. Output only the sentence."
+)
+
+
+def write_greeting(llm, name: str = "", is_first: bool = False) -> Optional[str]:
+    """One greeting, written now. None if the model is not ready or the line is unusable."""
+    if not llm or not getattr(llm, "loaded", False):
+        return None
+    ask = getattr(llm, "chat_direct", None)
+    if ask is None:
+        return None
+    if is_first and name and name not in ("User", "friend"):
+        asked = f"{name} just finished setting up. One greeting."
+    elif name and name not in ("User", "friend"):
+        asked = f"This is {name}. One greeting."
+    else:
+        asked = "One greeting."
+    for _ in range(2):
+        try:
+            text = ask(GREETING_INSTRUCTION, asked, max_tokens=40, temperature=1.0)
+        except Exception as e:
+            print(f"[conversation] greeting was not written: {e}")
+            return None
+        text = EnrollmentConversation._clean(text or "")
+        lowered = text.lower()
+        if text and len(text) <= 160 and "assistant" not in lowered and "friendly" not in lowered:
+            return text
+    return None
+
 
 # ─────────────────────────────────────────────────────────────────────────
 # Engine
@@ -509,31 +544,8 @@ class EnrollmentConversation:
     def _llm_welcome(self, name: str, is_first: bool) -> Optional[str]:
         if not self._llm_loaded():
             return None
-        if is_first:
-            ctx = (f"They just finished enrolling — this is the first hello "
-                   f"after voice setup. Their name is {name}.")
-        elif name and name not in ("User", "friend"):
-            ctx = (f"This is {name}, a returning user. Just say hello "
-                   "and invite them to talk.")
-        else:
-            ctx = ("Anonymous user — name not yet known. Casual, brief "
-                   "introduction.")
-        sys_prompt = (
-            "You are Aura, a warm voice-first AI. Generate ONE short, "
-            "natural opening line for when you first speak after boot. "
-            "Under 18 words. Be specific — pick a fresh angle (curious, "
-            "warm, casual, playful, dry, sincere — rotate). Avoid "
-            "common openings ('Hey there', 'Welcome back', 'How can I "
-            "help'); make this one feel personal and not boilerplate. "
-            "Output ONLY the line. No preamble, no quotes, no markdown."
-        )
         try:
-            text = self.llm.chat_direct(
-                sys_prompt, ctx, max_tokens=50, temperature=1.0,
-            )
-            text = self._clean(text)
-            if text and len(text) <= 200:
-                return text
+            return write_greeting(self.llm, name, is_first)
         except Exception as e:
             print(f"[conversation] LLM welcome gen failed: {e}")
         return None

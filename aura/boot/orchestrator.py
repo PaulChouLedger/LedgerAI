@@ -444,11 +444,34 @@ class BootOrchestrator:
     # Boot intro line — plays during the progress screen
     # ------------------------------------------------------------------
 
+    def _greeting_now(self) -> str:
+        """A greeting for this boot. The model writes it when it is already
+        loaded. The boot does not wait for that: the voice is ready first,
+        and a wait here would hold up the rest of the start."""
+        from boot.conversation_engine import write_greeting
+        from llm.engine import llm_engine
+
+        line = None
+        if getattr(llm_engine, "loaded", False):
+            try:
+                line = write_greeting(
+                    llm_engine,
+                    name=state.active_user_name or "",
+                    is_first=self._enrolled_this_boot,
+                )
+            except Exception as e:
+                print(f"[boot] Greeting was not written: {e}")
+        if line:
+            print(f"[boot] Greeting written: \"{line}\"")
+            return line
+        line = random.choice(("Hey. I'm Aura.", "Hi. I'm Aura.", "Hello. I'm Aura."))
+        print(f"[boot] Greeting from the short list: \"{line}\"")
+        return line
+
     def _play_boot_intro(self) -> None:
-        """Speak the fixed intro line while the boot-progress screen is
-        visible. Waits up to 10 s for the voice to start; if it isn't
-        ready by then we silently skip rather than block the rest of
-        boot.
+        """Speak a greeting while the boot-progress screen is visible.
+        Waits up to 10 s for the voice to start; if it isn't ready by
+        then we silently skip rather than block the rest of boot.
         """
         from speech.speaker import _local_tts_ready, _synth_to_file
 
@@ -459,10 +482,7 @@ class BootOrchestrator:
             print("[boot] The voice was not ready in 10 s — skipping boot intro line")
             return
 
-        intro_text = (
-            "Hey, as you know, I'm Aura. Just give me a minute or two "
-            "to set things up and then we can get to work."
-        )
+        intro_text = self._greeting_now()
         intro_wav = "/tmp/aura_boot_intro.wav"
         try:
             print(f"[boot] Synthesizing boot-intro: \"{intro_text}\"")
@@ -753,11 +773,9 @@ class BootOrchestrator:
         self._start_music()
 
         # ── Boot intro line — plays DURING the progress screen ──────
-        # Synthesise the fixed intro the moment the voice is ready, then
-        # duck the music and play it. This way the user hears Aura
-        # introduce herself while the AURAVISION boot loader is still
-        # visible (loading bar still climbing) instead of the line
-        # arriving after the dial has already faded in.
+        # The voice speaks a greeting written for this boot. A fixed
+        # sentence would be the same words every time, because the voice
+        # only says what it is given.
         self._play_boot_intro()
 
         # ── Voice phase (mic acquired + released here) ──────────────
@@ -808,18 +826,11 @@ class BootOrchestrator:
             self._mic.close()
 
         # ── Choose the post-boot welcome ──────────────────────────
-        # The fixed "I'm Aura, give me a minute" intro already played
-        # during the boot progress screen. THIS line is a separate,
-        # warm greeting that fires the moment the GUI fades in.
+        # A greeting was already spoken during the boot screen. This
+        # line is a second one, when the face comes up.
         #
-        # Priority order:
-        #   1. Pick a random pre-baked WAV from the voicelines pool
-        #      (10k+ unique LLM-written + Piper-synthesised lines).
-        #      This is the dominant path -- no live synth, no LLM
-        #      latency, and a different greeting every boot for
-        #      thousands of boots before any line repeats.
-        #   2. Live LLM via conversation_engine.
-        #   3. Curated fallback bank.
+        # The model writes this one. A stored line is used only when
+        # it did not.
         name = state.active_user_name or "friend"
         is_first = self._enrolled_this_boot
 
@@ -829,16 +840,40 @@ class BootOrchestrator:
         )
 
         self._welcome_wav = None
+        # Written for this boot and then spoken. A stored line would be
+        # the one that was saved, however the voice is asked to say it.
+        welcome_text = None
         try:
-            from speech.voicelines import random_voiceline, category_size
-            picked = random_voiceline(category)
-            if picked:
-                wav, text, style = picked
-                self._welcome_wav = wav
-                pool = category_size(category)
-                print(f"[boot] Pre-baked welcome [{category}, pool={pool}]: \"{text}\"")
+            from boot.conversation_engine import write_greeting
+            from llm.engine import llm_engine as _llm_for_welcome
+            welcome_text = write_greeting(
+                _llm_for_welcome, name=name, is_first=is_first,
+            )
         except Exception as e:
-            print(f"[boot] voiceline lookup failed: {e}")
+            print(f"[boot] Greeting was not written: {e}")
+        if welcome_text:
+            welcome_wav = "/tmp/aura_welcome.wav"
+            try:
+                from speech.speaker import _synth_to_file
+                print(f"[boot] Synthesizing welcome: \"{welcome_text}\"")
+                ms = _synth_to_file(welcome_text, "warm", welcome_wav)
+                self._welcome_wav = welcome_wav
+                print(f"[boot] Welcome synthesized: {ms:.0f}ms")
+            except Exception as e:
+                print(f"[boot] Welcome synth failed: {e}")
+                self._welcome_wav = None
+
+        if self._welcome_wav is None:
+            try:
+                from speech.voicelines import random_voiceline, category_size
+                picked = random_voiceline(category)
+                if picked:
+                    wav, text, style = picked
+                    self._welcome_wav = wav
+                    pool = category_size(category)
+                    print(f"[boot] Pre-baked welcome [{category}, pool={pool}]: \"{text}\"")
+            except Exception as e:
+                print(f"[boot] voiceline lookup failed: {e}")
 
         if self._welcome_wav is None:
             # Fall back to live generation (cold pool or missing manifest).
