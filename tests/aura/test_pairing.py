@@ -2,7 +2,7 @@
 
 These tests run aura/device/pairing.py with a clock of their own, so five
 minutes and thirty days take no time. What the upload page does with it over
-HTTPS is in test_upload_page.py.
+The page itself is in test_upload_page.py.
 """
 
 import hashlib

@@ -138,7 +138,7 @@ def main() -> int:
 
         print(f"[aura] household service: {'on' if config.HOUSEHOLD_SERVICE_ENABLED else 'off'}")
 
-        # Start the upload page (HTTPS :8080, password → data/input/ → the
+        # Start the upload page (HTTP :8080, the code on the screen → data/input/ → the
         # ingest). It also shows what the ingest made of each document, takes
         # the user's name, and tells the screen's files page what it shows.
         # The voice app runs without it, so a failure here is reported and
