@@ -1,16 +1,19 @@
 """
-device.upload -- password-protected page for sending documents to the puck.
+device.upload -- the page for sending documents to the puck.
 
-A browser on the same network opens https://<puck>:8080, gives the device's
-password and drops files. Each file is saved to data/input/, where the ingest
+A browser on the same network opens https://<puck>:8080 and drops files. It
+has to be let in first, by somebody at the device: the screen's files page
+shows a QR code for a phone's camera and six digits for a computer, and a
+browser that was let in stays so while it is used once in 30 days
+(device/pairing.py says how). Each file is saved to data/input/, where the ingest
 service (aura-ingest) picks it up. Under the drop area the page lists every
 document on the device and what became of it: being read, ready to be asked
 about, or that it cannot be read and why (it needs a password, say). What
 became of them is the ingest's to know; the page is given a function that
 tells it (rag.index.listing, by aura.py).
 
-The device's screen has a files page, which tells the user the address to
-open and the password, and lists the same documents (tell_the_screen).
+The device's screen has a files page, which is told the address to open, the
+QR code and the digits, and lists the same documents (tell_the_screen).
 
 At the bottom of the page the user can give their name. The documents name
 people, so Aura has to know whose "my passport" is; typed here, the name is
@@ -18,18 +21,32 @@ spelled the way the documents spell it. It is kept in the app's settings
 (core.state, which aura.py gives the page) and the model is told it with
 every question (llm.engine). One name, for whoever speaks.
 
-The password belongs to the device. It is made the first time the app starts
-and kept in data/upload_password.txt, readable by the app's account only. It
-is never in git and never printed in the log. The screen's files page shows
-it, to whoever is at the device. To read it from the Mac:
+The device also has a password, for a script: a request that carries it
+(HTTP Basic, any user name) is let in without the screen. It is made the
+first time the app starts and kept in data/upload_password.txt, readable by
+the app's account only. It is never in git and never printed in the log.
+To read it from the Mac:
 
     ops/run_remote.sh 'cat data/upload_password.txt'
 
-To choose your own, write it to that file and restart the app. The browser
-also asks for a user name; any name is accepted.
+To choose your own, write it to that file and restart the app. A browser
+asks for it at /login.
 
-The page is HTTPS only, so the password and the files are encrypted on the
-network; the port does not answer plain HTTP. The certificate also belongs to
+    /           the page; a browser that has not been let in is sent to /pair
+    /pair       asks for the six digits; needs nothing
+    /p/KEY      what the QR code says: lets the first browser in, once
+    /login      the browser's own box for the password
+    /upload, /documents, /user      what the page uses
+
+A request that changes something (a document sent, the user's name) must
+come from the page itself: a browser says where each such request comes
+from (Origin), and one from another site's page is refused, since that
+browser would send this device's cookie with it.
+
+The page is HTTPS only, so the files and whatever lets a browser in are
+encrypted on the network. A request without TLS, as a browser sends when the
+address is typed without "https://", is answered with the same address with
+https and nothing else. The certificate also belongs to
 the device: it is made the first time the app starts (data/upload_cert.pem,
 with its key in data/upload_key.pem, readable by the app's account only).
 No authority signed it, so a browser warns on the first visit. To be sure the
@@ -47,8 +64,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import html
 import json
 import os
+import re
 import secrets
 import socket
 import socketserver
@@ -65,12 +84,15 @@ from urllib.parse import parse_qs, urlsplit
 
 from core.bus import bus
 from core.config import DATA_DIR
+from device import qr
+from device.pairing import TOKEN_LASTS_S, Pairing
 
 PORT = 8080
 INPUT_DIR = DATA_DIR / "input"
 PASSWORD_FILE = DATA_DIR / "upload_password.txt"
 CERT_FILE = DATA_DIR / "upload_cert.pem"
 KEY_FILE = DATA_DIR / "upload_key.pem"
+SESSIONS_FILE = DATA_DIR / "upload_sessions.json"   # the phones and computers that were let in (device/pairing.py)
 CERT_DAYS = 3650                # how long a new certificate is valid
 
 # The file types the ingest reads (FILE_TYPES in rag/documents.py; a test keeps the two in step).
@@ -83,6 +105,14 @@ MAX_USER_NAME_BYTES = 1024      # the most that is read of a request that gives 
 MIN_PASSWORD_LENGTH = 8
 FAILED_LOGIN_DELAY_S = 1.0      # slows down guessing
 REQUEST_TIMEOUT_S = 60          # a stalled connection is dropped after this
+COOKIE = "aura"                 # what a browser that was let in keeps its token in
+KEY_PATH = "/p/"                # the address in the QR code is this and the key
+MAX_CODE_BYTES = 256            # the most that is read of a request that gives the code
+PLAIN_HEAD_BYTES = 8192         # the most that is read of a request that came without TLS
+# What may stand in a request's Host line and in the address it asks for,
+# for either to be said back in a "Location".
+HOST_GIVEN = re.compile(r"[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?")
+PATH_GIVEN = re.compile(r"/[!-~]{0,1024}")
 COPY_CHUNK_BYTES = 1024 * 1024
 
 # A generated password: four groups of four, without the look-alikes l/1, o/0, i.
@@ -254,6 +284,71 @@ document.getElementById('who').addEventListener('submit', async e => {
 </html>
 """
 
+# What a browser that has not been let in is shown. No script: a form.
+_PAIR_HTML = """\
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aura</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+    background: #06091a; color: #dac89b;
+    display: flex; justify-content: center; align-items: center;
+    min-height: 100vh;
+  }
+  form { width: 100%; max-width: 420px; padding: 32px 24px; text-align: center; }
+  h1 { font-size: 22px; font-weight: 400; letter-spacing: 1px; margin-bottom: 12px; }
+  p { font-size: 16px; line-height: 1.5; color: rgba(218,200,155,0.7); }
+  input, button {
+    font: inherit; color: #dac89b; background: transparent; width: 100%;
+    border: 1px solid rgba(218,200,155,0.3); border-radius: 16px;
+  }
+  input { margin-top: 28px; padding: 14px; font-size: 34px; letter-spacing: 8px; text-align: center; }
+  button { margin-top: 16px; padding: 16px; font-size: 20px; cursor: pointer; }
+  .err { margin-top: 20px; min-height: 24px; color: #c88282; }
+</style>
+</head>
+<body>
+<form method="post" action="/pair">
+  <h1>Connect to Aura</h1>
+  <p>Open Files on Aura's screen, and type the six digits it shows.</p>
+  <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" autofocus aria-label="The six digits">
+  <button>Connect</button>
+  <p class="err">__SAYS__</p>
+</form>
+</body>
+</html>
+"""
+
+# Why a code or a QR code was not taken, as the page says it.
+NOT_LET_IN = {
+    "wrong": "That is not the code on Aura's screen.",
+    "wait": "Too many wrong codes. Aura's screen shows a new one; try it in half a minute.",
+    "closed": "There is no code just now. Open Files on Aura's screen.",
+    "key": "That QR code has been used, or is more than five minutes old. Open Files on Aura's screen again.",
+}
+
+# What a browser is given with its cookie. It goes on to the page by itself,
+# and from this page, not from the camera or the form that brought it here:
+# the cookie is sent only with what one of this device's own pages asks for.
+# The address with the key in it is not kept in the browser's history.
+_LET_IN_HTML = """\
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="refresh" content="1;url=/">
+<title>Aura</title>
+<script>location.replace('/');</script>
+</head>
+<body><a href="/">Aura</a></body>
+</html>
+"""
+
 
 def new_password() -> str:
     groups = ["".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(PASSWORD_GROUP_LENGTH))
@@ -342,7 +437,7 @@ class UploadServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
     def __init__(self, address: tuple[str, int], password: str, input_dir: Path, temp_dir: Path,
-                 tls: ssl.SSLContext, listing: Callable[[], list], settings):
+                 tls: ssl.SSLContext, listing: Callable[[], list], settings, pairing: Pairing | None = None):
         super().__init__(address, _Handler)
         self.password = password
         self.input_dir = input_dir
@@ -350,13 +445,12 @@ class UploadServer(socketserver.ThreadingTCPServer):
         self.tls = tls
         self.listing = listing      # the documents and what became of each, as rag.index.listing gives them
         self.settings = settings    # the app's settings (core.state); the user's name is one of them
+        # The phones and computers that were let in, and the key and the code that let one in.
+        self.pairing = pairing or Pairing(temp_dir / SESSIONS_FILE.name)
 
-    def get_request(self):
-        # The TLS handshake is left to the connection's own thread
-        # (_Handler.setup), so a client that connects and then says nothing
-        # does not hold up the others.
-        connection, address = super().get_request()
-        return self.tls.wrap_socket(connection, server_side=True, do_handshake_on_connect=False), address
+    # A connection is looked at, and its TLS handshake made, on the
+    # connection's own thread (_Handler.setup), so a client that connects
+    # and then says nothing does not hold up the others.
 
     def handle_error(self, request, client_address):
         """One line for a connection that failed; the full report for a fault in this code."""
@@ -365,6 +459,20 @@ class UploadServer(socketserver.ThreadingTCPServer):
             print(f"[upload] connection from {client_address[0]} ended: {error}")
         else:
             super().handle_error(request, client_address)
+
+
+def pair_html(why: str = "") -> str:
+    """The page that asks for the six digits, saying why the last were not taken."""
+    return _PAIR_HTML.replace("__SAYS__", html.escape(NOT_LET_IN.get(why, "")))
+
+
+def cookie_given(header: str) -> str:
+    """The token in a request's Cookie line, or "" if it has none."""
+    for part in header.split(";"):
+        name, _, value = part.strip().partition("=")
+        if name == COOKIE:
+            return value
+    return ""
 
 
 def page_html() -> str:
@@ -381,14 +489,86 @@ class _Handler(BaseHTTPRequestHandler):
     timeout = REQUEST_TIMEOUT_S
 
     def setup(self):
+        """What a connection begins with says what it is. A TLS handshake
+        begins with the byte 22; a request without TLS, as a browser sends
+        when the address is typed without "https://", with a letter."""
         self.request.settimeout(self.timeout)
-        self.request.do_handshake()         # anything that is not TLS ends here
+        self.plain = self.request.recv(1, socket.MSG_PEEK).isalpha()
+        if not self.plain:
+            self.request = self.server.tls.wrap_socket(self.request, server_side=True, do_handshake_on_connect=False)
+            try:
+                self.request.do_handshake()     # anything that is not TLS ends here
+            except BaseException:
+                self.request.close()
+                raise
         super().setup()
 
+    def handle(self):
+        if self.plain:
+            self._send_on_to_https()
+        else:
+            super().handle()
+
+    def finish(self):
+        # The server closes the socket it accepted; the encrypted one made of it in setup is this handler's to close.
+        try:
+            super().finish()
+        finally:
+            try:
+                self.request.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            self.request.close()
+
+    def _send_on_to_https(self) -> None:
+        """Answer a request that came without TLS with the same address with
+        https. Nothing else is said in the clear, and nothing in the request
+        is done. If it asked for the address in the QR code, the key has been
+        on the network for anybody to read, and is dead."""
+        head = b""
+        while b"\r\n\r\n" not in head and len(head) < PLAIN_HEAD_BYTES:
+            more = self.request.recv(PLAIN_HEAD_BYTES - len(head))
+            if not more:
+                break
+            head += more
+        lines = head.split(b"\r\n\r\n")[0].decode("latin-1").split("\r\n")
+        asked = lines[0].split(" ")
+        if len(asked) != 3 or not asked[2].startswith("HTTP/"):
+            return                              # not a request: no answer
+        path = asked[1] if PATH_GIVEN.fullmatch(asked[1]) else "/"
+        if path.startswith(KEY_PATH):
+            self.server.pairing.spoil(path[len(KEY_PATH):])
+        host = next((value.strip() for name, _, value in (line.partition(":") for line in lines[1:])
+                     if name.strip().lower() == "host"), "")
+        if not HOST_GIVEN.fullmatch(host):
+            host = self.request.getsockname()[0]
+        if ":" not in host:
+            host += f":{self.server.server_address[1]}"     # this port, not the one https has by itself
+        self.request.sendall(f"HTTP/1.1 301 Moved Permanently\r\nLocation: https://{host}{path}\r\n"
+                             f"Content-Length: 0\r\nConnection: close\r\n\r\n".encode("latin-1"))
+        print(f"[upload] {self.client_address[0]} asked without https and was sent on to it")
+
     def do_GET(self):
+        path = urlsplit(self.path).path
+        if path == "/pair":
+            self._page(200, pair_html())
+            return
+        if path.startswith(KEY_PATH):
+            token = self.server.pairing.take_key(path[len(KEY_PATH):])
+            if token:
+                print(f"[upload] {self.client_address[0]} was let in by the QR code on the screen")
+                self._let_in(token)
+            else:
+                self._page(403, pair_html("key"))
+            return
+        if path == "/" and "Authorization" not in self.headers and not self._let_in_before():
+            self._send_to("/pair")              # a browser that has not been let in: not the password box
+            return
         if not self._authorized():
             return
-        path = urlsplit(self.path).path
+        if path == "/login":
+            self._send_to("/")
+            return
         if path == "/documents":
             self._json(200, {"documents": self.server.listing()})
             return
@@ -398,17 +578,16 @@ class _Handler(BaseHTTPRequestHandler):
         if path != "/":
             self._json(404, {"error": "not found"})
             return
-        page = page_html().encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(page)))
-        self.end_headers()
-        self.wfile.write(page)
+        # A browser that was let in is given its cookie anew with the page, so it keeps it 30 days from now.
+        self._page(200, page_html(), self._cookie(cookie_given(self.headers.get("Cookie", ""))) if self.by_cookie else None)
 
     def do_POST(self):
-        if not self._authorized():
-            return
         url = urlsplit(self.path)
+        if url.path == "/pair":
+            self._take_code()
+            return
+        if not self._authorized() or not self._from_this_page():
+            return
         if url.path == "/user":
             self._set_user()
             return
@@ -476,8 +655,57 @@ class _Handler(BaseHTTPRequestHandler):
         print("[upload] The user's name was " + ("set" if name else "taken away"))
         self._json(200, {"name": name})
 
+    def _take_code(self) -> None:
+        """The six digits were typed on the page that asks for them: code=418205, as a form sends it."""
+        length_text = self.headers.get("Content-Length", "")
+        given = ""
+        if length_text.isdigit() and int(length_text) <= MAX_CODE_BYTES:
+            fields = parse_qs(self.rfile.read(int(length_text)).decode("latin-1"))
+            given = "".join(sign for sign in fields.get("code", [""])[0] if sign in "0123456789")   # "418 205" is the same
+        token, why = self.server.pairing.take_code(given)
+        if token:
+            print(f"[upload] {self.client_address[0]} was let in by the code on the screen")
+            self._let_in(token)
+            return
+        if why == "wrong":
+            print(f"[upload] wrong code from {self.client_address[0]}")
+            time.sleep(FAILED_LOGIN_DELAY_S)
+        self._page(429 if why == "wait" else 403, pair_html(why))
+
+    def _let_in(self, token: str) -> None:
+        self._page(200, _LET_IN_HTML, self._cookie(token))
+
+    def _cookie(self, token: str) -> dict[str, str]:
+        """The headers that have a browser keep `token`: sent over TLS only,
+        out of a script's reach, and only with what this device's own pages
+        ask for."""
+        return {"Set-Cookie": f"{COOKIE}={token}; Max-Age={TOKEN_LASTS_S}; Path=/; Secure; HttpOnly; SameSite=Strict",
+                "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+    def _let_in_before(self) -> bool:
+        """True if the request carries the cookie of a phone or computer that was let in."""
+        return self.server.pairing.knows(cookie_given(self.headers.get("Cookie", "")))
+
+    def _from_this_page(self) -> bool:
+        """True if a request that changes something came from this device's
+        own page; otherwise answers 403. A browser says where such a request
+        comes from. One that says nothing is a script: it is taken with the
+        password, and not with a cookie."""
+        origin = self.headers.get("Origin")
+        if origin is None:
+            ours = not self.by_cookie
+        else:
+            ours = origin.lower() == "https://" + self.headers.get("Host", "").lower()
+        if not ours:
+            self._json(403, {"error": "not sent from this page"})
+        return ours
+
     def _authorized(self) -> bool:
-        """True if the request carries the password; otherwise answers 401."""
+        """True if the request carries the cookie of a phone or computer that
+        was let in, or the password; otherwise answers 401."""
+        self.by_cookie = self._let_in_before()
+        if self.by_cookie:
+            return True
         scheme, _, encoded = self.headers.get("Authorization", "").partition(" ")
         if scheme.lower() == "basic":
             try:
@@ -492,6 +720,22 @@ class _Handler(BaseHTTPRequestHandler):
                    {"WWW-Authenticate": 'Basic realm="Aura", charset="UTF-8"'})
         return False
 
+    def _page(self, code: int, text: str, extra_headers: dict[str, str] | None = None) -> None:
+        page = text.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(page)))
+        for header, value in (extra_headers or {}).items():
+            self.send_header(header, value)
+        self.end_headers()
+        self.wfile.write(page)
+
+    def _send_to(self, path: str) -> None:
+        self.send_response(303)
+        self.send_header("Location", path)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def _json(self, code: int, obj: dict, extra_headers: dict[str, str] | None = None) -> None:
         body = json.dumps(obj).encode()
         self.send_response(code)
@@ -503,7 +747,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def log_message(self, fmt, *args):
-        """Nothing per request; uploads and wrong passwords are printed above."""
+        """Nothing per request; uploads, what was let in and what was refused are printed above."""
 
 
 def own_address() -> str:
@@ -517,21 +761,45 @@ def own_address() -> str:
         return outward.getsockname()[0]
 
 
-def tell_the_screen(listing: Callable[[], list], password: str, port: int = PORT) -> None:
-    """Answer the screen's files page from now on. It asks with "files.look"
-    and is told, with "files.listed", what its user needs to send a
-    document (`link`, the address a browser opens, "" on no network; and
-    `password`) and the `documents` there are, as `listing` gives them.
+def tell_the_screen(listing: Callable[[], list], password: str, pairing: Pairing, port: int = PORT) -> None:
+    """Answer the screen's files page from now on.
+
+    The page says when it is opened ("files.opened") and closed
+    ("files.closed"): only between the two is there a key and a code to be
+    let in with (`pairing`). "files.forget" takes every phone and computer
+    that was let in away again.
+
+    It asks with "files.look" and is told, with "files.listed":
+
+        link        the address a browser opens, "" on no network
+        qr          the QR code a phone is let in with, row by row ("1" is a
+                    dark module); [] when the key is dead, or on no network
+        code        the six digits a computer is let in with, or ""
+        let_in      what was let in since the page was opened: "phone",
+                    "computer" or ""
+        paired      how many phones and computers are let in, in all
+        password    the device's password
+        documents   the documents there are, as `listing` gives them
+
     Whoever asks is not kept waiting: the answer is worked out on a thread
     of its own, one at a time. If it cannot be (the index is read from its
     file each time), the log says why and the screen keeps what it had."""
     one_at_a_time = threading.Lock()
+    drawn = ["", []]        # the last address a QR code was worked out for, and the code: it is asked for every two seconds
+
+    def qr_for(address: str) -> list:
+        if drawn[0] != address:
+            drawn[:] = [address, qr.modules(address)]
+        return drawn[1]
 
     def answer() -> None:
         try:
             address = own_address()
-            bus.emit("files.listed", link=f"https://{address}:{port}" if address else "", password=password,
-                     documents=listing())
+            link = f"https://{address}:{port}" if address else ""
+            shown = pairing.shown()
+            bus.emit("files.listed", link=link, password=password, documents=listing(),
+                     qr=qr_for(link + KEY_PATH + shown["key"]) if link and shown["key"] else [],
+                     code=shown["code"], let_in=shown["let_in"], paired=shown["paired"])
         except Exception as error:
             print(f"[upload] The screen could not be told the documents: {error}")
         finally:
@@ -541,7 +809,21 @@ def tell_the_screen(listing: Callable[[], list], password: str, port: int = PORT
         if one_at_a_time.acquire(blocking=False):
             threading.Thread(target=answer, daemon=True, name="files").start()
 
+    def opened(**_said) -> None:
+        pairing.open()
+        asked()
+
+    def closed(**_said) -> None:
+        pairing.close()
+
+    def forget(**_said) -> None:
+        print(f"[upload] Every phone and computer was forgotten at the screen ({pairing.forget_all()})")
+        asked()
+
     bus.on("files.look", asked)
+    bus.on("files.opened", opened)
+    bus.on("files.closed", closed)
+    bus.on("files.forget", forget)
 
 
 def start(listing: Callable[[], list], settings) -> None:
@@ -553,9 +835,10 @@ def start(listing: Callable[[], list], settings) -> None:
     # Parts of uploads that a restart cut short.
     for leftover in DATA_DIR.glob(TEMP_PREFIX + "*"):
         leftover.unlink()
+    pairing = Pairing(SESSIONS_FILE)
     server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR, tls_settings(CERT_FILE, KEY_FILE), listing,
-                          settings)
+                          settings, pairing)
     threading.Thread(target=server.serve_forever, daemon=True, name="upload-https").start()
-    tell_the_screen(listing, password)
+    tell_the_screen(listing, password, pairing)
     print(f"[upload] Listening on port {PORT} (HTTPS); the password is in {PASSWORD_FILE}")
     print(f"[upload] Certificate fingerprint (SHA-256): {certificate_fingerprint(CERT_FILE)}")

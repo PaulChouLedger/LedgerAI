@@ -1,4 +1,4 @@
-"""The upload page is encrypted, needs the device's password, and saves only whole documents.
+"""The upload page is encrypted, lets in only what the device's screen or its password let in, and saves only whole documents.
 
 These tests run the real server (aura/device/upload.py) on this machine, on
 a free port and in a temporary folder, and talk to it over HTTPS. The client
@@ -151,17 +151,43 @@ def files_under(folder: Path) -> list[str]:
 
 # --- encryption -------------------------------------------------------------------
 
-def test_the_port_does_not_answer_plain_http(server, tmp_path, capfd):
-    page = unencrypted_request(server, f"GET / HTTP/1.1\r\nHost: puck\r\n{LOGIN}\r\n\r\n".encode())
-    assert b"HTTP/1." not in page and b"Drop files" not in page
-    sent = unencrypted_request(server, (f"POST /upload?name=notes.txt HTTP/1.1\r\nHost: puck\r\n{LOGIN}\r\n"
+def test_plain_http_is_answered_with_the_same_address_with_https_and_nothing_else(server, tmp_path, capfd):
+    """What a browser sends when the address is typed without "https://"."""
+    port = server.server_address[1]
+    page = unencrypted_request(server, f"GET /pair?x=1 HTTP/1.1\r\nHost: aura-k7m2.local:{port}\r\n{LOGIN}\r\n\r\n".encode())
+    assert page == (f"HTTP/1.1 301 Moved Permanently\r\nLocation: https://aura-k7m2.local:{port}/pair?x=1\r\n"
+                    f"Content-Length: 0\r\nConnection: close\r\n\r\n").encode()
+    sent = unencrypted_request(server, (f"POST /upload?name=notes.txt HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{LOGIN}\r\n"
                                         f"Content-Length: 5\r\n\r\nhello").encode())
-    assert b"HTTP/1." not in sent
-    assert files_under(tmp_path) == []
-    # Still running, and each refused connection is one line in the log, not a traceback.
+    assert b"Drop files" not in page + sent and b'"ok"' not in sent
+    assert files_under(tmp_path) == [], "what a request without TLS asks for is not done"
+    # Still running, and each is one line in the log, not a traceback.
     assert request(server, "GET", "/")[0] == 200
     log = capfd.readouterr()
-    assert log.out.count("[upload] connection from 127.0.0.1 ended: ") == 2
+    assert log.out.count("[upload] 127.0.0.1 asked without https and was sent on to it\n") == 2
+    assert "Traceback" not in log.out + log.err
+
+
+@pytest.mark.parametrize("host_line, path, sent_to", [
+    ("Host: 10.0.0.2\r\n", "/", "https://10.0.0.2:{port}/"),                # no port given: this one, not 443
+    ("", "/", "https://127.0.0.1:{port}/"),                                 # no Host: the address that was reached
+    ("Host: evil.example/\r\nX: y\r\n", "/", "https://127.0.0.1:{port}/"),  # not a host's name
+    ("Host: 10.0.0.2:8080\r\n", "/a\tb", "https://10.0.0.2:8080/"),         # not an address a browser asks for
+])
+def test_the_address_sent_back_is_made_of_nothing_but_a_hosts_name_and_a_path(server, host_line, path, sent_to):
+    answer = unencrypted_request(server, f"GET {path} HTTP/1.1\r\n{host_line}\r\n".encode()).decode()
+    assert f"\r\nLocation: {sent_to.format(port=server.server_address[1])}\r\n" in answer
+    assert answer.count("\r\n") == 5, "four lines and the empty one: nothing of the request became a line of the answer"
+
+
+@pytest.mark.parametrize("sent", [b"hello\r\n\r\n", b"GET /\r\n\r\n", b"G"])
+def test_what_is_neither_tls_nor_a_request_gets_no_answer(server, sent, capfd):
+    with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=10) as connection:
+        connection.sendall(sent)
+        connection.shutdown(socket.SHUT_WR)
+        assert everything_from(connection) == b""
+    assert request(server, "GET", "/")[0] == 200
+    log = capfd.readouterr()
     assert "Traceback" not in log.out + log.err
 
 
@@ -326,11 +352,24 @@ def test_the_board_install_includes_openssl():
 
 # --- the password ---------------------------------------------------------------
 
-def test_the_page_is_refused_without_the_password(server):
-    status, headers, body = request(server, "GET", "/", password=None)
+@pytest.mark.parametrize("path", ["/documents", "/user", "/login", "/anything"])
+def test_nothing_is_given_without_the_password(server, path):
+    status, headers, body = request(server, "GET", path, password=None)
     assert status == 401
     assert headers["WWW-Authenticate"].startswith('Basic realm="Aura"')
     assert b"Drop files" not in body
+
+
+def test_a_browser_with_neither_cookie_nor_password_is_sent_to_the_page_that_asks_for_the_code(server):
+    """Not the browser's own password box: the password is not what a person is let in with."""
+    status, headers, body = request(server, "GET", "/", password=None)
+    assert (status, headers["Location"], body) == (303, "/pair", b"")
+    assert "WWW-Authenticate" not in headers
+
+
+def test_the_browsers_password_box_is_at_login_and_leads_to_the_page(server):
+    status, headers, _body = request(server, "GET", "/login")
+    assert (status, headers["Location"]) == (303, "/")
 
 
 @pytest.mark.parametrize("given", ["", "wrong", PASSWORD + "x", PASSWORD[:-1], PASSWORD.upper()])
@@ -368,9 +407,9 @@ def test_a_wrong_password_is_answered_slowly_and_logged(server, upload, monkeypa
     assert time.monotonic() - started >= 0.4
     log = capsys.readouterr().out
     assert log == "[upload] wrong password from 127.0.0.1\n"
-    # Asking for the page with no login at all, as a browser first does, is not slowed.
+    # Asking with no login at all, as a browser first does, is not slowed.
     started = time.monotonic()
-    assert request(server, "GET", "/", password=None)[0] == 401
+    assert request(server, "GET", "/login", password=None)[0] == 401
     assert time.monotonic() - started < 0.3
 
 
@@ -789,7 +828,7 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
     try:
         made[0].certificate = data / "upload_cert.pem"
         password = (data / "upload_password.txt").read_text().strip()
-        assert request(made[0], "GET", "/", password=None)[0] == 401
+        assert request(made[0], "GET", "/documents", password=None)[0] == 401
         assert request(made[0], "POST", "/upload?name=notes.txt", body=b"hello", password=password)[0] == 200
         assert json.loads(request(made[0], "GET", "/documents", password=password)[2]) == {
             "documents": [{"name": "notes.txt", "passages": 1}]}
@@ -851,8 +890,10 @@ def screen(upload, data):
     said = []
     bus.clear()         # of whatever a test before left listening
     bus.on("files.listed", lambda **about: said.append(about))
-    upload.tell_the_screen(lambda: listing(data), PASSWORD, port=8080)
-    yield types.SimpleNamespace(bus=bus, said=said, upload=upload)
+    from device.pairing import Pairing
+    pairing = Pairing(data / "upload_sessions.json")
+    upload.tell_the_screen(lambda: listing(data), PASSWORD, pairing, port=8080)
+    yield types.SimpleNamespace(bus=bus, said=said, upload=upload, pairing=pairing)
     bus.clear()
 
 
@@ -869,13 +910,15 @@ def test_the_screen_is_told_the_address_to_open_the_password_and_the_documents(s
     (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
     screen.bus.emit("files.look")
     assert answered(screen) == {"link": "https://192.168.1.20:8080", "password": PASSWORD,
-                                "documents": [{"name": "notes.txt"}]}, "as the upload page lists them"
+                                "documents": [{"name": "notes.txt"}],       # as the upload page lists them
+                                "qr": [], "code": "", "let_in": "", "paired": 0}, "nothing to be let in with: the page is not open"
 
 
 def test_on_no_network_the_screen_is_given_no_address(screen, monkeypatch):
     monkeypatch.setattr(screen.upload, "own_address", lambda: "")
     screen.bus.emit("files.look")
-    assert answered(screen) == {"link": "", "password": PASSWORD, "documents": []}
+    assert answered(screen) == {"link": "", "password": PASSWORD, "documents": [],
+                                "qr": [], "code": "", "let_in": "", "paired": 0}
 
 
 def test_whoever_asks_for_the_files_is_not_kept_waiting_and_asking_meanwhile_adds_nothing(screen, monkeypatch):
@@ -922,4 +965,282 @@ def test_the_password_is_not_in_the_log_when_the_screen_is_told(screen, monkeypa
 
 def test_the_app_starts_the_page_with_the_screen_told(upload):
     source = (REPO / "aura" / "device" / "upload.py").read_text()
-    assert "    tell_the_screen(listing, password)\n" in source.split("def start(")[1]
+    assert "    tell_the_screen(listing, password, pairing)\n" in source.split("def start(")[1]
+
+
+# --- being let in at the screen ------------------------------------------------------
+#
+# The key and the code come from the server's pairing (aura/device/pairing.py,
+# which test_pairing.py tests by itself); here it is what a browser is given
+# for them over HTTPS, and what its cookie then opens.
+
+def cookie_of(headers) -> str:
+    """The token in an answer's Set-Cookie, with what the browser is told about it checked."""
+    name_and_token, *rules = headers["Set-Cookie"].split("; ")
+    assert rules == ["Max-Age=2592000", "Path=/", "Secure", "HttpOnly", "SameSite=Strict"], "30 days, and this page's alone"
+    assert name_and_token.startswith("aura=")
+    return name_and_token.removeprefix("aura=")
+
+
+def with_cookie(server, method, path, token, body=None, origin="here", headers=None):
+    """A request as a browser that was let in sends it: with its cookie, and saying which page sent it."""
+    headers = {"Cookie": f"theme=dark; aura={token}", **(headers or {})}
+    if origin == "here":
+        origin = f"https://127.0.0.1:{server.server_address[1]}"
+    if origin:
+        headers["Origin"] = origin
+    return request(server, method, path, body=body, password=None, headers=headers)
+
+
+def let_in_by_key(server) -> str:
+    server.pairing.open()
+    status, headers, _body = request(server, "GET", "/p/" + server.pairing.shown()["key"], password=None)
+    assert status == 200
+    return cookie_of(headers)
+
+
+def test_the_address_in_the_qr_code_lets_the_first_browser_in_and_the_next_not(server, data):
+    server.pairing.open()
+    key = server.pairing.shown()["key"]
+    status, headers, body = request(server, "GET", "/p/" + key, password=None)
+    assert status == 200
+    token = cookie_of(headers)
+    assert b"location.replace('/')" in body, "it goes on to the page, and the key is not kept in the browser's history"
+    assert headers["Cache-Control"] == "no-store" and headers["Referrer-Policy"] == "no-referrer"
+    assert key.encode() not in body and token.encode() not in body
+
+    status, headers, body = request(server, "GET", "/p/" + key, password=None)
+    assert status == 403 and "Set-Cookie" not in headers
+    assert b"That QR code has been used" in body and b"Drop files" not in body
+
+    status, headers, body = with_cookie(server, "GET", "/", token, origin=None)
+    assert status == 200 and b"Drop files for Aura" in body
+    assert cookie_of(headers) == token, "given anew with the page, so the browser keeps it 30 days from now"
+    assert with_cookie(server, "GET", "/documents", token, origin=None)[0] == 200
+    assert with_cookie(server, "POST", "/upload?name=notes.txt", token, body=b"hello")[0] == 200
+    assert (data / "input" / "notes.txt").read_bytes() == b"hello"
+
+
+@pytest.mark.parametrize("opened", [True, False])
+def test_a_wrong_key_lets_nobody_in(server, opened):
+    if opened:
+        server.pairing.open()
+    for given in ("", "AAAAAAAAAAAAAAAAAAAAAA", "../", "%00"):
+        status, headers, body = request(server, "GET", "/p/" + given, password=None)
+        assert status == 403 and "Set-Cookie" not in headers and b"Drop files" not in body
+
+
+def test_the_page_that_asks_for_the_code_needs_nothing_and_gives_nothing_away(server):
+    server.pairing.open()
+    shown = server.pairing.shown()
+    status, headers, body = request(server, "GET", "/pair", password=None)
+    assert status == 200 and headers["Content-Type"].startswith("text/html")
+    assert b'<form method="post" action="/pair">' in body and b'name="code"' in body
+    assert b"<script" not in body, "a form: it works without the page's script"
+    assert shown["code"].encode() not in body and shown["key"].encode() not in body and PASSWORD.encode() not in body
+    assert b"__" not in body
+
+
+@pytest.mark.parametrize("typed", ["{code}", "{a} {b}", " {a}-{b} "])
+def test_the_code_lets_a_computer_in_once(server, typed):
+    server.pairing.open()
+    code = server.pairing.shown()["code"]
+    form = "code=" + typed.format(code=code, a=code[:3], b=code[3:]).replace(" ", "+")       # "418 205", as the screen shows it
+    status, headers, body = request(server, "POST", "/pair", body=form.encode(), password=None)
+    assert status == 200 and b"location.replace('/')" in body
+    token = cookie_of(headers)
+    assert with_cookie(server, "GET", "/", token, origin=None)[0] == 200
+    status, headers, body = request(server, "POST", "/pair", body=form.encode(), password=None)
+    assert status == 403 and "Set-Cookie" not in headers and b"There is no code just now" in body
+
+
+@pytest.mark.parametrize("form", [b"", b"code=", b"code=12345", b"code=abcdef", b"cod=418205", b"\xff\xfe", b"code=" + b"1" * 300])
+def test_what_is_not_the_code_lets_nobody_in(server, form, capsys):
+    server.pairing.open()
+    status, headers, body = request(server, "POST", "/pair", body=form, password=None)
+    assert status == 403 and "Set-Cookie" not in headers
+    assert b"That is not the code on Aura&#x27;s screen." in body
+    assert capsys.readouterr().out == "[upload] wrong code from 127.0.0.1\n", "who, and not what was typed"
+
+
+def test_a_wrong_code_is_answered_slowly(server, upload, monkeypatch):
+    monkeypatch.setattr(upload, "FAILED_LOGIN_DELAY_S", 0.4)
+    server.pairing.open()
+    started = time.monotonic()
+    assert request(server, "POST", "/pair", body=b"code=", password=None)[0] == 403
+    assert time.monotonic() - started >= 0.4
+
+
+def test_after_five_wrong_codes_not_even_the_new_one_is_taken_at_once(server):
+    server.pairing.open()
+    for _ in range(5):
+        assert request(server, "POST", "/pair", body=b"code=", password=None)[0] == 403
+    status, headers, body = request(server, "POST", "/pair", body=b"code=" + server.pairing.shown()["code"].encode(),
+                                    password=None)
+    assert status == 429 and "Set-Cookie" not in headers and b"Too many wrong codes" in body
+
+
+@pytest.mark.parametrize("cookie", ["aura=", "aura=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "other=1", "aura", ";;=;"])
+def test_a_cookie_that_was_not_given_out_here_opens_nothing(server, cookie, tmp_path):
+    status, headers, _body = request(server, "GET", "/", password=None, headers={"Cookie": cookie})
+    assert (status, headers["Location"]) == (303, "/pair")
+    assert request(server, "GET", "/documents", password=None, headers={"Cookie": cookie})[0] == 401
+    assert request(server, "POST", "/upload?name=notes.txt", body=b"hello", password=None,
+                   headers={"Cookie": cookie, "Origin": f"https://127.0.0.1:{server.server_address[1]}"})[0] == 401
+    assert files_under(tmp_path) == []
+
+
+def test_a_browser_that_was_forgotten_is_sent_to_the_page_that_asks_for_the_code(server):
+    token = let_in_by_key(server)
+    assert server.pairing.forget_all() == 1
+    status, headers, _body = with_cookie(server, "GET", "/", token, origin=None)
+    assert (status, headers["Location"]) == (303, "/pair")
+    assert with_cookie(server, "POST", "/upload?name=notes.txt", token, body=b"hello")[0] == 401
+
+
+@pytest.mark.parametrize("origin", [None, "https://evil.example", "null", "http://127.0.0.1:{port}", "https://127.0.0.1",
+                                    "https://127.0.0.1:{port}.evil.example"])
+def test_with_a_cookie_a_request_that_changes_something_must_come_from_the_page_itself(server, data, origin):
+    """Another site's page, open in a browser that was let in, can have that
+    browser send this device a request, cookie and all. The browser says
+    which page it was."""
+    token = let_in_by_key(server)
+    origin = origin and origin.format(port=server.server_address[1])
+    status, _headers, body = with_cookie(server, "POST", "/upload?name=notes.txt", token, body=b"hello", origin=origin)
+    assert (status, json.loads(body)) == (403, {"error": "not sent from this page"})
+    status, _headers, body = with_cookie(server, "POST", "/user", token, body=b'{"name": "Mallory"}', origin=origin)
+    assert status == 403
+    assert files_under(data / "input") == [] and server.settings.active_user_name is None
+
+
+def test_the_page_itself_is_taken_whatever_the_case_of_its_name(server, data):
+    token = let_in_by_key(server)
+    port = server.server_address[1]
+    status, _headers, _body = with_cookie(server, "POST", "/upload?name=notes.txt", token, body=b"hello",
+                                          origin=f"https://AURA-k7m2.local:{port}", headers={"Host": f"aura-K7M2.local:{port}"})
+    assert status == 200 and files_under(data / "input") == ["notes.txt"]
+
+
+def test_with_the_password_a_request_from_another_sites_page_is_refused_too(server, data):
+    """A browser that was given the password at /login sends it with every request, as it does a cookie."""
+    status, _headers, _body = request(server, "POST", "/upload?name=notes.txt", body=b"hello",
+                                      headers={"Origin": "https://evil.example"})
+    assert status == 403 and files_under(data / "input") == []
+    assert request(server, "POST", "/upload?name=notes.txt", body=b"hello")[0] == 200, "a script says nothing, and has the password"
+
+
+def test_a_key_asked_for_without_tls_is_dead(server):
+    """It crossed the network for anybody to read."""
+    server.pairing.open()
+    key = server.pairing.shown()["key"]
+    port = server.server_address[1]
+    answer = unencrypted_request(server, f"GET /p/{key} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+    assert answer.startswith(b"HTTP/1.1 301 ") and b"Set-Cookie" not in answer
+    assert server.pairing.shown()["key"] == ""
+    assert request(server, "GET", "/p/" + key, password=None)[0] == 403
+    assert server.pairing.shown()["code"], "the code was not said, and is still good"
+
+
+def test_what_was_let_in_is_kept_in_a_file_of_the_accounts_own_without_its_token(server, data):
+    token = let_in_by_key(server)
+    kept = data / "upload_sessions.json"
+    assert files_under(data) == ["upload_sessions.json"]
+    assert stat.S_IMODE(kept.stat().st_mode) == 0o600
+    assert token not in kept.read_text()
+
+
+def test_the_log_says_what_was_let_in_and_never_what_with(server, capfd):
+    server.pairing.open()
+    shown = server.pairing.shown()
+    port = server.server_address[1]
+    by_key = cookie_of(request(server, "GET", "/p/" + shown["key"], password=None)[1])
+    request(server, "POST", "/pair", body=b"code=000000" if shown["code"] != "000000" else b"code=111111", password=None)
+    by_code = cookie_of(request(server, "POST", "/pair", body=b"code=" + shown["code"].encode(), password=None)[1])
+    with_cookie(server, "GET", "/", by_key, origin=None)
+    with_cookie(server, "POST", "/upload?name=notes.txt", by_code, body=b"hello", origin="https://evil.example")
+    request(server, "GET", "/p/" + shown["key"], password=None)
+    unencrypted_request(server, f"GET /p/{shown['key']} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+    log = capfd.readouterr()
+    assert log.out == ("[upload] 127.0.0.1 was let in by the QR code on the screen\n"
+                       "[upload] wrong code from 127.0.0.1\n"
+                       "[upload] 127.0.0.1 was let in by the code on the screen\n"
+                       "[upload] 127.0.0.1 asked without https and was sent on to it\n")
+    for secret in (shown["key"], shown["code"], by_key, by_code, PASSWORD):
+        assert secret not in log.out + log.err
+
+
+def test_the_password_and_what_was_let_in_can_never_be_committed():
+    if not (REPO / ".git").exists():
+        pytest.skip("not a git checkout")
+    assert subprocess.run(["git", "check-ignore", "-q", "data/upload_sessions.json"], cwd=REPO).returncode == 0
+
+
+# --- what the screen's files page is told to let a browser in with ------------------------
+
+def test_while_the_files_page_is_open_the_screen_is_told_a_qr_code_and_six_digits(screen, monkeypatch):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
+    screen.bus.emit("files.opened")
+    told = answered(screen)
+    key = screen.pairing.shown()["key"]
+    from device import qr
+    assert told["qr"] == qr.modules("https://192.168.1.20:8080/p/" + key), "the address a phone's camera opens"
+    assert told["code"] == screen.pairing.shown()["code"] and len(told["code"]) == 6
+    assert (told["let_in"], told["paired"]) == ("", 0)
+
+    screen.bus.emit("files.closed")
+    screen.bus.emit("files.look")
+    told = answered(screen, times=2)
+    assert (told["qr"], told["code"]) == ([], ""), "closed, there is nothing to be let in with"
+    assert screen.pairing.take_key(key) == ""
+
+
+def test_the_screen_is_told_when_a_phone_was_let_in_and_its_qr_code_is_gone(screen, monkeypatch):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
+    screen.bus.emit("files.opened")
+    answered(screen)
+    assert screen.pairing.take_key(screen.pairing.shown()["key"])
+    screen.bus.emit("files.look")
+    told = answered(screen, times=2)
+    assert (told["qr"], told["let_in"], told["paired"]) == ([], "phone", 1)
+    assert told["code"], "a computer can still be let in"
+
+
+def test_on_no_network_there_is_no_qr_code(screen, monkeypatch):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "")
+    screen.bus.emit("files.opened")
+    assert answered(screen)["qr"] == []
+
+
+def test_forgetting_at_the_screen_takes_every_phone_and_computer_away(screen, monkeypatch, capsys):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
+    screen.pairing.open()
+    token = screen.pairing.take_key(screen.pairing.shown()["key"])
+    screen.bus.emit("files.forget")
+    assert answered(screen)["paired"] == 0, "and the screen is told at once"
+    assert not screen.pairing.knows(token)
+    assert "[upload] Every phone and computer was forgotten at the screen (1)\n" in capsys.readouterr().out
+
+
+def test_neither_the_key_nor_the_code_is_in_the_log_when_the_screen_is_told(screen, monkeypatch, capsys):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
+    screen.bus.on("files.listed", lambda **about: 1 / 0)       # a listener that fails: the bus prints the error
+    screen.bus.emit("files.opened")
+    answered(screen)
+    time.sleep(0.1)
+    shown = screen.pairing.shown()
+    log = capsys.readouterr().out
+    assert shown["key"] and shown["key"] not in log and shown["code"] not in log
+
+
+def test_the_qr_code_of_an_address_is_33_modules_a_side_with_its_three_corner_marks(upload):
+    """Not read back here (nothing on this machine reads one): its size, which
+    the screen is laid out for, and the marks a camera finds it by."""
+    from device import qr
+    rows = qr.modules("https://192.168.100.200:8080/p/" + "A" * 22)       # the longest address there is
+    assert len(rows) == 33 and all(len(row) == 33 and set(row) <= {"0", "1"} for row in rows)
+    mark = ["1111111", "1000001", "1011101", "1011101", "1011101", "1000001", "1111111"]
+    assert [row[:7] for row in rows[:7]] == mark
+    assert [row[-7:] for row in rows[:7]] == mark
+    assert [row[:7] for row in rows[-7:]] == mark
+    assert [row[-7:] for row in rows[-7:]] != mark
+    assert qr.modules("https://192.168.100.200:8080/p/" + "B" * 22) != rows

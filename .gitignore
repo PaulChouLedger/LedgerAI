@@ -54,6 +54,9 @@ data/upload_password.txt
 # Each device's certificate and private key for the upload page.
 data/upload_cert.pem
 data/upload_key.pem
+# The phones and computers each device has let in to the upload page (aura/device/pairing.py).
+data/upload_sessions.json
+data/upload_sessions.json.new
 
 # The user's documents and the index made of them: on the board only, never in git.
 data/input/
