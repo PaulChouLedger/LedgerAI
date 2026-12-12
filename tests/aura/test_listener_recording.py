@@ -596,6 +596,48 @@ def test_whisper_gets_a_voice_at_one_level_however_loud_it_was(listener_module, 
     assert abs(np.abs(whisper.given[-1]).max() / np.abs(faint).max() - 15.0) < 0.01
 
 
+def test_whisper_gets_a_loud_voice_whole_not_cut_off_at_full_scale(listener_module, monkeypatch, capsys):
+    """The app's gain takes a loud voice beyond full scale. Cut off there it is a square wave, and
+    Whisper hears other words in it; it is brought to one level for Whisper anyway."""
+    module = listener_module
+    whisper = Whisper()
+    monkeypatch.setattr(module, "whisper_engine", whisper)
+    as_the_microphone_gave_it = (voice_like(0.9) * 32767).astype(np.int16)
+    frames = np.stack([as_the_microphone_gave_it, as_the_microphone_gave_it], axis=1)
+    assert np.abs(module._voice(frames)).max() == 1.0, "the wake word and the speech detector hear it cut off, as before"
+    assert np.abs(module._loud(frames)).max() == pytest.approx(0.9 * module.MIC_GAIN, rel=0.01)
+
+    module.transcribe(module._loud(frames))
+    module.transcribe(voice_like(0.2))
+    loud, quiet = whisper.given
+    assert np.allclose(loud, quiet, atol=0.002), "the same voice, loud or not, is the same sound for Whisper"
+    module.transcribe(module._voice(frames))
+    assert not np.allclose(whisper.given[-1], quiet, atol=0.02), "cut off, it is another sound"
+
+    said = capsys.readouterr().out
+    assert said.count("beyond full scale; Whisper is given it whole") == 1, "said for the loud one only"
+    assert "the microphone's own loudest sample was 0.90 of 1" in said
+
+
+def test_the_listener_gives_whisper_the_recording_whole_and_the_household_the_one_cut_off(listener_module, monkeypatch):
+    module = listener_module
+    given, captured = [], []
+    monkeypatch.setattr(module, "transcribe", lambda audio, sr=16000: (given.append(audio), ("Yes.", -0.4, 0.02))[1])
+    monkeypatch.setattr(module, "state", types.SimpleNamespace(playing=False))
+    module.bus.on("audio.captured", keep := lambda audio, **_: captured.append(audio))
+    try:
+        listener = module.Listener()
+        frames = [np.full((FRAME, 2), 20000, np.int16)] * 10
+        assert listener._transcript(frames, 0.3) == "Yes."
+        begun = listener._begin_whisper(frames, 0.3)
+        assert begun.result() == ("Yes.", -0.4, 0.02)
+    finally:
+        module.bus.off("audio.captured", keep)
+        listener._whisper.shutdown(wait=True)
+    assert [float(audio.max()) for audio in given] == pytest.approx([20000 / 32768 * module.MIC_GAIN] * 2)
+    assert float(captured[0].max()) == 1.0
+
+
 def test_a_recording_that_does_not_sound_like_a_voice_is_not_given_to_whisper(listener_module, monkeypatch, capsys):
     whisper = Whisper()
     monkeypatch.setattr(listener_module, "whisper_engine", whisper)

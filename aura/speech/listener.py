@@ -90,6 +90,10 @@ PRE_ROLL_FRAMES     = 15                            # ~0.5 s
 # "Stop." lasts 0.2 s by that count.
 MIN_SPEECH_S        = 0.1
 MIN_RMS_TO_RECORD   = 0.001                         # very low for cross-device audio
+# The log says so when the app's gain took this share of a recording, or
+# more, beyond full scale: the microphone is then handing over more than the
+# gain was set for (its own gain control, boot/tune_xvf3800.py).
+BEYOND_FULL_SCALE_LOGGED = 0.05
 
 # Logged when the card threw away audio the app had not read yet (see
 # BUFFER_S in alsa_mic.py). The listener's thread waits for Whisper once the
@@ -291,9 +295,16 @@ def _channel(frames: np.ndarray) -> np.ndarray:
     return frames[:, MIC_CHANNEL].astype(np.float32) / 32768.0
 
 
+def _loud(frames: np.ndarray) -> np.ndarray:
+    """The speech channel with the app's gain, which takes a loud voice
+    beyond full scale: what Whisper is given a recording as (`transcribe`
+    brings it to one level, so nothing of it need be cut off)."""
+    return _channel(frames) * MIC_GAIN
+
+
 def _voice(frames: np.ndarray) -> np.ndarray:
-    """The speech channel with the app's gain: what the wake word, the speech detector and Whisper hear."""
-    return np.clip(_channel(frames) * MIC_GAIN, -1.0, 1.0)
+    """The speech channel with the app's gain, cut off at full scale: what the wake word and the speech detector hear."""
+    return np.clip(_loud(frames), -1.0, 1.0)
 
 
 def _rms(samples: np.ndarray) -> float:
@@ -302,12 +313,24 @@ def _rms(samples: np.ndarray) -> float:
 
 def transcribe(audio: np.ndarray, sr: int = SAMPLE_RATE) -> tuple[str, float, float]:
     """What Whisper makes of a recording: (text, avg_log_prob, no_speech_prob).
-    A recording that does not sound like speech is not given to Whisper."""
-    ok, reason = is_likely_speech(calculate_audio_features(audio, sr), len(audio) / sr)
+    A recording that does not sound like speech is not given to Whisper.
+
+    `audio` is the recording with the app's gain and may go beyond full scale
+    (`_loud`). Whether it sounds like speech is judged on it cut off there, as
+    the thresholds were set; Whisper is given it whole. Cut off, a loud voice
+    is a square wave: on the Mac, with six samples in ten at full scale,
+    Whisper wrote "power insurance" for "car insurance", which is what the
+    Orin NX heard in recordings that began at 0.6 to 0.9 of full scale (RMS)."""
+    ok, reason = is_likely_speech(calculate_audio_features(np.clip(audio, -1.0, 1.0), sr), len(audio) / sr)
     if not ok:
         print(f"[listener] Rejected: {reason}")
         _diag_rejected("(audio)", reason)
         return "", -1.0, 1.0
+
+    beyond = float(np.mean(np.abs(audio) > 1.0))
+    if beyond >= BEYOND_FULL_SCALE_LOGGED:
+        print(f"[listener] The app's gain took {beyond:.0%} of the recording beyond full scale; Whisper is given it "
+              f"whole (the microphone's own loudest sample was {float(np.abs(audio).max()) / MIC_GAIN:.2f} of 1)")
 
     # Whisper gets the speech band at one level, however near the speaker was.
     filtered = sosfilt(_BANDPASS_SOS, audio).astype(np.float32)
@@ -727,7 +750,7 @@ class Listener:
         over)."""
         if self._not_for_whisper(frames, spoke_s):
             return False
-        return self._whisper.submit(transcribe, _voice(np.concatenate(frames)))
+        return self._whisper.submit(transcribe, _loud(np.concatenate(frames)))
 
     def _transcript(self, frames: list, spoke_s: float, begun: Optional[concurrent.futures.Future] = None) -> Optional[str]:
         """What was said in a recording, if it is to be answered. If not, the
@@ -743,10 +766,11 @@ class Listener:
             return None
 
         bus.emit("listener.state", state="transcribing")
-        audio = _voice(np.concatenate(frames))
+        recording = np.concatenate(frames)
         # Whisper has the recording already, as far as the silence that ended
         # it, or is given it now; this thread waits for the transcript.
-        text, avg_log_prob, no_speech_prob = begun.result() if begun else transcribe(audio)
+        text, avg_log_prob, no_speech_prob = begun.result() if begun else transcribe(_loud(recording))
+        audio = _voice(recording)
         if not text:
             return None
         why_not = why_not_answered(text, avg_log_prob, no_speech_prob)
