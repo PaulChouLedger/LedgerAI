@@ -107,8 +107,9 @@ def test_the_first_boot_of_a_pack_is_marked_and_a_finished_start_clears_it(tmp_p
     script = REPO / "boot" / "rollback_update.sh"
     subprocess.run(["bash", str(script), str(root)], check=True)
     assert (root / ".update_tried").is_file() and (root / ".update_pending").is_file()
-    mark_booted(root)
+    assert mark_booted(root) is True, "this was the first start from a new pack"
     assert not (root / ".update_pending").exists() and not (root / ".update_tried").exists()
+    assert mark_booted(root) is False, "and the next start is a start like any other"
 
 
 def test_a_newer_pack_is_offered_and_one_that_does_not_match_is_not_put_in_place(tmp_path):

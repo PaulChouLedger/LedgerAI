@@ -15,7 +15,7 @@ sys.path.insert(0, str(REPO / "aura"))
 from typing import Optional                       # noqa: E402
 
 from core.bus import bus                          # noqa: E402
-from device.report import (CHAT_ID, Reporter,     # noqa: E402
+from device.report import (CHAT_ID, INSTALLED, Reporter,     # noqa: E402
                            token_in, without_what_was_said)
 
 
@@ -112,3 +112,52 @@ def test_a_report_that_cannot_be_sent_is_kept_and_sent_later(tmp_path, monkeypat
     assert heard == ["saved"] and len(list(tmp_path.glob("*.json"))) == 1
     made._flush()
     assert list(tmp_path.glob("*.json")) == [] and calls["n"] == 2
+
+
+def _posts(sent):
+    def post(url, fields, filename="", file_bytes=b""):
+        sent.append((url.rsplit("/", 1)[1], fields.get("text", "")))
+        return {"ok": True}
+    return post
+
+
+def test_a_start_says_nothing_to_the_chat(tmp_path):
+    """Every start, and so every deploy, posted "Aura is up." to the group."""
+    sent = []
+    made = Reporter(token="123:abc", queue=tmp_path, post=_posts(sent))
+    made._start()
+    made.close()
+    assert sent == []
+
+
+def test_the_first_start_from_a_new_pack_is_said_once_without_a_word_about_a_log(tmp_path, monkeypatch):
+    monkeypatch.setattr("device.report._stamp", lambda: "commit: 4f2a9c1\nbranch: HEAD\n")
+    monkeypatch.setattr("device.report.socket.gethostname", lambda: "puck-7")
+    sent = []
+    made = Reporter(token="123:abc", queue=tmp_path, post=_posts(sent))
+    made._start(installed=True)
+    made._start()
+    made.close()
+    assert sent == [("sendMessage", f"From puck-7\ncommit: 4f2a9c1\n\n{INSTALLED}")]
+    assert list(tmp_path.glob("*.json")) == []
+
+
+def test_a_pack_installed_without_a_network_is_said_when_there_is_one(tmp_path):
+    def offline(url, fields, filename="", file_bytes=b""):
+        raise OSError("offline")
+    made = Reporter(token="123:abc", queue=tmp_path, post=offline)
+    made._start(installed=True)
+    assert len(list(tmp_path.glob("*.json"))) == 1
+    sent = []
+    made._post = _posts(sent)
+    made._start()
+    made.close()
+    assert [text.splitlines()[0] for _, text in sent] == ["From " + __import__("socket").gethostname()]
+    assert INSTALLED in sent[0][1] and "log" not in sent[0][1]
+    assert list(tmp_path.glob("*.json")) == []
+
+
+def test_the_app_tells_the_reporter_whether_this_start_is_from_a_new_pack():
+    wired = (REPO / "aura" / "aura.py").read_text()
+    assert "installed = mark_booted(config.WORKSPACE_ROOT)" in wired
+    assert "Reporter().start(installed=installed)" in wired

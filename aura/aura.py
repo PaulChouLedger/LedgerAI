@@ -86,8 +86,8 @@ def main() -> int:
         Volume()        # the loudspeaker at the level the settings keep
         from device.report import Reporter
         from device.update import Updater, mark_booted
-        mark_booted(config.WORKSPACE_ROOT)   # this start finished: the pack stays
-        Reporter().start()     # a spoken report, sent on the bot the puck already has
+        installed = mark_booted(config.WORKSPACE_ROOT)   # this start finished: the pack stays
+        Reporter().start(installed=installed)   # reports, sent on the bot the puck already has; and that a pack was installed
         Updater().start()      # a pack, if a newer one is published
 
         # Wire: transcript → voice command or LLM → speaker

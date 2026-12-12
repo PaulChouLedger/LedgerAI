@@ -11,9 +11,14 @@ the bot on the RTX keeps that token.
              "report.saved"                  it could not be sent; it is on disk,
                                              and the next one that can be sent takes it
 
-A report that cannot be sent is kept in data/reports/ until one can. What
-was said in the house (the lines the diagnostic log marks HEARD and SAID,
-and the transcripts the listener prints) is not in the log that is sent.
+Besides reports the chat gets one other thing: a line when the device
+has put a new pack in place and started from it (device/update.py). A
+start is not said, and neither is a deploy from a developer's machine.
+
+A report that cannot be sent is kept in data/reports/ until one can, and
+so is that line. What was said in the house (the lines the diagnostic log
+marks HEARD and SAID, and the transcripts the listener prints) is not in
+the log that is sent.
 The token is never printed.
 """
 
@@ -81,13 +86,20 @@ def recent_log() -> str:
     return without_what_was_said(out.stdout)
 
 
-def _message(hostname: str, text: str, stamp: str, attached: bool, handle: str = "") -> str:
-    lines = [f"Report from {hostname}"]
+INSTALLED = "A new pack was installed, and the device has started from it."
+
+
+def _message(hostname: str, text: str, stamp: str, attached: bool, handle: str = "", report: bool = True) -> str:
+    """What the chat is sent. A report says whether its log came with it; a
+    line of the device's own (`report` False) has no log to speak of."""
+    lines = [f"Report from {hostname}" if report else f"From {hostname}"]
     if stamp:
         lines.append(stamp.splitlines()[0][:200])
     if handle:
         lines.append(handle if handle.startswith("@") else f"@{handle}")
-    lines += ["", text.strip()[:3500], "", "The recent log is attached." if attached else "The recent log could not be read."]
+    lines += ["", text.strip()[:3500]]
+    if report:
+        lines += ["", "The recent log is attached." if attached else "The recent log could not be read."]
     return "\n".join(lines)[:4096]
 
 
@@ -110,11 +122,11 @@ def _post(url: str, fields: dict, filename: str = "", file_bytes: bytes = b"") -
 
 
 def deliver(text: str, log: str, token: str, chat_id: str = CHAT_ID, post=_post,
-            hostname: str = "", stamp: str = "", handle: str = "") -> bool:
+            hostname: str = "", stamp: str = "", handle: str = "", report: bool = True) -> bool:
     """Send `text` to `chat_id`, and `log` after it as a file. False when
     the message does not go: the caller keeps the report and tries again."""
     host = hostname or socket.gethostname()
-    note = _message(host, text, stamp, bool(log.strip()), handle)
+    note = _message(host, text, stamp, bool(log.strip()), handle, report)
     api = f"https://api.telegram.org/bot{token}"
     try:
         sent = post(f"{api}/sendMessage", {"chat_id": chat_id, "text": note})
@@ -150,20 +162,18 @@ class Reporter:
     def chat(self) -> str:
         return self._chat_id or CHAT_ID
 
-    def start(self) -> None:
-        """Send what was kept, and say the device is up when the token is there."""
-        threading.Thread(target=self._start, daemon=True, name="report").start()
+    def start(self, installed: bool = False) -> None:
+        """Send what was kept. With `installed`, this start is the first
+        from a new pack, and the chat is told so; no other start is said."""
+        threading.Thread(target=self._start, args=(installed,), daemon=True, name="report").start()
 
-    def _start(self) -> None:
+    def _start(self, installed: bool = False) -> None:
+        if installed:
+            self._keep(INSTALLED, "", _stamp(), "", report=False)      # sent with what was kept, or at a later start
         if not self.token():
             print("[report] No telegram token in .env — reports will be kept until there is one")
             return
         self._flush()
-        self._announce()
-
-    def _announce(self) -> None:
-        if not deliver("Aura is up.", "", self.token(), chat_id=self.chat(), post=self._post, stamp=_stamp()):
-            print("[report] Could not send the startup note")
 
     def _on_send(self, text: str = "", handle: str = "", **_kw) -> None:
         words = (text or "").strip()
@@ -184,10 +194,10 @@ class Reporter:
         print("[report] Kept — it will be sent when it can be")
         bus.emit("report.saved")
 
-    def _keep(self, words: str, log: str, stamp: str, handle: str) -> None:
+    def _keep(self, words: str, log: str, stamp: str, handle: str, report: bool = True) -> None:
         self._queue.mkdir(parents=True, exist_ok=True)
         path = self._queue / f"{time.time():.0f}-{uuid.uuid4().hex[:8]}.json"
-        path.write_text(json.dumps({"text": words, "log": log, "stamp": stamp, "handle": handle}))
+        path.write_text(json.dumps({"text": words, "log": log, "stamp": stamp, "handle": handle, "report": report}))
 
     def _flush(self) -> None:
         """Send what was kept, oldest first. One that fails stays, and so does everything after it."""
@@ -201,7 +211,7 @@ class Reporter:
                     continue
                 if not deliver(kept.get("text", ""), kept.get("log", ""), self.token(),
                                chat_id=self.chat(), post=self._post, stamp=kept.get("stamp", ""),
-                               handle=kept.get("handle", "")):
+                               handle=kept.get("handle", ""), report=kept.get("report", True)):
                     return
                 path.unlink(missing_ok=True)
                 print("[report] Sent one that had been kept")

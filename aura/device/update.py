@@ -119,13 +119,16 @@ def install(pack: Path, root: Path, checksum: str, commit: str = "") -> None:
         raise
 
 
-def mark_booted(root: Path) -> None:
-    """The tree finished starting. The boot will not put the previous one back."""
+def mark_booted(root: Path) -> bool:
+    """The tree finished starting. The boot will not put the previous one
+    back. True when this was the first start from a new pack."""
+    was_new = (root / PENDING).exists()
     for name in (PENDING, TRIED):
         try:
             (root / name).unlink()
         except OSError:
             pass
+    return was_new
 
 
 class Updater:
