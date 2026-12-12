@@ -351,6 +351,34 @@ def test_the_embedding_model_is_loaded_from_the_board_and_never_fetched(monkeypa
     assert vectors.dtype == np.float32 and vectors.shape == (2, 2)
 
 
+@pytest.mark.parametrize("gone_at_look", [1, 2])
+def test_a_file_that_goes_while_the_folder_is_listed_is_left_out(data, monkeypatch, gone_at_look):
+    """A document can be removed at any moment. Asked whether it was a file and then how large, one
+    that went between the two ended the ingest's process (1,070 of 40,174 looks, with a file made and
+    deleted as fast as a Mac can)."""
+    (data / "input" / "kept.txt").write_text("The plumber is Dev Okafor.")
+    (data / "input" / "going.txt").write_text("Old notes.")
+    (data / "input" / "a folder").mkdir()
+    looks, stat = [], Path.stat
+
+    def stat_of(path, *args, **kwargs):
+        if path.name == "going.txt":
+            looks.append(path)
+            if len(looks) >= gone_at_look:
+                raise FileNotFoundError(2, "No such file or directory", str(path))
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat_of)
+    found = index_module.input_files(data)
+    assert looks, "the file was looked at"
+    assert "kept.txt" in found and "a folder" not in found
+    assert "going.txt" not in found or gone_at_look > len(looks), "listed only if it was there at every look"
+    kept = found["kept.txt"]
+    monkeypatch.undo()
+    about = (data / "input" / "kept.txt").stat()
+    assert kept == {"size": about.st_size, "mtime_ns": about.st_mtime_ns}
+
+
 def test_the_listing_says_what_became_of_each_file(data, embedder):
     ingest = Ingest(data)
     assert listing(data) == []

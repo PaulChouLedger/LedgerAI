@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
@@ -54,10 +55,19 @@ def input_files(data_dir: Path) -> dict:
     """The user's files as they are now: name -> {"size", "mtime_ns"}."""
     found = {}
     for entry in input_dir(data_dir).iterdir():
-        if entry.name.startswith(".") or not entry.is_file():
+        if entry.name.startswith("."):
             continue
-        about = entry.stat()
-        found[entry.name] = {"size": about.st_size, "mtime_ns": about.st_mtime_ns}
+        # One look at each: a document can be removed (the upload page, the
+        # screen's files page) between the folder being listed and the file
+        # being looked at, or between two looks at it. Asked whether it was a
+        # file and then how large, a file that went in between ended the
+        # ingest's process.
+        try:
+            about = entry.stat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(about.st_mode):
+            found[entry.name] = {"size": about.st_size, "mtime_ns": about.st_mtime_ns}
     return found
 
 
