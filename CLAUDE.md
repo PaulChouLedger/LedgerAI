@@ -47,17 +47,17 @@ sh scratch/reports/watch.sh --who                              # which loops are
 
 | Chat | NAME | SECONDS | What it looks at |
 |---|---|---|---|
-| The lead | `lead` | 300 (5 minutes) | `'scratch/reports/builds/*' 'scratch/reports/tested/*' 'scratch/reports/*.md'` |
+| The lead | `lead` | 900 (15 minutes; five until 12 December, 06:56, when the user put it here) | `'scratch/reports/builds/*' 'scratch/reports/tested/*' 'scratch/reports/*.md'` |
 | The builder | `builder` | 3600 (60 minutes) | `'scratch/reports/*.md'` (its intake) |
 | Aura UI | `ui` | 1800 (30 minutes) | `'scratch/reports/for_ui/*'` |
 | Aura Latency/quality | `latency_quality` | 1800 (30 minutes) | `'scratch/reports/for_latency_quality/*'` |
 | Aura connectivity | `connectivity` | 1800 (30 minutes) | `'scratch/reports/for_connectivity/*'` |
 | Aura sound | `sound` | 1800 (30 minutes) | `'scratch/reports/for_sound/*'` |
-| Aura testing | `testing` | 1800 (30 minutes; the user named no interval for it, and it had no loop: the lead's choice, like the other four with an area) | `'scratch/reports/for_testing/*'` |
+| Aura testing | `testing` | 1800 (30 minutes) | `'scratch/reports/for_testing/*'` |
 
 - It writes a line, which wakes the chat, only when a file there is new or has changed, so a look that finds nothing costs nothing. A chat may add globs of its own (its reports, where the lead's notes go). What is there when it starts counts as known: read your folder yourself when you start it.
 - **At the start of every turn, see that yours is alive** (`--who`), and start it again if it is not: stop any loop of your own making first, so there is one.
-- At each look it notes the time in `scratch/reports/.loops/NAME.beat`. A loop whose note is older than its own interval and ten minutes has stopped (the lead's after fifteen minutes, the builder's after seventy): the lead's loop is woken by any that has and tells the user which chat it is, and the other chats' loops are woken when the lead's has.
+- At each look it notes the time in `scratch/reports/.loops/NAME.beat`. A loop whose note is older than its own interval and ten minutes has stopped (the lead's after twenty-five minutes, an area chat's after forty, the builder's after seventy): the lead's loop is woken by any that has and tells the user which chat it is, and the other chats' loops are woken when the lead's has.
 
 ## What This Project Is
 
