@@ -777,17 +777,50 @@ def test_the_document_search_can_be_loaded_without_the_model(engine_module, llam
 
 # ── One reply to a prompt of the caller's own ────────────────────────────────
 
+def instructions_read_again():
+    """Wait for the thread that reads the instructions again after a direct reply."""
+    for thread in threading.enumerate():
+        if thread.name == "llm-instructions":
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+
+
 def test_a_direct_reply_uses_the_callers_prompt_alone(engine_module):
     engine = engine_with(engine_module, Model([" Welcome ", "back. "], gpu_lock=engine_module.gpu_lock), [passage(PASSAGE)])
     assert engine.chat_direct("Greet the user.", "Maya is home.", max_tokens=30, temperature=0.5) == "Welcome back."
-    [(messages, settings)] = engine._llm.asked
+    instructions_read_again()
+    (messages, settings) = engine._llm.asked[0]
     assert messages == [{"role": "system", "content": "Greet the user."}, {"role": "user", "content": "Maya is home."}]
     assert (settings["max_tokens"], settings["temperature"], settings["stream"]) == (30, 0.5, False)
     assert engine._search.queries == [], "the documents are not searched"
-    assert engine._llm.lock_was_held == [True] and not engine_module.gpu_lock.locked()
+    assert engine._llm.lock_was_held == [True, True] and not engine_module.gpu_lock.locked()
 
 
-def test_a_direct_reply_is_empty_without_the_model_or_when_it_fails(engine_module):
+def test_after_a_direct_reply_the_instructions_are_read_again(engine_module, capsys):
+    """llama.cpp reads a prompt on from where it differs from the last. The boot has the model write its
+    greeting with a prompt of its own, and the first question after every start then read the instructions
+    anew: on the Orin NX with the 4B its first sentence came after 2.1 s where the same question took 1.0 s
+    later, and on the Mac the prompt was read in 1.4 s where it takes 0.1 s. They are read again as the
+    load reads them, where nobody waits for it."""
+    engine = engine_with(engine_module, Model(["Hey there."], gpu_lock=engine_module.gpu_lock))
+    assert engine.chat_direct("Write a greeting.", "One greeting.") == "Hey there."
+    instructions_read_again()
+    [_greeting, (messages, settings)] = engine._llm.asked
+    assert messages[0]["role"] == "system" and messages[0]["content"].startswith(engine_module.INSTRUCTIONS)
+    assert settings == {"max_tokens": 1}
+    assert "[llm_engine] The instructions read again in" in capsys.readouterr().out
+
+    # ... and after several in a row (the boot asks again when a greeting was unusable) they are what was read last
+    for _ in range(3):
+        engine.chat_direct("Write a greeting.", "One greeting.")
+    instructions_read_again()
+    last, settings = engine._llm.asked[-1]
+    assert last[0]["content"].startswith(engine_module.INSTRUCTIONS) and settings == {"max_tokens": 1}
+
+
+def test_a_direct_reply_is_empty_without_the_model_or_when_it_fails(engine_module, capsys):
     assert engine_module.LLMEngine().chat_direct("Greet the user.", "Maya is home.") == ""
     assert engine_with(engine_module, Model(fails=True)).chat_direct("Greet the user.", "Maya is home.") == ""
+    instructions_read_again()
+    assert "[llm_engine] The instructions were not read again: the model broke down" in capsys.readouterr().out
     assert not engine_module.gpu_lock.locked()

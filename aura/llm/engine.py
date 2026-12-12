@@ -302,6 +302,10 @@ class LLMEngine:
         # from the moment the reply was asked for "first_token_s" (the search and the prompt being
         # read), "prompt_tokens", and "tokens" written in "written_s". Empty until a reply has begun.
         self.timing: dict = {}
+        # How many prompts of a caller's own have been read (chat_direct): the instructions are
+        # read again after the last of them.
+        self._direct = 0
+        self._direct_lock = threading.Lock()
 
     @property
     def loaded(self) -> bool:
@@ -393,8 +397,7 @@ class LLMEngine:
             _wait_for_each_batch(self._llm, llama_cpp.llama_synchronize)
             # Read the instructions now, so the first question does not wait
             # for it.
-            with gpu_lock:
-                self._llm.create_chat_completion(messages=_build_messages("", [], "Hello."), max_tokens=1)
+            self._read_the_instructions()
             self._loaded = True
             print(f"[llm_engine] Model loaded in {time.monotonic()-t0:.1f}s")
             return True
@@ -484,8 +487,10 @@ class LLMEngine:
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ]
-        with gpu_lock:
-            try:
+        with self._direct_lock:
+            self._direct += 1
+        try:
+            with gpu_lock:
                 resp = self._llm.create_chat_completion(
                     messages=messages,
                     max_tokens=max_tokens,
@@ -493,13 +498,48 @@ class LLMEngine:
                     top_p=TOP_P,
                     stream=False,
                 )
-            except Exception as e:
-                print(f"[llm_engine] chat_direct error: {e}")
-                return ""
+        except Exception as e:
+            print(f"[llm_engine] chat_direct error: {e}")
+            return ""
+        finally:
+            self._instructions_again()
         try:
             return resp["choices"][0]["message"]["content"].strip()
         except Exception:
             return ""
+
+    def _read_the_instructions(self) -> None:
+        """Have the model read the instructions, which every question's
+        prompt begins with. llama.cpp reads a prompt on from where it differs
+        from the last one, so the next question does not wait for them."""
+        with gpu_lock:
+            self._llm.create_chat_completion(messages=_build_messages("", [], "Hello."), max_tokens=1)
+
+    def _instructions_again(self) -> None:
+        """A prompt of the caller's own has been read (chat_direct), and what
+        llama.cpp kept of the instructions went with it: the question after
+        the greeting the boot has the model write read all of its prompt, and
+        was answered a second later than any other (the 4B; 12 December).
+        They are read again here, on a thread of its own, so the caller has
+        its line at once; a question that comes meanwhile waits for the GPU
+        no longer than it would have read them itself. Not when another such
+        prompt has come since: the one after that reads them."""
+        with self._direct_lock:
+            mine = self._direct
+
+        def read() -> None:
+            began = time.monotonic()
+            try:
+                with self._direct_lock:
+                    if mine != self._direct:
+                        return
+                self._read_the_instructions()
+                print(f"[llm_engine] The instructions read again in {time.monotonic() - began:.2f} s, "
+                      "after a prompt that was not a question's")
+            except Exception as e:
+                print(f"[llm_engine] The instructions were not read again: {e}")
+
+        threading.Thread(target=read, daemon=True, name="llm-instructions").start()
 
 
 # Module-level singleton
