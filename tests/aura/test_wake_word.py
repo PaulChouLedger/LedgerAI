@@ -29,10 +29,10 @@ class StandInSession:
     """Has the interface of the real model: audio in "chunk", the rest is memory.
     Its outputs are deliberately not in the order of its inputs."""
 
-    def __init__(self, path, providers):
+    def __init__(self, path, sess_options, providers):
         if not Path(path).is_file():
             raise RuntimeError(f"NO_SUCHFILE : Load model from {path} failed")
-        self.providers = providers
+        self.options, self.providers = sess_options, providers
         self.frames = []            # every frame of audio it was given
         self.memory_seen = []       # the memory that came with each frame
 
@@ -63,7 +63,8 @@ class StandInSession:
 @pytest.fixture
 def wake_word(monkeypatch, tmp_path):
     """The app's module, loaded with the stand-in for onnxruntime, and a model file that exists."""
-    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(InferenceSession=StandInSession))
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(
+        InferenceSession=StandInSession, SessionOptions=lambda: types.SimpleNamespace(intra_op_num_threads=0)))
     monkeypatch.syspath_prepend(str(REPO / "aura"))
     monkeypatch.delitem(sys.modules, "speech.wake_word", raising=False)
     module = importlib.import_module("speech.wake_word")      # not the copy another test may have loaded
@@ -84,6 +85,12 @@ def audio_with_scores(*scores):
     audio = np.full(1280 * len(scores), 0.01, np.float32)
     audio[::1280] = scores
     return audio
+
+
+def test_the_model_is_run_on_one_thread(wake_word):
+    """Left to itself (0) onnxruntime starts a thread for every core but one
+    and keeps them turning: on the Orin Nano they took a whole core at rest."""
+    assert wake_word.WakeWord(wake_word.TEST_MODEL)._session.options.intra_op_num_threads == 1
 
 
 def test_a_new_model_first_hears_two_seconds_of_silence(wake_word):
@@ -249,7 +256,7 @@ def test_the_boards_check_runs_the_model_through_the_apps_own_code(wake_word, bo
 
 def test_the_boards_check_fails_for_a_model_the_app_cannot_run(wake_word, board_check, monkeypatch, capsys):
     # A file onnxruntime refuses.
-    def refuse(path, providers):
+    def refuse(path, sess_options, providers):
         raise RuntimeError("INVALID_PROTOBUF : Load model failed")
     monkeypatch.setattr(sys.modules["onnxruntime"], "InferenceSession", refuse)
     report = board_check.Report()

@@ -28,6 +28,13 @@ MODEL_FILE = "hey_jarvis.onnx"      # LiveKit's ready-made "Hey Jarvis"
 THRESHOLD = 0.5                     # score, 0 to 1, from which the phrase counts as heard; the model was tuned for 0.5
 FRAME_SAMPLES = 1280                # the model takes 80 ms of 16 kHz audio at a time
 WARMUP_FRAMES = 25                  # a new model first hears 2 s of silence, as in LiveKit's package
+# The threads onnxruntime runs the model with. Left to itself it starts one
+# for every core but one and keeps them turning between two steps: on the
+# Orin Nano those five took a whole core between them with nothing said. One
+# thread gives the same scores, takes a step as fast (5 ms of the 80) and a
+# fifth of the processor (6 % of a core against 30 to 37 %, the model run
+# beside the app).
+THREADS = 1
 
 # For setting THRESHOLD on the device: a score from LOG_FROM up that stays
 # under THRESHOLD is logged too, and every logged score comes with the level
@@ -43,7 +50,10 @@ MEMORY_OUTPUT_SUFFIX = "_out"       # output "ctx_out" is the next step's input 
 
 class WakeWord:
     def __init__(self, model_path: Path = MODELS_DIR / MODEL_FILE):
-        self._session = onnxruntime.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = THREADS
+        self._session = onnxruntime.InferenceSession(str(model_path), sess_options=options,
+                                                     providers=["CPUExecutionProvider"])
         self._output_names = [output.name for output in self._session.get_outputs()]
         # Every input but the audio is the model's memory. It starts at zero.
         self._memory = {
