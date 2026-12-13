@@ -1285,8 +1285,10 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
                  f"ExecStart={board.repo}/boot/start_aura.sh"):
         assert line in main_unit.splitlines()
     # A name typed with no port is ports 80 and 443. The account is not root.
+    # The bounding set stays whole: narrowed, sudo cannot become root, and
+    # "sudo systemctl poweroff" would not shut the board down.
     assert "AmbientCapabilities=CAP_NET_BIND_SERVICE" in main_unit.splitlines()
-    assert "CapabilityBoundingSet=CAP_NET_BIND_SERVICE" in main_unit.splitlines()
+    assert not [line for line in main_unit.splitlines() if line.startswith("CapabilityBoundingSet=")]
     ingest = (out / "aura-ingest.service").read_text()
     assert f"ExecStart={board.venv}/bin/python3 -u {board.repo}/aura/rag/ingest.py" in ingest.splitlines()
     tuning = (out / "xvf3800-tuning.service").read_text()
