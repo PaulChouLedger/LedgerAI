@@ -528,9 +528,35 @@ def test_the_report_page_opened_while_she_answers_is_not_followed_by_listening(a
 
 
 def test_what_is_said_with_nothing_asked_is_not_followed_by_listening(app):
-    """The boot's lines, a recorded welcome: nobody asked, and nobody is expected to reply."""
+    """The line while she is still starting, and anything else nobody marked:
+    she is not waiting for a reply."""
     app.speaker_speaks().speaker.enqueue("Welcome back.")
     app.she_has_said_it()
+    assert app.listens_on == []
+
+
+def test_after_the_boot_welcome_she_listens(app):
+    """The welcome that ends the boot is a greeting. The five seconds begin
+    when it has been said, and not when it is given to the speaker."""
+    app.speaker_speaks()
+    app.speaker.enqueue("Hello. I'm Aura.")
+    app.conversation.the_welcome()
+    assert app.listens_on == []
+    assert app.listens_on == [app.she_has_said_it()]
+
+
+def test_a_welcome_already_said_is_still_listened_after(app):
+    """Counted from her last sound, even if that sound ended as she was marked."""
+    app.speaker_speaks()
+    app.speaker.enqueue("Hello. I'm Aura.")
+    ended = app.she_has_said_it()
+    app.conversation.the_welcome()
+    assert app.listens_on == [ended]
+
+
+def test_a_welcome_the_speaker_did_not_take_opens_nothing(app):
+    app.speaker_speaks()
+    app.conversation.the_welcome()
     assert app.listens_on == []
 
 

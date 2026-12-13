@@ -60,11 +60,12 @@ MIC_CHANNEL         = 0                             # XVF3800 channel 0 (AEC-pro
 
 # After the wake phrase, what is said within this many seconds is recorded.
 WAKE_WINDOW_S       = 8.0
-# After an answer, and after her greeting when she is woken, what is said
-# within this many seconds of her last sound is recorded with no wake phrase,
-# so a conversation is not broken by the phrase at every turn. The
-# conversation says when (the "follow_up.open" event); nothing else she says
-# opens it. A recording begun in that time goes on to its end.
+# After an answer, after her greeting when she is woken, and after the
+# welcome that ends the boot, what is said within this many seconds of her
+# last sound is recorded with no wake phrase, so a conversation is not
+# broken by the phrase at every turn. The conversation says when (the
+# "follow_up.open" event); nothing else she says opens it. A recording
+# begun in that time goes on to its end.
 FOLLOW_UP_S         = 5.0
 # A report from the settings is the same, without the wake phrase, and no
 # longer than this. What is said is not answered: it is sent on, with the log.

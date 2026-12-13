@@ -9,11 +9,13 @@ She is asleep when she was told to sleep, or when nothing has happened for
 ASLEEP_AFTER_S. The wake phrase wakes her, at the moment it is heard, and so
 does a tap on the screen; she then says AWAKE.
 
-After an answer, and after that greeting, the user may go on without the
-wake phrase: when the last of it has sounded, the listener is told to listen
-("follow_up.open"; how long is the listener's, FOLLOW_UP_S). Nothing else she
-says is followed so: not the reply to a command, not a shutdown's lines, not
-an answer that was stopped, and nothing while she is muted or asleep.
+After an answer, after that greeting, and after the welcome that ends the
+boot, the user may go on without the wake phrase: when the last of it has
+sounded, the listener is told to listen ("follow_up.open"; how long is the
+listener's, FOLLOW_UP_S). Nothing else she says is followed so: not the line
+while she is still starting, not the reply to a command, not a shutdown's
+lines, not an answer that was stopped, and nothing while she is muted or
+asleep.
 
     listens: "transcript.ready"  text=str
              "mute.toggled"      muted=bool
@@ -25,8 +27,9 @@ an answer that was stopped, and nothing while she is muted or asleep.
     emits:   "shutdown.begin"    she was told to shut down (shutdown.py counts the seconds)
              "sleep.begin"       she was told to sleep, or was left alone: the screen goes dark
              "sleep.wake"        the wake phrase was heard while she slept
-             "follow_up.open"    since=float     an answer or the greeting has been said to its end,
-                                 at `since` by time.monotonic(): what is said next needs no wake phrase
+             "follow_up.open"    since=float     an answer, the greeting, or the boot's welcome
+                                 has been said to its end, at `since` by time.monotonic():
+                                 what is said next needs no wake phrase
 
 Zero Qt imports. Whether she is asleep is kept here; a screen shows it.
 """
@@ -191,10 +194,23 @@ class Conversation:
             self._spoke_at = time.monotonic()
         self._listen_on()
 
+    def the_welcome(self) -> None:
+        """The welcome that ends the boot has been given to the speaker.
+        When it has been said to its end she listens, as after she is woken,
+        so what is said next needs no wake phrase. The line while she is
+        still starting is not this: the listener is not running then."""
+        with self._lock:
+            if not self._speaker.is_playing() and not self._sounded:
+                return
+            self._then_listens = True
+            self._sounded = True
+        self._listen_on()
+
     def _listen_on(self) -> None:
-        """If an answer or the greeting has now been said to its end, tell
-        the listener, once. Her last sound ends when the speaker says so,
-        which may be before the model has written the answer's last token."""
+        """If an answer, the greeting or the boot's welcome has now been said
+        to its end, tell the listener, once. Her last sound ends when the
+        speaker says so, which may be before the model has written the
+        answer's last token."""
         with self._lock:
             if not (self._then_listens and self._sounded) or self._speaker.is_playing():
                 return

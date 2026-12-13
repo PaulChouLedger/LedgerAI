@@ -113,7 +113,7 @@ def main() -> int:
         # Wire: transcript → voice command or LLM → speaker
         from dialog.conversation import Conversation
         from dialog.shutdown import Shutdown
-        Conversation(speaker, llm_client)
+        conversation = Conversation(speaker, llm_client)
         Shutdown(speaker)
 
         # Start voice threads
@@ -192,6 +192,10 @@ def main() -> int:
                 print(f"[aura] Synthesizing welcome (fallback): \"{welcome_text}\"")
                 _synth_to_file(welcome_text, "warm", welcome_wav)
                 speaker.enqueue_wav(welcome_wav)
+        # The welcome is a greeting: for the listener's five seconds after
+        # it she hears a question with no wake phrase. The line while she
+        # was still starting is already over, and is not this.
+        conversation.the_welcome()
 
     bus.once("boot.complete", _on_boot_complete)
 
