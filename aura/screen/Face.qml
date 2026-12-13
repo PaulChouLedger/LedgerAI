@@ -11,11 +11,12 @@
 // what is on the face stays under the finger. Let go while it is moving, the face runs on and comes to rest.
 // `turned` is how far round it is.
 //
-// The look is AuraVision's (auravision.co): the room at night, with one warm light. The dial is near black,
-// what is written a warm white, and the ring is the ember; what is lit on a page is of the same tone. Warm
-// light comes into the dial itself only in a conversation: behind a page it stays dark. While she starts it
-// is the mark, the psi in its ring, with the name under it. What the pages and the face have in common
-// (sizes of type, tones, how round a thing is) is AuraKit's Look.
+// The look is AuraVision's (auravision.co): the room at night, with one warm light. The dial is flat black,
+// what is written a warm white, and the ring is the ember; what is lit on a page is of the same tone. The
+// clouds of warm light that moved behind the dial are off, so the ground costs nothing to draw; the ring
+// and what is lit keep their tone. While she starts it is the mark, the psi in its ring, with the name
+// under it. What the pages and the face have in common (sizes of type, tones, how round a thing is) is
+// AuraKit's Look.
 //
 // It draws what it is told and decides nothing: screen/face.py works out `mode`, `heard` and `answer` from
 // what the app does, and screen/screen.py sets them here and hears the taps. So it can be drawn in any state
@@ -210,10 +211,9 @@ Item {
         Item {
             id: backdrop
             anchors.fill: parent
-            ColourField {
-                anchors.fill: parent; t: face.t; reach: 1.25
-                strength: (0.04 + 0.14 * face.wake) * (1 - 0.7 * face.silenced) * (1 - 0.5 * face.starting * (1 - face.drawnRound))
-            }
+            // Flat black, and nothing drawn over it that moves. The clouds (`ColourField`) were the
+            // dial's ground until 13 December; the glass still bends this, and it is the same black.
+            Rectangle { anchors.fill: parent; color: "black" }
             // Where the ring will be, while she starts, and where it was, while she shuts down.
             Halo {
                 anchors.centerIn: parent; size: 1134

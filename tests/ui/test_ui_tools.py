@@ -264,7 +264,9 @@ STATES = {
 def test_every_state_of_the_face_is_drawn_whole_with_the_glass_that_belongs_to_it(tmp_path, shows, glass):
     found, words = drawn(tmp_path, **shows)
     assert set(found) == glass
-    assert (tmp_path / "face.png").stat().st_size > 100_000
+    # A flat black ground compresses: the flattest state is under 100_000 bytes, and a picture that was not
+    # drawn is a few thousand.
+    assert (tmp_path / "face.png").stat().st_size > 40_000
     assert words.get("heard", "") == (shows.get("heard", "") if "heard" in glass else "")
     assert words.get("answer", "") == (shows.get("answer", "") if "answer" in glass else "")
     assert words.get("volume") == (shows["volume"] if "volume" in glass else None)
@@ -358,7 +360,7 @@ def test_everything_the_face_shows_is_on_the_dial_that_turns():
     assert under_the_root == ["Rectangle", "Item", "Rectangle", "TapHandler", "Item", "RoundScreen"]
     dial = face[face.index("        id: dial\n"):face.index("    // Asleep, and when she has shut down: dark.")]
     assert "rotation: face.turned" in dial
-    for part in ("id: backdrop", "ColourField {", 'objectName: "ring"', "Mark {", "id: user", "id: aura", "SettingsPage {",
+    for part in ("id: backdrop", 'color: "black"', 'objectName: "ring"', "Mark {", "id: user", "id: aura", "SettingsPage {",
                  "ReportPage {", "WifiPage {", "FilesPage {"):
         assert part in dial, part
     assert not re.search(r"^        (Rectangle|RoundScreen|TapHandler) ", dial, re.M)
@@ -1045,22 +1047,21 @@ def coloured(picture: Path) -> float:
                                   "a document, alone"])
 def test_a_page_is_read_on_the_dark_ground(tmp_path, name):
     """While a page is open the warm light is in the ring and in what is lit on the page (the volume as far as
-    its level, the thing to do next: a sixth of the dial at the most, measured), and not behind it. (Until
-    12 December the clouds of a conversation came up behind every page: two thirds of the dial had colour.)"""
+    its level, the thing to do next: a sixth of the dial at the most, measured), and not behind it. The ground
+    is flat black, so nothing of the ground itself is colour."""
     drawn(tmp_path, **STATES[name][0])
     assert coloured(tmp_path / "face.png") < 0.2, name
 
 
 @needs_the_environment
-def test_warm_light_comes_into_the_dial_when_she_is_spoken_to_and_goes_with_the_conversation(tmp_path):
-    for name, most_or_least in (("at rest", "most"), ("muted", "most"), ("listening, before any words", "least"),
-                                ("thinking", "least"), ("speaking", "least")):
+def test_the_dial_stays_dark_in_a_conversation(tmp_path):
+    """The ground is flat black in every state. Until 13 December a conversation brought warm light into
+    the dial (70 % of it had colour); that was taken off to see what the drawing costs."""
+    for name in ("at rest", "muted", "listening, before any words", "thinking", "speaking",
+                 "the settings while she speaks"):
         drawn(tmp_path, **STATES[name][0])
         part = coloured(tmp_path / "face.png")
-        assert part < 0.06 if most_or_least == "most" else part > 0.5, (name, part)
-    # A page over a conversation is dark too: she goes on speaking, and the ring says so.
-    drawn(tmp_path, **STATES["the settings while she speaks"][0])
-    assert coloured(tmp_path / "face.png") < 0.2
+        assert part < 0.2, (name, part)
 
 
 @needs_the_environment
