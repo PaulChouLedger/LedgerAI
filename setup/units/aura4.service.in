@@ -36,6 +36,12 @@ Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@AURA_UID@/bus"
 
 ExecStart=@AURA_REPO_DIR@/boot/start_aura.sh
 
+# The page is on 8080. Ports 80 and 443 are the same page, so a computer that
+# types the puck's name with no port reaches it. The account is not root;
+# this is what lets it bind those two.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
 # Kill entire process group — catches backgrounded LLM + unclutter.
 # SIGTERM first (10s grace), then SIGKILL.  No orphans.
 KillMode=mixed

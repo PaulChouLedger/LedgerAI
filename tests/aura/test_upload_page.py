@@ -193,6 +193,19 @@ def test_what_is_neither_tls_nor_a_request_gets_no_answer(server, sent, capfd):
     assert "Traceback" not in log.out + log.err
 
 
+def test_a_name_with_no_port_is_sent_to_443_when_that_port_is_open(server):
+    """kitchen.local, as the screen shows it. Port 80 sends the browser on to https with no port."""
+    server.https_port = 443
+    answer = unencrypted_request(server, b"GET /pair HTTP/1.1\r\nHost: kitchen.local\r\n\r\n")
+    assert b"Location: https://kitchen.local/pair\r\n" in answer
+
+
+def test_a_name_with_no_port_is_sent_to_8080_when_443_is_not_open(server):
+    server.https_port = 8080
+    answer = unencrypted_request(server, b"GET / HTTP/1.1\r\nHost: kitchen.local\r\n\r\n")
+    assert b"Location: https://kitchen.local:8080/\r\n" in answer
+
+
 def test_what_crosses_the_network_is_encrypted(server, certificate):
     """A go-between that passes the bytes along sees neither the password nor the document."""
     seen = bytearray()
@@ -363,6 +376,43 @@ def test_without_openssl_the_page_does_not_start(upload, tmp_path, monkeypatch):
     with pytest.raises(FileNotFoundError):
         upload.tls_settings(tmp_path / "upload_cert.pem", tmp_path / "upload_key.pem")
     assert not (tmp_path / "upload_cert.pem").exists()
+
+
+def test_ports_80_and_443_are_opened_for_a_name_with_no_port(upload, capsys, monkeypatch):
+    """The real page is on 8080. 80 and 443 are the same page, so kitchen.local
+    reaches it. Without the right to bind them, the page on 8080 still starts."""
+    def refuse(address, *args, **kwargs):
+        raise PermissionError(f"cannot bind {address[1]}")
+
+    stand_in = types.SimpleNamespace(
+        server_address=("0.0.0.0", 8080), password="p", input_dir=None, temp_dir=None,
+        tls=None, listing=None, settings=None, pairing=None)
+    upload.open_named_ports(types.SimpleNamespace(server_address=("0.0.0.0", 59999)))
+    assert capsys.readouterr().out == ""
+    monkeypatch.setattr(upload, "UploadServer", refuse)
+    upload.open_named_ports(stand_in)
+    log = capsys.readouterr().out
+    assert "Port 443 is not open" in log and "Port 80 is not open" in log
+
+
+def test_when_443_opens_a_name_with_no_port_is_sent_there(upload, monkeypatch):
+    made = []
+
+    class Opened:
+        def __init__(self, address, *args, **kwargs):
+            self.server_address = address
+            made.append(self)
+
+        def serve_forever(self):
+            return None
+
+    monkeypatch.setattr(upload, "UploadServer", Opened)
+    upload.open_named_ports(types.SimpleNamespace(
+        server_address=("0.0.0.0", 8080), password="p", input_dir=None, temp_dir=None,
+        tls=None, listing=None, settings=None, pairing=None))
+    by_port = {server.server_address[1]: server for server in made}
+    assert by_port[443].https_port == 443
+    assert by_port[80].https_port == 443
 
 
 def test_the_board_install_includes_openssl():

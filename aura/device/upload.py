@@ -1074,7 +1074,11 @@ class _Handler(BaseHTTPRequestHandler):
         if not HOST_GIVEN.fullmatch(host):
             host = self.request.getsockname()[0]
         if ":" not in host:
-            host += f":{self.server.server_address[1]}"     # this port, not the one https has by itself
+            # A name with no port was asked on port 80. Send it to 443 when that
+            # port is open, and to 8080 otherwise. On 8080 itself, keep this port.
+            port = getattr(self.server, "https_port", None) or self.server.server_address[1]
+            if port != 443:
+                host += f":{port}"
         self.request.sendall(f"HTTP/1.1 301 Moved Permanently\r\nLocation: https://{host}{path}\r\n"
                              f"Content-Length: 0\r\nConnection: close\r\n\r\n".encode("latin-1"))
         print(f"[upload] {self.client_address[0]} asked without https and was sent on to it")
@@ -1438,6 +1442,7 @@ def start(listing: Callable[[], list], settings) -> None:
                           tls_settings(CERT_FILE, KEY_FILE, f"{called}.local" if called else own_name()),
                           listing, settings, pairing)
     threading.Thread(target=server.serve_forever, daemon=True, name="upload-https").start()
+    open_named_ports(server)
     announcer = LocalName(own_address)
     announcer.use(called)
     announcer.start()
@@ -1450,3 +1455,26 @@ def start(listing: Callable[[], list], settings) -> None:
     tell_the_screen(listing, pairing, INPUT_DIR, PORT, announcer.announced)
     print(f"[upload] Listening on port {PORT} (HTTPS); the password is in {PASSWORD_FILE}")
     print(f"[upload] Certificate fingerprint (SHA-256): {certificate_fingerprint(CERT_FILE)}")
+
+
+def open_named_ports(server: UploadServer) -> None:
+    """Also listen on 80 and 443, so a computer that types the puck's name
+    with no port reaches this page. A browser asks 443 for https and 80 for
+    http. 8080 stays, so a link that already names it keeps working. Binding
+    those two needs CAP_NET_BIND_SERVICE on the unit; without it they are
+    not opened and the log says so."""
+    if server.server_address[1] != 8080:
+        return
+    https_port = 8080
+    for named in (443, 80):
+        try:
+            extra = UploadServer(("0.0.0.0", named), server.password, server.input_dir, server.temp_dir,
+                                 server.tls, server.listing, server.settings, server.pairing)
+        except OSError as error:
+            print(f"[upload] Port {named} is not open ({error}); a name with no port does not reach the page there")
+            continue
+        extra.https_port = 443 if named == 443 else https_port
+        if named == 443:
+            https_port = 443
+        threading.Thread(target=extra.serve_forever, daemon=True, name=f"upload-{named}").start()
+        print(f"[upload] Listening on port {named}" + (" (HTTPS)" if named == 443 else ", sent on to https"))
