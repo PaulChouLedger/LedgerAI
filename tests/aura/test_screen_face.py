@@ -169,7 +169,7 @@ def test_the_ring_is_right_whatever_order_things_are_loaded_in(starting):
 
 
 def test_in_a_usual_start_the_ring_never_leaps_and_never_goes_back(starting):
-    """The times the Orin Nano took: the ring is within three hundredths of each mark when it comes, so in
+    """The times an earlier board took: the ring is within three hundredths of each mark when it comes, so in
     no second does it move more than that and a second's pace."""
     usual = {6: "voice", 20: "whisper", 39: "llm"}
     last = 0.0

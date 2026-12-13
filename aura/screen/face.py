@@ -132,11 +132,14 @@ THREE_BARS, TWO_BARS = 67, 34
 # So where the ring stands still is what it is waiting for, and it closes
 # when the app says she has started ("boot.complete").
 #
-# The marks are where each came on the Orin Nano with the 1.5B model while
-# the screen before this one was drawn, in two starts of 39 and 45 s: the
-# voice after 6 s, Whisper after 19 and 21 s, the LLM after 36 and 42 s.
-# With this screen a start takes 24 s there (two starts: Whisper after 10 s,
-# the LLM after 22 s), which is the pace; the marks are still close.
+# The pace and the marks are an earlier board's, with a smaller model. The
+# marks are where each came while the screen before this one was drawn, in
+# two starts of 39 and 45 s: the voice after 6 s, Whisper after 19 and 21 s,
+# the LLM after 36 and 42 s. With this screen a start took 24 s there (two
+# starts: Whisper after 10 s, the LLM after 22 s), which is the pace; the
+# marks were still close. They have not been set for the Orin NX, which
+# starts in 15 to 17 s with the 4B: Whisper is loaded 5 to 6 s into it and
+# the LLM is up after 14 to 16 s (two starts, 12 December).
 BOOT_USUALLY_S = 24.0
 BOOT_MARKS = (          # its name in "boot.service_up", how far round the ring it is, the words until it is loaded
     ("voice", 0.14, "Starting"),
@@ -149,9 +152,10 @@ BOOT_SHORT_OF_A_MARK = 0.02
 # While she listens and thinks the face is drawn at every second refresh of
 # the display, 30 times a second where it is 60 otherwise: that is when
 # Whisper and the model have the GPU, and they wait while a frame is drawn.
-# Beside the face on the Orin Nano (1.5B model), Whisper took 0.33 s longer
-# over a recording with the face drawn at every refresh and 0.11 s longer at
-# every second; the model's first words came 0.18 s and 0.03 s later.
+# Beside the face on an earlier board (a smaller model), Whisper took 0.33 s
+# longer over a recording with the face drawn at every refresh and 0.11 s
+# longer at every second; the model's first words came 0.18 s and 0.03 s
+# later. Not measured on the Orin NX.
 DRAWN_LESS_OFTEN = ("listening", "thinking")
 THEN_DRAWN_EVERY = 2
 

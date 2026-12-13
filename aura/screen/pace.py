@@ -12,9 +12,11 @@ server and from any connection to it. This keeps a connection of its own, so
 Qt's connection and the thread that draws are left alone, and it can be
 called from any thread.
 
-On the Orin Nano the face was switched four times, five seconds each: 60
+On an earlier board the face was switched four times, five seconds each: 60
 frames a second, 30, 60, 30. Asked from the thread that draws instead (a
-render job), the process ended with a core dump there.
+render job), the process ended with a core dump there. On the Orin NX the
+switch has not been counted second by second; the app's log has the face
+drawn 38 to 53 times a second over a question and its answer.
 
 No Qt here; screen.py hands it the window.
 """

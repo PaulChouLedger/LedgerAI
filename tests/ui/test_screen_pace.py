@@ -3,8 +3,8 @@
 Run as test_screen.py runs the screen: in a process of its own with the environment tools/ui/setup.sh makes,
 on Qt's "offscreen" platform. Skipped where that environment is not there.
 
-Limit: the driver is stood in for. That the board's driver takes what it is told (pace.py) was seen on the
-Orin Nano and cannot be seen here: a Mac draws the face another way, at every refresh.
+Limit: the driver is stood in for. That a board's driver takes what it is told (pace.py) was seen on an
+earlier board and cannot be seen here: a Mac draws the face another way, at every refresh.
 """
 import json
 import os
