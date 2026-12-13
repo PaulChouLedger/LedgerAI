@@ -274,30 +274,39 @@ def is_likely_speech(features: dict, duration: Optional[float] = None) -> tuple:
 # Device detection
 # ---------------------------------------------------------------------------
 
-def _find_alsa_card(name_fragment: str = "Array", max_retries: int = 10) -> Optional[str]:
-    """Discover the ALSA hw: device for the reSpeaker by scanning /proc/asound/cards.
+def _alsa_card(name_fragment: str = "Array") -> Optional[str]:
+    """The reSpeaker's ALSA device this moment, or None. One look, no wait.
 
-    Returns e.g. 'hw:1,0' — the card number may change across reboots
-    depending on USB enumeration order, so never hardcode it.
+    The card number changes with the order USB enumerates, so it is never
+    a fixed `hw:` name. A line looks like ` 1 [Array          ]: USB-Audio - ...`.
+    """
+    try:
+        with open("/proc/asound/cards") as f:
+            for line in f:
+                line = line.strip()
+                if not line or not line[0].isdigit():
+                    continue
+                parts = line.split("[", 1)
+                if len(parts) < 2:
+                    continue
+                if name_fragment in line:
+                    return f"hw:{parts[0].strip()},0"
+    except Exception as e:
+        print(f"[listener] ALSA card scan error: {e}")
+    return None
+
+
+def _find_alsa_card(name_fragment: str = "Array", max_retries: int = 10) -> Optional[str]:
+    """Discover the ALSA hw: device for the reSpeaker, looking a few times.
+
+    Returns e.g. 'hw:1,0'. The listener itself does not use the give-up:
+    a microphone plugged in after the start is waited for (`_open_microphone`).
     """
     for attempt in range(max_retries):
-        try:
-            with open("/proc/asound/cards") as f:
-                for line in f:
-                    # Lines look like: " 1 [Array          ]: USB-Audio - ..."
-                    line = line.strip()
-                    if not line or not line[0].isdigit():
-                        continue
-                    parts = line.split("[", 1)
-                    if len(parts) < 2:
-                        continue
-                    card_num = parts[0].strip()
-                    if name_fragment in line:
-                        dev = f"hw:{card_num},0"
-                        print(f"[listener] Found mic ALSA card: {dev} ({line.strip()})")
-                        return dev
-        except Exception as e:
-            print(f"[listener] ALSA card scan error (attempt {attempt+1}): {e}")
+        dev = _alsa_card(name_fragment)
+        if dev:
+            print(f"[listener] Found mic ALSA card: {dev}")
+            return dev
         delay = min(1.0 * (2 ** attempt), 5.0)
         time.sleep(delay)
     print(f"[listener] ALSA card '{name_fragment}' not found after {max_retries} retries")
@@ -507,21 +516,30 @@ class Listener:
             print("[listener] Stopped")
 
     def _open_microphone(self):
-        """The microphone, opened; None, with the reason in the log, if it cannot be."""
-        # alsaaudio directly: PortAudio cannot see the ReSpeaker
-        mic_dev = _find_alsa_card("Array")
-        if mic_dev is None:
-            print("[listener] No reSpeaker mic found — cannot listen")
-            return None
+        """The microphone, opened. None only if she is stopped first.
+
+        A microphone that is plugged in after the start used to be missed:
+        ten looks, then she stayed up and deaf until somebody restarted her.
+        The card is waited for, and an open that fails is tried again, so a
+        card number that changed while it was unplugged is the one used.
+        """
         from speech.alsa_mic import AlsaMic
-        for attempt in range(15):
+        said = False
+        while not self._stop.is_set():
+            mic_dev = _alsa_card("Array")
+            if mic_dev is None:
+                if not said:
+                    print("[listener] No reSpeaker mic yet — waiting for it")
+                    said = True
+                self._stop.wait(2.0)
+                continue
+            print(f"[listener] Found mic ALSA card: {mic_dev}")
+            said = False
             try:
                 return AlsaMic(device=mic_dev, rate=SAMPLE_RATE, period_size=FRAME_SIZE)
             except Exception as e:
                 print(f"[listener] Cannot open mic stream ({mic_dev}): {e}")
-                if attempt < 14:
-                    time.sleep(3.0)
-        print("[listener] Mic unavailable after 15 attempts — cannot listen")
+                self._stop.wait(2.0)
         return None
 
     def _listen(self, stream, vad, wake_word: Optional[WakeWord]):

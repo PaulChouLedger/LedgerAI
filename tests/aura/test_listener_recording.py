@@ -1081,3 +1081,30 @@ def test_the_report_page_takes_over_what_was_open_after_her_answer(listener_modu
         whisper_says=[("The screen flickers.", -0.2, 0.0)], emitted=emitted,
         events=("listener.follow_up", "transcript.ready", "report.heard"))
     assert emitted == [("listener.follow_up", True), ("listener.follow_up", False), ("report.heard", "The screen flickers.")]
+
+
+def test_a_microphone_plugged_in_after_the_start_is_waited_for(listener_module, monkeypatch):
+    """Ten looks and then deaf was what a late plug did. She waits, and opens it when it is there."""
+    looks = {"n": 0}
+
+    def look(name="Array"):
+        looks["n"] += 1
+        return None if looks["n"] < 3 else "hw:2,0"
+
+    monkeypatch.setattr(listener_module, "_alsa_card", look)
+
+    class AlsaMic:
+        def __init__(self, device, rate, period_size):
+            self.device = device
+
+    fake = types.ModuleType("speech.alsa_mic")
+    fake.AlsaMic = AlsaMic
+    monkeypatch.setitem(sys.modules, "speech.alsa_mic", fake)
+    listener = listener_module.Listener()
+    listener._stop.wait = lambda timeout=None: False
+    try:
+        stream = listener._open_microphone()
+    finally:
+        listener._whisper.shutdown(wait=False)
+        listener.stop()
+    assert stream.device == "hw:2,0" and looks["n"] == 3
