@@ -496,3 +496,22 @@ def test_config_defines_every_setting_the_scripts_read(conf_text):
     """The scripts run with `set -u`, so a setting missing from the config stops them."""
     defined = set(re.findall(r"^(JETSON_[A-Z_]+)=", conf_text, flags=re.MULTILINE))
     assert defined == settings_used_by_the_scripts()
+
+
+def settings_of(conf: Path) -> dict:
+    """What a script has once it has read this config, as lib.sh reads it."""
+    listed = subprocess.run(["bash", "-c", 'source "$1" && for name in ${!JETSON_@}; do echo "$name=${!name}"; done',
+                             "bash", str(conf)], capture_output=True, text=True, check=True).stdout
+    return dict(line.split("=", 1) for line in listed.splitlines())
+
+
+def test_a_script_goes_to_the_orin_nx_when_no_board_is_named():
+    """There is one board. lib.sh reads ops/jetson.conf unless OPS_CONF names another file."""
+    assert 'source "${OPS_CONF:-$OPS_DIR/jetson.conf}"' in (REAL_OPS / "lib.sh").read_text()
+    assert settings_of(REAL_OPS / "jetson.conf")["JETSON_SSH_HOST"] == "jetson-nx"
+
+
+def test_the_config_under_the_boards_old_name_says_what_the_config_says():
+    """`OPS_CONF=ops/jetson-nx.conf` is in notes and habits from when ops/jetson.conf named another board.
+    It goes to the same board, with the same settings, for as long as the file is kept."""
+    assert settings_of(REAL_OPS / "jetson-nx.conf") == settings_of(REAL_OPS / "jetson.conf")

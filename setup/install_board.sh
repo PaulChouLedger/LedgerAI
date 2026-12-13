@@ -5,7 +5,7 @@
 # Run it on the board, in a terminal, after ops/deploy.sh has copied the repo.
 # From the Mac that is:
 #
-#   ssh -t jetson LedgerAI/setup/install_board.sh
+#   ssh -t jetson-nx LedgerAI/setup/install_board.sh
 #
 #   setup/install_board.sh                     run every stage, then the check
 #   setup/install_board.sh --model 4b|7b|1.5b  which language model to install
@@ -17,7 +17,7 @@
 # sudo password (stages system and units) and, when a terminal is attached and
 # no model has been chosen yet, which language model to download. 4b is
 # Qwen3-4B-Instruct-2507 and 7b is Qwen2.5-7B, both for an Orin NX 16 GB.
-# 1.5b is Qwen2.5-1.5B for an Orin Nano Super 8 GB. With no terminal it
+# 1.5b is Qwen2.5-1.5B, for a board with 8 GB. With no terminal it
 # installs 4b. It is safe to run again: a
 # stage that is already done is quick, and a stage that failed can be
 # repeated on its own with --stage. Pass --model to change the model.
@@ -91,7 +91,7 @@ OPTIONAL_PACKAGES="resemblyzer"
 # Models. The names must match what the app loads; a test compares them.
 # 4b is the one installed when nobody is there to answer: on the Orin NX 16 GB
 # it answers as well as 7b, the model before it, and sooner. 7b is still a
-# choice there. 1.5b is for an 8 GB Orin Nano Super. The choice is written to
+# choice there. 1.5b is for a board with 8 GB. The choice is written to
 # models/$LLM_CHOICE_NAME and that is the file the app loads.
 LLM_MODEL_FILE="Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
 LLM_MODEL_URL="https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
@@ -804,7 +804,7 @@ llm_model_field() {
         1.5b:file) printf '%s\n' "$LLM_MODEL_NANO_FILE" ;;
         1.5b:url) printf '%s\n' "$LLM_MODEL_NANO_URL" ;;
         1.5b:sha256) printf '%s\n' "$LLM_MODEL_NANO_SHA256" ;;
-        1.5b:note) printf '%s\n' "about 1 GB, Orin Nano Super 8 GB" ;;
+        1.5b:note) printf '%s\n' "about 1 GB, a board with 8 GB" ;;
         *) return 1 ;;
     esac
 }
@@ -817,7 +817,7 @@ ask_llm_model() {
         printf '\nWhich language model should this board run?\n'
         printf '  1) 4b    Qwen3-4B-Instruct-2507  about 2.5 GB   Orin NX 16 GB\n'
         printf '  2) 7b    Qwen2.5-7B              about 4.7 GB   Orin NX 16 GB, the model before; slower\n'
-        printf '  3) 1.5b  Qwen2.5-1.5B            about 1 GB     Orin Nano Super 8 GB\n'
+        printf '  3) 1.5b  Qwen2.5-1.5B            about 1 GB     a board with 8 GB\n'
         printf 'Choice [1]: '
     } >/dev/tty
     IFS= read -r answer </dev/tty || answer=""
@@ -866,7 +866,7 @@ choose_llm_model() {
         else
             LLM_MODEL_PICK="4b"
             note "No terminal, so the Orin NX model was chosen (4b, about 2.5 GB)."
-            note "For an Orin Nano Super, run: setup/install_board.sh --stage models --model 1.5b"
+            note "For a board with 8 GB, run: setup/install_board.sh --stage models --model 1.5b"
         fi
     fi
     resolve_llm_model || die "the saved model choice could not be read"

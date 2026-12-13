@@ -458,20 +458,20 @@ def test_each_model_the_app_loads_by_name_is_downloaded_under_that_name(board):
 
 
 def test_the_model_can_be_chosen_for_the_board(board):
-    """1.5b is the Orin Nano Super model. A later run keeps that choice."""
+    """1.5b is the model for a board with 8 GB. A later run keeps that choice."""
     result = board.run("--model", "1.5b")
     assert result.returncode == 0, result.stdout + result.stderr
-    nano = board.repo / "models" / setting("LLM_MODEL_NANO_FILE")
-    assert nano.read_bytes() == MODEL_BYTES
+    small = board.repo / "models" / setting("LLM_MODEL_NANO_FILE")
+    assert small.read_bytes() == MODEL_BYTES
     assert not board.model.exists()
-    assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == nano.name
+    assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == small.name
     calls = "\n".join(board.calls())
     assert setting("LLM_MODEL_NANO_URL") in calls
     assert setting("LLM_MODEL_URL") not in calls
 
     again = board.run()
     assert again.returncode == 0, again.stdout + again.stderr
-    assert f"Keeping the model chosen earlier: {nano.name}" in again.stdout
+    assert f"Keeping the model chosen earlier: {small.name}" in again.stdout
     assert not board.model.exists()
 
 

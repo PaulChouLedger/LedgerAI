@@ -10,9 +10,9 @@ Goal: `ops/status.sh` runs from the Mac with no password prompt, `setup/install_
 
 Steps marked **user** need a password typed into a real terminal. Ask the user to run them; do not attempt them yourself.
 
-`setup/install_board.sh` has been run on two boards: an Orin Nano Super 8 GB with the 1.5B model and an Orin NX 16 GB with the 7B (CLAUDE.md, "New board", has what the NX did). On any other board treat its first run as a test of the script: read its output, do not assume it worked.
+`setup/install_board.sh` has been run on the Orin NX 16 GB (CLAUDE.md, "New board", has what it did there). On any other board treat its first run as a test of the script: read its output, do not assume it worked.
 
-Every command below is for the board in `ops/jetson.conf` (the `jetson` alias). For a second board, give it an alias of its own and a config file that names it, as `ops/jetson-nx.conf` does, and put `OPS_CONF=ops/<file>` in front of each `ops/` script.
+Every command below is for the board in `ops/jetson.conf`, the Orin NX (the `jetson-nx` alias). For another board, give it an alias of its own and a config file like `ops/jetson.conf` with `JETSON_SSH_HOST` set to that alias, and put `OPS_CONF=ops/<file>` in front of each `ops/` script.
 
 ## 1. Collect
 
@@ -32,14 +32,14 @@ ssh-copy-id -i ~/.ssh/ledgerai_jetson.pub <user>@<address>             # user: a
 Append to `~/.ssh/config` (create it with mode 600 if missing):
 
 ```
-Host jetson
+Host jetson-nx
     HostName <address>
     User <user>
     IdentityFile ~/.ssh/ledgerai_jetson
     IdentitiesOnly yes
 ```
 
-The alias `jetson` must match `JETSON_SSH_HOST` in `ops/jetson.conf`. Check with `ops/status.sh`: exit 0 or 1 means SSH works; exit 2 means it does not (run `ssh -v jetson true` and read the error before changing anything).
+The alias `jetson-nx` must match `JETSON_SSH_HOST` in `ops/jetson.conf`. Check with `ops/status.sh`: exit 0 or 1 means SSH works; exit 2 means it does not (run `ssh -v jetson-nx true` and read the error before changing anything).
 
 ## 3. First copy (Mac)
 
@@ -49,12 +49,12 @@ AURA_LEAD=1 ops/deploy.sh   # the lead only; creates ~/LedgerAI on the board (JE
 
 ## 4. Install (user)
 
-First the power mode: `ssh jetson 'nvpmodel -q; cat /sys/devices/system/cpu/online /sys/devices/system/cpu/present'`. The install refuses a board with a processor core switched off, because NVIDIA's onnxruntime damages the memory of the process that imports it then, and a new Orin NX has four of its eight off (its 15 W mode). `/etc/nvpmodel.conf` on the board lists its modes with the cores each has on (`CPU_ONLINE`); which one is the user's to say, since it decides how hot the puck runs. `ssh -t jetson sudo nvpmodel -m NUMBER` sets it and asks to restart the board (**user**).
+First the power mode: `ssh jetson-nx 'nvpmodel -q; cat /sys/devices/system/cpu/online /sys/devices/system/cpu/present'`. The install refuses a board with a processor core switched off, because NVIDIA's onnxruntime damages the memory of the process that imports it then, and a new Orin NX has four of its eight off (its 15 W mode). `/etc/nvpmodel.conf` on the board lists its modes with the cores each has on (`CPU_ONLINE`); which one is the user's to say, since it decides how hot the puck runs. `ssh -t jetson-nx sudo nvpmodel -m NUMBER` sets it and asks to restart the board (**user**).
 
-The script asks for the sudo password, and which language model to install, so it needs a real terminal (`-t`). Press Enter for the Orin NX model (4b, Qwen3-4B-Instruct-2507), or choose 7b (the model before it) or 1.5b for an Orin Nano Super. `--model 4b`, `--model 7b` or `--model 1.5b` skips the question.
+The script asks for the sudo password, and which language model to install, so it needs a real terminal (`-t`). Press Enter for the Orin NX model (4b, Qwen3-4B-Instruct-2507), or choose 7b (the model before it) or 1.5b for a board with 8 GB. `--model 4b`, `--model 7b` or `--model 1.5b` skips the question.
 
 ```bash
-ssh -t jetson LedgerAI/setup/install_board.sh
+ssh -t jetson-nx LedgerAI/setup/install_board.sh
 ```
 
 It runs four stages and then a check:
@@ -63,7 +63,7 @@ It runs four stages and then a check:
 |---|---|
 | `system` | apt packages; Whisper's GPU library (`libctranslate2.so`, checksum verified) into `/usr/local/lib`; Seeed's microphone tuning tool (`xvf_host` and two libraries, from one fixed commit, each checksum verified) into `/opt/xvf_host`, and a udev rule that lets the sound group open the microphone's USB device; adds the account to the sound, GPU and journal groups; installs a sudo rule limited to start/stop/restart of the two units and `systemctl poweroff` for shutdown by voice (checked with `visudo` before it is installed); installs a polkit rule letting the account change NetworkManager settings, for the Wi-Fi page; writes `/etc/gdm3/custom.conf` so this account is logged in at boot, which is what puts the window on the screen; installs Aura's login session (`/usr/share/xsessions/aura.desktop`: a black screen and Openbox, no desktop), chooses it for the account, and moves aside the `~/.xsessionrc` NVIDIA paints its logo with (kept as `~/.xsessionrc.before-aura`); adds `quiet loglevel=0 systemd.show_status=false vt.global_cursor_default=0` to the `APPEND` line of `/boot/extlinux/extlinux.conf`, so the boot writes nothing on the screen (the file as it was is kept beside it as `extlinux.conf.before-aura`) |
 | `python` | builds `~/aura-env`; `llama-cpp-python`, `onnxruntime-gpu` and `ctranslate2` from NVIDIA's Jetson index and `torch` (CPU build) from PyTorch's index, all at fixed versions; the rest from PyPI; then checks every import and that the LLM and Whisper can use the GPU |
-| `models` | asks which LLM to install when a terminal is attached (4b, about 2.5 GB, and 7b, about 4.7 GB, for an Orin NX 16 GB; 1.5b, about 1 GB, for an Orin Nano Super 8 GB; with no terminal, 4b), checksum verified, then the wake word model (7 MB, checksum verified), Tesseract's data for English, which scanned PDFs are read with (4 MB, checksum verified, into `models/tessdata/`), and the Whisper, embedding and speech-detector models. The choice is written to `models/llm_model` and that is the file the app loads. Pass `--model 4b`, `--model 7b` or `--model 1.5b` to choose without a prompt, or to change a board's model (`--stage models --model 4b`; the app loads it at its next start) |
+| `models` | asks which LLM to install when a terminal is attached (4b, about 2.5 GB, and 7b, about 4.7 GB, for an Orin NX 16 GB; 1.5b, about 1 GB, for a board with 8 GB; with no terminal, 4b), checksum verified, then the wake word model (7 MB, checksum verified), Tesseract's data for English, which scanned PDFs are read with (4 MB, checksum verified, into `models/tessdata/`), and the Whisper, embedding and speech-detector models. The choice is written to `models/llm_model` and that is the file the app loads. Pass `--model 4b`, `--model 7b` or `--model 1.5b` to choose without a prompt, or to change a board's model (`--stage models --model 4b`; the app loads it at its next start) |
 | `units` | fills in the unit templates for this account and folder, installs and enables them; does not start them. Four units: the two the app runs as, `xvf3800-tuning.service`, which sends the microphone its settings once at each boot, and `aura-clocks.service`, which holds the processor and GPU clocks at their highest from each boot (NVIDIA's `jetson_clocks`, as root) |
 
 How long it takes on a real board is not yet known; the downloads are several gigabytes. Everything is also written to `~/aura-install.log` on the board.
@@ -71,7 +71,7 @@ How long it takes on a real board is not yet known; the downloads are several gi
 If a stage fails, the script stops and names the stage. Read the error above that line (or `ops/logs.sh file aura-install.log 200`), fix the cause, and repeat only that stage:
 
 ```bash
-ssh -t jetson LedgerAI/setup/install_board.sh --stage python
+ssh -t jetson-nx LedgerAI/setup/install_board.sh --stage python
 ```
 
 Do not work around a failed `python` stage by installing a package by hand from PyPI. PyPI's `llama-cpp-python`, `onnxruntime` and `ctranslate2` run on the CPU only, which is too slow for the app, and PyPI's `torch` brings several GB of CUDA libraries the Jetson cannot use. The versions and indexes are the settings at the top of `setup/install_board.sh`, each with the reason for its source; change them there.
@@ -85,14 +85,14 @@ ops/run_remote.sh 'setup/install_board.sh --check'    # changes nothing; exit 0 
 Every line must read `ok`. A `warn` line is an optional feature that is unavailable (the line says which). Then:
 
 ```bash
-ssh -t jetson sudo reboot          # user: the group changes need a new login, and the units start at boot
+ssh -t jetson-nx sudo reboot       # user: the group changes need a new login, and the units start at boot
 ops/status.sh                      # once the board is back: both units active
 ops/logs.sh unit aura4.service 200
 ```
 
 Units being active does not show that the models loaded. Look in the log for `[whisper_engine] Model loaded` and `[llm_engine] Model loaded`.
 
-Check the LLM (CLAUDE.md, "LLM and RAG"). The settings were chosen on a Mac. On an Orin Nano Super the 1.5B model loaded and answered, and on an Orin NX the 7B; the 4B has answered on the NX outside the app only (CLAUDE.md, "Two models of 4B"):
+Check the LLM (CLAUDE.md, "LLM and RAG"). The settings were chosen on a Mac. On the Orin NX the 7B loaded and answered, and the 4B has since 12 December (CLAUDE.md, "LLM and RAG"):
 
 ```bash
 ops/status.sh                                                               # free memory with both models loaded
@@ -160,11 +160,10 @@ The app starts without these, but each one leaves a feature not working. Tell th
   5. Questions in one breath. The user says the phrase and a question without a pause ten times ("Hey Jarvis, what time is it"), then `ops/logs.sh unit aura4.service 500 | grep '\[mic\]'` shows what Whisper heard. If the first word of the question is missing or cut, raise `WAKE_LEAD_FRAMES` in `aura/speech/listener.py`; if the end of the phrase is in front of the question, lower it. Check again after the wake word model changes. On synthetic voices with the "Hey Jarvis" model, 8 frames gave 240 one-breath questions with no first word lost and no part of the phrase in front; in 3 of them the first word was misheard ("Watch is on my calendar").
 
   What is known without the board, from synthetic voices on a Mac (clean audio, not a room): at 0.5 the model heard 65 to 81 % of "Hey Jarvis" at ordinary levels (loudest sample 0.1 to 1.0) and woke on none of 17 passages of other speech (under 8 minutes in all), whose highest score was 0.26; at 0.3 it heard 89 to 100 %. Some similar-sounding phrases wake it at either value.
-- **Barge-in, and the microphone's echo cancellation.** Speaking over Aura does not stop her: it is switched off (`BARGEIN_ENABLED` in `aura/speech/listener.py`), because on the Orin Nano her own voice stopped her mid-answer. The microphone cancels only what is played through its own USB output, and the app plays to the loudspeaker's card alone (CLAUDE.md, "Audio Pipeline", has the measurements). To have it back: play every sound to `plughw:CARD=Array,DEV=0` as well, check that channel 0 stays quiet while she speaks (`arecord -D plughw:CARD=Array,DEV=0 -c 2` with `aura4.service` stopped, while a prompt plays to both cards), then switch it on with a rule on channel 0 alone and ask ten questions without speaking over her; the log should have no `BARGE-IN detected`.
-- **Smooth animation.** The screen is drawn on the processor, five frames a second during the boot and eleven at most on the watch face. A trial screen drawn by the GPU with Qt Quick held 60 on this board, beside the app (`tools/ui/`); the app's screen has not been moved to it (CLAUDE.md, "The screen").
-- **The panel going blue or black.** Seen on the Orin Nano twice, after a restart of the board and after the signal was switched off and on, while the board went on sending the picture and the app went on answering; pulling the panel's USB-C plug (its power) and putting it back brought the picture back (CLAUDE.md, "The screen"). So when the panel is dark and the app answers, do that first. Still to be done with someone watching the panel: restart the board (`ssh -t jetson sudo reboot`) and see whether the picture comes back by itself; start it from power off a few times; leave it running for an hour. If a restart always leaves the panel dark, the board has to give the panel its power back by itself after each start, and whether it can is not known (CLAUDE.md has what was tried).
+- **Barge-in, and the microphone's echo cancellation.** Speaking over Aura does not stop her: it is switched off (`BARGEIN_ENABLED` in `aura/speech/listener.py`), because on an earlier board her own voice stopped her mid-answer. The microphone cancels only what is played through its own USB output, and the app plays to the loudspeaker's card alone (CLAUDE.md, "Audio Pipeline", has the measurements). To have it back: play every sound to `plughw:CARD=Array,DEV=0` as well, check that channel 0 stays quiet while she speaks (`arecord -D plughw:CARD=Array,DEV=0 -c 2` with `aura4.service` stopped, while a prompt plays to both cards), then switch it on with a rule on channel 0 alone and ask ten questions without speaking over her; the log should have no `BARGE-IN detected`.
+- **The panel going blue or black.** Seen on an earlier board twice, after a restart of the board and after the signal was switched off and on, while the board went on sending the picture and the app went on answering; pulling the panel's USB-C plug (its power) and putting it back brought the picture back (CLAUDE.md, "The screen"). So when the panel is dark and the app answers, do that first. Still to be done with someone watching the panel: restart the board (`ssh -t jetson-nx sudo reboot`) and see whether the picture comes back by itself; start it from power off a few times; leave it running for an hour. If a restart always leaves the panel dark, the board has to give the panel its power back by itself after each start, and whether it can is not known (CLAUDE.md has what was tried).
 - **Bluetooth file transfer is gone**, and is not to be set up: the server that took files by Bluetooth was taken out of the app on 12 December (CLAUDE.md, "Nothing comes by Bluetooth"). The install still puts `bluez` on the board, which nothing of the app uses now.
-- **Power mode.** Nothing sets it; step 4 has the one thing the install asks of it. The Orin Nano Super is in its 25 W mode, as it came. The Orin NX came in its 15 W mode and was put in MAXN (`nvpmodel -m 0`) on 11 December, because the user asked for the most it has; the 40 W mode is only on a board flashed with the Super configuration, which this one was not (CLAUDE.md, "New board"). `jetson_clocks` is run at every boot by `aura-clocks.service`, which the install's units stage installs (the user's decision of 11 December: on the NX it made Whisper 0.07 s faster and the LLM 6 % faster for 1.6 W more at rest). After the restart, `systemctl is-active aura-clocks.service` should say `active` and `sudo jetson_clocks --show` the clocks at their highest. Giving `nvpmodel` the Super file with `-f` changes the mode's name only (CLAUDE.md has both). The mode numbers are not the same on every board and JetPack release: `nvpmodel -q` shows the current mode, and `/etc/nvpmodel.conf` lists the ones that board has. A separate daemon for battery-powered pucks, which dropped to the 25 W mode when the supply voltage sagged, was never installed by anything and was removed; it is in git history as `aura/boot/power_manager.py`.
+- **Power mode.** Nothing sets it; step 4 has the one thing the install asks of it. The Orin NX came in its 15 W mode and was put in MAXN (`nvpmodel -m 0`) on 11 December, because the user asked for the most it has; the 40 W mode is only on a board flashed with the Super configuration, which this one was not (CLAUDE.md, "New board"). `jetson_clocks` is run at every boot by `aura-clocks.service`, which the install's units stage installs (the user's decision of 11 December: on the NX it made Whisper 0.07 s faster and the LLM 6 % faster for 1.6 W more at rest). After the restart, `systemctl is-active aura-clocks.service` should say `active` and `sudo jetson_clocks --show` the clocks at their highest. Giving `nvpmodel` the Super file with `-f` changes the mode's name only (CLAUDE.md has both). The mode numbers are not the same on every board and JetPack release: `nvpmodel -q` shows the current mode, and `/etc/nvpmodel.conf` lists the ones that board has. A separate daemon for battery-powered pucks, which dropped to the 25 W mode when the supply voltage sagged, was never installed by anything and was removed; it is in git history as `aura/boot/power_manager.py`.
 - **The NVIDIA logo at power on.** The install hides the kernel's text and the desktop; the logo is drawn by the board's firmware before any of that. Hiding it needs UEFI firmware rebuilt from NVIDIA's source with the logo switched off, then flashed. The six guides written for this were removed with `docs/` (they told the reader to run scripts that no longer exist); they are in git history under `docs/` before the commit that removed the folder, and were never checked on JetPack 6.
 
 ## After a change to a unit template

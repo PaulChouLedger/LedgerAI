@@ -4,7 +4,7 @@
 OPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$OPS_DIR/.." && pwd)"
 
-# OPS_CONF lets a test or a second board point at another config file.
+# OPS_CONF lets a test, or another board, point at another config file.
 # shellcheck disable=SC1090
 source "${OPS_CONF:-$OPS_DIR/jetson.conf}"
 
