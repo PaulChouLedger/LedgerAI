@@ -1449,7 +1449,7 @@ TOOLS = ("simulate.py", "ask.py")
 REACHED_INTO = {
     "aura/core/config.py": ["DATA_DIR", "SETTINGS_FILE"],
     "aura/core/state.py": ["_State.active_user_name"],
-    "aura/speech/listener.py": ["_find_alsa_card"],
+    "aura/speech/listener.py": ["_alsa_card"],
     "aura/speech/whisper_engine.py": ["DEVICE", "COMPUTE_TYPE", "WhisperEngine.transcribe", "WhisperEngine.load", "whisper_engine"],
     "aura/speech/wake_word.py": ["WakeWord._score", "MODELS_DIR"],
     "aura/llm/engine.py": ["LLMEngine.load", "LLMEngine.load_search", "LLMEngine.find", "LLMEngine.said_in", "llm_engine"],

@@ -525,6 +525,7 @@ class Listener:
         """
         from speech.alsa_mic import AlsaMic
         said = False
+        failed = None
         while not self._stop.is_set():
             mic_dev = _alsa_card("Array")
             if mic_dev is None:
@@ -533,13 +534,19 @@ class Listener:
                     said = True
                 self._stop.wait(2.0)
                 continue
-            print(f"[listener] Found mic ALSA card: {mic_dev}")
             said = False
             try:
-                return AlsaMic(device=mic_dev, rate=SAMPLE_RATE, period_size=FRAME_SIZE)
+                stream = AlsaMic(device=mic_dev, rate=SAMPLE_RATE, period_size=FRAME_SIZE)
             except Exception as e:
-                print(f"[listener] Cannot open mic stream ({mic_dev}): {e}")
+                # The card is there and will not open (busy, or no permission).
+                # Tried again until it does, and the reason is logged once.
+                if str(e) != failed:
+                    print(f"[listener] Cannot open mic stream ({mic_dev}): {e}")
+                    failed = str(e)
                 self._stop.wait(2.0)
+                continue
+            print(f"[listener] Found mic ALSA card: {mic_dev}")
+            return stream
         return None
 
     def _listen(self, stream, vad, wake_word: Optional[WakeWord]):

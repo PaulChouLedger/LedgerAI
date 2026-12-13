@@ -228,7 +228,7 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
     monkeypatch.setattr(module, "time", Clock)
     monkeypatch.setattr(module, "WakeWord", wake_word or WakeWord)
     monkeypatch.setattr(module, "_get_vad", SpeechDetector)
-    monkeypatch.setattr(module, "_find_alsa_card", lambda *args, **kwargs: "stand-in")
+    monkeypatch.setattr(module, "_alsa_card", lambda *args, **kwargs: "stand-in")
     monkeypatch.setattr(module, "transcribe", transcribe)
     try:
         listener._run()
@@ -1108,3 +1108,31 @@ def test_a_microphone_plugged_in_after_the_start_is_waited_for(listener_module, 
         listener._whisper.shutdown(wait=False)
         listener.stop()
     assert stream.device == "hw:2,0" and looks["n"] == 3
+
+
+def test_a_card_that_will_not_open_is_tried_again_and_the_reason_is_logged_once(listener_module, monkeypatch, capsys):
+    """It used to give up after fifteen opens. It keeps trying, and does not
+    say so on every try."""
+    opens = {"n": 0}
+
+    class AlsaMic:
+        def __init__(self, device, rate, period_size):
+            opens["n"] += 1
+            if opens["n"] < 3:
+                raise OSError("Device or resource busy")
+            self.device = device
+
+    fake = types.ModuleType("speech.alsa_mic")
+    fake.AlsaMic = AlsaMic
+    monkeypatch.setitem(sys.modules, "speech.alsa_mic", fake)
+    monkeypatch.setattr(listener_module, "_alsa_card", lambda name="Array": "hw:1,0")
+    listener = listener_module.Listener()
+    listener._stop.wait = lambda timeout=None: False
+    try:
+        stream = listener._open_microphone()
+    finally:
+        listener._whisper.shutdown(wait=False)
+        listener.stop()
+    lines = [line for line in capsys.readouterr().out.splitlines() if "Cannot open" in line]
+    assert stream.device == "hw:1,0" and opens["n"] == 3 and lines == [
+        "[listener] Cannot open mic stream (hw:1,0): Device or resource busy"]
