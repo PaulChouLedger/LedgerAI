@@ -30,6 +30,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import textwrap
 import threading
 import time
 import types
@@ -275,34 +276,37 @@ def test_a_clock_that_is_put_back_while_a_sound_is_played_changes_neither_how_lo
     had exited. Docker sets the container's clock every half minute, by
     some milliseconds either way, and the loudspeaker counted the sound by
     that clock: put back while the sound's last tenth of a second was
-    played, it left the end where the sound had been due before."""
+    played, it left the end where the sound had been due before.
+
+    The loudspeaker's clock here is put back two seconds, 0.35 s after it
+    was first read (which is as the sound begins), by itself: the test
+    times nothing, so a machine that stands still for a moment does not
+    fail it (with the clock put back by the test, a quarter of a second
+    after the sound was seen to begin, one run in sixty in the container
+    took 0.8 s over the 0.4 s)."""
     clock = tmp_path / "clock"
     clock.mkdir()
-    (clock / "sitecustomize.py").write_text(
-        "import os, time\n"
-        "_time = time.time\n"
-        "time.time = lambda: _time() - (0.5 if os.path.exists(os.environ['CLOCK_PUT_BACK']) else 0.0)\n")
-    put_back = clock / "is_put_back"
+    (clock / "sitecustomize.py").write_text(textwrap.dedent("""
+        import time
+        _time, _first_read = time.time, []
+        def _put_back() -> float:
+            _first_read[:] = _first_read or [time.monotonic()]
+            return _time() - (2.0 if time.monotonic() - _first_read[0] > 0.35 else 0.0)
+        time.time = _put_back
+    """))
     samples = (tone(0.4, rate=22050) * 32767).astype(np.int16).tobytes()
     (tmp_path / "played").mkdir()
     process = subprocess.Popen([str(APLAY), "-D", "dev", "-f", "S16_LE", "-r", "22050", "-c", "1"], stdin=subprocess.PIPE,
-                               env={**os.environ, "AURA_SIM_PLAYED": str(tmp_path / "played"), "PYTHONPATH": str(clock),
-                                    "CLOCK_PUT_BACK": str(put_back)})
+                               env={**os.environ, "AURA_SIM_PLAYED": str(tmp_path / "played"), "PYTHONPATH": str(clock)})
     process.stdin.write(samples)
     process.stdin.close()
-    began = time.monotonic()
-    while not played(tmp_path / "played"):                      # until it has begun to sound
-        assert time.monotonic() - began < 10
-        time.sleep(0.01)
-    time.sleep(0.25)
-    put_back.write_text("by half a second")                     # as its last tenth of a second begins
     assert process.wait() == 0
-    took, its_clock = time.monotonic() - began, time.time() - 0.5
+    its_clock = time.time() - 2.0
     [(about, pcm)] = played(tmp_path / "played")
     assert pcm == samples
-    assert 0.35 < took < 0.7, "a sound of 0.4 s takes 0.4 s (it took 0.9 s when the clock was put back earlier in it)"
     assert about["ended"] <= its_clock, "its end is not after the clock that whoever reads the note has"
-    assert about["ended"] < about["started"] + 0.1, "by that clock, half a second back, it was over as it began"
+    assert about["ended"] < about["started"], \
+        "by that clock it was over before it began: it took the 0.4 s it lasts, and did not wait for the clock to come round"
 
 
 def test_speech_piped_in_is_kept_with_the_time_its_first_sound_arrived(tmp_path):
