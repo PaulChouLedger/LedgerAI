@@ -277,12 +277,20 @@ def _send_the_settings():
     print("  - High-Pass Filter: 70 Hz")
     run_xvf_command("AEC_HPFONOFF", 1)
     
-    print("  - AGC: ENABLED (target: 0.22, max gain: 6)")
+    # The gain is held, and the microphone's own control is off. With the
+    # control on, inside the enclosure, a voice after a loud playback was a
+    # quarter as loud, and with only a voice speaking the gain climbed toward
+    # 6, because the target 0.22 is several times a voice at one metre. At
+    # her volume of 20 the control already sat between about 1.6 and 3.6, so
+    # 2 is that conversation: a voice after the loudspeaker was as loud as
+    # the one before, and nothing sat at the rail (the Orin NX, 12 December,
+    # scratch/lead/mic/). The control is switched off first, then the gain
+    # is set, so it cannot move the gain between the two.
+    print("  - AGC: off, gain held at 2")
     print("  - PP_AGCTIME is not sent: 0.1 is refused (it must be 0.5 to 4),")
     print("    and after a restart the microphone keeps its own 0.9")
-    run_xvf_command("PP_AGCONOFF", 1)
-    run_xvf_command("PP_AGCDESIREDLEVEL", 0.22)
-    run_xvf_command("PP_AGCMAXGAIN", 6.0)  # Linear gain factor (6.0x = ~15.6 dB)
+    run_xvf_command("PP_AGCONOFF", 0)
+    run_xvf_command("PP_AGCGAIN", 2)
     
     print("  - Echo Cancellation: ON")
     run_xvf_command("PP_ECHOONOFF", 1)
@@ -381,6 +389,7 @@ def show_current_settings():
     settings = [
         ("High-Pass Filter", "AEC_HPFONOFF"),
         ("AGC Enabled", "PP_AGCONOFF"),
+        ("AGC Gain", "PP_AGCGAIN"),
         ("AGC Target Level", "PP_AGCDESIREDLEVEL"),
         ("AGC Max Gain", "PP_AGCMAXGAIN"),
         ("AGC Attack Time", "PP_AGCTIME"),
