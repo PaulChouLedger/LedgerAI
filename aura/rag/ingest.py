@@ -133,16 +133,22 @@ class Ingest:
 
 
 def main() -> int:
-    data_dir = Path(__file__).resolve().parents[2] / "data"
-    print(f"[ingest] Watching {input_dir(data_dir)}", flush=True)
-    ingest = Ingest(data_dir)
-
+    # Told to stop, it ends at its next look and says so. That is arranged
+    # before the line that says it is watching: whoever reads that line may
+    # stop it at once, and a stop that came before it was arranged ended the
+    # process by the signal, with no "[ingest] Stopped" (seen once, in a test
+    # that stops it as soon as the line is there; `systemctl stop` in that
+    # moment did the same).
     stop = False
     def on_signal(_signal, _frame) -> None:
         nonlocal stop
         stop = True
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
+
+    data_dir = Path(__file__).resolve().parents[2] / "data"
+    print(f"[ingest] Watching {input_dir(data_dir)}", flush=True)
+    ingest = Ingest(data_dir)
 
     while not stop:
         ingest.sync()

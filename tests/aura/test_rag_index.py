@@ -404,9 +404,11 @@ class Service:
     """The ingest as the unit runs it, by the path of its file, in a copy of
     the repo with a stand-in for the sentence-transformers package that says
     when it is imported and when the model is loaded. `settings` gives
-    constants of ingest.py other values, as "NAME = value" lines."""
+    constants of ingest.py other values, as "NAME = value" lines. With
+    `reads_the_index_for_s` it takes that long over the index file at its
+    start, as it does over a large one."""
 
-    def __init__(self, tmp_path: Path, settings: dict = {}) -> None:
+    def __init__(self, tmp_path: Path, settings: dict = {}, reads_the_index_for_s: float = 0.0) -> None:
         rag = tmp_path / "repo" / "aura" / "rag"
         rag.mkdir(parents=True)
         for file in (REPO / "aura" / "rag").glob("*.py"):
@@ -415,6 +417,15 @@ class Service:
                 for name, value in settings.items():
                     text, replaced = re.subn(rf"^{name} = .*$", f"{name} = {value}", text, flags=re.M)
                     assert replaced == 1, name
+            if file.name == "index.py" and reads_the_index_for_s:
+                text += textwrap.dedent(f"""
+                    _load = Index.load.__func__
+                    def _slowly(cls, path):
+                        import time
+                        time.sleep({reads_the_index_for_s})
+                        return _load(cls, path)
+                    Index.load = classmethod(_slowly)
+                """)
             (rag / file.name).write_text(text)
         stand_ins = tmp_path / "stand_ins"
         stand_ins.mkdir()
@@ -470,6 +481,20 @@ def test_the_service_indexes_what_arrives_until_it_is_told_to_stop(service):
     assert any(line.startswith("[ingest] Indexed notes.txt: 1 passages in ") for line in lines)
     assert LOADED in lines
     assert not any("Starting again" in line for line in lines), "the model is kept for a minute"
+
+
+def test_the_service_can_be_stopped_as_soon_as_it_says_it_is_watching(tmp_path):
+    """The line is what tells whoever started it that it is there. Stopped
+    between that line and the moment it had arranged to be told to stop, it
+    was ended by the signal: no "[ingest] Stopped", and -15 for the test
+    that stops it at its third "Watching" (once, in the container)."""
+    service = Service(tmp_path, reads_the_index_for_s=0.5)
+    try:
+        service.until(lambda: service.lines() == [f"[ingest] Watching {service.data / 'input'}"])
+        assert service.stop() == 0, "it ended by itself, not by the signal"
+        assert service.lines()[-1] == "[ingest] Stopped"
+    finally:
+        service.process.kill()
 
 
 AGAIN = "[ingest] Starting again without the embedding model, to give its memory back"
