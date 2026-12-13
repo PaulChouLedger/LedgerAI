@@ -275,6 +275,47 @@ def test_the_frames_are_counted_from_the_last_time_it_was_asked(result):
     assert again["frames"] <= 1 and again["seconds"] < 0.2
 
 
+HELD_UP = r'''
+import json, sys, time
+sys.path.insert(0, sys.argv[1])
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QGuiApplication
+from screen.screen import Screen
+
+app = QGuiApplication([])
+shown = Screen(side=540)
+result = {}
+def hold_it_up():
+    time.sleep(0.3)                             # Qt's thread, and with it the next frame, for so long
+    QTimer.singleShot(500, done)
+def done():
+    result["after"] = shown.drawn()
+    print(json.dumps(result))
+    app.quit()
+QTimer.singleShot(500, shown.drawn)           # counted from here: the frames of the start are not these
+QTimer.singleShot(800, hold_it_up)
+app.exec()
+'''
+
+
+def test_a_frame_that_was_held_up_is_counted_as_long_as_it_was_held_up(tmp_path):
+    ran = run(REPO / "aura", tmp_path / "face.png", script=HELD_UP)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    after = json.loads(ran.stdout.splitlines()[-1])["after"]
+    assert 280 <= after["longest_wait_ms"] < 1000
+    assert [ms for _, ms in after["waits"] if ms >= 280] == [after["longest_wait_ms"]], "once, with when it ended"
+
+
+def test_a_wait_between_two_frames_is_not_counted_with_the_boards_clock():
+    """The network sets that clock a few seconds after a start from power off, and the minutes it was put
+    forward were the longest wait between two frames (the Orin NX's log, 12 December: 1619.69 s). No test
+    can set the clock, so this reads how the face counts: with the animation's time for the frame, and the
+    board's clock (Date.now) for when, never one of its readings less another."""
+    counts = re.search(r"FrameAnimation \{.*?\n    \}\n", (REPO / "aura" / "screen" / "Face.qml").read_text(), re.S).group(0)
+    assert "const waited = 1000 * frameTime" in counts
+    assert not re.search(r"(Date\.now\(\)|now|lastFrame)\s*-|-\s*(Date\.now\(\)|now\b|face\.lastFrame)", counts)
+
+
 def test_a_tap_on_the_mute_control_mutes_and_the_next_unmutes(result):
     """The tap goes on the bus, where the listener, the LLM client and the speaker hear it, and the face too.
     A tap beside the controls does nothing."""

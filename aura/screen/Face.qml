@@ -123,6 +123,11 @@ Item {
 
     // How smoothly it is drawn, for whoever asks (screen.py): frames since `frames` was last set to 0, and the
     // longest wait between two of them, in ms. With `lastFrame` set to 0 the wait for the next is not counted.
+    // A wait is as long as the animation says the frame took (`frameTime`, counted by a clock nothing sets),
+    // not the board's clock at one frame less the board's clock at the one before: started from power off,
+    // the board's clock is put right by the network a few seconds after she has started, and that was counted
+    // as a wait ("the longest wait between two was 1619.69 s", the Orin NX, 12 December). The board's clock
+    // only says when a wait ended.
     property int frames: 0
     property real longestWait: 0
     property real lastFrame: 0
@@ -130,13 +135,13 @@ Item {
     FrameAnimation {
         running: face.moving
         onTriggered: {
-            const now = Date.now()
+            const waited = 1000 * frameTime
             if (face.lastFrame > 0 && face.frames > 0) {
-                face.longestWait = Math.max(face.longestWait, now - face.lastFrame)
-                if (now - face.lastFrame > 50)
-                    face.waits += now + ":" + (now - face.lastFrame) + " "
+                face.longestWait = Math.max(face.longestWait, waited)
+                if (waited > 50)
+                    face.waits += Date.now() + ":" + Math.round(waited) + " "
             }
-            face.lastFrame = now
+            face.lastFrame = Date.now()
             face.frames += 1
         }
     }

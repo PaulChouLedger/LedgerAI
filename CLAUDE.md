@@ -665,6 +665,8 @@ ops/logs.sh unit aura4.service 300 | grep '\[screen\]'
 # [screen] Up to the end of what she said the face was drawn 194 times in 3.3 s (58 a second); the longest wait between two was 0.13 s
 ```
 
+**A wait between two frames is as long as Qt says the frame took** (`frameTime` of the `FrameAnimation` in `Face.qml`, which counts with a clock nothing sets), since 12 December. Until then it was the board's clock at one frame less the board's clock at the one before. **Started from power off, the Orin NX's clock is put right by the network a few seconds after she has started** ("New board"), and on 12 December, 18:11, the log of such a start said `Up to the end of what she said the face was drawn 213 times in 3.7 s (58 a second); the longest wait between two was 1619.69 s`: the 27 minutes the clock was put forward, in the middle of her welcome, and no wait at all. The board's clock now only says when a wait ended. With Qt's thread held for 0.06, 0.1, 0.15 and 0.3 s on the Mac (the board's version of Qt, and both of its ways of drawing) it said waits of 0.07, 0.13, 0.16 and 0.32 s. **Not run on a board, and none has started from power off with this.**
+
 **In about half of the app's starts the board's disk leaves one read unanswered for 30 s, and the start takes that much longer.** On 11 December `aura4.service` was started 17 times on the Orin Nano (restarts, none from power on). In 8 of them the kernel's log has `nvme nvme0: I/O ... timeout, completion polled`, each time while Whisper or the LLM was loading: that model then took 33 to 62 s to load instead of 3 to 17 s, and the boot screen stayed 62 to 75 s instead of 32 to 47 s. All 17 were with the screen before this one; the two starts with this one had no timeout.
 
 ```bash
