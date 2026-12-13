@@ -80,7 +80,9 @@ def test_a_silence_that_ends_is_started_again_and_the_log_says_why_once(module, 
     """The loudspeaker unplugged, say: aplay ends, and goes on ending until it is back."""
     asked = aplay_that(monkeypatch, tmp_path, 'echo "aplay: main:831: audio open error: No such device" >&2; exit 1')
     module.loudspeaker.keep_awake()
-    wait_until(lambda: len(starts(asked)) >= 3)
+    # The start is written before aplay ends. Awake is "that process has not
+    # ended", so the third start can be counted while it is still alive.
+    wait_until(lambda: len(starts(asked)) >= 3 and not module.loudspeaker.awake())
     assert not module.loudspeaker.awake()
     module.loudspeaker.stop()
     lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[loudspeaker]")]
