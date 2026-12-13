@@ -321,7 +321,7 @@ class Board:
             MIN_FREE_GB=0
             LLM_MODEL_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
             LLM_MODEL_7B_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
-            LLM_MODEL_NANO_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
+            LLM_MODEL_1_5B_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
             WAKE_WORD_MODEL_SHA256="{hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}"
             OCR_DATA_SHA256="{hashlib.sha256(OCR_DATA_BYTES).hexdigest()}"
             VOICE_PROGRAM_BUILD="{self.voice_build()}"
@@ -461,12 +461,12 @@ def test_the_model_can_be_chosen_for_the_board(board):
     """1.5b is the model for a board with 8 GB. A later run keeps that choice."""
     result = board.run("--model", "1.5b")
     assert result.returncode == 0, result.stdout + result.stderr
-    small = board.repo / "models" / setting("LLM_MODEL_NANO_FILE")
+    small = board.repo / "models" / setting("LLM_MODEL_1_5B_FILE")
     assert small.read_bytes() == MODEL_BYTES
     assert not board.model.exists()
     assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == small.name
     calls = "\n".join(board.calls())
-    assert setting("LLM_MODEL_NANO_URL") in calls
+    assert setting("LLM_MODEL_1_5B_URL") in calls
     assert setting("LLM_MODEL_URL") not in calls
 
     again = board.run()
@@ -1477,14 +1477,14 @@ def test_model_names_are_the_ones_the_app_loads():
 
     assert constant("aura/llm/engine.py", r'^LLM_MODEL_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_FILE")}
     assert constant("aura/llm/engine.py", r'^LLM_MODEL_7B_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_7B_FILE")}
-    assert constant("aura/llm/engine.py", r'^LLM_MODEL_NANO_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_NANO_FILE")}
+    assert constant("aura/llm/engine.py", r'^LLM_MODEL_1_5B_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_1_5B_FILE")}
     assert constant("aura/llm/engine.py", r'^LLM_CHOICE_NAME\s*=\s*"([^"]+)"') == {setting("LLM_CHOICE_NAME")}
     assert setting("LLM_MODEL_URL").endswith("/" + setting("LLM_MODEL_FILE"))
     assert setting("LLM_MODEL_7B_URL").endswith("/" + setting("LLM_MODEL_7B_FILE"))
-    assert setting("LLM_MODEL_NANO_URL").endswith("/" + setting("LLM_MODEL_NANO_FILE"))
+    assert setting("LLM_MODEL_1_5B_URL").endswith("/" + setting("LLM_MODEL_1_5B_FILE"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_SHA256"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_7B_SHA256"))
-    assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_NANO_SHA256"))
+    assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_1_5B_SHA256"))
     assert constant("aura/speech/whisper_engine.py", r'^MODEL_NAME\s*=\s*"([^"]+)"') == {setting("WHISPER_MODEL")}
     assert constant("aura/speech/wake_word.py", r'^MODEL_FILE\s*=\s*"([^"]+)"') == {setting("WAKE_WORD_MODEL_FILE")}
     assert re.fullmatch(r"https://github\.com/livekit/livekit-wakeword/releases/download/v[0-9.]+/"

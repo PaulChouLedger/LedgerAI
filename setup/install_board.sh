@@ -99,9 +99,9 @@ LLM_MODEL_SHA256="2fde00ce69dd4899c70d020845e2638353015bba0fdf161b3eb965f2bca446
 LLM_MODEL_7B_FILE="Qwen2.5-7B-Instruct-Q4_K_M.gguf"
 LLM_MODEL_7B_URL="https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
 LLM_MODEL_7B_SHA256="65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423"
-LLM_MODEL_NANO_FILE="Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_NANO_URL="https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_NANO_SHA256="1adf0b11065d8ad2e8123ea110d1ec956dab4ab038eab665614adba04b6c3370"
+LLM_MODEL_1_5B_FILE="Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_1_5B_URL="https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_1_5B_SHA256="1adf0b11065d8ad2e8123ea110d1ec956dab4ab038eab665614adba04b6c3370"
 LLM_CHOICE_NAME="llm_model"
 # Set by --model. Empty until the user chooses or a saved choice is read.
 LLM_MODEL_PICK=""
@@ -785,7 +785,7 @@ llm_id_for_file() {
     case "$1" in
         "$LLM_MODEL_FILE") printf '%s\n' 4b ;;
         "$LLM_MODEL_7B_FILE") printf '%s\n' 7b ;;
-        "$LLM_MODEL_NANO_FILE") printf '%s\n' 1.5b ;;
+        "$LLM_MODEL_1_5B_FILE") printf '%s\n' 1.5b ;;
         *) return 1 ;;
     esac
 }
@@ -801,9 +801,9 @@ llm_model_field() {
         7b:url) printf '%s\n' "$LLM_MODEL_7B_URL" ;;
         7b:sha256) printf '%s\n' "$LLM_MODEL_7B_SHA256" ;;
         7b:note) printf '%s\n' "about 4.7 GB, Orin NX 16 GB" ;;
-        1.5b:file) printf '%s\n' "$LLM_MODEL_NANO_FILE" ;;
-        1.5b:url) printf '%s\n' "$LLM_MODEL_NANO_URL" ;;
-        1.5b:sha256) printf '%s\n' "$LLM_MODEL_NANO_SHA256" ;;
+        1.5b:file) printf '%s\n' "$LLM_MODEL_1_5B_FILE" ;;
+        1.5b:url) printf '%s\n' "$LLM_MODEL_1_5B_URL" ;;
+        1.5b:sha256) printf '%s\n' "$LLM_MODEL_1_5B_SHA256" ;;
         1.5b:note) printf '%s\n' "about 1 GB, a board with 8 GB" ;;
         *) return 1 ;;
     esac

@@ -29,8 +29,9 @@ THRESHOLD = 0.5                     # score, 0 to 1, from which the phrase count
 FRAME_SAMPLES = 1280                # the model takes 80 ms of 16 kHz audio at a time
 WARMUP_FRAMES = 25                  # a new model first hears 2 s of silence, as in LiveKit's package
 # The threads onnxruntime runs the model with. Left to itself it starts one
-# for every core but one and keeps them turning between two steps: on the
-# Orin Nano those five took a whole core between them with nothing said. One
+# for every core but one and keeps them turning between two steps: on an
+# earlier board, of six cores, those five took a whole core between them with
+# nothing said. One
 # thread gives the same scores, takes a step as fast (5 ms of the 80) and a
 # fifth of the processor (6 % of a core against 30 to 37 %, the model run
 # beside the app).

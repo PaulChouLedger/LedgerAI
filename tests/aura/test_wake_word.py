@@ -89,7 +89,7 @@ def audio_with_scores(*scores):
 
 def test_the_model_is_run_on_one_thread(wake_word):
     """Left to itself (0) onnxruntime starts a thread for every core but one
-    and keeps them turning: on the Orin Nano they took a whole core at rest."""
+    and keeps them turning: on an earlier board they took a whole core at rest."""
     assert wake_word.WakeWord(wake_word.TEST_MODEL)._session.options.intra_op_num_threads == 1
 
 

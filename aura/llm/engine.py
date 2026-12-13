@@ -28,12 +28,12 @@ from rag.search import Found, Search
 # names in step. On the Orin NX 16 GB it answered the 227 household questions
 # as well as the 7B, which was the model before it, and had its first sentence
 # after 2.3 s where the 7B's came after 3.0 s (CLAUDE.md, "Two models of 4B").
-# The 7B is still a choice. The 1.5B file is the Orin Nano Super 8 GB choice
-# (about 1 GB beside Whisper).
+# The 7B is still a choice, and so is the 1.5B, for a board with 8 GB (about
+# 1 GB beside Whisper).
 LLM_MODEL_FILE = "Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
 LLM_MODEL_7B_FILE = "Qwen2.5-7B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_NANO_FILE = "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_CHOICES = (LLM_MODEL_FILE, LLM_MODEL_7B_FILE, LLM_MODEL_NANO_FILE)
+LLM_MODEL_1_5B_FILE = "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
+LLM_MODEL_CHOICES = (LLM_MODEL_FILE, LLM_MODEL_7B_FILE, LLM_MODEL_1_5B_FILE)
 LLM_CHOICE_NAME = "llm_model"
 
 # How the model is loaded. Every layer on the GPU.

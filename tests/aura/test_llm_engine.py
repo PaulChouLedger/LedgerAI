@@ -714,10 +714,10 @@ def test_the_model_is_loaded_with_the_settings_at_the_top_of_the_file(engine_mod
 
 def test_the_model_chosen_at_install_is_the_one_loaded(engine_module, llama, monkeypatch, tmp_path):
     monkeypatch.setattr(engine_module, "MODELS_DIR", tmp_path)
-    (tmp_path / engine_module.LLM_CHOICE_NAME).write_text(engine_module.LLM_MODEL_NANO_FILE + "\n")
+    (tmp_path / engine_module.LLM_CHOICE_NAME).write_text(engine_module.LLM_MODEL_1_5B_FILE + "\n")
     assert engine_module.LLMEngine().load() is True
     [(how, _model)] = llama.loaded
-    assert how["model_path"] == str(tmp_path / engine_module.LLM_MODEL_NANO_FILE)
+    assert how["model_path"] == str(tmp_path / engine_module.LLM_MODEL_1_5B_FILE)
 
 
 def test_the_model_before_is_still_loaded_where_it_was_chosen(engine_module, llama, monkeypatch, tmp_path):

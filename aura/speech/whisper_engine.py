@@ -23,13 +23,14 @@ LENGTH_PENALTY = 1.0
 # On the Jetson's GPU, beside the LLM. Not on the CPU: the Jetson build of
 # CTranslate2 has float32 only there, which takes the memory the LLM needs.
 DEVICE = "cuda"
-# The precision Whisper computes in. Measured on the Orin Nano with 80
-# recordings of 40 questions (five voices, played through the puck's
-# loudspeaker into its microphone): float16 gave the same transcript as
+# The precision Whisper computes in. Measured on an earlier board, which had
+# the Orin NX's GPU at the same clock and 8 GB of memory, with 80 recordings
+# of 40 questions (five voices, played through the puck's loudspeaker into
+# its microphone): float16 gave the same transcript as
 # "int8" for every one, took 1.60 s a recording instead of 1.73, and loaded in
 # 2.2 s instead of 5.8. The model's file is float16, and for "int8" CTranslate2
 # converts it at each load and then runs it as int8_float16 on this GPU.
-# int8_float32 took 1.95 s, and float32 does not fit in the board's memory.
+# int8_float32 took 1.95 s, and float32 did not fit in that board's memory.
 COMPUTE_TYPE = "float16"
 # How many seconds of sound the model's encoder is given. It is the encoder
 # that takes the time: faster-whisper fills every recording up with silence
