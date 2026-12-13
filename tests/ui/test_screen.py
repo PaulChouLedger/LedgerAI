@@ -1777,3 +1777,149 @@ def test_asleep_the_face_is_not_turned_and_a_tap_on_the_ring_wakes_her(turned):
     assert asleep["mode"] == "asleep" and asleep["heard"] == []
     assert asleep["turned"] == turned["a second after it was caught"]["turned"]
     assert woken["mode"] == "rest" and woken["heard"] == ["sleep.wake"]
+
+
+NOBODY = r'''
+import json, math, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import core.config
+core.config.SETTINGS_FILE = Path(sys.argv[3]).parent / "app_settings.json"      # the settings of this run, not the repo's
+from PySide6.QtCore import QEvent, QPointF, QTimer, Qt
+from PySide6.QtGui import QGuiApplication, QMouseEvent
+from core.bus import bus
+from screen.screen import Screen
+
+reported = json.loads(Path(json.loads(sys.argv[2])).read_text())      # where the panel said the touch was, on the face
+app = QGuiApplication([])
+# As large as the panel: how far a finger must go before it is moving something is counted in the
+# window's pixels, and in a window of half the size this touch would not have gone far enough.
+shown = Screen(side=1080)
+face = shown.view.rootObject()
+heard, touches, result = [], [], {}
+bus.on("screen.touched", lambda **_: touches.append(1))
+bus.on("sleep.wake", lambda **_: heard.append("sleep.wake"))
+
+def send(kind, place, down=True):               # the places are not whole pixels, and are not made so
+    at = QPointF(*place)
+    button = Qt.NoButton if kind == QEvent.MouseMove else Qt.LeftButton
+    app.sendEvent(shown.view, QMouseEvent(kind, at, shown.view.mapToGlobal(at), button, Qt.LeftButton if down else Qt.NoButton, Qt.NoModifier))
+
+def on_a_circle(degrees, radius=470):
+    return (540 + radius * math.cos(math.radians(degrees)), 540 + radius * math.sin(math.radians(degrees)))
+
+def brought_in(to):                             # the same touch at that distance from the middle
+    middle = sum(math.hypot(x - 540, y - 540) for x, y in reported) / len(reported)
+    return [(540 + (x - 540) * to / middle, 540 + (y - 540) * to / middle) for x, y in reported]
+
+def taken_through(name, places, lifted=True):
+    """A touch put down at the first of the places and taken through the rest: what the face did meanwhile."""
+    was = last = face.property("turned")
+    touched = len(touches)
+    send(QEvent.MouseButtonPress, places[0])
+    turning, went, furthest = 0, 0.0, 0.0
+    for place in places[1:]:
+        send(QEvent.MouseMove, place)
+        turning += face.property("turning")
+        now = face.property("turned")
+        went += abs(((now - last + 180) % 360) - 180)
+        furthest = max(furthest, abs(((now - was + 180) % 360) - 180))
+        last = now
+    result[name] = {"steps": len(places) - 1, "steps_it_turned_with": turning, "went": went, "furthest": furthest,
+                    "turned_by": ((last - was + 180) % 360) - 180, "turning": face.property("turning"),
+                    "touches": len(touches) - touched}
+    if lifted:
+        send(QEvent.MouseButtonRelease, places[-1], down=False)
+
+def go():
+    taken_through("as the panel reported it", reported)
+    on_the_ring = brought_in(470)
+    taken_through("the same, on the ring", on_the_ring, lifted=False)
+    # ... and then it goes somewhere, as a finger does: thirty degrees on, half a degree at a time.
+    ended = math.degrees(math.atan2(on_the_ring[-1][1] - 540, on_the_ring[-1][0] - 540))
+    was = face.property("turned")
+    for step in range(1, 61):
+        send(QEvent.MouseMove, on_a_circle(ended + step / 2))
+    result["and then it goes round"] = {"turned_by": face.property("turned") - was, "turning": face.property("turning")}
+    send(QEvent.MouseButtonRelease, on_a_circle(ended + 30), down=False)
+    # A finger that goes round very slowly, a twentieth of a degree at each step...
+    taken_through("a finger, very slowly", [on_a_circle(step / 20) for step in range(0, 401)])
+    # ... and one that is unsteady as it goes: on by a tenth, back by a thirtieth, and so on.
+    unsteady, at = [], 0.0
+    for step in range(600):
+        at += 0.1 if step % 2 == 0 else -0.033
+        unsteady.append(on_a_circle(at))
+    taken_through("a finger, unsteadily", unsteady)
+    result["unsteadily, in all"] = at
+    # Beyond the edge of the glass, in a corner of the square the panel counts in.
+    bus.emit("sleep.begin")
+    QTimer.singleShot(1500, beyond)
+
+def beyond():
+    for kind, down in ((QEvent.MouseButtonPress, True), (QEvent.MouseButtonRelease, False)):
+        send(kind, (40, 1040), down)
+    result["a tap beyond the glass, asleep"] = {"mode": face.property("mode"), "heard": list(heard)}
+    for kind, down in ((QEvent.MouseButtonPress, True), (QEvent.MouseButtonRelease, False)):
+        send(kind, (540, 70), down)
+    result["a tap on the ring, asleep"] = {"mode": face.property("mode"), "heard": list(heard)}
+    print(json.dumps(result))
+    app.quit()
+
+bus.emit("boot.complete")
+QTimer.singleShot(1500, go)
+app.exec()
+'''
+
+
+@pytest.fixture(scope="module")
+def nobody(tmp_path_factory):
+    """What the Orin NX's panel reported on 13 December with nobody touching it (a_touch_nobody_made.json:
+    thirty seconds of it, 1605 places, read off the X server there), put to the screen as a touch."""
+    ran = run(REPO / "aura", tmp_path_factory.mktemp("nobody") / "face.png", script=NOBODY,
+              events=str(Path(__file__).parent / "a_touch_nobody_made.json"))
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return json.loads(ran.stdout.splitlines()[-1])
+
+
+def test_the_touch_nobody_made_is_as_it_was_recorded():
+    """Beyond the edge of the round glass (540 from the middle), never lifted, and at another place at every
+    step within a degree and a half: which is why the face trembled with it."""
+    places = json.loads((Path(__file__).parent / "a_touch_nobody_made.json").read_text())
+    out = [math.hypot(x - 540, y - 540) for x, y in places]
+    angles = [math.degrees(math.atan2(y - 540, x - 540)) for x, y in places]
+    assert len(places) == 1605 and 600 < min(out) and max(out) < 615
+    assert 1.4 < max(angles) - min(angles) < 1.5
+
+
+def test_a_touch_beyond_the_edge_of_the_glass_does_not_turn_the_face(nobody):
+    """Until 13 December the ring was anything from 438 outwards, and this touch had hold of it: on the code
+    as it was the face went with it at every one of the 1604 steps, 165 degrees of there and back in the
+    thirty seconds, and was drawn 60 times a second meanwhile (replayed on the Mac)."""
+    there = nobody["as the panel reported it"]
+    assert there["went"] == 0 and there["steps_it_turned_with"] == 0 and not there["turning"]
+    assert there["touches"] == 0, "and it is not a finger on the screen: a page still closes, and she still falls asleep"
+
+
+def test_a_touch_that_trembles_on_the_ring_is_let_go_of_within_a_second(nobody):
+    """The same touch where a finger could be. The panel reports it 54 times a second."""
+    there = nobody["the same, on the ring"]
+    assert 0 < there["steps_it_turned_with"] <= 54
+    assert there["went"] < 6 and there["furthest"] < 1.5 and not there["turning"]
+
+
+def test_a_touch_that_was_let_go_of_takes_the_ring_again_when_it_goes_somewhere(nobody):
+    on = nobody["and then it goes round"]
+    assert on["turning"] and 27 <= on["turned_by"] <= 28, "thirty degrees, but for the two and a half before it was a finger again"
+
+
+def test_a_finger_that_goes_round_slowly_or_unsteadily_is_not_taken_for_one_that_trembles(nobody):
+    slowly, unsteadily = nobody["a finger, very slowly"], nobody["a finger, unsteadily"]
+    assert slowly["turned_by"] == pytest.approx(20, abs=0.01) and slowly["turning"]
+    assert unsteadily["turned_by"] == pytest.approx(nobody["unsteadily, in all"], abs=0.2) and unsteadily["turning"]
+    for finger in (slowly, unsteadily):
+        assert finger["steps_it_turned_with"] > finger["steps"] - 40, "all the way, from when it had moved far enough to be a finger that turns"
+
+
+def test_what_the_panel_reports_from_beyond_the_glass_wakes_nobody(nobody):
+    assert nobody["a tap beyond the glass, asleep"] == {"mode": "asleep", "heard": []}
+    assert nobody["a tap on the ring, asleep"] == {"mode": "rest", "heard": ["sleep.wake"]}

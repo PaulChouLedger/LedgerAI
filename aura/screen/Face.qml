@@ -411,23 +411,40 @@ Item {
     // Asleep, and when she has shut down: dark.
     Rectangle { anchors.fill: parent; color: "black"; visible: opacity > 0; opacity: face.darkness }
     TapHandler { onTapped: face.tapped() }
+    // The glass is round, and what the panel reports from beyond its edge is not a finger on the face.
+    containmentMask: QtObject {
+        function contains(point: point): bool { return Math.hypot(point.x - face.width / 2, point.y - face.height / 2) <= face.width / 2 }
+    }
 
     // The ring is where the face is taken hold of. A finger put down on it, from `grip` outwards (nothing
     // that is tapped reaches so far), and moved, turns the face by the angle the finger goes round the
     // middle, so what was under the finger stays under it; it may then go anywhere on the face. A finger
     // that does not move is a tap, as anywhere (it wakes her, it calls a shutdown off), and one put down
     // further in is not this at all, wherever it goes. Not while the face is dark: there is nothing to turn.
+    //
+    // Not everything the panel reports is a finger. On 13 December the Orin NX's panel reported a touch
+    // that nobody made, for twenty minutes and more: 602 to 612 from the middle, which is beyond the edge
+    // of the round glass (540), never lifted, and at another place 54 times a second, within a degree and
+    // a half. It was on the ring as the ring was then (anything from `grip` outwards), so the face went
+    // with it: it trembled, at rest and while she spoke, and was drawn 60 times a second through all of
+    // it. So the ring ends where the glass does, and a touch on it that trembles is let go of (`trembles`).
     Item {
         id: bezel
         anchors.fill: parent
         enabled: !face.dark
         containmentMask: QtObject {
-            function contains(point: point): bool { return bezel.fromTheMiddle(point) >= face.grip }
+            function contains(point: point): bool { return bezel.onTheRing(point) }
         }
-        property bool held: false
+        property bool held: false            // the face goes with the finger
         property real was: 0                 // the angle the finger was at, the last time it was looked at
         property var lately: []              // [ms, turned] of the last tenth of a second: how fast it is turned
+        property real along: 0               // how far round the finger has gone since it was put down, degrees
+        property var trail: []               // `along` at each of its last steps, `steps` of them and the one before
+        property real letGoAt: 0             // `along` where a touch that trembled was let go of
+        readonly property int steps: 32
+        readonly property real again: 2.5    // degrees a touch that was let go of must go round to take the ring again
         function fromTheMiddle(point) { return Math.hypot(point.x - width / 2, point.y - height / 2) }
+        function onTheRing(point) { const out = fromTheMiddle(point); return out >= face.grip && out <= width / 2 }
         function angle(point) { return Math.atan2(point.y - height / 2, point.x - width / 2) * 180 / Math.PI }
         function follow(point) {
             const now = angle(point)
@@ -436,9 +453,40 @@ Item {
             was = now
             if (fromTheMiddle(point) < 90)               // at the middle a hair's breadth is half a turn
                 return
+            along += more
+            if (!held) {                                 // let go of, because it trembled: until it goes somewhere
+                if (Math.abs(along - letGoAt) < again)
+                    return
+                held = true                              // from here on: what it went meanwhile is not caught up
+                trail = [along]
+                lately = []
+                return
+            }
             face.turned += more
             const at = Date.now()
             lately = lately.filter((then) => at - then[0] <= 100).concat([[at, face.turned]])
+            trail = trail.slice(-steps).concat([along])
+            if (trail.length > steps && trembles()) {
+                held = false
+                letGoAt = along
+                rest()
+            }
+        }
+        // A touch that is at another place at every step and goes nowhere is not a finger turning the ring.
+        // In its last `steps` steps it went a degree and a half or more, there and back, without ever being
+        // two degrees from anywhere it had been, and ended less than a third of that way from where it
+        // began. The touch nobody made (above) did so within 54 steps, a second, wherever it was looked at
+        // in half a minute of it, and was never 1.5 degrees from where it had been. A finger that goes
+        // round, however slowly, ends as far from where it began as it went; one that stands still on the
+        // ring is at one place.
+        function trembles() {
+            let went = 0, least = trail[0], most = trail[0]
+            for (let step = 1; step < trail.length; step++) {
+                went += Math.abs(trail[step] - trail[step - 1])
+                least = Math.min(least, trail[step])
+                most = Math.max(most, trail[step])
+            }
+            return went >= 1.5 && most - least < 2 && Math.abs(trail[trail.length - 1] - trail[0]) < went / 3
         }
         // Degrees a second as the finger left it; nothing if it had stopped before it was lifted.
         function speed() {
@@ -457,16 +505,25 @@ Item {
         DragHandler {
             target: null
             grabPermissions: PointerHandler.TakeOverForbidden      // what a finger already moves is not taken from it
+            // It was put down on the ring and has moved. Not `held`: a touch that was let go of because it
+            // trembled is still looked at, for when it goes somewhere.
+            property bool taken: false
             onActiveChanged: {
                 if (active) {
-                    if (bezel.fromTheMiddle(centroid.pressPosition) < face.grip)
+                    if (!bezel.onTheRing(centroid.pressPosition))
                         return                                      // put down further in, and come out to the ring
                     bezel.held = true
                     bezel.was = bezel.angle(centroid.pressPosition)
                     bezel.lately = []
+                    bezel.along = 0
+                    bezel.trail = [0]
+                    taken = true
                     face.touched()
                     bezel.follow(centroid.position)
-                } else if (bezel.held) {
+                } else if (taken) {
+                    taken = false
+                    if (!bezel.held)
+                        return                                      // it was let go of before it was lifted, and is at rest
                     bezel.held = false
                     // It runs on as fast as it was let go, and slows to rest: the curve begins at three
                     // times its length over its time, so the length is a third of the speed times the time.
@@ -479,7 +536,7 @@ Item {
                     }
                 }
             }
-            onCentroidChanged: if (active && bezel.held) bezel.follow(centroid.position)
+            onCentroidChanged: if (active && taken) bezel.follow(centroid.position)
         }
         NumberAnimation {
             id: running
