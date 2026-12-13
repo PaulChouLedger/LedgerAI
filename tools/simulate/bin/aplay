@@ -80,6 +80,14 @@ def main() -> int:
             yield data
 
     name = os.path.join(os.environ["AURA_SIM_PLAYED"], f"{time.time_ns()}")
+    # How far the sound has got is counted with the clock that nothing sets
+    # (time.monotonic()), and only its start and its end are read off the
+    # other, which is the one the simulation's notes are in. Counted by that
+    # one, a clock put back while a sound was played to its end left the note
+    # of the end where the sound had been due before, which was then later
+    # than "now" for whoever read it (a test in the container, whose clock
+    # Docker sets every half minute, by some milliseconds either way); and
+    # one put back earlier had the sound take that much longer than it lasts.
     played_until = 0.0
     about: dict = {}
 
@@ -91,9 +99,9 @@ def main() -> int:
 
     with open(name + ".pcm", "wb") as samples:
         for data in pieces():
-            now = time.time()
-            if not played_until:
-                about = {"started": now, "rate": rate, "channels": channels, "width": width,
+            now = time.monotonic()
+            if not about:
+                about = {"started": time.time(), "rate": rate, "channels": channels, "width": width,
                          "file": files[0] if files else None}
                 note()
             samples.write(data)
@@ -101,12 +109,12 @@ def main() -> int:
             # Each piece starts when the one before it ends, or now if the
             # sound ran dry in between.
             played_until = max(played_until, now) + len(data) / bytes_per_second
-            time.sleep(max(0.0, played_until - BUFFER_S - time.time()))
-    time.sleep(max(0.0, played_until - time.time()))       # what was taken ahead is played to its end
+            time.sleep(max(0.0, played_until - BUFFER_S - time.monotonic()))
+    time.sleep(max(0.0, played_until - time.monotonic()))  # what was taken ahead is played to its end
     if about:
         # When its last sample was played: later than its start and its
         # length say, if the samples came slower than they are played.
-        about["ended"] = max(played_until, time.time())
+        about["ended"] = time.time()
         note()
     return 0
 

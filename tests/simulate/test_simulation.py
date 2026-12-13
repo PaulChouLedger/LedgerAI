@@ -269,6 +269,42 @@ def test_the_loudspeaker_notes_when_a_sound_had_been_played_out(sim, tmp_path):
     assert stopped["started"] < sim.simulate.her_last_sound_ended(tmp_path) <= time.time() + 0.2
 
 
+def test_a_clock_that_is_put_back_while_a_sound_is_played_changes_neither_how_long_it_takes_nor_when_it_is_over(tmp_path):
+    """The test above failed once in the container: the end the loudspeaker
+    had noted was 0.003 s after the clock the test read once that program
+    had exited. Docker sets the container's clock every half minute, by
+    some milliseconds either way, and the loudspeaker counted the sound by
+    that clock: put back while the sound's last tenth of a second was
+    played, it left the end where the sound had been due before."""
+    clock = tmp_path / "clock"
+    clock.mkdir()
+    (clock / "sitecustomize.py").write_text(
+        "import os, time\n"
+        "_time = time.time\n"
+        "time.time = lambda: _time() - (0.5 if os.path.exists(os.environ['CLOCK_PUT_BACK']) else 0.0)\n")
+    put_back = clock / "is_put_back"
+    samples = (tone(0.4, rate=22050) * 32767).astype(np.int16).tobytes()
+    (tmp_path / "played").mkdir()
+    process = subprocess.Popen([str(APLAY), "-D", "dev", "-f", "S16_LE", "-r", "22050", "-c", "1"], stdin=subprocess.PIPE,
+                               env={**os.environ, "AURA_SIM_PLAYED": str(tmp_path / "played"), "PYTHONPATH": str(clock),
+                                    "CLOCK_PUT_BACK": str(put_back)})
+    process.stdin.write(samples)
+    process.stdin.close()
+    began = time.monotonic()
+    while not played(tmp_path / "played"):                      # until it has begun to sound
+        assert time.monotonic() - began < 10
+        time.sleep(0.01)
+    time.sleep(0.25)
+    put_back.write_text("by half a second")                     # as its last tenth of a second begins
+    assert process.wait() == 0
+    took, its_clock = time.monotonic() - began, time.time() - 0.5
+    [(about, pcm)] = played(tmp_path / "played")
+    assert pcm == samples
+    assert 0.35 < took < 0.7, "a sound of 0.4 s takes 0.4 s (it took 0.9 s when the clock was put back earlier in it)"
+    assert about["ended"] <= its_clock, "its end is not after the clock that whoever reads the note has"
+    assert about["ended"] < about["started"] + 0.1, "by that clock, half a second back, it was over as it began"
+
+
 def test_speech_piped_in_is_kept_with_the_time_its_first_sound_arrived(tmp_path):
     samples = (tone(0.2, rate=22050) * 32767).astype(np.int16).tobytes()
     process = aplay(tmp_path, "-D", "dev", "-f", "S16_LE", "-r", "22050", "-c", "1", stdin=subprocess.PIPE)
