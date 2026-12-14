@@ -11,6 +11,15 @@ Whether she then waits to be opened by her owner's voice or a passcode is
 not the boot's: the lock (boot/lock.py) is a state of the app that has
 started, the same at the start as after she has slept.
 
+The intro line is the first thing the boot does, as the boot's screen
+appears: its sound is kept from one start to the next (data/kept_sounds/),
+so it waits neither for the voice's program to start nor for the line to be
+made, and the music begins when she has said it. On the Orin NX the line
+was given to the loudspeaker 3.1 s after the screen was shown, the music
+having played meanwhile (14 December). Only the first start, and the first
+after the words, the voice or the code that makes speech have changed,
+makes it as before, and keeps it.
+
     INIT → WAITING_SERVICES → COMPLETE
 
 Emits bus events: boot.phase (phase, progress, text: each step, as a
@@ -20,12 +29,15 @@ when each is loaded), boot.complete.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
 import threading
 import time
+import wave
 from enum import Enum, auto
+from pathlib import Path
 from typing import Optional
 
 from core.bus import bus
@@ -34,12 +46,55 @@ from core.config import (
     BOOT_MUSIC_PATH,
     BOOT_TOTAL_S,
     BOOT_SERVICE_TIMEOUT_S,
+    DATA_DIR,
 )
 from core.state import state
 from boot.voice_capture import BootMic
 from device.health import check_service
 from core.memlog import memlog
 from speech.volume import CARD_AT
+
+
+# What she says while the boot's screen is up. It does not change: the
+# greeting that is written fresh is the one when the face comes up.
+INTRO_TEXT = ("Hey, as you know, I'm Aura. Just give me a minute or two "
+              "to set things up and then we can get to work.")
+
+# Where its sound is kept from one start to the next, under a name that
+# says what it was made of (intro_made_of).
+KEPT_SOUNDS_DIR = DATA_DIR / "kept_sounds"
+
+# The loudspeaker brings its loudness up over the first second after its
+# card is opened (speech/loudspeaker.py): 7 to 15 dB short between 0.2 and
+# 0.4 s, 1 to 3 dB between 0.7 and 1 s. The line is given to it when the
+# card has been open this long, which it has when the boot begins: aura.py
+# has the card opened before it makes the screen, which takes half a second.
+CARD_OPEN_FOR_S = 0.7
+# How long the line waits for a card that is somebody else's (PulseAudio's,
+# for five seconds after it starts); then it is played all the same.
+CARD_PATIENCE_S = 8.0
+
+
+def intro_made_of() -> str:
+    """What the intro line's sound comes of, as sixteen hex digits: the
+    words, the voice, and the code that makes words into speech. A sound
+    kept under another name is of another voice or of other words."""
+    from speech import voice
+    speech_dir = Path(voice.__file__).parent
+    of = hashlib.sha256(INTRO_TEXT.encode())
+    for whole in (voice.VOICE_FILE, voice.MODEL_CONFIG,
+                  speech_dir / "speaker.py", speech_dir / "voice.py", speech_dir / "in_words.py"):
+        of.update(Path(whole).read_bytes())
+    for large in (voice.PROGRAM, *(voice.VOICE_DIR / name for name in voice.MODEL_FILES)):
+        of.update(f"{Path(large).name} {Path(large).stat().st_size} ".encode())
+    of.update(f"8-bit {voice.EIGHT_BIT}".encode())
+    return of.hexdigest()[:16]
+
+
+def _since_the_app_began() -> float:
+    """Seconds since the app's start, as the log's [memlog] lines count
+    them ("screen shown ... +0.5s")."""
+    return time.monotonic() - getattr(memlog, "_t0", time.monotonic())
 
 
 # ---------------------------------------------------------------------------
@@ -142,7 +197,7 @@ class BootOrchestrator:
                 cmd = aplay_cmd
                 self._music_proc = subprocess.Popen(
                     aplay_cmd, stdin=ff_proc.stdout,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 )
                 ff_proc.stdout.close()  # allow SIGPIPE
                 self._music_ff_proc = ff_proc
@@ -237,6 +292,7 @@ class BootOrchestrator:
         The hardware mixer is faded to 0, then the music's aplay is ended.
         """
         had_music = self._music_proc is not None
+        self._say_if_the_music_was_not_heard()
         if self._music_proc and self._music_proc.poll() is None:
             # Quick fade-out via hardware mixer
             vol_pct = CARD_AT
@@ -262,6 +318,19 @@ class BootOrchestrator:
         if had_music:
             print("[boot] Music ducked (faded out + killed)")
 
+    def _say_if_the_music_was_not_heard(self) -> None:
+        """The music's player ends at once when it cannot open the
+        loudspeaker's card, and nothing else says so."""
+        music = self._music_proc
+        if music is not None and music.poll() not in (None, 0):
+            wrote = ""
+            try:
+                wrote = music.stderr.read().decode(errors="replace").strip().replace("\n", " | ") if music.stderr else ""
+            except Exception:
+                pass
+            print(f"[boot] The music's player had ended (exit {music.returncode}): it was not heard"
+                  + (f". aplay wrote: {wrote[:200]}" if wrote else ""))
+
     def _unduck_music(self) -> None:
         """Bring the music back as soon as the line has ended, already audible, and fade it up.
 
@@ -284,6 +353,7 @@ class BootOrchestrator:
         """Stop music playback (kills both ffmpeg feeder and aplay)."""
         if self._music_proc is None:
             return
+        self._say_if_the_music_was_not_heard()
         try:
             if self._music_proc.poll() is None:
                 import signal as sig
@@ -310,46 +380,100 @@ class BootOrchestrator:
         self._music_proc = None
         self._music_sink_input = None
 
-    # Boot intro line — plays during the progress screen
+    # The intro line, while the boot's screen is up
     # ------------------------------------------------------------------
 
-    def _play_boot_intro(self) -> None:
-        """Speak the same line while the boot-progress screen is visible.
-        Waits up to 10 s for the voice to start; if it isn't ready by
-        then we silently skip rather than block the rest of boot.
-        The greeting that changes is the one after this, when the face is up.
+    def _kept_intro(self) -> Optional[Path]:
+        """Where the intro line's sound is kept for this voice and these
+        words, if it is there and is a sound; None when it has to be made."""
+        kept = self._where_the_intro_is_kept()
+        if kept is None or not kept.is_file():
+            return None
+        try:
+            with wave.open(str(kept)) as file:
+                if file.getsampwidth() == 2 and file.getnframes() > 0:
+                    return kept
+            print(f"[boot] The intro line kept in {kept.name} is not a sound; it is made again")
+        except Exception as error:
+            print(f"[boot] The intro line kept in {kept.name} cannot be read ({type(error).__name__}: {error}); "
+                  f"it is made again")
+        return None
+
+    def _where_the_intro_is_kept(self) -> Optional[Path]:
+        """The file the line's sound is kept in, there or not; None when
+        what it is made of cannot be told (a voice that is not installed)."""
+        try:
+            return KEPT_SOUNDS_DIR / f"boot_intro_{intro_made_of()}.wav"
+        except Exception as error:
+            print(f"[boot] The intro line is not kept from one start to the next: what it is made of cannot be told "
+                  f"({type(error).__name__}: {error})")
+            return None
+
+    def _say_the_intro(self, sound: str, how: str) -> None:
+        """Give the line's sound to the loudspeaker, once its card is open
+        and at its loudness, and wait until it has been played."""
+        from speech.loudspeaker import loudspeaker
+        try:
+            asked = time.monotonic()
+            self._alsa_set_vol(CARD_AT)
+            is_open = loudspeaker.wait_until_open(for_s=CARD_OPEN_FOR_S, within_s=CARD_PATIENCE_S)
+            waited = time.monotonic() - asked
+            self._mic.play_prompt(sound)
+            print(f"[boot] The intro line was given to the loudspeaker {_since_the_app_began():.1f} s after the app's start"
+                  f" ({how}); "
+                  + (f"its card had been open for {loudspeaker.open_for():.1f} s" if is_open else
+                     f"its card was still not open after {waited:.1f} s, and the line may not be heard")
+                  + (f", which the line waited {waited:.1f} s for" if is_open and waited >= 0.1 else ""))
+            self._mic.wait_for_prompt(timeout=15.0)
+        except Exception as e:
+            print(f"[boot] Boot-intro playback failed: {e}")
+
+    def _make_the_intro_and_say_it(self) -> None:
+        """A start that has no sound of the line kept: the voice makes it
+        once it has started, it is kept for the starts after this, and she
+        says it in place of the music. Waits up to 10 s for the voice; if
+        it is not ready by then the line is left out rather than the rest
+        of the boot held up.
         """
         from speech.speaker import _local_tts_ready, _synth_to_file
 
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline and not _local_tts_ready.is_set():
-            time.sleep(0.2)
+            time.sleep(0.05)
         if not _local_tts_ready.is_set():
             print("[boot] The voice was not ready in 10 s — skipping boot intro line")
             return
 
-        intro_text = (
-            "Hey, as you know, I'm Aura. Just give me a minute or two "
-            "to set things up and then we can get to work."
-        )
         intro_wav = "/tmp/aura_boot_intro.wav"
         try:
-            print(f"[boot] Synthesizing boot-intro: \"{intro_text}\"")
-            _synth_to_file(intro_text, "warm", intro_wav)
+            print(f"[boot] Synthesizing boot-intro: \"{INTRO_TEXT}\"")
+            took_ms = _synth_to_file(INTRO_TEXT, "warm", intro_wav)
         except Exception as e:
             print(f"[boot] Boot-intro synth failed: {e}")
             return
+        self._keep_the_intro(intro_wav)
 
         # Duck music for the line, play it, then bring music back up.
+        self._duck_music()
+        self._say_the_intro(intro_wav, f"made now, in {took_ms / 1000:.1f} s; it is kept for the next start")
+        self._unduck_music()
+
+    def _keep_the_intro(self, made: str) -> None:
+        """Keep the sound just made for the starts after this one, and
+        drop what was kept of another voice or of other words."""
+        kept = self._where_the_intro_is_kept()
+        if kept is None:
+            return
         try:
-            self._duck_music()
-            vol_pct = CARD_AT
-            self._alsa_set_vol(vol_pct)
-            self._mic.play_prompt(intro_wav)
-            self._mic.wait_for_prompt(timeout=15.0)
-            self._unduck_music()
-        except Exception as e:
-            print(f"[boot] Boot-intro playback failed: {e}")
+            KEPT_SOUNDS_DIR.mkdir(parents=True, exist_ok=True)
+            beside = kept.with_suffix(".new")
+            shutil.copyfile(made, beside)
+            os.replace(beside, kept)            # whole or not at all, should the power go
+            for old in KEPT_SOUNDS_DIR.glob("boot_intro_*.wav"):
+                if old != kept:
+                    old.unlink()
+        except Exception as error:
+            print(f"[boot] The intro line was not kept for the next start: {type(error).__name__}: {error}")
 
     # ------------------------------------------------------------------
     # Service polling
@@ -409,12 +533,21 @@ class BootOrchestrator:
     def _run(self) -> None:
         """The start, on the daemon thread.
 
-        The models load on a thread of their own from the first moment.
-        Meanwhile the intro line is said. Then the models are waited for,
-        the welcome is made, and boot.complete is said.
+        The intro line is said at once, and the models load on a thread of
+        their own meanwhile. Then the models are waited for, the welcome is
+        made, and boot.complete is said.
         """
         self._start_time = time.monotonic()
         print("[boot] Orchestrator started")
+
+        # Her first line, before anything else: the screen is up, and its
+        # sound is kept from the start before (unless this is the first).
+        kept = self._kept_intro()
+        saying = None
+        if kept is not None:
+            saying = threading.Thread(target=self._say_the_intro, args=(str(kept), "kept from an earlier start"),
+                                      daemon=True, name="boot-intro")
+            saying.start()
         memlog.delta("boot orchestrator started")
 
         # ---- Load in-process inference engines (sequential: Whisper first, then LLM) ----
@@ -450,13 +583,14 @@ class BootOrchestrator:
             tts_ready.set()
         threading.Thread(target=_tts_thread, daemon=True, name="tts-warmup").start()
 
-        # Start background music
-        self._start_music()
-
-        # ── Boot intro line — plays DURING the progress screen ──────
-        # This sentence does not change. The greeting that is written
-        # fresh is the one when the face comes up.
-        self._play_boot_intro()
+        # The music: after her line when its sound was kept, and until the
+        # line has been made when it was not.
+        if saying is not None:
+            saying.join()
+            self._unduck_music()
+        else:
+            self._start_music()
+            self._make_the_intro_and_say_it()
 
         # ── Wait for services ──────────────────────────────────────
         self._set_phase(Phase.WAITING_SERVICES, self._progress_from_time(),

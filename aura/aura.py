@@ -56,6 +56,13 @@ def _watch_the_microphone() -> None:
 
 def main() -> int:
     memlog("process start")
+
+    # The loudspeaker's card is opened before anything else, and kept open:
+    # it brings its loudness up over the first second after that, and her
+    # first line is said as the screen appears, half a second from here.
+    from speech.loudspeaker import loudspeaker
+    loudspeaker.keep_awake()
+
     _watch_the_microphone()
 
     # 1. Load persisted settings
@@ -76,10 +83,6 @@ def main() -> int:
     # there is a network) is answered from before then.
     from device.wifi import Wifi
     Wifi()
-
-    # The loudspeaker is kept awake from before the boot's first sound.
-    from speech.loudspeaker import loudspeaker
-    loudspeaker.keep_awake()
 
     # The lock, from before the boot: the model that tells voices apart is
     # loaded while the others are (boot/lock.py).

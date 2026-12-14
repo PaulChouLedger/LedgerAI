@@ -103,6 +103,8 @@ class Boot:
         monkeypatch.setattr(importlib.import_module("core.config"), "VOICE_ENROLLMENT_ENABLED", enabled)
         self.module = importlib.import_module("boot.orchestrator")
         monkeypatch.setattr(self.module, "BootMic", Mic)
+        # The intro line's sound is kept from one start to the next: not in the repo's data.
+        monkeypatch.setattr(self.module, "KEPT_SOUNDS_DIR", tmp_path / "kept_sounds")
         real_sleep = time.sleep
         monkeypatch.setattr(self.module.time, "sleep", lambda seconds: real_sleep(min(seconds, 0.02)))
         # What the boot keeps of the user goes in the settings: not in the repo's.

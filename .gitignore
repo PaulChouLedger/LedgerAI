@@ -54,6 +54,13 @@ data/upload_password.txt
 # Each device's certificate and private key for the upload page.
 data/upload_cert.pem
 data/upload_key.pem
+# What opens each device: the passcode (a salted hash) and whether it is locked (aura/boot/).
+data/passcode.json
+data/passcode.json.new
+data/lock.json
+data/lock.json.new
+# Sounds a device keeps from one start to the next: its first line, in its own voice (aura/boot/orchestrator.py).
+data/kept_sounds/
 # The phones and computers each device has let in to the upload page (aura/device/pairing.py).
 data/upload_sessions.json
 data/upload_sessions.json.new

@@ -89,6 +89,62 @@ def test_a_silence_that_ends_is_started_again_and_the_log_says_why_once(module, 
     assert len(lines) == 1 and "ended (exit 1)" in lines[0] and "audio open error: No such device" in lines[0]
 
 
+def test_the_card_is_open_once_the_silence_has_lasted_and_says_for_how_long(module, monkeypatch, tmp_path):
+    """Her first line is given to the loudspeaker when its card has been open long enough to be loud."""
+    aplay_that(monkeypatch, tmp_path, "exec sleep 30")
+    assert module.loudspeaker.open_for() == 0.0
+    module.loudspeaker.keep_awake()
+    began = time.monotonic()
+    assert module.loudspeaker.wait_until_open(for_s=0.4, within_s=5.0)
+    assert 0.4 <= time.monotonic() - began < 2.0 and module.loudspeaker.open_for() >= 0.4
+    assert module.loudspeaker.wait_until_open(), "open now: nothing to wait for"
+    module.loudspeaker.stop()
+    assert module.loudspeaker.open_for() == 0.0 and not module.loudspeaker.wait_until_open(within_s=0.2)
+
+
+def test_a_card_that_cannot_be_opened_is_not_open(module, monkeypatch, tmp_path):
+    aplay_that(monkeypatch, tmp_path, 'echo "audio open error: Device or resource busy" >&2; exit 1')
+    module.loudspeaker.keep_awake()
+    began = time.monotonic()
+    assert not module.loudspeaker.wait_until_open(within_s=0.6)
+    assert 0.6 <= time.monotonic() - began < 2.0 and module.loudspeaker.open_for() == 0.0
+
+
+def test_nothing_waits_for_a_silence_nobody_asked_for(module):
+    began = time.monotonic()
+    assert not module.loudspeaker.wait_until_open(for_s=0.7, within_s=8.0)
+    assert time.monotonic() - began < 0.5
+
+
+def test_a_card_that_is_somebody_elses_at_the_start_is_tried_again_soon(module, monkeypatch, tmp_path, capsys):
+    """On the Orin NX PulseAudio kept the card for five seconds from the app's start; tried again
+    every two seconds, the silence had it after four, and her first line waits for it."""
+    monkeypatch.setattr(module, "AGAIN_AFTER_S", 30.0)
+    free = tmp_path / "free"
+    asked = aplay_that(monkeypatch, tmp_path, f'[ -e "{free}" ] && exec sleep 30\n'
+                       'echo "aplay: main:831: audio open error: Device or resource busy" >&2; exit 1')
+    module.loudspeaker.keep_awake()
+    wait_until(lambda: len(starts(asked)) >= 3)
+    assert module.loudspeaker.open_for() == 0.0
+    free.touch()
+    assert module.loudspeaker.wait_until_open(within_s=3.0), "tried again within a moment, not after thirty seconds"
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[loudspeaker]")]
+    assert len(lines) == 2 and "Device or resource busy" in lines[0], lines
+    assert re.fullmatch(r"\[loudspeaker\] Kept awake: silence is played to .*, \d+\.\d s after the card first "
+                        r"could not be opened", lines[1]), lines[1]
+
+
+def test_after_the_first_seconds_a_silence_that_ends_is_started_again_less_often(module, monkeypatch, tmp_path):
+    """The loudspeaker unplugged while the app runs: every two seconds, as before."""
+    monkeypatch.setattr(module, "SOON_FOR_S", 0.0)
+    monkeypatch.setattr(module, "AGAIN_AFTER_S", 30.0)
+    asked = aplay_that(monkeypatch, tmp_path, "exit 1")
+    module.loudspeaker.keep_awake()
+    wait_until(lambda: starts(asked))
+    time.sleep(1.0)
+    assert len(starts(asked)) == 1
+
+
 def test_without_aplay_the_log_says_so_and_the_app_goes_on(module, monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("PATH", str(tmp_path))
     module.loudspeaker.keep_awake()
