@@ -69,6 +69,19 @@ PASSAGE_MIN_SCORE = 0.5
 # would get at the start of a conversation.
 PASSAGES_FOR_FOLLOW_UP = 2
 FOLLOW_UP_WITHIN = 0.05
+# The search also finds passages by the question's own words (rag/words.py): those with a sentence that
+# has them, the best PASSAGES_BY_WORDS at the most, and of them only those that score BY_WORDS_WITHIN of
+# the best one or more. They are given after the ones found by meaning, when they are not among them
+# already, and only when something was found by meaning. In one long document the embedding model scores
+# many passages alike and the six it puts first need not have the sentence with the answer: "Who are the
+# co-founders of Ledger AI?" was given six passages about the founders and neither of the two that call
+# the third and the fourth one (14 December, on the Orin NX; CLAUDE.md, "Found by its words"). 0: none.
+# Of what the words find, only a passage that the embedding model has within BY_WORDS_SCORE_SPAN of its
+# best one is given: a word is in many sentences that are about something else ("How long do I boil an
+# egg?" found "How long it lasts", of the jury service), and those the model does not put near.
+PASSAGES_BY_WORDS = 4
+BY_WORDS_WITHIN = 0.8
+BY_WORDS_SCORE_SPAN = 0.15
 
 # The first part of every prompt, word for word the same each time, so the
 # model reads it once: llama.cpp keeps what it has read of a prompt and
@@ -214,14 +227,42 @@ def _now() -> str:
 
 
 def _as_passages(found: list[Found]) -> str:
-    """What the search found, as the model is given it; "" for nothing."""
+    """What the search found, as the model is given it; "" for nothing.
+
+    What stands under one heading of one file is written once, where the
+    best passage of it was found, with its sentences in the document's
+    order and each of them once. Until 14 December every passage was written
+    as it was found, one after the other. Of a long section the model then
+    read the same sentence several times and the paragraphs out of order: a
+    long paragraph is cut in pieces, each beginning with the paragraph's
+    first sentence, and several pieces of one are found for one question.
+    Asked for the four founders a paper names, each in a paragraph of his
+    own, it had all four paragraphs among eight passages and named three;
+    with the same sentences written as they stand in the paper, the four
+    (CLAUDE.md, "Written as it stands in the document"). A sentence left out
+    between two of a paragraph is marked " ... ". A passage that does not
+    say where it stands is written whole, before the others of its heading.
+    """
     if not found:
         return ""
-    parts = ["[Found in my documents for this:]"]
+    under: dict = {}                    # (file, heading) -> the passages found of it, in the order found
     for passage in found:
-        where = f"{passage.file}, {passage.heading}" if passage.heading else passage.file
-        parts.append(f"From {where}:\n{passage.text}")
-    return "\n\n".join(parts)
+        under.setdefault((passage.file, passage.heading), []).append(passage)
+    written = ["[Found in my documents for this:]"]
+    for (file, heading), passages in under.items():
+        lines = [f"From {file}, {heading}:" if heading else f"From {file}:"]
+        lines += [passage.text for passage in passages if not passage.parts]
+        sentences = where.each_once([sentence for passage in passages for sentence in where.sentences(passage)])
+        before = None
+        for sentence in sorted(sentences, key=lambda one: (one.page or 0, one.paragraph, one.sentence)):
+            if before is not None and (sentence.page, sentence.paragraph) == (before.page, before.paragraph):
+                follows = sentence.sentence == before.sentence + 1 or before.text.endswith("...")
+                lines[-1] += (" " if follows else " ... ") + sentence.text
+            else:
+                lines.append(sentence.text)
+            before = sentence
+        written.append("\n".join(lines))
+    return "\n\n".join(written)
 
 
 def _build_messages(passages: str, turn_history: list, prompt: str) -> list:
@@ -361,6 +402,13 @@ class LLMEngine:
         found = self._search.find(question, PASSAGES, PASSAGE_MIN_SCORE)
         found = [passage for place, passage in enumerate(found)
                  if place < PASSAGES_ALWAYS or passage.score >= found[0].score - PASSAGE_SCORE_SPAN]
+        by_meaning = len(found)
+        if found and PASSAGES_BY_WORDS:
+            have = {(passage.file, passage.text) for passage in found}
+            found += [passage for passage in self._search.by_words(question, PASSAGES_BY_WORDS, BY_WORDS_WITHIN)
+                      if (passage.file, passage.text) not in have
+                      and passage.score >= found[0].score - BY_WORDS_SCORE_SPAN]
+        by_words = len(found) - by_meaning
         if earlier:
             together = self._search.find(" ".join([*earlier, question]), PASSAGES, PASSAGE_MIN_SCORE)
             if together and (not found or together[0].score >= found[0].score - FOLLOW_UP_WITHIN):
@@ -368,9 +416,11 @@ class LLMEngine:
                 found += [passage for passage in together
                           if (passage.file, passage.text) not in have][:PASSAGES_FOR_FOLLOW_UP]
         # with where each stands in its document, when the index says: "policy.pdf (page 3, paragraphs 2 to 4) 0.86"
+        # ... and of those found by the question's words, that they were: "... 0.70 by its words"
         print("[llm_engine] Passages: " + (", ".join(
             f"{passage.file} {f'({where.span(passage)}) ' if passage.parts else ''}{passage.score:.2f}"
-            for passage in found) or "none"))
+            f"{' by its words' if by_meaning <= place < by_meaning + by_words else ''}"
+            for place, passage in enumerate(found)) or "none"))
         return found
 
     def said_in(self, answer: str, found: list[Found], question: str = "") -> list:

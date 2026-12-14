@@ -79,11 +79,17 @@ class Search:
 
     def __init__(self, found):
         self.found, self.queries = found, []
+        # what it finds by a question's words (`by_words`), and what was asked for that way
+        self.has_the_words, self.asked_by_words = [], []
 
     def find(self, question, most, least_score):
         self.queries.append((question, most, least_score))
         found = self.found[question] if isinstance(self.found, dict) else self.found
         return list(found)[:most]
+
+    def by_words(self, question, most, within):
+        self.asked_by_words.append((question, most, within))
+        return list(self.has_the_words)[:most]
 
 
 @pytest.fixture
@@ -227,7 +233,49 @@ def test_the_passages_are_given_to_the_model_best_first(engine_module):
     said = ask(engine_module, "Tell me about the policy.", found)[-1]["content"]
     places = [said.index(entry.text) for entry in found]
     assert places == sorted(places), "in the order they were found"
-    assert said.count("From home_insurance.txt:") == 2 and said.count("From household_notes.txt:") == 1
+    assert said.count("From home_insurance.txt:") == 1 and said.count("From household_notes.txt:") == 1, \
+        "a file is named once for what was found of it (under one heading)"
+
+
+def test_what_was_found_under_one_heading_is_written_as_it_stands_in_the_document(engine_module):
+    """A long paragraph is cut in pieces, each beginning with its first sentence, and several are found
+    for one question, the later before the earlier as often as not."""
+    from rag.search import Found
+    first, later = "Ann Reed leads finance.", "She was at Northwind before. She has a degree in law."
+    second = "As Co-Founder she sets the budget. She joined in March."
+    found = [Found("paper.pdf", "The team", "Ben Ortiz builds the boilers.", 0.80, parts=((0, 4, 2, 1),)),
+             Found("paper.pdf", "The team", f"{first}\n{later}", 0.78, parts=((0, 4, 1, 1), (len(first) + 1, 4, 1, 4))),
+             Found("notes.txt", "", "The code is 2749.", 0.75, parts=((0, None, 7, 1),)),
+             Found("paper.pdf", "The team", f"{first} {second}", 0.74, parts=((0, 4, 1, 1),))]
+    said = ask(engine_module, "Who is on the team?", found)[-1]["content"]
+    assert said.split("\n\n")[1:-1] == [
+        "[Found in my documents for this:]",
+        f"From paper.pdf, The team:\n{first} {second} {later}\nBen Ortiz builds the boilers.",
+        "From notes.txt:\nThe code is 2749."], \
+        "each sentence once, a paragraph on a line, in the document's order; the heading where its best passage was"
+
+
+def test_a_sentence_left_out_between_two_of_a_paragraph_is_marked(engine_module):
+    from rag.search import Found
+    first, later = "Ann Reed leads finance.", "She has a degree in law."
+    cut = "Ben Ortiz has built bridges and boilers for ..."
+    found = [Found("paper.pdf", "", f"{first}\n{later}", 0.8, parts=((0, 4, 1, 1), (len(first) + 1, 4, 1, 5))),
+             Found("paper.pdf", "", f"{cut}\nHe joined in May.", 0.7, parts=((0, 4, 2, 1), (len(cut) + 1, 4, 2, 6)))]
+    said = ask(engine_module, "Who is on the team?", found)[-1]["content"]
+    assert f"From paper.pdf:\n{first} ... {later}\n{cut} He joined in May.\n\n" in said, \
+        "and not after a first sentence that was cut short, which says so itself"
+
+
+def test_a_passage_that_does_not_say_where_it_stands_is_written_whole(engine_module):
+    """What the search writes about a document (rag/about.py), and a passage of an index made before places were kept."""
+    from rag.search import Found
+    found = [Found("paper.pdf", "About this document", "paper.pdf is one of my documents: a PDF of 29 pages.\nIt begins: March 2025", 0.8),
+             Found("old.txt", "", "The plumber is Dev Okafor.\nThe plumber is Dev Okafor.", 0.78),
+             Found("old.txt", "", "The alarm code is 2749.", 0.76)]
+    said = ask(engine_module, "What is the paper?", found)[-1]["content"]
+    assert said.split("\n\n")[2:-1] == [
+        "From paper.pdf, About this document:\npaper.pdf is one of my documents: a PDF of 29 pages.\nIt begins: March 2025",
+        "From old.txt:\nThe plumber is Dev Okafor.\nThe plumber is Dev Okafor.\nThe alarm code is 2749."]
 
 
 def test_a_passage_is_given_with_its_file_and_the_heading_it_stands_under(engine_module):
@@ -299,7 +347,8 @@ def files(found):
 def rule(engine_module, monkeypatch):
     """The rule with the values it was measured with."""
     for name, value in (("PASSAGES", 6), ("PASSAGES_ALWAYS", 2), ("PASSAGE_SCORE_SPAN", 0.1),
-                        ("PASSAGE_MIN_SCORE", 0.5), ("PASSAGES_FOR_FOLLOW_UP", 2), ("FOLLOW_UP_WITHIN", 0.05)):
+                        ("PASSAGE_MIN_SCORE", 0.5), ("PASSAGES_FOR_FOLLOW_UP", 2), ("FOLLOW_UP_WITHIN", 0.05),
+                        ("PASSAGES_BY_WORDS", 4), ("BY_WORDS_WITHIN", 0.8), ("BY_WORDS_SCORE_SPAN", 0.15)):
         monkeypatch.setattr(engine_module, name, value)
     return engine_module
 
@@ -407,6 +456,60 @@ def test_a_follow_up_gets_the_passages_of_the_question_itself_first_whatever_cam
                                          "Who is the plumber? When is the dentist?": numbered(7, 8, 9, 1, 2)})
     alone = engine.find("When is the dentist?", [])
     assert engine.find("When is the dentist?", ["Who is the plumber?"])[:len(alone)] == alone
+
+
+def test_passages_that_have_the_questions_words_are_given_after_those_found_by_meaning(rule, capsys):
+    """Seen on the Orin NX on 14 December: "Who are the co-founders of Ledger AI?" was given six passages
+    about the founders, and not the two that say of the third and the fourth that they are co-founders,
+    which the embedding model put 22nd and 7th of the paper's 131. She named two and said of the third
+    that he was not listed as one."""
+    engine = engine_with(rule, Model(), scored(0.78, 0.77, 0.76))
+    engine._search.has_the_words = [passage("Passage 9.", file="9.txt", score=0.70), passage("Passage 2.", file="2.txt", score=0.77),
+                                    passage("Passage 8.", file="8.txt", score=0.75)]
+    assert files(engine.find("Who are the co-founders?", [])) == ["1.txt", "2.txt", "3.txt", "9.txt", "8.txt"], \
+        "after the others, and none twice"
+    assert engine._search.asked_by_words == [("Who are the co-founders?", 4, 0.8)]
+    assert ("[llm_engine] Passages: 1.txt 0.78, 2.txt 0.77, 3.txt 0.76, 9.txt 0.70 by its words, 8.txt 0.75 by its words"
+            in capsys.readouterr().out)
+
+
+def test_the_passages_of_the_conversation_come_after_those_found_by_words(rule, capsys):
+    engine = engine_with(rule, Model(), {"What is his number?": scored(0.83, 0.62, 0.61),
+                                         TOGETHER: [passage(f"Passage {number}.", file=f"{number}.txt", score=0.85)
+                                                    for number in (7, 8, 9)]})
+    engine._search.has_the_words = [passage("Passage 5.", file="5.txt", score=0.75), passage("Passage 7.", file="7.txt", score=0.7)]
+    assert files(engine.find("What is his number?", ["Who is the plumber?", "Is he any good?"])) == \
+        ["1.txt", "2.txt", "5.txt", "7.txt", "8.txt", "9.txt"]
+    assert engine._search.asked_by_words == [("What is his number?", 4, 0.8)], "by the question's own words alone"
+    assert "2.txt 0.62, 5.txt 0.75 by its words, 7.txt 0.70 by its words, 8.txt 0.85, 9.txt 0.85" in capsys.readouterr().out
+
+
+def test_a_passage_that_has_the_words_and_is_far_from_the_question_in_meaning_is_not_given(rule, capsys):
+    """A word is in many sentences that are about something else: "How long do I boil an egg?" found
+    "How long it lasts", of the jury service, which the embedding model had 0.2 under the recipe."""
+    engine = engine_with(rule, Model(), scored(0.70, 0.65))
+    engine._search.has_the_words = [passage("Passage 9.", file="9.txt", score=0.50), passage("Passage 8.", file="8.txt", score=0.55),
+                                    passage("Passage 7.", file="7.txt", score=0.54)]
+    assert files(engine.find("How long do I boil an egg?", [])) == ["1.txt", "2.txt", "8.txt"], \
+        "the one within 0.15 of the best by meaning, and not the two under it"
+    assert "2.txt 0.65, 8.txt 0.55 by its words\n" in capsys.readouterr().out
+
+
+def test_nothing_is_looked_for_by_words_when_nothing_was_found_by_meaning(rule):
+    """A device is asked many things that are not in its documents, and any sentence may have a word of
+    the question: the note that nothing was found stays as it was."""
+    engine = engine_with(rule, Model(), [])
+    engine._search.has_the_words = [passage("Passage 9.", file="9.txt")]
+    assert engine.find("What is the capital of France?", []) == []
+    assert engine._search.asked_by_words == []
+
+
+def test_the_search_by_words_can_be_switched_off(rule, monkeypatch):
+    monkeypatch.setattr(rule, "PASSAGES_BY_WORDS", 0)
+    engine = engine_with(rule, Model(), scored(0.78, 0.77))
+    engine._search.has_the_words = [passage("Passage 9.", file="9.txt")]
+    assert files(engine.find("Who are the co-founders?", [])) == ["1.txt", "2.txt"]
+    assert engine._search.asked_by_words == []
 
 
 def test_the_instructions_name_the_documents_as_the_user_is_to_hear_them(engine_module):

@@ -571,6 +571,80 @@ def test_no_more_passages_than_asked_for_and_none_under_the_score(data, embedder
 
 def test_before_there_is_an_index_nothing_is_found(data, embedder):
     assert Search(data).find("plumber", most=3, least_score=0.0) == []
+    assert Search(data).by_words("plumber", most=3, within=0.8) == []
+
+
+# Each under a heading of its own, so each is a passage.
+FOUNDERS = ("Ann Reed\n\nShe is a leader in finance. As Co-Founder and finance chief of Northwind, she sets its budget.\n\n"
+            "Ben Ortiz\n\nHe has built bridges for twenty years. As Co-Founder and engineer of Northwind, he builds its boilers.\n\n"
+            "Cara Lund\n\nShe is a lawyer of note. She advises Northwind as its counsel.\n\n"
+            "Paint\n\nThe living room walls are Slate Mist.\n")
+
+
+def test_passages_are_also_found_by_the_questions_words_in_one_of_their_sentences(data, embedder):
+    """Those that have them as well as the best one, however many of them `most` allows, and no others."""
+    put(data, "northwind.txt", FOUNDERS)
+    Ingest(data).sync(settled_only=False)
+    search = Search(data)
+    question = "Who are the co-founders of Northwind?"
+    found = search.by_words(question, most=4, within=0.8)
+    assert sorted(passage.heading for passage in found) == ["Ann Reed", "Ben Ortiz"], \
+        "the two that say Co-Founder; not the one that has the company's name alone"
+    assert all(passage.file == "northwind.txt" and passage.parts for passage in found)
+    assert len(search.by_words(question, most=1, within=0.8)) == 1
+    assert sorted(passage.heading for passage in search.by_words(question, most=4, within=0.1)) == \
+        ["Ann Reed", "Ben Ortiz", "Cara Lund"], "with less asked of them, the lawyer's too"
+    assert search.by_words("Who is it?", most=4, within=0.8) == [], "a question without a word to look up by"
+    assert search.by_words("Where is the zebra?", most=4, within=0.8) == [], "words no passage has"
+
+
+def test_what_is_found_by_words_has_the_embedding_models_score(data, embedder):
+    """As what is found by meaning has: the log of a board says how close each passage was."""
+    put(data, "northwind.txt", FOUNDERS)
+    Ingest(data).sync(settled_only=False)
+    search = Search(data)
+    question = "Which co-founder has built bridges and builds boilers for twenty years?"
+    by_meaning = {passage.heading: passage.score for passage in search.find(question, most=9, least_score=0.0)}
+    found = search.by_words(question, most=4, within=0.0)
+    assert [passage.heading for passage in found] == ["Ben Ortiz", "Ann Reed"], "not those that have none of its words"
+    assert [passage.score for passage in found] == [by_meaning[passage.heading] for passage in found]
+
+
+def test_of_two_passages_that_have_the_words_alike_the_one_closer_in_meaning_comes_first(data, embedder, monkeypatch):
+    put(data, "northwind.txt", FOUNDERS)
+    Ingest(data).sync(settled_only=False)
+    search = Search(data)
+    search.find("anything", most=1, least_score=0.0)                                    # the index is read
+    monkeypatch.setattr(search._words, "scores", lambda question: np.array([1.0, 1.0, 0.0, 0.0], np.float32))
+    by_meaning = [passage.heading for passage in search.find("bridges boilers twenty years", most=2, least_score=0.0)]
+    assert by_meaning[0] == "Ben Ortiz"
+    assert [passage.heading for passage in search.by_words("bridges boilers twenty years", most=4, within=0.8)] == \
+        ["Ben Ortiz", "Ann Reed"]
+
+
+def test_a_question_asked_for_by_meaning_and_then_by_words_is_embedded_once(data, embedder):
+    put(data, "northwind.txt", FOUNDERS)
+    Ingest(data).sync(settled_only=False)
+    search = Search(data)
+    search.find("anything", most=1, least_score=0.0)                                    # the index is read
+    embedder.texts.clear()
+    search.find("Who are the co-founders?", most=2, least_score=0.0)
+    search.by_words("Who are the co-founders?", most=4, within=0.8)
+    assert embedder.texts == ["Who are the co-founders?"]
+    search.by_words("Who is the lawyer?", most=4, within=0.8)
+    assert embedder.texts == ["Who are the co-founders?", "Who is the lawyer?"]
+
+
+def test_a_document_is_found_by_its_words_from_the_moment_it_is_indexed_and_not_once_it_is_deleted(data, embedder):
+    search = Search(data)
+    ingest = Ingest(data)
+    assert search.by_words("Who is the lawyer?", most=4, within=0.8) == []
+    path = put(data, "northwind.txt", FOUNDERS)
+    ingest.sync(settled_only=False)
+    assert [passage.heading for passage in search.by_words("Who is the lawyer?", most=4, within=0.8)] == ["Cara Lund"]
+    path.unlink()
+    ingest.sync(settled_only=False)
+    assert search.by_words("Who is the lawyer?", most=4, within=0.8) == []
 
 
 def test_a_document_is_found_from_the_moment_it_is_indexed_and_not_once_it_is_deleted(data, embedder):
@@ -619,3 +693,56 @@ def test_an_index_made_with_another_model_is_not_searched(data, embedder, monkey
     monkeypatch.setattr(index_module, "EMBEDDING_MODEL", "another/model")
     assert Search(data).find("the plumber", most=3, least_score=0.0) == []
     assert "index.npz was made with" in capsys.readouterr().out
+
+
+# --- what the documents are (rag/about.py) ---------------------------------------------
+
+MANUAL = "".join(f"{word.capitalize()} valve\n\nThe {word} valve is opened with the {word} key.\n\n"
+                 for word in "red blue green grey black white brown pink amber olive teal plum".split())
+
+
+def test_the_search_finds_a_passage_that_lists_the_documents(data, embedder):
+    put(data, "notes.txt", PLUMBER)
+    put(data, "alarm.txt", ALARM)
+    Ingest(data).sync(settled_only=False)
+    search = Search(data)
+    found = search.find("Which documents do I have on this device?", most=1, least_score=0.0)[0]
+    assert (found.file, found.heading) == ("my documents", "The list of my documents")
+    assert found.text == "I have 2 documents on this device.\nalarm.txt: Alarm\nnotes.txt: Tradespeople"
+    assert found.parts == (), "it stands nowhere in a document"
+    assert "my documents" not in indexed(data), "the index file has the documents' passages and no others"
+
+
+def test_the_search_finds_a_passage_about_a_long_document_and_none_about_a_short_one(data, embedder):
+    put(data, "manual.txt", MANUAL)
+    put(data, "notes.txt", PLUMBER)
+    Ingest(data).sync(settled_only=False)
+    assert len(indexed(data)["manual.txt"]) == 12
+    search = Search(data)
+    about = [found for found in search.find("What is the manual about?", most=99, least_score=0.0)
+             if found.heading == "About this document"]
+    assert [found.file for found in about] == ["manual.txt"]
+    assert about[0].text.startswith("manual.txt is one of my documents: a text file.\nIt begins: Red valve. The red valve")
+    assert "Its headings: Red valve; Blue valve; " in about[0].text and about[0].text.endswith("; Plum valve.")
+
+
+def test_what_is_written_about_the_documents_is_in_step_with_the_index(data, embedder):
+    search, ingest = Search(data), Ingest(data)
+    assert search.find("Which documents do I have?", most=9, least_score=0.0) == [], "none: no list of nothing"
+    path = put(data, "notes.txt", PLUMBER)
+    ingest.sync(settled_only=False)
+    assert "I have one document on this device.\nnotes.txt: Tradespeople" in \
+        [found.text for found in search.find("Which documents do I have?", most=9, least_score=0.0)]
+    put(data, "alarm.txt", ALARM)
+    path.unlink()
+    ingest.sync(settled_only=False)
+    assert "I have one document on this device.\nalarm.txt: Alarm" in \
+        [found.text for found in search.find("Which documents do I have?", most=9, least_score=0.0)]
+
+
+def test_what_is_written_about_the_documents_is_not_found_by_its_words(data, embedder):
+    put(data, "manual.txt", MANUAL)
+    Ingest(data).sync(settled_only=False)
+    search = Search(data)
+    for question in ("Which documents do I have on this device?", "What are the headings of the manual, a text file?"):
+        assert all(found.parts for found in search.by_words(question, most=9, within=0.0)), question

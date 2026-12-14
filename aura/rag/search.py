@@ -3,10 +3,15 @@ rag.search -- Finds the passages of the user's documents that a question is abou
 
     search = Search(DATA_DIR)                       # loads the embedding model
     search.find("Who is the plumber?", 3, 0.5)      # the best three passages, best first
+    search.by_words("Who is the plumber?", 4, 0.8)  # those with the question's words in one sentence
 
 The index is the ingest's (rag/ingest.py, another process). It is read
 again whenever its file has changed, so a document is found from the moment
 the ingest has indexed it, and no longer found once it is deleted.
+
+Besides the passages of the documents it finds those that say what the
+documents are: one that lists them, and one about each long document
+(rag/about.py), which it writes itself each time it reads the index.
 """
 
 from __future__ import annotations
@@ -18,8 +23,9 @@ from typing import Optional
 
 import numpy as np
 
-from rag import where
-from rag.index import Embedder, Index, index_file
+from rag import about, where
+from rag.index import Embedder, Index, as_embedded, index_file
+from rag.words import Words
 
 
 @dataclass(frozen=True)
@@ -37,34 +43,71 @@ class Search:
     def __init__(self, data_dir: Path) -> None:
         self._embed = Embedder()
         self._file = index_file(data_dir)
-        self._index = Index()
         self._read_as: Optional[tuple] = None       # what the index file was like when it was read
+        # The passages of that index, and after them those that say what the documents are (rag/about.py);
+        # the vector of each; and the index's own by their words (rag/words.py).
+        self._passages: list = []
+        self._vectors = np.zeros((0, 0), np.float32)
+        self._words = Words([])
+        self._scored: Optional[tuple] = None        # the last question, and the embedding model's scores for it
 
-    def _current(self) -> Index:
-        """The index as it is on disk now."""
+    def _current(self) -> list:
+        """The passages there are to find, with the index as it is on disk now."""
         try:
-            about = os.stat(self._file)
-            now = (about.st_ino, about.st_size, about.st_mtime_ns)
+            stat = os.stat(self._file)
+            now = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
         except FileNotFoundError:
             now = None
         if now != self._read_as:
-            self._index = Index.load(self._file)
+            index = Index.load(self._file)
             self._read_as = now
-            print(f"[search] The index has {len(self._index.passages)} passages "
-                  f"of {len({passage['file'] for passage in self._index.passages})} documents")
-        return self._index
+            self._words = Words(index.passages)
+            self._scored = None
+            more = about.passages(index.passages)
+            self._passages = index.passages + more
+            self._vectors = np.vstack([index.vectors, self._embed(
+                [as_embedded(passage["file"], passage["heading"], passage["text"]) for passage in more])]) \
+                if more else index.vectors
+            print(f"[search] The index has {len(index.passages)} passages "
+                  f"of {len({passage['file'] for passage in index.passages})} documents")
+        return self._passages
 
     def find(self, question: str, most: int, least_score: float) -> list[Found]:
         """The `most` passages closest to `question`, closest first, leaving
         out those that score under `least_score`."""
-        index = self._current()
-        if not index.passages:
+        if not self._current():
             return []
-        scores = index.vectors @ self._embed([question])[0]
-        best = np.argsort(-scores)[:most]
-        return [Found(score=float(scores[number]), **{**index.passages[number],
-                                                       "parts": tuple(map(tuple, index.passages[number].get("parts", ())))})
-                for number in best if scores[number] >= least_score]
+        scores = self._scores(question)
+        return [self._found(number, scores) for number in np.argsort(-scores)[:most] if scores[number] >= least_score]
+
+    def by_words(self, question: str, most: int, within: float) -> list[Found]:
+        """The passages that have the words of `question` in one sentence (rag/words.py), the one with
+        most of them first: `most` at the most, and only those that score `within` of the best one or
+        more, so one passage when one stands out and several when several say it alike (each founder
+        under "Co-Founder and ..." in a biography of his own). Of two that score the same, the one
+        closer to the question for the embedding model comes first. Each has that model's score, as
+        those of `find` have. They are passages of the documents: what rag/about.py writes is not
+        looked up by its words."""
+        if not self._current():
+            return []
+        by_words = self._words.scores(question)
+        best = float(by_words.max())
+        if best <= 0:
+            return []
+        scores = self._scores(question)
+        return [self._found(number, scores) for number in np.lexsort((-scores[:len(by_words)], -by_words))[:most]
+                if by_words[number] > 0 and by_words[number] >= within * best]
+
+    def _scores(self, question: str) -> np.ndarray:
+        """How close each passage is to `question` for the embedding model. The last question's are
+        kept: it is asked for by meaning and then by words, and the model is run once."""
+        if self._scored is None or self._scored[0] != question:
+            self._scored = (question, self._vectors @ self._embed([question])[0])
+        return self._scored[1]
+
+    def _found(self, number: int, scores: np.ndarray) -> Found:
+        passage = self._passages[number]
+        return Found(score=float(scores[number]), **{**passage, "parts": tuple(map(tuple, passage.get("parts", ())))})
 
     def said_in(self, answer: str, found: list[Found], question: str = "") -> list:
         """The sentences of the passages in `found` that `answer`, given to
