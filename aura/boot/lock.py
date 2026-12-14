@@ -637,6 +637,7 @@ class Lock:
             with self._mutex:
                 voice_follows, self._voice_follows = self._voice_follows, False
             if voice_follows:
+                self._say_how_things_stand()        # she has a passcode from here, whatever comes of the voice
                 self._learn_the_voice()             # what was asked for when she had no passcode
             else:
                 self._done()

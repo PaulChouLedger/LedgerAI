@@ -1294,6 +1294,8 @@ def test_asked_to_learn_a_voice_with_no_passcode_she_asks_for_a_passcode_first(d
     assert a.asked() == ("again", "passcode", "", False) and a.lock._learning is None
     a.types(CODE)
     assert a.passcode.opens(CODE) is True, "the passcode is set before a word is asked of the voice"
+    assert a.security() == {"lock": True, "unlocks": "passcode", "passcode": True, "voice": False}, \
+        "and the page is told she has one before the voice is begun: the learning may come to nothing"
     learns(a, [3.0, 3.0, 3.0])
     assert a.voices.enrolled == [("", [3.0, 3.0, 3.0], True)]
     assert a.security() == {"lock": True, "unlocks": "voice", "passcode": True, "voice": True}
@@ -1308,6 +1310,15 @@ def test_the_voice_follows_a_passcode_that_was_typed_differently_the_second_time
     a.types(CODE).types(CODE)
     learns(a, [3.0, 3.0, 3.0])
     assert a.lock.coded and a.lock.voiced
+
+
+def test_a_voice_called_off_after_its_passcode_leaves_the_passcode_and_the_page_knows(device):
+    a = device().says("security.voice").types(CODE).types(CODE)
+    assert a.until(lambda: a.asked()[0] == "voice")
+    a.says("security.cancel")
+    assert a.asked()[0] == "" and a.lock.coded and not a.lock.voiced
+    assert a.security()["passcode"] is True and a.security()["voice"] is False
+    assert a.says("sleep.begin").lock.locked and a.types(CODE).last("lock.opened")["by"] == "passcode"
 
 
 @pytest.mark.parametrize("how", ["called off", "left until it ran out", "something else was tapped"])
