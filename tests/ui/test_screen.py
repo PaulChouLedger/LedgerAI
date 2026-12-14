@@ -1927,7 +1927,7 @@ def take(steps):
             **{name: face.property(name) for name in ("mode", "page", "status", "setup", "naming", "securing", "proof", "lock",
                                                        "unlocks", "coded", "voiced", "puck", "keys", "hears", "keying",
                                                        "user", "whose")},
-            "head": words("head"), "called": words("called"),
+            "head": words("head"), "called": words("called"), "title": words("proof title"),
             "page up": face.property("asked"),          # the lock's page; "asked" below is what a page asks for
             "hearing": round(face.property("hearing"), 2),          # the ring says that she listens
             "dark": round(face.property("darkness"), 2), "open": round(face.property("opened"), 2),
@@ -1942,6 +1942,9 @@ def take(steps):
             "dots": sum(1 for item in on_the_face() if item.objectName() == "dot" and item.property("typed")),
             "digits": sorted(key[4:] for key in named("key ") if len(key) == 5 and key[4:].isdigit()),
             "letters": sum(1 for key in named("key ") if len(key) == 5 and key[4:].isalpha()),
+            "under": {below: [above for above in "789" if abs(the("key " + above).mapToScene(QPointF(0, 0)).x()
+                                                                 - the("key " + below).mapToScene(QPointF(0, 0)).x()) < 1]
+                      for below in ("0", "back") if named("key " + below)},
             "the_digits_are_kept": "418205" in json.dumps(shown.shows()),
             "kept": kept.get("setup_done"),             # the name is kept by the app, which is told it
             "heard": list(heard)}
@@ -1955,6 +1958,7 @@ app.exec()
 CODE = "418205"         # made up, as every code in these tests is
 USER = "Elena Marsh"    # and so is she
 LOCKED_BY_CODE = {"lock": True, "unlocks": "passcode", "passcode": True, "voice": True}
+NEW = {"lock": False, "unlocks": "voice", "passcode": False, "voice": False}       # what the lock says of a new device
 
 
 def menus(folder: Path, events, kept=None) -> dict:
@@ -2039,6 +2043,7 @@ def test_the_locks_page_says_what_the_lock_says_of_a_voice(security):
 def test_the_keypad_comes_in_the_locks_place_and_its_digits_go_to_the_lock(security):
     keypad, typed = security["the keypad"], security["typed on the lock"]
     assert keypad["keying"] is True and keypad["digits"] == list("0123456789") and keypad["dots"] == 0
+    assert keypad["under"] == {"0": ["8"], "back": ["9"]}, "the nought is not in the middle of the last row"
     assert keypad["glass"] == ["to_the_reset_from_the_keys", "unlock_by_voice"] and keypad["prompt"] == "Enter the passcode", "not what was said of a voice"
     assert typed["heard"] == [["security.code", CODE]] and typed["dots"] == 6
     assert typed["mode"] == "locked", "it is the lock that opens her"
@@ -2164,7 +2169,7 @@ def test_when_the_app_has_changed_it_the_rows_are_back_and_say_so(security):
 def test_back_from_what_the_app_asks_for_returns_to_the_rows_and_tells_the_app(security):
     new, left, again = security["a new passcode"], security["left half typed"], security["asked for it again"]
     assert (new["securing"], new["prompt"], new["heard"]) == ("new", "Six digits", [["security.passcode"]])
-    assert (left["page"], left["securing"], left["heard"]) == ("security", "", [["security.cancel"]])
+    assert (left["page"], left["securing"], left["heard"]) == ("security", "", [["security.cancel"], ["security.look"]])
     assert left["glass"] == ["back", "lock", "passcode", "unlocks", "voice"]
     assert again["dots"] == 0, "the two digits are not there when it is asked for again"
 
@@ -2187,7 +2192,18 @@ def new_device(tmp_path_factory):
         ["the app says", "listener.state", {"state": "listening"}], ["the app says", "listener.wake"],
         ["the app says", "listener.state", {"state": "waiting"}],
         ["type", USER.lower()], ["her name typed"], ["tap", "key enter"], ["named"],
-        ["tap", "lock"], ["the app says", "security.asked", {"step": "new", "by": "passcode"}], ["a passcode asked for"],
+        # The lock is not run here: the steps say what it says (aura/boot/lock.py), in its order.
+        ["the app says", "security.state", NEW], ["the lock has said she has no passcode"],
+        ["the app says", "security.asked", {"step": "new", "by": "passcode"}], ["wait", 400], ["a passcode to choose"],
+        ["the app says", "listener.state", {"state": "listening"}], ["the app says", "listener.wake"],
+        ["the app says", "listener.state", {"state": "waiting"}],
+        ["type", CODE], ["chosen"],
+        ["the app says", "security.asked", {"step": "again", "by": "passcode"}], ["once more"],
+        ["type", CODE], ["typed twice"],
+        ["the app says", "security.asked", {"step": "", "by": "voice"}], ["the lock has not said yet that she has one"],
+        ["the app says", "security.state", {**NEW, "passcode": True}], ["wait", 400], ["she has a passcode"],
+        ["tap", "voice"], ["the app says", "security.asked", {"step": "voice", "by": "voice", "text": "Say a sentence"}],
+        ["the voice asked for"],
         ["tap", "back"], ["back on the rows"],
         ["tap", "next"], ["set up"],
     ])
@@ -2221,14 +2237,43 @@ def test_a_name_that_is_taken_goes_on_to_the_security_page(new_device):
     named = new_device["named"]
     assert (named["page"], named["setup"], named["puck"], named["user"]) == ("security", True, "kitchen", USER)
     assert named["heard"] == [["user.named", USER], ["security.look"]]
-    assert named["glass"] == ["lock", "next", "passcode", "unlocks", "voice"]
+    assert named["glass"] == ["first"], "until the lock has said how things stand: one row, and no way on or back"
+
+
+def test_the_setup_asks_for_a_passcode_which_cannot_be_passed_over(new_device):
+    """The user, 14 December: "passcode must be set as part of setup wizard". After three voices that are not
+    hers only the passcode opens her, so a device is not left with her voice alone."""
+    asked, choose = new_device["the lock has said she has no passcode"], new_device["a passcode to choose"]
+    assert asked["heard"] == [["security.passcode"]], "asked of the lock by the screen itself"
+    assert (choose["page"], choose["securing"], choose["setup"]) == ("security", "new", True)
+    assert (choose["title"], choose["prompt"]) == ("Choose a passcode", "Six digits, to unlock this Aura")
+    assert choose["digits"] == list("0123456789") and choose["dots"] == 0
+    assert choose["under"] == {"0": ["8"], "back": ["9"]}, "the nought is not in the middle of the last row"
+    assert choose["glass"] == [], "neither a control that goes on nor one that goes back"
+
+
+def test_the_passcode_is_typed_twice_and_kept_nowhere_on_the_screen(new_device):
+    chosen, once_more, twice = new_device["chosen"], new_device["once more"], new_device["typed twice"]
+    assert chosen["heard"] == [["security.code", CODE]] and chosen["page"] == "security", "the wake phrase did not take the step away"
+    assert (once_more["securing"], once_more["title"], once_more["dots"], once_more["glass"]) == ("again", "Once more", 0, [])
+    assert twice["heard"] == [["security.code", CODE]]
+    for step in ("chosen", "once more", "typed twice", "she has a passcode"):
+        assert new_device[step]["the_digits_are_kept"] is False, step
+
+
+def test_with_a_passcode_the_rows_are_there_and_the_voice_can_be_learned(new_device):
+    not_yet, rows = new_device["the lock has not said yet that she has one"], new_device["she has a passcode"]
+    assert not_yet["glass"] == ["first"] and not_yet["heard"] == [], "one row meanwhile, and the passcode is not asked for again"
+    assert (rows["page"], rows["securing"], rows["setup"]) == ("security", "", True)
+    assert rows["glass"] == ["lock", "next", "passcode", "unlocks", "voice"] and rows["heard"] == []
+    assert rows["says"]["passcode"] == "Change" and rows["says"]["voice"] == "Not recorded"
 
 
 def test_in_the_setup_what_the_app_asks_for_can_be_gone_back_from(new_device):
-    asked, back = new_device["a passcode asked for"], new_device["back on the rows"]
-    assert (asked["securing"], asked["glass"]) == ("new", ["back"])
+    asked, back = new_device["the voice asked for"], new_device["back on the rows"]
+    assert (asked["securing"], asked["glass"], asked["heard"]) == ("voice", ["back"], [["security.voice"]])
     assert (back["page"], back["securing"], back["setup"]) == ("security", "", True)
-    assert back["heard"] == [["security.cancel"]] and "next" in back["glass"]
+    assert back["heard"] == [["security.cancel"], ["security.look"]] and "next" in back["glass"]
 
 
 def test_when_the_setup_is_gone_through_the_face_is_there_and_it_is_kept_that_it_was(new_device):

@@ -1915,12 +1915,35 @@ def test_a_tap_changes_nothing_by_itself_and_the_app_is_asked(told):
     told.face.choose_what_unlocks()
     assert told.face.asks() == [("security.unlocks", {"by": "passcode"})] and told.face.shows()["unlocks"] == "voice"
     told.face.change_passcode()
-    told.face.record_voice()
-    assert told.face.asks() == [("security.passcode", {}), ("security.voice", {})]
+    assert told.face.asks() == [("security.passcode", {})]
     told.on("security.state", lock=False, unlocks="passcode", passcode=True, voice=True)
+    told.face.record_voice()
+    assert told.face.asks() == [("security.voice", {})]
     told.face.switch_lock()
     told.face.choose_what_unlocks()
     assert told.face.asks() == [("security.lock", {"on": True}), ("security.unlocks", {"by": "voice"})]
+
+
+def test_without_a_passcode_the_lock_takes_one_on_the_way_to_the_voice_and_the_rows_are_asked_for_anew(told):
+    """The user, 14 December: "passcode must be set as part of setup wizard". The lock holds it (aura/boot/lock.py):
+    asked for the voice on a device with no passcode it asks for a passcode first, with a line of its own, and
+    goes on to the voice by itself. It says how things stand only when all of it is done, so a page that is
+    gone back from on the way asks."""
+    on_the_security_page(told, lock=False, passcode=False, voice=False)
+    told.face.record_voice()
+    assert told.face.asks() == [("security.voice", {})], "the page says what was tapped; what comes first is the lock's"
+    told.on("security.asked", step="new", by="passcode", text="First a passcode, then your voice", refused=False)
+    assert (told.face.shows()["securing"], told.face.shows()["prompt"]) == ("new", "First a passcode, then your voice")
+    told.face.enter_code(CODE)
+    told.on("security.asked", step="again", by="passcode", text="", refused=False)
+    told.face.enter_code(CODE)
+    told.on("security.asked", step="voice", by="voice", text="Tell me about your day", refused=False)
+    told.face.asks()
+    told.face.back()
+    assert told.face.asks() == [("security.cancel", {}), ("security.look", {})], "she has a passcode by now, and the rows say she has none"
+    told.on("security.asked", step="", by="voice", text="", refused=False)
+    told.on("security.state", lock=False, unlocks="voice", passcode=True, voice=False)
+    assert (told.face.shows()["coded"], told.face.shows()["voiced"], told.face.shows()["securing"]) == (True, False, "")
 
 
 @pytest.mark.parametrize("page", ["", "settings", "general", "power"])
@@ -2007,7 +2030,7 @@ def test_going_back_from_what_the_app_asks_for_returns_to_the_rows_and_tells_the
     on_the_security_page(told).on("security.asked", step="prove", by="passcode", text="Enter the passcode")
     told.face.back()
     assert security(told) == {"page": "security", "securing": "", "proves": "passcode", "prompt": "", "denied": False}
-    assert told.face.asks() == [("security.cancel", {})]
+    assert told.face.asks() == [("security.cancel", {}), ("security.look", {})], "and asks how things stand now"
     told.face.back()
     assert told.page == "settings" and ("security.cancel", {}) not in told.face.asks(), "nothing was being asked"
 
@@ -2267,20 +2290,97 @@ def test_a_name_that_is_taken_goes_on_to_the_security_page_and_from_there_to_the
     new.face.use_user_name("Elena Marsh")
     assert (new.page, new.face.shows()["setup"]) == ("security", True)
     assert new.face.asks() == [("user.named", {"name": "Elena Marsh"}), ("security.look", {})]
+    with_a_passcode(new)
     new.face.go_on()
-    assert new.face.shows() == {**AT_REST, "puck": "kitchen", "user": "Elena Marsh"}
+    assert new.face.shows() == {**AT_REST, "puck": "kitchen", "user": "Elena Marsh", "coded": True,
+                                "attempt": 3}, "the face, and the lock has answered three times"
     assert new.face.asks() == [("setup.done", {}), LOOK]
 
 
-def test_all_three_can_be_passed_over(new):
+NEW = {"lock": False, "unlocks": "voice", "passcode": False, "voice": False}      # what the lock says of a new device
+
+
+def with_a_passcode(new, code=CODE):
+    """The set-up's passcode gone through, with the lock's answers as it gives them (aura/boot/lock.py)."""
+    new.face.asks()
+    new.on("security.state", **NEW)
+    assert new.face.asks() == [("security.passcode", {})], "asked for as soon as the lock has said that she has none"
+    new.on("security.asked", step="new", by="passcode")
+    new.face.enter_code(code)
+    new.on("security.asked", step="again", by="passcode")
+    new.face.enter_code(code)
+    assert new.face.asks() == [("security.code", {"code": code})] * 2
+    new.on("security.asked", step="", by="voice").on("security.state", **{**NEW, "passcode": True})
+    assert new.face.asks() == [], "and not asked for again"
+    return new
+
+
+def test_the_names_can_be_passed_over_and_the_passcode_cannot(new):
+    """The user, 14 December: "passcode must be set as part of setup wizard"."""
     new.face.go_on()
     assert (new.page, new.face.shows()["whose"]) == ("general", "user") and new.face.puck == ""
     new.face.go_on()
     assert new.page == "security" and new.face.user == ""
+    new.face.asks()
+    new.face.go_on()
+    assert new.page == "security" and new.face.asks() == [], "before the lock has said how things stand"
+    new.on("security.state", **NEW)
+    assert new.face.asks() == [("security.passcode", {})]
+    new.on("security.asked", step="new", by="passcode")
+    new.face.go_on()
+    new.face.back()
+    assert (new.page, new.face.shows()["securing"], new.face.shows()["setup"]) == ("security", "new", True)
+    assert new.face.asks() == [], "neither on nor back, and the lock is not told to leave it"
+    new.face.enter_code(CODE)
+    new.on("security.asked", step="again", by="passcode")
+    new.face.back()
+    assert new.face.shows()["securing"] == "again"
+    new.face.enter_code(CODE)
+    new.on("security.asked", step="", by="voice")
+    new.face.go_on()
+    assert new.page == "security", "the lock has not said yet that she has one"
+    new.on("security.state", **{**NEW, "passcode": True})
+    new.face.asks()
     new.face.go_on()
     asked = new.face.asks()
     assert new.page == "" and ("setup.done", {}) in asked
     assert not [event for event, _said in asked if event in ("puck.named", "user.named")], "and no name is given for either"
+
+
+def test_a_passcode_that_came_to_nothing_is_asked_for_by_the_user_and_not_over_and_over(new):
+    """Should the lock end the step without a passcode, the page has one row, which asks again. The face
+    does not ask by itself a second time: a lock that ended every step at once would be asked for ever."""
+    new.face.go_on()
+    new.face.go_on()
+    new.on("security.state", **NEW).on("security.asked", step="new", by="passcode").face.asks()
+    new.on("security.asked", step="", by="voice").on("security.state", **NEW)
+    assert new.face.asks() == [] and (new.page, new.face.shows()["securing"]) == ("security", "")
+    new.face.go_on()
+    assert new.page == "security"
+    new.face.change_passcode()
+    assert new.face.asks() == [("security.passcode", {})]
+
+
+def test_a_device_that_has_a_passcode_already_is_not_asked_for_another_in_the_setup(new):
+    """One that lost the power in the middle of its setup, after the passcode: the names again, and then the rows."""
+    new.face.go_on()
+    new.face.go_on()
+    new.face.asks()
+    new.on("security.state", lock=True, unlocks="passcode", passcode=True, voice=False)
+    assert new.face.asks() == [] and new.face.shows()["securing"] == ""
+    new.face.go_on()
+    assert new.page == "" and ("setup.done", {}) in new.face.asks()
+
+
+def test_in_the_setup_the_voice_is_learned_after_the_passcode(new):
+    new.face.go_on()
+    new.face.go_on()
+    with_a_passcode(new)
+    new.face.record_voice()
+    assert new.face.asks() == [("security.voice", {})]
+    new.on("security.asked", step="voice", by="voice", text="Say a sentence")
+    new.face.back()
+    assert (new.face.shows()["securing"], new.face.asks()) == ("", [("security.cancel", {}), ("security.look", {})]), "which can be left, as in the settings"
 
 
 def test_the_setup_waits_for_the_user(new):
@@ -2291,17 +2391,20 @@ def test_the_setup_waits_for_the_user(new):
     assert new.wait(PAGE_STAYS_S * 10).wake_phrase().page == "general" and new.face.shows()["whose"] == "user"
     new.face.go_on()
     assert new.wait(PAGE_STAYS_S * 10).wake_phrase().page == "security"
+    new.on("security.state", **NEW).on("security.asked", step="new", by="passcode")
+    assert new.wait(PAGE_STAYS_S * 10).wake_phrase().page == "security" and new.face.shows()["securing"] == "new"
 
 
 def test_the_lock_can_be_changed_in_the_setup_as_in_the_settings(new):
     new.face.go_on()
     new.face.go_on()
-    new.face.asks()
+    with_a_passcode(new)
     new.face.switch_lock()
     assert new.face.asks() == [("security.lock", {"on": True})]
-    new.on("security.asked", step="new", by="passcode", text="Six digits")
+    new.on("security.asked", step="prove", by="passcode")
     new.face.back()
     assert (new.page, new.face.shows()["securing"], new.face.shows()["setup"]) == ("security", "", True)
+    assert new.face.asks() == [("security.cancel", {}), ("security.look", {})]
 
 
 @pytest.mark.parametrize("by", ["sleep", "a shutdown"])
@@ -2335,6 +2438,8 @@ def test_the_wifi_page_is_offered_after_the_setup_and_not_over_it():
     assert new.page == "general"
     new.face.go_on()
     new.face.go_on()
+    new.face.asks()
+    with_a_passcode(new)
     new.face.go_on()
     assert new.page == "" and LOOK in new.face.asks()
     assert new.hears(*STREET).page == "wifi"

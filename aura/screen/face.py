@@ -84,8 +84,9 @@ screen.py hands it the events and the taps and sets what it says on the face.
     denied      the prompt says why not
     attempt     counts each thing the app has said of what was typed, so the
                 keypad is emptied
-    setup       she is being set up for the first time: the name's keys, and
-                then the Security page, each with a control that goes on
+    setup       she is being set up for the first time: the name's keys, each
+                with a control that goes on; then the passcode, which is not
+                passed over; then the Security page's rows, with that control
     networks    the Wi-Fi networks there are: each its "name", its "bars" (1 to
                 3), whether it is "locked" (it wants a password) and whether
                 the device is "joined" to it. The one it is on comes first,
@@ -158,8 +159,16 @@ shows as it shows a shutdown's ("reset.tick"), and a tap calls it off
 everything is erased ("reset.done") the face says so until the app ends.
 
 A new device is set up once, when she has started: the keys for the puck's
-name, the keys for the user's, then the Security page. Each can be passed
-over. The user's name is the one the app has for whoever speaks to her
+name, the keys for the user's, then the Security page. The names can be
+passed over. **A passcode cannot** (the user, 14 December: "passcode must
+be set as part of setup wizard"): after three voices that are not hers only
+the passcode opens her, and a device with her voice alone would then be
+shut to its owner. So the Security page begins with the keypad, six digits
+typed twice ("security.passcode", asked for as soon as the lock has said
+that she has none), and shows neither its rows nor a control that goes on
+or back until she has one. Then the rows, where the voice can be learned.
+For the same reason the voice's row asks for the passcode first wherever
+she has none, in the settings too. The user's name is the one the app has for whoever speaks to her
 ("user.named"; the model is told it, and the upload page shows it): typed
 with its capitals, as the documents spell it. It is never put in the log. When the user has
 gone through both the screen is told ("setup.done", which it keeps and does
@@ -352,6 +361,7 @@ class Face:
         self._said_meanwhile = ""   # what she has begun to say by then
         self.restarting = False     # the seconds she counts are to a restart
         self.setup = False          # the pages of the first setup are on the face
+        self._first_asked = False   # in it: the passcode has been asked for, once, since the Security page came
         self._to_set_up = setup     # she has not been set up yet
         self._asks: list = []       # what the face wants of the app: each (the event, what is said with it)
         self._looks_again_at = 0.0  # when the networks are next asked for, if their list is still shown
@@ -461,7 +471,12 @@ class Face:
         if self.page == "general" and self.naming:
             self.naming, self.name_why = False, ""
         elif self.page == "security" and self.securing:
+            if self.setup and not self.coded:
+                return                  # the setup's passcode is not gone back from: there is no control for it
             self._leave_it()
+            # What the rows say may be old by now: asked for the voice with no passcode, the lock has
+            # taken a passcode on the way, and says how things stand only when all of it is done.
+            self._asks.append(("security.look", {}))
         elif self.page == "files" and self.way:
             self.way = ""
         elif self.page == "wifi" and (self.choosing or self.about):
@@ -648,7 +663,9 @@ class Face:
             self.touched()
 
     def record_voice(self) -> None:
-        """The user tapped the voice's row: it is to be learned anew."""
+        """The user tapped the voice's row: it is to be learned anew. (On a
+        device with no passcode the lock asks for one first, and goes on to
+        the voice when it has been typed twice: aura/boot/lock.py.)"""
         if self.page == "security" and not self.securing:
             self._asks.append(("security.voice", {}))
             self.touched()
@@ -699,7 +716,7 @@ class Face:
             self._asks.append(("reset.begin", {}))
             self.touched()
 
-    # The first setup: the keys for the puck's name, the keys for the user's, then the Security page.
+    # The first setup: the keys for the puck's name, the keys for the user's, the passcode, then the Security page.
 
     def _set_up(self) -> None:
         self._to_set_up, self.setup = False, True
@@ -709,14 +726,18 @@ class Face:
     def go_on(self) -> None:
         """The user tapped the control that goes on, or a name was taken:
         from the puck's name to the user's, from there to the Security
-        page, and from there to the face."""
+        page, and from there to the face. Not from the Security page of a
+        device that has no passcode yet: there is no control for it there."""
         if not self.setup:
             return
         if self.page == "general" and self.whose == "puck":
             self.naming, self.whose, self.name_why = True, "user", ""
             self.touched()
         elif self.page == "general":
-            self.open("security")
+            self._first_asked = False
+            self.open("security")       # which asks the lock how things stand; the passcode is asked for at its answer
+        elif not self.coded:
+            return
         else:
             self.setup = False
             self._close()
@@ -895,6 +916,11 @@ class Face:
         elif event == "security.state":
             self.lock, self.unlocks = bool(said.get("lock")), "passcode" if said.get("unlocks") == "passcode" else "voice"
             self.coded, self.voiced = bool(said.get("passcode")), bool(said.get("voice"))
+            if self.setup and self.page == "security" and not self.coded and not self.securing and not self._first_asked:
+                # The setup's step that is not passed over. Once: should nothing come of it, the page
+                # has one row, which asks again.
+                self._first_asked = True
+                self._asks.append(("security.passcode", {}))
         elif event == "security.asked" and self.page == "security":
             step = said.get("step", "")
             self.securing = step if step in SECURING else ""

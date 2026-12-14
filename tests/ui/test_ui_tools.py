@@ -232,8 +232,16 @@ STATES = {
     # The first setup: the name's keys and then the Security page, each with a control that goes on.
     "the first setup, the name": ({"page": "general", "naming": "true", "setup": "true"}, {"next"}),
     "the first setup, the user's name": ({"page": "general", "naming": "true", "whose": "user", "setup": "true"}, {"next"}),
-    "the first setup, Security": ({"page": "security", "setup": "true", "lock": "true", "voiced": "true"}, SECURITY - {"back"} | {"next"}),
-    "the first setup, a passcode asked for": ({"page": "security", "setup": "true", "securing": "new"}, {"back"}),
+    # In it a passcode comes first, with no control that goes on or back; then the rows.
+    "the first setup, a passcode to choose": ({"page": "security", "setup": "true", "securing": "new"}, set()),
+    "the first setup, the passcode once more": ({"page": "security", "setup": "true", "securing": "again"}, set()),
+    "the first setup, a passcode that came to nothing": ({"page": "security", "setup": "true"}, {"first"}),
+    "the first setup, Security": ({"page": "security", "setup": "true", "lock": "true", "coded": "true", "voiced": "true"}, SECURITY - {"back"} | {"next"}),
+    "the first setup, something asked for on its rows": ({"page": "security", "setup": "true", "coded": "true", "securing": "prove", "proves": "passcode"}, {"back"}),
+    "the Security page of a device with no passcode": ({"page": "security"}, SECURITY),
+    "the Security page, a first passcode": ({"page": "security", "securing": "new"}, {"back"}),
+    "the Security page, a passcode before the voice": (
+        {"page": "security", "securing": "new", "prompt": "First a passcode, then your voice"}, {"back"}),
     # Locked: the lock's page, and neither the clock nor a control of the face, whatever else it is told.
     # Its one control but what opens her is the way to erasing everything, for whoever cannot open her.
     "locked, her voice opens her": ({**LOCKED, "hears": "true"}, {"to_the_reset"}),

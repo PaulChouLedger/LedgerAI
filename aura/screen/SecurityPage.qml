@@ -8,6 +8,12 @@
 // where the app says what to say). The control at the page's foot goes back: from one of those steps to
 // the rows, and from the rows to the settings. While she is set up for the first time (`setup`) the rows
 // have a control that goes on in its place.
+//
+// In that setup a passcode comes first and cannot be passed over (`first`: set up, and she has none):
+// the keypad, with no control to go back or on, and should nothing come of it one row that asks for it
+// again. The other rows, the voice's among them, come when she has one. In the settings too the voice's
+// row says "Passcode first" on a device without one: the lock then asks for a passcode before the voice,
+// with a line of its own, and the keypad's title is that of a first passcode.
 import QtQuick
 import AuraKit
 
@@ -25,6 +31,7 @@ Item {
     property bool refused: false             // the prompt says why not
     property int attempt: 0
     property bool setup: false
+    readonly property bool first: setup && !coded      // the setup's passcode: not passed over
     property real t: 0
     signal lockTapped()
     signal unlocksTapped()
@@ -37,7 +44,26 @@ Item {
 
     Item {
         anchors.fill: parent
-        visible: page.phase === ""
+        visible: page.phase === "" && page.first
+        Type {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 176
+            text: "Security"; display: true; size: Look.head
+        }
+        Type {
+            objectName: "why first"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 320
+            text: "A passcode opens this Aura when a voice does not"; size: Look.note; color: Look.dim
+        }
+        GlassRow {
+            objectName: "first"
+            x: 220; y: 400; width: 640; height: 100
+            backdrop: page.backdrop; icon: "key-round"; label: "Choose a passcode"; lit: true
+            onTapped: page.passcodeTapped()
+        }
+    }
+    Item {
+        anchors.fill: parent
+        visible: page.phase === "" && !page.first
         Type {
             anchors.horizontalCenter: parent.horizontalCenter; y: 176
             text: "Security"; display: true; size: Look.head
@@ -68,7 +94,7 @@ Item {
                 objectName: "voice"
                 backdrop: page.backdrop; icon: "audio-lines"; label: "Voice"; opens: true
                 width: 640; height: 100
-                detail: page.voiced ? "Record again" : "Not recorded"
+                detail: !page.coded ? "Passcode first" : page.voiced ? "Record again" : "Not recorded"
                 onTapped: page.voiceTapped()
             }
         }
@@ -78,12 +104,12 @@ Item {
         visible: page.phase !== ""
         by: page.phase === "voice" ? "voice" : page.phase === "prove" ? page.proves : "passcode"
         title: page.phase === "prove" ? (page.proves === "passcode" ? "Enter passcode" : "Say a sentence")
-             : page.phase === "new" ? "New passcode"
+             : page.phase === "new" ? (page.coded ? "New passcode" : "Choose a passcode")
              : page.phase === "again" ? "Once more"
              : "Your voice"
         prompt: page.prompt !== "" ? page.prompt
               : page.phase === "prove" ? (page.proves === "passcode" ? "To change this" : "In your own voice, to change this")
-              : page.phase === "new" ? "Six digits"
+              : page.phase === "new" ? (page.coded ? "Six digits" : "Six digits, to unlock this Aura")
               : page.phase === "again" ? "The same six digits"
               : ""
         refused: page.refused; attempt: page.attempt; t: page.t
@@ -92,14 +118,14 @@ Item {
     }
     GlassButton {
         objectName: "back"
-        visible: !page.setup || page.phase !== ""
+        visible: (!page.setup || page.phase !== "") && !page.first
         anchors.horizontalCenter: parent.horizontalCenter; y: 828
         backdrop: page.backdrop; icon: "chevron-left"; size: Look.control
         onTapped: page.backTapped()
     }
     GlassButton {
         objectName: "next"
-        visible: page.setup && page.phase === ""
+        visible: page.setup && page.phase === "" && !page.first
         anchors.horizontalCenter: parent.horizontalCenter; y: 828
         backdrop: page.backdrop; icon: "chevron-right"; size: Look.control
         onTapped: page.nextTapped()

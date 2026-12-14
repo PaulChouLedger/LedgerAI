@@ -45,9 +45,11 @@ Item {
             Rectangle {
                 id: one
                 required property string modelData
-                objectName: "key " + modelData
+                objectName: modelData === "" ? "" : "key " + modelData
                 width: pad.key; height: pad.key; radius: pad.key / 2
-                visible: modelData !== ""
+                // The place left of the nought is empty, and it is there: a thing that is not visible takes no
+                // place in a Grid, and the nought then stood under the four with the key that takes back beside it.
+                opacity: modelData === "" ? 0 : 1
                 color: Qt.rgba(1, 1, 1, touch.pressed ? 0.38 : modelData === "back" ? 0 : 0.14)
                 Type {
                     visible: one.modelData !== "back"
@@ -61,7 +63,7 @@ Item {
                 }
                 TapHandler {
                     id: touch
-                    enabled: !pad.busy
+                    enabled: !pad.busy && one.modelData !== ""
                     gesturePolicy: TapHandler.ReleaseWithinBounds
                     onTapped: one.modelData === "back" ? pad.code = pad.code.slice(0, -1) : pad.type(one.modelData)
                 }

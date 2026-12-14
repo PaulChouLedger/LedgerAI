@@ -24,6 +24,7 @@ Item {
     onVisibleChanged: pad.code = ""
 
     Type {
+        objectName: "proof title"
         anchors.horizontalCenter: parent.horizontalCenter; y: proof.by === "passcode" ? 150 : 250
         text: proof.title; display: true; size: Look.head
     }
