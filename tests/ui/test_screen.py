@@ -42,7 +42,7 @@ def noted(self, event, **said):
     return on(self, event, **said)
 screen.face.Face.on = noted
 
-shown = Screen(side=540)
+shown = Screen(side=540, setup=False)
 face = shown.view.rootObject()
 seen, ring, words, toggled, result = [], [], [], [], {}
 result["at_first"] = [face.property(name) for name in ("mode", "progress", "status")]
@@ -76,14 +76,14 @@ def after_the_events():
     shown.picture(sys.argv[3])
     picture = QImage(sys.argv[3])
     result["picture"] = [picture.width(), picture.height(), face.property("lastFrame")]
-    tap(540, 830)                                # the mute control
+    tap(630, 830)                                # the mute control
     tap(540, 500)                                # no control
     QTimer.singleShot(300, after_a_tap)
 
 def after_a_tap():
     result["toggled"] = list(toggled)
     result["muted"] = [face.property("muted"), face.property("mode"), face.property("heard")]
-    tap(540, 830)
+    tap(630, 830)
     QTimer.singleShot(300, after_another)
 
 def after_another():
@@ -103,6 +103,10 @@ app.exec()
 '''
 
 QUESTION, ANSWER = "Who is the plumber?", "The plumber is Dev Okafor."
+# Until the app says how things stand with the lock, the screen goes by what the boot goes by.
+LOCKED_AS_THE_BOOT_IS = bool(re.search(r"^VOICE_ENROLLMENT_ENABLED *= *True", (REPO / "aura" / "core" / "config.py").read_text(), re.M))
+# The controls of the face: the files, her sound, the microphone and the settings, 600 wide from 240.
+THE_FILES_CONTROL, THE_SOUND_CONTROL, THE_MUTE_CONTROL, THE_SETTINGS_CONTROL = (292, 830), (450, 830), (630, 830), (788, 830)
 THE_APP_DOES = [
     ("boot.service_up", {"name": "whisper"}),
     ("boot.complete", {}),
@@ -134,7 +138,7 @@ from core.bus import bus
 from screen.screen import Screen
 
 app = QGuiApplication([])
-shown = Screen(side=540, logs=json.loads(sys.argv[2]))
+shown = Screen(side=540, logs=json.loads(sys.argv[2]), setup=False)
 def the_app():
     time.sleep(1.0)
     bus.emit("boot.complete")
@@ -181,7 +185,10 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
     ]
     assert result["level"] == 0.5
     assert result["shows"] == {"mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.5, "muted": False,
-                               "progress": 1.0, "status": "", "seconds": 0, "page": "", "volume": 75,
+                               "progress": 1.0, "status": "", "seconds": 0, "restarting": False, "page": "", "volume": 75,
+                               "lock": LOCKED_AS_THE_BOOT_IS, "voiced": LOCKED_AS_THE_BOOT_IS, "unlocks": "voice", "coded": False,
+                               "securing": "", "proves": "voice", "prompt": "", "denied": False, "attempt": 0, "proof": "",
+                               "setup": False,
                                "networks": [], "network": "", "address": "", "radio": True, "looking": False,
                                "choosing": "", "about": "", "joining": "", "refused": "",
                                "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
@@ -205,7 +212,7 @@ from PySide6.QtGui import QGuiApplication
 from screen.screen import Screen
 
 app = QGuiApplication([])
-shown = Screen(side=540)
+shown = Screen(side=540, setup=False)
 face = shown.view.rootObject()
 def as_it_is():
     return {name: face.property(name) for name in ("mode", "starting", "drawnRound", "progress", "wake", "paging")}
@@ -283,7 +290,7 @@ from PySide6.QtGui import QGuiApplication
 from screen.screen import Screen
 
 app = QGuiApplication([])
-shown = Screen(side=540)
+shown = Screen(side=540, setup=False)
 result = {}
 def hold_it_up():
     time.sleep(0.3)                             # Qt's thread, and with it the next frame, for so long
@@ -341,7 +348,7 @@ class Speaker:                                  # the count's own, in the speake
     def interrupt(self): pass
 
 app = QGuiApplication([])
-shown = Screen(side=540)
+shown = Screen(side=540, setup=False)
 face = shown.view.rootObject()
 heard, touches, result = [], [], {}
 for event in ("sleep.wake", "shutdown.abort", "shutdown.begin", "shutdown.execute", "mute.toggled"):
@@ -370,7 +377,7 @@ def step(steps):
 QTimer.singleShot(0, lambda: step(json.loads(sys.argv[2])))
 app.exec()
 '''
-ON_THE_MUTE_CONTROL, BESIDE_THE_CONTROLS = (540, 830), (540, 500)
+ON_THE_MUTE_CONTROL, BESIDE_THE_CONTROLS = THE_MUTE_CONTROL, (540, 500)
 
 
 @pytest.fixture(scope="module")
@@ -383,9 +390,9 @@ def away(tmp_path_factory):
         ["wait", 1100], ["tap", *BESIDE_THE_CONTROLS], ["after a second"],
         ["the app says", "sleep.begin"], ["asleep"],
         ["tap", *ON_THE_MUTE_CONTROL], ["woken"],
-        ["tap", 722, 830], ["the settings"],
+        ["tap", *THE_SETTINGS_CONTROL], ["the settings"],
         ["the app says", "sleep.begin"], ["asleep, the page gone"],
-        ["tap", 540, 768], ["woken where shut down was"],
+        ["tap", 540, 668], ["woken where a row was"],
         ["a second lasts", 30], ["the app says", "shutdown.begin"], ["shutting down"],
         ["tap", *ON_THE_MUTE_CONTROL], ["called off"],
         ["a second lasts", 0.01], ["the app says", "shutdown.begin"], ["wait", 1500], ["off"],
@@ -408,9 +415,9 @@ def test_asleep_a_tap_anywhere_wakes_her_and_no_control_is_tapped_with_it(away):
     assert away["asleep"]["mode"] == "asleep" and away["asleep"]["heard"] == []
     assert away["woken"]["mode"] == "rest" and away["woken"]["heard"] == ["sleep.wake"]
     assert away["the settings"]["page"] == "settings"
-    gone, woken = away["asleep, the page gone"], away["woken where shut down was"]
+    gone, woken = away["asleep, the page gone"], away["woken where a row was"]
     assert (gone["mode"], gone["page"]) == ("asleep", "")
-    assert woken["mode"] == "rest" and woken["page"] == "" and "shutdown.begin" not in woken["heard"]
+    assert woken["mode"] == "rest" and woken["page"] == "", "the row that opens the Power page was there"
 
 
 def test_while_she_counts_the_seconds_to_shutting_down_a_tap_anywhere_calls_it_off(away):
@@ -461,11 +468,12 @@ state.volume = 60                               # what the user left it at
 volume = Volume()
 shutdown.Shutdown(Speaker())
 shutdown.SECOND_S = 30
-shown = Screen(side=540)
+shown = Screen(side=540, setup=False)
 face = shown.view.rootObject()
 slider = face.findChild(QObject, "volume")
 heard, result = [], {}
-for event in ("volume.set", "shutdown.begin", "shutdown.abort", "shutdown.called_off", "mute.toggled", "sleep.wake"):
+for event in ("volume.set", "shutdown.begin", "shutdown.abort", "shutdown.called_off", "mute.toggled", "sleep.wake",
+              "sleep.ask", "restart.begin"):
     bus.on(event, lambda event=event, **said: heard.append([event, *said.values()]))
 
 def at(x, y):                                   # a place on the face; the window is half the face's size
@@ -483,6 +491,8 @@ def step(steps):
         bus.off("volume.set", volume._on_set)
     elif what == "a page stays":
         screen.face.PAGE_STAYS_S = about[0]
+    elif what == "the sound page stays":
+        screen.face.SOUND_STAYS_S = about[0]
     elif what == "tap":                         # at one place, or at several, a frame apart
         places = about if isinstance(about[0], list) else [about]
         for again, place in enumerate(places):
@@ -490,11 +500,11 @@ def step(steps):
                 QTest.qWait(40)                 # a frame, as a busy machine draws between two taps
             QTest.mouseClick(shown.view, Qt.LeftButton, Qt.NoModifier, at(*place))
         result["the page as the tap ends"] = face.property("page")
-    elif what == "drag":                        # along the volume, from one place to another, and let go
-        (x, y), to = about[0], about[1][0]
+    elif what == "drag":                        # up or down the volume, from one place to another, and let go
+        (x, y), to = about[0], about[1][1]
         QTest.mousePress(shown.view, Qt.LeftButton, Qt.NoModifier, at(x, y))
-        for along in range(x, to, 12 if to > x else -12):
-            QTest.mouseMove(shown.view, at(along, y))
+        for along in range(y, to, 12 if to > y else -12):
+            QTest.mouseMove(shown.view, at(x, along))
         QTest.mouseMove(shown.view, at(*about[1]))
         QTest.mouseRelease(shown.view, Qt.LeftButton, Qt.NoModifier, at(*about[1]))
     elif what != "wait":
@@ -503,7 +513,7 @@ def step(steps):
                         "page_as_the_tap_ended": result.get("the page as the tap ends"),
                         "slider": slider.property("shown"), "seconds": face.property("seconds"),
                         "figures": [figures.property("text") for figures in slider.findChildren(QObject, "figures")],
-                        "light": slider.findChild(QObject, "light").property("width"),
+                        "light": slider.findChild(QObject, "light").property("height"),
                         "heard": list(heard), "said": list(Speaker.said), "kept": state.volume,
                         "she_is_at": she_is_at()}        # the level sounds are played at (speech/volume.py)
         heard.clear()
@@ -512,33 +522,38 @@ def step(steps):
 QTimer.singleShot(0, lambda: step(json.loads(sys.argv[2])))
 app.exec()
 '''
-# The rows are 640 wide from 220. The name is first, then the volume, whose middle is at 486.
-THE_SETTINGS_CONTROL, BACK, SHUT_DOWN, BESIDE_THE_ROWS = (722, 830), (540, 830), (540, 768), (130, 600)
+# The rows of the settings and of the Power page are 640 wide from 220 and 100 high, the first from 288.
+GENERAL_ROW, POWER_ROW = (540, 338), (540, 668)
+SLEEP, RESTART, SHUT_DOWN = (540, 338), (540, 448), (540, 558)
+BACK, BESIDE_THE_ROWS, BESIDE_THE_VOLUME = (540, 830), (130, 600), (300, 500)
 
 
 def on_the_volume(level):
-    '''Where on the face the volume's glass shows `level`: it is 640 wide, from 220.'''
-    return 220 + round(6.4 * level), 486
+    '''Where on the face the volume's glass shows `level`: it is upright, 520 high, with its foot at 752.'''
+    return 540, 752 - round(5.2 * level)
 
 
 @pytest.fixture(scope="module")
 def settings(tmp_path_factory):
-    '''The screen with the app's volume and its count of the seconds to shutting down: the settings opened,
-    the volume moved, the page closed in each way there is, and a shutdown asked for from it.'''
+    '''The screen with the app's volume and its count of the seconds to shutting down: the sound page opened
+    and the volume moved, the settings opened and closed in each way there is, and what the Power page asks for.'''
     ran = run(REPO / "aura", tmp_path_factory.mktemp("settings") / "face.png", script=SETTINGS, events=[
         ["the app says", "boot.complete"], ["at rest"],
-        ["tap", *THE_SETTINGS_CONTROL], ["opened"],
+        ["tap", *THE_SOUND_CONTROL], ["opened"],
         ["tap", *on_the_volume(40)], ["tapped at 40"],
         ["drag", on_the_volume(40), on_the_volume(80)], ["dragged to 80"],
-        ["drag", on_the_volume(80), (1010, 486)], ["dragged off its right end"],
-        ["drag", on_the_volume(98), (60, 486)], ["dragged off its left end"],
+        ["drag", on_the_volume(80), (540, 150)], ["dragged off its top"],
+        ["drag", on_the_volume(98), (540, 860)], ["dragged off its foot"],
         ["tap", *on_the_volume(23)], ["tapped between two steps"],
         ["the app says", "volume.changed", {"level": 55}], ["told by the app"],
+        ["tap", *BESIDE_THE_VOLUME], ["tapped beside the volume"],
+        ["tap", *BACK], ["back from the sound"],
+        ["tap", *THE_SETTINGS_CONTROL], ["the settings"],
         ["tap", *BESIDE_THE_ROWS], ["tapped beside the rows"],
         ["tap", *BACK], ["back"],
         # While the page is still coming a tap on it does nothing, and once it has gone what was on it is not tapped.
         ["tap", THE_SETTINGS_CONTROL, BACK], ["tapped again as it opened"],
-        ["tap", BACK, on_the_volume(30)], ["tapped again as it closed"],
+        ["tap", BACK, GENERAL_ROW], ["tapped again as it closed"],
         ["tap", *THE_SETTINGS_CONTROL],
         ["the app says", "listener.follow_up", {"open": True}], ["listening with the page open"],
         ["the app says", "listener.state", {"state": "listening"}], ["a reply does not close it"],
@@ -547,44 +562,52 @@ def settings(tmp_path_factory):
         ["the app says", "listener.state", {"state": "listening"}],
         ["the app says", "listener.wake"], ["the wake phrase"],
         ["the app says", "listener.state", {"state": "waiting"}],
-        ["tap", *THE_SETTINGS_CONTROL], ["tap", *SHUT_DOWN], ["shut down tapped"],
+        # The Power page: sleep and a restart are asked of the app, and shutting down begins the count.
+        ["tap", *THE_SETTINGS_CONTROL], ["tap", *POWER_ROW], ["the power page"],
+        ["tap", *SLEEP], ["sleep tapped"],
+        ["tap", *RESTART], ["restart tapped"],
+        ["tap", *SHUT_DOWN], ["shut down tapped"],
         ["tap", *BESIDE_THE_ROWS], ["called off"],
-        # A page nobody touches closes; a drag along the volume and a tap beside it each keep it that much longer.
+        # A page nobody touches closes; a tap beside its rows keeps it that much longer.
         ["a page stays", 3], ["tap", *THE_SETTINGS_CONTROL], ["wait", 1800],
-        ["drag", on_the_volume(55), on_the_volume(70)], ["wait", 1800], ["kept open by a drag"],
         ["tap", *BESIDE_THE_ROWS], ["wait", 1800], ["kept open by a tap"],
         ["wait", 4000], ["left alone"],
-        ["the volume does not answer"], ["tap", *THE_SETTINGS_CONTROL], ["tap", *on_the_volume(35)], ["not answered"],
+        # The sound page closes sooner; a drag along the volume keeps it.
+        ["the sound page stays", 2], ["tap", *THE_SOUND_CONTROL], ["wait", 1200],
+        ["drag", on_the_volume(55), on_the_volume(70)], ["wait", 1200], ["kept open by a drag"],
+        ["wait", 2500], ["the sound page left alone"],
+        ["the volume does not answer"], ["tap", *THE_SOUND_CONTROL], ["tap", *on_the_volume(35)], ["not answered"],
     ])
     assert ran.returncode == 0, ran.stdout + ran.stderr
     return json.loads(ran.stdout.splitlines()[-1])
 
 
-def test_the_settings_control_opens_the_settings_with_the_volume_as_the_user_left_it(settings):
+def test_the_sound_control_opens_the_volume_as_the_user_left_it(settings):
     assert settings["at rest"]["page"] == "" and settings["at rest"]["she_is_at"] == 60
     opened = settings["opened"]
-    assert (opened["page"], opened["volume"], opened["slider"], opened["mode"]) == ("settings", 60, 60, "rest")
-    assert opened["page_as_the_tap_ended"] == "settings", "at the tap, not when the face is next looked at"
+    assert (opened["page"], opened["volume"], opened["slider"], opened["mode"]) == ("sound", 60, 60, "rest")
+    assert opened["page_as_the_tap_ended"] == "sound", "at the tap, not when the face is next looked at"
     assert opened["heard"] == [], "opening it puts nothing on the bus"
 
 
-def test_a_tap_on_the_volume_sets_it_there_for_what_is_played_and_in_the_settings(settings):
+def test_a_tap_on_the_volume_sets_it_there_for_what_is_played_and_on_the_page(settings):
     tapped = settings["tapped at 40"]
     assert tapped["heard"] == [["volume.set", 40]]
     assert (tapped["volume"], tapped["slider"], tapped["she_is_at"], tapped["kept"]) == (40, 40, 40, 40)
 
 
-def test_a_finger_dragged_along_the_volume_sets_each_step_it_comes_to(settings):
+def test_a_finger_dragged_up_the_volume_sets_each_step_it_comes_to(settings):
     dragged = settings["dragged to 80"]
     assert dragged["heard"] == [["volume.set", level] for level in range(45, 85, 5)]
     assert (dragged["volume"], dragged["slider"], dragged["she_is_at"], dragged["kept"]) == (80, 80, 80, 80)
 
 
 def test_a_finger_dragged_past_an_end_of_the_volume_leaves_it_at_that_end(settings):
-    right, left = settings["dragged off its right end"], settings["dragged off its left end"]
-    assert right["heard"][-1] == ["volume.set", 100] and (right["slider"], right["she_is_at"], right["kept"]) == (100, 100, 100)
-    assert left["heard"][-1] == ["volume.set", 0] and (left["slider"], left["she_is_at"], left["kept"]) == (0, 0, 0)
-    assert all(0 <= level <= 100 and level % 5 == 0 for _, level in right["heard"] + left["heard"])
+    top, foot = settings["dragged off its top"], settings["dragged off its foot"]
+    assert top["heard"][-1] == ["volume.set", 100] and (top["slider"], top["she_is_at"], top["kept"]) == (100, 100, 100)
+    assert foot["heard"][-1] == ["volume.set", 0] and (foot["slider"], foot["she_is_at"], foot["kept"]) == (0, 0, 0)
+    assert all(0 <= level <= 100 and level % 5 == 0 for _, level in top["heard"] + foot["heard"])
+    assert (top["page"], foot["page"]) == ("sound", "sound"), "let go over the back control, it is not tapped"
 
 
 def test_the_volume_goes_in_steps_of_five(settings):
@@ -595,33 +618,50 @@ def test_the_volume_goes_in_steps_of_five(settings):
 def test_the_volume_shows_a_level_the_app_set(settings):
     told = settings["told by the app"]
     assert (told["volume"], told["slider"], told["heard"]) == (55, 55, [])
-    assert told["figures"] == ["55%", "55%"] and round(told["light"]) == 352, "55 hundredths of its 640, in white on the dark part and dark on the light"
+    assert told["figures"] == ["55%", "55%"] and round(told["light"]) == 286, "55 hundredths of its 520, in white on the dark part and dark on the light"
 
 
 def test_the_volume_is_where_the_finger_put_it_before_the_app_has_answered(settings):
     """The app answers at once, a moment later. Here it never does, so that moment can be looked at."""
     waiting = settings["not answered"]
     assert waiting["heard"] == [["volume.set", 35]] and waiting["volume"] == 70, "the app has not said so"
-    assert waiting["slider"] == 35 and waiting["figures"] == ["35%", "35%"] and round(waiting["light"]) == 224
+    assert waiting["slider"] == 35 and waiting["figures"] == ["35%", "35%"] and round(waiting["light"]) == 182
+
+
+def test_a_tap_beside_the_volume_does_nothing_and_back_closes_the_page(settings):
+    beside, back = settings["tapped beside the volume"], settings["back from the sound"]
+    assert (beside["page"], beside["heard"], beside["slider"]) == ("sound", [], 55)
+    assert (back["page"], back["heard"], back["volume"]) == ("", [], 55)
+
+
+def test_the_sound_page_closes_a_few_seconds_after_it_was_last_moved(settings):
+    """It is moved and left. Here it stays two seconds, where the app has it stay five."""
+    kept, left = settings["kept open by a drag"], settings["the sound page left alone"]
+    assert (kept["page"], kept["volume"]) == ("sound", 70), "2.4 s after it was opened, 1.2 s after the drag"
+    assert left["page"] == ""
+
+
+def test_the_settings_control_opens_the_settings(settings):
+    opened = settings["the settings"]
+    assert (opened["page"], opened["page_as_the_tap_ended"], opened["heard"]) == ("settings", "settings", [])
 
 
 def test_a_tap_beside_the_rows_of_the_settings_does_nothing(settings):
     beside = settings["tapped beside the rows"]
-    assert (beside["page"], beside["heard"], beside["slider"]) == ("settings", [], 55)
+    assert (beside["page"], beside["heard"]) == ("settings", [])
 
 
-def test_back_closes_the_settings_and_taps_nothing_that_is_under_them(settings):
-    '''The back control is where the mute control is on the face.'''
+def test_back_closes_the_settings_and_nothing_else_is_tapped(settings):
     assert settings["back"]["page"] == "" and settings["back"]["heard"] == []
     assert settings["back"]["page_as_the_tap_ended"] == ""
 
 
 def test_while_the_settings_come_and_go_a_second_tap_does_nothing(settings):
-    """A second tap while the page is still coming does not close it, and does not mute.
-    Once it has gone, a tap where the volume was does not move it."""
+    """A second tap while the page is still coming does not close it.
+    Once it has gone, a tap where its first row was opens nothing."""
     opening, closing = settings["tapped again as it opened"], settings["tapped again as it closed"]
     assert (opening["page"], opening["heard"]) == ("settings", []), "a tap while the page is still coming does nothing"
-    assert (closing["page"], closing["heard"], closing["volume"]) == ("", [], 55), "nor the volume, once it has gone"
+    assert (closing["page"], closing["heard"]) == ("", []), "nor does a row, once it has gone"
 
 
 def test_the_five_seconds_after_an_answer_do_not_close_the_settings(settings):
@@ -636,18 +676,28 @@ def test_the_wake_phrase_closes_the_settings(settings):
     assert (settings["the wake phrase"]["page"], settings["the wake phrase"]["mode"]) == ("", "listening")
 
 
-def test_shut_down_on_the_settings_begins_the_count_and_a_tap_calls_it_off(settings):
+def test_the_last_row_of_the_settings_opens_the_power_page(settings):
+    assert (settings["the power page"]["page"], settings["the power page"]["heard"]) == ("power", [])
+
+
+def test_sleep_and_restart_on_the_power_page_are_asked_of_the_app(settings):
+    """The app puts her to sleep and starts her again, and says so; until it does the page is as it was."""
+    asleep, again = settings["sleep tapped"], settings["restart tapped"]
+    assert (asleep["heard"], asleep["page"], asleep["mode"]) == ([["sleep.ask"]], "power", "rest")
+    assert (again["heard"], again["page"], again["mode"]) == ([["restart.begin"]], "power", "rest")
+
+
+def test_shut_down_on_the_power_page_begins_the_count_and_a_tap_calls_it_off(settings):
     counting, called_off = settings["shut down tapped"], settings["called off"]
     assert counting["heard"] == [["shutdown.begin"]], "the tap that began it did not call it off as well"
     assert (counting["mode"], counting["seconds"], counting["page"]) == ("shutdown", 10, "")
     assert counting["said"] == ["Shutting down in ten seconds. Tap the screen to cancel."]
     assert sorted(called_off["heard"]) == [["shutdown.abort"], ["shutdown.called_off"]]
-    assert (called_off["mode"], called_off["page"]) == ("rest", ""), "the face is back, not the settings"
+    assert (called_off["mode"], called_off["page"]) == ("rest", ""), "the face is back, not the page"
 
 
 def test_the_settings_close_by_themselves_unless_they_are_touched(settings):
-    assert settings["kept open by a drag"]["page"] == "settings", "3.6 s after it was opened, 1.8 s after the drag"
-    assert settings["kept open by a tap"]["page"] == "settings"
+    assert settings["kept open by a tap"]["page"] == "settings", "3.6 s after it was opened, 1.8 s after the tap"
     assert settings["kept open by a tap"]["heard"] == [], "the tap did nothing else"
     assert settings["left alone"]["page"] == ""
 
@@ -719,7 +769,7 @@ input_dir = folder / "input"
 input_dir.mkdir()
 upload.tell_the_screen(lambda: [document for document in about_the_files["documents"] if (input_dir / document["name"]).is_file()],
                        pairing, input_dir)
-shown = Screen(side=540)
+shown = Screen(side=540, setup=False)
 face = shown.view.rootObject()
 heard, result = [], {}
 for event in ("wifi.look", "wifi.join", "wifi.forget", "wifi.switch", "files.look", "files.opened", "files.closed", "files.forget",
@@ -974,7 +1024,7 @@ def wifi(tmp_path_factory):
         ["the files are", "", []], ["wait", 2500], ["no network and no documents"],
         ["tap", "connect"], ["no network to be let in on"],
         ["tap", "back"], ["back from the files"],
-        ["tap", "settings"], ["tap", "name"], ["naming the puck"],
+        ["tap", "settings"], ["tap", "general"], ["tap", "name"], ["naming the puck"],
         ["type", "Kitchen"], ["the name as typed"], ["tap", "key enter"], ["the puck is named"],
     ])
     assert ran.returncode == 0, ran.stdout + ran.stderr
@@ -1299,11 +1349,11 @@ def test_back_closes_the_files_page_and_what_it_showed_lets_nothing_in(wifi):
     assert wifi["back from the files"]["page"] == "" and wifi["back from the files"]["heard"] == [["files.closed"]]
 
 
-def test_a_name_typed_in_the_settings_is_the_pucks(wifi):
+def test_a_name_typed_on_general_is_the_pucks(wifi):
     naming, typed, named = wifi["naming the puck"], wifi["the name as typed"], wifi["the puck is named"]
-    assert naming["page"] == "settings" and naming["asked"] == "Letters, numbers and a hyphen"
+    assert naming["page"] == "general" and naming["asked"] == "Letters, numbers and a hyphen"
     assert typed["called"] == "kitchen" and not typed["local"], "the field shows the name alone"
-    assert named["page"] == "settings" and named["puck"] == "kitchen"
+    assert named["page"] == "general" and named["puck"] == "kitchen"
 
 
 REPORT = r'''
@@ -1317,7 +1367,7 @@ from core.bus import bus
 from screen.screen import Screen
 
 app = QGuiApplication([])
-shown = Screen(side=540)
+shown = Screen(side=540, setup=False)
 face = shown.view.rootObject()
 heard, result = [], {}
 for event in ("report.arm", "report.cancel", "report.send", "wifi.look", "update.look"):
@@ -1440,7 +1490,7 @@ def report(tmp_path_factory):
     then one that is, a report said, put right with the keys and sent, and another typed from nothing."""
     ran = run(REPO / "aura", tmp_path_factory.mktemp("report") / "face.png", script=REPORT, events=[
         ["the app says", "boot.complete"], ["wait", 1200],        # the face takes 0.9 s to come in place of her start
-        ["tap", "settings"], ["tap", "report"], ["opened"],
+        ["tap", "settings"], ["tap", "general"], ["tap", "report"], ["opened"],
         ["tap", "key enter"], ["nothing typed"],
         ["type", "1elena-m"], ["tap", "key enter"], ["not a handle"],
         ["tap", "key back"], ["typed on"],
@@ -1459,7 +1509,7 @@ def report(tmp_path_factory):
         ["tap", "back"], ["back from the keys"],
         ["the app says", "report.missed"], ["missed"],
         ["tap", "type"], ["type", "too quiet"], ["tap", "key enter"], ["typed from nothing"],
-        ["tap", "back"], ["back on the settings"],
+        ["tap", "back"], ["back on general"],
     ])
     assert ran.returncode == 0, ran.stdout + ran.stderr
     return json.loads(ran.stdout.splitlines()[-1])
@@ -1505,7 +1555,7 @@ def test_no_glass_of_the_report_page_bends_what_is_not_under_it_however_the_page
     Column they stood in, they bent the backdrop 360 to their right."""
     for step, shown in report.items():
         assert shown["bent"] == [], step
-    assert {"send", "again", "type", "back"} == {piece for shown in report.values() for piece in shown["glass"]} - {"name", "volume", "wifi", "report", "shutdown"}
+    assert {"send", "again", "type", "back"} == {piece for shown in report.values() for piece in shown["glass"]} - {"name", "update", "report"}, "but for General's own"
 
 
 def test_what_was_heard_is_put_right_with_the_keys(report):
@@ -1555,10 +1605,10 @@ def test_the_report_page_is_inside_the_ring(report):
         assert 300 < shown["reach"] < 448, (step, shown["reach"])
 
 
-def test_back_from_a_report_goes_to_the_settings_and_the_microphone_is_not_left_listening(report):
-    settings = report["back on the settings"]
-    assert (settings["page"], settings["report"], settings["words"], settings["handle"]) == ("settings", "", "", "")
-    assert settings["heard"] == [["wifi.look"], ["update.look"]], "nothing was being listened for"
+def test_back_from_a_report_goes_to_general_and_the_microphone_is_not_left_listening(report):
+    general = report["back on general"]
+    assert (general["page"], general["report"], general["words"], general["handle"]) == ("general", "", "", "")
+    assert general["heard"] == [["update.look"]], "nothing was being listened for"
 
 
 def test_a_screen_that_was_closed_no_longer_hears_the_app(result):
@@ -1573,6 +1623,288 @@ def test_a_face_that_cannot_be_loaded_stops_the_screen_and_says_what_is_wrong(tm
     ran = run(tmp_path, tmp_path / "face.png")
     assert ran.returncode != 0
     assert "RuntimeError" in ran.stderr and "Face.qml" in ran.stderr and "nothing" in ran.stderr
+
+
+MENUS = r'''
+import json, os, sys, traceback
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+folder = Path(sys.argv[3]).parent
+import core.config
+core.config.SETTINGS_FILE = folder / "app_settings.json"   # the settings of this run, not the repo's
+from PySide6.QtCore import QObject, QPointF, QTimer, Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtTest import QTest
+from core.bus import bus
+from core.state import state
+from screen.screen import Screen
+
+app = QGuiApplication([])
+state.load()
+shown = Screen(side=540)                        # set up or not as the settings say
+face = shown.view.rootObject()
+heard, result = [], {}
+for event in ("security.look", "security.lock", "security.unlocks", "security.passcode", "security.voice", "security.code",
+              "security.cancel", "setup.done", "puck.named", "wifi.look", "update.look", "mute.toggled"):
+    bus.on(event, lambda event=event, **said: heard.append([event, *said.values()]))
+
+def on_the_face(item=None):
+    """Everything that is shown on the face now."""
+    for child in QQuickItem.childItems(item or face):
+        if child.property("visible"):
+            yield child
+            yield from on_the_face(child)
+
+def named(begins):
+    return sorted(item.objectName() for item in on_the_face() if item.objectName().startswith(begins))
+
+def the(name):
+    there = [item for item in on_the_face() if item.objectName() == name]
+    assert there, f"there is no {name!r} on the face"
+    return there[0]
+
+def tap(name):
+    item = the(name)
+    QTest.mouseClick(shown.view, Qt.LeftButton, Qt.NoModifier,
+                     item.mapToScene(QPointF(item.property("width") / 2, item.property("height") / 2)).toPoint())
+
+def words(name):
+    there = [item for item in on_the_face() if item.objectName() == name]
+    return there[0].property("text") if there else None
+
+def detail(row):
+    """What a row says at its right end. (Looked for among what is drawn: a row is not kept hold of from one
+    look to the next.)"""
+    for item in list(on_the_face()):
+        if item.objectName() == row:
+            return next((inside.property("text") for inside in on_the_face(item) if inside.objectName() == "detail"), None)
+
+def step(steps):
+    try:                                        # Qt goes on after an error in what it called: it has to end the run here
+        take(steps)
+    except Exception:
+        traceback.print_exc()
+        print(json.dumps(result, indent=1), file=sys.stderr)
+        os._exit(1)
+
+def take(steps):
+    if not steps:
+        print(json.dumps(result))
+        app.quit()
+        return
+    (what, *about), *rest = steps
+    if what == "the app says":
+        bus.emit(about[0], **(about[1] if len(about) > 1 else {}))
+    elif what == "tap":
+        tap(about[0])
+    elif what == "type":                        # with the keys that are shown, the keypad's or the letters'
+        for sign in about[0]:
+            tap("key " + sign)
+    elif what != "wait":
+        kept = json.loads(core.config.SETTINGS_FILE.read_text())
+        result[what] = {
+            **{name: face.property(name) for name in ("mode", "page", "status", "setup", "naming", "securing", "proof", "lock",
+                                                       "unlocks", "coded", "voiced", "puck")},
+            "glass": sorted(item.objectName() for item in on_the_face() if item.property("shaderStatus") is not None),
+            "switch": the("switch").property("on") if named("switch") else None,
+            "says": {row: detail(row) for row in ("security", "unlocks", "passcode", "voice") if named(row)},
+            "prompt": words("prompt"), "asked": words("asked"),
+            "dots": sum(1 for item in on_the_face() if item.objectName() == "dot" and item.property("typed")),
+            "digits": sorted(key[4:] for key in named("key ") if len(key) == 5 and key[4:].isdigit()),
+            "letters": sum(1 for key in named("key ") if len(key) == 5 and key[4:].isalpha()),
+            "the_digits_are_kept": "418205" in json.dumps(shown.shows()),
+            "kept": kept.get("setup_done"),             # the name is kept by the app, which is told it
+            "heard": list(heard)}
+        heard.clear()
+    QTimer.singleShot(about[0] if what == "wait" else 400, lambda: step(rest))
+
+QTimer.singleShot(0, lambda: step(json.loads(sys.argv[2])))
+app.exec()
+'''
+CODE = "418205"         # made up, as every code in these tests is
+LOCKED_BY_CODE = {"lock": True, "unlocks": "passcode", "passcode": True, "voice": True}
+
+
+def menus(folder: Path, events, kept=None) -> dict:
+    """The screen started with the settings file `kept`, or with none as on a new device, and taken through `events`."""
+    if kept is not None:
+        (folder / "app_settings.json").write_text(json.dumps(kept))
+    ran = run(REPO / "aura", folder / "face.png", script=MENUS, events=events)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return json.loads(ran.stdout.splitlines()[-1])
+
+
+@pytest.fixture(scope="module")
+def security(tmp_path_factory):
+    """A device that was set up, locked at its start, and then its Security page. Nothing in the app answers
+    the page yet (how things stand with the lock, and what it asks for): here the steps say what it would."""
+    locked = {"phase": "LOCKED", "progress": 0.3}
+    return menus(tmp_path_factory.mktemp("security"), kept={"setup_done": True}, events=[
+        ["the app says", "boot.phase", {**locked, "text": "Say a sentence to unlock"}], ["locked, her voice opens her"],
+        ["the app says", "boot.phase", {**locked, "text": "Enter the passcode", "by": "passcode"}], ["wait", 600],
+        ["locked, a passcode opens her"],
+        ["type", CODE], ["typed at her start"],
+        ["the app says", "boot.phase", {**locked, "text": "That is not the passcode", "by": "passcode", "refused": True}],
+        ["refused at her start"],
+        ["the app says", "boot.unlocked", {"enrolled": False, "score": 1.0}], ["wait", 600], ["unlocked"],
+        ["the app says", "boot.complete"], ["wait", 1200], ["started"],
+        ["tap", "settings"], ["the settings"],
+        ["tap", "security"], ["the security page"],
+        ["the app says", "security.state", LOCKED_BY_CODE], ["as the app says things stand"],
+        ["tap", "lock"], ["the lock tapped"],
+        ["the app says", "security.asked", {"step": "prove", "by": "passcode"}], ["asked for the passcode"],
+        ["type", "4182"], ["four digits"],
+        ["tap", "key back"], ["one taken back"],
+        ["type", "205"], ["six digits"],
+        ["the app says", "security.asked", {"step": "prove", "by": "passcode", "text": "That is not the passcode", "refused": True}],
+        ["refused"],
+        ["type", CODE],
+        ["the app says", "security.asked", {"step": ""}],
+        ["the app says", "security.state", {**LOCKED_BY_CODE, "lock": False}], ["locked no longer"],
+        ["tap", "passcode"], ["the app says", "security.asked", {"step": "new", "by": "passcode"}], ["a new passcode"],
+        ["type", "41"], ["tap", "back"], ["left half typed"],
+        ["tap", "passcode"], ["the app says", "security.asked", {"step": "new", "by": "passcode"}], ["asked for it again"],
+        ["the app says", "security.asked", {"step": "voice", "text": "Learning your voice, 1 of 3"}], ["the voice"],
+        ["tap", "back"], ["tap", "back"], ["back on the settings"],
+    ])
+
+
+def test_locked_at_her_start_the_face_says_what_the_lock_says_where_it_says_what_she_is_loading(security):
+    locked = security["locked, her voice opens her"]
+    assert (locked["mode"], locked["status"], locked["proof"]) == ("boot", "Say a sentence to unlock", "voice")
+    assert locked["digits"] == [] and locked["glass"] == [], "her voice opens her: nothing to tap"
+
+
+def test_with_a_passcode_to_open_her_the_keypad_is_on_the_face_and_its_digits_go_to_the_app(security):
+    locked, typed = security["locked, a passcode opens her"], security["typed at her start"]
+    assert (locked["mode"], locked["proof"], locked["prompt"]) == ("boot", "passcode", "Enter the passcode")
+    assert locked["digits"] == list("0123456789") and locked["dots"] == 0
+    assert typed["heard"] == [["security.code", CODE]] and typed["dots"] == 6
+    assert typed["mode"] == "boot", "it is the app that opens her"
+
+
+def test_a_passcode_that_is_refused_at_her_start_is_said_and_typed_again(security):
+    refused = security["refused at her start"]
+    assert (refused["prompt"], refused["dots"], refused["heard"]) == ("That is not the passcode", 0, [])
+
+
+def test_unlocked_the_keypad_is_gone_and_she_goes_on_starting(security):
+    unlocked, started = security["unlocked"], security["started"]
+    assert (unlocked["mode"], unlocked["proof"], unlocked["digits"]) == ("boot", "", [])
+    assert unlocked["status"] == "Starting", "what she is loading, again"
+    assert (started["mode"], started["page"], started["setup"]) == ("rest", "", False), "she was set up before"
+
+
+def test_the_settings_say_whether_she_is_locked_at_her_start(security):
+    """Until the app says, as the boot has it (VOICE_ENROLLMENT_ENABLED); then as the app says."""
+    assert security["the settings"]["says"]["security"] == ("Locked at start" if LOCKED_AS_THE_BOOT_IS else "Not locked")
+    assert security["back on the settings"]["says"]["security"] == "Not locked"
+
+
+def test_the_security_page_asks_the_app_how_things_stand_and_shows_it(security):
+    opened, told = security["the security page"], security["as the app says things stand"]
+    assert opened["page"] == "security" and opened["heard"] == [["security.look"]]
+    assert opened["glass"] == ["back", "lock", "passcode", "unlocks", "voice"]
+    assert (told["switch"], told["says"]) == (True, {"unlocks": "Passcode", "passcode": "Change", "voice": "Record again"})
+
+
+def test_a_tap_on_the_lock_asks_the_app_and_the_switch_stays_until_it_answers(security):
+    tapped = security["the lock tapped"]
+    assert tapped["heard"] == [["security.lock", False]] and tapped["switch"] is True
+
+
+def test_what_the_app_asks_for_takes_the_place_of_the_rows(security):
+    asked = security["asked for the passcode"]
+    assert (asked["securing"], asked["prompt"], asked["glass"]) == ("prove", "To change this", ["back"])
+    assert asked["digits"] == list("0123456789") and asked["dots"] == 0
+
+
+def test_each_digit_fills_a_dot_and_the_sixth_sends_them(security):
+    four, back, six = security["four digits"], security["one taken back"], security["six digits"]
+    assert (four["dots"], four["heard"]) == (4, []) and (back["dots"], back["heard"]) == (3, [])
+    assert six["heard"] == [["security.code", CODE]] and six["dots"] == 6
+    assert not any(shown["the_digits_are_kept"] for shown in security.values()), "nothing the face shows has them"
+
+
+def test_a_passcode_the_app_refuses_is_said_and_the_keypad_is_empty_again(security):
+    refused = security["refused"]
+    assert (refused["securing"], refused["prompt"], refused["dots"]) == ("prove", "That is not the passcode", 0)
+
+
+def test_when_the_app_has_changed_it_the_rows_are_back_and_say_so(security):
+    changed = security["locked no longer"]
+    assert (changed["securing"], changed["switch"], changed["lock"]) == ("", False, False)
+    assert changed["heard"] == [["security.code", CODE]] and changed["digits"] == []
+
+
+def test_back_from_what_the_app_asks_for_returns_to_the_rows_and_tells_the_app(security):
+    new, left, again = security["a new passcode"], security["left half typed"], security["asked for it again"]
+    assert (new["securing"], new["prompt"], new["heard"]) == ("new", "Six digits", [["security.passcode"]])
+    assert (left["page"], left["securing"], left["heard"]) == ("security", "", [["security.cancel"]])
+    assert left["glass"] == ["back", "lock", "passcode", "unlocks", "voice"]
+    assert again["dots"] == 0, "the two digits are not there when it is asked for again"
+
+
+def test_while_her_voice_is_learned_the_page_says_what_the_app_says_and_has_no_keypad(security):
+    voice = security["the voice"]
+    assert (voice["securing"], voice["prompt"], voice["digits"]) == ("voice", "Learning your voice, 1 of 3", [])
+    assert voice["glass"] == ["back"]
+
+
+@pytest.fixture(scope="module")
+def new_device(tmp_path_factory):
+    """A device with no settings yet, started twice: set up at its first start, and not at its second."""
+    folder = tmp_path_factory.mktemp("new")
+    first = menus(folder, events=[
+        ["the app says", "boot.complete"], ["wait", 1200], ["started"],
+        ["the app says", "listener.state", {"state": "listening"}], ["the app says", "listener.wake"], ["spoken to"],
+        ["the app says", "listener.state", {"state": "waiting"}],
+        ["type", "kitchen"], ["tap", "key enter"], ["named"],
+        ["tap", "lock"], ["the app says", "security.asked", {"step": "new", "by": "passcode"}], ["a passcode asked for"],
+        ["tap", "back"], ["back on the rows"],
+        ["tap", "next"], ["set up"],
+    ])
+    again = menus(folder, events=[["the app says", "boot.complete"], ["wait", 1200], ["started again"]])
+    return {**first, **again}
+
+
+def test_a_new_device_asks_for_its_name_when_it_has_started(new_device):
+    started = new_device["started"]
+    assert (started["page"], started["setup"], started["naming"]) == ("general", True, True)
+    assert started["asked"] == "What this Aura is called on the network" and started["letters"] == 26
+    assert started["glass"] == ["next"], "it can be passed over, and there is nowhere to go back to"
+    assert started["kept"] is False
+
+
+def test_the_setup_is_not_lost_to_the_wake_phrase(new_device):
+    assert (new_device["spoken to"]["page"], new_device["spoken to"]["mode"]) == ("general", "listening")
+
+
+def test_a_name_that_is_taken_goes_on_to_the_security_page(new_device):
+    named = new_device["named"]
+    assert (named["page"], named["setup"], named["puck"]) == ("security", True, "kitchen")
+    assert named["heard"] == [["puck.named", "kitchen"], ["security.look"]]
+    assert named["glass"] == ["lock", "next", "passcode", "unlocks", "voice"]
+
+
+def test_in_the_setup_what_the_app_asks_for_can_be_gone_back_from(new_device):
+    asked, back = new_device["a passcode asked for"], new_device["back on the rows"]
+    assert (asked["securing"], asked["glass"]) == ("new", ["back"])
+    assert (back["page"], back["securing"], back["setup"]) == ("security", "", True)
+    assert back["heard"] == [["security.cancel"]] and "next" in back["glass"]
+
+
+def test_when_the_setup_is_gone_through_the_face_is_there_and_it_is_kept_that_it_was(new_device):
+    done = new_device["set up"]
+    assert (done["page"], done["setup"], done["mode"]) == ("", False, "rest")
+    assert done["kept"] is True
+    assert done["heard"] == [["wifi.look"]], "the screen keeps it itself: nothing else is told"
+
+
+def test_at_her_next_start_she_is_not_set_up_again(new_device):
+    again = new_device["started again"]
+    assert (again["page"], again["setup"], again["kept"]) == ("", False, True)
 
 
 TURNED = r'''
@@ -1592,7 +1924,7 @@ from screen.screen import Screen
 
 app = QGuiApplication([])
 state.load()
-shown = Screen(side=540)
+shown = Screen(side=540, setup=False)
 face = shown.view.rootObject()
 heard, touches, came_to_rest, result = [], [], [], {}
 for event in ("mute.toggled", "sleep.wake"):
@@ -1661,7 +1993,7 @@ ON_THE_RING = 470                                # from the middle; the ring is 
 SLOWLY = [3, 0, 200]                             # three degrees at a time, and held still before it is lifted: nothing runs on
 QUICKLY = [12, 8, 0]                             # and lifted as it goes: 150 degrees a second at the least, on a slow machine
 THE_TOP_OF_THE_RING = (540, 70)
-MUTE_AFTER_A_QUARTER_TURN = (250, 540)           # the mute control is under the middle; a quarter on, it is left of it
+MUTE_AFTER_A_QUARTER_TURN = (250, 630)           # the mute control is under the middle, to its right; a quarter on, it is left of it, below
 
 
 @pytest.fixture(scope="module")
@@ -1794,7 +2126,7 @@ reported = json.loads(Path(json.loads(sys.argv[2])).read_text())      # where th
 app = QGuiApplication([])
 # As large as the panel: how far a finger must go before it is moving something is counted in the
 # window's pixels, and in a window of half the size this touch would not have gone far enough.
-shown = Screen(side=1080)
+shown = Screen(side=1080, setup=False)
 face = shown.view.rootObject()
 heard, touches, result = [], [], {}
 bus.on("screen.touched", lambda **_: touches.append(1))

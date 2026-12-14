@@ -38,7 +38,7 @@ app = QGuiApplication([])
 screen.screen.Pace = Driver
 if json.loads(sys.argv[2]):
     screen.screen.PACED_ON = app.platformName()     # as if this window were one of the X server's
-shown = screen.screen.Screen(side=540)
+shown = screen.screen.Screen(side=540, setup=False)
 window = int(shown.view.winId())
 
 def step(steps):
@@ -62,7 +62,7 @@ QTimer.singleShot(0, lambda: step(json.loads(sys.argv[3])))
 app.exec()
 '''
 QUESTION = "Who is the plumber?"
-THE_SETTINGS_CONTROL, BACK = (722, 830), (540, 830)
+THE_SETTINGS_CONTROL, BACK = (788, 830), (540, 830)
 A_QUESTION_ASKED = [["boot.complete"], ["listener.state", {"state": "listening"}], ["transcript.heard", {"text": QUESTION}],
                     ["llm.started", {"text": QUESTION}], ["listener.state", {"state": "waiting"}]]
 STEPS = [*A_QUESTION_ASKED,

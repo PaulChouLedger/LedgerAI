@@ -37,6 +37,7 @@ class _State:
         "volume":                          None,       # None → TTS_VOLUME
         "puck_name":                       None,       # the name in the address a computer types, "kitchen" of kitchen.local
         "face_turned":                     None,       # how far round the user turned the face, in degrees; None → 0
+        "setup_done":                      False,      # the user has gone through the screen's first setup (the name, then Security)
     }
 
     def __init__(self) -> None:
@@ -173,6 +174,16 @@ class _State:
     @face_turned.setter
     def face_turned(self, degrees: float) -> None:
         self.set("face_turned", round(float(degrees) % 360, 1))
+
+    # Whether the user has gone through the first setup on the screen: the
+    # puck's name, then the Security page (screen/screen.py sets it)
+    @property
+    def setup_done(self) -> bool:
+        return bool(self.get("setup_done"))
+
+    @setup_done.setter
+    def setup_done(self, done: bool) -> None:
+        self.set("setup_done", bool(done))
 
     # ------------------------------------------------------------------
     # Color scheme

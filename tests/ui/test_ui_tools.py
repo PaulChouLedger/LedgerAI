@@ -162,8 +162,12 @@ def drawn(tmp_path, **shows):
 
 QUESTION, ANSWER = "Who is the plumber?", "The plumber is Dev Okafor, and you can reach him at 555 0177."
 HEARD = "She stopped halfway through the answer."      # what was said on the report page
-CONTROLS = {"files", "mute", "settings"}
-SETTINGS = {"name", "volume", "wifi", "report", "shutdown", "back"}       # the glass of the settings page
+CONTROLS = {"files", "sound", "mute", "settings"}
+SETTINGS = {"general", "wifi", "security", "power", "back"}     # the glass of the settings: a row for each page they open
+GENERAL = {"name", "update", "report", "back"}
+SECURITY = {"lock", "unlocks", "passcode", "voice", "back"}
+POWER = {"sleep", "restart", "shutdown", "back"}
+SOUND = {"volume", "back"}
 WIFI = {"networks", "back"}                             # and of the Wi-Fi page; the keyboard has none
 # A list is given to look.py as JSON.
 NETWORKS = json.dumps([{"name": "Alder Home", "bars": 3, "locked": True, "joined": True},
@@ -195,11 +199,41 @@ STATES = {
     "shutting down": ({"mode": "shutdown", "seconds": 7, "progress": 0.6}, set()),
     "shutting down, told more than the app would tell it": ({"mode": "shutdown", "seconds": 3, "progress": 0.2, "heard": QUESTION, "answer": ANSWER, "muted": "true"}, set()),
     # A page takes the place of the clock, the controls and the conversation, whatever she is doing under it.
-    "the settings": ({"page": "settings", "volume": 75}, SETTINGS),
-    "the settings while she speaks": ({"page": "settings", "volume": 40, "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, SETTINGS),
-    "the settings with the microphone muted": ({"page": "settings", "volume": 100, "muted": "true"}, SETTINGS),
-    "the settings, an update is ready": ({"page": "settings", "volume": 75, "update": "c9ac689e"}, SETTINGS | {"update"}),
-    "the settings, naming the puck": ({"page": "settings", "naming": "true", "puck": "kitchen"}, {"back"}),
+    "the settings": ({"page": "settings"}, SETTINGS),
+    "the settings while she speaks": ({"page": "settings", "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, SETTINGS),
+    "the settings with the microphone muted": ({"page": "settings", "muted": "true"}, SETTINGS),
+    "the settings of a device that is locked, on a network, with an update ready": (
+        {"page": "settings", "lock": "true", "network": "Alder Home", "update": "c9ac689e"}, SETTINGS),
+    "General": ({"page": "general", "puck": "kitchen"}, GENERAL),
+    "General, an update is ready": ({"page": "general", "update": "c9ac689e"}, GENERAL),
+    "General, naming the puck": ({"page": "general", "naming": "true", "puck": "kitchen"}, {"back"}),
+    "the Security page": ({"page": "security", "lock": "true", "voiced": "true"}, SECURITY),
+    "the Security page, not locked, with a passcode to open her": ({"page": "security", "unlocks": "passcode", "coded": "true"}, SECURITY),
+    # What the app asks for before it changes anything there, and for a new passcode or voice, takes the rows' place.
+    "the passcode asked for": ({"page": "security", "securing": "prove", "proves": "passcode"}, {"back"}),
+    "a passcode that was refused": ({"page": "security", "securing": "prove", "proves": "passcode",
+                                     "prompt": "That is not the passcode", "denied": "true"}, {"back"}),
+    "a sentence in her owner's voice asked for": ({"page": "security", "securing": "prove", "proves": "voice"}, {"back"}),
+    "a new passcode": ({"page": "security", "securing": "new"}, {"back"}),
+    "a new passcode, once more": ({"page": "security", "securing": "again"}, {"back"}),
+    "her voice being learned": ({"page": "security", "securing": "voice", "prompt": "Learning your voice, 2 of 3"}, {"back"}),
+    "the Power page": ({"page": "power"}, POWER),
+    "the sound page": ({"page": "sound", "volume": 75}, SOUND),
+    "the sound page while she speaks": ({"page": "sound", "volume": 40, "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, SOUND),
+    "the sound page, as loud as she goes, with the microphone muted": ({"page": "sound", "volume": 100, "muted": "true"}, SOUND),
+    "the sound page, silent": ({"page": "sound", "volume": 0}, SOUND),
+    # The first setup: the name's keys and then the Security page, each with a control that goes on.
+    "the first setup, the name": ({"page": "general", "naming": "true", "setup": "true"}, {"next"}),
+    "the first setup, Security": ({"page": "security", "setup": "true", "lock": "true", "voiced": "true"}, SECURITY - {"back"} | {"next"}),
+    "the first setup, a passcode asked for": ({"page": "security", "setup": "true", "securing": "new"}, {"back"}),
+    # Locked at her start: what the lock says under her name, or the keypad in the place of her mark and name.
+    "locked at her start, her voice opens her": (
+        {"mode": "boot", "progress": 0.3, "proof": "voice", "status": "Say a sentence to unlock"}, set()),
+    "locked at her start, a passcode opens her": (
+        {"mode": "boot", "progress": 0.3, "proof": "passcode", "prompt": "Enter the passcode"}, set()),
+    "locked at her start, a passcode that was refused": (
+        {"mode": "boot", "progress": 0.3, "proof": "passcode", "prompt": "That is not the passcode", "denied": "true"}, set()),
+    "restarting": ({"mode": "shutdown", "seconds": 7, "progress": 0.6, "restarting": "true"}, set()),
     # A report: the keys for the handle, then the words said or typed, then sent. (The words are given before
     # the state: the keys go on from the words there are when they come up.)
     "a report, the handle asked for": ({"page": "report", "report": "handle"}, {"back"}),
@@ -412,7 +446,7 @@ print(json.dumps({"ring": ring, "inside_the_ring": max(across(a, range(436, 446)
                   "under_the_name": count(300, 590, 780, 640, 300), "over_the_controls": count(300, 790, 780, 850, 300),
                   "left_of_a_number": count(290, 390, 350, 490, 600), "over_a_word": count(440, 262, 640, 352, 600),
                   "under_the_title": count(300, 262, 780, 322, 600),
-                  "along_the_volume": [light(x, 454) for x in range(240, 850, 10)],
+                  "up_the_volume": [light(490, y) for y in range(250, 750, 10)],
                   "anywhere": count(0, 0, 1080, 1080, 0)}))
 '''
 
@@ -510,21 +544,22 @@ def test_when_no_second_is_left_the_face_says_goodbye_in_place_of_a_number(tmp_p
 
 @needs_the_environment
 @pytest.mark.parametrize("level", [0, 5, 35, 75, 100])
-def test_the_volume_is_light_from_its_left_end_as_far_as_the_level(tmp_path, level):
-    """Looked at along a line near its top edge, clear of the icon and the figures, every ten pixels."""
-    along = measured(tmp_path, page="settings", volume=level)["along_the_volume"]
-    reaches = 220 + 6.4 * level
-    for x, light in zip(range(240, 850, 10), along):
-        if abs(x - reaches) > 6:
-            assert (light > 400) == (x < reaches), (x, light)        # the ember is 496, the glass beside it under 200
+def test_the_volume_is_light_from_its_foot_as_far_up_as_the_level(tmp_path, level):
+    """Looked at along a line near its left edge, clear of the figures and the icon, every ten pixels. It is
+    520 high, with its foot at 752."""
+    up = measured(tmp_path, page="sound", volume=level)["up_the_volume"]
+    reaches = 752 - 5.2 * level
+    for y, light in zip(range(250, 750, 10), up):
+        if abs(y - reaches) > 6:
+            assert (light > 400) == (y > reaches), (y, light)        # the ember is 496, the glass over it under 200
 
 
 @needs_the_environment
 def test_the_settings_take_the_place_of_the_clock_and_the_ring_stays(tmp_path):
-    at_rest, settings = measured(tmp_path), measured(tmp_path, page="settings", volume=0)
+    at_rest, settings = measured(tmp_path), measured(tmp_path, page="settings")
     assert at_rest["under_the_title"] > 60 and settings["under_the_title"] == 0, "the clock's figures are gone"
     assert min(settings["ring"]) > 60, "she is still there, all the way round"
-    listening = measured(tmp_path, page="settings", volume=0, mode="listening")
+    listening = measured(tmp_path, page="settings", mode="listening")
     assert min(listening["ring"]) > min(settings["ring"]), "and the ring still says what she is doing"
 
 
@@ -556,7 +591,9 @@ def test_the_wifi_page_shows_what_it_is_told(tmp_path):
 @pytest.mark.parametrize("where", ["a network's name in the list", "the name over the password", "what was typed",
                                    "the network shown alone", "a document's name", "what is said of a document",
                                    "the document shown alone", "what is said of the document shown alone",
-                                   "the address that is typed", "the network a phone must be on", "the settings' row"])
+                                   "the address that is typed", "the network a phone must be on", "the settings' row",
+                                   "the puck's name on General", "what the app says on the Security page",
+                                   "what the lock says at the keypad", "what the lock says under her name"])
 def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_path, where):
     """A network's name is what its owner made it, and a password may have any sign in it. Read as markup,
     "<span>plum-tree</span>" would be drawn as "plum-tree"."""
@@ -578,7 +615,11 @@ def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_pat
                            "the address that is typed": {"page": "files", "files": "connect", "way": "computer", "where": word, "code": "418 205"},
                            "the network a phone must be on": {"page": "files", "files": "connect", "way": "computer",
                                                               "where": "192.168.1.20", "network": word},
-                           "the settings' row": {"page": "settings", "network": word}}[where])
+                           "the settings' row": {"page": "settings", "network": word},
+                           "the puck's name on General": {"page": "general", "puck": word},
+                           "what the app says on the Security page": {"page": "security", "securing": "voice", "prompt": word},
+                           "what the lock says at the keypad": {"mode": "boot", "progress": 0.3, "proof": "passcode", "prompt": word},
+                           "what the lock says under her name": {"mode": "boot", "progress": 0.3, "proof": "voice", "status": word}}[where])
         return kept(tmp_path, name)
     assert differ(picture("plain", "plum-tree"), picture("marked", "<span>plum-tree</span>")) > 60
 
@@ -615,8 +656,8 @@ Item {
 """)
     first = look(screens / "Pages.qml", "--picture", tmp_path / "first.png", tool=tool)
     second = look(screens / "Pages.qml", "--picture", tmp_path / "second.png", "--set", "page=1", tool=tool)
-    assert first.returncode == 0 and "3 piece(s) of glass drawn" in first.stdout, first.stdout + first.stderr
-    assert second.returncode == 0 and "4 piece(s) of glass drawn" in second.stdout, second.stdout + second.stderr
+    assert first.returncode == 0 and "4 piece(s) of glass drawn" in first.stdout, first.stdout + first.stderr
+    assert second.returncode == 0 and "5 piece(s) of glass drawn" in second.stdout, second.stdout + second.stderr
 
 
 SAID = {
@@ -1042,7 +1083,9 @@ def coloured(picture: Path) -> float:
 
 
 @needs_the_environment
-@pytest.mark.parametrize("name", ["the settings", "the Wi-Fi page", "the files page with a phone let in", "a report, the words read back",
+@pytest.mark.parametrize("name", ["the settings", "General", "the Security page", "the passcode asked for", "the Power page",
+                                  "the sound page, as loud as she goes, with the microphone muted",
+                                  "the Wi-Fi page", "the files page with a phone let in", "a report, the words read back",
                                   "the files page, with what a phone or a computer is let in with", "a password being typed",
                                   "a document, alone"])
 def test_a_page_is_read_on_the_dark_ground(tmp_path, name):
@@ -1067,7 +1110,8 @@ def test_the_dial_stays_dark_in_a_conversation(tmp_path):
 @needs_the_environment
 def test_what_is_lit_is_the_ember_whatever_is_under_it(tmp_path):
     """Send, and the mute control when the microphone is off: of the ember, with dark ink, and the same
-    with a conversation's light under it (Look.lit). Looked at left of the icon, where nothing is written."""
+    with a conversation's light under it (Look.lit). Looked at left of the icon, where nothing is written.
+    The mute control is 148 wide from 556."""
     look_at = r'''
 import sys
 from PySide6.QtGui import QImage
@@ -1076,8 +1120,8 @@ print(colour.red(), colour.green(), colour.blue())
 '''
     ember = (0xf2, 0xa2, 0x5c)
     assert the_looks("light") == '"#f2a25c"'
-    for shows, x, y in (({"muted": "true"}, 478, 830), ({"page": "report", "handle": "Elena_Marsh", "words": HEARD, "report": "ready"}, 760, 530),
-                        ({"muted": "true", "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, 478, 830)):
+    for shows, x, y in (({"muted": "true"}, 572, 830), ({"page": "report", "handle": "Elena_Marsh", "words": HEARD, "report": "ready"}, 760, 530),
+                        ({"muted": "true", "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, 572, 830)):
         found, _words = drawn(tmp_path, **shows)
         result = subprocess.run([str(PYTHON), "-c", look_at, str(tmp_path / "face.png"), str(x), str(y)], capture_output=True, text=True,
                                 env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})

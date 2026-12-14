@@ -5,6 +5,8 @@
 //     GlassRow { backdrop: field; icon: "wifi"; label: "Wi-Fi"; opens: true; detail: "Alder Home" }
 // The one thing to do next on a page is light glass with dark ink, as a round button that is on is:
 //     GlassRow { backdrop: field; icon: "send"; label: "Send"; lit: true }
+// A row that switches a thing on and off shows a switch at its right end, and is tapped anywhere:
+//     GlassRow { backdrop: field; icon: "lock"; label: "Lock at start"; switches: true; on: true }
 // Give it its place in numbers (x, y) or by anchors. In a Column or a Row that grows and moves as its rows
 // appear, the glass is moved without being told, and goes on bending what was under it before.
 import QtQuick
@@ -17,6 +19,8 @@ GlassSurface {
     property bool opens: false               // it opens a page
     property string detail: ""               // how things stand on that page, in a word or two
     property bool lit: false                 // light glass with dark ink: the thing to do next
+    property bool switches: false            // it switches a thing on and off
+    property bool on: false                  // and that thing is on
     readonly property color ink: lit ? Look.dark : Look.ink
     signal tapped()
     width: 720; height: 120; radius: Math.min(Look.large, height / 2)
@@ -33,6 +37,13 @@ GlassSurface {
             visible: row.opens
             anchors.right: parent.right; anchors.rightMargin: 36; anchors.verticalCenter: parent.verticalCenter
             name: "chevron-right"; size: 32; color: Look.faint
+        }
+        Toggle {
+            objectName: "switch"
+            visible: row.switches
+            enabled: false                   // the row is what is tapped
+            anchors.right: parent.right; anchors.rightMargin: 28; anchors.verticalCenter: parent.verticalCenter
+            on: row.on
         }
         // As much of it as there is room for between the words and the arrow.
         Type {

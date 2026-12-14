@@ -1,0 +1,107 @@
+// Security: whether she is locked when she starts, what opens her then (the owner's voice or a passcode),
+// and giving her a new passcode or the voice anew. A page of the face (Face.qml), which the settings open;
+// the face gives it what it shows and passes on what is done on it.
+//
+// Nothing here is changed by a tap alone. Whatever is tapped, she first asks for what opens her (`phase`
+// "prove"): the passcode on the keypad, or a sentence in the owner's voice. Then the change is made, or
+// she asks for what it needs: a new passcode ("new"), the same once more ("again"), or the voice ("voice",
+// where the app says what to say). The control at the page's foot goes back: from one of those steps to
+// the rows, and from the rows to the settings. While she is set up for the first time (`setup`) the rows
+// have a control that goes on in its place.
+import QtQuick
+import AuraKit
+
+Item {
+    id: page
+    width: 1080; height: 1080
+    property Item backdrop                   // what its glass bends: the face's colour
+    property bool lock: false                // she is locked when she starts
+    property string unlocks: "voice"         // what opens her then: "voice" or "passcode"
+    property bool coded: false               // she has a passcode
+    property bool voiced: false              // she has learned a voice
+    property string phase: ""                // "" (the rows), "prove", "new", "again" or "voice"
+    property string proves: "voice"          // what is asked for in "prove": "voice" or "passcode"
+    property string prompt: ""               // what the app makes of what was said or typed
+    property bool refused: false             // the prompt says why not
+    property int attempt: 0
+    property bool setup: false
+    property real t: 0
+    signal lockTapped()
+    signal unlocksTapped()
+    signal passcodeTapped()
+    signal voiceTapped()
+    signal codeEntered(string code)
+    signal backTapped()
+    signal nextTapped()
+    signal touched()
+
+    Item {
+        anchors.fill: parent
+        visible: page.phase === ""
+        Type {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 176
+            text: "Security"; display: true; size: Look.head
+        }
+        Column {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 288; spacing: 10
+            GlassRow {
+                objectName: "lock"
+                backdrop: page.backdrop; icon: "lock"; label: "Lock at start"; switches: true; on: page.lock
+                width: 640; height: 100
+                onTapped: page.lockTapped()
+            }
+            GlassRow {
+                objectName: "unlocks"
+                backdrop: page.backdrop; icon: "lock-open"; label: "Unlock with"
+                width: 640; height: 100
+                detail: page.unlocks === "passcode" ? "Passcode" : "Voice"
+                onTapped: page.unlocksTapped()
+            }
+            GlassRow {
+                objectName: "passcode"
+                backdrop: page.backdrop; icon: "key-round"; label: "Passcode"; opens: true
+                width: 640; height: 100
+                detail: page.coded ? "Change" : "Not set"
+                onTapped: page.passcodeTapped()
+            }
+            GlassRow {
+                objectName: "voice"
+                backdrop: page.backdrop; icon: "audio-lines"; label: "Voice"; opens: true
+                width: 640; height: 100
+                detail: page.voiced ? "Record again" : "Not recorded"
+                onTapped: page.voiceTapped()
+            }
+        }
+    }
+    Proof {
+        objectName: "proof"
+        visible: page.phase !== ""
+        by: page.phase === "voice" ? "voice" : page.phase === "prove" ? page.proves : "passcode"
+        title: page.phase === "prove" ? (page.proves === "passcode" ? "Enter passcode" : "Say a sentence")
+             : page.phase === "new" ? "New passcode"
+             : page.phase === "again" ? "Once more"
+             : "Your voice"
+        prompt: page.prompt !== "" ? page.prompt
+              : page.phase === "prove" ? (page.proves === "passcode" ? "To change this" : "In your own voice, to change this")
+              : page.phase === "new" ? "Six digits"
+              : page.phase === "again" ? "The same six digits"
+              : ""
+        refused: page.refused; attempt: page.attempt; t: page.t
+        onEntered: (code) => page.codeEntered(code)
+        onTouched: page.touched()
+    }
+    GlassButton {
+        objectName: "back"
+        visible: !page.setup || page.phase !== ""
+        anchors.horizontalCenter: parent.horizontalCenter; y: 828
+        backdrop: page.backdrop; icon: "chevron-left"; size: Look.control
+        onTapped: page.backTapped()
+    }
+    GlassButton {
+        objectName: "next"
+        visible: page.setup && page.phase === ""
+        anchors.horizontalCenter: parent.horizontalCenter; y: 828
+        backdrop: page.backdrop; icon: "chevron-right"; size: Look.control
+        onTapped: page.nextTapped()
+    }
+}

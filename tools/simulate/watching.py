@@ -53,7 +53,7 @@ class Watching(QObject):
         self._app.setQuitOnLastWindowClosed(False)      # closing the window does not end the simulation
         super().__init__()
         self._out = out
-        self._screen = Screen(side=SIDE)
+        self._screen = Screen(side=SIDE, setup=False)       # a device that has been set up: the face, and no page over it
         self._on_qts_thread.connect(self._call)
         self._number = 0                    # the question being asked; 0 before the first, while the app starts
         self._taken: list[str] = []

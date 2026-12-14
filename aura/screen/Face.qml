@@ -48,10 +48,25 @@ Item {
     property bool muted: false               // the microphone is off: nothing is heard and nothing is said
     property bool following: false           // the five seconds after an answer: she listens, and what is on the face stays
     property real progress: 1                // how far round the ring is while she starts or shuts down, 0 to 1
-    property string status: ""               // while she starts: what she is doing, in a few words
+    property string status: ""               // while she starts: what she is doing, or what the lock says, in a few words
+    property string proof: ""                // while she starts, locked: what opens her, "voice" or "passcode" (the keypad)
     property int seconds: 0                  // while she shuts down: the seconds that are left
-    property string page: ""                 // the page that is open over the face: "settings", "wifi", "files", "report", or none
-    property int volume: 0                   // how loud the loudspeaker is set, 0 to 100, for the settings
+    property bool restarting: false          // and she starts again when they are over
+    // The page that is open over the face, or none: "settings", the four it opens ("general", "wifi",
+    // "security", "power"), "report" (which General opens), "files" and "sound".
+    property string page: ""
+    property int volume: 0                   // how loud the loudspeaker is set, 0 to 100, for the sound page
+    // For the Security page (SecurityPage.qml says what each is), and the keypad of a locked start.
+    property bool lock: false
+    property string unlocks: "voice"
+    property bool coded: false
+    property bool voiced: false
+    property string securing: ""
+    property string proves: "voice"
+    property string prompt: ""
+    property bool denied: false
+    property int attempt: 0
+    property bool setup: false               // she is being set up for the first time: the name, then Security
     // For the Wi-Fi page, and the settings' row that opens it (WifiPage.qml says what each is).
     property var networks: []
     property string network: ""
@@ -68,7 +83,7 @@ Item {
     property string way: ""                  // of the files page, while connecting: "" asks, "phone" or "computer"
     property string where: ""
     property string puck: ""                 // the name in the address a computer types, before ".local"
-    property bool naming: false              // the settings are asking for that name
+    property bool naming: false              // General is asking for that name
     property string nameWhy: ""              // why the one that was typed was not taken
     property var qr: []
     property string code: ""
@@ -94,9 +109,21 @@ Item {
     signal muteTapped()
     signal settingsTapped()
     signal backTapped()                      // on a page: back to where it was opened from
-    signal volumeMoved(int level)            // on the settings
+    signal soundTapped()                     // the loudspeaker's control: how loud she speaks
+    signal volumeMoved(int level)            // on the sound page
+    signal generalTapped()                   // on the settings: the page each row opens
     signal wifiTapped()
-    signal reportTapped()
+    signal securityTapped()
+    signal powerTapped()
+    signal reportTapped()                    // on General
+    signal lockTapped()                      // on the Security page: locked at the start, or no longer
+    signal unlocksTapped()                   // what opens her: the other of the two
+    signal passcodeTapped()                  // a new passcode
+    signal voiceTapped()                     // the voice, learned anew
+    signal codeEntered(string code)          // six digits, there or at the keypad of a locked start
+    signal nextTapped()                      // in the first setup: on, without this
+    signal sleepTapped()                     // on the Power page
+    signal restartTapped()
     signal handleTapped(string handle)       // on the report page: the Telegram handle that was typed
     signal typeTapped()                      // the report is to be typed, or what was heard put right
     signal wordsTyped(string words)          // and the words that were typed
@@ -112,7 +139,7 @@ Item {
     signal phoneTapped()                     // send from a phone
     signal computerTapped()                  // send from a computer
     signal documentsTapped()                 // list the documents instead
-    signal nameTapped()                      // on the settings: the puck's name
+    signal nameTapped()                      // on General: the puck's name
     signal puckNamed(string name)            // the name that was typed
     signal forgetDevicesTapped()             // forget every phone and computer that was let in
     signal documentTapped(string name)       // a document in the files page's list
@@ -160,6 +187,9 @@ Item {
     property real going: leaving ? 1 : 0
     // 1 while the face is dark.
     property real darkness: dark ? 1 : 0
+    // 1 while she starts locked with a passcode to open her: the keypad in place of her mark and name.
+    property real keyed: booting && proof === "passcode" ? 1 : 0
+    Behavior on keyed { enabled: face.moving; NumberAnimation { duration: 300 } }
     // 1 while a page is open: the page in place of the clock and the controls.
     property real paging: paged ? 1 : 0
     // How much of the ring is drawn: as much as she has come while she starts, as much as there is time left
@@ -249,7 +279,7 @@ Item {
         // While she starts: AuraVision's mark and name, as the website has them, and under them what she is doing.
         Item {
             anchors.fill: parent
-            visible: opacity > 0.01; opacity: Math.max(0, 2 * face.starting - 1)
+            visible: opacity > 0.01; opacity: Math.max(0, 2 * face.starting - 1) * (1 - face.keyed)
             Mark { anchors.horizontalCenter: parent.horizontalCenter; y: 296; size: 208 }
             Type {
                 objectName: "name"
@@ -260,8 +290,21 @@ Item {
             Type {
                 objectName: "status"
                 anchors.horizontalCenter: parent.horizontalCenter; y: 660
+                // Locked, these are the boot's words and not the face's own: as they are written, and no
+                // wider than the ring leaves room for.
+                width: Math.min(implicitWidth, 760); elide: Text.ElideRight; textFormat: Text.PlainText
                 text: face.status; size: Look.note; color: Look.dim
             }
+        }
+        // Locked at her start, with a passcode to open her: the keypad, in the place of her mark and name.
+        // (With her owner's voice to open her, what the lock says is the status under her name.)
+        Proof {
+            objectName: "locked"
+            visible: opacity > 0.01; opacity: Math.max(0, 2 * face.starting - 1) * face.keyed
+            enabled: face.booting && face.proof === "passcode"
+            by: "passcode"; title: "Locked"; prompt: face.prompt !== "" ? face.prompt : "Enter the passcode"
+            refused: face.denied; attempt: face.attempt; t: face.t
+            onEntered: (code) => face.codeEntered(code)
         }
         // While she shuts down: the seconds that are left where the time was, and how to call it off.
         Item {
@@ -280,7 +323,7 @@ Item {
             }
             Type {
                 anchors.horizontalCenter: parent.horizontalCenter; y: 584
-                text: "Shutting down"; size: Look.body; color: Look.dim
+                text: face.restarting ? "Restarting" : "Shutting down"; size: Look.body; color: Look.dim
             }
             Type {
                 anchors.horizontalCenter: parent.horizontalCenter; y: 800
@@ -325,9 +368,11 @@ Item {
             x: 950 - width; y: from + 40 * (1 - face.wake)
         }
 
-        // The controls, at rest and in a conversation. They come with the clock.
+        // The controls, at rest and in a conversation. They come with the clock. The two in the middle are
+        // her sound: what she says (how loud) and what she hears (muted or not). The row is as wide as the
+        // ring leaves room for at that height.
         Row {
-            anchors.horizontalCenter: parent.horizontalCenter; y: 748; spacing: 48
+            anchors.horizontalCenter: parent.horizontalCenter; y: 756; spacing: 32
             visible: opacity > 0.01
             opacity: (1 - Math.min(1, 2 * face.starting)) * (1 - face.going) * (1 - face.darkness) * (1 - face.paging)
             enabled: !face.booting && !face.leaving && !face.dark && !face.paged
@@ -337,8 +382,13 @@ Item {
                 onTapped: face.filesTapped()
             }
             GlassButton {
+                objectName: "sound"
+                backdrop: backdrop; icon: "volume-2"; label: "Sound"; size: 148
+                onTapped: face.soundTapped()
+            }
+            GlassButton {
                 objectName: "mute"
-                backdrop: backdrop; icon: "mic-off"; label: face.muted ? "Muted" : "Mute"; size: 164; lit: face.muted
+                backdrop: backdrop; icon: "mic-off"; label: face.muted ? "Muted" : "Mute"; size: 148; lit: face.muted
                 onTapped: face.muteTapped()
             }
             GlassButton {
@@ -352,16 +402,57 @@ Item {
         SettingsPage {
             visible: opacity > 0.01; opacity: face.page === "settings" ? face.paging : 0
             enabled: opacity > 0.99
-            backdrop: backdrop; volume: face.volume; network: face.network; looking: face.looking; radio: face.radio
-            update: face.update; puck: face.puck; naming: face.naming; nameWhy: face.nameWhy
-            onVolumeMoved: (level) => face.volumeMoved(level)
+            backdrop: backdrop; network: face.network; looking: face.looking; radio: face.radio
+            update: face.update; lock: face.lock
+            onGeneralTapped: face.generalTapped()
+            onWifiTapped: face.wifiTapped()
+            onSecurityTapped: face.securityTapped()
+            onPowerTapped: face.powerTapped()
+            onBackTapped: face.backTapped()
+        }
+        GeneralPage {
+            id: general
+            visible: opacity > 0.01; opacity: face.page === "general" ? face.paging : 0
+            enabled: opacity > 0.99
+            backdrop: backdrop; update: face.update; puck: face.puck; naming: face.naming; nameWhy: face.nameWhy
+            setup: face.setup
             onNameTapped: face.nameTapped()
             onPuckNamed: (name) => face.puckNamed(name)
-            onTouched: face.touched()
-            onWifiTapped: face.wifiTapped()
             onReportTapped: face.reportTapped()
             onUpdateTapped: face.updateTapped()
+            onBackTapped: face.backTapped()
+            onNextTapped: face.nextTapped()
+            onTouched: face.touched()
+        }
+        SecurityPage {
+            visible: opacity > 0.01; opacity: face.page === "security" ? face.paging : 0
+            enabled: opacity > 0.99
+            backdrop: backdrop; lock: face.lock; unlocks: face.unlocks; coded: face.coded; voiced: face.voiced
+            phase: face.securing; proves: face.proves; prompt: face.prompt; refused: face.denied; attempt: face.attempt
+            setup: face.setup; t: face.t
+            onLockTapped: face.lockTapped()
+            onUnlocksTapped: face.unlocksTapped()
+            onPasscodeTapped: face.passcodeTapped()
+            onVoiceTapped: face.voiceTapped()
+            onCodeEntered: (code) => face.codeEntered(code)
+            onBackTapped: face.backTapped()
+            onNextTapped: face.nextTapped()
+            onTouched: face.touched()
+        }
+        PowerPage {
+            visible: opacity > 0.01; opacity: face.page === "power" ? face.paging : 0
+            enabled: opacity > 0.99
+            backdrop: backdrop
+            onSleepTapped: face.sleepTapped()
+            onRestartTapped: face.restartTapped()
             onShutDownTapped: face.shutDownTapped()
+            onBackTapped: face.backTapped()
+        }
+        SoundPage {
+            visible: opacity > 0.01; opacity: face.page === "sound" ? face.paging : 0
+            enabled: opacity > 0.99
+            backdrop: backdrop; volume: face.volume
+            onVolumeMoved: (level) => face.volumeMoved(level)
             onBackTapped: face.backTapped()
         }
         ReportPage {

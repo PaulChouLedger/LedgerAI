@@ -26,11 +26,17 @@ screen.py hands it the events and the taps and sets what it says on the face.
     progress    how far round the ring is, 0 to 1: while she starts, as far
                 as she has come; while she shuts down, as much as there will
                 be left of the time when the second that is running ends
-    status      while she starts: what she is doing, in a few words
+    status      while she starts: what she is doing, in a few words; while she
+                is locked, what the lock says ("Say a sentence to unlock")
+    proof       while she starts and is locked: what opens her, "voice" or
+                "passcode" (the face then has the keypad); "" otherwise
     seconds     while she shuts down: the seconds that are left
-    page        the page that is open over the face: "settings", "wifi" (which
-                the settings open), "files", "report" (which the settings
-                open: a Telegram handle, then what went wrong, then it is sent), or ""
+    restarting  what she counts the seconds to is a restart
+    page        the page that is open over the face: "settings" (four rows,
+                each of which opens a page: "general", "wifi", "security",
+                "power"), "report" (which General opens: a Telegram handle,
+                then what went wrong, then it is sent), "files", "sound" (how
+                loud she speaks, which the loudspeaker's control opens), or ""
     report      while that page is open: "handle" (the Telegram name is being
                 typed), "listening", "typing" (the words are being typed, or
                 what was heard put right), "ready" (the words are there to be
@@ -40,7 +46,23 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 not taken
     handle      the Telegram name that goes with the report
     update      the commit of a pack that is ready to be put in place, or ""
-    volume      how loud the loudspeaker is set, 0 to 100, for the settings page
+    volume      how loud the loudspeaker is set, 0 to 100, for the sound page
+    lock        she is locked when she starts
+    unlocks     what opens her then: "voice" or "passcode"
+    coded       she has a passcode
+    voiced      she has learned a voice
+    securing    where a change on the Security page has got to, which the app
+                says: "prove" (what opens her is asked for first), "new" (a
+                new passcode), "again" (the same once more), "voice" (the
+                voice is learned anew); "" while the page shows its rows
+    proves      what "prove" asks for: "voice" or "passcode"
+    prompt      what the app says of it: what to say, or why what was said
+                or typed was not taken; also what the lock says at the start
+    denied      the prompt says why not
+    attempt     counts each thing the app has said of what was typed, so the
+                keypad is emptied
+    setup       she is being set up for the first time: the name's keys, and
+                then the Security page, each with a control that goes on
     networks    the Wi-Fi networks there are: each its "name", its "bars" (1 to
                 3), whether it is "locked" (it wants a password) and whether
                 the device is "joined" to it. The one it is on comes first,
@@ -80,10 +102,26 @@ screen.py hands it the events and the taps and sets what it says on the face.
 
 A page is opened and closed by the user (open, back). It also closes by
 itself: when the wake phrase is heard, since what is said then is shown on
-the face (but not while a password is being typed); when she goes to sleep
-or is told to shut down; and when nobody has touched it for a while (but
-not the files page while it shows what a phone is let in with: whoever
-opened it is looking for the phone).
+the face (but not while a password is being typed, or something on the
+Security page is being changed); when she goes to sleep or is told to shut
+down; and when nobody has touched it for a while (but not the files page
+while it shows what a phone is let in with: whoever opened it is looking
+for the phone). The sound page closes after a few seconds: it is one
+control, moved and left.
+
+What opens her, and whether she is locked, is the app's to keep and to
+check: the face shows what the app says ("security.state") and passes on
+what is tapped and typed. Nothing on the Security page changes by a tap
+alone; the app answers each with what it wants next ("security.asked"). The
+digits of a passcode go to the app once, as they are typed, and are kept
+nowhere here.
+
+A new device is set up once, when she has started: the keys for the puck's
+name, then the Security page. Each can be passed over. When the user has
+gone through both the screen is told ("setup.done", which it keeps and does
+not put on the bus) and they are not shown again at a start: both are in
+the settings. A setup that sleep or a shutdown took the place of comes
+again at her next start.
 
 The QR code and the digits are good only while they are on the screen. The
 app is told when they come on it ("files.opened") and when they go
@@ -118,7 +156,14 @@ STAYS_AFTER_AN_ANSWER_S = 8.0
 STAYS_UNANSWERED_S = 3.0
 # How long a page stays open with nobody touching it.
 PAGE_STAYS_S = 30.0
-PAGES = ("settings", "wifi", "files", "report")
+SOUND_STAYS_S = 5.0         # the sound page: it is moved, and left
+PAGES = ("settings", "general", "wifi", "security", "power", "files", "report", "sound")
+# What each page goes back to; the others go back to the face.
+OPENED_FROM = {"general": "settings", "wifi": "settings", "security": "settings", "power": "settings", "report": "general"}
+# The steps of the boot at which she is locked, or learns the voice that will open her (boot/orchestrator.py).
+LOCKED_AT = ("WAITING_MIC", "LOCKED", "ASK_NAME", "ASK_VOICE_SAMPLE", "ENROLLMENT")
+# What the app may ask for on the Security page.
+SECURING = ("prove", "new", "again", "voice")
 # How often the networks are asked for again while their list is shown.
 WIFI_LOOKS_EVERY_S = 10.0
 # And the documents, while the files page is shown: one that has just been
@@ -161,7 +206,8 @@ DRAWN_LESS_OFTEN = ("listening", "thinking")
 THEN_DRAWN_EVERY = 2
 
 # The events of the bus the face is told.
-EVENTS = ("boot.service_up", "boot.complete",
+EVENTS = ("boot.service_up", "boot.complete", "boot.phase", "boot.unlocked",
+          "security.state", "security.asked",
           "listener.state", "listener.wake", "listener.follow_up",
           "transcript.heard", "llm.started", "llm.finished",
           "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled",
@@ -177,9 +223,12 @@ def _without_port(address: str) -> str:
 
 
 class Face:
-    def __init__(self, now=time.monotonic, volume: int = 0, puck: str = ""):
+    def __init__(self, now=time.monotonic, volume: int = 0, puck: str = "", lock: bool = False, setup: bool = False):
         """`volume` is the level the loudspeaker is set to as the screen starts.
-        `puck` is the name set for it, the one in the address a computer types."""
+        `puck` is the name set for it, the one in the address a computer types.
+        `lock`: she is locked when she starts, as far as is known before the
+        app says. `setup`: she has not been set up yet, and is when she has
+        started."""
         self._now = now
         self.mode = "boot"
         self.following = False      # the five seconds after an answer, or after her greeting: she listens, and what is on the face stays
@@ -216,6 +265,19 @@ class Face:
         self.words = ""             # what was said, for the user to send or say again
         self.handle = ""            # the Telegram name that goes with it
         self.update = ""            # the commit of a pack that is ready, or none
+        self.lock = lock            # she is locked when she starts
+        self.unlocks = "voice"      # what opens her then: "voice" or "passcode"
+        self.coded = False          # she has a passcode
+        self.voiced = lock          # she has learned a voice: locked, she has
+        self.securing = ""          # what the app asks for on the Security page, while something there is changed
+        self.proves = "voice"       # what it asks for to show it is her owner
+        self.prompt = ""            # what the app says of it, there or at the start
+        self.denied = False         # the prompt says why not
+        self.attempt = 0            # each thing the app has said of what was typed
+        self.proof = ""             # locked at the start: what opens her
+        self.restarting = False     # the seconds she counts are to a restart
+        self.setup = False          # the pages of the first setup are on the face
+        self._to_set_up = setup     # she has not been set up yet
         self._asks: list = []       # what the face wants of the app: each (the event, what is said with it)
         self._looks_again_at = 0.0  # when the networks are next asked for, if their list is still shown
         self._offers = False        # she has just started: the Wi-Fi page opens if the device is on no network
@@ -230,7 +292,11 @@ class Face:
         """The properties of Face.qml and their values."""
         return {"mode": self.mode, "following": self.following, "heard": self.heard, "answer": self.answer,
                 "level": self.level, "muted": self.muted,
-                "progress": round(self.progress, 4), "status": self.status, "seconds": self.seconds,
+                "progress": round(self.progress, 4), "status": self.prompt if self.proof else self.status,
+                "seconds": self.seconds, "restarting": self.restarting, "proof": self.proof,
+                "lock": self.lock, "unlocks": self.unlocks, "coded": self.coded, "voiced": self.voiced,
+                "securing": self.securing, "proves": self.proves, "prompt": self.prompt, "denied": self.denied,
+                "attempt": self.attempt, "setup": self.setup,
                 "page": self.page, "volume": self.volume,
                 "networks": self.networks, "network": next((n["name"] for n in self.networks if n["joined"]), ""),
                 "address": self.address, "radio": self.radio, "looking": self.looking,
@@ -259,13 +325,14 @@ class Face:
         """Called a few times a second: the ring runs on while she starts,
         the conversation leaves the face when it has stayed its time, and so
         does a page nobody touches (but not while a network is being
-        joined, or a phone can be let in). While the networks are shown, and
+        joined, a phone can be let in, or something on the Security page is
+        being changed). While the networks are shown, and
         the Wi-Fi is switched on, they are asked for again every so often."""
         if self.mode == "boot":
             self._run_on()
         elif self.mode == "after" and self._now() >= self._rests_at:
             self._rest()
-        if (self.page and self.page != "report" and not self.joining and not self._lets_in()
+        if (self.page and self.page != "report" and not self.joining and not self._lets_in() and not self.securing
                 and self._now() >= self._page_closes_at):
             self._close()
         if (self.page == "wifi" and self.radio and not self.choosing and not self.joining
@@ -282,7 +349,8 @@ class Face:
         computer is let in, and says which network it must be on: it asks
         for what lets one in, for the documents and for the networks.
         The report page asks for a Telegram handle, and what is said is not a question.
-        The settings also ask whether a pack is ready."""
+        The settings and General also ask whether a pack is ready, and the
+        Security page asks how things stand with the lock."""
         if page in PAGES and self.mode not in ("boot", "asleep", "shutdown", "off"):
             self._close()
             self.page = page
@@ -292,20 +360,27 @@ class Face:
                 self._asks.append(("wifi.look", {}))
             elif page == "report":
                 self.report, self.words = "handle", ""
-            else:
+            elif page in ("settings", "wifi"):
                 self._look()
-                if page == "settings":
-                    self._asks.append(("update.look", {}))
+            elif page == "security":
+                self._asks.append(("security.look", {}))
+            if page in ("settings", "general"):
+                self._asks.append(("update.look", {}))
 
     def back(self) -> None:
         """The user tapped the control that goes back: from a password, or
-        from the network the device is on, to the networks; from the
-        networks to the settings; and from the settings to the face. From
-        the keys a report is typed with it goes to the words as they were,
-        or, if there are none yet, to listening for them. From a document
-        that is shown alone it goes to the documents, and the document stays."""
-        if self.page == "settings" and self.naming:
+        from the network the device is on, to the networks; from a page the
+        settings opened to the settings, and from the report to General; and
+        from the settings to the face. From the keys a report is typed with
+        it goes to the words as they were, or, if there are none yet, to
+        listening for them. From a document that is shown alone it goes to
+        the documents, and the document stays. From something the Security
+        page was asking for it goes to that page's rows, and the app is told
+        that nothing is to come of it."""
+        if self.page == "general" and self.naming:
             self.naming, self.name_why = False, ""
+        elif self.page == "security" and self.securing:
+            self._leave_it()
         elif self.page == "files" and self.way:
             self.way = ""
         elif self.page == "wifi" and (self.choosing or self.about):
@@ -318,15 +393,17 @@ class Face:
                 self.report = "ready"
             else:
                 self._arm_report()
-        elif self.page == "wifi" or self.page == "report":
-            self.open("settings")
+        elif self.page in OPENED_FROM:
+            self.open(OPENED_FROM[self.page])
         else:
             self._close()
         self.touched()
 
     def touched(self) -> None:
-        """The user touched the page that is open: it stays."""
-        self._page_closes_at = self._now() + PAGE_STAYS_S
+        """The user touched the page that is open: it stays. The pages of
+        the first setup stay until they are gone through."""
+        stays = float("inf") if self.setup else SOUND_STAYS_S if self.page == "sound" else PAGE_STAYS_S
+        self._page_closes_at = self._now() + stays
 
     def choose(self, name: str) -> None:
         """The user tapped a network in the list. The one the device is on
@@ -429,15 +506,15 @@ class Face:
             self.touched()
 
     def name_the_puck(self) -> None:
-        """The user tapped the puck's name on the settings: the keys."""
-        if self.page == "settings" and not self.naming:
+        """The user tapped the puck's name on General: the keys."""
+        if self.page == "general" and not self.naming:
             self.naming, self.name_why = True, ""
             self.touched()
 
     def use_puck_name(self, text: str) -> None:
         """The user typed a name for the puck and tapped Done. A space is a hyphen."""
         name = "-".join(text.lower().split())
-        if self.page != "settings" or not self.naming:
+        if self.page != "general" or not self.naming:
             return
         if not PUCK_NAME.fullmatch(name):
             self.name_why = "Use letters, numbers and a hyphen"
@@ -446,7 +523,80 @@ class Face:
         if self.where:
             self.where = name + ".local"
         self._asks.append(("puck.named", {"name": name}))
+        if self.setup:
+            self.go_on()
         self.touched()
+
+    # The Security page. Each tap is passed on, and the app says what comes of it.
+
+    def switch_lock(self) -> None:
+        """The user tapped the row that locks her at the start, or no longer."""
+        if self.page == "security" and not self.securing:
+            self._asks.append(("security.lock", {"on": not self.lock}))
+            self.touched()
+
+    def choose_what_unlocks(self) -> None:
+        """The user tapped the row that says what opens her: the other of the two."""
+        if self.page == "security" and not self.securing:
+            self._asks.append(("security.unlocks", {"by": "voice" if self.unlocks == "passcode" else "passcode"}))
+            self.touched()
+
+    def change_passcode(self) -> None:
+        """The user tapped the passcode's row: a new one, or a first."""
+        if self.page == "security" and not self.securing:
+            self._asks.append(("security.passcode", {}))
+            self.touched()
+
+    def record_voice(self) -> None:
+        """The user tapped the voice's row: it is to be learned anew."""
+        if self.page == "security" and not self.securing:
+            self._asks.append(("security.voice", {}))
+            self.touched()
+
+    def enter_code(self, code: str) -> None:
+        """Six digits were typed, on the Security page or at the keypad of a
+        locked start. They go to the app, and are not kept."""
+        if (self.page == "security" and self.securing in ("prove", "new", "again")) or (self.mode == "boot" and self.proof == "passcode"):
+            self._asks.append(("security.code", {"code": code}))
+            self.touched()
+
+    def _leave_it(self) -> None:
+        """Whatever the Security page was asking for is asked no longer."""
+        if self.securing:
+            self._asks.append(("security.cancel", {}))
+        self.securing, self.prompt, self.denied = "", "", False
+
+    # Putting her to sleep and starting her again, from the Power page. The app does both, and says so.
+
+    def sleep(self) -> None:
+        if self.page == "power":
+            self._asks.append(("sleep.ask", {}))
+            self.touched()
+
+    def restart(self) -> None:
+        if self.page == "power":
+            self._asks.append(("restart.begin", {}))
+            self.touched()
+
+    # The first setup: the name's keys, then the Security page.
+
+    def _set_up(self) -> None:
+        self._to_set_up, self.setup = False, True
+        self.open("general")
+        self.naming = True
+
+    def go_on(self) -> None:
+        """The user tapped the control that goes on, or a name was taken:
+        from the name to the Security page, and from there to the face."""
+        if not self.setup:
+            return
+        if self.page == "general":
+            self.open("security")
+        else:
+            self.setup = False
+            self._close()
+            self._asks.append(("setup.done", {}))
+            self._asks.append(("wifi.look", {}))       # and now the Wi-Fi page, if she is on no network
 
     def choose_document(self, name: str) -> None:
         """The user tapped a document in the list: it is shown alone, with
@@ -535,6 +685,7 @@ class Face:
             self._asks.append(("report.cancel", {}))
         if self.files == "connect":
             self._asks.append(("files.closed", {}))
+        self._leave_it()
         self.files, self.way, self.qr, self.code, self.connected = "", "", [], "", ""
         self.naming, self.name_why = False, ""
         self.report = self.words = self.handle = ""
@@ -564,7 +715,7 @@ class Face:
             self.address, self.radio, self.looking = said.get("address", ""), bool(said.get("on", True)), False
             if self.about not in (n["name"] for n in self.networks if n["joined"]):
                 self.about = ""         # the device is no longer on it
-            if self._offers and not said.get("more"):
+            if self._offers and not said.get("more") and not self.setup:
                 self._offers = False
                 if self.radio and not said.get("cable") and not any(n["joined"] for n in self.networks) and not self.page:
                     self.open("wifi")
@@ -596,6 +747,16 @@ class Face:
         elif event == "wifi.refused":
             self.joining, self.refused = "", said["why"]
             self.touched()
+        elif event == "security.state":
+            self.lock, self.unlocks = bool(said.get("lock")), "passcode" if said.get("unlocks") == "passcode" else "voice"
+            self.coded, self.voiced = bool(said.get("passcode")), bool(said.get("voice"))
+        elif event == "security.asked" and self.page == "security":
+            step = said.get("step", "")
+            self.securing = step if step in SECURING else ""
+            self.proves = "passcode" if said.get("by") == "passcode" else "voice"
+            self.prompt, self.denied = (said.get("text", ""), bool(said.get("refused"))) if self.securing else ("", False)
+            self.attempt += 1
+            self.touched()
         elif event == "update.ready":
             self.update = said.get("commit", "") or ""
         elif event == "update.failed":
@@ -619,7 +780,9 @@ class Face:
             self.following = bool(said.get("open")) and not self.muted
         if event in ("sleep.begin", "shutdown.tick", "shutdown.execute") or (
                 event == "listener.wake"
-                and not self.muted and not self.choosing and self.page != "report"):
+                and not self.muted and not self.choosing and self.page != "report"
+                and not self.securing and not self.setup):
+            self.setup = False          # not gone through: it comes again at her next start
             self._close()
             self._offers = False
 
@@ -631,6 +794,7 @@ class Face:
             left, of = int(said["secs_left"]), int(said["of"])
             self._rest()
             self.mode, self.seconds, self.progress = "shutdown", left, max(0, left - 1) / of
+            self.restarting = bool(said.get("restart"))
         elif event == "shutdown.execute":
             self._rest()
             self.mode, self.progress = "off", 0.0
@@ -684,11 +848,25 @@ class Face:
             self._loaded.add(said.get("name"))
             self.progress = max([self.progress] + [at for name, at, _ in BOOT_MARKS if name in self._loaded])
             self.status = self._waits_for()[1]
+        elif event == "boot.phase":
+            # Locked, or learning the voice that will open her: what the lock says, under her name;
+            # with a passcode, the keypad. Any other step of the boot is not the lock's.
+            if said.get("phase") in LOCKED_AT:
+                self.proof = "passcode" if said.get("by") == "passcode" else "voice"
+                self.prompt, self.denied = said.get("text", ""), bool(said.get("refused"))
+                self.attempt += 1
+            else:
+                self.proof, self.prompt, self.denied = "", "", False
+        elif event == "boot.unlocked":
+            self.proof, self.prompt, self.denied = "", "", False
         elif event == "boot.complete":
             self.status = ""
+            self.proof, self.prompt, self.denied = "", "", False
             self._rest()
             self._offers = True
             self._asks.append(("wifi.look", {}))
+            if self._to_set_up:
+                self._set_up()
 
     def _waits_for(self) -> tuple:
         """The next mark on the ring whose thing is not loaded: how far
@@ -721,7 +899,7 @@ class Face:
 
     def _rest(self) -> None:
         self.mode, self.heard, self.answer, self.level = "rest", "", "", 0.0
-        self.progress, self.seconds = 1.0, 0
+        self.progress, self.seconds, self.restarting = 1.0, 0, False
 
 
 def in_order(networks) -> list:

@@ -30,8 +30,18 @@ drawn at every refresh, whatever she is doing.
              "mute.toggled"  muted=bool    the mute control was tapped
              "sleep.wake"                  the face was tapped while she slept
              "shutdown.abort"              the face was tapped while she counted the seconds to shutting down
-             "volume.set"    level=0..100  the volume was moved on the settings page
-             "shutdown.begin"              "Shut down" was tapped on the settings page
+             "volume.set"    level=0..100  the volume was moved on the sound page
+             "shutdown.begin"              "Shut down" was tapped on the Power page
+             "restart.begin"               "Restart" was tapped there
+             "sleep.ask"                   "Sleep" was tapped there
+             "security.look"               the Security page opened: how do things stand with the lock
+             "security.lock"   on=bool     she is to be locked when she starts, or no longer
+             "security.unlocks" by         what is to open her: "voice" or "passcode"
+             "security.passcode"           she is to have a new passcode
+             "security.voice"              she is to learn the voice anew
+             "security.code"   code        six digits, typed for whatever the app asked ("security.asked"), or at
+                                           the keypad of a locked start. Nobody who hears it writes it anywhere
+             "security.cancel"             the page was left: nothing is to come of what was asked
              "wifi.look"                   the settings or the Wi-Fi page want to know which networks there are,
                                            or she has just started
              "files.look"                  the files page wants to know the documents there are, and how to send one
@@ -43,7 +53,7 @@ drawn at every refresh, whatever she is doing.
              "report.cancel"               the report page was closed while it was listening, or the keys
                                            were taken in the microphone's place
              "report.send"   text, handle  the words to send, with the handle and the recent log
-             "update.look"                 the settings opened: is a pack ready
+             "update.look"                 the settings or General opened: is a pack ready
              "update.apply"                Update was tapped
              "wifi.join"     name, password    a network was chosen on the Wi-Fi page, and its password typed
              "wifi.forget"   name          the network the device is on is to be forgotten
@@ -68,6 +78,7 @@ from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtQuick import QQuickItem, QQuickView
 
 from core.bus import bus
+from core.config import VOICE_ENROLLMENT_ENABLED
 from core.state import state
 from screen.face import EVENTS, Face, clock, day
 from screen.pace import Pace
@@ -86,10 +97,16 @@ SAYS_HOW_IT_WAS_DRAWN = {"boot.complete": "While she started", "tts.finished": "
 class Screen(QObject):
     _heard = Signal(str, dict)      # an event of the bus, on its way to Qt's thread
 
-    def __init__(self, side: int = 0, logs: bool = False):
+    def __init__(self, side: int = 0, logs: bool = False, setup=None):
+        """`setup`: whether she is set up for the first time when she has
+        started (the name, then Security). Left out, she is unless the user
+        has gone through it before (state.setup_done)."""
         super().__init__()
         self._logs = logs
-        self._face = Face(volume=state.volume, puck=state.puck_name or "")
+        # Locked at the start is the boot's to say (VOICE_ENROLLMENT_ENABLED) until the app says how
+        # things stand ("security.state").
+        self._face = Face(volume=state.volume, puck=state.puck_name or "", lock=VOICE_ENROLLMENT_ENABLED,
+                          setup=not state.setup_done if setup is None else bool(setup))
         self._shown: dict = {}
         self._counted_from = time.monotonic()
 
@@ -112,7 +129,19 @@ class Screen(QObject):
         self._root.backTapped.connect(lambda: self._turn(self._face.back))
         self._root.volumeMoved.connect(self._volume_moved)
         self._root.shutDownTapped.connect(lambda: bus.emit("shutdown.begin"))
+        self._root.soundTapped.connect(lambda: self._turn(lambda: self._face.open("sound")))
+        self._root.generalTapped.connect(lambda: self._turn(lambda: self._face.open("general")))
         self._root.wifiTapped.connect(lambda: self._turn(lambda: self._face.open("wifi")))
+        self._root.securityTapped.connect(lambda: self._turn(lambda: self._face.open("security")))
+        self._root.powerTapped.connect(lambda: self._turn(lambda: self._face.open("power")))
+        self._root.lockTapped.connect(lambda: self._turn(self._face.switch_lock))
+        self._root.unlocksTapped.connect(lambda: self._turn(self._face.choose_what_unlocks))
+        self._root.passcodeTapped.connect(lambda: self._turn(self._face.change_passcode))
+        self._root.voiceTapped.connect(lambda: self._turn(self._face.record_voice))
+        self._root.codeEntered.connect(lambda code: self._turn(lambda: self._face.enter_code(code)))
+        self._root.nextTapped.connect(lambda: self._turn(self._face.go_on))
+        self._root.sleepTapped.connect(lambda: self._turn(self._face.sleep))
+        self._root.restartTapped.connect(lambda: self._turn(self._face.restart))
         self._root.reportTapped.connect(lambda: self._turn(lambda: self._face.open("report")))
         self._root.handleTapped.connect(lambda handle: self._turn(lambda: self._face.use_handle(handle)))
         self._root.typeTapped.connect(lambda: self._turn(self._face.type_report))
@@ -226,7 +255,10 @@ class Screen(QObject):
         face is to be drawn more or less often than it is (_paced)."""
         self._face.tick()
         for event, said in self._face.asks():
-            bus.emit(event, **said)
+            if event == "setup.done":
+                state.setup_done = True         # kept: she is not set up again at her next start
+            else:
+                bus.emit(event, **said)
         shown = self._shown
         for name, value in self._told().items():
             if name not in shown or shown[name] != value:
