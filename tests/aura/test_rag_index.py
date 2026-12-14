@@ -635,6 +635,56 @@ def test_a_question_asked_for_by_meaning_and_then_by_words_is_embedded_once(data
     assert embedder.texts == ["Who are the co-founders?", "Who is the lawyer?"]
 
 
+def test_a_question_asked_alone_and_with_those_before_it_is_embedded_once_each(data, embedder):
+    """A follow-up is searched for by meaning and by words, on its own and with the questions before it:
+    the scores of the last four texts are kept."""
+    put(data, "northwind.txt", FOUNDERS)
+    Ingest(data).sync(settled_only=False)
+    search = Search(data)
+    search.find("anything", most=1, least_score=0.0)                                    # the index is read
+    embedder.texts.clear()
+    alone, together = "And what does each do?", "Who are the co-founders? And what does each do?"
+    for text in (alone, together, together, alone):
+        search.find(text, most=2, least_score=0.0)
+        search.by_words(text, most=4, within=0.8)
+    assert embedder.texts == [alone, together]
+    for text in ("one", "two", "three", "four"):
+        search.find(text, most=1, least_score=0.0)
+    search.find(alone, most=1, least_score=0.0)
+    assert embedder.texts[-1] == alone, "no more than four are kept"
+
+
+TEAM = ("The team\n\nAnn Reed is an engineer. She runs Northwind.\n\n"
+        "Ben Ortiz is a builder of bridges. " + " ".join(f"He built the bridge at mile {mile} in a year." for mile in range(1, 31))
+        + "\n\nCara Lund is a lawyer of note.\n\n"
+        "Paint\n\nThe living room walls are Slate Mist.\n")
+
+
+def test_the_search_says_how_each_paragraph_under_a_heading_begins(data, embedder):
+    """In the document's order, each once: a long paragraph is in several passages."""
+    put(data, "northwind.txt", TEAM)
+    Ingest(data).sync(settled_only=False)
+    search = Search(data)
+    assert len([text for text in indexed(data)["northwind.txt"] if "bridge at mile" in text]) > 1, "the long paragraph is cut"
+    assert search.begins("northwind.txt", "The team") == [
+        (None, 1, "Ann Reed is an engineer."), (None, 2, "Ben Ortiz is a builder of bridges."), (None, 3, "Cara Lund is a lawyer of note.")]
+    assert search.begins("northwind.txt", "Paint") == [(None, 4, "The living room walls are Slate Mist.")]
+    assert search.begins("northwind.txt", "Wallpaper") == [] and search.begins("other.txt", "The team") == []
+
+
+def test_a_paragraph_begins_with_its_whole_first_sentence_where_a_passage_has_it(data, embedder):
+    """A later piece of a long paragraph begins with the start of its first sentence, cut short: the
+    whole sentence is taken from the piece that has it, in whichever order the index has them."""
+    long = "Dan Moss, who " + ", who ".join(f"kept the books of {year}" for year in range(1990, 2002)) + ", keeps the books."
+    index = Index()
+    passages = [{"heading": "The team", "text": long[:117] + "... He is thorough.", "parts": [[0, 2, 1, 1], [121, 2, 1, 3]]},
+                {"heading": "The team", "text": long + " He joined in 1990.", "parts": [[0, 2, 1, 1]]},
+                {"heading": "The team", "text": "Eve Hale sells.", "parts": [[0, 1, 4, 1]]}]
+    index.add("northwind.pdf", passages, words_vector([passage["text"] for passage in passages]))
+    index.save(index_file(data))
+    assert Search(data).begins("northwind.pdf", "The team") == [(1, 4, "Eve Hale sells."), (2, 1, long)]
+
+
 def test_a_document_is_found_by_its_words_from_the_moment_it_is_indexed_and_not_once_it_is_deleted(data, embedder):
     search = Search(data)
     ingest = Ingest(data)

@@ -14,12 +14,19 @@ third that he was not listed as one). By the question's words that passage is
 the second.
 
 So a passage is also scored by its sentences: each against the question's
-words (BM25), and the passage by its best one. The heading it stands under
-counts as one of its sentences. What is looked up is a word in small
-letters, without the endings of a plural or a verb; a name written as one
-word is looked up by its parts too ("LedgerAI" is found for "Ledger AI"),
-and two words of the question also as one. Words that every sentence has
-("the", "who", "is") are left out.
+words (BM25), and the passage by its best one, and by the heading it stands
+under, whose score is added to that sentence's: what a sentence says of
+somebody and what the heading says they all are count together. What is
+looked up is a word in small letters, without the endings of a plural or a
+verb; a name written as one word is looked up by its parts too ("LedgerAI"
+is found for "Ledger AI"), and two words of the question also as one. Words
+that every sentence has ("the", "who", "is") are left out.
+
+A question's verb also finds the one who does it, and the other way, for
+half as much (DOER_COUNTS): "Who founded it?" and "Who co-founded it?" are
+asked of a document that says "Co-Founder" of each of them and "founded"
+only of a company one of them had before. Only the question's words are
+looked up so; the sentences are kept by the words they have.
 
 No model and nothing but the standard library and numpy. rag/search.py keeps
 one of these beside the index and makes it again when the index changes.
@@ -48,6 +55,21 @@ _WORD = re.compile(r"[A-Za-z0-9$]+")
 _PART = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+|\$")
 _ENDINGS = (("ies", "y"), ("sses", "ss"), ("ing", ""), ("ed", ""), ("es", ""), ("s", ""))
 
+# How much a word of a sentence counts when the question has it as the one who does it, or as what is
+# done ("founder" for "founded"), where a word the question has itself counts 1. 0: not looked up so.
+DOER_COUNTS = 0.5
+DOER_FROM_LETTERS = 4       # "found" and longer; "use" and "user", "own" and "owner" are not tried
+
+
+def _as_done(word: str) -> list[str]:
+    """The one who does it for what is done, and what is done for the one who does it, as the words
+    are kept here (without a verb's ending): "founder" for "found", "found" for "founder", "advisor"
+    and "adviser" for "advis", "drive" and "driv" for "driver"."""
+    for ending in ("er", "or"):
+        if word.endswith(ending) and len(word) - len(ending) >= DOER_FROM_LETTERS:
+            return [word[:-2], word[:-1]] if ending == "er" else [word[:-2]]
+    return [word + "er", word + "or", word + "r"] if len(word) >= DOER_FROM_LETTERS else []
+
 
 def _without_its_ending(word: str) -> str:
     """ "founders" and "founder", "policies" and "policy" are one word to look up by."""
@@ -75,15 +97,17 @@ class Words:
         """`passages` are the index's: {"heading", "text", ...} each."""
         self._passages = len(passages)
         self._of: list[int] = []                    # the passage each sentence is of
+        heading: list[bool] = []                    # whether the sentence is its passage's heading
         lengths: list[int] = []
         self._having: dict[str, dict[int, int]] = {}    # word -> {sentence: how often it has it}
         for number, passage in enumerate(passages):
-            for said in self._sentences(passage):
+            for place, said in enumerate(self._sentences(passage)):
                 found = words_of(said)
                 if not found:
                     continue
                 sentence = len(self._of)
                 self._of.append(number)
+                heading.append(place == 0 and bool(passage.get("heading")))
                 lengths.append(len(found))
                 for word in found:
                     having = self._having.setdefault(word, {})
@@ -91,6 +115,7 @@ class Words:
         self._lengths = np.asarray(lengths, dtype=np.float32)
         self._mean = float(self._lengths.mean()) if lengths else 1.0
         self._owner = np.asarray(self._of, dtype=np.int64)
+        self._heading = np.asarray(heading, dtype=bool)
 
     @staticmethod
     def _sentences(passage: dict) -> list[str]:
@@ -102,8 +127,8 @@ class Words:
         return found
 
     def scores(self, question: str) -> np.ndarray:
-        """For each passage, the score of its best sentence for the words of `question`; 0 for a passage
-        that has none of them."""
+        """For each passage, the score of its best sentence for the words of `question`, and of its
+        heading added to it; 0 for a passage that has none of them."""
         best = np.zeros(self._passages, dtype=np.float32)
         asked = words_of(question)
         # a name said as two words ("Ledger AI") is looked up as one as well
@@ -111,13 +136,20 @@ class Words:
         if not asked or not len(self._of):
             return best
         scores = np.zeros(len(self._of), dtype=np.float32)
-        for word in set(asked):
+        counts = {word: 1.0 for word in asked}
+        if DOER_COUNTS:
+            for word in asked:
+                for other in _as_done(word):
+                    counts.setdefault(other, DOER_COUNTS)       # a word the question has itself counts whole
+        for word, for_this_much in counts.items():
             having = self._having.get(word)
             if not having:
                 continue
-            rare = math.log(1 + (len(self._of) - len(having) + 0.5) / (len(having) + 0.5))
+            rare = for_this_much * math.log(1 + (len(self._of) - len(having) + 0.5) / (len(having) + 0.5))
             for sentence, count in having.items():
                 scores[sentence] += rare * count * (K1 + 1) / (
                     count + K1 * (1 - B + B * self._lengths[sentence] / self._mean))
-        np.maximum.at(best, self._owner, scores)
-        return best
+        above = np.zeros(self._passages, dtype=np.float32)
+        np.maximum.at(best, self._owner[~self._heading], scores[~self._heading])
+        np.maximum.at(above, self._owner[self._heading], scores[self._heading])
+        return best + above

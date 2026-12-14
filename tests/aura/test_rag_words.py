@@ -9,9 +9,12 @@ Run:  .venv/bin/python -m pytest tests/aura/test_rag_words.py -q
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
+from rag import words as words_module       # noqa: E402
 from rag.words import Words, words_of      # noqa: E402
 
 
@@ -66,6 +69,54 @@ def test_the_heading_a_passage_stands_under_counts_as_one_of_its_sentences():
     listed = passage("Financial modelling\nRisk forecasting\nMarket intelligence", "Management Applications")
     scores = Words([listed, passage("The system is used by many.", "Overview")]).scores("What are the management applications?")
     assert scores[0] > 0 and scores[1] == 0
+
+
+def test_what_the_heading_has_of_the_question_is_added_to_the_best_sentence(monkeypatch):
+    """What a sentence says of somebody and what the heading says they all are count together: of two
+    passages with the same sentence, the one under the heading that has the question's words is first,
+    and it scores more than its sentence or its heading alone."""
+    sentence = "She keeps the books of Northwind."
+    under, elsewhere, heading_alone = (passage(sentence, "The founders"), passage(sentence, "Offices"),
+                                       passage("The weather was fine.", "The founders"))
+    scores = Words([under, elsewhere, heading_alone]).scores("Which founders keep the books?")
+    assert scores[0] > scores[1] > 0 and scores[0] > scores[2] > 0
+    assert scores[0] == pytest.approx(scores[1] + scores[2])
+
+
+FOUNDED = [
+    passage("Ann Reed is a leader in finance. As Co-Founder and Chief Financial Officer of Northwind, she sets its budget."),
+    passage("Dan Moss keeps the books. Before that he founded Southgate, which he sold in 2019."),
+    passage("The token is the backbone of the system."),
+]
+
+
+@pytest.mark.parametrize("question", ["Who founded Northwind?", "Who co-founded Northwind?"])
+def test_a_questions_verb_also_finds_the_one_who_does_it(question, monkeypatch):
+    """Seen on the Orin NX on 14 December: "Who co-founded Ledger AI?" named three of the four. The paper
+    says "Co-Founder" of each and "founded" of a company one of them had before, and to the words those
+    were two words: the passage about the earlier company was the best one."""
+    scores = Words(FOUNDED).scores(question)
+    assert scores.argmax() == 0, "the co-founder of the company asked about, over whoever founded another"
+    assert scores[1] > 0 and scores[2] == 0
+    monkeypatch.setattr(words_module, "DOER_COUNTS", 0.0)
+    assert Words(FOUNDED).scores("Who founded it?").argmax() == 1, "as it was: the word itself alone"
+
+
+def test_the_one_who_does_it_also_finds_what_is_done_and_the_word_itself_counts_for_more():
+    passages = [passage("Ben Ortiz advises Northwind on its works."), passage("Cara Lund is an advisor to Northwind."),
+                passage("The boiler is in the cellar.")]
+    scores = Words(passages).scores("Who is an advisor?")
+    assert scores[1] > scores[0] > 0 and scores[2] == 0
+    scores = Words(passages).scores("Who advises?")
+    assert scores[0] > scores[1] > 0, "half as much for the other form (DOER_COUNTS)"
+    assert words_module.DOER_COUNTS == 0.5
+
+
+def test_a_short_word_is_not_taken_for_what_somebody_does():
+    """ "use" and "user", "own" and "owner", "pay" and "paper" """
+    passages = [passage("The user types a name."), passage("The owner has a key."), passage("The paper is long.")]
+    assert Words(passages).scores("What do I use it for?").tolist() == [0, 0, 0]
+    assert Words(passages).scores("Do I own it or pay for it?").tolist() == [0, 0, 0]
 
 
 def test_the_first_sentence_of_a_paragraph_at_the_head_of_its_later_piece_is_not_counted_twice():

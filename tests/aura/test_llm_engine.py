@@ -81,6 +81,8 @@ class Search:
         self.found, self.queries = found, []
         # what it finds by a question's words (`by_words`), and what was asked for that way
         self.has_the_words, self.asked_by_words = [], []
+        # how the paragraphs under a heading begin (`begins`): (file, heading) -> [(page, paragraph, first sentence)]
+        self.paragraphs = {}
 
     def find(self, question, most, least_score):
         self.queries.append((question, most, least_score))
@@ -90,6 +92,9 @@ class Search:
     def by_words(self, question, most, within):
         self.asked_by_words.append((question, most, within))
         return list(self.has_the_words)[:most]
+
+    def begins(self, file, heading):
+        return list(self.paragraphs.get((file, heading), ()))
 
 
 @pytest.fixture
@@ -348,7 +353,8 @@ def rule(engine_module, monkeypatch):
     """The rule with the values it was measured with."""
     for name, value in (("PASSAGES", 6), ("PASSAGES_ALWAYS", 2), ("PASSAGE_SCORE_SPAN", 0.1),
                         ("PASSAGE_MIN_SCORE", 0.5), ("PASSAGES_FOR_FOLLOW_UP", 2), ("FOLLOW_UP_WITHIN", 0.05),
-                        ("PASSAGES_BY_WORDS", 4), ("BY_WORDS_WITHIN", 0.8), ("BY_WORDS_SCORE_SPAN", 0.15)):
+                        ("PASSAGES_BY_WORDS", 4), ("BY_WORDS_WITHIN", 0.8), ("BY_WORDS_SCORE_SPAN", 0.15),
+                        ("FOLLOW_UP_LEADS", 0.1), ("ONLY_WHAT_GOES_ON_GETS_THE_CONVERSATIONS", True), ("BEGINNINGS_FROM", 3), ("BEGINNINGS_OF", 12), ("BEGINNING_CHARS", 80)):
         monkeypatch.setattr(engine_module, name, value)
     return engine_module
 
@@ -439,8 +445,193 @@ def test_a_question_about_something_new_gets_nothing_from_the_conversation(rule,
 
 
 def test_a_follow_up_that_finds_nothing_on_its_own_gets_what_the_conversation_finds(rule):
+    """All of it, as a question gets its own: it points back, and there is nothing else to give it."""
     engine = engine_with(rule, Model(), {"And his?": [], "Who is the plumber? Is he any good? And his?": numbered(7, 8, 9)})
-    assert files(engine.find("And his?", EARLIER)) == ["7.txt", "8.txt"]
+    assert files(engine.find("And his?", EARLIER)) == ["7.txt", "8.txt", "9.txt"]
+
+
+@pytest.mark.parametrize("said", ["Thanks.", "What color is the sky?", "Who wrote Pride and Prejudice?"])
+def test_what_is_about_something_else_and_finds_nothing_gets_nothing_of_the_conversation(rule, monkeypatch, said):
+    """Seen on the Orin NX on 14 December: "What color is the sky?", asked after a question about a paper,
+    was given two passages of the paper and answered "The sky is blue during the day. This is a general
+    fact, not found in your documents." It goes on with nothing that was said: now it is given the note
+    that nothing was found, as at the start of a conversation. (Until then: the conversation's two.)"""
+    with_the_others = " ".join([*EARLIER, said])
+    engine = engine_with(rule, Model(), {said: [], with_the_others: numbered(7, 8, 9)})
+    assert files(engine.find(said, EARLIER)) == []
+    monkeypatch.setattr(rule, "ONLY_WHAT_GOES_ON_GETS_THE_CONVERSATIONS", False)
+    assert files(engine.find(said, EARLIER)) == ["7.txt", "8.txt"]
+
+
+@pytest.mark.parametrize("said", ["And the driving licence?", "What about Elena?", "Who else?", "Why?", "How much?",
+                                  "Is that all?", "Or the other one?"])
+def test_what_goes_on_with_what_was_said_and_finds_nothing_gets_what_the_conversation_finds(rule, said):
+    """A beginning or a word that only means something after what was said, or a question word alone."""
+    with_the_others = " ".join([*EARLIER, said])
+    engine = engine_with(rule, Model(), {said: [], with_the_others: numbered(7, 8, 9)})
+    assert files(engine.find(said, EARLIER)) == ["7.txt", "8.txt", "9.txt"]
+
+
+def about_the_documents(rule, score=0.71):
+    from rag import about
+    return passage("I have 1 document on this device.", file=about.LIST_FILE, score=score, heading=about.LIST_HEADING)
+
+
+def test_a_question_about_the_documents_as_a_whole_gets_nothing_of_the_conversation(rule, monkeypatch):
+    """Seen on the Orin NX on 14 December: "What exactly is in my documents?", asked after a question about
+    one man in a paper, found the list of the documents first and was given the conversation's two as
+    well (0.77 and 0.76 with the question before it, over its own 0.71): she spoke for seventeen seconds,
+    of him among the rest."""
+    said, with_the_others = "What exactly is in my documents?", "Who is the plumber? Is he any good? What exactly is in my documents?"
+    engine = engine_with(rule, Model(), {said: [about_the_documents(rule), passage("Passage 2.", file="2.txt", score=0.60)],
+                                         with_the_others: [passage(f"Passage {number}.", file=f"{number}.txt", score=0.77)
+                                                           for number in (7, 8, 9)]})
+    assert files(engine.find(said, EARLIER)) == ["my documents", "2.txt"]
+    monkeypatch.setattr(rule, "ONLY_WHAT_GOES_ON_GETS_THE_CONVERSATIONS", False)
+    assert files(engine.find(said, EARLIER)) == ["my documents", "2.txt", "7.txt", "8.txt"]
+
+
+def test_a_question_about_the_documents_that_goes_on_with_what_was_said_keeps_the_conversations(rule):
+    said, with_the_others = "And what else is in them?", "Who is the plumber? Is he any good? And what else is in them?"
+    engine = engine_with(rule, Model(), {said: [about_the_documents(rule), passage("Passage 2.", file="2.txt", score=0.60)],
+                                         with_the_others: [passage(f"Passage {number}.", file=f"{number}.txt", score=0.77)
+                                                           for number in (7, 8, 9)]})
+    assert files(engine.find(said, EARLIER)) == ["my documents", "2.txt", "7.txt", "8.txt"]
+
+
+FOUNDERS = ["Who are the co-founders of Northwind?"]
+EACH = "And what does each of them do there?"
+WITH_THE_FOUNDERS = "Who are the co-founders of Northwind? And what does each of them do there?"
+
+
+def about_the_founders(score):
+    return [passage(f"Passage {number}.", file=f"{number}.txt", score=score - place * 0.01)
+            for place, number in enumerate((7, 8, 9, 10))]
+
+
+def test_a_follow_up_that_says_little_by_itself_is_searched_for_as_the_conversation(rule, capsys):
+    """Seen on 14 December with a paper of 29 pages: after "Who are the co-founders?", "And what does each
+    of them do there?" scored 0.62 on its own, for passages about nothing in particular, and 0.78 with the
+    question before it. It got its own six and two of the conversation's, which had two of the four
+    co-founders, and the answer was about three. Now it gets the conversation's, is looked up by the
+    words of both questions, and its own best two come after."""
+    engine = engine_with(rule, Model(), {EACH: scored(0.62, 0.61, 0.60), WITH_THE_FOUNDERS: about_the_founders(0.78)})
+    engine._search.has_the_words = [passage("Passage 11.", file="11.txt", score=0.70), passage("Passage 8.", file="8.txt", score=0.77)]
+    assert files(engine.find(EACH, FOUNDERS)) == ["7.txt", "8.txt", "9.txt", "10.txt", "11.txt", "1.txt", "2.txt"]
+    assert engine._search.asked_by_words == [(WITH_THE_FOUNDERS, 8, 0.8)], "by the words of the conversation"
+    assert ("10.txt 0.75, 11.txt 0.70 by its words, 1.txt 0.62, 2.txt 0.61; searched for as the conversation, "
+            "which it says little without\n") in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("question, alone, with_the_others, first", [
+    # it points back, and the conversation's search is a tenth better or more
+    (EACH, 0.62, 0.72, "7.txt"),
+    # not a tenth better: a follow-up that is found on its own keeps its own first, as before
+    (EACH, 0.62, 0.71, "1.txt"),
+    ("What is his number?", 0.83, 0.85, "1.txt"),
+    # it points back at nothing: something new, small talk, general knowledge
+    ("What is the capital of France?", 0.52, 0.78, "1.txt"),
+    ("Thanks.", 0.51, 0.78, "1.txt"),
+    ("Hello there.", 0.51, 0.78, "1.txt"),
+])
+def test_only_a_question_that_points_back_and_scores_a_tenth_better_with_the_others_is_searched_for_so(
+        rule, question, alone, with_the_others, first):
+    """Without the words that point back, 8 of 190 household questions asked in a row were searched for as
+    the conversation ("Hello.", "Thanks.", the capital of France: whatever scores low on its own after a
+    question that scored high) and got five or six passages about what was asked before; with them, none."""
+    engine = engine_with(rule, Model(), {question: scored(alone, alone - 0.01),
+                                         " ".join([*FOUNDERS, question]): about_the_founders(with_the_others)})
+    assert files(engine.find(question, FOUNDERS))[0] == first
+
+
+def test_searching_as_the_conversation_can_be_switched_off(rule, monkeypatch):
+    monkeypatch.setattr(rule, "FOLLOW_UP_LEADS", None)
+    engine = engine_with(rule, Model(), {EACH: scored(0.62, 0.61, 0.60), WITH_THE_FOUNDERS: about_the_founders(0.78)})
+    assert files(engine.find(EACH, FOUNDERS)) == ["1.txt", "2.txt", "3.txt", "7.txt", "8.txt"]
+    assert engine._search.asked_by_words == [(EACH, 7, 0.8)]
+
+
+TEAM = "northwind.pdf", "The team"
+ANN = "Ann Reed is an engineer. As Co-Founder and Chief Executive of Northwind she runs it."
+BEN = "Ben Ortiz is a builder of bridges. He leads the works."
+# Cara Lund's paragraph is long, and was cut in two: the second piece begins as the paragraph does, cut short
+CARA = "Cara Lund is a lawyer of note. She advises Northwind as its counsel."
+CARA_GOES_ON = "Cara Lund is a lawyer ... She was called to the bar in 2009."
+BEGINS = [(1, 1, "Ann Reed is an engineer."), (1, 2, "Ben Ortiz is a builder of bridges."), (2, 1, "Cara Lund is a lawyer of note."),
+          (2, 2, "Dan Moss, who joined in the spring of the year after the company had moved to the harbour, keeps the books."),
+          (2, 3, "Eve Hale sells.")]
+
+
+def of_the_team(text, page, paragraph, score=0.7, sentences=2, **more):
+    """A passage of the team's section: `sentences` sentences of one paragraph, from its first."""
+    from rag.search import Found
+    parts, at = [], 0
+    for sentence in range(1, sentences + 1):
+        parts.append((at, page, paragraph, sentence))
+        at = text.index(". ", at) + 2 if sentence < sentences else at
+    return Found(**{"file": TEAM[0], "heading": TEAM[1], "text": text, "score": score, "parts": tuple(parts), **more})
+
+
+def the_team(module, found):
+    engine = engine_with(module, Model(), found)
+    engine._search.paragraphs[TEAM] = BEGINS
+    return engine
+
+
+def test_a_question_that_asks_for_all_is_told_how_the_other_paragraphs_begin(rule, capsys):
+    """Seen on 14 December: "Name everyone on the team." was given six passages of a section of eight
+    people, each in a paragraph of his own. They had five of them, and three were named. With the first
+    sentence of each paragraph that was not among them, all eight."""
+    found = [of_the_team(ANN, 1, 1, 0.74), of_the_team(BEN, 1, 2, 0.73), of_the_team(CARA_GOES_ON, 2, 1, 0.72)]
+    engine = the_team(rule, found)
+    given = engine.find("Name everyone on the team.", [])
+    assert given[:3] == found
+    [begun] = given[3:]
+    assert (begun.file, begun.heading, begun.score) == (*TEAM, 0.74)
+    dan = "Dan Moss, who joined in the spring of the year after the company had moved to ..."
+    assert begun.text == dan + "\nEve Hale sells.", \
+        "not Cara Lund's, of which a later piece was found, which begins as the paragraph does; a long sentence is cut"
+    assert begun.parts == ((0, 2, 2, 1), (len(dan) + 1, 2, 3, 1))
+    assert "northwind.pdf (page 2, paragraphs 2 to 3) 0.74 as its other paragraphs begin\n" in capsys.readouterr().out
+    assert rule._as_passages(given) == (
+        "[Found in my documents for this:]\n\nFrom northwind.pdf, The team:\n" + ANN + "\n" + BEN + "\n" + CARA_GOES_ON + "\n"
+        + dan + "\nEve Hale sells."), "each where it stands in the document"
+
+
+@pytest.mark.parametrize("question, told", [
+    ("Name everyone on the team.", True), ("List the people on the team.", True), ("Who are all the people there?", True),
+    ("What does each of them do?", True), ("Give me the whole team.", True),
+    # given with every question, they made "Who are the co-founders?" name a fifth: one of the others in the section
+    ("Who are the co-founders of Northwind?", False), ("Who founded Northwind?", False), ("Is Ben Ortiz a co-founder?", False),
+])
+def test_only_a_question_that_asks_for_all_of_something_is_told_how_the_others_begin(rule, question, told):
+    engine = the_team(rule, [of_the_team(ANN, 1, 1), of_the_team(BEN, 1, 2), of_the_team(CARA, 2, 1)])
+    assert (len(engine.find(question, [])) == 4) is told
+
+
+def test_nothing_is_told_of_a_heading_that_few_passages_were_found_under(rule):
+    """Two passages of a section do not say that the question is about the section."""
+    engine = the_team(rule, [of_the_team(ANN, 1, 1), of_the_team(BEN, 1, 2), passage("The walls are Slate Mist.", file="paint.txt")])
+    assert len(engine.find("Name everyone on the team.", [])) == 3
+
+
+def test_nothing_is_told_of_a_heading_with_many_paragraphs(rule, monkeypatch):
+    """A line for each of them is then more than the question is worth: the model reads every one before it answers."""
+    monkeypatch.setattr(rule, "BEGINNINGS_OF", 4)
+    engine = the_team(rule, [of_the_team(ANN, 1, 1), of_the_team(BEN, 1, 2), of_the_team(CARA, 2, 1)])
+    assert len(engine.find("Name everyone on the team.", [])) == 3
+
+
+def test_nothing_is_told_when_every_paragraph_was_found(rule):
+    engine = the_team(rule, [of_the_team(ANN, 1, 1), of_the_team(BEN, 1, 2), of_the_team(CARA, 2, 1)])
+    engine._search.paragraphs[TEAM] = BEGINS[:3]
+    assert len(engine.find("Name everyone on the team.", [])) == 3
+
+
+def test_how_the_other_paragraphs_begin_can_be_switched_off(rule, monkeypatch):
+    monkeypatch.setattr(rule, "BEGINNINGS_FROM", 0)
+    engine = the_team(rule, [of_the_team(ANN, 1, 1), of_the_team(BEN, 1, 2), of_the_team(CARA, 2, 1)])
+    assert len(engine.find("Name everyone on the team.", [])) == 3
 
 
 def test_the_first_question_of_a_conversation_is_searched_for_once(rule):
@@ -468,7 +659,8 @@ def test_passages_that_have_the_questions_words_are_given_after_those_found_by_m
                                     passage("Passage 8.", file="8.txt", score=0.75)]
     assert files(engine.find("Who are the co-founders?", [])) == ["1.txt", "2.txt", "3.txt", "9.txt", "8.txt"], \
         "after the others, and none twice"
-    assert engine._search.asked_by_words == [("Who are the co-founders?", 4, 0.8)]
+    assert engine._search.asked_by_words == [("Who are the co-founders?", 7, 0.8)], \
+        "four more than it has: the best four that it does not have are among them"
     assert ("[llm_engine] Passages: 1.txt 0.78, 2.txt 0.77, 3.txt 0.76, 9.txt 0.70 by its words, 8.txt 0.75 by its words"
             in capsys.readouterr().out)
 
@@ -480,8 +672,20 @@ def test_the_passages_of_the_conversation_come_after_those_found_by_words(rule, 
     engine._search.has_the_words = [passage("Passage 5.", file="5.txt", score=0.75), passage("Passage 7.", file="7.txt", score=0.7)]
     assert files(engine.find("What is his number?", ["Who is the plumber?", "Is he any good?"])) == \
         ["1.txt", "2.txt", "5.txt", "7.txt", "8.txt", "9.txt"]
-    assert engine._search.asked_by_words == [("What is his number?", 4, 0.8)], "by the question's own words alone"
+    assert engine._search.asked_by_words == [("What is his number?", 6, 0.8)], "by the question's own words alone"
     assert "2.txt 0.62, 5.txt 0.75 by its words, 7.txt 0.70 by its words, 8.txt 0.85, 9.txt 0.85" in capsys.readouterr().out
+
+
+def test_the_four_by_its_words_are_the_best_four_that_it_was_not_given_already(rule):
+    """Seen on the Orin NX on 14 December: "Who co-founded Ledger AI?" named three of the four. The best
+    four by the question's words were the passages that call each one a co-founder, three of them among
+    the six it had by meaning, so one place of the four was used and the fourth man's passage, the fifth
+    by its words, was not given. Now a place is taken only by a passage that is new."""
+    engine = engine_with(rule, Model(), scored(0.78, 0.77, 0.76, 0.75))
+    engine._search.has_the_words = [passage(f"Passage {number}.", file=f"{number}.txt", score=0.7)
+                                    for number in (1, 2, 3, 9, 8, 4, 7, 6, 5)]
+    assert files(engine.find("Who co-founded Northwind?", [])) == ["1.txt", "2.txt", "3.txt", "4.txt", "9.txt", "8.txt", "7.txt", "6.txt"]
+    assert engine._search.asked_by_words == [("Who co-founded Northwind?", 8, 0.8)]
 
 
 def test_a_passage_that_has_the_words_and_is_far_from_the_question_in_meaning_is_not_given(rule, capsys):

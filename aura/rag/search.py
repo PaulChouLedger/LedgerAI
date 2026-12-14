@@ -4,6 +4,7 @@ rag.search -- Finds the passages of the user's documents that a question is abou
     search = Search(DATA_DIR)                       # loads the embedding model
     search.find("Who is the plumber?", 3, 0.5)      # the best three passages, best first
     search.by_words("Who is the plumber?", 4, 0.8)  # those with the question's words in one sentence
+    search.begins("notes.txt", "Tradespeople")      # how each paragraph under that heading begins
 
 The index is the ingest's (rag/ingest.py, another process). It is read
 again whenever its file has changed, so a document is found from the moment
@@ -49,7 +50,8 @@ class Search:
         self._passages: list = []
         self._vectors = np.zeros((0, 0), np.float32)
         self._words = Words([])
-        self._scored: Optional[tuple] = None        # the last question, and the embedding model's scores for it
+        self._under: dict = {}                      # (file, heading) -> the index's passages that stand under it
+        self._scored: dict = {}                     # the last questions, and the embedding model's scores for each
 
     def _current(self) -> list:
         """The passages there are to find, with the index as it is on disk now."""
@@ -62,7 +64,10 @@ class Search:
             index = Index.load(self._file)
             self._read_as = now
             self._words = Words(index.passages)
-            self._scored = None
+            self._scored = {}
+            self._under = {}
+            for passage in index.passages:
+                self._under.setdefault((passage["file"], passage["heading"]), []).append(passage)
             more = about.passages(index.passages)
             self._passages = index.passages + more
             self._vectors = np.vstack([index.vectors, self._embed(
@@ -98,12 +103,33 @@ class Search:
         return [self._found(number, scores) for number in np.lexsort((-scores[:len(by_words)], -by_words))[:most]
                 if by_words[number] > 0 and by_words[number] >= within * best]
 
+    def begins(self, file: str, heading: str) -> list[tuple]:
+        """How each paragraph under `heading` of `file` begins: (page, paragraph, its first sentence),
+        in the document's order; nothing for a heading the index does not have. A later piece of a
+        long paragraph has only the start of that sentence, ending in "...": the whole of it is taken
+        where another passage has it. The engine tells a question that asks for all of something how
+        the paragraphs begin of which it was given nothing (`_as_the_others_begin` in llm/engine.py)."""
+        self._current()
+        first: dict = {}
+        for passage in self._under.get((file, heading), ()):
+            found = Found(score=0.0, **{**passage, "parts": tuple(map(tuple, passage.get("parts", ())))})
+            for sentence in where.sentences(found):
+                if sentence.sentence == 1:
+                    place = (sentence.page, sentence.paragraph)
+                    if len(sentence.text.removesuffix("...")) > len(first.get(place, "").removesuffix("...")):
+                        first[place] = sentence.text
+        return [(page, paragraph, text) for (page, paragraph), text
+                in sorted(first.items(), key=lambda one: (one[0][0] or 0, one[0][1]))]
+
     def _scores(self, question: str) -> np.ndarray:
-        """How close each passage is to `question` for the embedding model. The last question's are
-        kept: it is asked for by meaning and then by words, and the model is run once."""
-        if self._scored is None or self._scored[0] != question:
-            self._scored = (question, self._vectors @ self._embed([question])[0])
-        return self._scored[1]
+        """How close each passage is to `question` for the embedding model. The last few are kept: a
+        question is asked for by meaning and then by words, alone and with those before it, and the
+        model is run once for each."""
+        if question not in self._scored:
+            while len(self._scored) >= 4:
+                del self._scored[next(iter(self._scored))]
+            self._scored[question] = self._vectors @ self._embed([question])[0]
+        return self._scored[question]
 
     def _found(self, number: int, scores: np.ndarray) -> Found:
         passage = self._passages[number]

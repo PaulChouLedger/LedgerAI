@@ -19,7 +19,7 @@ from typing import Iterator, Optional
 from core.config import DATA_DIR, MODELS_DIR
 from core.gpu import gpu_lock
 from core.state import state
-from rag import where
+from rag import about, where
 from rag.search import Found, Search
 
 # The model a board gets unless another is chosen: Qwen3-4B-Instruct-2507
@@ -70,9 +70,11 @@ PASSAGE_MIN_SCORE = 0.5
 PASSAGES_FOR_FOLLOW_UP = 2
 FOLLOW_UP_WITHIN = 0.05
 # The search also finds passages by the question's own words (rag/words.py): those with a sentence that
-# has them, the best PASSAGES_BY_WORDS at the most, and of them only those that score BY_WORDS_WITHIN of
-# the best one or more. They are given after the ones found by meaning, when they are not among them
-# already, and only when something was found by meaning. In one long document the embedding model scores
+# has them, and of them only those that score BY_WORDS_WITHIN of the best one or more. The best
+# PASSAGES_BY_WORDS of those that were not found by meaning already are given after the ones that were,
+# and only when something was found by meaning. (Until 14 December, later, it was the best four whether
+# given already or not: for "Who co-founded Ledger AI?" three of the four places went to passages the
+# question had, and she named three of the four on the Orin NX.) In one long document the embedding model scores
 # many passages alike and the six it puts first need not have the sentence with the answer: "Who are the
 # co-founders of Ledger AI?" was given six passages about the founders and neither of the two that call
 # the third and the fourth one (14 December, on the Orin NX; CLAUDE.md, "Found by its words"). 0: none.
@@ -82,6 +84,45 @@ FOLLOW_UP_WITHIN = 0.05
 PASSAGES_BY_WORDS = 4
 BY_WORDS_WITHIN = 0.8
 BY_WORDS_SCORE_SPAN = 0.15
+# A follow-up that says little by itself ("And what does each of them do there?", "What did he do before
+# that?") is searched for as the conversation. When it points back at what was said (POINTS_BACK) and the
+# search with the earlier questions scores FOLLOW_UP_LEADS or more over its own, the passages of that
+# search are the ones it gets, it is looked up by the words of all of them, and the best
+# PASSAGES_FOR_FOLLOW_UP of its own search come after: the other way round. Until 14 December such a
+# question got its own six, which are about nothing in particular, and two of the conversation's: after
+# "Who are the co-founders?" the model was given two of the four for "what does each of them do" and
+# answered for three. Without POINTS_BACK, "Hello.", "Thanks." and general knowledge asked after a question
+# about the documents were searched for so as well, 8 of 190 household questions asked in a row, and got
+# five or six passages about what was asked before; with it, none of the 190 is (CLAUDE.md, "A follow-up
+# that says little by itself"). None: never.
+FOLLOW_UP_LEADS = 0.1
+# What makes a question one that goes on with what was said: a word that points back at it, a beginning
+# or a word that only means something after it ("And the driving licence?", "What about Elena?", "Who
+# else?"), or a question word alone ("Why?").
+POINTS_BACK = re.compile(
+    r"\b(he|him|his|she|her|hers|it|its|they|them|their|theirs|that|this|these|those)\b"
+    r"|^\W*(and|or|but|so|also|what about|how about)\b|\b(else|other|others|another|same|instead)\b"
+    r"|^\W*(why|when|where|who|which|what|how (much|many|long|often|far|old))\W*$", re.IGNORECASE)
+# A question that does not go on so gets nothing of the conversation's when it finds nothing of its own,
+# or when what it finds first is what the search wrote about the documents as a whole (rag/about.py):
+# it is about something else. On the Orin NX on 14 December "What color is the sky?", asked after a
+# question about a paper, was given two passages of the paper ("... This is a general fact, not found
+# in your documents."), and "What exactly is in my documents?" the two as well, and she spoke for
+# seventeen seconds, of the man asked about before among the rest. False: they get the conversation's
+# two, as until then.
+ONLY_WHAT_GOES_ON_GETS_THE_CONVERSATIONS = True
+# A question that asks for all of something ("Name everyone on the team.") is also told how the other
+# paragraphs begin under a heading of which BEGINNINGS_FROM passages or more were found: the first
+# sentence of each paragraph that none of the passages has, BEGINNING_CHARS of it at the most, when the
+# heading has BEGINNINGS_OF paragraphs or fewer. Six passages of a section of eight people, each in a
+# paragraph of his own, had five of them, and three were named; with the other paragraphs' beginnings,
+# all eight. Only when the question asks for all (ASKS_FOR_ALL): given with every question that found
+# three passages under one heading, they made "Who are the co-founders?" name a fifth, one of the
+# others in the section. BEGINNINGS_FROM 0: never.
+ASKS_FOR_ALL = re.compile(r"\b(every(one|body|thing)?|all|each|list|whole|entire)\b", re.IGNORECASE)
+BEGINNINGS_FROM = 3
+BEGINNINGS_OF = 12
+BEGINNING_CHARS = 80
 
 # The first part of every prompt, word for word the same each time, so the
 # model reads it once: llama.cpp keeps what it has read of a prompt and
@@ -398,30 +439,94 @@ class LLMEngine:
         conversations the search with the earlier questions scored higher
         every time, by 0.12 in the middle and by 0.005 at the least, so it
         is left out only when it scores more than FOLLOW_UP_WITHIN lower.
+
+        A follow-up that says little by itself is searched for as the
+        conversation (FOLLOW_UP_LEADS), one that asks for all of something
+        is told how the other paragraphs of what was found begin
+        (ASKS_FOR_ALL), and a question about something else, which finds
+        nothing of its own or asks about the documents as a whole, gets
+        nothing of the conversation's (POINTS_BACK); the top of this file
+        says when, and why.
         """
-        found = self._search.find(question, PASSAGES, PASSAGE_MIN_SCORE)
-        found = [passage for place, passage in enumerate(found)
-                 if place < PASSAGES_ALWAYS or passage.score >= found[0].score - PASSAGE_SCORE_SPAN]
-        by_meaning = len(found)
+        alone = self._nearest(question)
+        with_them = " ".join([*earlier, question])
+        together = self._nearest(with_them) if earlier else []
+        # the conversation's passages first, for a question that points back and says little by itself
+        goes_on = bool(POINTS_BACK.search(question))
+        leads = (bool(together) and FOLLOW_UP_LEADS is not None and goes_on
+                 and (not alone or together[0].score >= alone[0].score + FOLLOW_UP_LEADS))
+        if leads:
+            found, asked, after = list(together), with_them, alone
+        else:
+            found, asked = list(alone), question
+            after = together if together and (not alone or together[0].score >= alone[0].score - FOLLOW_UP_WITHIN) else []
+            # about something else: nothing of its own, or the documents as a whole, and it does not go on
+            if ONLY_WHAT_GOES_ON_GETS_THE_CONVERSATIONS and not goes_on and (
+                    not alone or alone[0].heading in (about.LIST_HEADING, about.ABOUT_HEADING)):
+                after = []
+        marks = [""] * len(found)
         if found and PASSAGES_BY_WORDS:
+            # the best by the words that it does not have yet: as many more are asked for as it has
             have = {(passage.file, passage.text) for passage in found}
-            found += [passage for passage in self._search.by_words(question, PASSAGES_BY_WORDS, BY_WORDS_WITHIN)
-                      if (passage.file, passage.text) not in have
-                      and passage.score >= found[0].score - BY_WORDS_SCORE_SPAN]
-        by_words = len(found) - by_meaning
-        if earlier:
-            together = self._search.find(" ".join([*earlier, question]), PASSAGES, PASSAGE_MIN_SCORE)
-            if together and (not found or together[0].score >= found[0].score - FOLLOW_UP_WITHIN):
-                have = {(passage.file, passage.text) for passage in found}
-                found += [passage for passage in together
-                          if (passage.file, passage.text) not in have][:PASSAGES_FOR_FOLLOW_UP]
+            by_words = [passage for passage in self._search.by_words(asked, PASSAGES_BY_WORDS + len(found), BY_WORDS_WITHIN)
+                        if (passage.file, passage.text) not in have
+                        and passage.score >= found[0].score - BY_WORDS_SCORE_SPAN][:PASSAGES_BY_WORDS]
+            found += by_words
+            marks += [" by its words"] * len(by_words)
+        have = {(passage.file, passage.text) for passage in found}
+        after = [passage for passage in after if (passage.file, passage.text) not in have][:PASSAGES_FOR_FOLLOW_UP]
+        found += after
+        marks += [""] * len(after)
+        begun = self._as_the_others_begin(question, found)
+        found += begun
+        marks += [" as its other paragraphs begin"] * len(begun)
         # with where each stands in its document, when the index says: "policy.pdf (page 3, paragraphs 2 to 4) 0.86"
         # ... and of those found by the question's words, that they were: "... 0.70 by its words"
         print("[llm_engine] Passages: " + (", ".join(
-            f"{passage.file} {f'({where.span(passage)}) ' if passage.parts else ''}{passage.score:.2f}"
-            f"{' by its words' if by_meaning <= place < by_meaning + by_words else ''}"
-            for place, passage in enumerate(found)) or "none"))
+            f"{passage.file} {f'({where.span(passage)}) ' if passage.parts else ''}{passage.score:.2f}{mark}"
+            for passage, mark in zip(found, marks)) or "none")
+            + ("; searched for as the conversation, which it says little without" if leads else ""))
         return found
+
+    def _nearest(self, text: str) -> list[Found]:
+        """The passages closest to `text`: the best PASSAGES_ALWAYS, and those within
+        PASSAGE_SCORE_SPAN of the best one, PASSAGES at the most and none under PASSAGE_MIN_SCORE."""
+        found = self._search.find(text, PASSAGES, PASSAGE_MIN_SCORE)
+        return [passage for place, passage in enumerate(found)
+                if place < PASSAGES_ALWAYS or passage.score >= found[0].score - PASSAGE_SCORE_SPAN]
+
+    def _as_the_others_begin(self, question: str, found: list[Found]) -> list[Found]:
+        """For a question that asks for all of something: how the paragraphs begin of which nothing
+        was found, under each heading that BEGINNINGS_FROM or more of `found` stand under. One more
+        passage for each such heading, a line for each paragraph, which says where it stands as the
+        others do, so that it is written among them in the document's order (`_as_passages`)."""
+        if not BEGINNINGS_FROM or not ASKS_FOR_ALL.search(question):
+            return []
+        under: dict = {}
+        for passage in found:
+            if passage.parts:
+                under.setdefault((passage.file, passage.heading), []).append(passage)
+        begun = []
+        for (file, heading), passages in under.items():
+            if len(passages) < BEGINNINGS_FROM:
+                continue
+            begins = self._search.begins(file, heading)
+            if len(begins) > BEGINNINGS_OF:
+                continue
+            # a later piece of a long paragraph has the start of its first sentence, ending in "...": not the paragraph
+            given = {(sentence.page, sentence.paragraph) for passage in passages
+                     for sentence in where.sentences(passage) if not sentence.text.endswith("...")}
+            text, parts = "", []
+            for page, paragraph, said in begins:
+                if (page, paragraph) in given:
+                    continue
+                if len(said) > BEGINNING_CHARS:
+                    said = said[:BEGINNING_CHARS].rsplit(" ", 1)[0] + " ..."
+                parts.append((len(text), page, paragraph, 1))
+                text += said + "\n"
+            if parts:
+                begun.append(Found(file=file, heading=heading, text=text[:-1], score=passages[0].score, parts=tuple(parts)))
+        return begun
 
     def said_in(self, answer: str, found: list[Found], question: str = "") -> list:
         """The sentences of the passages in `found` that `answer`, given
