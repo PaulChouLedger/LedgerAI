@@ -303,9 +303,13 @@ def test_what_cannot_be_run_or_does_not_answer_is_said_and_not_raised(app, error
 
 
 def test_sudo_as_it_is_on_a_board_without_the_rule_is_run_for_real(app, tmp_path, monkeypatch):
-    """A `sudo` that ends with 1 and the words sudo has for it, first on PATH."""
+    """A `sudo` that ends with 1 and the words sudo has for it, first on PATH.
+
+    It writes what it was given with printf: Linux's sh takes the `-n` of `echo -n systemctl reboot`
+    for echo's own, and the test failed there (the container) where it passed on the Mac.
+    """
     sudo = tmp_path / "sudo"
-    sudo.write_text('#!/bin/sh\necho "$@" > "$(dirname "$0")/ran"\necho "sudo: a password is required" >&2\nexit 1\n')
+    sudo.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$(dirname "$0")/ran"\necho "sudo: a password is required" >&2\nexit 1\n')
     sudo.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     assert app.module.restart_the_board() == "sudo: a password is required"
