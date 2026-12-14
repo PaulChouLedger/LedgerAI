@@ -1,234 +1,33 @@
 """
-boot.conversation_engine -- Varied, natural enrollment dialogue.
+boot.conversation_engine -- What she says at the start, and what she makes
+of a name.
 
-Replaces the old hardcoded enrollment script (the "same bullshit lines over
-and over" problem) with a layered system:
+Every line is taken from a list here and made into sound by the voice when
+it is said, so it is worded differently from one start to the next and is
+never a recording. The model is not asked: it wrote lines that were not
+what the moment called for. Each kind of line has a test it must pass
+before it is said (`line`): one or two short sentences, no emoji, and the
+thing that kind is for: a line that asks for the name asks for the name,
+one that asks to hear the voice asks for that. A line that fails is not
+said and another is taken.
 
-1. Live LLM generation (when llm_engine is loaded) — uses the user's prior
-   answers, current slot, and persona-tone hints to produce contextually
-   relevant follow-ups. No two enrollments come out identical.
-2. Curated phrase banks (~200+ lines across openers, name asks, name
-   confirms, voice-deepening questions, acknowledgments, closings) —
-   used as fallback while the LLM is still warming, and as a fast path
-   for first-utterance moments where context is empty.
-3. Theme + style rotation — never re-asks the same theme twice within a
-   single enrollment, and varies the emotional register utterance to
-   utterance (warm / playful / curious / direct / depth / casual).
-
-Utterances are returned as strings. The caller is responsible for
-synthesising them with Piper (already warmed by the boot orchestrator)
-and capturing the response. Short and stateless — drop one
-EnrollmentConversation instance per enrollment.
+Two parts use it: the welcome when the face comes up (`write_greeting`),
+and the voice lock (boot/voice_lock.py), which learns one person's voice
+on a new device and asks to hear it at every start after.
 """
 
 from __future__ import annotations
 
 import random
-from typing import Optional
+import re
+from typing import Callable, Iterable, Optional
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# Curated phrase banks
+# The welcome (when the face comes up)
 # ─────────────────────────────────────────────────────────────────────────
-
-OPENERS: list[str] = [
-    # Warm / welcoming
-    "I don't think we've met yet — what's your name?",
-    "Hi there. I'm Aura. What should I call you?",
-    "Hey, I haven't heard your voice before. What's your name?",
-    "Lovely to meet you. I'm Aura — and you are?",
-    "Welcome. I'm Aura. What's your name?",
-    # Direct / brisk
-    "New voice. I'm Aura. Who are you?",
-    "I don't know you yet. What's your name?",
-    "Quick — give me a name to put with that voice.",
-    "First time meeting. I'm Aura. You?",
-    # Playful
-    "Oh hi, a stranger. I'm Aura. Got a name?",
-    "Stranger danger — wait, no, hi. I'm Aura. What's your name?",
-    "Well hello, mystery voice. What do I call you?",
-    "Brand-new voice in the room. What's your name?",
-    "If we've met, sorry for forgetting. If not — I'm Aura. You?",
-    # Curious
-    "Hmm, a voice I don't recognize. What's your name?",
-    "Interesting voice. Tell me your name?",
-    "I haven't catalogued you yet. What's your name?",
-    "Who do I have the pleasure of talking to?",
-    # Casual
-    "Hey. I'm Aura. What's your name?",
-    "Hi! What do I call you?",
-    "Yo. New voice. Name?",
-    "Hi — quick intro. What's your name?",
-    # Slightly poetic / smile-inducing
-    "There's a voice I don't know yet. Help me out — what's your name?",
-    "I'd love to know who I'm talking to. Your name?",
-    "Hi, hi. I'm Aura. And you would be?",
-    "Welcome to the room. I'm Aura — what should I call you?",
-    "A new voice walks in. I'm Aura. You?",
-    # Self-aware
-    "I'm Aura. I live here. And you are?",
-    "Pleased to meet you, whoever you are. What's your name?",
-    "I'm Aura. I don't think we've been introduced — what's your name?",
-]
-
-NAME_CONFIRMS: list[str] = [
-    # Direct check
-    "Did I hear that right — {name}?",
-    "Just to be sure, that's {name}?",
-    "{name}? Let me know if I butchered it.",
-    "Quick check — {name}, yeah?",
-    "{name} — am I saying that right?",
-    "So that's {name}? Correct me if I'm off.",
-    # Warm
-    "Lovely to meet you, {name}. Did I get that right?",
-    "{name} — beautiful. Tell me if I missed it.",
-    "Got it — {name}. Spell it out if I'm wrong.",
-    # Playful
-    "{name}, huh? Don't let me get away with mispronouncing it.",
-    "{name} — landing that one okay?",
-    # Casual
-    "{name} — yeah?",
-    "Cool, {name}. Spell it for me if I'm off.",
-    "Alright — {name}. Right?",
-    "{name}? Tell me if I should re-listen.",
-]
-
-# Themes with multiple phrasings + style tags. Rotate themes across an
-# enrollment so the user isn't asked four work questions in a row.
-QUESTION_BANK: dict[str, list[str]] = {
-    "work": [
-        "What do you do?",
-        "Tell me about your work — what do you actually spend your days on?",
-        "What's your line of work? Get specific.",
-        "Are you working on anything right now that you're actually proud of?",
-        "If you could quit tomorrow and do anything, what would it be?",
-        "What do you do for a living, and do you actually like it?",
-        "What's the last project you finished that felt good?",
-        "Walk me through a regular day at work for you.",
-    ],
-    "hobby": [
-        "What do you do for fun?",
-        "Got any weird hobbies? The weirder the better.",
-        "Free Saturday, no obligations — what do you do?",
-        "What's something you geek out about that nobody else cares about?",
-        "What do you do when you want to actually relax?",
-        "What's something you've been into for a long time?",
-        "Pick one: a thing you do that lights you up.",
-        "What's the last hobby you tried and bailed on?",
-    ],
-    "place": [
-        "Where do you call home these days?",
-        "Been anywhere good lately?",
-        "If you had to live somewhere else for a year, where?",
-        "Where's somewhere you keep meaning to go and haven't?",
-        "What's a place that feels like home to you?",
-        "What's the best trip you've taken in the last few years?",
-    ],
-    "food": [
-        "What's the last great meal you had?",
-        "Coffee, tea, or what's your morning?",
-        "If you could only eat one cuisine forever, what would it be?",
-        "Best thing in your fridge right now.",
-        "What's a meal that means something to you?",
-        "What's the most overrated food, in your opinion?",
-    ],
-    "memory": [
-        "Tell me about a moment that stuck with you.",
-        "What's a weirdly specific thing you remember from being a kid?",
-        "Who's someone you wish you saw more of?",
-        "What's a story your family tells about you?",
-        "What's the last thing that made you laugh out loud?",
-        "What was your favorite year so far, and why?",
-    ],
-    "opinion": [
-        "What's a hot take you have that nobody agrees with?",
-        "Pet peeve — what really gets under your skin?",
-        "What's something everybody loves that you just don't get?",
-        "What's a thing more people should be talking about?",
-        "What's an unpopular opinion you'd defend?",
-    ],
-    "dream": [
-        "If money weren't a thing, what would you actually do all day?",
-        "What's something you've been meaning to start but haven't?",
-        "What would future-you, ten years out, want you to be doing right now?",
-        "What's a dream you've quietly carried around for a while?",
-        "If you could learn one new skill overnight, what?",
-    ],
-    "now": [
-        "What's been on your mind today?",
-        "Good day, bad day, or weird day?",
-        "Anything weighing on you, or is today actually fine?",
-        "What's the last thing that genuinely surprised you?",
-        "What's something small that made today better?",
-        "If today had a soundtrack, what would be on it?",
-    ],
-    "playful": [
-        "Pineapple on pizza — yes or no, and defend yourself.",
-        "What's a song you can't stop singing lately?",
-        "If you had a theme song every time you walked in a room, what?",
-        "Cats or dogs, and explain.",
-        "If you could have dinner with anyone alive, who?",
-        "What's the most you've ever spent on something stupid?",
-        "What animal would you fight, one-on-one, no weapons?",
-    ],
-    "self": [
-        "What's something you're better at than people realize?",
-        "What's a small thing you do really well?",
-        "How would your closest friend describe you in one sentence?",
-        "What's something you've gotten better at this year?",
-        "What's a side of you most people don't see?",
-    ],
-}
-
-# Short reactive acknowledgments — what Aura says BEFORE the next question.
-ACKS: list[str] = [
-    # Short / neutral
-    "Got it.", "Mm.", "Mm-hm.", "Yeah.", "Right.", "Okay.", "Sure.",
-    "Cool.", "Nice.", "Nice one.", "Solid.", "Beautiful.",
-    # Warm
-    "I love that.", "That's lovely.", "Aw, nice.", "That hits.",
-    # Curious
-    "Huh.", "Interesting.", "Oh — interesting.", "Wait, really?",
-    "Tell me more sometime.", "I want to hear more about that.",
-    # Playful
-    "No way.", "Stop it.", "You're kidding.", "Wild.", "Iconic.",
-    "Respect.", "Hot take, I love it.", "Bold answer.",
-    # Casual
-    "For sure.", "Totally.", "I hear you.", "Yeah, makes sense.",
-    "Word.", "Same.", "Honestly, same.",
-]
-
-CLOSINGS: list[str] = [
-    "Got it, {name}. I'll know your voice next time.",
-    "Perfect. {name}, you're saved. I won't forget.",
-    "{name}, you're locked in. Thanks for the chat.",
-    "Done. Your voice is in my memory now, {name}.",
-    "Alright, {name} — voice saved. Talk soon.",
-    "Got you, {name}. Next time you talk, I'll know it's you.",
-    "{name}, you're official. I've got your voice.",
-    "Saved. Welcome to the household, {name}.",
-    "Perfect, {name}. I've stored your voice — you're set.",
-    "Logged. You're {name}, and I'll remember that.",
-    "Nice to meet you, {name}. I won't forget your voice.",
-    "{name}, you're on the books. Thanks for letting me listen.",
-    "Got it. Welcome aboard, {name}.",
-    "All set, {name} — your voice is mine now. In a friendly way.",
-]
-
-
-# ─────────────────────────────────────────────────────────────────────────
-# Welcome openers (post-boot, when Aura first speaks)
-# ─────────────────────────────────────────────────────────────────────────
-# Three flavors:
-#   FIRST_TIME    — user just finished enrolling, this is their first hello
-#   GUEST         — anonymous user (no name resolved yet)
-#   RETURNING     — known user
-# All take {name} format param (FIRST_TIME and RETURNING substitute it;
-# GUEST ignores it).
-
 # A hello, said a different way each start. Every line begins with Hello,
-# Hi or Hey and stays under ten words. The model is not asked: it wrote
-# lines that were not greetings. Gone with that: "What's percolating?",
+# Hi or Hey and stays under ten words. Gone: "What's percolating?",
 # "Throw something at me.", "Don't be shy.", "I missed you."
 WELCOME_FIRST_TIME: list[str] = [
     "Hello, {name}. I'm Aura.",
@@ -269,42 +68,8 @@ WELCOME_RETURNING: list[str] = [
     "Hello, {name}. Good to see you.",
 ]
 
+NO_NAME = ("", "User", "friend")        # what the app has when it has no name for the user
 
-# ─────────────────────────────────────────────────────────────────────────
-# Per-utterance style cycling (for Piper TTS expressiveness)
-# ─────────────────────────────────────────────────────────────────────────
-# Piper supports several voice styles; cycling them per-utterance gives
-# Aura more emotional range than the constant "warm" we used before.
-
-VOICE_STYLES = ("warm", "playful", "neutral", "soft", "energy")
-
-
-def _pick_style(prev: Optional[str] = None) -> str:
-    """Pick a style different from the previous one to avoid monotone."""
-    pool = [s for s in VOICE_STYLES if s != prev] if prev else list(VOICE_STYLES)
-    return random.choice(pool)
-
-
-# ─────────────────────────────────────────────────────────────────────────
-# LLM prompt scaffolding
-# ─────────────────────────────────────────────────────────────────────────
-
-_LLM_QUESTION_SYS = (
-    "You are Aura, a warm voice-first AI assistant doing voice-print "
-    "enrollment to learn a new household member. You ask short, natural "
-    "questions that get a 5-15 second spoken answer. Be specific and "
-    "real — not generic small-talk. Vary your style each time: sometimes "
-    "playful, sometimes curious, sometimes warm, sometimes direct. "
-    "Output ONLY the question itself, under 22 words, no preamble, no "
-    "quotes, no markdown."
-)
-
-_LLM_REACT_SYS = (
-    "You are Aura. The user just answered a question. Output a single "
-    "short reaction (3-12 words) — warm, curious, or playful — that "
-    "acknowledges what they said and feels conversational. Don't ask a "
-    "question, just react. No emoji, no quotes, no preamble."
-)
 
 def plain_hello(text: str) -> bool:
     """A short hello. Anything else is not spoken."""
@@ -322,9 +87,10 @@ def write_greeting(llm=None, name: str = "", is_first: bool = False) -> str:
 
     The model is not asked. A line that is not a short hello is not used.
     """
-    if is_first:
+    named = bool(name) and name not in NO_NAME
+    if is_first and named:
         pool = WELCOME_FIRST_TIME
-    elif name and name not in ("User", "friend"):
+    elif named:
         pool = WELCOME_RETURNING
     else:
         pool = WELCOME_GUEST
@@ -335,188 +101,256 @@ def write_greeting(llm=None, name: str = "", is_first: bool = False) -> str:
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# Engine
+# The voice lock's lines
 # ─────────────────────────────────────────────────────────────────────────
 
-class EnrollmentConversation:
-    """Stage-aware dialogue generator for one enrollment session.
+# A new device, before it has a voice: she asks who it is.
+NAME_ASKS: list[str] = [
+    "I don't know your voice yet. What is your name?",
+    "Before we start, what is your name?",
+    "We have not met. What is your name?",
+    "Let's set up your voice. First, what is your name?",
+    "I'd like to know who you are. What is your name?",
+    "To begin, what should I call you?",
+    "I'm new here. What is your name?",
+    "First things first. What should I call you?",
+]
 
-    Drop a fresh instance per enrollment — internal state tracks which
-    themes / openers / closings have been used so we don't repeat
-    within a single session.
-    """
+# The name as Whisper wrote it, said back.
+NAME_CHECKS: list[str] = [
+    "{name}. Did I hear that right?",
+    "I heard {name}. Is that right?",
+    "Your name is {name}. Is that right?",
+    "{name}. Is that your name?",
+    "So I should call you {name}. Is that right?",
+]
 
-    def __init__(self, llm=None) -> None:
-        # llm: anything with a `loaded` attribute and a chat_direct(system,
-        # user, max_tokens, temperature) -> str method. Defaults to None
-        # so the engine works even before llm_engine has finished loading.
-        self.llm = llm
-        self.history: list[tuple[str, Optional[str]]] = []  # (question, transcribed_answer)
-        self._used_themes: set[str] = set()
-        self._prev_style: Optional[str] = None
+# What she heard was not a name, or she was told it was wrong.
+NAME_AGAIN: list[str] = [
+    "Sorry. Say just your name once more.",
+    "I did not catch it. What is your name?",
+    "Once more, please. Just your name.",
+    "Sorry, I missed that. What is your name?",
+]
 
-    # ── public API — methods return (text, style) tuples ────────────────
+# The first of the recordings her voice is learned from: she says what it
+# is for, and gives the person something to talk about.
+VOICE_FIRST: list[str] = [
+    "Now I'll learn your voice. Tell me about your day so far, in a few sentences.",
+    "I'll learn your voice now. Tell me what you see around you, in a few sentences.",
+    "Now let me learn your voice. Tell me about the place you live, in a few sentences.",
+    "I need to hear your voice for a while. Tell me what you did yesterday, in a few sentences.",
+    "Now I'll learn your voice. Tell me how you got here today, in a few sentences.",
+    "I'll learn your voice now. Tell me about your morning, in a few sentences.",
+]
 
-    def opener(self) -> tuple[str, str]:
-        """First line — 'we haven't met'. LLM rarely ready this early."""
-        text = random.choice(OPENERS)
-        return text, self._next_style()
+# The recordings after it.
+VOICE_NEXT: list[str] = [
+    "Good. Now tell me about a meal you like, in a few sentences.",
+    "Thank you. Now describe the room you are in.",
+    "Good. Now tell me how you like to spend a free day.",
+    "Thank you. Now tell me about a place you would like to visit.",
+    "Good. Now tell me about a film or a book you enjoyed.",
+    "Thank you. Now tell me what the weather has been like lately.",
+    "Good. Now describe the way from your door to the nearest shop.",
+    "Thank you. Now tell me about something you are looking forward to.",
+    "Good. Now tell me what you would do with a week off.",
+    "Thank you. Now describe someone you know well.",
+]
 
-    def name_confirm(self, name: str) -> tuple[str, str]:
-        text = random.choice(NAME_CONFIRMS).format(name=name)
-        return text, self._next_style()
+# Her voice has been learned.
+ENROLLED: list[str] = [
+    "Thank you. From now on your voice unlocks me.",
+    "Got it. I'll know your voice when I start.",
+    "That's all. Your voice is my key now.",
+    "Thank you. I know your voice now.",
+]
 
-    def next_question(self, slot_idx: int, name: str = "friend") -> tuple[str, str]:
-        text = self._llm_question(slot_idx, name)
-        if text:
-            self.history.append((text, None))
-        else:
-            text = self._curated_question()
-        return text, self._next_style()
+ENROLLED_NAMED: list[str] = [
+    "Thank you, {name}. From now on your voice unlocks me.",
+    "Got it, {name}. I'll know your voice when I start.",
+    "That's all, {name}. Your voice is my key now.",
+    "Thank you, {name}. I know your voice now.",
+]
 
-    def react(self, transcript: Optional[str] = None) -> tuple[str, str]:
-        if self.history and self.history[-1][1] is None:
-            q, _ = self.history[-1]
-            self.history[-1] = (q, transcript)
-        text = None
-        if transcript:
-            text = self._llm_react(transcript)
-        if not text:
-            text = random.choice(ACKS)
-        return text, self._next_style()
+# The recordings held too little speech to learn a voice from.
+NOT_ENOUGH: list[str] = [
+    "I did not hear enough to learn your voice. Let's start again.",
+    "That was too little to learn your voice from. Let's try again.",
+    "I need more of your voice than that. Let's start again.",
+]
 
-    def closing(self, name: str) -> tuple[str, str]:
-        text = random.choice(CLOSINGS).format(name=name)
-        return text, self._next_style()
+# A start with a voice learned: she is locked, and asks to hear it.
+UNLOCK_ASKS: list[str] = [
+    "Say a few words so I can hear that it's you.",
+    "Let me hear your voice. Say a sentence or two.",
+    "I'm locked. Say a sentence so I know it's you.",
+    "Before I start, let me hear your voice. Say a sentence or two.",
+    "Tell me something, so I can hear that it's you.",
+    "I need to hear your voice. Say a sentence or two.",
+    "Speak to me for a moment, so I know it's you.",
+    "Say a sentence or two, so I can check your voice.",
+]
 
-    def welcome(self, name: str = "friend",
-                is_first: bool = False) -> tuple[str, str]:
-        """Post-boot welcome. LLM-driven when available, varied curated
-        bank otherwise. Replaces the old fixed-pool _openers list.
-        """
-        text = self._llm_welcome(name, is_first)
-        if text:
-            return text, self._next_style()
+# A voice that is not the one she learned.
+NOT_KNOWN: list[str] = [
+    "I did not recognize your voice. Say another sentence, a little closer.",
+    "That is not the voice I know. I'm staying locked.",
+    "I could not tell that it's you. Try again, a little closer.",
+    "I don't know that voice. I'm staying locked.",
+]
 
-        if is_first:
-            pool = WELCOME_FIRST_TIME
-        elif name and name not in ("User", "friend"):
-            pool = WELCOME_RETURNING
-        else:
-            pool = WELCOME_GUEST
-        text = random.choice(pool).format(name=name)
-        return text, self._next_style()
+# Too little was said to tell whose voice it is.
+TOO_SHORT: list[str] = [
+    "That was too short to tell. Say a whole sentence.",
+    "I need a little more. Say a sentence or two.",
+    "Too short for me. Say a whole sentence, please.",
+]
 
-    # ── style cycling ───────────────────────────────────────────────────
 
-    def _next_style(self) -> str:
-        """Pick a Piper voice style different from the previous one so
-        consecutive utterances don't sound monotone."""
-        s = _pick_style(self._prev_style)
-        self._prev_style = s
-        return s
+def plain(text: str, words_at_most: int = 20) -> bool:
+    """One or two short sentences in ordinary letters: what every line of
+    the lock must be, whatever it is for."""
+    if not text or text != text.strip() or "\n" in text or len(text) > 120:
+        return False
+    if len(text.split()) > words_at_most:
+        return False
+    if not 1 <= len(re.findall(r"[.?!](?=\s|$)", text)) <= 2 or text[-1] not in ".?!":
+        return False
+    if any(ord(ch) > 0x2600 for ch in text):            # emoji and other pictures
+        return False
+    return not re.search(r"[\[\]{}<>*_#:;\"“”|\\/=]|\d", text)
 
-    # ── curated fallbacks ───────────────────────────────────────────────
 
-    def _curated_question(self) -> str:
-        remaining = [t for t in QUESTION_BANK if t not in self._used_themes]
-        if not remaining:
-            # Wrapped around — reset, but pick a theme we didn't just use
-            last_theme = next(iter(self._used_themes), None)
-            self._used_themes.clear()
-            remaining = [t for t in QUESTION_BANK if t != last_theme] or list(QUESTION_BANK)
-        theme = random.choice(remaining)
-        self._used_themes.add(theme)
-        q = random.choice(QUESTION_BANK[theme])
-        self.history.append((q, None))
-        return q
+def _has(text: str, *words: str) -> bool:
+    return any(word in text.lower() for word in words)
 
-    # ── LLM paths ───────────────────────────────────────────────────────
 
-    def _llm_loaded(self) -> bool:
-        return bool(self.llm and getattr(self.llm, "loaded", False))
+def asks_the_name(text: str) -> bool:
+    return plain(text) and text.endswith("?") and _has(text, "your name", "call you")
 
-    def _format_history_for_prompt(self) -> str:
-        if not self.history:
-            return "(no prior exchanges)"
-        lines = []
-        for q, a in self.history:
-            lines.append(f"Aura asked: {q}")
-            if a:
-                lines.append(f"They said: {a}")
-        return "\n".join(lines)
 
-    def _llm_question(self, slot_idx: int, name: str) -> Optional[str]:
-        if not self._llm_loaded():
-            return None
-        used_themes = ", ".join(sorted(self._used_themes)) or "(none yet)"
-        user_prompt = (
-            f"Speaker's name: {name}\n"
-            f"This is question #{slot_idx + 1} of about 4-5 in this enrollment.\n"
-            f"Themes already covered: {used_themes}\n"
-            f"Conversation so far:\n{self._format_history_for_prompt()}\n\n"
-            "Generate ONE new question. Pick a theme you haven't covered. "
-            "Make it specific, conversational, under 22 words. Output ONLY "
-            "the question."
-        )
-        try:
-            text = self.llm.chat_direct(
-                _LLM_QUESTION_SYS, user_prompt,
-                max_tokens=60, temperature=0.95,
-            )
-            text = self._clean(text)
-            if text and len(text) <= 200:
-                return text
-        except Exception as e:
-            print(f"[conversation] LLM question gen failed: {e}")
-        return None
+def checks_the_name(text: str) -> bool:
+    return plain(text) and text.endswith("?") and _has(text, "right", "your name")
 
-    def _llm_welcome(self, name: str, is_first: bool) -> Optional[str]:
-        if not self._llm_loaded():
-            return None
-        try:
-            return write_greeting(self.llm, name, is_first)
-        except Exception as e:
-            print(f"[conversation] LLM welcome gen failed: {e}")
-        return None
 
-    def _llm_react(self, transcript: str) -> Optional[str]:
-        if not self._llm_loaded():
-            return None
-        # Cap the transcript so a long answer doesn't blow the context
-        snippet = transcript.strip()
-        if len(snippet) > 400:
-            snippet = snippet[:400] + "..."
-        user_prompt = (
-            f"They just said: \"{snippet}\"\n"
-            "Your one-line reaction:"
-        )
-        try:
-            text = self.llm.chat_direct(
-                _LLM_REACT_SYS, user_prompt,
-                max_tokens=30, temperature=1.0,
-            )
-            text = self._clean(text)
-            if text and len(text) <= 80:
-                return text
-        except Exception as e:
-            print(f"[conversation] LLM react gen failed: {e}")
-        return None
+def asks_the_name_again(text: str) -> bool:
+    return plain(text) and _has(text, "your name")
 
-    @staticmethod
-    def _clean(text: str) -> str:
-        """Strip markdown, leading/trailing quotes, extra whitespace."""
-        if not text:
+
+def asks_for_the_voice(text: str) -> bool:
+    return plain(text) and _has(text, "your voice") and _has(text, "tell me", "describe")
+
+
+def asks_for_more(text: str) -> bool:
+    return plain(text) and _has(text, "tell me", "describe")
+
+
+def says_the_voice_is_learned(text: str) -> bool:
+    return plain(text) and _has(text, "your voice")
+
+
+def asks_to_unlock(text: str) -> bool:
+    return plain(text) and _has(text, "your voice", "it's you") and _has(text, "say", "tell me", "speak")
+
+
+def says_it_is_not_her(text: str) -> bool:
+    return plain(text) and _has(text, "voice", "it's you")
+
+
+def asks_for_a_sentence(text: str) -> bool:
+    return plain(text) and _has(text, "sentence")
+
+
+# Each kind of line: where it is taken from, the test it must pass, and the
+# one said when none of the list passes (which the tests do not let happen).
+LINES: dict[str, tuple[list[str], Callable[[str], bool], str]] = {
+    "name_ask":     (NAME_ASKS, asks_the_name, "What is your name?"),
+    "name_check":   (NAME_CHECKS, checks_the_name, "{name}. Is that right?"),
+    "name_again":   (NAME_AGAIN, asks_the_name_again, "What is your name?"),
+    "voice_first":  (VOICE_FIRST, asks_for_the_voice, "Now I'll learn your voice. Tell me about your day."),
+    "voice_next":   (VOICE_NEXT, asks_for_more, "Thank you. Now tell me a little more."),
+    "enrolled":     (ENROLLED, says_the_voice_is_learned, "Thank you. I know your voice now."),
+    "enrolled_named": (ENROLLED_NAMED, says_the_voice_is_learned, "Thank you. I know your voice now."),
+    "not_enough":   (NOT_ENOUGH, says_the_voice_is_learned, "I need more of your voice. Let's start again."),
+    "unlock_ask":   (UNLOCK_ASKS, asks_to_unlock, "Say a sentence so I know it's you."),
+    "not_known":    (NOT_KNOWN, says_it_is_not_her, "I don't know that voice."),
+    "too_short":    (TOO_SHORT, asks_for_a_sentence, "Say a whole sentence, please."),
+}
+
+
+def line(kind: str, name: str = "", not_these: Iterable[str] = ()) -> str:
+    """A line of that kind, taken at random from those that pass its test
+    and have not been said yet (`not_these`)."""
+    pool, passes, otherwise = LINES[kind]
+    said = set(not_these)
+    made = [text.format(name=name) for text in pool]
+    good = [text for text in made if passes(text)]
+    fresh = [text for text in good if text not in said]
+    if fresh or good:
+        return random.choice(fresh or good)
+    return otherwise.format(name=name)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# What was said to her
+# ─────────────────────────────────────────────────────────────────────────
+
+# Whisper often writes "Aura" so, and a person asked for a name often says it.
+_TO_HER = ("hey laura", "hey aura", "hey ora", "laura", "aura", "ora")
+_BEFORE_A_NAME = ("my name is", "my name's", "the name is", "the name's", "you can call me", "they call me",
+                  "call me", "this is", "it is", "it's", "i am", "i'm")
+# What Whisper writes for a noise or a word that is no name.
+_NOT_A_NAME = {"yes", "yeah", "yep", "yup", "no", "nope", "hello", "hi", "hey", "okay", "ok", "thanks", "thank",
+               "bye", "sorry", "pardon", "right", "correct", "exactly", "sure", "please", "hmm", "um", "uh",
+               "good", "great", "fine", "wrong", "maybe", "nothing", "nobody", "name", "voice", "again",
+               "i", "me", "my", "you", "your", "we", "it", "is", "are", "was", "be", "do", "did", "don't", "does",
+               "that", "that's", "this", "the", "a", "and", "or", "of", "to", "in", "on", "at", "for", "with",
+               "so", "well", "think", "know", "say", "said", "hear", "heard", "just", "not", "what", "who",
+               "why", "how", "when", "where", "can", "could", "would"}
+_YES = ("yes", "yeah", "yep", "yup", "correct", "right", "that's right", "that is right", "it is", "exactly",
+        "sure", "you did", "that's it", "that's me")
+_NO = ("no", "nope", "not", "wrong", "incorrect", "that's wrong", "that is wrong")
+
+
+def _without(text: str, starts: Iterable[str]) -> str:
+    """`text` without one of `starts` at its beginning, when it is there as whole words."""
+    lower = text.lower()
+    for start in sorted(starts, key=len, reverse=True):
+        if lower == start:
             return ""
-        text = text.strip()
-        # Strip wrapping quotes
-        for qchar in ('"', "'", "“", "”", "‘", "’"):
-            if text.startswith(qchar) and text.endswith(qchar):
-                text = text[1:-1].strip()
-        # Drop obvious preambles the LLM sometimes emits
-        for prefix in ("Question: ", "Reaction: ", "Aura: ", "A: ", "Q: "):
-            if text.lower().startswith(prefix.lower()):
-                text = text[len(prefix):].strip()
-        # Collapse internal newlines — TTS handles single-line best
-        text = " ".join(line.strip() for line in text.splitlines() if line.strip())
-        return text
+        if lower.startswith(start) and not lower[len(start)].isalnum() and lower[len(start)] != "'":
+            return text[len(start):].lstrip(" ,.!?;:-")
+    return text
+
+
+def _begins_with(text: str, starts: Iterable[str]) -> bool:
+    text = text.strip().strip(".,!?").strip()
+    return bool(text) and _without(text, starts) != text
+
+
+def says_yes(text: str) -> bool:
+    return _begins_with(text, _YES)
+
+
+def says_no(text: str) -> bool:
+    return _begins_with(text, _NO) and not says_yes(text)
+
+
+def name_in(text: str) -> Optional[str]:
+    """The name in what somebody said when asked for it ("My name is Elena
+    Marsh." gives "Elena Marsh"), or None when what was heard is no name:
+    more than three words, a word that is not letters, or what Whisper
+    writes for a noise ("Thank you.")."""
+    text = (text or "").strip().strip(".,!?").strip()
+    text = _without(text, _TO_HER) or text               # "Hey Aura, my name is ..."; "Laura" alone is a name
+    text = _without(text, _NO)                           # "No, it's Bob."
+    text = _without(text, _BEFORE_A_NAME).strip().strip(".,!?").strip()
+    words = text.split()
+    if not 1 <= len(words) <= 3 or len(text) > 40:
+        return None
+    if not all(re.fullmatch(r"[^\W\d_]+(?:['’-][^\W\d_]+)*", word) for word in words):
+        return None
+    if any(word.lower() in _NOT_A_NAME for word in words):
+        return None
+    return " ".join(word[0].upper() + word[1:] for word in words)

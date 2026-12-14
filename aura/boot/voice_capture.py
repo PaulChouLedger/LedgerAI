@@ -184,10 +184,23 @@ class BootMic:
               f"vad_thresh={vad_start_thresh}, echo_ratio_min={echo_ratio_min})...")
         deadline = time.monotonic() + wait_timeout
         frame_count = 0
+        unread = 0
         while time.monotonic() < deadline:
             try:
                 data, _ = self._stream.read(frame_size)
-            except Exception:
+                unread = 0
+            except Exception as error:
+                # A microphone that was pulled out answers nothing from then
+                # on. The stream is given up, so the next capture looks for
+                # the microphone again; the voice lock waits here for hours.
+                unread += 1
+                if unread == 100:
+                    print(f"[boot_mic] The microphone stopped answering ({error}); it is opened again at the next capture")
+                    self.close()
+                    self._alsa_device = None
+                    vad.reset_states()
+                    time.sleep(2.0)
+                    return None
                 time.sleep(0.01)
                 continue
 
@@ -204,8 +217,9 @@ class BootMic:
             tensor = torch.from_numpy(mono)
             prob = float(vad(tensor, SAMPLE_RATE).detach())
             frame_count += 1
-            # Log every ~1s (roughly 31 frames at 32ms each)
-            if frame_count % 31 == 0:
+            # Log every half minute (31 frames a second, at 32 ms each): the
+            # voice lock listens here for as long as nobody is in the room.
+            if frame_count % 930 == 0:
                 print(f"[boot_mic] waiting: rms={rms:.4f}  vad={prob:.3f}  "
                       f"ratio={ratio:.2f}  (need vad>={vad_start_thresh} ratio>={echo_ratio_min})")
             if prob >= vad_start_thresh:

@@ -1,31 +1,47 @@
 """
-boot.enrollment -- CPU-only speaker embedding using resemblyzer.
+boot.enrollment -- Whose voice it is: one person's, kept on the device.
 
-Extracts 256-dim voice prints, stores/loads profiles, and matches
-against known users via cosine similarity.
+A voice is turned into 256 numbers by resemblyzer, on the CPU, and two
+voices are compared by the cosine of theirs. The device learns one voice
+(enroll) and learns no second: that voice is what unlocks her at the start
+(boot/voice_lock.py).
 
-Storage layout in data/voice_profiles/:
+Storage layout in data/voice_profiles/ (on the device only, never in git):
     profiles.json           — index: {user_id: {name, created, embedding_file}}
     <user_id>_embedding.npy — numpy array (256,)
-    <user_id>_samples/      — raw WAV recordings
+    <user_id>_samples/      — the recordings the voice was learned from
 """
 
 from __future__ import annotations
 
 import json
-import os
 import time
 import uuid
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 
 from core.config import VOICE_PROFILES_DIR, EMBEDDING_MATCH_THRESHOLD
 
+# Less speech than this is not compared: resemblyzer makes numbers of
+# anything, also of a cough, and they say nothing about whose it was.
+ENOUGH_TO_TELL_S = 1.0
+
+
+class OneUserOnly(Exception):
+    """She has learned a voice, and learns no second."""
+
+
+class Heard(NamedTuple):
+    """What a recording was found to be."""
+    user_id: Optional[str]      # whose voice it is, or None: not the user's, or too little to tell
+    score: Optional[float]      # how like the user's voice (1 is the same); None when it was not compared
+    speech_s: float             # how much of the recording was speech, by resemblyzer's own trimming
+
 
 class VoiceEnrollment:
-    """CPU-only speaker recognition via resemblyzer."""
+    """One person's voice, learned once and compared with what is heard."""
 
     def __init__(self) -> None:
         self._dir = Path(VOICE_PROFILES_DIR)
@@ -36,14 +52,42 @@ class VoiceEnrollment:
         self._load_profiles()
 
     # ------------------------------------------------------------------
-    # Lazy-load resemblyzer (ImportError is caught by orchestrator)
+    # resemblyzer, loaded when it is first needed
     # ------------------------------------------------------------------
 
     def _get_encoder(self):
         if self._encoder is None:
+            # torch before resemblyzer. resemblyzer imports scipy first, and
+            # on the board scipy brings a BLAS library that torch cannot use:
+            # with that one loaded, torch fails with "libtorch_cpu.so:
+            # undefined symbol: sbgemm_". With torch's own loaded first, both work.
+            import torch  # noqa: F401
             from resemblyzer import VoiceEncoder
-            self._encoder = VoiceEncoder("cpu")
+            self._encoder = VoiceEncoder("cpu", verbose=False)
         return self._encoder
+
+    def _speech(self, audio: np.ndarray, sr: int) -> np.ndarray:
+        """The recording at 16 kHz, at resemblyzer's level, without its silences."""
+        self._get_encoder()
+        from resemblyzer import preprocess_wav
+        return preprocess_wav(np.asarray(audio, dtype=np.float32), source_sr=sr)
+
+    def _embed(self, speech: np.ndarray) -> np.ndarray:
+        return self._get_encoder().embed_utterance(speech)
+
+    def warm_up(self) -> float:
+        """Load the model and run it once, so the first voice does not wait
+        for it. Returns the seconds it took.
+
+        On the Orin NX: two seconds to load, and the first recording took
+        two more than any after it (0.3 to 0.4 s for four seconds of sound).
+        The very first on a board takes half a minute: numba compiles what
+        librosa needs and keeps it beside librosa's modules.
+        """
+        began = time.monotonic()
+        noise = (0.05 * np.random.default_rng(0).standard_normal(16000)).astype(np.float32)
+        self._embed(self._speech(noise, 16000))
+        return time.monotonic() - began
 
     # ------------------------------------------------------------------
     # Profile persistence
@@ -79,39 +123,27 @@ class VoiceEnrollment:
     # ------------------------------------------------------------------
 
     def is_first_boot(self) -> bool:
-        """True if no voice profiles exist."""
+        """True if no voice has been learned."""
         return len(self._profiles) == 0
 
+    def speech_seconds(self, audio: np.ndarray, sr: int = 16000) -> float:
+        """How much of a recording is speech."""
+        return len(self._speech(audio, sr)) / 16000
+
     def extract_embedding(self, audio: np.ndarray, sr: int = 16000) -> np.ndarray:
-        """Extract a 256-dim speaker embedding from audio (CPU, <1s).
+        """The 256 numbers of a recording's voice (float32 mono, any rate)."""
+        return self._embed(self._speech(audio, sr))
 
-        Args:
-            audio: float32 mono audio, any sample rate (will be resampled to 16kHz
-                   internally by resemblyzer if needed).
-            sr: sample rate of the input audio.
+    def compare(self, audio: np.ndarray, sr: int = 16000) -> Heard:
+        """Whether a recording is the voice she learned, and how like it."""
+        speech = self._speech(audio, sr)
+        speech_s = len(speech) / 16000
+        if speech_s < ENOUGH_TO_TELL_S or not self._embeddings:
+            return Heard(None, None, speech_s)
 
-        Returns:
-            numpy array of shape (256,).
-        """
-        from resemblyzer import preprocess_wav
-        encoder = self._get_encoder()
-        wav = preprocess_wav(audio, source_sr=sr)
-        embedding = encoder.embed_utterance(wav)
-        return embedding
-
-    def identify(self, audio: np.ndarray, sr: int = 16000) -> Tuple[Optional[str], float]:
-        """Match audio against stored profiles via cosine similarity.
-
-        Returns:
-            (user_id, score) if score >= threshold, else (None, best_score).
-        """
-        if not self._embeddings:
-            return None, 0.0
-
-        emb = self.extract_embedding(audio, sr)
+        emb = self._embed(speech)
         best_uid = None
         best_score = 0.0
-
         for uid, stored_emb in self._embeddings.items():
             score = float(np.dot(emb, stored_emb) / (
                 np.linalg.norm(emb) * np.linalg.norm(stored_emb) + 1e-8
@@ -121,35 +153,42 @@ class VoiceEnrollment:
                 best_uid = uid
 
         if best_score >= EMBEDDING_MATCH_THRESHOLD and best_uid is not None:
-            return best_uid, best_score
-        return None, best_score
+            return Heard(best_uid, best_score, speech_s)
+        return Heard(None, best_score, speech_s)
 
-    def enroll(self, name: str, audio: np.ndarray, sr: int = 16000) -> str:
-        """Create a permanent voice profile.
+    def identify(self, audio: np.ndarray, sr: int = 16000) -> Tuple[Optional[str], float]:
+        """(user_id, score) if the voice is the one she learned, else (None, score)."""
+        heard = self.compare(audio, sr)
+        return heard.user_id, heard.score or 0.0
 
-        Args:
-            name: user's name (can be updated later via retroactive transcription).
-            audio: float32 mono audio for embedding extraction.
-            sr: sample rate.
+    def enroll(self, name: str, audio: np.ndarray, sr: int = 16000,
+               more: Sequence[np.ndarray] = ()) -> str:
+        """Learn the user's voice from a recording, and from `more` of them.
 
-        Returns:
-            The new user_id.
+        The voice is the middle of what each recording gives. Raises
+        OneUserOnly when a voice has been learned already. Returns the
+        new user_id.
         """
-        user_id = uuid.uuid4().hex[:12]
-        emb = self.extract_embedding(audio, sr)
+        if self._profiles:
+            raise OneUserOnly("a voice has been learned already; data/voice_profiles/ holds it")
 
-        # Save embedding
+        recordings = [audio, *more]
+        embeddings = [self.extract_embedding(recording, sr) for recording in recordings]
+        emb = np.mean(embeddings, axis=0).astype(np.float32)
+        emb = emb / (np.linalg.norm(emb) + 1e-8)
+
+        user_id = uuid.uuid4().hex[:12]
         self._dir.mkdir(parents=True, exist_ok=True)
         emb_filename = f"{user_id}_embedding.npy"
         np.save(str(self._dir / emb_filename), emb)
 
-        # Save sample WAV
+        # The recordings, so the voice can be learned again from them
         samples_dir = self._dir / f"{user_id}_samples"
         samples_dir.mkdir(parents=True, exist_ok=True)
-        wav_path = samples_dir / f"enroll_{int(time.time())}.npy"
-        np.save(str(wav_path), audio)
+        stamp = int(time.time())
+        for number, recording in enumerate(recordings):
+            np.save(str(samples_dir / f"enroll_{stamp}_{number}.npy"), recording)
 
-        # Update index
         self._profiles[user_id] = {
             "name": name,
             "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -158,24 +197,25 @@ class VoiceEnrollment:
         self._embeddings[user_id] = emb
         self._save_profiles()
 
-        print(f"[enrollment] Enrolled user '{name}' as {user_id}")
+        print(f"[enrollment] Learned a voice from {len(recordings)} recordings, as {user_id}")
         return user_id
 
     def update_name(self, user_id: str, name: str) -> bool:
-        """Update a user's name (e.g. after retroactive transcription)."""
+        """Change the name kept with the voice."""
         if user_id not in self._profiles:
             return False
         self._profiles[user_id]["name"] = name
         self._save_profiles()
-        print(f"[enrollment] Updated name for {user_id}: '{name}'")
+        print(f"[enrollment] The name kept with {user_id} was changed")
         return True
 
     def deepen_profile(self, user_id: str, audio_samples: list[np.ndarray],
                        sr: int = 16000) -> bool:
         """Strengthen a voice profile by averaging in additional embeddings.
 
-        Takes a list of audio clips, extracts embeddings from each, and
-        averages them with the stored embedding for a more robust profile.
+        The boot does not call this: a voice that is let in must not move
+        what the next one is compared with. Only the household service
+        (switched off) does.
         """
         if user_id not in self._embeddings or not audio_samples:
             return False

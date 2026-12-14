@@ -285,8 +285,9 @@ def test_one_place_sets_the_cards_control_when_the_app_runs():
 def test_the_boot_leaves_the_cards_control_at_its_top():
     """It fades its music in and out on the card's control (heard only on a card whose control does
     something), and brings the control back to where the volume keeps it, not to the user's level:
-    that is in the samples."""
+    that is in the samples. Three places: the music down, the music back, and the intro line (there
+    were two more while the boot played recorded questions, which it no longer does)."""
     boot = (REPO / "aura" / "boot" / "orchestrator.py").read_text()
-    assert "state.volume" not in boot and boot.count("vol_pct = CARD_AT\n") == 5
-    assert len(re.findall(r"vol_pct = ", boot)) == 5
+    assert "state.volume" not in boot and boot.count("vol_pct = CARD_AT\n") == 3
+    assert len(re.findall(r"vol_pct = ", boot)) == 3
     assert "from speech.volume import CARD_AT" in boot
