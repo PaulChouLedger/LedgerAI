@@ -7,8 +7,8 @@ rag.words -- Finds the passages that have the question's own words in one senten
 The embedding model (rag/index.py) scores a passage by what all of it is
 about. In one long document about one thing that tells little: of a paper's
 21 passages about its founders and advisors, sixteen scored 0.72 to 0.78 for
-"Who are the co-founders of Ledger AI?", and the one that says "As Co-Founder
-and Chief Financial Officer of LedgerAI, he..." was the 22nd of the paper's
+"Who are the co-founders of Ledger AI?", and the one that says of a third
+man, in a sentence of his biography, that he is one was the 22nd of the paper's
 131 (the film of 14 December: she named two of the four and said of the
 third that he was not listed as one). By the question's words that passage is
 the second.
