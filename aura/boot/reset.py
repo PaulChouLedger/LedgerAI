@@ -14,8 +14,13 @@ calls it off. So does opening her: whoever can open her does not need it.
              "lock.opened"                      she was opened meanwhile: called off
     emits:   "reset.tick"  secs_left=int of=int at the start, and as each second ends
              "reset.called_off"                 a tap came in time, or she was opened
-             "files.forget"                     to the upload page: every phone and computer is forgotten
+             "files.forget"                     to the upload page, as the screen's files page says it
              "reset.done"                       everything is erased; the app ends, and starts again
+
+The phones and computers that were let in are forgotten by the upload page
+when it hears "reset.done" (device/upload.py), and not at "files.forget":
+that it does not do while she is locked, and locked is when a reset is
+asked for. Their file is erased here with the rest.
 
 What is erased is everything in data/ but what is named in KEPT, and every
 setting but those in KEPT_SETTINGS. It is said that way round so that a file
@@ -230,8 +235,10 @@ class Reset:
                 return
             self._called_off = None     # too late for a tap
         print("[reset] The time is up")
-        # The phones and computers that were let in, in the upload page's
-        # memory as well as in its file; then everything in data/.
+        # Everything in data/, the file of the phones and computers that were
+        # let in among it. The upload page has them in its memory as well, and
+        # forgets them at "reset.done", locked or not; "files.forget" it does
+        # only while she is open.
         bus.emit("files.forget")
         erase(self._data_dir, self._settings)
         bus.emit("reset.done")
