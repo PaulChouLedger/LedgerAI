@@ -156,6 +156,11 @@ fi
 cat "$FAKE_STATE/pulseaudio_cards" 2>/dev/null
 exit 0
 """,
+    # The kernel's log of the start the board runs from, when a test says what is in it.
+    "journalctl": """
+cat "$FAKE_STATE/kernel_log" 2>/dev/null
+exit 0
+""",
     # `udevadm info` reads and changes nothing, so it is not logged. A sound card is marked as not
     # PulseAudio's once the rules were applied to the sound cards (`trigger`) with the rule's file there.
     "udevadm": """
@@ -292,6 +297,8 @@ class Board:
         self.session = self.etc / "xsessions" / "aura.desktop"
         self.session_rc = self.home / ".xsessionrc"
         self.boot_config = self.etc / "boot" / "extlinux" / "extlinux.conf"
+        self.running_command_line = self.etc / "cmdline"       # what the running kernel was started with: not there until a test writes it
+        self.disk_awake_read = self.etc / "default_ps_max_latency_us"       # what the disk's driver says it was given, likewise
         self.mic_tool_dir = self.etc / "opt" / "xvf_host"
         self.udev = self.etc / "udev" / "rules.d" / "70-ledgerai-xvf3800.rules"
         self.usb_sound_udev = self.etc / "udev" / "rules.d" / "71-ledgerai-usb-sound.rules"
@@ -331,6 +338,8 @@ class Board:
             GDM_CONFIG="{self.gdm}"
             XSESSIONS_DIR="{self.session.parent}"
             BOOT_CONFIG="{self.boot_config}"
+            RUNNING_COMMAND_LINE="{self.running_command_line}"
+            DISK_AWAKE_READ="{self.disk_awake_read}"
             XVF_HOST_DIR="{self.mic_tool_dir}"
             XVF_HOST_FILES="{mic_tool_setting()}"
             MIC_UDEV_FILE="{self.udev}"
@@ -1273,26 +1282,42 @@ LABEL primary
 #    APPEND ${cbootargs}
 """
 QUIET = "quiet loglevel=0 systemd.show_status=false vt.global_cursor_default=0"
+AWAKE = "nvme_core.default_ps_max_latency_us=0"
+QUIET_OK = "ok       neither the kernel nor the start's first programs write on the screen at boot"
+AWAKE_OK = f"ok       the disk is told not to save power by itself ({AWAKE})"
+NOT_STARTED_SINCE = "warn     but the board has not been started since"
 
 
-def test_system_stage_keeps_the_kernels_text_off_the_screen(board):
+def command_line(board) -> str:
+    [line] = [line for line in board.boot_config.read_text().splitlines() if line.lstrip().startswith("APPEND")]
+    return line
+
+
+def test_system_stage_keeps_text_off_the_screen_at_boot_and_the_disk_awake(board):
+    """The kernel's words go on its command line, the screen's console comes off it (what NVIDIA's initial RAM
+    disk writes goes to the console, which is then the serial port), and the disk is told not to save power."""
     board.boot_config.parent.mkdir(parents=True)
     board.boot_config.write_text(BOOT_CONFIG)
-    assert f"MISSING  the kernel writes its text on the screen at boot ({board.boot_config})" in board.run("--check").stdout
+    check = board.run("--check").stdout
+    assert f"MISSING  text is written on the screen at boot: the kernel's command line lacks one of '{QUIET}' or has 'console=tty0' ({board.boot_config})" in check
+    assert f"MISSING  the disk may save power by itself, after which a read has been kept waiting 30 s ({board.boot_config})" in check
     assert board.boot_config.read_text() == BOOT_CONFIG, "the check changes nothing"
 
     assert board.run().returncode == 0
-    assert setting("QUIET_BOOT_WORDS") == QUIET
-    # Only the kernel's command line changed, and only at its end.
+    assert (setting("QUIET_BOOT_WORDS"), setting("QUIET_BOOT_WITHOUT"), setting("DISK_AWAKE_WORDS")) == (QUIET, "console=tty0", AWAKE)
+    # Only the kernel's command line changed: the screen's console is off it, and the words are at its end.
     before, after = BOOT_CONFIG.splitlines(), board.boot_config.read_text().splitlines()
     changed = [(old, new) for old, new in zip(before, after) if old != new]
-    assert len(before) == len(after) and changed == [(before[9], f"{before[9]} {QUIET}")]
+    assert " console=tty0 " in before[9] and " console=ttyTCU0,115200 " in before[9]
+    assert len(before) == len(after) and changed == [(before[9], f"{before[9].replace(' console=tty0', '')} {QUIET} {AWAKE}")]
+    assert " console=ttyTCU0,115200 " in after[9], "the serial console stays: the text is still to be had by cable"
     assert board.boot_config.read_text().endswith("\n")
     kept = board.boot_config.with_name("extlinux.conf.before-aura")
     assert kept.read_text() == BOOT_CONFIG
     assert not board.boot_config.with_name("extlinux.conf.new").exists()
     result = board.run("--check")
-    assert result.returncode == 0 and "ok       the kernel writes nothing on the screen at boot" in result.stdout
+    assert result.returncode == 0 and QUIET_OK in result.stdout and AWAKE_OK in result.stdout
+    assert NOT_STARTED_SINCE not in result.stdout, "where the running kernel's command line cannot be read, nothing is said of it"
 
     # Already done: the file is not written again, and the copy stays the one from before the first change.
     calls = len(board.changes())
@@ -1303,10 +1328,73 @@ def test_system_stage_keeps_the_kernels_text_off_the_screen(board):
     board.boot_config.write_text(BOOT_CONFIG.replace("rw rootwait", "rw quiet rootwait"))
     assert board.run("--check").returncode == 1
     assert board.run("--stage", "system").returncode == 0
-    [line] = [line for line in board.boot_config.read_text().splitlines() if line.lstrip().startswith("APPEND")]
-    assert line.endswith("nv-auto-config loglevel=0 systemd.show_status=false vt.global_cursor_default=0")
-    assert line.split().count("quiet") == 1
+    line = command_line(board)
+    assert line.endswith(f"nv-auto-config loglevel=0 systemd.show_status=false vt.global_cursor_default=0 {AWAKE}")
+    assert line.split().count("quiet") == 1 and "console=tty0" not in line.split()
     assert kept.read_text() == BOOT_CONFIG
+
+
+def test_a_board_installed_before_gets_the_screens_console_taken_off_and_nothing_else_changed(board):
+    """The Orin NX had the kernel's words since 11 December and showed the initial RAM disk's lines all the same."""
+    board.boot_config.parent.mkdir(parents=True)
+    quiet_before = BOOT_CONFIG.replace("nv-auto-config", f"nv-auto-config {QUIET}")
+    board.boot_config.write_text(quiet_before)
+    check = board.run("--check")
+    assert check.returncode == 1 and "MISSING  text is written on the screen at boot" in check.stdout
+    assert board.run("--stage", "system").returncode == 0
+    words = command_line(board).split()
+    assert words == [word for word in quiet_before.splitlines()[9].split() if word != "console=tty0"] + [AWAKE]
+    assert command_line(board).startswith("      APPEND "), "as far in as it was"
+    assert QUIET_OK in board.run("--check").stdout
+
+
+def test_only_the_screens_console_is_taken_off_and_wherever_it_stands(board):
+    """Not a console that only begins like it, and not the serial one; at the line's end, twice, or after a tab."""
+    board.boot_config.parent.mkdir(parents=True)
+    board.boot_config.write_text(BOOT_CONFIG.replace(
+        "console=ttyTCU0,115200 console=tty0 nv-auto-config", "console=tty0\tconsole=ttyTCU0,115200 console=tty01 nv-auto-config console=tty0"))
+    assert board.run("--stage", "system").returncode == 0
+    words = command_line(board).split()
+    assert [word for word in words if word.startswith("console=")] == ["console=ttyTCU0,115200", "console=tty01"]
+    assert words[-6:] == ["nv-auto-config", *QUIET.split(), AWAKE]
+
+
+def test_the_check_says_when_the_board_has_not_been_started_since(board):
+    """The command line is read at the board's start: what the install wrote holds from the next one."""
+    board.boot_config.parent.mkdir(parents=True)
+    board.boot_config.write_text(BOOT_CONFIG)
+    assert board.run().returncode == 0
+    board.running_command_line.write_text(BOOT_CONFIG.splitlines()[9].split("APPEND ${cbootargs} ")[1] + "\n")
+    result = board.run("--check")
+    assert result.returncode == 0, "nothing is missing"
+    assert f"{NOT_STARTED_SINCE}: this start was not quiet" in result.stdout
+    assert f"{NOT_STARTED_SINCE}: in this start it still may" in result.stdout
+    board.running_command_line.write_text(command_line(board).split("APPEND ${cbootargs} ")[1] + "\n")
+    assert NOT_STARTED_SINCE not in board.run("--check").stdout
+
+    # Started since, and the driver that was loaded by the initial RAM disk says what it was given.
+    board.disk_awake_read.write_text("100000\n")
+    result = board.run("--check")
+    assert result.returncode == 0 and f"warn     but the disk's driver did not take it: {board.disk_awake_read} says 100000" in result.stdout
+    board.disk_awake_read.write_text("0\n")
+    assert "did not take it" not in board.run("--check").stdout
+
+
+STALLED = """\
+[    5.775393] ubuntu kernel:  nvme0n1: p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 p13 p14 p15
+[   37.859834] ubuntu kernel: nvme nvme0: I/O 594 QID 3 timeout, completion polled
+[   37.916370] ubuntu kernel: EXT4-fs (nvme0n1p1): mounted filesystem with ordered data mode. Opts: (null). Quota mode: none.
+[   68.612034] ubuntu kernel: nvme nvme0: I/O 12 QID 5 timeout, completion polled
+"""
+
+
+def test_the_check_says_when_the_disk_kept_a_read_waiting_in_this_start(board):
+    """As the Orin NX's kernel wrote it on 14 December, 11:19; it is said, and is not something the install lacks."""
+    assert "ok       in this start no read of the disk was kept waiting 30 s" in board.run("--check").stdout
+    board.flag("kernel_log", STALLED)
+    result = board.run("--check")
+    assert "warn     in this start the disk kept a read waiting 30 s, 2 time(s) ('timeout, completion polled' in the kernel's log)" in result.stdout
+    assert "MISSING" not in "".join(line for line in result.stdout.splitlines() if "kept a read waiting" in line and "this start" in line)
 
 
 def test_a_boot_configuration_without_a_command_line_is_left_alone(board):

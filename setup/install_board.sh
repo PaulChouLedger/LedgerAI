@@ -240,6 +240,31 @@ SESSION_RC_LOGO="NVIDIA_Login_Logo"
 # name.
 BOOT_CONFIG="/boot/extlinux/extlinux.conf"
 QUIET_BOOT_WORDS="quiet loglevel=0 systemd.show_status=false vt.global_cursor_default=0"
+# And with this word taken off it, neither do the first programs of the start.
+# NVIDIA's initial RAM disk loads the disk's modules with "modprobe -v", which
+# writes a line for each, and waits for the disk with "mount", which says what
+# it does not find yet. They write to the console, not to the kernel's log, so
+# the words above do not reach them; and the console is the last one the
+# command line names. With the screen's off it, that is the serial port
+# (console=ttyTCU0, which stays), where the text is still to be had by cable.
+# The login and X take a terminal of their own (tty1, tty2), not the console.
+QUIET_BOOT_WITHOUT="console=tty0"
+# The disk (NVMe) is told not to save power by itself. On the Orin NX, in four
+# starts of fourteen, a read of the disk was done and its interrupt never
+# came: the driver found it done when its 30 s ran out ("timeout, completion
+# polled" in the kernel's log), and the start stood still that long. Each time
+# the disk had been left alone for a second or two before that read, which is
+# when a drive goes into a saving state by itself (0 is the longest it may
+# take to come out of one: none is used). A guess, to be seen in the starts
+# that follow. The link's own saving (ASPM) was off on that board already.
+DISK_AWAKE_WORDS="nvme_core.default_ps_max_latency_us=0"
+# The command line the running kernel was started with, and what the driver
+# writes when it finds a read done that it was never told of.
+RUNNING_COMMAND_LINE="/proc/cmdline"
+# What the disk's driver says it was given, in the start the board runs from:
+# the word reaches it through the initial RAM disk's modprobe, which loads it.
+DISK_AWAKE_READ="/sys/module/nvme_core/parameters/default_ps_max_latency_us"
+DISK_STALL_WORDS="timeout, completion polled"
 
 # Free space needed in the home folder before installing (packages plus models).
 MIN_FREE_GB=20
@@ -511,42 +536,81 @@ install_session() {
     fi
 }
 
-# True if every kernel command line in the boot configuration has every word
-# of QUIET_BOOT_WORDS.
-quiet_boot_is_on() {
-    [ -r "$BOOT_CONFIG" ] && awk -v words="$QUIET_BOOT_WORDS" '
-        BEGIN { count = split(words, want, " "); lines = 0; lacking = 0 }
-        /^[[:space:]]*APPEND[[:space:]]/ {
+# True if every kernel command line in the file $1 has every word of $2 and
+# none of $3. (A line of /proc/cmdline is one too: it has no APPEND before it.)
+command_lines_have() {
+    [ -r "$1" ] && awk -v words="$2" -v without="$3" -v every="${4:-}" '
+        BEGIN { count = split(words, want, " "); gone = split(without, drop, " "); lines = 0; wrong = 0 }
+        every == "" && !/^[[:space:]]*APPEND[[:space:]]/ { next }
+        {
             lines++
             line = $0
             gsub(/[[:space:]]+/, " ", line)
-            line = line " "
-            for (i = 1; i <= count; i++) if (index(line, " " want[i] " ") == 0) lacking = 1
+            line = " " line " "
+            for (i = 1; i <= count; i++) if (index(line, " " want[i] " ") == 0) wrong = 1
+            for (i = 1; i <= gone; i++) if (index(line, " " drop[i] " ") != 0) wrong = 1
         }
-        END { exit (lines == 0 || lacking) }
-    ' "$BOOT_CONFIG"
+        END { exit (lines == 0 || wrong) }
+    ' "$1"
 }
 
-# Add the words of QUIET_BOOT_WORDS that are missing to the kernel's command
-# line. Nothing else in the file is changed, and the new file takes the old
-# one's place in one step, so the board is never without one.
-enable_quiet_boot() {
+# True if every kernel command line in the boot configuration has every word
+# of QUIET_BOOT_WORDS and none of QUIET_BOOT_WITHOUT.
+quiet_boot_is_on() {
+    command_lines_have "$BOOT_CONFIG" "$QUIET_BOOT_WORDS" "$QUIET_BOOT_WITHOUT"
+}
+
+# True if every one has the words of DISK_AWAKE_WORDS.
+disk_is_kept_awake() {
+    command_lines_have "$BOOT_CONFIG" "$DISK_AWAKE_WORDS" ""
+}
+
+# True if the kernel that is running was started with the words $1 and
+# without the words $2; also true where that cannot be read.
+running_kernel_has() {
+    [ ! -r "$RUNNING_COMMAND_LINE" ] || command_lines_have "$RUNNING_COMMAND_LINE" "$1" "$2" every
+}
+
+# How many reads of the disk the driver found done without having been told,
+# in the start the board is running from; nothing if the kernel's log cannot
+# be read.
+disk_stalls_this_start() {
+    command -v journalctl >/dev/null 2>&1 || return 0
+    journalctl -k -b --no-pager 2>/dev/null | grep -c -F "$DISK_STALL_WORDS" || true
+}
+
+# Add the words of $1 that are missing to every kernel command line of the
+# boot configuration, and take the words of $2 off it. Nothing else in the
+# file is changed, and the new file takes the old one's place in one step, so
+# the board is never without one. The file as it was before this script first
+# changed it is kept.
+change_command_lines() {
     local tmp kept="$BOOT_CONFIG.before-aura"
-    if [ ! -f "$BOOT_CONFIG" ]; then
-        note "There is no $BOOT_CONFIG, so what the kernel writes on the screen at boot stays"
-        return 0
-    fi
-    if quiet_boot_is_on; then
-        note "The kernel already writes nothing on the screen at boot"
-        return 0
-    fi
     grep -Eq '^[[:space:]]*APPEND[[:space:]]' "$BOOT_CONFIG" \
-        || die "$BOOT_CONFIG has no APPEND line to add '$QUIET_BOOT_WORDS' to; nothing was changed"
+        || die "$BOOT_CONFIG has no APPEND line to change ('$1' on it, '$2' off it); nothing was changed"
     tmp="$(mktemp)"
-    awk -v words="$QUIET_BOOT_WORDS" '
-        BEGIN { count = split(words, want, " ") }
+    awk -v words="$1" -v without="$2" '
+        BEGIN { count = split(words, want, " "); gone = split(without, drop, " ") }
         /^[[:space:]]*APPEND[[:space:]]/ {
             sub(/[[:space:]]+$/, "")
+            # A word that is to go is taken out wherever it stands as a word of its own. The line is then
+            # written with one blank between its words; a line that has none of them is left as it is.
+            line = $0
+            gsub(/[[:space:]]+/, " ", line)
+            line = line " "
+            has = 0
+            for (i = 1; i <= gone; i++) if (index(line, " " drop[i] " ") != 0) has = 1
+            if (has) {
+                match($0, /^[[:space:]]*/)
+                kept = substr($0, 1, RLENGTH)
+                parts = split(substr($0, RLENGTH + 1), part, /[[:space:]]+/)
+                for (j = 1; j <= parts; j++) {
+                    goes = 0
+                    for (i = 1; i <= gone; i++) if (part[j] == drop[i]) goes = 1
+                    if (!goes) kept = kept (j > 1 ? " " : "") part[j]
+                }
+                $0 = kept
+            }
             line = $0
             gsub(/[[:space:]]+/, " ", line)
             line = line " "
@@ -560,7 +624,36 @@ enable_quiet_boot() {
     sudo install -m 644 -o root -g root "$tmp" "$BOOT_CONFIG.new"
     sudo mv "$BOOT_CONFIG.new" "$BOOT_CONFIG"
     rm -f "$tmp"
-    note "Added '$QUIET_BOOT_WORDS' to the kernel's command line in $BOOT_CONFIG (the file as it was: $kept)"
+}
+
+# Nothing is written on the screen while the board boots: the words of
+# QUIET_BOOT_WORDS on the kernel's command line, and QUIET_BOOT_WITHOUT off it.
+enable_quiet_boot() {
+    if [ ! -f "$BOOT_CONFIG" ]; then
+        note "There is no $BOOT_CONFIG, so what is written on the screen at boot stays"
+        return 0
+    fi
+    if quiet_boot_is_on; then
+        note "Nothing is written on the screen at boot already"
+        return 0
+    fi
+    change_command_lines "$QUIET_BOOT_WORDS" "$QUIET_BOOT_WITHOUT"
+    note "The kernel's command line in $BOOT_CONFIG has '$QUIET_BOOT_WORDS' and no '$QUIET_BOOT_WITHOUT' (the file as it was: $BOOT_CONFIG.before-aura). From the board's next start"
+}
+
+# The disk does not save power by itself: DISK_AWAKE_WORDS on the kernel's
+# command line.
+keep_the_disk_awake() {
+    if [ ! -f "$BOOT_CONFIG" ]; then
+        note "There is no $BOOT_CONFIG, so the disk saves power as it did"
+        return 0
+    fi
+    if disk_is_kept_awake; then
+        note "The disk is told not to save power by itself already"
+        return 0
+    fi
+    change_command_lines "$DISK_AWAKE_WORDS" ""
+    note "The kernel's command line in $BOOT_CONFIG has '$DISK_AWAKE_WORDS' (the file as it was: $BOOT_CONFIG.before-aura). From the board's next start"
 }
 
 # ----------------------------------------------------------------------------
@@ -774,6 +867,7 @@ stage_system() {
     enable_automatic_login
     install_session
     enable_quiet_boot
+    keep_the_disk_awake
 }
 
 # ----------------------------------------------------------------------------
@@ -1012,7 +1106,7 @@ stage_units() {
 
 # Report what is and is not in place. Changes nothing. Returns non-zero if anything required is missing.
 run_check() {
-    local missing=0 problems package name rendered
+    local missing=0 problems package name rendered stalls
 
     say "Check: this machine"
     problems="$(preflight_problems)"
@@ -1189,12 +1283,31 @@ run_check() {
         echo "ok       nothing paints a logo when the session starts"
     fi
     if quiet_boot_is_on; then
-        echo "ok       the kernel writes nothing on the screen at boot"
+        echo "ok       neither the kernel nor the start's first programs write on the screen at boot"
+        running_kernel_has "$QUIET_BOOT_WORDS" "$QUIET_BOOT_WITHOUT" \
+            || echo "warn     but the board has not been started since: this start was not quiet"
     elif [ -f "$BOOT_CONFIG" ]; then
-        echo "MISSING  the kernel writes its text on the screen at boot ($BOOT_CONFIG); run --stage system"
+        echo "MISSING  text is written on the screen at boot: the kernel's command line lacks one of '$QUIET_BOOT_WORDS' or has '$QUIET_BOOT_WITHOUT' ($BOOT_CONFIG); run --stage system"
         missing=1
     else
-        echo "warn     no $BOOT_CONFIG, so whether the kernel writes on the screen at boot is not known"
+        echo "warn     no $BOOT_CONFIG, so whether anything is written on the screen at boot is not known"
+    fi
+    if disk_is_kept_awake; then
+        echo "ok       the disk is told not to save power by itself ($DISK_AWAKE_WORDS)"
+        if ! running_kernel_has "$DISK_AWAKE_WORDS" ""; then
+            echo "warn     but the board has not been started since: in this start it still may"
+        elif [ -r "$DISK_AWAKE_READ" ] && [ "$(cat "$DISK_AWAKE_READ")" != "${DISK_AWAKE_WORDS##*=}" ]; then
+            echo "warn     but the disk's driver did not take it: $DISK_AWAKE_READ says $(cat "$DISK_AWAKE_READ")"
+        fi
+    elif [ -f "$BOOT_CONFIG" ]; then
+        echo "MISSING  the disk may save power by itself, after which a read has been kept waiting 30 s ($BOOT_CONFIG); run --stage system"
+        missing=1
+    fi
+    stalls="$(disk_stalls_this_start)"
+    if [ -n "$stalls" ] && [ "$stalls" -gt 0 ]; then
+        echo "warn     in this start the disk kept a read waiting 30 s, $stalls time(s) ('$DISK_STALL_WORDS' in the kernel's log)"
+    elif [ -n "$stalls" ]; then
+        echo "ok       in this start no read of the disk was kept waiting 30 s"
     fi
     echo "         not changed by this script: the NVIDIA logo the board's firmware shows first"
 
