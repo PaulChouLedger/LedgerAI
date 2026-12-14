@@ -36,6 +36,17 @@ opened: a recording too short to tell whose it is is not one of them. **On
 a device with no passcode it does not hold**: nothing else could open her,
 so she goes on as before, three lines and then listening in silence.
 
+**No voice is learned on a device without a passcode** (the user, 14
+December: "passcode must be set as part of setup wizard"): a voice is never
+the only thing that opens her. Asked to learn one with no passcode set
+("security.voice", or "security.unlocks" with the voice on a device that
+has none), the lock asks for a new passcode first ("security.asked" with
+the step "new" and the line PASSCODE_FIRST), and learns the voice when the
+passcode has been typed twice. Nothing here takes a passcode away: it is
+only ever replaced by another. A device that has a voice and no passcode
+all the same (one set up before this) goes on as it was, and the log says
+so at each start.
+
     lock = Lock()               # before the boot: the model that tells voices apart is loaded meanwhile
     lock.start(speaker)         # when the app has started; True when she starts locked
 
@@ -120,6 +131,7 @@ SAID_AT_MOST = 3            # lines in a row to voices that do not open her, unt
 VOICES_AT_MOST = 3          # voices that are not hers, since she was last opened: then only the passcode opens her
 STEP_FOR_S = 60.0           # what the Security page was asked for is waited for this long
 PROVED_FOR_S = 120.0        # after what opens her was shown there, it is not asked for again this long
+PASSCODE_FIRST = "First a passcode, then your voice"    # what the page is told when a voice is asked for with none set
 SAMPLES = 3                 # things she asks to be told, to learn a voice from
 ASKS_AT_MOST = 6            # and no more than this, when they held too little speech
 ENOUGH_SPEECH_S = 6.0       # of them together
@@ -207,6 +219,7 @@ class Lock:
         self._proves = "passcode"               # what "prove" asks for
         self._proved_until = 0.0
         self._new = ""                          # the new passcode as it was typed first; gone once it is typed again
+        self._voice_follows = False             # the passcode being set was asked for because a voice is to be learned
         self._learning: Optional[threading.Event] = None    # set to end the learning of a voice that is going on
         self._to_learning: queue.Queue = queue.Queue()
 
@@ -359,6 +372,10 @@ class Lock:
         """The app has started. She is locked now if the lock is on, and
         says once what opens her. Returns whether she is."""
         self._speaker = self._reset.speaker = speaker
+        if self.voiced and not self.coded:
+            print("[lock] She has learned a voice and has no passcode (she was set up before a passcode came first): "
+                  "her voice alone opens her, and voices that are not hers do not shut it out. "
+                  "A passcode is set on the Security page")
         if not self._lock_her(first=True):
             if self._kept.enabled and not (self.voiced or self.coded):
                 print("[lock] The lock is switched on and she has neither a voice nor a passcode: not locked")
@@ -617,7 +634,12 @@ class Lock:
                 return
             self._passcode.set(code)
             print("[lock] She has a new passcode" + ("" if self.enabled else "; the lock is switched off"))
-            self._done()
+            with self._mutex:
+                voice_follows, self._voice_follows = self._voice_follows, False
+            if voice_follows:
+                self._learn_the_voice()             # what was asked for when she had no passcode
+            else:
+                self._done()
 
     # ------------------------------------------------------------------
     # The Security page
@@ -637,6 +659,7 @@ class Lock:
         """Nothing more is asked for. With the mutex held; returns what to
         say of it (nothing when something else is asked for at once)."""
         was, self._step, self._then, self._new = self._step, "", None, ""
+        self._voice_follows = False
         if self._learning is not None:
             self._learning.set()
             self._learning = None
@@ -724,6 +747,15 @@ class Lock:
     # ------------------------------------------------------------------
 
     def _learn_the_voice(self) -> None:
+        """Learn the voice, on a device that has a passcode. On one that has
+        none the passcode is asked for first, and the voice is learned when
+        it has been set: a voice is never the only thing that opens her."""
+        if not self.coded:
+            print("[lock] No voice is learned on a device without a passcode: a new passcode is asked for first")
+            with self._mutex:
+                self._voice_follows = True
+            self._ask_for("new", text=PASSCODE_FIRST)
+            return
         with self._mutex:
             ended = self._learning = threading.Event()
             while not self._to_learning.empty():

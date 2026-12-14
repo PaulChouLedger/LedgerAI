@@ -1104,15 +1104,23 @@ def learns(a, answers, wait=3.0):
     return shown
 
 
+def asked_to_learn(device, **how):
+    """A device that has a passcode (she learns no voice without one) and whose lock is switched off, asked
+    to learn the voice: what opens her was shown, and she begins."""
+    return device(on=False, code=CODE, **how).says("security.voice").types(CODE)
+
+
 def test_she_learns_a_voice_from_three_things_she_asks_to_be_told(device, capsys):
-    a = device().says("security.voice")
+    a = device(on=True, code=CODE).types(CODE)
+    said_before = len(a.speaker.said)
+    a.says("security.voice").types(CODE)
     shown = learns(a, [3.0, 3.0, 3.0])
     assert a.voices.enrolled == [("", [3.0, 3.0, 3.0], True)]
-    assert a.kinds() == ["voice_first", "voice_next", "voice_next", "enrolled"]
-    assert shown == a.speaker.said[:3], "the page shows what she asks"
-    assert a.security() == {"lock": True, "unlocks": "voice", "passcode": False, "voice": True}
+    assert a.kinds()[said_before:] == ["voice_first", "voice_next", "voice_next", "enrolled"]
+    assert shown == a.speaker.said[said_before:said_before + 3], "the page shows what she asks"
+    assert a.security() == {"lock": True, "unlocks": "voice", "passcode": True, "voice": True}
     assert not a.listens(), "the listener is the conversation's again"
-    assert a.all("lock.listen")[0] == {"on": True, "words": True}, "what was said to her needed no wake phrase"
+    assert {"on": True, "words": True} in a.all("lock.listen"), "what was said to her needed no wake phrase"
     log = capsys.readouterr().out
     assert "[lock] A voice was learned from 9.0 s of speech in 3 recordings" in log
     assert NAME not in log and "Elena" not in log, "whose voice it is, is not the log's, nor the profile's"
@@ -1142,7 +1150,7 @@ def test_something_told_her_is_not_a_request_to_say_it_again(device, said):
 
 def test_asked_to_say_it_again_she_says_the_same_words_and_what_asked_is_no_sample(device, capsys):
     """The user at the Orin NX, 14 December: "can you repeat that" was taken for one of the three things told her."""
-    a = device().says("security.voice")
+    a = asked_to_learn(device)
     shown = learns(a, [(1.2, "Can you repeat that?"), 3.0, 3.0, (1.5, "Sorry, say that again."), 3.0])
     assert a.voices.enrolled == [("", [3.0, 3.0, 3.0], True)], "three samples, and neither request among them"
     first, second, third = [text for text in dict.fromkeys(a.speaker.said[:-1])]
@@ -1155,7 +1163,7 @@ def test_asked_to_say_it_again_she_says_the_same_words_and_what_asked_is_no_samp
 
 
 def test_asked_again_and_again_she_goes_on_to_the_next_thing(device, capsys):
-    a = device().says("security.voice")
+    a = asked_to_learn(device)
     learns(a, [(1.0, "What?"), (1.0, "What?"), (1.0, "What?"), 3.0, 3.0, 3.0])
     assert a.speaker.said[:3] == [a.speaker.said[0]] * 3 and a.kinds()[3] == "voice_next"
     assert a.voices.enrolled == [("", [3.0, 3.0, 3.0], True)]
@@ -1163,7 +1171,7 @@ def test_asked_again_and_again_she_goes_on_to_the_next_thing(device, capsys):
 
 
 def test_a_sample_with_again_in_it_is_still_a_sample(device):
-    a = device().says("security.voice")
+    a = asked_to_learn(device)
     learns(a, [(3.0, "I walked the dog again."), 3.0, 3.0])
     assert a.voices.enrolled == [("", [3.0, 3.0, 3.0], True)]
 
@@ -1197,14 +1205,14 @@ def test_the_name_is_not_changed_while_she_is_locked_and_is_no_longer_than_sixty
 
 
 def test_short_answers_are_asked_on_from_until_there_is_enough(device):
-    a = device().says("security.voice")
+    a = asked_to_learn(device)
     learns(a, [1.5, 1.5, 1.5, 1.5, 1.5])
     assert a.voices.enrolled == [("", [1.5] * 4, True)], "six seconds of speech, in as many recordings as it took"
     assert a.kinds() == ["voice_first"] + ["voice_next"] * 3 + ["enrolled"]
 
 
 def test_too_little_speech_in_six_answers_is_not_learned_from_and_she_says_so(device, capsys):
-    a = device().says("security.voice")
+    a = asked_to_learn(device)
     learns(a, [0.5] * 8)
     assert a.voices.enrolled == [] and a.kinds() == ["voice_first"] + ["voice_next"] * 5 + ["not_enough"]
     assert a.security()["voice"] is False and not a.lock.enabled
@@ -1212,9 +1220,9 @@ def test_too_little_speech_in_six_answers_is_not_learned_from_and_she_says_so(de
 
 
 def test_when_nobody_answers_twice_running_no_voice_is_learned(device, monkeypatch, capsys):
-    a = device()
+    a = device(on=False, code=CODE)
     monkeypatch.setattr(a.module, "ANSWERED_WITHIN_S", 0.05)
-    a.says("security.voice")
+    a.says("security.voice").types(CODE)
     learns(a, [3.0, None, None, 3.0])
     assert a.voices.enrolled == [] and a.kinds() == ["voice_first", "voice_next", "voice_next", "not_enough"]
     assert "[lock] Nobody went on: no voice was learned" in capsys.readouterr().out
@@ -1222,23 +1230,23 @@ def test_when_nobody_answers_twice_running_no_voice_is_learned(device, monkeypat
 
 
 def test_when_nobody_answers_at_all_she_asks_twice_and_says_no_more(device, monkeypatch):
-    a = device()
+    a = device(on=False, code=CODE)
     monkeypatch.setattr(a.module, "ANSWERED_WITHIN_S", 0.05)
-    a.says("security.voice")
+    a.says("security.voice").types(CODE)
     learns(a, [None, None, 3.0])
     assert a.voices.enrolled == [] and a.kinds() == ["voice_first", "voice_next"]
 
 
 def test_a_line_the_voice_never_says_does_not_hold_the_learning_for_ever(device, monkeypatch):
-    a = device()
+    a = device(on=False, code=CODE)
     monkeypatch.setattr(a.module, "SAID_WITHIN_S", 0.05)
-    a.says("security.voice")
+    a.says("security.voice").types(CODE)
     assert a.until(lambda: a.asked()[0] == "" and a.lock._learning is None)
     assert a.voices.enrolled == []
 
 
 def test_learning_is_called_off_from_the_page(device):
-    a = device().says("security.voice")
+    a = asked_to_learn(device)
     assert a.until(lambda: a.asked()[0] == "voice")
     a.says("security.cancel")
     assert a.asked()[0] == "" and not a.listens()
@@ -1248,7 +1256,7 @@ def test_learning_is_called_off_from_the_page(device):
 
 
 def test_learning_a_voice_anew_takes_the_old_one_first(device):
-    a = device(on=True, voice=True).hears()
+    a = device(on=True, voice=True, code=CODE).hears()
     a.says("security.voice")
     assert a.asked() == ("prove", "voice", "", False)
     a.hears(hers=False)
@@ -1266,15 +1274,99 @@ def test_choosing_the_voice_without_one_learns_it(device):
 
 
 def test_the_first_voice_does_not_switch_on_a_lock_the_user_switched_off(device):
-    a = device(on=False).says("security.voice")
+    a = asked_to_learn(device)
     learns(a, [3.0, 3.0, 3.0])
     assert a.security()["voice"] is True and a.security()["lock"] is False
 
 
+# --- No voice without a passcode ----------------------------------------------------------
+# The user, 14 December, 14:43: "passcode must be set as part of setup wizard". A voice is never the only
+# thing that opens her: three voices that are not hers shut the voice out, and then nothing else would.
+
+@pytest.mark.parametrize("asks", [("security.voice", {}), ("security.unlocks", {"by": "voice"})])
+def test_asked_to_learn_a_voice_with_no_passcode_she_asks_for_a_passcode_first(device, asks, capsys):
+    a = device().says(asks[0], **asks[1])
+    assert a.asked() == ("new", "passcode", a.module.PASSCODE_FIRST, False), "the page is told why the keypad is there"
+    assert a.speaker.said == [] and a.lock._learning is None and not a.listens(), "and she has not begun"
+    a.hears()
+    assert a.voices.enrolled == [] and a.voices.compared == 0, "what is said meanwhile is nobody's sample"
+    a.types(CODE)
+    assert a.asked() == ("again", "passcode", "", False) and a.lock._learning is None
+    a.types(CODE)
+    assert a.passcode.opens(CODE) is True, "the passcode is set before a word is asked of the voice"
+    learns(a, [3.0, 3.0, 3.0])
+    assert a.voices.enrolled == [("", [3.0, 3.0, 3.0], True)]
+    assert a.security() == {"lock": True, "unlocks": "voice", "passcode": True, "voice": True}
+    log = capsys.readouterr().out
+    assert "[lock] No voice is learned on a device without a passcode: a new passcode is asked for first" in log
+    assert log.index("She has a new passcode") < log.index("A voice was learned") and CODE not in log
+
+
+def test_the_voice_follows_a_passcode_that_was_typed_differently_the_second_time(device):
+    a = device().says("security.voice").types(CODE).types(ANOTHER)
+    assert a.asked() == ("new", "passcode", "They were not the same. Try again", True) and not a.lock.coded
+    a.types(CODE).types(CODE)
+    learns(a, [3.0, 3.0, 3.0])
+    assert a.lock.coded and a.lock.voiced
+
+
+@pytest.mark.parametrize("how", ["called off", "left until it ran out", "something else was tapped"])
+def test_a_passcode_step_that_came_to_nothing_is_followed_by_no_voice(device, how):
+    a = device().says("security.voice").types(CODE)
+    if how == "called off":
+        a.says("security.cancel")
+    elif how == "left until it ran out":
+        a.seconds_pass(a.module.STEP_FOR_S + 1)
+    else:
+        a.says("security.lock", on=False)
+    assert not a.lock.coded and not a.lock.voiced and a.asked()[0] == ""
+    a.says("security.passcode").types(CODE).types(CODE)
+    assert a.lock.coded and a.asked()[0] == "", "a passcode asked for on its own is a passcode and no more"
+    time.sleep(0.05)
+    assert a.lock._learning is None and a.speaker.said == [] and a.voices.enrolled == []
+
+
+def test_a_device_with_a_voice_and_no_passcode_goes_on_as_it_was_and_the_log_says_so(device, capsys):
+    """One set up before the passcode came first, or whose passcode file is gone."""
+    a = device(on=True, voice=True)
+    assert "[lock] She has learned a voice and has no passcode" in capsys.readouterr().out
+    assert a.started_locked and a.page()[2] == "voice"
+    for _ in range(a.module.VOICES_AT_MOST + 1):
+        a.hears(hers=False)
+    assert a.lock.locked and a.listens() and a.page()[2] == "voice", "the voice is not shut out: nothing else opens her"
+    assert a.hears().last("lock.opened")["by"] == "voice"
+    a.says("security.voice").hears()
+    assert a.asked() == ("new", "passcode", a.module.PASSCODE_FIRST, False), "learned anew, the passcode comes first too"
+    a.says("security.cancel")
+    assert a.voices.enrolled == [] and a.lock.voiced, "and the voice she has is left as it is"
+    a.says("security.passcode").hears().types(CODE).types(CODE)
+    assert a.security() == {"lock": True, "unlocks": "voice", "passcode": True, "voice": True}
+
+
+@pytest.mark.parametrize("has", [dict(code=CODE), dict(voice=True, code=CODE), dict()])
+def test_a_device_with_a_passcode_or_with_nothing_has_no_such_line_in_the_log(device, has, capsys):
+    device(on=True, **has)
+    assert "has no passcode" not in capsys.readouterr().out
+
+
+def test_nothing_the_page_asks_takes_a_passcode_away(device):
+    """It is replaced by another, and that is all: the lock has no way to forget it."""
+    source = (REPO / "aura" / "boot" / "lock.py").read_text()
+    assert ".forget(" not in source and "passcode.json" not in source
+    a = device(on=True, voice=True, code=CODE).hears()
+    for event, said in (("security.lock", {"on": False}), ("security.unlocks", {"by": "voice"}),
+                        ("security.unlocks", {"by": "passcode"}), ("security.unlocks", {"by": ""}),
+                        ("security.passcode", {}), ("security.code", {"code": ""}), ("security.code", {"code": None}),
+                        ("security.cancel", {}), ("security.passcode", {}), ("security.code", {"code": "12"}),
+                        ("security.cancel", {}), ("security.lock", {"on": True})):
+        a.says(event, **said)
+        assert a.lock.coded and a.passcode.opens(CODE) is True, f"after {event} {said}"
+
+
 def test_a_voice_that_cannot_be_learned_ends_the_learning_and_says_why(device, capsys):
-    a = device()
+    a = device(on=False, code=CODE)
     a.voices.enroll = lambda *given, **how: (_ for _ in ()).throw(RuntimeError("No speech detected"))
-    a.says("security.voice")
+    a.says("security.voice").types(CODE)
     learns(a, [3.0, 3.0, 3.0])
     assert "[lock] The voice could not be learned: RuntimeError: No speech detected" in capsys.readouterr().out
     assert a.security()["voice"] is False
