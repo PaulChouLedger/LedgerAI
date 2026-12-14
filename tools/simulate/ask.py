@@ -8,6 +8,7 @@ Ask the app a scenario's questions in text and check what comes back.
     .venv-sim/bin/python tools/simulate/ask.py tools/simulate/household --ask "Who is the plumber?" --ask "What is his number?"
     .venv-sim/bin/python tools/simulate/ask.py tools/simulate/household --in-a-row
     .venv-sim/bin/python tools/simulate/ask.py tools/simulate/new_device        # a device with no documents
+    .venv-sim/bin/python tools/simulate/ask.py tools/simulate/advisor           # what is said to an advisor
 
 simulate.py says each question to the microphone and so takes half a minute
 a question. This one starts where the transcript arrives: the documents go

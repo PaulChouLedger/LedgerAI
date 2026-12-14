@@ -572,6 +572,20 @@ def test_no_more_passages_than_asked_for_and_none_under_the_score(data, embedder
 def test_before_there_is_an_index_nothing_is_found(data, embedder):
     assert Search(data).find("plumber", most=3, least_score=0.0) == []
     assert Search(data).by_words("plumber", most=3, within=0.8) == []
+    assert Search(data).has_of_its_words("plumber") == 0.0
+
+
+def test_the_search_says_how_much_of_a_question_the_documents_have_in_one_passage(data, embedder):
+    """The embedding model finds a nearest passage for anything that is said. By this the engine tells
+    that what was found is only that (`WEAK_WITH` in llm/engine.py)."""
+    put(data, "household_notes.txt", HOUSE)
+    Ingest(data).sync(settled_only=False)
+    search = Search(data)
+    assert search.has_of_its_words("what is the code of the burglar alarm") == pytest.approx(1.0)
+    assert search.has_of_its_words("Who is the plumber?") == pytest.approx(1.0)
+    assert 0 < search.has_of_its_words("What is the code of the safe at the bank?") < 1, "the code, and no safe or bank"
+    assert search.has_of_its_words("Thank you.") == 0.0
+    assert search.has_of_its_words("Who is it?") == 0.0, "no word that says something"
 
 
 # Each under a heading of its own, so each is a passage.

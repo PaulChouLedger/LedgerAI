@@ -55,6 +55,11 @@ _WORD = re.compile(r"[A-Za-z0-9$]+")
 _PART = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+|\$")
 _ENDINGS = (("ies", "y"), ("sses", "ss"), ("ing", ""), ("ed", ""), ("es", ""), ("s", ""))
 
+# A word is looked up without its last "e" as well as without its ending, so that "agree" finds
+# "agreed" and "include" finds "including" (since 14 December: "What did I agree to do?" had no word
+# in common with the minutes that say what "was agreed"). False: as before.
+FINAL_E_OFF = True
+
 # How much a word of a sentence counts when the question has it as the one who does it, or as what is
 # done ("founder" for "founded"), where a word the question has itself counts 1. 0: not looked up so.
 DOER_COUNTS = 0.5
@@ -72,11 +77,12 @@ def _as_done(word: str) -> list[str]:
 
 
 def _without_its_ending(word: str) -> str:
-    """ "founders" and "founder", "policies" and "policy" are one word to look up by."""
+    """ "founders" and "founder", "policies" and "policy", "agreed" and "agree" are one word to look
+    up by."""
     for ending, instead in _ENDINGS:
         if word.endswith(ending) and len(word) - len(ending) >= 3 and not (ending == "s" and word.endswith("ss")):
             return word[:len(word) - len(ending)] + instead
-    return word
+    return word[:-1] if FINAL_E_OFF and word.endswith("e") and len(word) > 3 else word
 
 
 def words_of(text: str) -> list[str]:
@@ -86,7 +92,9 @@ def words_of(text: str) -> list[str]:
         parts = _PART.findall(word)
         for one in ({word.lower(), *(part.lower() for part in parts)} if len(parts) > 1 else {word.lower()}):
             if one not in _COMMON and (len(one) > 1 or one.isdigit()):
-                found.append(_without_its_ending(one))
+                one = _without_its_ending(one)
+                if one not in _COMMON:              # "whats" is "what"
+                    found.append(one)
     return found
 
 
@@ -125,6 +133,26 @@ class Words:
         for line in passage["text"].split("\n"):
             found += [said for said in sentences(line) if said and not said.endswith("...")]
         return found
+
+    def share(self, question: str) -> np.ndarray:
+        """For each passage, how much of what `question` is asked with the passage has, heading and
+        text together: the question's words it has, each counted by how rare it is among the
+        passages, as a share of all the question's words counted so. A word no passage has is the
+        rarest there can be, so "capital" alone is little of "What is the capital of Australia?" in
+        a paper about money. The one who does it counts for what is done, and the other way."""
+        share = np.zeros(self._passages, dtype=np.float32)
+        asked = set(words_of(question))
+        if not asked or not len(self._of):
+            return share
+        whole = 0.0
+        for word in asked:
+            having: set = set()
+            for way in (word, *_as_done(word)):
+                having.update(self._owner[list(self._having.get(way, ()))].tolist())
+            rare = math.log(1 + (self._passages - len(having) + 0.5) / (len(having) + 0.5))
+            whole += rare
+            share[list(having)] += rare
+        return share / whole if whole else share
 
     def scores(self, question: str) -> np.ndarray:
         """For each passage, the score of its best sentence for the words of `question`, and of its

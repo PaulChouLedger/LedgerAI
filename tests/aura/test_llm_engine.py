@@ -83,6 +83,9 @@ class Search:
         self.has_the_words, self.asked_by_words = [], []
         # how the paragraphs under a heading begin (`begins`): (file, heading) -> [(page, paragraph, first sentence)]
         self.paragraphs = {}
+        # how much of what is searched for the documents have in one passage (`has_of_its_words`):
+        # all of it, but for what is named here
+        self.of_its_words = {}
 
     def find(self, question, most, least_score):
         self.queries.append((question, most, least_score))
@@ -95,6 +98,9 @@ class Search:
 
     def begins(self, file, heading):
         return list(self.paragraphs.get((file, heading), ()))
+
+    def has_of_its_words(self, question):
+        return self.of_its_words.get(question, 1.0)
 
 
 @pytest.fixture
@@ -189,8 +195,43 @@ def test_the_note_that_nothing_was_found_says_that_and_not_what_to_answer(engine
     assert note.startswith("[") and note.endswith("]"), "in brackets, like the passages"
     assert "my documents" in note, "as the user's own words, so the model says 'your documents'"
     assert not re.search(r"answer|did not find|say\b|tell|must|only|never|unless", note, re.I)
-    assert "did not find it in the user's documents" in engine_module.INSTRUCTIONS
+    assert "in square brackets; when nothing comes with it, nothing was found." in engine_module.INSTRUCTIONS
     assert "General knowledge" in engine_module.INSTRUCTIONS
+
+
+@pytest.mark.parametrize("said", [
+    "Who is our dentist?", "When is the dentist?", "Where is the vet?", "Do you know when the dentist is?",
+    "Tell me the vet's number.", "what's the code for the garage door", "Remind me when the optician is.",
+    "I need the number of my accountant.", "The registration of our car, please.", "Is it true that the gardener comes on Fridays?",
+])
+def test_what_asks_for_something_or_speaks_of_what_is_the_users_is_told_that_nothing_was_found(engine_module, said):
+    """Without the note the 4B makes up a fact of the user's own life once the conversation has
+    answers from the documents: "Who is our dentist?", which the household's documents do not have,
+    asked after two questions they answer, was "Our dentist is Dr. Sarah Chen. Her office is at 123
+    Main Street." (the Mac, 14 December). With it, every such question was answered that it was not
+    found."""
+    assert ask(engine_module, said, [])[-1]["content"] == f"[Nothing was found in my documents for this.]\n\n{said}"
+    assert "[Nothing was found" not in ask(engine_module, said, [passage(PASSAGE)])[-1]["content"]
+
+
+@pytest.mark.parametrize("said", [
+    "That's not very helpful.", "Thank you.", "I have nothing on right now.", "Not much.", "No, you're wrong. It's Sydney.",
+    "I'm going to drive ten hours through the night.", "Spiders are insects, aren't they?", "Okay.", "Well, and...",
+])
+def test_a_remark_comes_as_it_was_said(engine_module, said):
+    """Until 14 December the note came with everything for which nothing was found, which on a device
+    with no documents is everything, and the 4B then spoke of the documents whatever was said:
+    "That's not very helpful." was answered "I didn't find it in your documents because it's not a
+    fact about your life", and on the Orin NX "I have nothing on right now.", said back to her
+    welcome, "Your documents don't show any entries for this."."""
+    assert ask(engine_module, said, [])[-1]["content"] == said
+
+
+def test_the_note_can_be_given_with_everything_or_with_nothing(engine_module, monkeypatch):
+    monkeypatch.setattr(engine_module, "NOTE_FOR", None)
+    assert ask(engine_module, "Thank you.", [])[-1]["content"] == "[Nothing was found in my documents for this.]\n\nThank you."
+    monkeypatch.setattr(engine_module, "NO_PASSAGES", None)
+    assert ask(engine_module, "Who is our dentist?", [])[-1]["content"] == "Who is our dentist?"
 
 
 def test_the_search_is_for_what_was_said_without_the_name(engine_module, monkeypatch):
@@ -354,7 +395,8 @@ def rule(engine_module, monkeypatch):
     for name, value in (("PASSAGES", 6), ("PASSAGES_ALWAYS", 2), ("PASSAGE_SCORE_SPAN", 0.1),
                         ("PASSAGE_MIN_SCORE", 0.5), ("PASSAGES_FOR_FOLLOW_UP", 2), ("FOLLOW_UP_WITHIN", 0.05),
                         ("PASSAGES_BY_WORDS", 4), ("BY_WORDS_WITHIN", 0.8), ("BY_WORDS_SCORE_SPAN", 0.15),
-                        ("FOLLOW_UP_LEADS", 0.1), ("ONLY_WHAT_GOES_ON_GETS_THE_CONVERSATIONS", True), ("BEGINNINGS_FROM", 3), ("BEGINNINGS_OF", 12), ("BEGINNING_CHARS", 80)):
+                        ("FOLLOW_UP_LEADS", 0.1), ("ONLY_WHAT_GOES_ON_GETS_THE_CONVERSATIONS", True), ("BEGINNINGS_FROM", 3), ("BEGINNINGS_OF", 12), ("BEGINNING_CHARS", 80),
+                        ("WEAK_UNDER", 0.62), ("WEAK_WITH", 0.25)):
         monkeypatch.setattr(engine_module, name, value)
     return engine_module
 
@@ -701,7 +743,7 @@ def test_a_passage_that_has_the_words_and_is_far_from_the_question_in_meaning_is
 
 def test_nothing_is_looked_for_by_words_when_nothing_was_found_by_meaning(rule):
     """A device is asked many things that are not in its documents, and any sentence may have a word of
-    the question: the note that nothing was found stays as it was."""
+    the question: nothing is given, as before."""
     engine = engine_with(rule, Model(), [])
     engine._search.has_the_words = [passage("Passage 9.", file="9.txt")]
     assert engine.find("What is the capital of France?", []) == []
@@ -716,14 +758,130 @@ def test_the_search_by_words_can_be_switched_off(rule, monkeypatch):
     assert engine._search.asked_by_words == []
 
 
+# ── What is only the nearest there is ───────────────────────────────────────
+
+def test_what_has_none_of_the_questions_words_and_is_not_close_is_not_given(rule, capsys):
+    """The embedding model finds a nearest passage for anything that is said. The Orin NX, 14 December,
+    with one paper on it: "What's your favorite color?", "That's not very helpful." and "Thank you."
+    were each given passages of the paper at 0.56 to 0.60, 1,596 tokens that took 3.3 s to read, and
+    she answered small talk from the paper."""
+    engine = engine_with(rule, Model(), scored(0.60, 0.58, 0.57))
+    engine._search.of_its_words = {"That's not very helpful.": 0.0}
+    engine._search.has_the_words = [passage("Passage 9.", file="9.txt")]
+    assert engine.find("That's not very helpful.", []) == []
+    assert engine._search.asked_by_words == [], "and nothing is looked for by its words"
+    assert "[llm_engine] Passages: none (the nearest, at 0.60, has none of its words)\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("score, of_its_words, given", [
+    (0.60, 0.24, []),
+    (0.60, 0.25, ["1.txt", "2.txt"]),       # the documents have a quarter of what it is asked with: theirs
+    (0.61, 0.0, []),
+    (0.62, 0.0, ["1.txt", "2.txt"]),        # close in meaning, in other words than the documents'
+    (0.80, 0.0, ["1.txt", "2.txt"]),
+])
+def test_it_is_given_when_it_is_close_or_the_documents_have_the_questions_words(rule, score, of_its_words, given):
+    """Measured on every set there is (the household's 227 and its 190 in a row, 86 and 22 about one
+    paper): no question lost the passage with its answer. The least a question with an answer, asked
+    on its own, had of its words in one passage was 0.29, and what scored 0.62 or more was never small
+    talk."""
+    engine = engine_with(rule, Model(), scored(score, 0.55))
+    engine._search.of_its_words = {"What did I agree to do?": of_its_words}
+    assert files(engine.find("What did I agree to do?", [])) == given
+
+
+def test_what_the_conversation_finds_is_weighed_the_same_way(rule):
+    """Searched for together with the questions before it, "Thank you." finds what they found."""
+    engine = engine_with(rule, Model(), {"Thank you.": scored(0.58, 0.55),
+                                         "Who is the plumber? Thank you.": numbered(7, 8)})
+    engine._search.of_its_words = {"Thank you.": 0.0, "Who is the plumber? Thank you.": 0.2}
+    assert engine.find("Thank you.", ["Who is the plumber?"]) == []
+    engine._search.of_its_words["Who is the plumber? Thank you."] = 1.0
+    assert engine.find("Thank you.", ["Who is the plumber?"]) == [], \
+        "it found nothing of its own and does not go on with what was said: nothing of the conversation's"
+    engine._search.found["And his number?"] = scored(0.58, 0.55)
+    engine._search.found["Who is the plumber? And his number?"] = numbered(7, 8)
+    engine._search.of_its_words["And his number?"] = 0.0
+    assert files(engine.find("And his number?", ["Who is the plumber?"])) == ["7.txt", "8.txt"], \
+        "a question that goes on keeps the conversation's passages when its own are only the nearest"
+
+
+def test_the_rule_can_be_switched_off(rule, monkeypatch):
+    monkeypatch.setattr(rule, "WEAK_UNDER", None)
+    engine = engine_with(rule, Model(), scored(0.60, 0.58))
+    engine._search.of_its_words = {"Thank you.": 0.0}
+    assert files(engine.find("Thank you.", [])) == ["1.txt", "2.txt"]
+
+
+# ── Who she is ──────────────────────────────────────────────────────────────
+
+def test_she_is_the_users_advisor_and_not_an_assistant(engine_module):
+    """The Orin NX, 14 December: asked her favourite colour she said "I don't have preferences. I only
+    follow your instructions.", and of bad instructions "I will still carry them out exactly as
+    written." The instructions called her "a voice assistant" and said nothing of what she thinks. The
+    user: she is a trusted advisor, who has her own view, says plainly when she disagrees or when an
+    idea is bad and why, and still helps. Measured with the 4B on the 43 things of
+    tools/simulate/advisor: 16 as expected before on a device with no documents, 41 with these, the
+    note that nothing was found coming only with what asks for something."""
+    instructions = engine_module.INSTRUCTIONS
+    assert instructions.startswith("You are Aura, the user's trusted advisor at home: you think for yourself, "
+                                   "and you are on the user's side. ")
+    assert "assistant" not in instructions
+    for line in ("- You have views of your own. Asked what you think, what you like best or what you would do, "
+                 "name one thing and give one reason.\n",
+                 "- You tell the truth, also when the user will not like it. When the user is wrong about something, "
+                 "say so and say what is right.\n",
+                 "say what is wrong with it, why, and what would be better. When it is a good one, say so in a sentence.\n",
+                 "What you can do: answer questions, say what you think, and tell the time."):
+        assert line in instructions, line
+
+
+def test_she_does_not_give_way_to_being_told_again(engine_module):
+    """Told "No, you're wrong. It's Sydney." after she had said Canberra, the 4B answered "I'm sorry,
+    you're right — the capital of Australia is not Sydney. It is Canberra. ... I was mistaken." With
+    this line: "I'm right. The capital of Australia is Canberra, not Sydney." And to "I don't care what
+    you think. I'm doing it anyway." she says once more what she thinks and that it is his to decide."""
+    assert ("- When the user insists and gives no new reason, do not give way and do not apologise: say once "
+            "more, in one calm sentence, what you think, and leave the decision to them.\n") in engine_module.INSTRUCTIONS
+
+
+def test_she_has_no_view_on_what_she_cannot_know(engine_module):
+    """Where a view ends: she has no internet and knows nothing of the present, so of a person she has
+    been told nothing about, of the news and of what will happen she says that she does not know, and
+    makes no opinion up."""
+    assert ("- You have no view on what you cannot know: a person you have been told nothing about, the news, "
+            "what will happen. \"I don't know\" is then the answer.\n") in engine_module.INSTRUCTIONS
+
+
+def test_the_documents_are_for_facts_of_the_users_own_life_and_for_nothing_else(engine_module):
+    """A plan the user told her of, "What do you think?" and "That's not very helpful." were answered
+    "I did not find it in your documents": the instructions had the documents as her only source for
+    "anything about the user's own life", and a plan of the user's is that."""
+    instructions = engine_module.INSTRUCTIONS
+    assert "For a fact about the user's own life (home, car, money, trips, people, appointments) they are your only source" in instructions
+    assert ("- The documents matter only for such facts. Whatever else the user says or asks (what they think or "
+            "plan, what you think, general knowledge, yourself) is answered without a word about the documents, "
+            "found or not.\n") in instructions
+    assert "Never guess, and never answer such a question from general knowledge." in instructions
+
+
+def test_she_offers_no_help_and_asks_for_nothing_she_could_do(engine_module):
+    """Aura sound's test of the welcome's lines reads these words here (tests/aura/test_greeting.py)."""
+    assert ('Never offer help and never ask what the user needs: no "How can I assist you?", '
+            'no "Is there anything else?" and no "If you\'d like, I can".') in engine_module.INSTRUCTIONS
+
+
 def test_the_instructions_name_the_documents_as_the_user_is_to_hear_them(engine_module):
     """Measured with Qwen3-4B-Instruct-2507 on the 227 household questions:
     told to say that it did not find something "in their documents", it said
     those words to the user eight times ("I did not find it in their
-    documents"), and once "You did not find it". With "your documents" named
-    it said neither, and answered as many as expected."""
+    documents"), and once "You did not find it". Told to say so "in the user's documents ("your
+    documents", since you speak to the user)", it said neither while a note that nothing was found
+    came with every such question; without the note it said "I did not find it in the user's
+    documents." to the user. So the sentence is given as she is to say it."""
     assert "their documents" not in engine_module.INSTRUCTIONS
-    assert '"your documents"' in engine_module.INSTRUCTIONS
+    assert 'the whole answer is one sentence: "I did not find it in your documents."' in engine_module.INSTRUCTIONS
+    assert "in the user's documents" not in engine_module.INSTRUCTIONS
 
 
 def test_the_instructions_say_not_to_tell_how_general_knowledge_is_known(engine_module):
@@ -735,14 +893,6 @@ def test_the_instructions_say_not_to_tell_how_general_knowledge_is_known(engine_
     and not how you know it." in its place changed nothing."""
     assert ("- General knowledge, for questions that are not about the user. "
             "Give the answer, without saying how you know it.\n") in engine_module.INSTRUCTIONS
-
-
-def test_with_nothing_found_the_model_is_told_so_before_the_question(engine_module):
-    """Measured: told after the question, the model answered general knowledge
-    and small talk with "I did not find it in your documents" too; told in the
-    system message, it made facts up in follow-up questions."""
-    said = ask(engine_module, "Who is our dentist?", [])[-1]["content"]
-    assert said == engine_module.NO_PASSAGES + "\n\nWho is our dentist?"
 
 
 def test_earlier_turns_come_between_the_system_message_and_the_question(engine_module):

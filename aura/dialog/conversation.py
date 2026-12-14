@@ -80,9 +80,13 @@ ENDS = {"llm.finished": "an answer", "shutdown.called_off": "a shutdown",
 NOT_REPLIED_TO = ("shutdown.begin", "restart.begin", "report.arm")
 
 GOING_TO_SLEEP = "Going to sleep. Say my name when you need me."
-# What she says when she is woken, by the wake phrase or by a tap: short, and
-# right at any hour (it was "Good morning. I'm here.", at four in the afternoon too).
-AWAKE = "Hello. I'm here."
+# What she says when she is woken, by the wake phrase or by a tap: short,
+# right at any hour (it was "Good morning. I'm here.", at four in the afternoon
+# too), and it gives the user the turn. Until 14 December it was "Hello. I'm
+# here.": on the Orin NX she said it, listened for five seconds, and the user
+# waited for her to go on. Like the welcome's lines (boot/conversation_engine.py)
+# it offers no help and asks for nothing she could do.
+AWAKE = "I'm here. Go ahead."
 
 
 class Conversation:

@@ -262,7 +262,7 @@ def test_unmuting_brings_the_conversation_back(app):
     assert app.asked_the_llm() == ["What is on my calendar tomorrow?"]
 
 
-GOING_TO_SLEEP, AWAKE = "Going to sleep. Say my name when you need me.", "Hello. I'm here."
+GOING_TO_SLEEP, AWAKE = "Going to sleep. Say my name when you need me.", "I'm here. Go ahead."
 
 
 def test_the_wake_phrase_alone_wakes_her_at_the_moment_it_is_heard(app):
@@ -279,9 +279,14 @@ def test_a_tap_on_the_dark_screen_wakes_her(app):
     assert app.speaker.said == [GOING_TO_SLEEP, AWAKE]
 
 
-def test_she_greets_in_a_few_words_that_are_right_at_any_hour(app):
+def test_she_greets_in_a_few_words_that_are_right_at_any_hour_and_give_the_user_the_turn(app):
+    """The Orin NX, 14 December: she said "Hello. I'm here." and listened for five seconds, and the user
+    waited for her to go on. Like the welcome after a start it says that it is his turn, and offers no
+    help. The simulation's `commands` looks for "I'm here" in it."""
     assert app.module.AWAKE == AWAKE and len(AWAKE.split()) <= 4
     assert not re.search(r"morning|afternoon|evening|night|day", AWAKE, re.I)
+    assert AWAKE.endswith("Go ahead.") and "I'm here" in AWAKE
+    assert not re.search(r"help|assist|need|anything|can I do|would you like", AWAKE, re.I)
 
 
 def test_awake_the_wake_phrase_is_only_the_wake_phrase(app):
@@ -836,7 +841,7 @@ def test_sleep_tapped_on_the_screen_puts_her_to_sleep_as_the_words_do(app):
 def test_put_to_sleep_at_the_screen_she_is_woken_as_ever(app, woken_by):
     app.says("sleep.ask")
     getattr(app, woken_by)()
-    assert not app.asleep() and app.speaker.said[-1] == "Hello. I'm here."
+    assert not app.asleep() and app.speaker.said[-1] == AWAKE
     app.hears("Who is the plumber?")
     assert app.asked_the_llm() == ["Who is the plumber?"]
 

@@ -30,6 +30,21 @@ def test_a_word_is_looked_up_in_small_letters_without_its_ending_and_the_common_
     assert words_of("Who is it?") == []
 
 
+def test_a_word_is_the_same_with_and_without_its_last_e_and_what_is_left_of_a_common_word_is_left_out():
+    """ "What did I agree to do?" had no word in common with minutes that say what "was agreed"."""
+    assert words_of("What did I agree to do?") == ["agre"] == words_of("It was agreed.")
+    assert words_of("Is breakfast included?") == ["breakfast", "includ"]
+    assert words_of("The price includes breakfast.") == ["pric", "includ", "breakfast"]
+    assert words_of("the service of the boiler") == ["servic", "boiler"], "as in 'Is the boiler serviced?'"
+    assert words_of("Whats the number?") == ["number"], "'whats', as Whisper writes it, is 'what'"
+    assert words_of("What is its use?") == ["use"], "a word of three letters keeps its e"
+
+
+def test_without_the_rule_a_word_keeps_its_last_e(monkeypatch):
+    monkeypatch.setattr(words_module, "FINAL_E_OFF", False)
+    assert words_of("What did I agree to do?") == ["agree"] and words_of("It was agreed.") == ["agre"]
+
+
 def test_a_name_written_as_one_word_is_looked_up_by_its_parts_as_well():
     assert sorted(words_of("LedgerAI")) == ["ai", "ledger", "ledgerai"]
     assert sorted(words_of("an ERC20 token")) == ["20", "erc", "erc20", "token"]
@@ -144,3 +159,49 @@ def test_nothing_is_found_for_a_question_without_words_or_among_no_passages():
     assert Words(BIOGRAPHIES).scores("Who is it?").tolist() == [0, 0, 0, 0]
     assert Words([]).scores("Who is the founder?").tolist() == []
     assert Words([passage("")]).scores("Who is the founder?").tolist() == [0]
+
+
+
+# --- how much of a question the passages have ------------------------------------
+
+PAPER = [
+    passage("Ann Reed is a leader in finance. She is a Co-Founder of Northwind and keeps its books. "
+            "She studied in Leeds.", "Founders & Advisors"),
+    passage("Ben Ortiz is an engineer of twenty years. He leads the engineering of Northwind as Head of Engineering.",
+            "Founders & Advisors"),
+    passage("The token is the backbone of the system. Its capital is raised in two rounds.", "Tokens"),
+    passage("Northwind opened an office in Leeds.", "Offices"),
+]
+
+
+def test_a_passage_that_has_every_word_of_a_question_has_all_of_it():
+    share = Words(PAPER).share("Who are the co-founders of Northwind?")
+    assert share[0] == pytest.approx(1.0), "co, founder and the company's name, in its text"
+    assert 0 < share[3] < share[1] < 1, "the company's name alone; with its heading's 'Founders', more"
+    assert share[2] == 0
+    assert Words(PAPER).share("How is the capital raised?")[2] == pytest.approx(1.0), "over two of its sentences"
+
+
+def test_the_words_need_not_stand_in_one_sentence_and_the_heading_counts():
+    """Unlike the score by words, which is of the best sentence: here it is whether the documents speak of
+    the thing at all."""
+    words = Words([passage("The fee is paid in March. Nothing else is due.", "Car insurance")])
+    assert words.share("When is the car insurance fee due?")[0] == pytest.approx(1.0)
+
+
+def test_a_word_no_passage_has_is_the_rarest_there_can_be():
+    """ "capital" is in the paper, about money. That is little of a question about Australia."""
+    share = Words(PAPER).share("What is the capital of Australia?")
+    assert share.argmax() == 2 and 0 < share[2] < 0.5
+    assert Words(PAPER).share("What is the capital of the token?")[2] == pytest.approx(1.0)
+
+
+def test_what_is_said_with_no_word_of_the_documents_has_nothing_of_them():
+    for said in ("Thank you.", "That's not very helpful.", "What's your favorite color?", "Who is it?", ""):
+        assert Words(PAPER).share(said).tolist() == [0, 0, 0, 0], said
+    assert Words([]).share("Who is the founder?").tolist() == []
+    assert Words([passage("")]).share("Who is the founder?").tolist() == [0]
+
+
+def test_the_one_who_does_it_counts_for_what_is_done():
+    assert Words(PAPER).share("Who founded Northwind?")[0] == pytest.approx(1.0)

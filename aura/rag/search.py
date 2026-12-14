@@ -103,6 +103,16 @@ class Search:
         return [self._found(number, scores) for number in np.lexsort((-scores[:len(by_words)], -by_words))[:most]
                 if by_words[number] > 0 and by_words[number] >= within * best]
 
+    def has_of_its_words(self, question: str) -> float:
+        """How much of what `question` is asked with the documents have in one passage, at the most
+        (`Words.share` in rag/words.py): 0 when no passage has a word of it that says something, 1
+        when one has them all. The embedding model finds a nearest passage for anything that is
+        said, "Thank you." included; this is how the engine tells that what it found is only that."""
+        if not self._current():
+            return 0.0
+        share = self._words.share(question)
+        return float(share.max()) if len(share) else 0.0
+
     def begins(self, file: str, heading: str) -> list[tuple]:
         """How each paragraph under `heading` of `file` begins: (page, paragraph, its first sentence),
         in the document's order; nothing for a heading the index does not have. A later piece of a

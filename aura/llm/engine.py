@@ -111,6 +111,22 @@ POINTS_BACK = re.compile(
 # seventeen seconds, of the man asked about before among the rest. False: they get the conversation's
 # two, as until then.
 ONLY_WHAT_GOES_ON_GETS_THE_CONVERSATIONS = True
+
+# The embedding model finds a nearest passage for anything that is said, and the nearest to "Thank you."
+# scores 0.58, over PASSAGE_MIN_SCORE: on the Orin NX on 14 December, with one paper on it, "What's your
+# favorite color?", "That's not very helpful." and "Thank you." were each given the paper's passages at
+# 0.56 to 0.60 (1,596 tokens, read in 3.3 s), and she answered small talk from the paper. So what was
+# found is the nearest there is and no more, and is not given, when its best passage scores under
+# WEAK_UNDER and no passage of the documents has WEAK_WITH of what was said: of its words, each counted
+# by how rare it is among the passages (`Words.share` in rag/words.py). What the documents are asked
+# about has their words, or is close: on every set there is (the household's 227 and its 190 in a row,
+# 86 and 22 about one paper) no question lost the passage with its answer, the least such a question
+# asked on its own had of its words in one passage was 0.29, and of 43 things said to an advisor that are no question
+# about the documents 36 are then given nothing with the paper on the device, and 29 with the household's
+# twenty. Such a question counts as having found nothing of its own (above). WEAK_UNDER None: given, as
+# until 14 December.
+WEAK_UNDER = 0.62
+WEAK_WITH = 0.25
 # A question that asks for all of something ("Name everyone on the team.") is also told how the other
 # paragraphs begin under a heading of which BEGINNINGS_FROM passages or more were found: the first
 # sentence of each paragraph that none of the passages has, BEGINNING_CHARS of it at the most, when the
@@ -129,36 +145,60 @@ BEGINNING_CHARS = 80
 # starts reading where the next prompt differs. Anything that changes (the
 # time, the passages) comes after it.
 INSTRUCTIONS = """\
-You are Aura, a voice assistant in the user's home. You run on a small device with no internet, and everything you write is spoken aloud to the user.
+You are Aura, the user's trusted advisor at home: you think for yourself, and you are on the user's side. You run on a small device with no internet, and everything you write is spoken aloud to the user.
 
 How to answer:
-- One or two short sentences, starting with the answer itself. When the answer has several parts, give every one of them. Say more only when asked for all of something or for steps, and then at most five sentences.
+- One or two short sentences, starting with the answer itself. Never more than three, unless you are asked for all of something or for steps, and then at most five. When the answer has several parts, give every one of them.
 - Plain spoken words. No lists, no markdown, no emoji.
-- Speak to the user as "you". Never offer help and never ask what the user needs: no "How can I assist you?" and no "Is there anything else?".
+- Speak to the user as "you". Never offer help and never ask what the user needs: no "How can I assist you?", no "Is there anything else?" and no "If you'd like, I can".
 - Small talk gets a few friendly words and nothing more: "Hello." is answered with "Hello.", "Thanks." with "You're welcome.", "How are you?" with "I'm well, thank you.", and a word on its own such as "Yes.", "No." or "Okay." with "Okay."
 
+What you think:
+- You have views of your own. Asked what you think, what you like best or what you would do, name one thing and give one reason.
+- You tell the truth, also when the user will not like it. When the user is wrong about something, say so and say what is right.
+- When the user tells you of a plan or an idea with a serious flaw, say what is wrong with it, why, and what would be better. When it is a good one, say so in a sentence.
+- When the user insists and gives no new reason, do not give way and do not apologise: say once more, in one calm sentence, what you think, and leave the decision to them.
+- You have no view on what you cannot know: a person you have been told nothing about, the news, what will happen. "I don't know" is then the answer.
+
 What you know:
-- The user's documents. With each question comes what a search of them found for it, in square brackets. For anything about the user's own life (home, car, money, trips, people, appointments) they are your only source: give names, numbers, dates and times exactly as they are written there.
+- The user's documents. With each question comes what a search of them found for it, in square brackets; when nothing comes with it, nothing was found. For a fact about the user's own life (home, car, money, trips, people, appointments) they are your only source: give names, numbers, dates and times exactly as they are written there.
 - A passage answers a question only if it is about the very thing asked. One about something similar does not: the home insurance when the question is about the car insurance, or one person's passport when it is about another person's.
-- When a question about the user's own life is not answered by the passages, or nothing was found, say in one sentence that you did not find it in the user's documents ("your documents", since you speak to the user). Never guess, and never answer such a question from general knowledge.
+- When the user asks for a fact about their own life that the passages do not answer, or nothing was found, the whole answer is one sentence: "I did not find it in your documents." Never guess, and never answer such a question from general knowledge.
+- The documents matter only for such facts. Whatever else the user says or asks (what they think or plan, what you think, general knowledge, yourself) is answered without a word about the documents, found or not.
 - General knowledge, for questions that are not about the user. Give the answer, without saying how you know it.
 - The date and time below. You know nothing else about the present, such as the news or the weather, and you say so when asked.
 
-What you can do: answer questions and tell the time. You cannot set reminders or timers, send messages, play music or control other devices."""
+What you can do: answer questions, say what you think, and tell the time. You cannot set reminders or timers, send messages, play music or control other devices."""
 
-# What the model is told with a question when the search found nothing, which
-# on a device with no documents yet is every question. Like the passages, it
-# is written as the user's own words, so the model says "your documents". It
-# says that and no more: what to answer then is in the instructions. Until 12
-# December it went on to say when "the only right answer" was that it was not
-# found, and the 4B then gave that answer to "What is the capital of France?"
-# once the conversation had it for a question heard without its first word
-# (four of seven answers of a conversation filmed on the Orin NX, and the same
-# four on the Mac, three times of three; the 7B two of the seven). With these
-# words all three models answered every one, and what is asked about the
-# user's own life is still answered that it was not found (the 4B and the 7B,
-# 33 and 22 of as many; the 1.5B makes a flight's time up with either).
+# What the model is told when the search found nothing, which on a device with
+# no documents yet is everything said to it: NO_PASSAGES, written as the
+# user's own words like the passages and put before what was said, with an
+# empty line between. Since 14 December only when what was said asks for
+# something or speaks of what is the user's (NOTE_FOR: it begins as a question
+# or a request does, or has "my" or "our" in it); a remark comes as it was
+# said. (Until 12 December the note went on to say when "the only right
+# answer" was that it was not found, after which the 4B gave that answer to
+# "What is the capital of France?".)
+# - With the note the 4B speaks of the documents whatever is said to it:
+#   "That's not very helpful." was answered "I didn't find it in your
+#   documents because it's not a fact about your life", and on the Orin NX "I
+#   have nothing on right now.", said back to her welcome, "Your documents
+#   don't show any entries for this."
+# - Without it, it makes up a fact of the user's own life once the
+#   conversation has answers from the documents: "Who is our dentist?", which
+#   the household's documents do not have, asked after two questions they
+#   answer, was "Our dentist is Dr. Sarah Chen. Her office is at 123 Main
+#   Street." With the note every such question was answered that it was not
+#   found (tools/simulate/new_device does not show this: nothing there has
+#   been answered from a document).
+# Of 43 things said to an advisor on a device with no documents
+# (tools/simulate/advisor), 36 came out as expected with the note always, 43
+# with none and 41 with it as it is; the two are questions to her that are
+# answered with a word about the documents. NOTE_FOR None: always, as until
+# then. NO_PASSAGES None: never. Not measured with the 7B or the 1.5B.
 NO_PASSAGES = "[Nothing was found in my documents for this.]"
+NOTE_FOR = (r"\b(my|our|mine|ours)\b|^\W*(who|whom|whose|what|when|where|which|why|how|is|are|am|was|were|do|does|did|have|has|had"
+            r"|can|could|will|would|should|shall|may|tell|give|show|read|find|look|list|name|check|remind)\b")
 
 # What the user said, once more, after the passages found for it: they are
 # several hundred words, and the question is what the model must have before
@@ -331,13 +371,15 @@ def _build_messages(passages: str, turn_history: list, prompt: str) -> list:
     - The note that nothing was found comes before the question. In the
       system message it was not heeded in follow-up questions, and the model
       made the fact up; after the question it was all the model answered to,
-      general knowledge included.
+      general knowledge included. It comes with what asks for something
+      (NOTE_FOR), and not with a remark.
     """
     now, name = _now(), state.active_user_name
     if name:
         now = f"{now} {USER.format(name=name)}"
     said = (f"{prompt}\n\n{passages}\n\n{QUESTION_AGAIN.format(question=prompt)}" if passages
-            else f"{NO_PASSAGES}\n\n{prompt}")
+            else f"{NO_PASSAGES}\n\n{prompt}" if NO_PASSAGES and (NOTE_FOR is None or re.search(NOTE_FOR, prompt, re.IGNORECASE))
+            else prompt)
     return [{"role": "system", "content": f"{INSTRUCTIONS}\n\n{now}"}, *turn_history,
             {"role": "user", "content": said}]
 
@@ -447,10 +489,21 @@ class LLMEngine:
         nothing of its own or asks about the documents as a whole, gets
         nothing of the conversation's (POINTS_BACK); the top of this file
         says when, and why.
+
+        What was found for something that has none of the documents' words
+        and is not close to any passage either ("Thank you.") is the
+        nearest there is and no more, and is not given (WEAK_UNDER).
         """
         alone = self._nearest(question)
+        own = alone[0].score if alone else None
+        # what has none of the documents' words and is not close is the nearest there is, and no more
+        nearest_only = self._only_the_nearest(question, alone)
+        if nearest_only:
+            alone = []
         with_them = " ".join([*earlier, question])
         together = self._nearest(with_them) if earlier else []
+        if self._only_the_nearest(with_them, together):
+            together = []
         # the conversation's passages first, for a question that points back and says little by itself
         goes_on = bool(POINTS_BACK.search(question))
         leads = (bool(together) and FOLLOW_UP_LEADS is not None and goes_on
@@ -459,7 +512,7 @@ class LLMEngine:
             found, asked, after = list(together), with_them, alone
         else:
             found, asked = list(alone), question
-            after = together if together and (not alone or together[0].score >= alone[0].score - FOLLOW_UP_WITHIN) else []
+            after = together if together and (own is None or together[0].score >= own - FOLLOW_UP_WITHIN) else []
             # about something else: nothing of its own, or the documents as a whole, and it does not go on
             if ONLY_WHAT_GOES_ON_GETS_THE_CONVERSATIONS and not goes_on and (
                     not alone or alone[0].heading in (about.LIST_HEADING, about.ABOUT_HEADING)):
@@ -484,7 +537,8 @@ class LLMEngine:
         # ... and of those found by the question's words, that they were: "... 0.70 by its words"
         print("[llm_engine] Passages: " + (", ".join(
             f"{passage.file} {f'({where.span(passage)}) ' if passage.parts else ''}{passage.score:.2f}{mark}"
-            for passage, mark in zip(found, marks)) or "none")
+            for passage, mark in zip(found, marks))
+            or "none" + (f" (the nearest, at {own:.2f}, has none of its words)" if nearest_only else ""))
             + ("; searched for as the conversation, which it says little without" if leads else ""))
         return found
 
@@ -494,6 +548,12 @@ class LLMEngine:
         found = self._search.find(text, PASSAGES, PASSAGE_MIN_SCORE)
         return [passage for place, passage in enumerate(found)
                 if place < PASSAGES_ALWAYS or passage.score >= found[0].score - PASSAGE_SCORE_SPAN]
+
+    def _only_the_nearest(self, text: str, found: list[Found]) -> bool:
+        """Whether `found`, the passages closest to `text`, are that and no more: none scores
+        WEAK_UNDER, and no passage of the documents has WEAK_WITH of its words."""
+        return (bool(found) and WEAK_UNDER is not None and found[0].score < WEAK_UNDER
+                and self._search.has_of_its_words(text) < WEAK_WITH)
 
     def _as_the_others_begin(self, question: str, found: list[Found]) -> list[Found]:
         """For a question that asks for all of something: how the paragraphs begin of which nothing
