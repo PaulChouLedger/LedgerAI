@@ -2,7 +2,8 @@
 // a keyboard has. `text` is what has been typed; the key at the bottom right, which says `enter`, says
 // `entered` when it is tapped, and can be tapped while `ready`.
 //     Keyboard { enter: "Join"; ready: text.length >= 8; onEntered: ... }
-// The up arrow makes the next letter a capital, and that one only. A key types when the finger is lifted
+// The up arrow makes the next letter a capital, and that one only. With `names` a word begins with one
+// by itself, as a person's name does (the arrow takes it away again). A key types when the finger is lifted
 // from it, as a telephone's does. The keys are not glass: there are forty of them.
 import QtQuick
 
@@ -13,6 +14,10 @@ Item {
     property bool ready: true
     property bool capital: false             // the next letter is one
     property bool signs: false               // the signs are shown, not the digits and the letters
+    property bool names: false               // a name is typed: each word begins with a capital
+    // What is typed next begins a word.
+    readonly property bool begins: text === "" || text.charAt(text.length - 1) === " "
+    onNamesChanged: capital = names && begins
     signal entered()
     readonly property real key: 70           // a key's width
     readonly property real tall: 74
@@ -23,7 +28,7 @@ Item {
 
     function type(sign) {
         text += sign
-        capital = false
+        capital = names && begins
     }
 
     // (Not "Key": PySide6 takes a thing of that name for Qt's own Key, and Python cannot look at it.)
@@ -95,7 +100,11 @@ Item {
                 objectName: "key back"
                 x: keyboard.width - width - keyboard.key / 2 - keyboard.gap / 2
                 icon: "delete"
-                onTapped: keyboard.text = keyboard.text.slice(0, -1)
+                onTapped: {
+                    keyboard.text = keyboard.text.slice(0, -1)
+                    if (keyboard.names)
+                        keyboard.capital = keyboard.begins
+                }
             }
         }
         // The fifth, as wide as nine keys: the other keys, the space, and the key that enters.

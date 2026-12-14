@@ -1,10 +1,13 @@
-// General: the puck's name, an update that is ready, and a report of something wrong. A page of the face
-// (Face.qml), which the settings open; the face gives it what it shows and passes on what is done on it.
+// General: the puck's name, the user's, how it stands with an update, and a report of something wrong. A
+// page of the face (Face.qml), which the settings open; the face gives it what it shows and passes on what
+// is done on it.
 //
 // The name's row shows the name. ".local" is the address on the files page, not part of the name. Tapping
 // the row brings the keys up in the place of the rows; Done keeps the name when it is one a browser can be
-// given. While she is set up for the first time (`setup`) the page is the keys alone, and the control at
-// its foot goes on without a name.
+// given. "Your name" is the user's, which she is told with every question and the upload page shows: it
+// is kept as it is typed, capitals and all, and a word begins with one by itself; Done with nothing typed
+// takes the name away. While she is set up for the first time (`setup`) the page is the keys alone, for
+// the one name and then the other, and the control at its foot goes on without a name.
 import QtQuick
 import AuraKit
 
@@ -13,8 +16,12 @@ Item {
     width: 1080; height: 1080
     property Item backdrop                   // what its glass bends: the face's colour
     property string update: ""               // the commit of a pack that is ready, or none
+    property string updateSays: ""           // how it stands with the update, in a word or two
     property string puck: ""                 // the name; "" until one is set
-    property bool naming: false              // the keys are up, for that name
+    property string user: ""                 // the user's name; "" until one is set
+    property bool naming: false              // the keys are up, for a name
+    property string whose: "puck"            // which: the puck's, or the user's
+    readonly property bool yours: whose === "user"
     property string nameWhy: ""              // why the one that was typed was not taken
     property bool setup: false               // she is being set up: the name is asked for, and may be left out
     property alias typed: keys.text          // what has been typed of the name
@@ -22,6 +29,8 @@ Item {
     signal updateTapped()
     signal nameTapped()
     signal puckNamed(string name)
+    signal userTapped()
+    signal userNamed(string name)
     signal backTapped()
     signal nextTapped()
     signal touched()
@@ -29,25 +38,38 @@ Item {
     // What would be kept of what was typed: lower case, and a space is a hyphen.
     readonly property string called: keys.text.toLowerCase().trim().replace(/\s+/g, "-")
     readonly property bool nameFits: /^[a-z][a-z0-9-]{0,22}[a-z0-9]$/.test(called)
+    // And of the user's name: as it was typed, with one blank between its words.
+    readonly property string named: keys.text.trim().replace(/\s+/g, " ")
     // Why it was not taken is shown from when Done is tapped until the next key.
     property bool told: false
-    onNamingChanged: {
+    // The keys begin with the name there is. (`whose` is read here, not `yours`: this runs as `whose`
+    // changes, which may be before what follows from it has been worked out again.)
+    function begin() {
+        const user = whose === "user"
+        keys.names = false
         if (naming)
-            keys.text = page.puck
+            keys.text = user ? page.user : page.puck
         keys.signs = false
         keys.capital = false
+        keys.names = naming && user
         told = false
     }
+    onNamingChanged: begin()
+    onWhoseChanged: begin()
+    Component.onCompleted: begin()
 
     Type {
         anchors.horizontalCenter: parent.horizontalCenter; y: page.naming ? 140 : 176
-        text: page.naming ? "Name" : "General"; display: true; size: Look.head
+        objectName: "head"
+        text: !page.naming ? "General" : page.yours ? "Your name" : "Name"; display: true; size: Look.head
     }
     Type {
         objectName: "asked"
         visible: page.naming
         anchors.horizontalCenter: parent.horizontalCenter; y: 204
-        text: page.told && page.nameWhy !== "" ? page.nameWhy : page.setup ? "What this Aura is called on the network" : "Letters, numbers and a hyphen"
+        text: page.told && page.nameWhy !== "" ? page.nameWhy
+            : page.yours ? "Spelled as your documents spell it"
+            : page.setup ? "What this Aura is called on the network" : "Letters, numbers and a hyphen"
         size: Look.note; color: page.told && page.nameWhy !== "" ? Look.warm : Look.dim
     }
     Rectangle {
@@ -64,7 +86,7 @@ Item {
                 spacing: 0
                 Type {
                     objectName: "called"
-                    text: page.called; size: Look.body; weight: Look.strong; textFormat: Text.PlainText
+                    text: page.yours ? keys.text : page.called; size: Look.body; weight: Look.strong; textFormat: Text.PlainText
                 }
                 Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 3; height: 40; radius: 1.5; color: Look.ink }
             }
@@ -76,10 +98,14 @@ Item {
         visible: page.naming
         anchors.horizontalCenter: parent.horizontalCenter; y: 348
         enter: "Done"
-        ready: page.nameFits
+        // The user's: any name of sixty characters at the most; none takes the one there is away.
+        ready: page.yours ? page.named.length <= 60 && (page.named !== "" || (page.user !== "" && !page.setup)) : page.nameFits
         onEntered: {
             page.told = true
-            page.puckNamed(keys.text)
+            if (page.yours)
+                page.userNamed(page.named)
+            else
+                page.puckNamed(keys.text)
         }
         onTextChanged: {
             page.told = false
@@ -98,11 +124,18 @@ Item {
             onTapped: page.nameTapped()
         }
         GlassRow {
+            objectName: "user"
+            backdrop: page.backdrop; icon: "user"; label: "Your name"; opens: true
+            width: 640; height: 100
+            detail: page.user !== "" ? page.user : "Not set"
+            onTapped: page.userTapped()
+        }
+        GlassRow {
             objectName: "update"
             backdrop: page.backdrop; icon: "upload"; label: "Update"
             width: 640; height: 100
             lit: page.update !== ""
-            detail: page.update !== "" ? page.update : "Up to date"
+            detail: page.updateSays
             onTapped: page.updateTapped()
         }
         GlassRow {

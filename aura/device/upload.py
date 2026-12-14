@@ -666,6 +666,17 @@ __HEAD__
   button:disabled { cursor: default; }
   button:disabled:active { opacity: 1; }
   .err { order: 4; margin-top: 20px; min-height: 24px; color: var(--warm); }
+  /* While she is locked there is no code to type: the page says so where it says what to do, in place of
+     the slide, the digits and Connect, and has one thing to tap, which asks again. */
+  .again { display: none; }
+  .say.locked + .panel { display: none; }
+  .say.locked p { color: var(--ink); }
+  .say.locked .again {
+    display: inline-block; margin-top: 32px; padding: 18px 28px; text-decoration: none;
+    font-size: 14px; color: var(--ink); border: 1px solid var(--rule); border-radius: 999px;
+  }
+  .say.locked .again:active { opacity: 0.5; }
+  .say.locked .again:focus-visible { outline: 2px solid var(--ember); outline-offset: 3px; }
   /* In a computer's window: the name and what to do on the left, and beside it a panel, with the
      ember's line round it, that holds the switch, the digits and Connect. */
   @media (min-width: 900px) {
@@ -689,10 +700,11 @@ __HEAD__
 </head>
 <body>
 <form method="post" action="/pair">
-  <div class="say">
+  <div class="say__HOW__">
   __BRAND__
   <h1>Connect to Aura</h1>
-  <p>Open Files on Aura's screen, and type the six digits it shows.</p>
+  <p>__DO__</p>
+  <a class="again label" href="/pair">Try again</a>
   </div>
   <div class="panel">
   <input type="hidden" name="code" value="">
@@ -847,7 +859,7 @@ NOT_LET_IN = {
     "wait": "Too many wrong codes. Aura's screen shows a new one; try it in half a minute.",
     "closed": "There is no code just now. Open Files on Aura's screen.",
     "key": "That QR code has been used, or is more than five minutes old. Open Files on Aura's screen again.",
-    "locked": "Aura is locked. Open her at the device, then open Files on her screen.",
+    "locked": "Aura is locked. Unlock her at the device, then open Files on her screen.",
 }
 
 # What a browser is given with its cookie. It goes on to the page by itself,
@@ -1010,9 +1022,18 @@ class UploadServer(socketserver.ThreadingTCPServer):
             super().handle_error(request, client_address)
 
 
+TO_BE_LET_IN = "Open Files on Aura's screen, and type the six digits it shows."
+
+
 def pair_html(why: str = "") -> str:
-    """The page that asks for the six digits, saying why the last were not taken."""
-    return _PAIR_HTML.replace("__SAYS__", html.escape(NOT_LET_IN.get(why, "")))
+    """The page that asks for the six digits, saying why the last were not
+    taken. While she is locked it asks for none: it says that she is, where
+    it otherwise says what to do, and has "Try again" in place of the boxes
+    (they are in the page all the same, not shown)."""
+    locked = why == "locked"
+    return (_PAIR_HTML.replace("__HOW__", " locked" if locked else "")
+            .replace("__DO__", html.escape(NOT_LET_IN["locked"]) if locked else TO_BE_LET_IN)
+            .replace("__SAYS__", "" if locked else html.escape(NOT_LET_IN.get(why, ""))))
 
 
 def cookie_given(header: str) -> str:

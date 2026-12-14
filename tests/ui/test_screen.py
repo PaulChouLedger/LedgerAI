@@ -193,8 +193,8 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "networks": [], "network": "", "address": "", "radio": True, "looking": False,
                                "choosing": "", "about": "", "joining": "", "refused": "",
                                "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
-                               "puck": "", "naming": False, "nameWhy": "",
-                               "documents": [], "report": "", "words": "", "handle": "", "update": "",
+                               "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck",
+                               "documents": [], "report": "", "words": "", "handle": "", "update": "", "updateSays": "",
                                "removing": "", "following": False, "clock": result["clock"][0], "day": result["clock"][1]}
 
 
@@ -513,6 +513,7 @@ def step(steps):
                         "volume": face.property("volume"),
                         "page_as_the_tap_ended": result.get("the page as the tap ends"),
                         "slider": slider.property("shown"), "seconds": face.property("seconds"),
+                        "restarting": face.property("restarting"),
                         "figures": [figures.property("text") for figures in slider.findChildren(QObject, "figures")],
                         "light": slider.findChild(QObject, "light").property("height"),
                         "heard": list(heard), "said": list(Speaker.said), "kept": state.volume,
@@ -563,10 +564,12 @@ def settings(tmp_path_factory):
         ["the app says", "listener.state", {"state": "listening"}],
         ["the app says", "listener.wake"], ["the wake phrase"],
         ["the app says", "listener.state", {"state": "waiting"}],
-        # The Power page: sleep and a restart are asked of the app, and shutting down begins the count.
+        # The Power page: sleep is asked of the app, and a restart and shutting down begin the count.
         ["tap", *THE_SETTINGS_CONTROL], ["tap", *POWER_ROW], ["the power page"],
         ["tap", *SLEEP], ["sleep tapped"],
         ["tap", *RESTART], ["restart tapped"],
+        ["tap", *BESIDE_THE_ROWS], ["the restart called off"],
+        ["tap", *THE_SETTINGS_CONTROL], ["tap", *POWER_ROW],
         ["tap", *SHUT_DOWN], ["shut down tapped"],
         ["tap", *BESIDE_THE_ROWS], ["called off"],
         # A page nobody touches closes; a tap beside its rows keeps it that much longer.
@@ -681,18 +684,27 @@ def test_the_last_row_of_the_settings_opens_the_power_page(settings):
     assert (settings["the power page"]["page"], settings["the power page"]["heard"]) == ("power", [])
 
 
-def test_sleep_and_restart_on_the_power_page_are_asked_of_the_app(settings):
-    """The app puts her to sleep and starts her again, and says so; until it does the page is as it was."""
-    asleep, again = settings["sleep tapped"], settings["restart tapped"]
+def test_sleep_on_the_power_page_is_asked_of_the_app(settings):
+    """The conversation puts her to sleep and says so; it is not here, and until it does the page is as it was."""
+    asleep = settings["sleep tapped"]
     assert (asleep["heard"], asleep["page"], asleep["mode"]) == ([["sleep.ask"]], "power", "rest")
-    assert (again["heard"], again["page"], again["mode"]) == ([["restart.begin"]], "power", "rest")
+
+
+def test_restart_on_the_power_page_begins_the_count_to_a_restart_and_a_tap_calls_it_off(settings):
+    """The app counts to it as to shutting down (dialog/shutdown.py, which is here), and the face says which."""
+    again, called_off = settings["restart tapped"], settings["the restart called off"]
+    assert again["heard"] == [["restart.begin"]], "the tap that began it did not call it off as well"
+    assert (again["mode"], again["seconds"], again["page"], again["restarting"]) == ("shutdown", 10, "", True)
+    assert again["said"] == ["Restarting in ten seconds. Tap the screen to cancel."]
+    assert sorted(called_off["heard"]) == [["shutdown.abort"], ["shutdown.called_off"]]
+    assert (called_off["mode"], called_off["page"]) == ("rest", ""), "the face is back, not the page"
 
 
 def test_shut_down_on_the_power_page_begins_the_count_and_a_tap_calls_it_off(settings):
     counting, called_off = settings["shut down tapped"], settings["called off"]
     assert counting["heard"] == [["shutdown.begin"]], "the tap that began it did not call it off as well"
     assert (counting["mode"], counting["seconds"], counting["page"]) == ("shutdown", 10, "")
-    assert counting["said"] == ["Shutting down in ten seconds. Tap the screen to cancel."]
+    assert counting["said"][-1] == "Shutting down in ten seconds. Tap the screen to cancel." and counting["restarting"] is False
     assert sorted(called_off["heard"]) == [["shutdown.abort"], ["shutdown.called_off"]]
     assert (called_off["mode"], called_off["page"]) == ("rest", ""), "the face is back, not the page"
 
@@ -774,7 +786,7 @@ shown = Screen(side=540, setup=False)
 face = shown.view.rootObject()
 heard, result = [], {}
 for event in ("wifi.look", "wifi.join", "wifi.forget", "wifi.switch", "files.look", "files.opened", "files.closed", "files.forget",
-              "files.remove", "mute.toggled", "shutdown.begin", "volume.set"):
+              "files.remove", "mute.toggled", "shutdown.begin", "volume.set", "user.named"):
     bus.on(event, lambda event=event, **said: heard.append([event, *said.values()]))
 
 def on_the_face(item=None):
@@ -896,6 +908,11 @@ def take(steps):
             "switch": the("switch").property("on") if named("switch") else None, "its_address": words("its address"),
             "files": face.property("files"), "way": face.property("way"), "where": words("where"), "code": words("code"),
             "connected": words("connected"), "puck": face.property("puck"),
+            "user": face.property("user"), "whose": face.property("whose"), "head": words("head"),
+            "begins_a_word": the("keys").property("capital") if face.property("naming") else None,
+            "enters": the("keys").property("ready") if face.property("naming") else None,
+            "rows_say": {name: row.findChild(QObject, "detail").property("text") for name in ("name", "user", "update")
+                         for row in on_the_face() if row.objectName() == name and row.findChild(QObject, "detail")},
             "which_network": words("which network"), "no_network": words("no network"), "none": words("none"),
             "room": words("room"),
             "qr": [the("qr").property("modules"), the("qr").property("module")] if named("qr") else None,
@@ -1027,6 +1044,13 @@ def wifi(tmp_path_factory):
         ["tap", "back"], ["back from the files"],
         ["tap", "settings"], ["tap", "general"], ["tap", "name"], ["naming the puck"],
         ["type", "Kitchen"], ["the name as typed"], ["tap", "key enter"], ["the puck is named"],
+        # The user's name: typed without the capitals' key, which each word has by itself.
+        ["tap", "user"], ["naming the user"],
+        ["type", "elena"], ["a word of the name"], ["type", " "], ["after a blank"], ["type", "marsh"], ["the user's name as typed"],
+        ["tap", "key back"], ["tap", "key back"], ["tap", "key back"], ["tap", "key back"], ["tap", "key back"], ["a word taken back"],
+        ["type", "marsh"], ["tap", "key enter"], ["the user is named"],
+        ["tap", "user"], ["naming the user again"],
+        ["tap", "key back"], ["tap", "back"], ["back from the user's name"],
     ])
     assert ran.returncode == 0, ran.stdout + ran.stderr
     return json.loads(ran.stdout.splitlines()[-1])
@@ -1350,6 +1374,35 @@ def test_back_closes_the_files_page_and_what_it_showed_lets_nothing_in(wifi):
     assert wifi["back from the files"]["page"] == "" and wifi["back from the files"]["heard"] == [["files.closed"]]
 
 
+def test_the_users_name_is_typed_on_general_with_a_capital_at_each_word(wifi):
+    naming = wifi["naming the user"]
+    assert (naming["page"], naming["whose"], naming["head"]) == ("general", "user", "Your name")
+    assert naming["asked"] == "Spelled as your documents spell it"
+    assert naming["called"] == "" and naming["begins_a_word"] is True and naming["enters"] is False, "no name, and none to take away"
+    word = wifi["a word of the name"]
+    assert word["called"] == "Elena" and word["begins_a_word"] is False
+    assert wifi["after a blank"]["begins_a_word"] is True
+    typed = wifi["the user's name as typed"]
+    assert typed["called"] == "Elena Marsh" and typed["enters"] is True and typed["heard"] == [], "typing asks nothing of the app"
+    back = wifi["a word taken back"]
+    assert back["called"] == "Elena " and back["begins_a_word"] is True, "taken back to a word's beginning, the next is a capital again"
+
+
+def test_the_users_name_goes_to_the_app_and_is_on_its_row(wifi):
+    named = wifi["the user is named"]
+    assert (named["page"], named["user"], named["heard"]) == ("general", "Elena Marsh", [["user.named", "Elena Marsh"]])
+    assert named["rows_say"]["user"] == "Elena Marsh" and named["rows_say"]["name"] == "kitchen"
+    assert wifi["the puck is named"]["rows_say"]["user"] == "Not set"
+    again = wifi["naming the user again"]
+    assert again["called"] == "Elena Marsh" and again["begins_a_word"] is False, "the keys begin with the name there is"
+    back = wifi["back from the user's name"]
+    assert (back["page"], back["user"], back["heard"]) == ("general", "Elena Marsh", []), "what was typed and not entered is not kept"
+
+
+def test_the_update_row_says_nothing_until_the_app_has_looked(wifi):
+    assert wifi["the puck is named"]["rows_say"]["update"] == "", "and not that she is up to date"
+
+
 def test_a_name_typed_on_general_is_the_pucks(wifi):
     naming, typed, named = wifi["naming the puck"], wifi["the name as typed"], wifi["the puck is named"]
     assert naming["page"] == "general" and naming["asked"] == "Letters, numbers and a hyphen"
@@ -1556,7 +1609,7 @@ def test_no_glass_of_the_report_page_bends_what_is_not_under_it_however_the_page
     Column they stood in, they bent the backdrop 360 to their right."""
     for step, shown in report.items():
         assert shown["bent"] == [], step
-    assert {"send", "again", "type", "back"} == {piece for shown in report.values() for piece in shown["glass"]} - {"name", "update", "report"}, "but for General's own"
+    assert {"send", "again", "type", "back"} == {piece for shown in report.values() for piece in shown["glass"]} - {"name", "user", "update", "report"}, "but for General's own"
 
 
 def test_what_was_heard_is_put_right_with_the_keys(report):
@@ -1647,8 +1700,8 @@ shown = Screen(side=540)                        # set up or not as the settings 
 face = shown.view.rootObject()
 heard, result = [], {}
 for event in ("security.look", "security.lock", "security.unlocks", "security.passcode", "security.voice", "security.code",
-              "security.cancel", "setup.done", "puck.named", "wifi.look", "update.look", "mute.toggled", "sleep.wake",
-              "reset.begin", "reset.abort"):
+              "security.cancel", "setup.done", "puck.named", "user.named", "wifi.look", "update.look", "mute.toggled",
+              "sleep.wake", "reset.begin", "reset.abort"):
     bus.on(event, lambda event=event, **said: heard.append([event, *said.values()]))
 touches, pressed = [], []                       # and where a finger was put down and left
 bus.on("screen.touched", lambda **_: touches.append(1))
@@ -1712,12 +1765,14 @@ def take(steps):
         QTest.mouseRelease(shown.view, Qt.LeftButton, Qt.NoModifier, pressed[0])
     elif what == "type":                        # with the keys that are shown, the keypad's or the letters'
         for sign in about[0]:
-            tap("key " + sign)
+            tap("key space" if sign == " " else "key " + sign)
     elif what != "wait":
         kept = json.loads(core.config.SETTINGS_FILE.read_text())
         result[what] = {
             **{name: face.property(name) for name in ("mode", "page", "status", "setup", "naming", "securing", "proof", "lock",
-                                                       "unlocks", "coded", "voiced", "puck", "keys", "hears", "keying")},
+                                                       "unlocks", "coded", "voiced", "puck", "keys", "hears", "keying",
+                                                       "user", "whose")},
+            "head": words("head"), "called": words("called"),
             "page up": face.property("asked"),          # the lock's page; "asked" below is what a page asks for
             "dark": round(face.property("darkness"), 2), "open": round(face.property("opened"), 2),
             "locked says": words("locked says"), "lock says": words("lock prompt"), "touched": len(touches),
@@ -1742,6 +1797,7 @@ QTimer.singleShot(0, lambda: step(json.loads(sys.argv[2])))
 app.exec()
 '''
 CODE = "418205"         # made up, as every code in these tests is
+USER = "Elena Marsh"    # and so is she
 LOCKED_BY_CODE = {"lock": True, "unlocks": "passcode", "passcode": True, "voice": True}
 
 
@@ -1751,6 +1807,8 @@ def menus(folder: Path, events, kept=None) -> dict:
         (folder / "app_settings.json").write_text(json.dumps(kept))
     ran = run(REPO / "aura", folder / "face.png", script=MENUS, events=events)
     assert ran.returncode == 0, ran.stdout + ran.stderr
+    # The last line is the test's own. What the screen wrote before it is what would be in the log.
+    assert USER not in "\n".join(ran.stdout.splitlines()[:-1]) + ran.stderr, "the user's name is not put in the log"
     return json.loads(ran.stdout.splitlines()[-1])
 
 
@@ -1956,7 +2014,10 @@ def new_device(tmp_path_factory):
         ["the app says", "boot.complete"], ["wait", 1200], ["started"],
         ["the app says", "listener.state", {"state": "listening"}], ["the app says", "listener.wake"], ["spoken to"],
         ["the app says", "listener.state", {"state": "waiting"}],
-        ["type", "kitchen"], ["tap", "key enter"], ["named"],
+        ["type", "kitchen"], ["tap", "key enter"], ["the puck named"],
+        ["the app says", "listener.state", {"state": "listening"}], ["the app says", "listener.wake"],
+        ["the app says", "listener.state", {"state": "waiting"}],
+        ["type", USER.lower()], ["her name typed"], ["tap", "key enter"], ["named"],
         ["tap", "lock"], ["the app says", "security.asked", {"step": "new", "by": "passcode"}], ["a passcode asked for"],
         ["tap", "back"], ["back on the rows"],
         ["tap", "next"], ["set up"],
@@ -1977,10 +2038,20 @@ def test_the_setup_is_not_lost_to_the_wake_phrase(new_device):
     assert (new_device["spoken to"]["page"], new_device["spoken to"]["mode"]) == ("general", "listening")
 
 
+def test_when_the_puck_has_its_name_the_user_is_asked_for_theirs(new_device):
+    asked = new_device["the puck named"]
+    assert (asked["page"], asked["setup"], asked["naming"], asked["whose"], asked["puck"]) == ("general", True, True, "user", "kitchen")
+    assert (asked["head"], asked["asked"], asked["called"]) == ("Your name", "Spelled as your documents spell it", "")
+    assert asked["heard"] == [["puck.named", "kitchen"]] and asked["glass"] == ["next"] and asked["letters"] == 26
+    typed = new_device["her name typed"]
+    assert typed["called"] == USER, "typed without the capitals' key: each word begins with one"
+    assert typed["page"] == "general" and typed["heard"] == [], "and the wake phrase did not take the page away meanwhile"
+
+
 def test_a_name_that_is_taken_goes_on_to_the_security_page(new_device):
     named = new_device["named"]
-    assert (named["page"], named["setup"], named["puck"]) == ("security", True, "kitchen")
-    assert named["heard"] == [["puck.named", "kitchen"], ["security.look"]]
+    assert (named["page"], named["setup"], named["puck"], named["user"]) == ("security", True, "kitchen", USER)
+    assert named["heard"] == [["user.named", USER], ["security.look"]]
     assert named["glass"] == ["lock", "next", "passcode", "unlocks", "voice"]
 
 

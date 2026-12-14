@@ -123,7 +123,7 @@ def starting():
 
 NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking": False, "choosing": "", "about": "",
            "joining": "", "refused": "", "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
-           "puck": "", "naming": False, "nameWhy": "",
+           "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck", "updateSays": "",
            "documents": [], "report": "", "words": "",
            "handle": "", "update": "", "removing": "", "following": False}
 # Not locked, nothing asked for on the Security page, and not being set up.
@@ -625,6 +625,15 @@ def test_shutting_down_closes_the_page_and_called_off_the_face_is_back_not_the_p
 
 def test_the_power_going_off_closes_the_page(told):
     assert told.opens().on("shutdown.execute").face.shows() == {**AT_REST, "mode": "off", "progress": 0.0}
+
+
+def test_when_the_seconds_to_a_restart_are_over_the_face_is_dark_too(told):
+    """The board starts again then ("restart.execute"), and what is on the face would stand there until it does."""
+    told.on("shutdown.tick", secs_left=0, of=10, restart=True)
+    assert told.shows[0] == "shutdown" and told.face.shows()["restarting"] is True
+    assert told.on("restart.execute").shows == ("off", "", "")
+    assert told.on("shutdown.called_off").wake_phrase().on("sleep.wake").shows[0] == "off", "and nothing brings it back"
+    assert Told().opens().opens("power").on("restart.execute").page == "", "a page that was open is closed"
 
 
 @pytest.mark.parametrize("meanwhile", ["starting", "asleep", "shutting down", "off"])
@@ -1368,7 +1377,13 @@ def test_the_app_puts_every_event_the_face_is_told_on_the_bus():
     emitted = set()
     import re
     for path in (REPO / "aura").rglob("*.py"):
-        emitted |= set(re.findall(r'bus\.emit\(\s*"([a-z_.]+)"', path.read_text()))
+        # Every name in what is emitted: `bus.emit("restart.execute" if restart else "shutdown.execute")` is two.
+        for first in re.findall(r'bus\.emit\(\s*([^,)\n]*)', path.read_text()):
+            emitted |= set(re.findall(r'"([a-z_.]+)"', first))
+    # A setting says so by its own name when it is set (core/state.py), the user's name among them.
+    settings = (REPO / "aura" / "core" / "state.py").read_text()
+    assert 'bus.emit(f"state.{key}", value=value, old=old)' in settings and '"active_user_name":' in settings
+    emitted.add("state.active_user_name")
     assert set(face_module.EVENTS) <= emitted
     states = set(re.findall(r'"listener\.state", state="([a-z]+)"', (REPO / "aura" / "speech" / "listener.py").read_text()))
     assert states == {"waiting", "listening", "transcribing"}
@@ -1535,6 +1550,109 @@ def test_an_update_is_offered_and_a_tap_asks_for_it_unless_she_is_speaking(told)
     assert told.face.asks() == []
     told.on("update.ready", commit="")
     assert told.face.shows()["update"] == ""
+
+
+def says_of_the_update(told):
+    return told.face.shows()["updateSays"]
+
+
+def test_the_update_row_says_up_to_date_only_when_the_app_has_looked_and_found_nothing_newer(told):
+    """Until 14 December it said so whenever no pack was ready: with no network, and on a puck that looks nowhere."""
+    assert says_of_the_update(told) == "", "nothing, until the app has said"
+    assert says_of_the_update(told.on("update.status", state="looking")) == "Looking"
+    assert says_of_the_update(told.on("update.status", state="current")) == "Up to date"
+    assert says_of_the_update(told.on("update.status", state="off")) == "Not set up"
+    assert says_of_the_update(told.on("update.status", state="unreachable")) == "Could not look"
+    assert says_of_the_update(told.on("update.status", state="refused", why="it is not signed by us")) == "Not taken"
+    assert told.face.shows()["update"] == ""
+    assert says_of_the_update(told.on("update.status", state="something new")) == "", "a state it does not know is not made up"
+
+
+def test_the_update_row_says_how_far_a_pack_is(told):
+    told.on("update.status", state="ready", commit="abcdef1234567890", size=48_000_000).on("update.ready", commit="abcdef1234567890")
+    assert (says_of_the_update(told), told.face.shows()["update"]) == ("Ready to install", "abcdef12")
+    told.face.apply_update()
+    assert told.face.asks() == [("update.apply", {})]
+    assert says_of_the_update(told.on("update.status", state="downloading", done=0, of=48_000_000)) == "Downloading 0%"
+    assert says_of_the_update(told.on("update.status", state="downloading", done=20_400_000, of=48_000_000)) == "Downloading 42%"
+    assert says_of_the_update(told.on("update.status", state="downloading", done=5, of=0)) == "Downloading"
+    told.face.apply_update()
+    assert told.face.asks() == [], "a second tap while it is put in place asks for nothing"
+    assert says_of_the_update(told.on("update.status", state="installing")) == "Installing"
+    assert says_of_the_update(told.on("update.status", state="restarting")) == "Restarting"
+    told.face.apply_update()
+    assert told.face.asks() == []
+    told.on("update.status", state="failed", why="the pack is not the size the update file says").on("update.failed")
+    assert (says_of_the_update(told), told.face.shows()["update"]) == ("Did not install", "abcdef12")
+    told.face.apply_update()
+    assert told.face.asks() == [("update.apply", {})], "and it can be tried again"
+
+
+def test_a_pack_the_app_only_says_is_ready_is_said_so_on_the_row(told):
+    """An app that says "update.ready" and nothing of where it stands: the row is lit, and says why."""
+    assert says_of_the_update(told.on("update.ready", commit="abcdef1234567890")) == "Ready to install"
+
+
+# --- The user's name ----------------------------------------------------------------------
+
+def test_the_users_name_is_typed_on_general_and_kept_as_it_is_typed(told):
+    told.opens().opens("general").face.asks()
+    told.face.name_the_user()
+    assert (told.face.shows()["naming"], told.face.shows()["whose"]) == (True, "user")
+    told.face.use_user_name("  Elena   Marsh ")
+    shown = told.face.shows()
+    assert (shown["user"], shown["naming"], told.page) == ("Elena Marsh", False, "general")
+    assert told.face.asks() == [("user.named", {"name": "Elena Marsh"})]
+    told.face.name_the_puck()
+    assert told.face.shows()["whose"] == "puck", "and the keys are then the puck's again"
+    told.face.use_user_name("Jonah Marsh")
+    assert told.face.shows()["user"] == "Elena Marsh" and told.face.asks() == [], "not while they are"
+
+
+def test_the_face_starts_with_the_name_the_app_has_and_hears_when_it_is_set_elsewhere():
+    told = Told(user="Elena Marsh")
+    assert told.face.shows()["user"] == "Elena Marsh"
+    assert told.on("state.active_user_name", value="Jonah Marsh", old="Elena Marsh").face.shows()["user"] == "Jonah Marsh"
+    assert told.on("state.active_user_name", value=None, old="Jonah Marsh").face.shows()["user"] == "", "taken away at the upload page"
+
+
+def test_no_name_typed_takes_the_users_name_away(told):
+    told.opens().opens("general").on("state.active_user_name", value="Elena Marsh").face.asks()
+    told.face.name_the_user()
+    told.face.use_user_name("   ")
+    assert told.face.shows()["user"] == "" and told.face.asks() == [("user.named", {"name": ""})]
+
+
+def test_the_users_name_is_sixty_characters_at_the_most(told):
+    told.opens().opens("general").face.asks()
+    told.face.name_the_user()
+    told.face.use_user_name("Maximiliana " * 8)
+    [(event, said)] = told.face.asks()
+    assert event == "user.named" and len(said["name"]) <= face_module.USER_NAME_CHARS == 60 and said["name"].startswith("Maximiliana Maximiliana")
+    assert not said["name"].endswith(" ")
+    # As many as the lock keeps of it, and as the upload page takes.
+    import re
+    kept = re.search(r"^NAME_CHARS = (\d+)", (REPO / "aura" / "boot" / "lock.py").read_text(), re.M).group(1)
+    taken = re.search(r"^MAX_USER_NAME_CHARS = (\d+)", (REPO / "aura" / "device" / "upload.py").read_text(), re.M).group(1)
+    assert int(kept) == int(taken) == face_module.USER_NAME_CHARS
+
+
+def test_back_from_the_keys_for_the_users_name_keeps_the_name_there_was(told):
+    told.opens().opens("general").on("state.active_user_name", value="Elena Marsh").face.asks()
+    told.face.name_the_user()
+    told.face.back()
+    assert (told.page, told.face.shows()["naming"], told.face.shows()["user"]) == ("general", False, "Elena Marsh")
+    assert told.face.asks() == []
+
+
+def test_the_users_name_means_nothing_off_the_general_page(told):
+    told.face.name_the_user()
+    told.face.use_user_name("Elena Marsh")
+    told.opens()
+    told.face.asks()
+    told.face.name_the_user()
+    told.face.use_user_name("Elena Marsh")
+    assert told.face.shows()["user"] == "" and told.face.asks() == []
 
 
 # --- The Power page -----------------------------------------------------------------------
@@ -2035,25 +2153,35 @@ def test_a_new_device_asks_for_its_name_when_it_has_started(new):
     shown = Told(started=False, setup=True).face.shows()
     assert (shown["mode"], shown["page"], shown["setup"]) == ("boot", "", False), "not while she starts"
     shown = new.face.shows()
-    assert (shown["page"], shown["naming"], shown["setup"]) == ("general", True, True)
+    assert (shown["page"], shown["naming"], shown["whose"], shown["setup"]) == ("general", True, "puck", True)
 
 
 def test_a_name_that_is_taken_goes_on_to_the_security_page_and_from_there_to_the_face(new):
     new.face.use_puck_name("1kitchen")
     assert new.page == "general" and new.face.name_why, "a name that will not do is said so, as in the settings"
     new.face.use_puck_name("Kitchen")
+    shown = new.face.shows()
+    assert (new.page, shown["naming"], shown["whose"], shown["setup"]) == ("general", True, "user", True), "then the user's name"
+    assert new.face.asks() == [("puck.named", {"name": "kitchen"})]
+    new.face.use_user_name("")
+    assert new.face.shows()["whose"] == "user" and new.face.asks() == [], "no name is not taken for one: the page is passed over"
+    new.face.use_user_name("Elena Marsh")
     assert (new.page, new.face.shows()["setup"]) == ("security", True)
-    assert new.face.asks() == [("puck.named", {"name": "kitchen"}), ("security.look", {})]
+    assert new.face.asks() == [("user.named", {"name": "Elena Marsh"}), ("security.look", {})]
     new.face.go_on()
-    assert new.face.shows() == {**AT_REST, "puck": "kitchen"}
+    assert new.face.shows() == {**AT_REST, "puck": "kitchen", "user": "Elena Marsh"}
     assert new.face.asks() == [("setup.done", {}), LOOK]
 
 
-def test_both_can_be_passed_over(new):
+def test_all_three_can_be_passed_over(new):
     new.face.go_on()
-    assert new.page == "security" and new.face.puck == ""
+    assert (new.page, new.face.shows()["whose"]) == ("general", "user") and new.face.puck == ""
     new.face.go_on()
-    assert new.page == "" and ("setup.done", {}) in new.face.asks()
+    assert new.page == "security" and new.face.user == ""
+    new.face.go_on()
+    asked = new.face.asks()
+    assert new.page == "" and ("setup.done", {}) in asked
+    assert not [event for event, _said in asked if event in ("puck.named", "user.named")], "and no name is given for either"
 
 
 def test_the_setup_waits_for_the_user(new):
@@ -2061,10 +2189,13 @@ def test_the_setup_waits_for_the_user(new):
     assert new.wait(PAGE_STAYS_S * 10).page == "general"
     assert new.wake_phrase().page == "general"
     new.face.go_on()
+    assert new.wait(PAGE_STAYS_S * 10).wake_phrase().page == "general" and new.face.shows()["whose"] == "user"
+    new.face.go_on()
     assert new.wait(PAGE_STAYS_S * 10).wake_phrase().page == "security"
 
 
 def test_the_lock_can_be_changed_in_the_setup_as_in_the_settings(new):
+    new.face.go_on()
     new.face.go_on()
     new.face.asks()
     new.face.switch_lock()
@@ -2103,6 +2234,7 @@ def test_the_wifi_page_is_offered_after_the_setup_and_not_over_it():
     new = Told(started=False, setup=True)
     new.on("boot.complete").hears(*STREET)
     assert new.page == "general"
+    new.face.go_on()
     new.face.go_on()
     new.face.go_on()
     assert new.page == "" and LOOK in new.face.asks()

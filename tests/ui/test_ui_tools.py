@@ -164,7 +164,7 @@ QUESTION, ANSWER = "Who is the plumber?", "The plumber is Dev Okafor, and you ca
 HEARD = "She stopped halfway through the answer."      # what was said on the report page
 CONTROLS = {"files", "sound", "mute", "settings"}
 SETTINGS = {"general", "wifi", "security", "power", "back"}     # the glass of the settings: a row for each page they open
-GENERAL = {"name", "update", "report", "back"}
+GENERAL = {"name", "user", "update", "report", "back"}
 SECURITY = {"lock", "unlocks", "passcode", "voice", "back"}
 POWER = {"sleep", "restart", "shutdown", "reset", "back"}
 RESET = {"hold", "back"}                                # the page that erases everything: one control, which is held
@@ -208,8 +208,12 @@ STATES = {
     "the settings of a device that is locked, on a network, with an update ready": (
         {"page": "settings", "lock": "true", "network": "Alder Home", "update": "c9ac689e"}, SETTINGS),
     "General": ({"page": "general", "puck": "kitchen"}, GENERAL),
-    "General, an update is ready": ({"page": "general", "update": "c9ac689e"}, GENERAL),
+    "General, an update is ready": ({"page": "general", "update": "c9ac689e", "updateSays": "Ready to install"}, GENERAL),
+    "General, with the user's name and the update looked for": (
+        {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Up to date"}, GENERAL),
+    "General, a pack being fetched": ({"page": "general", "update": "c9ac689e", "updateSays": "Downloading 42%"}, GENERAL),
     "General, naming the puck": ({"page": "general", "naming": "true", "puck": "kitchen"}, {"back"}),
+    "General, naming the user": ({"user": "Elena Marsh", "page": "general", "naming": "true", "whose": "user"}, {"back"}),
     "the Security page": ({"page": "security", "lock": "true", "voiced": "true"}, SECURITY),
     "the Security page, not locked, with a passcode to open her": ({"page": "security", "unlocks": "passcode", "coded": "true"}, SECURITY),
     # What the app asks for before it changes anything there, and for a new passcode or voice, takes the rows' place.
@@ -227,6 +231,7 @@ STATES = {
     "the sound page, silent": ({"page": "sound", "volume": 0}, SOUND),
     # The first setup: the name's keys and then the Security page, each with a control that goes on.
     "the first setup, the name": ({"page": "general", "naming": "true", "setup": "true"}, {"next"}),
+    "the first setup, the user's name": ({"page": "general", "naming": "true", "whose": "user", "setup": "true"}, {"next"}),
     "the first setup, Security": ({"page": "security", "setup": "true", "lock": "true", "voiced": "true"}, SECURITY - {"back"} | {"next"}),
     "the first setup, a passcode asked for": ({"page": "security", "setup": "true", "securing": "new"}, {"back"}),
     # Locked: the lock's page, and neither the clock nor a control of the face, whatever else it is told.
@@ -616,7 +621,8 @@ def test_the_wifi_page_shows_what_it_is_told(tmp_path):
                                    "the network shown alone", "a document's name", "what is said of a document",
                                    "the document shown alone", "what is said of the document shown alone",
                                    "the address that is typed", "the network a phone must be on", "the settings' row",
-                                   "the puck's name on General", "what the app says on the Security page",
+                                   "the puck's name on General", "the user's name on General",
+                                   "what the app says on the Security page",
                                    "what the lock says at the keypad", "what the lock says under the lock"])
 def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_path, where):
     """A network's name is what its owner made it, and a password may have any sign in it. Read as markup,
@@ -641,6 +647,7 @@ def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_pat
                                                               "where": "192.168.1.20", "network": word},
                            "the settings' row": {"page": "settings", "network": word},
                            "the puck's name on General": {"page": "general", "puck": word},
+                           "the user's name on General": {"page": "general", "user": word},
                            "what the app says on the Security page": {"page": "security", "securing": "voice", "prompt": word},
                            "what the lock says at the keypad": {**LOCKED, "keys": "true", "keying": "true", "prompt": word},
                            "what the lock says under the lock": {**LOCKED, "hears": "true", "prompt": word}}[where])

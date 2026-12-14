@@ -94,7 +94,9 @@ Item {
     property string way: ""                  // of the files page, while connecting: "" asks, "phone" or "computer"
     property string where: ""
     property string puck: ""                 // the name in the address a computer types, before ".local"
-    property bool naming: false              // General is asking for that name
+    property string user: ""                 // the user's name, as the app has it
+    property bool naming: false              // General is asking for a name
+    property string whose: "puck"            // which: the puck's, or the user's
     property string nameWhy: ""              // why the one that was typed was not taken
     property var qr: []
     property string code: ""
@@ -109,6 +111,7 @@ Item {
     property string handle: ""               // the Telegram name that goes with a report
     property alias written: reporting.typed  // what has been typed of the handle or of the report; the page's own
     property string update: ""               // the commit of a pack that is ready, or none
+    property string updateSays: ""           // how it stands with the update, as General's row says it
     property string clock: "9:41"
     property string day: "Thursday 10 December"
     // How far round the face is turned, in degrees, clockwise: where its top is. A finger on the ring turns
@@ -156,6 +159,8 @@ Item {
     signal documentsTapped()                 // list the documents instead
     signal nameTapped()                      // on General: the puck's name
     signal puckNamed(string name)            // the name that was typed
+    signal userTapped()                      // on General: the user's name
+    signal userNamed(string name)            // the name that was typed
     signal forgetDevicesTapped()             // forget every phone and computer that was let in
     signal documentTapped(string name)       // a document in the files page's list
     signal removeTapped()                    // remove the document that is shown alone
@@ -515,9 +520,12 @@ Item {
             visible: opacity > 0.01; opacity: face.page === "general" ? face.paging : 0
             enabled: opacity > 0.99
             backdrop: backdrop; update: face.update; puck: face.puck; naming: face.naming; nameWhy: face.nameWhy
+            updateSays: face.updateSays; user: face.user; whose: face.whose
             setup: face.setup
             onNameTapped: face.nameTapped()
             onPuckNamed: (name) => face.puckNamed(name)
+            onUserTapped: face.userTapped()
+            onUserNamed: (name) => face.userNamed(name)
             onReportTapped: face.reportTapped()
             onUpdateTapped: face.updateTapped()
             onBackTapped: face.backTapped()

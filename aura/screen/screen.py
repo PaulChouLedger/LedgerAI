@@ -56,6 +56,7 @@ drawn at every refresh, whatever she is doing.
              "report.cancel"               the report page was closed while it was listening, or the keys
                                            were taken in the microphone's place
              "report.send"   text, handle  the words to send, with the handle and the recent log
+             "user.named"    name          the user's name was typed, in the setup or on General ("" takes it away)
              "update.look"                 the settings or General opened: is a pack ready
              "update.apply"                Update was tapped
              "wifi.join"     name, password    a network was chosen on the Wi-Fi page, and its password typed
@@ -108,7 +109,8 @@ class Screen(QObject):
         self._logs = logs
         # Whether the app has a lock at all (VOICE_ENROLLMENT_ENABLED) is what the Security page's
         # switch shows until the lock says how things stand ("security.state").
-        self._face = Face(volume=state.volume, puck=state.puck_name or "", lock=VOICE_ENROLLMENT_ENABLED,
+        self._face = Face(volume=state.volume, puck=state.puck_name or "", user=state.active_user_name or "",
+                          lock=VOICE_ENROLLMENT_ENABLED,
                           setup=not state.setup_done if setup is None else bool(setup))
         self._shown: dict = {}
         self._counted_from = time.monotonic()
@@ -166,6 +168,8 @@ class Screen(QObject):
         self._root.documentsTapped.connect(lambda: self._turn(self._face.list_documents))
         self._root.nameTapped.connect(lambda: self._turn(self._face.name_the_puck))
         self._root.puckNamed.connect(lambda name: self._turn(lambda: self._face.use_puck_name(name)))
+        self._root.userTapped.connect(lambda: self._turn(self._face.name_the_user))
+        self._root.userNamed.connect(lambda name: self._turn(lambda: self._face.use_user_name(name)))
         self._root.forgetDevicesTapped.connect(lambda: self._turn(self._face.forget_devices))
         self._root.documentTapped.connect(lambda name: self._turn(lambda: self._face.choose_document(name)))
         self._root.removeTapped.connect(lambda: self._turn(self._face.remove_document))

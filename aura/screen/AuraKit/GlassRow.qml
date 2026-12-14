@@ -51,7 +51,7 @@ GlassSurface {
             anchors.left: words.right; anchors.leftMargin: 32
             anchors.right: arrow.left; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter
             horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
-            text: row.detail; size: Look.note; color: Look.dim; textFormat: Text.PlainText
+            text: row.detail; size: Look.note; color: row.lit ? Qt.alpha(Look.dark, 0.72) : Look.dim; textFormat: Text.PlainText
         }
     }
     TapHandler {

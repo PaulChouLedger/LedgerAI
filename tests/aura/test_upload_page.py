@@ -1980,6 +1980,23 @@ def test_both_pages_say_auravision_with_its_mark(upload):
     assert "<h1>Connect to Aura</h1>" in upload.pair_html("") and "on Aura's screen" in upload.pair_html("")
 
 
+def test_while_she_is_locked_the_page_asks_for_no_code_and_says_what_to_do_first(upload):
+    """There is no code to type then, so the slide, the boxes and Connect are not shown (they are in the page:
+    what is posted is refused by the server, whatever the page shows). It says so where it otherwise says what to do."""
+    locked, asking = upload.pair_html("locked"), upload.pair_html("")
+    assert '<div class="say locked">' in locked and '<div class="say">' in asking
+    assert ".say.locked + .panel { display: none; }" in locked and 'name="code"' in locked
+    assert "<p>Aura is locked. Unlock her at the device, then open Files on her screen.</p>" in locked
+    assert upload.TO_BE_LET_IN not in locked and f"<p>{upload.TO_BE_LET_IN}</p>" in asking and "Aura is locked" not in asking
+    # One thing to tap, which asks for the page again; it is in the other page too, and not shown there.
+    assert '<a class="again label" href="/pair">Try again</a>' in locked
+    assert ".again { display: none; }" in asking and ".say.locked .again {" in asking
+    assert '<p class="err"></p>' in locked, "said once, not under the boxes as well"
+    assert "That is not the code" in upload.pair_html("wrong") and '"say locked"' not in upload.pair_html("wrong")
+    for page in (locked, asking):
+        assert "__" not in page.split("<script>")[0], "nothing is left to be filled in"
+
+
 def test_what_is_written_on_both_pages_is_in_three_typefaces_and_a_few_sizes(upload):
     """As the website: its name's typeface for the name and for what a page is, the one of its labels,
     in capitals with room between them, for what is tapped and for a small label, and the screen's

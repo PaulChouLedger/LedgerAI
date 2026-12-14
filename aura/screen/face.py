@@ -60,6 +60,9 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 not taken
     handle      the Telegram name that goes with the report
     update      the commit of a pack that is ready to be put in place, or ""
+    updateSays  where the update stands, as the General page's row says it
+                ("Up to date" only when the app has looked and found nothing
+                newer); "" until the app has said
     volume      how loud the loudspeaker is set, 0 to 100, for the sound page
     lock        she is locked when she starts
     unlocks     what opens her then: "voice" or "passcode"
@@ -102,6 +105,8 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 otherwise the name it is announced under, or the numbers.
                 "" while on no network
     puck        that name, as the settings' Name row has it, or ""
+    user        the user's name as the app has it ("Elena Marsh"), or ""
+    whose       the name the keys are up for: "puck" or "user"
     qr          the QR code a phone's camera is pointed at, row by row ("1"
                 is a dark module); [] when there is none
     code        the six digits a computer's browser asks for, as they are
@@ -148,7 +153,10 @@ shows as it shows a shutdown's ("reset.tick"), and a tap calls it off
 everything is erased ("reset.done") the face says so until the app ends.
 
 A new device is set up once, when she has started: the keys for the puck's
-name, then the Security page. Each can be passed over. When the user has
+name, the keys for the user's, then the Security page. Each can be passed
+over. The user's name is the one the app has for whoever speaks to her
+("user.named"; the model is told it, and the upload page shows it): typed
+with its capitals, as the documents spell it. It is never put in the log. When the user has
 gone through both the screen is told ("setup.done", which it keeps and does
 not put on the bus) and they are not shown again at a start: both are in
 the settings. A setup that sleep or a shutdown took the place of comes
@@ -247,11 +255,21 @@ EVENTS = ("boot.service_up", "boot.complete", "lock.state",
           "listener.state", "listener.wake", "listener.follow_up",
           "transcript.heard", "llm.started", "llm.finished",
           "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled",
-          "sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute",
+          "sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute", "restart.execute",
           "reset.tick", "reset.called_off", "reset.done",
           "volume.changed", "wifi.networks", "wifi.joined", "wifi.refused", "files.listed",
           "report.heard", "report.missed", "report.sent", "report.saved",
-          "update.ready", "update.failed")
+          "update.ready", "update.failed", "update.status", "state.active_user_name")
+
+# The user's name: as many characters at the most (the lock keeps as many, boot/lock.py).
+USER_NAME_CHARS = 60
+
+# What the General page's Update row says for each thing the update says of itself ("update.status").
+UPDATE_SAYS = {"off": "Not set up", "looking": "Looking", "current": "Up to date", "ready": "Ready to install",
+               "unreachable": "Could not look", "refused": "Not taken", "installing": "Installing",
+               "restarting": "Restarting", "failed": "Did not install"}
+# While a pack is being put in place a tap on the row does nothing.
+UPDATE_BUSY = ("downloading", "installing", "restarting")
 
 
 def _without_port(address: str) -> str:
@@ -260,9 +278,11 @@ def _without_port(address: str) -> str:
 
 
 class Face:
-    def __init__(self, now=time.monotonic, volume: int = 0, puck: str = "", lock: bool = False, setup: bool = False):
+    def __init__(self, now=time.monotonic, volume: int = 0, puck: str = "", lock: bool = False, setup: bool = False,
+                 user: str = ""):
         """`volume` is the level the loudspeaker is set to as the screen starts.
         `puck` is the name set for it, the one in the address a computer types.
+        `user` is the user's name, as the app has it.
         `lock`: the Security page's switch, until the app says how things
         stand. `setup`: she has not been set up yet, and is when she has
         started (and been opened, if she starts locked)."""
@@ -290,7 +310,9 @@ class Face:
         self.way = ""               # of "connect": "" asks, "phone" or "computer"
         self.where = ""
         self.puck = puck            # the name in "kitchen.local"; "" until one is set
-        self.naming = False         # the settings are asking for that name
+        self.user = user            # the user's name ("Elena Marsh"); "" until one is set
+        self.naming = False         # the settings are asking for a name
+        self.whose = "puck"         # which: the puck's, or the user's
         self.name_why = ""          # why the one that was typed was not taken
         self.qr: list = []
         self.code = ""
@@ -302,6 +324,8 @@ class Face:
         self.words = ""             # what was said, for the user to send or say again
         self.handle = ""            # the Telegram name that goes with it
         self.update = ""            # the commit of a pack that is ready, or none
+        self.updating = ""          # where the update stands, as the app last said ("update.status")
+        self.update_says = ""       # and what the row says of it
         self.lock = lock            # she is locked when she starts
         self.unlocks = "voice"      # what opens her then: "voice" or "passcode"
         self.coded = False          # she has a passcode
@@ -349,10 +373,12 @@ class Face:
                 "choosing": self.choosing, "about": self.about, "joining": self.joining, "refused": self.refused,
                 "files": self.files, "way": self.way, "where": self.where, "qr": self.qr, "code": self.code,
                 "puck": self.puck, "naming": self.naming, "nameWhy": self.name_why,
+                "user": self.user, "whose": self.whose,
                 "connected": self.connected, "paired": self.paired, "documents": self.documents,
                 "removing": self.removing,
                 "report": self.report, "words": self.words, "handle": self.handle,
-                "update": self.update[:8]}
+                "update": self.update[:8],
+                "updateSays": self.update_says or ("Ready to install" if self.update else "")}
 
     def drawn_every(self) -> int:
         """How many refreshes of the display each frame of the face waits
@@ -556,13 +582,32 @@ class Face:
     def name_the_puck(self) -> None:
         """The user tapped the puck's name on General: the keys."""
         if self.page == "general" and not self.naming:
-            self.naming, self.name_why = True, ""
+            self.naming, self.whose, self.name_why = True, "puck", ""
             self.touched()
+
+    def name_the_user(self) -> None:
+        """The user tapped their own name on General: the keys."""
+        if self.page == "general" and not self.naming:
+            self.naming, self.whose, self.name_why = True, "user", ""
+            self.touched()
+
+    def use_user_name(self, text: str) -> None:
+        """The user typed their name and tapped Done: it is kept as it was
+        typed, with one blank between its words. None at all takes the name
+        away (in the settings; the setup's page is passed over instead)."""
+        name = " ".join(text.split())[:USER_NAME_CHARS].strip()
+        if self.page != "general" or not self.naming or self.whose != "user" or (self.setup and not name):
+            return
+        self.user, self.naming, self.name_why = name, False, ""
+        self._asks.append(("user.named", {"name": name}))
+        if self.setup:
+            self.go_on()
+        self.touched()
 
     def use_puck_name(self, text: str) -> None:
         """The user typed a name for the puck and tapped Done. A space is a hyphen."""
         name = "-".join(text.lower().split())
-        if self.page != "general" or not self.naming:
+        if self.page != "general" or not self.naming or self.whose != "puck":
             return
         if not PUCK_NAME.fullmatch(name):
             self.name_why = "Use letters, numbers and a hyphen"
@@ -647,19 +692,23 @@ class Face:
             self._asks.append(("reset.begin", {}))
             self.touched()
 
-    # The first setup: the name's keys, then the Security page.
+    # The first setup: the keys for the puck's name, the keys for the user's, then the Security page.
 
     def _set_up(self) -> None:
         self._to_set_up, self.setup = False, True
         self.open("general")
-        self.naming = True
+        self.naming, self.whose = True, "puck"
 
     def go_on(self) -> None:
         """The user tapped the control that goes on, or a name was taken:
-        from the name to the Security page, and from there to the face."""
+        from the puck's name to the user's, from there to the Security
+        page, and from there to the face."""
         if not self.setup:
             return
-        if self.page == "general":
+        if self.page == "general" and self.whose == "puck":
+            self.naming, self.whose, self.name_why = True, "user", ""
+            self.touched()
+        elif self.page == "general":
             self.open("security")
         else:
             self.setup = False
@@ -735,8 +784,9 @@ class Face:
             self.touched()
 
     def apply_update(self) -> None:
-        """The user tapped Update. Not while she is listening or speaking."""
-        if self.update and self.mode not in ("listening", "thinking", "speaking"):
+        """The user tapped Update. Not while she is listening or speaking,
+        and not a second time while a pack is being put in place."""
+        if self.update and self.updating not in UPDATE_BUSY and self.mode not in ("listening", "thinking", "speaking"):
             self._asks.append(("update.apply", {}))
 
     def again(self) -> None:
@@ -756,7 +806,7 @@ class Face:
             self._asks.append(("files.closed", {}))
         self._leave_it()
         self.files, self.way, self.qr, self.code, self.connected = "", "", [], "", ""
-        self.naming, self.name_why = False, ""
+        self.naming, self.whose, self.name_why = False, "puck", ""
         self.report = self.words = self.handle = ""
         self.page = self.choosing = self.about = self.refused = ""
         self.looking = False
@@ -838,6 +888,23 @@ class Face:
             self.update = said.get("commit", "") or ""
         elif event == "update.failed":
             pass
+        elif event == "update.status":
+            # Where it stands, for the row. Only "current" is "Up to date": that it could not look, or has
+            # no address to look at, is said as that.
+            self.updating = said.get("state", "") or ""
+            if self.updating == "downloading":
+                done, of = int(said.get("done", 0) or 0), int(said.get("of", 0) or 0)
+                self.update_says = f"Downloading {min(100, done * 100 // of)}%" if of > 0 else "Downloading"
+            else:
+                self.update_says = UPDATE_SAYS.get(self.updating, "")
+            if self.updating == "ready":
+                self.update = said.get("commit", "") or self.update
+            elif self.updating in ("off", "current", "unreachable", "refused"):
+                self.update = ""
+        elif event == "state.active_user_name":
+            # The name was set somewhere: here, or at the upload page.
+            value = said.get("value")
+            self.user = value if isinstance(value, str) else ""
         elif event == "report.heard" and self.page == "report" and self.report == "listening":
             self.words, self.report = said.get("text", ""), "ready"
             self.touched()
@@ -867,7 +934,7 @@ class Face:
             if self.mode == "locked":
                 self._close()       # opened, with the reset's page up: whoever can open her does not need it
             self.prompt, self.denied = "", False
-        elif event in ("sleep.begin", "shutdown.tick", "shutdown.execute", "reset.tick", "reset.done") or (
+        elif event in ("sleep.begin", "shutdown.tick", "shutdown.execute", "restart.execute", "reset.tick", "reset.done") or (
                 event == "listener.wake" and not self.locked
                 and not self.muted and not self.choosing and self.page != "report"
                 and not self.securing and not self.setup):
@@ -884,7 +951,7 @@ class Face:
             self._rest()
             self.mode, self.seconds, self.progress = "shutdown", left, max(0, left - 1) / of
             self.restarting = bool(said.get("restart"))
-        elif event == "shutdown.execute":
+        elif event in ("shutdown.execute", "restart.execute"):
             self._rest()
             self.mode, self.progress = "off", 0.0
         elif self.mode == "shutdown":
