@@ -25,6 +25,18 @@ nothing of the app hears of it; where the face was left is kept in the
 settings (state.face_turned), and it starts there. While it is turned it is
 drawn at every refresh, whatever she is doing.
 
+Screen(keeps=FILE) keeps the first picture she draws of her start in that
+file, as it is on the panel. The session paints it on the screen at the next
+start of the board, before the app's window is there, and it is what is seen
+while the app is started again (boot/aura_session.sh): her start seems to be
+there already, where the screen was black for eight seconds on the Orin NX.
+It is taken once, when the first frame has been shown, and written on a
+thread of its own. A face that is turned afterwards would begin somewhere
+else than the picture has it, so the picture is then thrown away, and that
+one start is black as it was. When the power is to go, or the board to be
+started again, what is behind the window is painted black, so the picture
+is not seen as the window goes.
+
     listens: the events in face.EVENTS
     emits:   "screen.touched"              a finger is on the screen, at most once a second
              "mute.toggled"  muted=bool    the mute control was tapped
@@ -68,7 +80,9 @@ be done at once.
 """
 
 import os
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -77,8 +91,8 @@ from pathlib import Path
 if sys.platform == "linux":
     os.environ["__GL_YIELD"] = "USLEEP"
 
-from PySide6.QtCore import QObject, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtCore import QObject, QTimer, QUrl, Qt, Signal, Slot
+from PySide6.QtGui import QColor, QGuiApplication, QImage
 from PySide6.QtQuick import QQuickItem, QQuickView
 
 from core.bus import bus
@@ -98,15 +112,44 @@ PACED_ON = "xcb"
 SAYS_HOW_IT_WAS_DRAWN = {"boot.complete": "While she started", "tts.finished": "Up to the end of what she said"}
 
 
+# What paints the screen behind the app's window black (the session's own first line, boot/aura_session.sh).
+BLACK_BEHIND = ("xsetroot", "-solid", "black")
+
+
+def keep(picture: QImage, where: Path, logs: bool = False) -> None:
+    """Write `picture` to `where`, beside it first and then in its place:
+    the session reads the file at a start, and the power may go at any
+    moment. A picture that cannot be written is one start that is black."""
+    began = time.monotonic()
+    beside = where.with_name(where.name + ".new")
+    try:
+        where.parent.mkdir(parents=True, exist_ok=True)
+        # Without the fourth channel a picture taken off the GPU has: what paints it has no use for one.
+        if not picture.convertToFormat(QImage.Format.Format_RGB32).save(str(beside), "PNG"):
+            raise OSError("the picture could not be written")
+        os.replace(beside, where)
+    except OSError as error:
+        print(f"[screen] The first picture of her start was NOT kept ({where}): {error}", flush=True)
+        return
+    if logs:
+        print(f"[screen] The first picture of her start is kept for the next start of the board "
+              f"({where.stat().st_size // 1024} KB, written in {time.monotonic() - began:.2f} s)", flush=True)
+
+
 class Screen(QObject):
     _heard = Signal(str, dict)      # an event of the bus, on its way to Qt's thread
 
-    def __init__(self, side: int = 0, logs: bool = False, setup=None):
+    def __init__(self, side: int = 0, logs: bool = False, setup=None, keeps=None):
         """`setup`: whether she is set up for the first time when she has
         started (the name, then Security). Left out, she is unless the user
-        has gone through it before (state.setup_done)."""
+        has gone through it before (state.setup_done). `keeps`: the file the
+        first picture of her start is kept in, for the session to paint at
+        the next start; left out, none is kept."""
         super().__init__()
         self._logs = logs
+        self._keeps = Path(keeps) if keeps else None
+        self._first_frame_shown = False
+        self._black_behind = False
         # Whether the app has a lock at all (VOICE_ENROLLMENT_ENABLED) is what the Security page's
         # switch shows until the lock says how things stand ("security.state").
         self._face = Face(volume=state.volume, puck=state.puck_name or "", user=state.active_user_name or "",
@@ -199,10 +242,37 @@ class Screen(QObject):
         else:
             self.view.setCursor(Qt.CursorShape.BlankCursor)     # a finger has no pointer
             self.view.showFullScreen()
+        if self._keeps:
+            # Said on the thread that draws; heard on Qt's, where a picture may be taken.
+            self.view.frameSwapped.connect(self._first_frame, Qt.ConnectionType.QueuedConnection)
+
+    @Slot()
+    def _first_frame(self) -> None:
+        """The first frame is on the screen: a picture of it is kept, if it
+        is her start. Taking it holds the drawing up once, at its very
+        beginning; that wait is not counted."""
+        if self._first_frame_shown:
+            return                  # the frames that were shown before this was heard
+        self._first_frame_shown = True
+        self.view.frameSwapped.disconnect(self._first_frame)
+        if self._face.mode != "boot":
+            return
+        picture = self.view.grabWindow().scaled(SIDE, SIDE, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                                Qt.TransformationMode.SmoothTransformation)
+        self._root.setProperty("lastFrame", 0)
+        threading.Thread(target=keep, args=(picture, self._keeps, self._logs), name="first-picture", daemon=True).start()
 
     def _on_event(self, event: str, said: dict) -> None:
         self._face.on(event, **said)
         self._show()
+        if self._keeps and self._face.mode == "off" and not self._black_behind:
+            # The power goes, or the board is started again, and the app ends at once: without this
+            # the picture of her start would be on the screen from then until the board is down.
+            self._black_behind = True
+            try:
+                subprocess.run(BLACK_BEHIND, timeout=2, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError):
+                pass                # no such program where there is no session to paint
         if self._logs and event in SAYS_HOW_IT_WAS_DRAWN:
             drawn = self.drawn()
             print(f"[screen] {SAYS_HOW_IT_WAS_DRAWN[event]} the face was drawn {drawn['frames']} times in "
@@ -243,9 +313,16 @@ class Screen(QObject):
         bus.emit("volume.set", level=level)
 
     def _turned(self, degrees: float) -> None:
-        """The face was turned and has come to rest: it is kept, for the next start."""
+        """The face was turned and has come to rest: it is kept, for the
+        next start. The picture of her start has her as she was turned
+        before, so it goes: the next start is black until her window is up."""
         self._finger()
         state.face_turned = degrees
+        if self._keeps:
+            try:
+                self._keeps.unlink(missing_ok=True)
+            except OSError as error:
+                print(f"[screen] The first picture of her start could not be thrown away: {error}", flush=True)
 
     def _paced(self) -> None:
         """Tell the driver when the face is to be drawn more or less often

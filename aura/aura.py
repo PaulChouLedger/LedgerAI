@@ -76,7 +76,11 @@ def main() -> int:
     from PySide6.QtGui import QGuiApplication
 
     app = QGuiApplication(sys.argv[:1])
-    screen = Screen(logs=True)      # the log says how smoothly it was drawn
+    # The log says how smoothly it was drawn. The first picture of her start
+    # is kept where the session finds it at the next (boot/aura_session.sh):
+    # in the account's own folder and not in data/, because it is nothing of
+    # the user's, and no reset, update or deploy has to know of it.
+    screen = Screen(logs=True, keeps=os.path.expanduser("~/.cache/aura/first_picture.png"))
     memlog.delta("screen shown")
 
     # What the screen asks for the moment the boot is complete (whether

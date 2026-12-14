@@ -113,7 +113,7 @@ def test_the_app_shows_this_screen_and_no_other():
         if SCREEN not in path.parents and path.name != "aura.py":
             assert "PySide6" not in source and not re.search(r"^\s*(from|import) screen\b", source, re.M), path.relative_to(REPO)
     app = (REPO / "aura" / "aura.py").read_text()
-    assert "from screen.screen import Screen" in app and "screen = Screen(logs=True)" in app
+    assert "from screen.screen import Screen" in app and "screen = Screen(logs=True, " in app
     assert app.index("from screen.screen import Screen") < app.index("from PySide6"), "it sets what the driver needs before Qt is loaded"
     assert not (REPO / "aura" / "gui").exists()
 

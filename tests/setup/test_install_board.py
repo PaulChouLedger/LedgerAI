@@ -1232,14 +1232,60 @@ def test_the_session_needs_what_the_install_brings():
     script = (REPO / "boot" / "aura_session.sh").read_text()
     packages = setting("APT_PACKAGES").split()
     assert "exec openbox " in script and "openbox" in packages
-    for program, package in (("xsetroot", "x11-xserver-utils"), ("xset", "x11-xserver-utils"), ("xdotool", "xdotool")):
-        assert re.search(rf"^{program} ", script, re.MULTILINE) and package in packages
+    for program, package in (("xsetroot", "x11-xserver-utils"), ("xset", "x11-xserver-utils"), ("xdotool", "xdotool"),
+                             ("xsetbg", "xloadimage")):
+        assert re.search(rf"^ *{program} ", script, re.MULTILINE) and package in packages
     # The window manager has no shortcuts or menus of its own: an empty section
     # means none, a missing one would bring Openbox's.
     settings = ElementTree.parse(REPO / "boot" / "openbox.xml").getroot()
     for section in ("keyboard", "mouse"):
         [found] = settings.findall(f"{{http://openbox.org/3.4/rc}}{section}")
         assert len(found) == 0
+
+
+def run_the_session(folder: Path, picture: bool, xsetbg: str = "exit 0") -> list:
+    """Run boot/aura_session.sh in a copy of the repo's boot/ with stand-ins
+    for the X programs, and give back what it ran, in order."""
+    boot, programs, calls = folder / "repo" / "boot", folder / "bin", folder / "calls"
+    boot.mkdir(parents=True), programs.mkdir()
+    for name in ("aura_session.sh", "openbox.xml"):
+        shutil.copy(REPO / "boot" / name, boot / name)
+    if picture:
+        (folder / ".cache" / "aura").mkdir(parents=True)
+        (folder / ".cache" / "aura" / "first_picture.png").write_bytes(b"a picture")
+    for name in ("xsetroot", "xdotool", "xset", "openbox", "xsetbg"):
+        if name == "xsetbg" and xsetbg is None:
+            continue                                # a board without xloadimage
+        program = programs / name
+        program.write_text(f'#!/bin/bash\necho "{name} $*" >> "{calls}"\n' + (xsetbg if name == "xsetbg" else "exit 0") + "\n")
+        program.chmod(0o755)
+    ran = subprocess.run(["/bin/bash", str(boot / "aura_session.sh")], capture_output=True, text=True, timeout=30,
+                         env={"PATH": f"{programs}:/usr/bin:/bin", "HOME": str(folder)})
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return [line.replace(str(folder / "repo"), "REPO").replace(str(folder), "HOME") for line in calls.read_text().splitlines()]
+
+
+def test_the_session_paints_her_start_once_the_app_has_kept_a_picture_of_it(tmp_path):
+    """The user at the panel, 14 December, of the nineteen seconds between NVIDIA's logo and the app's
+    window: "can our logo appear after the nvidia logo at least? black screen up for a long time before
+    app boot page shows". The session has the screen for the last eight of them."""
+    new_board = run_the_session(tmp_path / "new", picture=False)
+    assert new_board[0] == "xsetroot -solid black" and not [call for call in new_board if call.startswith("xsetbg")]
+    assert new_board[-1].startswith("openbox --config-file ")
+
+    started_before = run_the_session(tmp_path / "started", picture=True)
+    assert started_before[:2] == ["xsetroot -solid black",
+                                  "xsetbg -center HOME/.cache/aura/first_picture.png -border black"], \
+        "black first: a file that is no picture leaves it so (xloadimage 4.1 says so and ends, or falls over)"
+    assert started_before[2:] == new_board[1:], "and everything else as it was"
+
+
+def test_a_picture_that_cannot_be_painted_does_not_keep_the_session_from_starting(tmp_path):
+    """Without the window manager the display manager has no session, and the app no screen."""
+    fails = run_the_session(tmp_path / "fails", picture=True, xsetbg="echo 'An internal error (SEGV) has occurred.' >&2; exit 1")
+    assert fails[-1].startswith("openbox --config-file ")
+    no_such_program = run_the_session(tmp_path / "none", picture=True, xsetbg=None)
+    assert no_such_program[0] == "xsetroot -solid black" and no_such_program[-1].startswith("openbox --config-file ")
 
 
 def test_nvidias_logo_is_not_painted_when_the_session_starts(board):

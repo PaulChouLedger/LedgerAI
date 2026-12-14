@@ -252,6 +252,135 @@ def test_the_first_thing_on_the_screen_is_her_start_and_not_the_face(tmp_path):
     assert first["points"] > 30_000 and first["not the same"] < 40, "the first picture is the one that stays"
 
 
+KEEPS = r'''
+import json, sys, threading, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+folder = Path(sys.argv[3]).parent
+import core.config
+core.config.SETTINGS_FILE = folder / "app_settings.json"   # the settings of this run, not the repo's
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QGuiApplication, QImage
+from core.bus import bus
+from core.state import state
+import screen.screen
+from screen.screen import Screen
+
+ran = []                                        # the programs the screen runs, which are the board's
+screen.screen.subprocess.run = lambda command, **how: ran.append(list(command))
+app = QGuiApplication([])
+state.load()
+keeps = json.loads(sys.argv[2])
+kept = folder / ".cache" / "aura" / "first_picture.png"
+shown = Screen(side=540, logs=True, setup=False, keeps=kept if keeps else None)
+face = shown.view.rootObject()
+result = {}
+
+def apart(one, other):
+    def at(x, y):
+        a, b = one.pixelColor(x, y), other.pixelColor(x, y)
+        return abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue())
+    return sum(at(x, y) > 40 for x in range(0, 1080, 3) for y in range(0, 1080, 3))
+
+def a_second_in():
+    picture = QImage(str(kept))
+    result["kept"] = kept.is_file()
+    result["beside"] = sorted(path.name for path in kept.parent.iterdir()) if kept.parent.is_dir() else []
+    if result["kept"]:
+        shown.picture(sys.argv[3])
+        result["size"] = [picture.width(), picture.height()]
+        result["not as the screen has it"] = apart(picture, QImage(sys.argv[3]))
+        black = QImage(1080, 1080, QImage.Format_RGB32); black.fill(0)
+        result["not black"] = apart(picture, black)
+    result["ran while she started"] = list(ran)
+    bus.emit("boot.complete")
+    QTimer.singleShot(300, started)
+
+def started():
+    result["mode"] = face.property("mode")
+    face.turnedTo.emit(90.0)                    # a finger turned the face, and it has come to rest
+    QTimer.singleShot(100, turned)
+
+def turned():
+    result["turned"] = [state.face_turned, kept.is_file(), list(ran)]
+    bus.emit("shutdown.tick", secs_left=1, of=10)
+    QTimer.singleShot(200, counting)
+
+def counting():
+    result["counting"] = [face.property("mode"), list(ran)]
+    bus.emit("restart.execute" if keeps == "restart" else "shutdown.execute")
+    QTimer.singleShot(200, going)
+
+def going():
+    result["going"] = [face.property("mode"), list(ran)]
+    bus.emit("shutdown.execute")
+    QTimer.singleShot(200, gone)
+
+def gone():
+    result["gone"] = list(ran)
+    # A picture that cannot be written is said, and nothing more comes of it.
+    screen.screen.keep(QImage(4, 4, QImage.Format_RGB32), Path("/dev/null/screen/first_picture.png"))
+    print(json.dumps(result))
+    app.quit()
+
+QTimer.singleShot(1000, a_second_in)
+app.exec()
+'''
+
+
+@pytest.fixture(scope="module", params=["shutdown", "restart"])
+def kept(request, tmp_path_factory):
+    ran = run(REPO / "aura", tmp_path_factory.mktemp("kept") / "face.png", events=request.param, script=KEEPS)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return {**json.loads(ran.stdout.splitlines()[-1]), "log": ran.stdout}
+
+
+def test_the_first_picture_of_her_start_is_kept_as_the_screen_has_it(kept):
+    """The user at the panel, 14 December: "can our logo appear after the nvidia logo at least? black screen
+    up for a long time before app boot page shows", and of what it is to be: "The look of the app's own
+    boot page, so it seems to be there already". The session paints the file at the next start."""
+    assert kept["kept"] and kept["size"] == [1080, 1080], "the panel's size, whatever the window is"
+    assert kept["beside"] == ["first_picture.png"], "written beside itself and put in place, and nothing left"
+    assert kept["not black"] > 1500, "her mark and name are in it"
+    assert kept["not as the screen has it"] < 40, "a second on the screen still has what the picture has, but for the ring"
+    assert "[screen] The first picture of her start is kept for the next start of the board" in kept["log"]
+    assert kept["ran while she started"] == []
+
+
+def test_a_face_that_is_turned_has_no_picture_of_her_start_any_more(kept):
+    """It has her as she was turned before: painted at the next start, her mark and name would be seen to
+    jump round when the window comes. That start is black, as every start was, and keeps a new one."""
+    assert kept["mode"] == "rest"
+    assert kept["turned"] == [90.0, False, []]
+
+
+def test_when_the_power_is_to_go_what_is_behind_the_window_is_painted_black(kept):
+    """The app ends the moment it has asked for the power to go or the board to start again, and its window
+    with it: the picture of her start would be on the panel from then until the board is down."""
+    assert kept["counting"] == ["shutdown", []], "not while it can still be called off"
+    assert kept["going"] == ["off", [["xsetroot", "-solid", "black"]]]
+    assert kept["gone"] == [["xsetroot", "-solid", "black"]], "once"
+    assert "[screen] The first picture of her start was NOT kept (/dev/null/screen/first_picture.png)" in kept["log"]
+
+
+def test_a_screen_that_is_given_no_file_keeps_no_picture_and_paints_nothing(tmp_path):
+    """The simulation's screen and the tools' are made so: only the app's own keeps one."""
+    ran = run(REPO / "aura", tmp_path / "face.png", events=None, script=KEEPS)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    without = json.loads(ran.stdout.splitlines()[-1])
+    assert without["kept"] is False and without["beside"] == []
+    assert without["going"] == ["off", []] and without["gone"] == []
+    assert "first picture of her start is kept" not in ran.stdout
+
+
+def test_the_app_has_its_screen_keep_the_picture_where_the_session_looks_for_it():
+    """In the account's own folder, which the session and the app's unit both have as HOME. Not in data/:
+    it is nothing of the user's, and a reset, an update and a deploy leave it where it is."""
+    assert 'Screen(logs=True, keeps=os.path.expanduser("~/.cache/aura/first_picture.png"))' in (REPO / "aura" / "aura.py").read_text()
+    assert 'FIRST_PICTURE="$HOME/.cache/aura/first_picture.png"' in (REPO / "boot" / "aura_session.sh").read_text()
+    assert 'Environment="HOME=@AURA_HOME@"' in (REPO / "setup" / "units" / "aura4.service.in").read_text()
+
+
 def test_while_the_app_starts_the_controls_are_not_there_to_be_tapped(tmp_path):
     ran = run(REPO / "aura", tmp_path / "face.png", events=[])
     assert ran.returncode == 0, ran.stdout + ran.stderr
