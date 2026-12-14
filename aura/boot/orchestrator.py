@@ -12,13 +12,17 @@ not the boot's: the lock (boot/lock.py) is a state of the app that has
 started, the same at the start as after she has slept.
 
 The intro line is the first thing the boot does, as the boot's screen
-appears: its sound is kept from one start to the next (data/kept_sounds/),
-so it waits neither for the voice's program to start nor for the line to be
-made, and the music begins when she has said it. On the Orin NX the line
-was given to the loudspeaker 3.1 s after the screen was shown, the music
-having played meanwhile (14 December). Only the first start, and the first
-after the words, the voice or the code that makes speech have changed,
-makes it as before, and keeps it.
+appears, and it is another line at every start: one of a list
+(boot/conversation_engine.py, "starting"), each held to a test. **The voice
+makes it a start ahead**: once the voice's program has started, it makes
+the line the next start is to begin with, another than this start's, and
+its sound is kept until then (data/kept_sounds/). So the line waits neither
+for the voice's program to start nor to be made, and the music begins when
+she has said it. Made at the start itself, the line was given to the
+loudspeaker 3.1 s after the screen was shown, the music having played
+meanwhile (the Orin NX, 14 December). Only the first start, and the first
+after the list, the voice or the code that makes speech have changed, makes
+its line so.
 
     INIT → WAITING_SERVICES → COMPLETE
 
@@ -55,14 +59,14 @@ from core.memlog import memlog
 from speech.volume import CARD_AT
 
 
-# What she says while the boot's screen is up. It does not change: the
-# greeting that is written fresh is the one when the face comes up.
-INTRO_TEXT = ("Hey, as you know, I'm Aura. Just give me a minute or two "
-              "to set things up and then we can get to work.")
+# What she says while the boot's screen is up is a line of the kind
+# "starting" (boot/conversation_engine.py), another at every start.
 
-# Where its sound is kept from one start to the next, under a name that
-# says what it was made of (intro_made_of).
+# Where the sound of the next start's line is kept until then, under a name
+# that says what it was made of (intro_made_of).
 KEPT_SOUNDS_DIR = DATA_DIR / "kept_sounds"
+# How long the making of the next start's line waits for the voice's program.
+NEXT_INTRO_PATIENCE_S = 120.0
 
 # The loudspeaker brings its loudness up over the first second after its
 # card is opened (speech/loudspeaker.py): 7 to 15 dB short between 0.2 and
@@ -75,19 +79,28 @@ CARD_OPEN_FOR_S = 0.7
 CARD_PATIENCE_S = 8.0
 
 
-def intro_made_of() -> str:
-    """What the intro line's sound comes of, as sixteen hex digits: the
-    words, the voice, and the code that makes words into speech. A sound
-    kept under another name is of another voice or of other words."""
+def voice_made_of() -> str:
+    """What makes words into her speech, as hex digits: the voice's file
+    and settings, the code that makes words into speech, and the size of
+    the voice's model and program."""
     from speech import voice
     speech_dir = Path(voice.__file__).parent
-    of = hashlib.sha256(INTRO_TEXT.encode())
+    of = hashlib.sha256()
     for whole in (voice.VOICE_FILE, voice.MODEL_CONFIG,
                   speech_dir / "speaker.py", speech_dir / "voice.py", speech_dir / "in_words.py"):
         of.update(Path(whole).read_bytes())
     for large in (voice.PROGRAM, *(voice.VOICE_DIR / name for name in voice.MODEL_FILES)):
         of.update(f"{Path(large).name} {Path(large).stat().st_size} ".encode())
     of.update(f"8-bit {voice.EIGHT_BIT}".encode())
+    return of.hexdigest()
+
+
+def intro_made_of(words: str, voice: Optional[str] = None) -> str:
+    """What the sound of an intro line comes of, as sixteen hex digits: the
+    words and the voice (voice_made_of, when it is not given). A sound kept
+    under another name is of another voice or of other words."""
+    of = hashlib.sha256(words.encode())
+    of.update((voice_made_of() if voice is None else voice).encode())
     return of.hexdigest()[:16]
 
 
@@ -122,6 +135,9 @@ class BootOrchestrator:
 
         # The welcome, made by the voice before the boot is complete
         self._welcome_wav: Optional[str] = None
+        # The voice makes one of the boot's lines at a time: the welcome
+        # does not share it with the next start's line.
+        self._voice_makes = threading.Lock()
 
         # Progress tracking
         self._phase = Phase.INIT
@@ -330,31 +346,34 @@ class BootOrchestrator:
     # The intro line, while the boot's screen is up
     # ------------------------------------------------------------------
 
-    def _kept_intro(self) -> Optional[Path]:
-        """Where the intro line's sound is kept for this voice and these
-        words, if it is there and is a sound; None when it has to be made."""
-        kept = self._where_the_intro_is_kept()
-        if kept is None or not kept.is_file():
-            return None
+    def _kept_intro(self) -> Optional[tuple[Path, str]]:
+        """The sound kept for this start's intro line, and the line it is:
+        of a line she may say today (the list's, each held to its test) in
+        the voice she has. None when the line has to be made: nothing is
+        kept, or what is kept is of other words, of another voice, or is
+        not a sound."""
         try:
-            with wave.open(str(kept)) as file:
-                if file.getsampwidth() == 2 and file.getnframes() > 0:
-                    return kept
-            print(f"[boot] The intro line kept in {kept.name} is not a sound; it is made again")
-        except Exception as error:
-            print(f"[boot] The intro line kept in {kept.name} cannot be read ({type(error).__name__}: {error}); "
-                  f"it is made again")
-        return None
-
-    def _where_the_intro_is_kept(self) -> Optional[Path]:
-        """The file the line's sound is kept in, there or not; None when
-        what it is made of cannot be told (a voice that is not installed)."""
-        try:
-            return KEPT_SOUNDS_DIR / f"boot_intro_{intro_made_of()}.wav"
+            from boot.conversation_engine import lines
+            voice = voice_made_of()
+            may_say = {f"boot_intro_{intro_made_of(words, voice)}.wav": words for words in lines("starting")}
         except Exception as error:
             print(f"[boot] The intro line is not kept from one start to the next: what it is made of cannot be told "
                   f"({type(error).__name__}: {error})")
             return None
+        if not KEPT_SOUNDS_DIR.is_dir():
+            return None
+        for kept in sorted(KEPT_SOUNDS_DIR.glob("boot_intro_*.wav")):
+            if kept.name not in may_say:
+                continue                        # of other words or another voice: dropped when the next is kept
+            try:
+                with wave.open(str(kept)) as file:
+                    if file.getsampwidth() == 2 and file.getnframes() > 0:
+                        return kept, may_say[kept.name]
+                print(f"[boot] The intro line kept in {kept.name} is not a sound; it is made again")
+            except Exception as error:
+                print(f"[boot] The intro line kept in {kept.name} cannot be read ({type(error).__name__}: {error}); "
+                      f"it is made again")
+        return None
 
     def _say_the_intro(self, sound: str, how: str) -> None:
         """Give the line's sound to the loudspeaker, once its card is open
@@ -376,13 +395,14 @@ class BootOrchestrator:
         except Exception as e:
             print(f"[boot] Boot-intro playback failed: {e}")
 
-    def _make_the_intro_and_say_it(self) -> None:
-        """A start that has no sound of the line kept: the voice makes it
-        once it has started, it is kept for the starts after this, and she
-        says it in place of the music. Waits up to 10 s for the voice; if
-        it is not ready by then the line is left out rather than the rest
-        of the boot held up.
+    def _make_the_intro_and_say_it(self) -> Optional[str]:
+        """A start that has no sound of a line kept: the voice makes one
+        once it has started, and she says it in place of the music. Waits
+        up to 10 s for the voice; if it is not ready by then the line is
+        left out rather than the rest of the boot held up. Returns the
+        line that was said, or None.
         """
+        from boot.conversation_engine import line
         from speech.speaker import _local_tts_ready, _synth_to_file
 
         deadline = time.monotonic() + 10.0
@@ -390,28 +410,57 @@ class BootOrchestrator:
             time.sleep(0.05)
         if not _local_tts_ready.is_set():
             print("[boot] The voice was not ready in 10 s — skipping boot intro line")
-            return
+            return None
 
+        words = line("starting")
         intro_wav = "/tmp/aura_boot_intro.wav"
         try:
-            print(f"[boot] Synthesizing boot-intro: \"{INTRO_TEXT}\"")
-            took_ms = _synth_to_file(INTRO_TEXT, "warm", intro_wav)
+            print(f"[boot] Synthesizing boot-intro: \"{words}\"")
+            with self._voice_makes:
+                took_ms = _synth_to_file(words, "warm", intro_wav)
         except Exception as e:
             print(f"[boot] Boot-intro synth failed: {e}")
-            return
-        self._keep_the_intro(intro_wav)
+            return None
 
         # Duck music for the line, play it, then bring music back up.
         self._duck_music()
-        self._say_the_intro(intro_wav, f"made now, in {took_ms / 1000:.1f} s; it is kept for the next start")
+        self._say_the_intro(intro_wav, f"made now, in {took_ms / 1000:.1f} s")
         self._unduck_music()
+        return words
 
-    def _keep_the_intro(self, made: str) -> None:
-        """Keep the sound just made for the starts after this one, and
-        drop what was kept of another voice or of other words."""
-        kept = self._where_the_intro_is_kept()
-        if kept is None:
+    def _make_the_next_intro(self, not_this: Optional[str]) -> None:
+        """Have the voice make the line the next start begins with, another
+        than this start's (`not_this`), and keep its sound until then. On a
+        thread of its own, as soon as the voice's program has started: the
+        models are still being loaded then, and nothing waits for this."""
+        from boot.conversation_engine import line
+        from speech.speaker import _local_tts_ready, _synth_to_file
+
+        if not _local_tts_ready.wait(NEXT_INTRO_PATIENCE_S):
+            print(f"[boot] The voice was not ready in {NEXT_INTRO_PATIENCE_S:.0f} s: no line was made for the next start, "
+                  "which makes its own")
             return
+        words = line("starting", not_these=[not_this] if not_this else [])
+        made = "/tmp/aura_boot_intro_next.wav"
+        try:
+            with self._voice_makes:
+                took_ms = _synth_to_file(words, "warm", made)
+        except Exception as error:
+            print(f"[boot] The line for the next start was not made ({type(error).__name__}: {error}); that start makes its own")
+            return
+        if self._keep_the_intro(made, words):
+            print(f"[boot] The next start's intro line was made in {took_ms / 1000:.1f} s and is kept: \"{words}\"")
+
+    def _keep_the_intro(self, made: str, words: str) -> bool:
+        """Keep the sound just made for the start after this one, and drop
+        every other that is kept: the one this start began with, and what
+        is of another voice or of other words."""
+        try:
+            kept = KEPT_SOUNDS_DIR / f"boot_intro_{intro_made_of(words)}.wav"
+        except Exception as error:
+            print(f"[boot] The intro line is not kept from one start to the next: what it is made of cannot be told "
+                  f"({type(error).__name__}: {error})")
+            return False
         try:
             KEPT_SOUNDS_DIR.mkdir(parents=True, exist_ok=True)
             beside = kept.with_suffix(".new")
@@ -420,8 +469,10 @@ class BootOrchestrator:
             for old in KEPT_SOUNDS_DIR.glob("boot_intro_*.wav"):
                 if old != kept:
                     old.unlink()
+            return True
         except Exception as error:
             print(f"[boot] The intro line was not kept for the next start: {type(error).__name__}: {error}")
+            return False
 
     # ------------------------------------------------------------------
     # Service polling
@@ -489,11 +540,13 @@ class BootOrchestrator:
         print("[boot] Orchestrator started")
 
         # Her first line, before anything else: the screen is up, and its
-        # sound is kept from the start before (unless this is the first).
+        # sound was made by the voice at the start before (unless this is
+        # the first).
         kept = self._kept_intro()
-        saying = None
+        saying, said = None, None
         if kept is not None:
-            saying = threading.Thread(target=self._say_the_intro, args=(str(kept), "kept from an earlier start"),
+            said = kept[1]
+            saying = threading.Thread(target=self._say_the_intro, args=(str(kept[0]), "made at the start before"),
                                       daemon=True, name="boot-intro")
             saying.start()
         memlog.delta("boot orchestrator started")
@@ -538,7 +591,10 @@ class BootOrchestrator:
             self._unduck_music()
         else:
             self._start_music()
-            self._make_the_intro_and_say_it()
+            said = self._make_the_intro_and_say_it()
+        # The next start's line, once this start's has been said (its sound
+        # is dropped when the next is kept) and while the models are loaded.
+        threading.Thread(target=self._make_the_next_intro, args=(said,), daemon=True, name="boot-next-intro").start()
 
         # ── Wait for services ──────────────────────────────────────
         self._set_phase(Phase.WAITING_SERVICES, self._progress_from_time(),
@@ -555,23 +611,15 @@ class BootOrchestrator:
         # A greeting was already spoken during the boot screen. This
         # line is a second one, when the face comes up.
         #
-        # A line of the list, made by the voice. The model is not asked.
-        # A stored line is used only when that line was not made.
-        name = state.active_user_name or "friend"
-
-        category = (
-            "welcome_returning" if name not in ("User", "friend")
-            else "welcome_guest"
-        )
-
+        # A line of the list, made by the voice, with the user's name in
+        # it when the app has one. The model is not asked, and no recording
+        # stands in for it.
         self._welcome_wav = None
-        # Written for this boot and then spoken. A stored line would be
-        # the one that was saved, however the voice is asked to say it.
         welcome_text = None
         try:
-            from boot.conversation_engine import write_greeting
-            from llm.engine import llm_engine as _llm_for_welcome
-            welcome_text = write_greeting(_llm_for_welcome, name=name)
+            from boot.conversation_engine import name_to_say, write_greeting
+            name = name_to_say(state.active_user_name)
+            welcome_text = write_greeting(name=name)
         except Exception as e:
             print(f"[boot] Greeting was not written: {e}")
         if welcome_text:
@@ -579,29 +627,18 @@ class BootOrchestrator:
             try:
                 from speech.speaker import _synth_to_file
                 # The log does not have the user's name
-                shown = welcome_text.replace(name, "<name>") if category == "welcome_returning" else welcome_text
+                shown = welcome_text.replace(name, "<name>") if name else welcome_text
                 print(f"[boot] Synthesizing welcome: \"{shown}\"")
-                ms = _synth_to_file(welcome_text, "warm", welcome_wav)
+                with self._voice_makes:
+                    ms = _synth_to_file(welcome_text, "warm", welcome_wav)
                 self._welcome_wav = welcome_wav
                 print(f"[boot] Welcome synthesized: {ms:.0f}ms")
             except Exception as e:
                 print(f"[boot] Welcome synth failed: {e}")
                 self._welcome_wav = None
 
-        if self._welcome_wav is None:
-            try:
-                from speech.voicelines import random_voiceline, category_size
-                picked = random_voiceline(category)
-                if picked:
-                    wav, text, style = picked
-                    self._welcome_wav = wav
-                    pool = category_size(category)
-                    print(f"[boot] Pre-baked welcome [{category}, pool={pool}]: \"{text}\"")
-            except Exception as e:
-                print(f"[boot] voiceline lookup failed: {e}")
-
-        # With no welcome made and none stored, aura.py has the voice make
-        # a plain one when the boot is complete.
+        # With no welcome made, aura.py has the voice make one when she is
+        # to say it.
 
         # ── Stop music → complete ─────────────────────────────────
         if self._music_proc and self._music_proc.poll() is None:

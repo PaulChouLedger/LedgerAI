@@ -24,7 +24,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 APP_MODULES = ("boot.orchestrator", "boot.voice_capture", "core.bus", "core.state", "device.health",
-               "speech.whisper_engine", "llm.engine", "speech.speaker", "speech.voicelines")
+               "speech.whisper_engine", "llm.engine", "speech.speaker")
 
 
 class Engine:
@@ -87,9 +87,6 @@ class Boot:
             "speech.speaker": types.SimpleNamespace(
                 warm_local_tts_background=lambda: None, _local_tts_ready=ready,
                 voice=types.SimpleNamespace(is_running=lambda: True), _synth_to_file=synth),
-            "speech.voicelines": types.SimpleNamespace(
-                random_voiceline=lambda category: (f"/x/{category}.wav", "Hi.", "warm"),
-                category_size=lambda category: 1),
         }
         for name, module in stand_ins.items():
             monkeypatch.setitem(sys.modules, name, module)
@@ -139,9 +136,12 @@ class Boot:
     def close(self):
         self.whisper.may_load.set()
         self.llm.may_load.set()
-        for thread in threading.enumerate():
-            if thread.name in ("boot-orch", "engine-load", "tts-warmup"):
-                thread.join(5)
+        # The boot's own threads, and then the one it starts for the next start's line: that one
+        # keeps a sound, and must have done so while this test's folder is still where it keeps it.
+        for names in (("boot-orch", "engine-load", "tts-warmup"), ("boot-next-intro",)):
+            for thread in threading.enumerate():
+                if thread.name in names:
+                    thread.join(5)
         self._bus.clear()
 
 
@@ -177,16 +177,28 @@ def test_the_boot_asks_nobody_anything_and_completes(boot, enabled):
     assert off.whisper.loaded and off.llm.loaded
 
 
+def lines_made(boot) -> tuple[list, list]:
+    """What the voice was asked for in that boot: the intro lines (this start's when none was kept,
+    and the next start's, which is made on a thread of its own), and the welcome."""
+    from boot.conversation_engine import STARTING
+    for thread in threading.enumerate():
+        if thread.name == "boot-next-intro":
+            thread.join(5)
+    return [text for text in boot.spoken if text in STARTING], [text for text in boot.spoken if text not in STARTING]
+
+
 def test_the_intro_line_and_the_welcome_are_still_there(boot):
-    """The intro line is the one that does not change. The welcome is a line of the list,
-    made by the voice at this boot: the recorded welcomes are the old voice, and there are
-    none on a board. Making it costs the boot the time the voice takes, about half a second."""
+    """Both are lines of a list, made by the voice: the recorded welcomes are the old voice, and
+    there are none on a board. Making the welcome costs the boot the time the voice takes, about
+    half a second."""
     off = boot()
     assert off.run()
     assert "play_prompt" in off.mic.calls, "the intro line is spoken during the boot screen"
     assert off.orchestrator._welcome_wav == "/tmp/aura_welcome.wav"
     from boot.conversation_engine import WELCOME_GUEST
-    assert off.spoken[-1] in WELCOME_GUEST and len(off.spoken) == 2
+    intros, welcomes = lines_made(off)
+    assert len(welcomes) == 1 and welcomes[0] in WELCOME_GUEST
+    assert len(intros) == len(set(intros)) == 2, "this start's, and another for the next start"
 
 
 def test_nothing_is_said_while_the_models_load_but_the_intro(boot):
@@ -231,8 +243,9 @@ def test_an_llm_that_never_loads_holds_the_boot_only_for_the_timeout(boot, monke
 def test_the_boot_plays_no_recording_of_a_line_and_does_not_know_the_lock(boot):
     on = boot()
     assert on.run()
-    assert on.mic.calls.count("play_prompt") == len(on.spoken) - 1 == 1, \
-        "the intro was made by the voice; the welcome is the speaker's to play"
+    intros, welcomes = lines_made(on)
+    assert on.mic.calls.count("play_prompt") == len(welcomes) == 1 and len(intros) == 2, \
+        "the intro was made by the voice; the welcome is the speaker's to play, and the other intro is the next start's"
     for file in ("orchestrator.py", "conversation_engine.py", "voice_capture.py", "lock.py"):
         source = (REPO / "aura" / "boot" / file).read_text()
         assert "boot_prompts" not in source and "BOOT_PROMPTS_DIR" not in source and "filler" not in source, file

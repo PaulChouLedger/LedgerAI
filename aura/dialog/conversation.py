@@ -28,7 +28,8 @@ has been opened.
              "sleep.ask"         "Sleep" was tapped on the screen's Shut down page: asleep, as when told to by voice
              "lock.state"        locked=bool     she is locked, or no longer; locked, the wake phrase does
                                  not wake her and "sleep.wake" is not said for it
-             "lock.opened"       first=bool      she was opened: awake, and she greets, unless it was the
+             "lock.opened"       first=bool, greeting=str    she was opened: awake, and she greets with
+                                 the lock's `greeting` (it has the user's name), unless it was the
                                  start's lock (`first`), after which the welcome is said as at any start
              "tts.started", "tts.finished"   she speaks
              and what else shows that somebody is there (SOMEBODY_IS_THERE)
@@ -106,6 +107,7 @@ class Conversation:
         # makes sure it is discarded.
         self._muted = False
         self._locked = False            # she is locked: nobody is answered, and she is not woken until she is opened
+        self._greets_with = ""          # what she says as she wakes, when the lock has opened her: its greeting
         bus.on("lock.state", self._on_lock)
         bus.on("lock.opened", self._on_opened)
         bus.on("mute.toggled", self._on_mute)
@@ -198,8 +200,9 @@ class Conversation:
             self._asleep = False
             self._something_else()
             self._then_listens = True
+            greeting, self._greets_with = self._greets_with or AWAKE, ""
         print("[conversation] Awake")
-        self._speaker.enqueue(AWAKE)
+        self._speaker.enqueue(greeting)
         with self._lock:
             # She may have been speaking still ("Going to sleep...", and a
             # tap at once), and the greeting then begins no new speech.
@@ -215,12 +218,15 @@ class Conversation:
                 self._something_else()      # what she was saying is not replied to
             self._locked = bool(locked)
 
-    def _on_opened(self, first: bool = False, **_kw) -> None:
+    def _on_opened(self, first: bool = False, greeting: str = "", **_kw) -> None:
         """She was opened, by her owner's voice or the passcode."""
         with self._lock:
             self._locked = False
             self._happened()
             was_asleep = self._asleep
+            # Opened after she slept, she greets with the lock's line, which
+            # has the user's name; the start's lock is followed by the welcome.
+            self._greets_with = "" if first else str(greeting or "")
             if first:
                 # The start's lock: the welcome follows (aura.py), as at any
                 # start, also when she fell asleep waiting to be opened.

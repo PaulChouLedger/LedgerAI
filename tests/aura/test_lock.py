@@ -239,7 +239,7 @@ def test_with_a_passcode_she_starts_locked_and_says_once_what_opens_her(device):
 def test_the_passcode_opens_her(device, capsys):
     a = device(on=True, code=CODE).types(CODE)
     assert not a.lock.locked and a.page()[:2] == (False, False)
-    assert a.last("lock.opened") == {"by": "passcode", "first": True, "score": None}
+    assert a.last("lock.opened") == {"by": "passcode", "first": True, "score": None, "greeting": ""}
     assert [name for name, _ in a.events][-2:] == ["lock.state", "lock.opened"], "the page is told before the rest"
     assert "[lock] Opened by the passcode" in capsys.readouterr().out
 
@@ -327,7 +327,8 @@ def test_with_a_voice_she_starts_locked_asks_to_hear_it_and_listens(device):
 def test_her_owners_voice_opens_her(device, capsys):
     a = device(on=True, voice=True).hears()
     assert not a.lock.locked and not a.listens()
-    assert a.last("lock.opened") == {"by": "voice", "first": True, "score": 0.91}
+    assert a.last("lock.opened") == {"by": "voice", "first": True, "score": 0.91, "greeting": ""}, \
+        "the start's lock: the boot's welcome follows, and the lock gives no greeting"
     assert a.kinds() == ["unlock_ask"], "what she says next is the welcome, which is not the lock's"
     assert "[lock] Opened by her voice (score 0.91, 0.75 needed)" in capsys.readouterr().out
 
@@ -459,7 +460,51 @@ def test_the_wake_phrase_or_a_tap_then_brings_the_lock_up_and_her_voice_opens_he
     a.says("sleep.begin").says(sign)
     assert a.page()[:2] == (True, True) and a.listens()
     a.hears()
-    assert a.last("lock.opened") == {"by": "voice", "first": False, "score": 0.91}, "not the start's lock: she greets"
+    said = a.last("lock.opened")
+    assert {**said, "greeting": ""} == {"by": "voice", "first": False, "score": 0.91, "greeting": ""}
+    assert said["greeting"].split()[0] in ("Hello,", "Hi,", "Hey,"), "not the start's lock: she greets"
+
+
+# --- Opened after she slept, she greets by name (the user, 14 December: "unlocking greeting should
+#     always use users name") ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("how", ["voice", "passcode"])
+def test_opened_after_sleep_her_greeting_has_the_users_name(device, how):
+    """Until then she said "Hello. I'm here.", to whoever had opened her."""
+    a = device(on=True, voice=True, code=CODE).hears()
+    engine = sys.modules["boot.conversation_engine"]
+    greetings = set()
+    for _ in range(12):
+        a.says("sleep.begin").says("screen.touched")
+        a.hears() if how == "voice" else a.types(CODE)
+        said = a.last("lock.opened")
+        assert said["by"] == how and said["first"] is False
+        assert f", {NAME}." in said["greeting"] and engine.hands_the_turn_over(said["greeting"]), said["greeting"]
+        assert said["greeting"] in [text.format(name=NAME) for text in engine.WELCOME_RETURNING]
+        greetings.add(said["greeting"])
+    assert len(greetings) >= 6, "and another line each time"
+
+
+def test_the_name_is_the_one_the_app_has_when_she_is_opened(device):
+    a = device(on=True, voice=True).hears()
+    a.says("user.named", name="Jonah Marsh")
+    a.says("sleep.begin").says("screen.touched").hears()
+    assert ", Jonah Marsh." in a.last("lock.opened")["greeting"]
+
+
+def test_with_no_name_typed_she_greets_without_one_and_still_gives_the_turn(device):
+    a = device(on=True, voice=True).hears()
+    a.says("user.named", name="")
+    a.says("sleep.begin").says("screen.touched").hears()
+    engine = sys.modules["boot.conversation_engine"]
+    assert a.last("lock.opened")["greeting"] in engine.WELCOME_GUEST
+
+
+def test_the_greeting_is_not_in_the_locks_log(device, capsys):
+    a = device(on=True, voice=True).hears()
+    a.says("sleep.begin").says("screen.touched").hears()
+    out = capsys.readouterr().out
+    assert NAME in a.last("lock.opened")["greeting"] and NAME not in out and "<name>" not in out
 
 
 @pytest.mark.parametrize("sign", ["listener.wake", "sleep.wake", "screen.touched"])
@@ -511,7 +556,9 @@ def test_with_the_conversation_a_wake_phrase_nobody_followed_leaves_her_asleep_a
 
         a.says("listener.wake").hears()
         assert told[4:] == [("lock.state", True, True), ("lock.state", False, False), "lock.opened", "sleep.wake"]
-        assert a.speaker.said[-1] == conversation.AWAKE, "opened, she is awake and greets"
+        assert a.speaker.said[-1] == a.last("lock.opened")["greeting"] and f", {NAME}." in a.speaker.said[-1], \
+            "opened, she is awake and greets, by name"
+        assert conversation.AWAKE not in a.speaker.said
     finally:
         she.stop()
 
@@ -683,7 +730,9 @@ def test_what_she_says_when_woken_is_short_and_is_not_the_starts(lines):
 def test_after_sleep_the_passcode_opens_her_too(device):
     a = device(on=True, code=CODE).types(CODE)
     a.says("sleep.begin").says("sleep.wake").types(CODE)
-    assert a.last("lock.opened") == {"by": "passcode", "first": False, "score": None}
+    said = a.last("lock.opened")
+    assert {**said, "greeting": ""} == {"by": "passcode", "first": False, "score": None, "greeting": ""}
+    assert f", {NAME}." in said["greeting"]
 
 
 def test_falling_asleep_while_she_waits_to_be_opened_takes_the_page_down_and_it_is_still_the_starts_lock(device):
@@ -1239,7 +1288,9 @@ def test_every_line_the_lock_says_is_of_a_kind_there_is_and_passes_its_own_test(
     source = (REPO / "aura" / "boot" / "lock.py").read_text()
     said = set(re.findall(r'_say\("([a-z_]+)"', source)) | set(re.findall(r'said="([a-z_]+)"', source))
     assert said and said <= set(engine.LINES), "every kind said is there"
-    assert set(engine.LINES) <= set(re.findall(r'"([a-z_]+)"', source)), "and every kind there is said"
+    boot = (REPO / "aura" / "boot" / "orchestrator.py").read_text()
+    assert set(re.findall(r'line\("([a-z_]+)"', boot)) == {"starting"}, "her first line is the boot's (test_boot_intro.py)"
+    assert set(engine.LINES) - {"starting"} <= set(re.findall(r'"([a-z_]+)"', source)), "and every kind there is said"
     for kind, (pool, passes, spare) in engine.LINES.items():
         assert len(pool) >= 3 and all(passes(text) and engine.plain(text) for text in (*pool, spare)), kind
         assert "{" not in "".join(pool), f"{kind}: no line has a name in it"

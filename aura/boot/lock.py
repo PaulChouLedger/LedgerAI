@@ -67,7 +67,9 @@ is asked for first.
                                                 whether she is locked; whether the page is up (`asked`); what it
                                                 asks for (`by`); whether digits can open her and whether a voice
                                                 can; and what the lock says of the last thing typed or said
-             "lock.opened"      by, first, score    she was opened. `first`: it was the start's lock
+             "lock.opened"      by, first, score, greeting    she was opened. `first`: it was the start's lock,
+                                                and the boot's welcome follows; otherwise `greeting` is what she
+                                                says now, with the user's name when the app has one
              "lock.listen"      on, words       to the listener: what is said is for the lock, with no wake phrase;
                                                 `words`: and what is short is written down for it as well
              "security.state"   lock, unlocks, passcode, voice
@@ -102,7 +104,7 @@ import numpy as np
 from core.bus import bus
 from core.config import DATA_DIR, EMBEDDING_MATCH_THRESHOLD, SAMPLE_RATE
 from core.state import state
-from boot.conversation_engine import line
+from boot.conversation_engine import line, write_greeting
 from boot.passcode import DIGITS, Passcode, is_one
 from boot.reset import Reset
 
@@ -457,8 +459,13 @@ class Lock:
             if again:
                 self._kept.passcode_only = False
                 self._keep()
+            # Opened at the start, the boot's welcome is said (aura.py). Opened
+            # after she slept, she greets with a line of the same lists, which
+            # has the user's name whenever the app has one.
+            greeting = "" if first else write_greeting(name=state.active_user_name)
             events = self._listen(False) + [self._state(),
-                                            lambda: bus.emit("lock.opened", by=by, first=first, score=score)]
+                                            lambda: bus.emit("lock.opened", by=by, first=first, score=score,
+                                                             greeting=greeting)]
         print(f"[lock] Opened by {'her voice' if by == 'voice' else 'the passcode'}"
               + (f" (score {score:.2f}, {EMBEDDING_MATCH_THRESHOLD:.2f} needed)" if score is not None else "")
               + (". Her voice opens her again" if again else ""))

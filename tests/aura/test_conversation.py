@@ -745,6 +745,35 @@ def test_opened_after_sleep_she_greets_and_listens_as_when_she_is_woken(app):
     assert app.asked_the_llm() == ["Who is the plumber?"], "and answers again"
 
 
+def test_opened_after_sleep_she_says_the_locks_greeting_which_has_the_users_name(app):
+    """The user, 14 December: "unlocking greeting should always use users name". The lock writes it
+    (boot/conversation_engine.py, which this part may not import) and says it with "lock.opened"."""
+    greeting = "Hello, Elena Marsh. What's on your mind?"
+    app.speaker_speaks().hears("Go to sleep.")
+    app.she_has_said_it()
+    app.says("lock.state", locked=True)
+    app.taps_the_dark_screen()
+    opened(app, by="passcode", first=False, score=None, greeting=greeting)
+    assert app.speaker.said == [GOING_TO_SLEEP, greeting], "in place of the greeting of one who was only woken"
+    assert app.listens_on == [app.she_has_said_it()], "and she listens after it, as after any greeting"
+    # It is that opening's: woken the next time with no lock, she says what she says then.
+    app.hears("Go to sleep.")
+    app.she_has_said_it()
+    app.taps_the_dark_screen()
+    assert app.speaker.said[-1] == AWAKE
+
+
+def test_a_greeting_given_with_the_starts_lock_is_not_said_then_or_later(app):
+    app.speaker_speaks()
+    app.says("lock.state", locked=True)
+    opened(app, by="voice", first=True, score=0.8, greeting="Hello, Elena Marsh. I'm listening.")
+    assert app.speaker.said == []
+    app.hears("Go to sleep.")
+    app.she_has_said_it()
+    app.taps_the_dark_screen()
+    assert app.speaker.said == [GOING_TO_SLEEP, AWAKE]
+
+
 def test_locked_nothing_that_reaches_her_is_answered_or_carried_out(app):
     """The listener gives her nothing while she is locked; this is the second door."""
     app.says("lock.state", locked=True)

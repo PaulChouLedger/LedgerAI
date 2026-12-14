@@ -745,6 +745,15 @@ def _recording(path: str) -> _Sound:
                   levels=_levels(samples[::channels], rate), rate=rate, channels=channels, samples=samples)
 
 
+def _for_the_log(said: str) -> str:
+    """What she said, as the log has it: without the user's name, which a
+    greeting has in it."""
+    name = " ".join(str(state.active_user_name or "").split())
+    if len(name) < 2:
+        return said
+    return re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "<name>", said)
+
+
 def _synth_to_file(text: str, style: str, out_path: str) -> float:
     """Write `text` as speech to a WAV file; the boot makes its lines this
     way. Returns how long it took, in ms. (`style` does nothing: this voice
@@ -963,9 +972,9 @@ class Speaker:
                     self._to_play.put((stops, asked_at, sound))
         except Exception as error:
             if sound.seconds:
-                print(f"[speaker] The voice broke off after {sound.seconds:.1f} s of {text[:70]!r}: {error}")
+                print(f"[speaker] The voice broke off after {sound.seconds:.1f} s of {_for_the_log(text)[:70]!r}: {error}")
             else:
-                print(f"[speaker] Cannot say {text[:70]!r}: {error}")
+                print(f"[speaker] Cannot say {_for_the_log(text)[:70]!r}: {error}")
                 self._over(stops)
         finally:
             pieces.close()
@@ -979,7 +988,7 @@ class Speaker:
             try:
                 self._play(stops, asked_at, sound)
             except Exception as error:
-                print(f"[speaker] Cannot play {sound.said[:70]!r}: {error}")
+                print(f"[speaker] Cannot play {_for_the_log(sound.said)[:70]!r}: {error}")
             finally:
                 self._over(stops)
 
@@ -1005,8 +1014,9 @@ class Speaker:
         if sound.file:
             print(f"[speaker] Playing {sound.said} ({sound.seconds:.1f} s)")
         else:
-            print(f"[speaker] Saying \"{sound.said[:70]}\", begun {waited:.2f} s after it was asked for")
-            _diag_said(sound.said[:70], waited * 1000)
+            said = _for_the_log(sound.said)[:70]
+            print(f"[speaker] Saying \"{said}\", begun {waited:.2f} s after it was asked for")
+            _diag_said(said, waited * 1000)
         threading.Thread(target=_feed, args=(aplay, sound), daemon=True, name="speaker-feed").start()
         # Every LEVEL_S: tell the screen how loud the sound is at this moment,
         # and see whether the loudspeaker has anything left to play.

@@ -170,37 +170,18 @@ def main() -> int:
         _voice_started.set()
 
         def _welcome(**_kw):
-            # Play pre-synthesized welcome (rendered during boot, zero delay)
+            # The welcome the voice made during the boot (no wait for it now)
             welcome_wav = orchestrator._welcome_wav
             if welcome_wav and os.path.isfile(welcome_wav):
                 print(f"[aura] Playing pre-synthesized welcome: {welcome_wav}")
                 speaker.enqueue_wav(welcome_wav)
             else:
-                # Orchestrator's pre-bake didn't land. Try the random voiceline
-                # pool first (no LLM, no synth -- just pick a WAV) before
-                # falling back to having the voice make it now.
-                name = state.active_user_name or "friend"
-                played = False
-                try:
-                    from speech.voicelines import random_voiceline
-                    cat = ("welcome_returning" if name not in ("User", "friend")
-                           else "welcome_guest")
-                    picked = random_voiceline(cat)
-                    if picked:
-                        wav, text, _style = picked
-                        print(f"[aura] Pre-baked welcome [{cat}]: \"{text}\"")
-                        speaker.enqueue_wav(wav)
-                        played = True
-                except Exception as e:
-                    print(f"[aura] voiceline lookup failed: {e}")
-                if not played:
-                    from speech.speaker import _synth_to_file
-                    from boot.conversation_engine import WELCOME_ANYWAY
-                    welcome_text = WELCOME_ANYWAY       # it says that she listens: it is the user's turn
-                    welcome_wav = "/tmp/aura_welcome.wav"
-                    print(f"[aura] Synthesizing welcome (fallback): \"{welcome_text}\"")
-                    _synth_to_file(welcome_text, "warm", welcome_wav)
-                    speaker.enqueue_wav(welcome_wav)
+                # The boot did not make it: the voice makes one now, a line
+                # of the same lists, with the user's name when there is one.
+                # No recording stands in for it.
+                from boot.conversation_engine import write_greeting
+                print("[aura] The boot made no welcome: the voice makes one now")
+                speaker.enqueue(write_greeting(name=state.active_user_name))
             # The welcome is a greeting: for the listener's five seconds after
             # it she hears a question with no wake phrase. The line while she
             # was still starting is already over, and is not this.

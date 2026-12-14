@@ -1,18 +1,20 @@
 """
 boot.conversation_engine -- What she says at the start, and what the lock says.
 
-Every line is taken from a list here and made into sound by the voice when
-it is said, so it is worded differently from one time to the next and is
-never a recording. The model is not asked: it wrote lines that were not
-what the moment called for. Each kind of line has a test it must pass
+Every line is taken from a list here and made into sound by the voice, so
+it is worded differently from one time to the next and none is a recording
+that came with the device. The model is not asked: it wrote lines that were
+not what the moment called for. Each kind of line has a test it must pass
 before it is said (`line`): one or two short sentences, no emoji, and the
 thing that kind is for: a line that asks to hear the voice asks for that,
 one that asks for the passcode asks for that. A line that fails is not said
 and another is taken.
 
-Two parts use it: the welcome when the face comes up (`write_greeting`),
-and the lock (boot/lock.py), which learns her owner's voice and asks to be
-opened.
+Three parts use it: the boot for her first line, while she is starting
+(`line("starting")`), and for the welcome when the face comes up
+(`write_greeting`), and the lock (boot/lock.py), which learns her owner's
+voice, asks to be opened, and greets by name when it has been
+(`write_greeting` again).
 """
 
 from __future__ import annotations
@@ -81,13 +83,21 @@ WELCOME_RETURNING: list[str] = [
     "Hello, {name}. I'm listening. Go ahead.",
 ]
 
-# Said when a line of the lists cannot be (a name too long for a short hello).
+# Said when no line of a list passes its test, which the tests do not let
+# happen: to a user she has a name for, and to one she has none for.
+WELCOME_ANYWAY_BY_NAME = "Hello, {name}. I'm listening."
 WELCOME_ANYWAY = "Hello. I'm listening."
 
 # What an assistant says and she does not.
 LIKE_AN_ASSISTANT = ("assist", "help", "can i do", "you need", "anything", "would you like", "ready when", "at your service")
 
 NO_NAME = ("", "User", "friend")        # what the app has when it has no name for the user
+
+# A line with a name in it is held to its test with this name in the name's
+# place: the test is of the line's own words, and the user's name is said
+# as he typed it, however many words it has.
+A_NAME = "Sam"
+NAME_CHARS = 60                         # the longest name that can be typed (boot/lock.py, device/upload.py)
 
 
 def plain_hello(text: str) -> bool:
@@ -115,23 +125,75 @@ def like_an_assistant(text: str) -> bool:
     return any(words in text.lower() for words in LIKE_AN_ASSISTANT)
 
 
-def write_greeting(llm=None, name: str = "", is_first: bool = False) -> str:
-    """One greeting from the list, spoken by the voice as it is.
+def a_welcome(text: str) -> bool:
+    """What every greeting must be: a short hello that gives the user the
+    turn, in words an advisor would use."""
+    return plain_hello(text) and hands_the_turn_over(text) and not like_an_assistant(text)
 
-    The model is not asked. A line that is not a short hello, or does not
-    end by giving the user the turn, is not used.
+
+def name_to_say(name) -> str:
+    """The user's name as she says it: as he typed it, on one line. "" when
+    the app has none, or what it has cannot be said as a name (no letter in
+    it, or longer than any name that can be typed)."""
+    name = " ".join(str(name or "").split())
+    if name in NO_NAME or len(name) > NAME_CHARS or not any(letter.isalpha() for letter in name):
+        return ""
+    return name
+
+
+_greeted: list[str] = []                # the last greetings given, so the next is another
+GREETED_KEPT = 3
+
+
+def write_greeting(llm=None, name: str = "", is_first: bool = False) -> str:
+    """One greeting from the list, spoken by the voice as it is: the
+    welcome when the face comes up, and what she says when she has been
+    opened after sleep.
+
+    **With a name, the greeting has it**, whatever the name: every line of
+    the lists for a user she knows has the name in it, and so has the one
+    said when none of them passes. The model is not asked. A line that is
+    not a short hello, or does not end by giving the user the turn, is not
+    used, and neither is one of the last GREETED_KEPT given.
     """
-    named = bool(name) and name not in NO_NAME
-    if is_first and named:
-        pool = WELCOME_FIRST_TIME
-    elif named:
-        pool = WELCOME_RETURNING
+    name = name_to_say(name)
+    if name:
+        pool, otherwise = (WELCOME_FIRST_TIME if is_first else WELCOME_RETURNING), WELCOME_ANYWAY_BY_NAME
+        pool = [text for text in pool if "{name}" in text]
     else:
-        pool = WELCOME_GUEST
-    line = random.choice(pool).format(name=name or "there")
-    if plain_hello(line) and hands_the_turn_over(line):
-        return line
-    return WELCOME_ANYWAY
+        pool, otherwise = WELCOME_GUEST, WELCOME_ANYWAY
+    good = [text for text in pool if a_welcome(text.format(name=A_NAME))]
+    fresh = [text for text in good if text not in _greeted]
+    taken = random.choice(fresh or good) if good else otherwise
+    _greeted.append(taken)
+    del _greeted[:-GREETED_KEPT]
+    return taken.format(name=name)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# Her first line, while she is starting
+# ─────────────────────────────────────────────────────────────────────────
+# Said as the boot's screen appears, to whoever is in the room: who she is,
+# and that she needs a moment. Until 14 December it was one sentence, the
+# same at every start ("Hey, as you know, I'm Aura. Just give me a minute
+# or two to set things up and then we can get to work."); the user that
+# day: "initial greeting should be varied as well made with pocketTTS".
+# Nobody is heard while she starts (the microphone is not open), so none
+# of them asks anything or says that she listens, and none has the user's
+# name: she is not opened yet. A start takes a quarter of a minute on the
+# Orin NX, which is "a moment" and not "a minute or two".
+STARTING: list[str] = [
+    "Hey, I'm Aura. Give me a moment to set things up, and then we can get to work.",
+    "Hello, I'm Aura. I'm starting up, and I'll be with you in a moment.",
+    "Hi, I'm Aura. I need a moment to get ready, and then we can talk.",
+    "Hey, it's Aura. I'm waking up, so give me a moment.",
+    "Hello, Aura here. I'm setting things up, and I'll be ready in a moment.",
+    "Hi, it's Aura. Give me a moment to get everything ready.",
+    "Hey, I'm Aura. I'm getting set up, so give me a moment before we start.",
+    "Hello, I'm Aura. Just a moment while I get things ready.",
+    "Hi, Aura here. Give me a moment, and then we can get to work.",
+    "Hey, it's Aura. Give me a moment while I start up.",
+]
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -293,6 +355,14 @@ def asks_for_a_sentence(text: str) -> bool:
     return plain(text) and _has(text, "sentence")
 
 
+def says_she_is_starting(text: str) -> bool:
+    """A hello that says who she is and that she needs a moment, and asks
+    nothing of anybody: nobody is heard while she starts."""
+    first = text.split()[0].strip(".,!").lower() if text.split() else ""
+    return (plain(text) and first in ("hello", "hi", "hey") and _has(text, "aura") and _has(text, "moment")
+            and "?" not in text and not hands_the_turn_over(text) and not like_an_assistant(text))
+
+
 # Each kind of line: where it is taken from, the test it must pass, and the
 # one said when none of the list passes (which the tests do not let happen).
 LINES: dict[str, tuple[list[str], Callable[[str], bool], str]] = {
@@ -307,15 +377,22 @@ LINES: dict[str, tuple[list[str], Callable[[str], bool], str]] = {
     "not_known":    (NOT_KNOWN, says_it_is_not_her, "I don't know that voice."),
     "passcode_only": (PASSCODE_ONLY, says_only_the_passcode, "I don't know that voice. Enter your passcode on the screen."),
     "too_short":    (TOO_SHORT, asks_for_a_sentence, "Say a whole sentence, please."),
+    "starting":     (STARTING, says_she_is_starting, "Hello, I'm Aura. Give me a moment."),
 }
+
+
+def lines(kind: str) -> list[str]:
+    """Every line of that kind that passes its test: what she may say."""
+    pool, passes, _otherwise = LINES[kind]
+    return [text for text in pool if passes(text)]
 
 
 def line(kind: str, not_these: Iterable[str] = ()) -> str:
     """A line of that kind, taken at random from those that pass its test
     and have not been said yet (`not_these`)."""
-    pool, passes, otherwise = LINES[kind]
+    otherwise = LINES[kind][2]
     said = set(not_these)
-    good = [text for text in pool if passes(text)]
+    good = lines(kind)
     fresh = [text for text in good if text not in said]
     if fresh or good:
         return random.choice(fresh or good)

@@ -720,6 +720,29 @@ def test_the_log_has_what_is_needed_to_time_a_sentence(app, capsys):
     assert re.fullmatch(r"\[speaker\] Said 0\.8 s, made in 0\.2\d s", lines[1]), lines[1]
 
 
+def test_the_log_does_not_have_the_users_name_in_what_she_says(app, capsys):
+    """A greeting has it since 14 December, whenever the app has a name ("Hello, Elena Marsh. What's
+    on your mind?"): she says it and the screen shows it, and the log says <name>."""
+    app.state.active_user_name = "Elena Marsh"
+    shown = []
+    app.bus.on("tts.sentence", lambda text="", **_kw: shown.append(text))
+    app.fails_on = "Elena Marsh, that cannot be said."
+    for sentence in ("Hello, Elena Marsh. What's on your mind?", "Elena Marsh, that cannot be said.",
+                     "Elena Marshall is somebody else."):
+        app.speaker.enqueue(sentence)
+    app.wait()
+    out = capsys.readouterr().out
+    assert '[speaker] Saying "Hello, <name>. What\'s on your mind?", begun' in out
+    assert "[speaker] Cannot say '<name>, that cannot be said.'" in out
+    assert '[speaker] Saying "Elena Marshall is somebody else."' in out, "the name, and not a word that begins with it"
+    assert "Elena Marsh." not in out and "Elena Marsh," not in out
+    assert app.made[0] == shown[0] == "Hello, Elena Marsh. What's on your mind?", "said and shown as it is"
+    app.state.active_user_name = None
+    app.speaker.enqueue("Hello. I'm listening.")
+    app.wait()
+    assert '[speaker] Saying "Hello. I\'m listening."' in capsys.readouterr().out
+
+
 @pytest.mark.times_a_sound
 def test_the_screen_is_told_how_loud_the_sound_is_as_it_plays(app, tmp_path):
     app.speaker.enqueue_wav(recording(tmp_path / "clip.wav", seconds=0.6))
