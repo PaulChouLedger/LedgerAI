@@ -1003,19 +1003,20 @@ def test_the_files_page_opens_on_what_a_phone_or_a_computer_is_let_in_with(told)
     assert told.opens("files").face.asks() == [OPENED, FILES_LOOK, LOOK], "and which network it must be on"
     assert files(told) == {"page": "files", "files": "connect", "where": "", "qr": [], "code": "", "connected": "", "paired": 0}
     assert files(told.on("files.listed", **LETS_IN)) == {
-        "page": "files", "files": "connect", "where": "192.168.1.20:8080", "qr": QR, "code": "418 205", "connected": "",
+        "page": "files", "files": "connect", "where": "192.168.1.20", "qr": QR, "code": "418 205", "connected": "",
         "paired": 0}, "the address as it is typed, and the digits as they are read out"
     assert "password" not in told.face.shows()
 
 
 def test_a_name_set_for_the_puck_is_the_address_a_computer_types(told):
-    """kitchen.local:8080, with the port: a browser given the name alone asks port 443 or 80, where nothing
-    answers (the user, 12 December: "missing :8080"). The QR code keeps the numbers, which a phone's camera reads."""
+    """kitchen.local, and no port: a browser given the name alone asks port 443 or 80, and since 13 December
+    the page answers there too (the user, 14 December: "port no longer needed to be typed"). The QR code keeps
+    the link as the app gives it, port and all, which a phone's camera reads."""
     told.face.puck = "kitchen"
     told.opens("files").on("files.listed", **{**LETS_IN, "name": "aura-k7m2.local"})
-    assert files(told)["where"] == "kitchen.local:8080" and files(told)["qr"] == QR
-    assert files(told.on("files.listed", **{**LETS_IN, "name": ""}))["where"] == "kitchen.local:8080", "announced or not"
-    assert files(told.on("files.listed", **{**LETS_IN, "link": "https://192.168.1.20:8443"}))["where"] == "kitchen.local:8443", "the port the page is on"
+    assert files(told)["where"] == "kitchen.local" and files(told)["qr"] == QR
+    assert files(told.on("files.listed", **{**LETS_IN, "name": ""}))["where"] == "kitchen.local", "announced or not"
+    assert files(told.on("files.listed", **{**LETS_IN, "link": "https://192.168.1.20:8443"}))["where"] == "kitchen.local", "whatever port the link has"
     assert files(told.on("files.listed", **{**LETS_IN, "link": "", "qr": []}))["where"] == "", "on no network there is nothing to type"
     told.on("files.listed", **LETS_IN)
     told.face.by_phone()
@@ -1043,20 +1044,21 @@ def test_a_name_for_the_puck_is_letters_numbers_and_hyphens(told):
     assert told.face.naming is False and told.page == "settings", "back from the keys returns to the settings"
 
 
-def test_a_name_set_while_the_address_is_known_takes_its_place_before_the_port(told):
+def test_a_name_set_while_the_address_is_known_takes_its_place(told):
     """The address is the page's from then on, before the app says the files again."""
     told.opens("files").on("files.listed", **{**LETS_IN, "name": "aura-k7m2.local"})
     told.face.back()
     told.opens("settings").face.name_the_puck()
     told.face.use_puck_name("Hall")
-    assert told.face.shows()["where"] == "hall.local:8080"
+    assert told.face.shows()["where"] == "hall.local"
 
 
 def test_where_the_device_has_a_name_on_the_network_it_is_what_a_computer_is_given(told):
-    """With the port the address has. The QR code is the app's and keeps the numbers."""
+    """Without the port the link has. The QR code is the app's and keeps the link."""
     told.opens("files").on("files.listed", **{**LETS_IN, "name": "aura-k7m2.local"})
-    assert files(told)["where"] == "aura-k7m2.local:8080" and files(told)["qr"] == QR
-    assert files(told.on("files.listed", **{**LETS_IN, "name": ""}))["where"] == "192.168.1.20:8080", "announced no longer"
+    assert files(told)["where"] == "aura-k7m2.local" and files(told)["qr"] == QR
+    assert files(told.on("files.listed", **{**LETS_IN, "name": ""}))["where"] == "192.168.1.20", "announced no longer: the numbers"
+    assert files(told.on("files.listed", **{**LETS_IN, "link": "https://192.168.1.20", "name": ""}))["where"] == "192.168.1.20"
     assert files(told.on("files.listed", **{**LETS_IN, "link": "", "name": "aura-k7m2.local", "qr": []}))["where"] == ""
 
 
@@ -1090,7 +1092,7 @@ def test_on_no_network_the_files_page_has_no_address_to_give(told):
 def test_when_a_phone_is_let_in_the_page_says_so_and_lists_the_documents(told):
     told.opens("files").on("files.listed", **LETS_IN).face.asks()
     told.on("files.listed", **{**LETS_IN, "qr": [], "let_in": "phone", "paired": 1})
-    assert files(told) == {"page": "files", "files": "documents", "where": "192.168.1.20:8080", "qr": [], "code": "",
+    assert files(told) == {"page": "files", "files": "documents", "where": "192.168.1.20", "qr": [], "code": "",
                            "connected": "phone", "paired": 1}
     assert told.face.asks() == [CLOSED], "the digits were still good, and are not on the screen any more"
     # The app then says that nothing was let in, since nothing can be: the page goes on saying what was.
@@ -1102,7 +1104,7 @@ def test_when_a_phone_is_let_in_the_page_says_so_and_lists_the_documents(told):
 def test_a_computer_that_is_let_in_is_said_as_one(told):
     told.opens("files").on("files.listed", **LETS_IN)
     assert files(told.on("files.listed", **{**LETS_IN, "code": "", "let_in": "computer", "paired": 3})) == {
-        "page": "files", "files": "documents", "where": "192.168.1.20:8080", "qr": [], "code": "", "connected": "computer",
+        "page": "files", "files": "documents", "where": "192.168.1.20", "qr": [], "code": "", "connected": "computer",
         "paired": 3}
 
 
@@ -1136,7 +1138,7 @@ def test_an_answer_to_a_question_asked_before_the_page_was_opened_does_not_take_
 def test_the_documents_can_be_listed_at_once_and_what_was_shown_lets_nothing_in_any_more(told):
     told.opens("files").on("files.listed", **LETS_IN).face.asks()
     told.face.list_documents()
-    assert files(told) == {"page": "files", "files": "documents", "where": "192.168.1.20:8080", "qr": [], "code": "",
+    assert files(told) == {"page": "files", "files": "documents", "where": "192.168.1.20", "qr": [], "code": "",
                            "connected": "", "paired": 0}
     assert told.face.asks() == [CLOSED]
     assert files(told.on("files.listed", **LETS_IN))["qr"] == [], "an answer that was on its way is not shown"
@@ -1151,7 +1153,7 @@ def test_another_phone_or_computer_is_let_in_from_where_the_documents_are_listed
     told.face.asks()
     told.face.connect()
     assert told.face.asks() == [OPENED, FILES_LOOK], "a new QR code and new digits"
-    assert files(told) == {"page": "files", "files": "connect", "where": "192.168.1.20:8080", "qr": [], "code": "",
+    assert files(told) == {"page": "files", "files": "connect", "where": "192.168.1.20", "qr": [], "code": "",
                            "connected": "", "paired": 1}
     assert files(told.on("files.listed", **{**LETS_IN, "code": "730914", "paired": 1}))["code"] == "730 914"
     told.face.connect()

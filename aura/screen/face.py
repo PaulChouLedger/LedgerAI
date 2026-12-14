@@ -59,8 +59,9 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 or the address and the six digits once it is) or "documents" (the ones the
                 device has); "" while the page is not open
     way         of "connect": "" asks which, "phone" or "computer"
-    where       the address a computer types, whole, with its port: the
-                puck's name and ".local" once one is set ("kitchen.local:8080"),
+    where       the address a computer types, without a port (the page
+                answers on the ports a browser asks by itself): the puck's
+                name and ".local" once one is set ("kitchen.local"),
                 otherwise the name it is announced under, or the numbers.
                 "" while on no network
     puck        that name, as the settings' Name row has it, or ""
@@ -170,9 +171,9 @@ EVENTS = ("boot.service_up", "boot.complete",
           "update.ready", "update.failed")
 
 
-def _port(address: str) -> str:
-    """The port an address ends with, as it is typed (":8080"), or "" when it has none."""
-    return address[address.rfind(":"):] if ":" in address else ""
+def _without_port(address: str) -> str:
+    """An address without the port it ends with ("192.168.1.20:8080" is "192.168.1.20")."""
+    return address[:address.rfind(":")] if ":" in address else address
 
 
 class Face:
@@ -404,19 +405,16 @@ class Face:
             self.touched()
 
     def _typed(self, link: str, announced: str) -> str:
-        """The address a computer types, with the port the page is on: a browser
-        given a name alone asks another port, where nothing answers. The puck's
-        own name, once one is set; otherwise the name it is announced under, or
-        the numbers."""
+        """The address a computer types: the puck's own name, once one is set;
+        otherwise the name it is announced under, or the numbers. Without the
+        port the link has: since 13 December the page also answers on the two
+        ports a browser asks when it is given none (80 and 443; device/upload.py),
+        and the user had it taken off the screen the day after."""
         if not link:
             return ""
-        numbers = link.removeprefix("https://").removeprefix("http://")
-        port = _port(numbers)
         if self.puck:
-            return self.puck + ".local" + port
-        if announced and port:
-            return announced + port
-        return numbers
+            return self.puck + ".local"
+        return announced or _without_port(link.removeprefix("https://").removeprefix("http://"))
 
     def by_phone(self) -> None:
         """The user chose to send from a phone: the QR code, and the digits."""
@@ -446,7 +444,7 @@ class Face:
             return
         self.puck, self.naming, self.name_why = name, False, ""
         if self.where:
-            self.where = name + ".local" + _port(self.where)
+            self.where = name + ".local"
         self._asks.append(("puck.named", {"name": name}))
         self.touched()
 
@@ -572,8 +570,8 @@ class Face:
                     self.open("wifi")
                     self._page_closes_at = float("inf")     # until it is touched
         elif event == "files.listed":
-            # What is typed on a computer, with the port. With a name set for the puck, that
-            # name ("kitchen.local:8080"); otherwise the announced name, or the numbers.
+            # What is typed on a computer. With a name set for the puck, that name
+            # ("kitchen.local"); otherwise the announced name, or the numbers.
             self.where = self._typed(said.get("link", ""), said.get("name", ""))
             self.paired = int(said.get("paired", 0))
             self.documents = [as_the_page_says(document) for document in said["documents"]]

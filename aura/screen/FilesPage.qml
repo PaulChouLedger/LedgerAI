@@ -328,8 +328,8 @@ Item {
             Type {
                 objectName: "where"
                 anchors.horizontalCenter: parent.horizontalCenter; y: 242
-                // Whole, with its port, and as large as its line has room for: it is read across a
-                // room and typed sign by sign.
+                // Whole, and as large as its line has room for: it is read across a room and typed
+                // sign by sign. It has no port: the page answers on the ports a browser asks by itself.
                 width: 640; height: 80
                 horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                 text: page.where; weight: Look.plain; textFormat: Text.PlainText

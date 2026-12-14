@@ -1206,7 +1206,7 @@ def test_the_files_control_opens_the_files_page_on_what_a_phone_or_a_computer_is
     assert shown["code"] is None, "a phone is let in by the QR code alone, so the digits are not on this page"
     assert shown["room"] == "Secure", "the track has turned, and the words with it"
     computer = wifi["by computer"]
-    assert computer["way"] == "computer" and computer["where"] == "192.168.1.20:8080"
+    assert computer["way"] == "computer" and computer["where"] == "192.168.1.20"
     assert computer["code"] is None and computer["room"] == "Room is secure"
     assert computer["which_network"] == "On this device's network", "the Wi-Fi was forgotten: it is on the cable alone"
     typed = wifi["the computer's code"]
