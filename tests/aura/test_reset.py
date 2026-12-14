@@ -53,7 +53,7 @@ class Speaker:
 class Device:
     """A used device's data/, the reset, and what it said on the bus."""
 
-    def __init__(self, monkeypatch, tmp_path, started=True):
+    def __init__(self, monkeypatch, tmp_path, started=True, ends_as_in_the_app=False):
         monkeypatch.syspath_prepend(str(REPO / "aura"))
         for name in ("boot.reset", "boot.lock", "boot.passcode", "core.bus", "core.state"):
             monkeypatch.delitem(sys.modules, name, raising=False)
@@ -113,7 +113,17 @@ class Device:
         self.speaker, self.ended, self.events = Speaker(), [], []
         for event in ("reset.tick", "reset.called_off", "reset.done", "files.forget"):
             self.bus.on(event, lambda event=event, **said: self.events.append((event, said)))
-        self.reset = module.Reset(data, self.settings, restart=lambda: self.ended.append(self.there()))
+        if ends_as_in_the_app:
+            # What the reset does last, for real, but for ending this process: a hearer of "restart.execute"
+            # stands for aura.py, and what would end the app is kept.
+            self.asked_to_restart, self.app_ended = [], []
+            self.bus.on("restart.execute", lambda **said: (self.events.append(("restart.execute", said)),
+                                                           self.asked_to_restart.append(self.there())))
+            monkeypatch.setattr(module, "_end_the_app", lambda: self.app_ended.append(self.there()))
+            monkeypatch.setattr(module, "ENDED_WITHIN_S", 0.3)
+            self.reset = module.Reset(data, self.settings)
+        else:
+            self.reset = module.Reset(data, self.settings, restart=lambda: self.ended.append(self.there()))
         if started:
             self.reset.speaker = self.speaker
 
@@ -162,6 +172,12 @@ def device(monkeypatch, tmp_path):
     for one in made:
         one.says("reset.abort")
         one.bus.clear()
+    # A count that is still at its end is waited for: what stands in for ending the app is taken away
+    # when the test is over, and the real thing would end the tests.
+    for thread in threading.enumerate():
+        if thread.name == "reset":
+            thread.join(30)
+            assert not thread.is_alive(), "a reset was still running when its test was over"
 
 
 # --- What is erased ------------------------------------------------------------------------
@@ -334,7 +350,8 @@ def test_asked_for_she_says_so_counts_ten_seconds_erases_and_the_app_ends(device
     assert a.speaker.said == [a.module.BEGINS_WITH, a.module.ENDS_WITH]
     assert a.ended == [AFTER], "the app is ended once, when everything is erased"
     said = capsys.readouterr().out
-    assert said.index("[reset] The time is up") < said.index("[reset] Erased:") < said.index("[reset] The app ends")
+    assert said.index("[reset] The time is up") < said.index("[reset] Erased:") \
+        < said.index("[reset] The board is asked to start again")
 
 
 def test_nothing_is_erased_before_the_count_is_over(device, monkeypatch):
@@ -509,8 +526,71 @@ def test_the_lock_makes_a_reset_of_its_own_when_it_is_given_none():
     assert "self._reset = reset or Reset()" in source and "self._speaker = self._reset.speaker = speaker" in source
 
 
+# --- The board is started again (the user, 14 December: "have the reset restart the whole board
+#     instead of just the app, which clears the log") --------------------------------------------
+
+def test_the_last_thing_a_reset_does_is_ask_for_the_boards_restart_when_everything_is_erased_and_said(device, capsys):
+    a = device(ends_as_in_the_app=True)
+    a.speaker.enqueue = lambda text: (a.speaker.said.append(text), setattr(a.speaker, "playing", text == a.module.ENDS_WITH))
+    a.says("reset.begin")
+    assert a.until(lambda: "reset.done" in a.names())
+    time.sleep(0.4)
+    assert a.asked_to_restart == [], "she is still saying that everything is erased"
+    a.speaker.playing = False
+    assert a.until(lambda: a.asked_to_restart)
+    assert a.asked_to_restart == [AFTER], "asked for once, with everything erased"
+    assert a.names()[-2:] == ["reset.done", "restart.execute"] and a.events[-1] == ("restart.execute", {}), \
+        "without the restart's own ten seconds: the reset has had its count"
+    assert a.speaker.said == [a.module.BEGINS_WITH, a.module.ENDS_WITH], "and it says nothing of a restart"
+    said = capsys.readouterr().out
+    assert said.index("[reset] Erased:") < said.index("[reset] The board is asked to start again, which clears its log")
+
+
+def test_where_nothing_ends_the_app_at_that_the_reset_ends_it_so_she_is_not_left_erased_and_running(device, capsys):
+    """In the app aura.py hears "restart.execute" and ends the app, the board restarted or not. Here
+    the one that hears it does nothing, as on a tool that has no aura.py."""
+    a = device(ends_as_in_the_app=True)
+    a.says("reset.begin")
+    assert a.until(lambda: a.asked_to_restart)
+    assert a.app_ended == [], "aura.py is given the time to end it"
+    assert a.until(lambda: a.app_ended) and a.app_ended == [AFTER]
+    assert a.names()[-1] == "restart.execute"
+    assert "[reset] The app is still running 0 s after the board was asked to start again: it is ended here, " \
+           "and its unit starts it again. The board's log is as it was" in capsys.readouterr().out
+
+
+def test_a_hearer_that_fails_does_not_leave_her_running_either(device, capsys):
+    a = device(ends_as_in_the_app=True)
+    a.bus.on("restart.execute", lambda **_said: 1 / 0)
+    a.says("reset.begin")
+    assert a.until(lambda: a.app_ended) and a.app_ended == [AFTER]
+
+
+def test_on_a_board_without_the_rule_for_it_aura_py_says_so_and_ends_the_app_all_the_same():
+    """What aura.py does at "restart.execute" (Aura Latency/quality's, `657ff6a6`): the reset counts on
+    its ending the app whether or not the board let itself be restarted, and on the log saying which."""
+    source = (REPO / "aura" / "aura.py").read_text()
+    handler = source[source.index("def _on_restart_execute"):source.index('bus.on("restart.execute", _on_restart_execute)')]
+    assert "refused = restart_the_board()" in handler
+    assert 'print(f"[aura] The board was NOT restarted: {refused}. The app ends, and its unit starts it again")' in handler
+    lines = [line for line in handler.splitlines() if line.strip()]
+    assert lines[-1] == "        _quit()", "ended in both cases: the last line of the handler, under no condition"
+    shutdown = (REPO / "aura" / "dialog" / "shutdown.py").read_text()
+    assert 'RESTART_COMMAND = ["sudo", "-n", "systemctl", "reboot"]' in shutdown, "-n: no password is waited for"
+    assert re.search(r'^APP_SYSTEMCTL_COMMANDS="[^"]*\breboot\b', (REPO / "setup" / "install_board.sh").read_text(), re.M), \
+        "the install gives the account the rule"
+
+
+def test_the_reset_asks_on_the_bus_and_restarts_nothing_itself():
+    source = (REPO / "aura" / "boot" / "reset.py").read_text()
+    assert source.count('bus.emit("restart.execute")') == 1
+    assert "subprocess" not in source and "systemctl" not in source, "aura.py asks systemd, in one place for all who want it"
+    assert not re.search(r"^\s*(from|import) dialog\b", source, re.M), "boot may not import dialog (tests/aura/test_structure.py)"
+    assert "self._restart = restart or _start_the_board_again" in source
+
+
 def test_the_unit_starts_the_app_again_when_it_has_ended():
-    """The reset ends the app and counts on that, as the pucks' update does."""
+    """Where the board is not restarted the app ends and counts on that, as the pucks' update does."""
     unit = (REPO / "setup" / "units" / "aura4.service.in").read_text()
     assert re.search(r"^Restart=always$", unit, re.M)
     source = (REPO / "aura" / "boot" / "reset.py").read_text()

@@ -15,7 +15,8 @@ calls it off. So does opening her: whoever can open her does not need it.
     emits:   "reset.tick"  secs_left=int of=int at the start, and as each second ends
              "reset.called_off"                 a tap came in time, or she was opened
              "files.forget"                     to the upload page, as the screen's files page says it
-             "reset.done"                       everything is erased; the app ends, and starts again
+             "reset.done"                       everything is erased; she says so
+             "restart.execute"                  when she has said it: the board is to be started again (aura.py)
 
 The phones and computers that were let in are forgotten by the upload page
 when it hears "reset.done" (device/upload.py), and not at "files.forget":
@@ -30,11 +31,22 @@ arrive in is emptied and left where it is (EMPTIED). What opens her goes
 last: a reset the power cuts short leaves her locked, with less on her, and
 it can be asked for again.
 
-Then the app ends, as it does for the pucks' update (device/update.py), and
-its unit starts it again ten seconds later (Restart=always): nothing of the
-user's is left in the memory of any part (the conversation's last turns,
-the list of documents, the name), she has nothing to be opened with and so
-is not locked, and the screen shows the setup of a new device.
+Then the board is started again (the user, 14 December: "have the reset
+restart the whole board instead of just the app, which clears the log").
+The journal has what was asked and answered, and the Orin NX keeps it in
+memory alone, so it is gone with the restart. The reset says
+"restart.execute", which is all it takes (dialog/shutdown.py): aura.py asks
+systemd for the restart and ends the app. **On a board that has no sudo
+rule for the restart yet** (the install's stage "system" gives it) aura.py
+says in the log that the board was not restarted, and ends the app alone,
+which its unit starts again ten seconds later (Restart=always): she is a
+new device all the same, and the journal is as it was. Should nothing have
+ended the app ENDED_WITHIN_S later, the reset ends it itself.
+
+Either way nothing of the user's is left in the memory of any part (the
+conversation's last turns, the list of documents, the name), she has
+nothing to be opened with and so is not locked, and the screen shows the
+setup of a new device.
 
 The files are deleted, not written over: somebody who takes the disk out
 of the device may find what was on it.
@@ -60,7 +72,8 @@ SECOND_S = 1.0              # how long each of them lasts
 BEGINS_WITH = "Erasing everything on this device in ten seconds. Tap the screen to cancel."
 CALLED_OFF = "Nothing was erased."
 ENDS_WITH = "Everything is erased. I am starting again as a new device."
-SAID_WITHIN_S = 8.0         # the app ends when that has been said, or after this long
+SAID_WITHIN_S = 8.0         # the board is started again when that has been said, or after this long
+ENDED_WITHIN_S = 20.0       # the app has ended this long after that, or the reset ends it itself
 
 # What a reset leaves in data/: the device's own, with nothing of the user's in it.
 KEPT = (
@@ -171,12 +184,28 @@ def _end_the_app() -> None:
     os.kill(os.getpid(), signal.SIGTERM)
 
 
+def _start_the_board_again() -> None:
+    """The last thing a reset does. "restart.execute" is heard by aura.py,
+    which asks systemd to start the board again and ends the app, and says
+    in the log when the board did not let it (dialog/shutdown.py). The app
+    is over before this comes back, or moments after; where nobody heard
+    it, it is ended here, so that she is never left erased and running."""
+    try:
+        bus.emit("restart.execute")
+    except Exception as error:
+        print(f"[reset] Asking for the board's restart failed: {type(error).__name__}: {error}")
+    time.sleep(ENDED_WITHIN_S)
+    print(f"[reset] The app is still running {ENDED_WITHIN_S:.0f} s after the board was asked to start again: "
+          "it is ended here, and its unit starts it again. The board's log is as it was")
+    _end_the_app()
+
+
 class Reset:
     def __init__(self, data_dir: Optional[Path] = None, settings=None,
                  restart: Optional[Callable[[], None]] = None) -> None:
         self._data_dir = Path(data_dir) if data_dir else Path(DATA_DIR)
         self._settings = settings
-        self._restart = restart or _end_the_app
+        self._restart = restart or _start_the_board_again
         self.speaker = None                     # given when the app has started (Lock.start); none is begun before
         self._lock = threading.Lock()
         self._called_off: Optional[threading.Event] = None      # set by a tap; None while nothing is counted
@@ -257,5 +286,5 @@ class Reset:
         if left(self._data_dir):
             print("[reset] Something was put in data/ since; it is erased as well")
             erase(self._data_dir, self._settings)
-        print("[reset] The app ends, and its unit starts it again as a new device")
+        print("[reset] The board is asked to start again, which clears its log of what was said to her")
         self._restart()
