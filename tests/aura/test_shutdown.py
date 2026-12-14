@@ -6,6 +6,8 @@ saying it for as long as a test has it so.
 """
 
 import importlib
+import os
+import subprocess
 import sys
 import threading
 import time
@@ -55,6 +57,9 @@ def app(monkeypatch):
         def told_to_shut_down(self):
             bus.emit("shutdown.begin")
 
+        def told_to_restart(self):
+            bus.emit("restart.begin")
+
         def tapped(self):
             bus.emit("shutdown.abort")
 
@@ -64,11 +69,15 @@ def app(monkeypatch):
         def powered_off(self):
             return [event for event, _ in self.events].count("shutdown.execute")
 
+        def restarted(self):
+            return [event for event, _ in self.events].count("restart.execute")
+
     app = App()
     app.module = module
     bus.on("shutdown.tick", lambda **said: app.events.append(("shutdown.tick", said)))
     bus.on("shutdown.called_off", lambda **said: app.events.append(("shutdown.called_off", said)))
     bus.on("shutdown.execute", lambda **said: (app.events.append(("shutdown.execute", said)), app.over.set()))
+    bus.on("restart.execute", lambda **said: (app.events.append(("restart.execute", said)), app.over.set()))
     module.Shutdown(app.speaker)
     yield app
     bus.clear()
@@ -79,7 +88,8 @@ def test_told_to_shut_down_she_says_so_counts_the_seconds_says_goodbye_and_the_p
     assert app.over.wait(3)
     assert app.seconds() == [10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
     assert all(said["of"] == 10 for event, said in app.events if event == "shutdown.tick")
-    assert app.events[-1][0] == "shutdown.execute" and app.powered_off() == 1
+    assert not any(said["restart"] for event, said in app.events if event == "shutdown.tick")
+    assert app.events[-1][0] == "shutdown.execute" and app.powered_off() == 1 and app.restarted() == 0
     assert app.speaker.said == ["Shutting down in ten seconds. Tap the screen to cancel.", "Goodbye."]
 
 
@@ -194,3 +204,123 @@ def test_a_tap_after_the_time_is_up_is_too_late(app):
 def test_a_tap_with_nothing_to_call_off_does_nothing(app):
     app.tapped()
     assert app.speaker.said == [] and app.speaker.interrupted == 0 and app.events == []
+
+
+# --- Told to restart ("Restart" on the screen's Shut down page): the same count, to the board starting again ---
+
+def test_told_to_restart_she_says_so_counts_the_same_seconds_and_the_board_is_started_again(app):
+    app.told_to_restart()
+    assert app.over.wait(3)
+    assert app.seconds() == [10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
+    ticks = [said for event, said in app.events if event == "shutdown.tick"]
+    assert all(said["restart"] is True and said["of"] == 10 for said in ticks), "the face says Restarting by this"
+    assert app.events[-1][0] == "restart.execute" and app.restarted() == 1
+    assert app.powered_off() == 0, "the power stays on"
+    assert app.speaker.said == ["Restarting in ten seconds. Tap the screen to cancel.", "Back in a moment."]
+    assert "ten seconds" in app.module.RESTART_BEGINS_WITH
+
+
+def test_the_board_is_started_again_when_her_last_words_have_been_said_not_before(app):
+    app.speaker.takes_her_time = True
+    app.told_to_restart()
+    assert until(lambda: app.speaker.said[-1] == "Back in a moment.")
+    time.sleep(0.3)
+    assert app.restarted() == 0
+    app.speaker.speaking = False
+    assert app.over.wait(3) and app.restarted() == 1
+
+
+def test_a_tap_calls_a_restart_off_as_it_does_a_shutdown_and_she_says_which(app, monkeypatch):
+    monkeypatch.setattr(app.module, "SECOND_S", 0.3)
+    app.told_to_restart()
+    assert until(lambda: app.seconds() == [10, 9])
+    app.tapped()
+    time.sleep(0.8)
+    assert app.restarted() == 0 and app.powered_off() == 0 and app.seconds() == [10, 9]
+    assert app.events[-1][0] == "shutdown.called_off", "what a screen that shows the count hears, whichever it was"
+    assert app.speaker.interrupted == 1 and app.speaker.said[-1] == "Restart cancelled."
+
+
+def test_told_to_do_the_other_meanwhile_the_count_goes_on_to_what_it_was_begun_for(app):
+    app.told_to_shut_down()
+    app.told_to_restart()
+    assert app.over.wait(3)
+    time.sleep(0.3)
+    assert app.seconds() == [10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] and app.powered_off() == 1 and app.restarted() == 0
+    assert app.speaker.said == ["Shutting down in ten seconds. Tap the screen to cancel.", "Goodbye."]
+
+
+def test_a_restart_called_off_leaves_nothing_of_itself_in_the_shutdown_after_it(app, monkeypatch):
+    monkeypatch.setattr(app.module, "SECOND_S", 0.5)
+    app.told_to_restart()
+    assert until(lambda: app.seconds() == [10])
+    app.tapped()
+    monkeypatch.setattr(app.module, "SECOND_S", 0.01)
+    app.told_to_shut_down()
+    assert app.over.wait(3)
+    assert [said["restart"] for event, said in app.events if event == "shutdown.tick"] == [True] + [False] * 11
+    assert app.powered_off() == 1 and app.restarted() == 0 and app.speaker.said[-1] == "Goodbye."
+    app.tapped()
+    assert app.speaker.said[-1] == "Goodbye.", "too late for a tap"
+
+
+# --- Starting the board again ("restart.execute"): what aura.py does at it ---
+
+class Asked:
+    """In place of subprocess.run: notes what was run and how, and ends as the test says."""
+
+    def __init__(self, returncode=0, stderr="", raises=None):
+        self.returncode, self.stderr, self.stdout, self.raises, self.ran = returncode, stderr, "", raises, []
+
+    def __call__(self, command, **how):
+        self.ran.append((command, how))
+        if self.raises:
+            raise self.raises
+        return self
+
+
+def test_the_board_is_started_again_by_systemd_through_sudo_which_is_never_waited_on_for_a_password(app):
+    asked = Asked()
+    assert app.module.restart_the_board(run=asked) == ""
+    (command, how), = asked.ran
+    assert command == ["sudo", "-n", "systemctl", "reboot"]
+    assert how["stdin"] == app.module.subprocess.DEVNULL and 0 < how["timeout"] <= 30
+
+
+def test_a_board_without_the_sudo_rule_says_why_and_nothing_hangs(app):
+    """A board installed before 14 December: sudo -n ends at once and says that a password is needed."""
+    refused = app.module.restart_the_board(run=Asked(1, "sudo: a password is required\n"))
+    assert refused == "sudo: a password is required"
+    assert app.module.restart_the_board(run=Asked(1)) == "`sudo -n systemctl reboot` ended with 1"
+
+
+@pytest.mark.parametrize("error, says", [
+    (FileNotFoundError(2, "No such file or directory: 'sudo'"), "FileNotFoundError"),      # not a board
+    (subprocess.TimeoutExpired(["sudo"], 10.0), "TimeoutExpired"),                         # it never answered
+])
+def test_what_cannot_be_run_or_does_not_answer_is_said_and_not_raised(app, error, says):
+    assert says in app.module.restart_the_board(run=Asked(raises=error))
+
+
+def test_sudo_as_it_is_on_a_board_without_the_rule_is_run_for_real(app, tmp_path, monkeypatch):
+    """A `sudo` that ends with 1 and the words sudo has for it, first on PATH."""
+    sudo = tmp_path / "sudo"
+    sudo.write_text('#!/bin/sh\necho "$@" > "$(dirname "$0")/ran"\necho "sudo: a password is required" >&2\nexit 1\n')
+    sudo.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    assert app.module.restart_the_board() == "sudo: a password is required"
+    assert (tmp_path / "ran").read_text().split() == ["-n", "systemctl", "reboot"]
+
+
+def test_the_app_starts_the_board_again_at_one_event_and_starts_itself_again_where_it_cannot():
+    """ "restart.execute" is all it takes: the count says it at its end, and another part that has
+    counted seconds of its own (the reset) says it without these ten. Refused, the app still ends,
+    and its unit starts it again (Restart=always), with the reason in the log."""
+    source = (REPO / "aura" / "aura.py").read_text()
+    assert source.count('"restart.execute"') == 1 and "reboot" not in source
+    handler = source[source.index("def _on_restart_execute"):source.index('bus.on("restart.execute", _on_restart_execute)')]
+    assert "refused = restart_the_board()" in handler and "was NOT restarted: {refused}" in handler
+    assert handler.rstrip().endswith("_quit()") and handler.count("_quit()") == 1, "whether or not the board took it"
+    assert "Restart=always" in (REPO / "setup" / "units" / "aura4.service.in").read_text()
+    module = (REPO / "aura" / "dialog" / "shutdown.py").read_text()
+    assert module.count('"restart.execute"') >= 1 and "reset" in module

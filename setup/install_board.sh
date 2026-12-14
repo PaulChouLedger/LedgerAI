@@ -202,8 +202,12 @@ USB_SOUND_UDEV_FILE="/etc/udev/rules.d/71-ledgerai-usb-sound.rules"
 ASOUND_DIR="/proc/asound"
 
 # What the app itself runs through sudo, as arguments to systemctl. Powering
-# the board off is the voice command "shut down" (aura/aura.py).
-APP_SYSTEMCTL_COMMANDS="poweroff"
+# the board off is the voice command "shut down" (aura/aura.py). Starting it
+# again is "Restart" on the screen's Shut down page, and the end of a reset
+# (aura/dialog/shutdown.py): on a board whose rule was written before that,
+# --check says so, the app starts itself again in the board's place, and
+# --stage system writes the rule anew.
+APP_SYSTEMCTL_COMMANDS="poweroff reboot"
 
 # The Wi-Fi page (aura/device/wifi.py) lists, joins and forgets networks with nmcli.
 # The app runs as a systemd unit, which polkit does not treat as someone

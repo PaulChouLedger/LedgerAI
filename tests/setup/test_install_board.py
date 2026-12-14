@@ -942,6 +942,7 @@ def test_sudo_rule_allows_exactly_what_deploy_and_the_app_run(board):
     expected += [f"{systemctl} {arguments}" for arguments in app_sudo_commands()["systemctl"]]
     assert sorted(granted_commands(rule)) == sorted(expected)
     assert f"{systemctl} poweroff" in granted_commands(rule)
+    assert f"{systemctl} reboot" in granted_commands(rule), "Restart on the screen, and the end of a reset"
     assert not any(command == "ALL" or command.endswith(" *") for command in granted_commands(rule))
 
     if Path("/usr/sbin/visudo").exists():
@@ -955,7 +956,8 @@ SUDO_NOT_GRANTED: dict[str, str] = {}
 
 
 def sudo_calls_in_the_app() -> dict[str, set[str]]:
-    """Every `["sudo", ...]` command line in the app, with the files that run it."""
+    """Every `["sudo", ...]` command line in the app, with the files that run it.
+    Without sudo's own options: `-n` (never ask for a password) is not part of what is run."""
     found: dict[str, set[str]] = {}
     for path in sorted((REPO / "aura").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text())):
@@ -964,6 +966,8 @@ def sudo_calls_in_the_app() -> dict[str, set[str]]:
             first = node.elts[0]
             if isinstance(first, ast.Constant) and first.value == "sudo":
                 words = [e.value for e in node.elts[1:] if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+                while words and words[0].startswith("-"):
+                    words.pop(0)
                 found.setdefault(" ".join(words), set()).add(str(path.relative_to(REPO)))
     return found
 
@@ -977,6 +981,8 @@ def test_every_command_the_app_runs_through_sudo_is_granted_or_listed():
     granted = {f"systemctl {arguments}" for arguments in app_sudo_commands()["systemctl"]}
     calls = sudo_calls_in_the_app()
     assert "systemctl poweroff" in calls, "aura.py no longer powers off through sudo; update this test"
+    assert calls.get("systemctl reboot") == {"aura/dialog/shutdown.py"}, \
+        "the board is no longer started again through sudo, or not by the one place that does it; update this test"
     unexplained = [command for command in calls
                    if command not in granted
                    and not any(command == known or command.startswith(known + " ") for known in SUDO_NOT_GRANTED)]
@@ -1022,6 +1028,7 @@ def test_check_on_a_new_board_lists_what_is_missing_and_changes_nothing(board):
                  f"MISSING  {board.udev} (the tuning runs without root)",
                  f"MISSING  {board.usb_sound_udev} (PulseAudio leaves the USB sound cards alone)",
                  "MISSING  systemctl poweroff without a password",
+                 "MISSING  systemctl reboot without a password",
                  "MISSING  changing network settings (the Wi-Fi page)"):
         assert line in result.stdout
     assert "Something is missing" in result.stdout
@@ -1060,6 +1067,20 @@ def test_check_after_install_passes_and_notices_later_damage(board):
                                         if "poweroff" not in line) + "\n")
     result = board.run("--check")
     assert result.returncode == 1 and "MISSING  systemctl poweroff without a password" in result.stdout
+
+    # Or one written before the app could start the board again (Restart on the screen, 14 December):
+    # the check says which stage writes it anew, and that stage does.
+    assert board.run("--stage", "system").returncode == 0 and board.run("--check").returncode == 0
+    systemctl = board.bin / "systemctl"
+    assert f", {systemctl} reboot" in board.sudoers.read_text()
+    board.sudoers.write_text(board.sudoers.read_text().replace(f", {systemctl} reboot", ""))
+    result = board.run("--check")
+    assert result.returncode == 1 and "ok       systemctl poweroff without a password" in result.stdout
+    assert "MISSING  systemctl reboot without a password; run --stage system" in result.stdout
+    assert board.run("--stage", "system").returncode == 0 and board.run("--check").returncode == 0
+    board.polkit.unlink()
+    board.sudoers.write_text("\n".join(line for line in board.sudoers.read_text().splitlines()
+                                        if "poweroff" not in line) + "\n")
 
     # One of the tuning tool's files is replaced, and the udev rule is edited by hand.
     (board.mic_tool_dir / "libcommand_map.so").write_text("something else\n")

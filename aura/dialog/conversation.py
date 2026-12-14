@@ -25,6 +25,7 @@ has been opened.
              "mute.toggled"      muted=bool
              "listener.wake"     the wake phrase was heard
              "sleep.wake"        the screen was tapped while she slept
+             "sleep.ask"         "Sleep" was tapped on the screen's Shut down page: asleep, as when told to by voice
              "lock.state"        locked=bool     she is locked, or no longer; locked, the wake phrase does
                                  not wake her and "sleep.wake" is not said for it
              "lock.opened"       first=bool      she was opened: awake, and she greets, unless it was the
@@ -62,18 +63,20 @@ LOOKS_EVERY_S = 1.0         # how often it is looked at whether that long has pa
 # the screen. A document arriving, the ingest, an update and a report being
 # sent are not somebody at the device.
 SOMEBODY_IS_THERE = ("listener.wake", "screen.touched", "sleep.wake", "llm.started", "llm.finished",
-                     "tts.started", "tts.finished", "shutdown.begin", "shutdown.called_off",
+                     "tts.started", "tts.finished", "shutdown.begin", "restart.begin", "shutdown.called_off",
                      "report.arm", "report.heard", "report.missed", "report.cancel")
 # She does not fall asleep in the middle of one of these, however long it
 # lasts, nor while she speaks: what begins each, and what ends it.
-BEGINS = {"llm.started": "an answer", "shutdown.begin": "a shutdown", "report.arm": "a report"}
+# (A restart is counted as a shutdown is, by dialog/shutdown.py, and called off by the same tap.)
+BEGINS = {"llm.started": "an answer", "shutdown.begin": "a shutdown", "restart.begin": "a shutdown",
+          "report.arm": "a report"}
 ENDS = {"llm.finished": "an answer", "shutdown.called_off": "a shutdown",
         "report.heard": "a report", "report.missed": "a report", "report.cancel": "a report"}
 
 # What begins here is not an answer, and what she says from then on is not
-# replied to without the wake phrase (a shutdown's lines, the report page's):
-# an answer that was being said when it began is not either.
-NOT_REPLIED_TO = ("shutdown.begin", "report.arm")
+# replied to without the wake phrase (a shutdown's lines, a restart's, the
+# report page's): an answer that was being said when it began is not either.
+NOT_REPLIED_TO = ("shutdown.begin", "restart.begin", "report.arm")
 
 GOING_TO_SLEEP = "Going to sleep. Say my name when you need me."
 # What she says when she is woken, by the wake phrase or by a tap: short, and
@@ -109,6 +112,7 @@ class Conversation:
         bus.on("transcript.ready", self._on_transcript)
         bus.on("listener.wake", self._on_wake_phrase)
         bus.on("sleep.wake", self._on_wake)
+        bus.on("sleep.ask", self._on_sleep_asked)
         for event in {*SOMEBODY_IS_THERE, *BEGINS, *ENDS}:
             bus.on(event, lambda event=event, **_kw: self._happened(event))
         bus.on("tts.started", self._on_speech)
@@ -149,6 +153,32 @@ class Conversation:
             self._something_else()
             print(f"[conversation] Nothing has happened for {left_alone_s / 60:.0f} minutes: asleep")
             bus.emit("sleep.begin")
+
+    def _go_to_sleep(self) -> None:
+        """Told to sleep, by voice or at the screen: she says so, and the screen goes dark."""
+        self._something_else()
+        self._speaker.enqueue(GOING_TO_SLEEP)
+        with self._lock:
+            self._asleep = True
+            bus.emit("sleep.begin")
+
+    def _on_sleep_asked(self, **_kw) -> None:
+        """"Sleep" was tapped on the screen: as when she is told to by voice.
+        An answer she was working out or saying ends there, since whoever
+        tapped it is no longer listening to it: by voice there is none, she
+        hears nothing while she speaks. Not in the ten seconds before a
+        shutdown or a restart, which go on to their end or to a tap."""
+        with self._lock:
+            if self._asleep or "a shutdown" in self._in_the_middle_of:
+                return
+        self._happened()
+        self._something_else()      # before she is stopped: an answer that ends so is not one to reply to
+        stopped = self._llm_client.abort()
+        if self._speaker.is_playing():
+            self._speaker.interrupt()
+            stopped = True
+        print("[conversation] Told to sleep at the screen" + (" (an answer was stopped)" if stopped else ""))
+        self._go_to_sleep()
 
     def _on_wake_phrase(self, **_kw) -> None:
         """The wake phrase wakes her at the moment it is heard, whatever follows it.
@@ -300,11 +330,7 @@ class Conversation:
             return
         if intent == "sleep":
             print(f"[conversation] Sleep intent detected: \"{text}\"")
-            self._something_else()
-            speaker.enqueue(GOING_TO_SLEEP)
-            with self._lock:
-                self._asleep = True
-                bus.emit("sleep.begin")
+            self._go_to_sleep()
             return
         if intent == "quiet":
             # Stop the answer being worked out and the one being spoken. The

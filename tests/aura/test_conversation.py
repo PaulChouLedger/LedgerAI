@@ -358,6 +358,7 @@ def test_what_nobody_need_be_there_for_does_not_keep_her_awake(app, event, value
 @pytest.mark.parametrize("begins, ends", [
     ("llm.started", "llm.finished"),                    # an answer is being worked out
     ("shutdown.begin", "shutdown.called_off"),          # the ten seconds of a shutdown
+    ("restart.begin", "shutdown.called_off"),           # and of a restart, which the same tap calls off
     ("report.arm", "report.heard"), ("report.arm", "report.missed"), ("report.arm", "report.cancel"),
 ])
 def test_she_does_not_fall_asleep_in_the_middle_of_something(app, begins, ends):
@@ -515,6 +516,18 @@ def test_what_she_says_at_a_shutdown_is_not_followed_by_listening(app):
     assert app.listens_on == []
     app.hears("Turn yourself off.")
     app.speaker.enqueue("Shutting down in ten seconds. Tap the screen to cancel.")
+    app.she_has_said_it()
+    assert app.listens_on == []
+
+
+def test_what_she_says_at_a_restart_is_not_followed_by_listening(app):
+    app.speaker_speaks().hears("Who is the plumber?")
+    app.answer_is_written()
+    app.says("restart.begin")                       # from the screen; dialog/shutdown.py then speaks
+    app.speaker.enqueue("Restarting in ten seconds. Tap the screen to cancel.")
+    app.she_has_said_it()
+    app.says("shutdown.called_off")
+    app.speaker.enqueue("Restart cancelled.")
     app.she_has_said_it()
     assert app.listens_on == []
 
@@ -777,3 +790,61 @@ def test_locked_while_she_answers_what_she_says_is_not_replied_to(app):
     app.says("lock.state", locked=True)
     app.she_has_said_it()
     assert app.listens_on == []
+
+
+# --- "Sleep" on the screen's Shut down page ("sleep.ask"): asleep, as when she is told to by voice ---
+
+def test_sleep_tapped_on_the_screen_puts_her_to_sleep_as_the_words_do(app):
+    app.says("sleep.ask")
+    assert app.speaker.said == ["Going to sleep. Say my name when you need me."]
+    assert app.events == ["sleep.begin"] and app.asleep()
+    assert app.asked_the_llm() == []
+    app.says("sleep.ask")
+    assert app.events == ["sleep.begin"] and len(app.speaker.said) == 1, "asleep already: nothing more"
+
+
+@pytest.mark.parametrize("woken_by", ["hears_the_wake_phrase", "taps_the_dark_screen"])
+def test_put_to_sleep_at_the_screen_she_is_woken_as_ever(app, woken_by):
+    app.says("sleep.ask")
+    getattr(app, woken_by)()
+    assert not app.asleep() and app.speaker.said[-1] == "Hello. I'm here."
+    app.hears("Who is the plumber?")
+    assert app.asked_the_llm() == ["Who is the plumber?"]
+
+
+def test_sleep_tapped_while_she_answers_ends_the_answer_and_nothing_listens_after_it(app):
+    """Whoever tapped it is no longer listening to the answer: it is not said on in the dark."""
+    app.speaker_speaks().hears("Who is the plumber?")
+    app.answer_is_written()
+    assert app.speaker.is_playing()
+    app.llm.replying = True                         # and the model is still writing the rest of it
+    aborted = app.llm.aborted
+    app.says("sleep.ask")
+    assert app.llm.aborted == aborted + 1 and app.speaker.interrupted == 1
+    assert app.speaker.said[-1] == "Going to sleep. Say my name when you need me." and app.asleep()
+    app.she_has_said_it()
+    assert app.listens_on == []
+
+
+def test_sleep_is_not_taken_in_the_seconds_before_a_shutdown_or_a_restart(app):
+    for begins in ("shutdown.begin", "restart.begin"):
+        app.says(begins)
+        app.says("sleep.ask")
+        assert not app.asleep() and app.speaker.said == []
+        app.says("shutdown.called_off")
+    app.says("sleep.ask")
+    assert app.asleep()
+
+
+def test_the_fifteen_minutes_do_not_put_her_to_sleep_twice_after_the_screen_did(app):
+    app.says("sleep.ask")
+    assert app.minutes_pass(60).events == ["sleep.begin"]
+
+
+def test_locked_sleep_from_the_screen_still_makes_the_screen_dark_and_the_lock_hears_it():
+    """With the lock on she is locked when she sleeps: boot/lock.py hears "sleep.begin", which is all
+    the conversation says, however she was put to sleep."""
+    lock = (REPO / "aura" / "boot" / "lock.py").read_text()
+    assert 'bus.on("sleep.begin", self._on_sleep)' in lock
+    screen = (REPO / "aura" / "screen" / "face.py").read_text()
+    assert '("sleep.ask", {})' in screen and '("restart.begin", {})' in screen, "what the Shut down page's rows say"

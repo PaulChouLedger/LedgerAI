@@ -237,6 +237,23 @@ def main() -> int:
 
     bus.on("shutdown.execute", _on_shutdown_execute)
 
+    # 7. The board is to be started again: the ten seconds before a restart
+    #    are over (dialog/shutdown.py), or another part that has counted
+    #    seconds of its own says so
+    def _on_restart_execute(**_kw):
+        from dialog.shutdown import restart_the_board
+        refused = restart_the_board()
+        if refused:
+            # A board without the sudo rule for it (setup/install_board.sh
+            # --stage system): the app alone starts again, as it does for the
+            # pucks' update (its unit has Restart=always).
+            print(f"[aura] The board was NOT restarted: {refused}. The app ends, and its unit starts it again")
+        else:
+            print("[aura] The board is restarting")
+        _quit()
+
+    bus.on("restart.execute", _on_restart_execute)
+
     print("[aura] boot mode active — waiting for services")
     rc = app.exec()
     screen.close()
