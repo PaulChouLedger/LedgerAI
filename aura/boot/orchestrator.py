@@ -415,7 +415,8 @@ class BootOrchestrator:
         from speech.loudspeaker import loudspeaker
         try:
             asked = time.monotonic()
-            self._alsa_set_vol(CARD_AT)
+            vol_pct = CARD_AT
+            self._alsa_set_vol(vol_pct)
             is_open = loudspeaker.wait_until_open(for_s=CARD_OPEN_FOR_S, within_s=CARD_PATIENCE_S)
             waited = time.monotonic() - asked
             self._mic.play_prompt(sound)
