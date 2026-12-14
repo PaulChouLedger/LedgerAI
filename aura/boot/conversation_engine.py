@@ -223,6 +223,15 @@ NOT_KNOWN: list[str] = [
     "I don't know that voice. I'm staying locked.",
 ]
 
+# The third voice that is not hers, on a device with a passcode: from here
+# only the passcode opens her, and she listens for no voice (boot/lock.py).
+PASSCODE_ONLY: list[str] = [
+    "I don't know that voice. Only your passcode opens me now, on the screen.",
+    "That is not the voice I know. From here your passcode opens me, on the screen.",
+    "I could not tell that it's you. Enter your passcode on the screen.",
+    "I'm staying locked to voices. Your passcode opens me, on the screen.",
+]
+
 # Too little was said to tell whose voice it is.
 TOO_SHORT: list[str] = [
     "That was too short to tell. Say a whole sentence.",
@@ -273,6 +282,13 @@ def says_it_is_not_her(text: str) -> bool:
     return plain(text) and _has(text, "voice", "it's you")
 
 
+def says_only_the_passcode(text: str) -> bool:
+    """Why, and what now: it was not her voice, and the passcode is typed on
+    the screen. Nothing in it asks for another try."""
+    return (asks_for_the_passcode(text) and _has(text, "voice", "it's you")
+            and not _has(text, "say ", "try again", "sentence", "closer"))
+
+
 def asks_for_a_sentence(text: str) -> bool:
     return plain(text) and _has(text, "sentence")
 
@@ -289,6 +305,7 @@ LINES: dict[str, tuple[list[str], Callable[[str], bool], str]] = {
     "woken_ask":    (WOKEN_ASKS, asks_to_unlock, "Say a sentence so I know it's you."),
     "woken_code":   (WOKEN_CODE, asks_for_the_passcode, "Enter your passcode on the screen."),
     "not_known":    (NOT_KNOWN, says_it_is_not_her, "I don't know that voice."),
+    "passcode_only": (PASSCODE_ONLY, says_only_the_passcode, "I don't know that voice. Enter your passcode on the screen."),
     "too_short":    (TOO_SHORT, asks_for_a_sentence, "Say a whole sentence, please."),
 }
 

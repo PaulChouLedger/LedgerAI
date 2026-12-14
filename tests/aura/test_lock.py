@@ -700,6 +700,173 @@ def test_a_device_whose_lock_is_off_sleeps_and_wakes_as_before(device):
     assert a.events == []
 
 
+# --- After three voices that are not hers, only the passcode opens her ------------------------
+# The user at the Orin NX, 14 December, after three tries in a voice put on: she "said she will stay
+# locked. At that point ring should stop pulsating since shes no longer istening and ptompt user to
+# use passcode instead". Asked: after three only the passcode opens her, until it has opened her
+# once, "as a phone does after failed Face ID"; not the next time the page comes up, not after a wait.
+
+def kept_in(a):
+    return json.loads((a.folder / "lock.json").read_text())
+
+
+def shut_to_voices(device, **how):
+    a = device(on=True, voice=True, code=CODE, **how)
+    for _ in range(3):
+        a.hears(hers=False)
+    return a
+
+
+def test_at_the_third_voice_that_is_not_hers_she_listens_for_none_and_asks_for_the_passcode(device, capsys):
+    a = device(on=True, voice=True, code=CODE)
+    a.hears(hers=False).hears(hers=False)
+    assert a.listens() and a.page()[2] == "voice" and a.last("lock.state")["voice"] is True, "two: she listens on"
+    assert a.kinds() == ["unlock_ask", "not_known", "not_known"]
+    a.hears(hers=False)
+    assert a.lock.locked and not a.listens(), "the listener is told to listen for the lock no longer"
+    assert a.kinds() == ["unlock_ask", "not_known", "not_known", "passcode_only"]
+    assert a.page() == (True, True, "passcode", "Voice not recognized. Enter your passcode")
+    state = a.last("lock.state")
+    assert state["voice"] is False and state["passcode"] is True and state["refused"] is True, \
+        "what the page of a device with a passcode alone is told: no ring, the keypad"
+    assert "[lock] 3 voices were not hers: she listens for none now, and only the passcode opens her until it has" \
+        in capsys.readouterr().out
+
+
+def test_from_then_on_her_own_voice_does_not_open_her_and_none_is_compared(device):
+    a = shut_to_voices(device)
+    said = len(a.speaker.said)
+    a.hears().hears(hers=False).hears()
+    assert a.lock.locked and a.voices.compared == 3 and len(a.speaker.said) == said
+    assert a.page()[2] == "passcode" and not a.listens()
+
+
+@pytest.mark.parametrize("sign", SIGNS)
+def test_whatever_brings_the_page_up_after_that_it_asks_for_the_passcode(device, sign):
+    a = shut_to_voices(device)
+    a.seconds_pass(61)
+    assert a.page()[1] is False, "the page went down"
+    said = len(a.speaker.said)
+    a.says(sign)
+    assert a.page() == (True, True, "passcode", "") and a.last("lock.state")["voice"] is False and not a.listens()
+    a.seconds_pass(2.1)
+    assert a.kinds()[said:] == ["woken_code"], "woken, she asks for the passcode and not for a sentence"
+    assert a.hears().lock.locked and a.voices.compared == 3
+
+
+def test_not_after_a_wait_and_not_after_she_has_slept(device):
+    a = shut_to_voices(device)
+    a.seconds_pass(3600).says("sleep.begin").seconds_pass(8 * 3600).says("listener.wake")
+    assert a.page()[2] == "passcode" and not a.listens() and a.hears().lock.locked
+
+
+def test_the_passcode_opens_her_and_then_her_voice_does_again(device, capsys):
+    a = shut_to_voices(device)
+    assert kept_in(a) == {"enabled": True, "unlocks": None, "passcode_only": True}, "that, and nothing of a voice"
+    a.types(ANOTHER)
+    assert a.lock.locked and a.page()[2] == "passcode" and kept_in(a)["passcode_only"] is True, "a wrong one does not"
+    a.types(CODE)
+    assert not a.lock.locked and a.last("lock.opened")["by"] == "passcode"
+    assert "passcode_only" not in kept_in(a)
+    assert "[lock] Opened by the passcode. Her voice opens her again" in capsys.readouterr().out
+    a.says("sleep.begin").says("listener.wake")
+    assert a.page()[2] == "voice" and a.last("lock.state")["voice"] is True and a.listens()
+    a.hears(hers=False).hears(hers=False)
+    assert a.listens(), "and the three are counted anew"
+    assert a.hears().last("lock.opened")["by"] == "voice"
+
+
+def test_it_holds_over_a_start_of_the_app_or_the_board(device, capsys):
+    """Kept in data/lock.json: pulling the plug does not give three new tries."""
+    shut_to_voices(device).close()
+    capsys.readouterr()
+    again = device(on=True, voice=True, code=CODE)
+    assert again.started_locked and again.kinds() == ["unlock_code"], "at the start she asks for the passcode"
+    assert again.page()[2] == "passcode" and again.last("lock.state")["voice"] is False and not again.listens()
+    assert "[lock] Locked (the start). The passcode opens her (three voices were not hers, and it has not opened her since)" \
+        in capsys.readouterr().out
+    assert again.hears().lock.locked and again.voices.compared == 0
+    again.types(CODE)
+    assert not again.lock.locked and "passcode_only" not in kept_in(again)
+    again.close()
+    third = device(on=True, voice=True, code=CODE)
+    assert third.kinds() == ["unlock_ask"] and third.listens(), "and the start after that is as any"
+
+
+def test_a_recording_too_short_to_tell_is_not_one_of_the_three(device):
+    a = device(on=True, voice=True, code=CODE)
+    for _ in range(5):
+        a.hears(seconds=0.6)
+    a.hears(hers=False).hears(hers=False)
+    assert a.listens() and a.page()[2] == "voice" and "passcode_only" not in a.kinds()
+    assert a.kinds() == ["unlock_ask"] + ["too_short"] * 3, "three lines were said, and she was silent since"
+    a.hears(hers=False)
+    assert not a.listens() and a.kinds()[-1] == "passcode_only", "the third is said, whatever she said before"
+
+
+def test_the_three_are_counted_from_when_she_was_last_opened_and_not_by_the_page(device):
+    a = device(on=True, voice=True, code=CODE)
+    a.hears(hers=False).hears(hers=False).seconds_pass(61)
+    assert a.page()[1] is False
+    a.says("listener.wake").hears(hers=False)
+    assert not a.listens() and a.page()[2] == "passcode", "two, the page down and up again, and a third"
+
+
+def test_her_own_voice_between_begins_the_three_again(device):
+    b = device(on=True, voice=True, code=CODE)
+    b.hears(hers=False).hears(hers=False).hears()
+    assert not b.lock.locked
+    b.says("sleep.begin").says("listener.wake").hears(hers=False).hears(hers=False)
+    assert b.listens() and b.page()[2] == "voice", "her voice opened her between: these are the first two again"
+
+
+def test_on_a_device_with_no_passcode_voices_are_listened_for_as_before(device):
+    """Nothing else could open her: three lines, then she listens in silence."""
+    a = device(on=True, voice=True)
+    for _ in range(8):
+        a.hears(hers=False)
+    assert a.listens() and a.page()[2] == "voice" and a.last("lock.state")["voice"] is True
+    assert a.kinds() == ["unlock_ask"] + ["not_known"] * 3 and a.voices.compared == 8
+    assert not (a.folder / "lock.json").exists() or "passcode_only" not in kept_in(a)
+    assert not a.hears().lock.locked
+
+
+def test_what_was_kept_shuts_no_voice_out_once_she_has_no_passcode(device):
+    """The passcode's file gone (a disk put right by hand): never locked with nothing to open her."""
+    a = shut_to_voices(device)
+    a.close()
+    (a.folder / "passcode.json").unlink()
+    again = device(on=True, voice=True)
+    assert again.kinds() == ["unlock_ask"] and again.listens() and not again.hears().lock.locked
+
+
+def test_showing_her_voice_at_the_security_page_is_not_this(device):
+    """Open, asked to show what opens her before a change: any number of voices, and nothing is shut."""
+    a = device(on=True, voice=True, code=CODE).hears()
+    a.says("security.passcode")
+    assert a.asked()[:2] == ("prove", "voice")
+    for _ in range(5):
+        a.hears(hers=False)
+    assert a.asked() == ("prove", "voice", "Voice not recognized", True)
+    assert not (a.folder / "lock.json").exists() or "passcode_only" not in kept_in(a)
+    a.hears()
+    assert a.asked()[0] == "new"
+
+
+def test_the_line_says_why_and_names_the_passcode_and_asks_for_no_other_try(lines):
+    pool, passes, otherwise = lines.LINES["passcode_only"]
+    assert len(pool) >= 3 and len(set(pool)) == len(pool)
+    for text in pool + [otherwise]:
+        assert passes(text), text
+        low = text.lower()
+        assert "passcode" in low and "screen" in low and ("voice" in low or "it's you" in low), text
+        assert not any(words in low for words in ("try again", "sentence", "closer", "say ")), text
+    for text in lines.NOT_KNOWN + lines.UNLOCK_CODE + lines.WOKEN_CODE:
+        assert text not in pool
+    assert not passes("I don't know that voice. I'm staying locked."), "what she said at the third until now"
+    assert not passes("I did not recognize your voice. Try again, or enter your passcode on the screen.")
+
+
 # --- The Security page: a passcode ---------------------------------------------------------
 
 def test_a_new_device_is_given_a_passcode_by_typing_it_twice_and_is_locked_from_then_on(device, capsys):
