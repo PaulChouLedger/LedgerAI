@@ -123,7 +123,7 @@ def test_the_users_voice_opens_her(room, capsys):
     assert a.opened == a.module.Opened(user_id="u1", enrolled=False, name="", score=0.91)
     assert a.kinds() == ["unlock_ask"] and a.enrolled == []
     assert a.shown == [("LOCKED", "Say a sentence to unlock"), ("UNLOCKED", "Unlocked")]
-    assert "[voice_lock] The voice she learned (score 0.91, 0.45 needed): unlocked" in capsys.readouterr().out
+    assert "[voice_lock] The voice she learned (score 0.91, 0.75 needed): unlocked" in capsys.readouterr().out
 
 
 def test_another_voice_does_not_open_her_and_is_not_learned(room, capsys):
@@ -131,7 +131,7 @@ def test_another_voice_does_not_open_her_and_is_not_learned(room, capsys):
     assert a.kinds() == ["unlock_ask", "not_known"] and a.enrolled == []
     assert a.opened.score == 0.91, "the user after it does"
     assert ("LOCKED", "Voice not recognized") in a.shown
-    assert "[voice_lock] Not the voice she learned (score 0.31, 0.45 needed): she stays locked" in capsys.readouterr().out
+    assert "[voice_lock] Not the voice she learned (score 0.31, 0.75 needed): she stays locked" in capsys.readouterr().out
 
     never = room([recording(hers=False)] * 6)
     assert never.opened is None and never.compared == 6
@@ -365,6 +365,15 @@ def test_a_voice_is_hers_at_the_score_the_config_says_and_over(voices, monkeypat
     assert far.user_id is None and far.score == pytest.approx(0.5, abs=0.001)
     assert kept.identify(voice(30)) == (user, pytest.approx(0.866, abs=0.001))
     assert kept.identify(voice(60)) == (None, pytest.approx(0.5, abs=0.001))
+
+
+def test_the_score_a_voice_must_reach_is_the_users_and_is_still_to_be_measured():
+    """0.75, his word of 14 December, 08:27, where it was 0.45. His own voice scored 0.80 on the board
+    that morning, once; whether voices can be told apart there, and at which score, a script on the
+    Mac is to say."""
+    config = (REPO / "aura" / "core" / "config.py").read_text()
+    line = next(line for line in config.splitlines() if line.startswith("EMBEDDING_MATCH_THRESHOLD"))
+    assert re.match(r"EMBEDDING_MATCH_THRESHOLD = 0\.75\b", line) and "PENDING" in line
 
 
 def test_less_than_a_second_of_speech_is_not_compared(voices):

@@ -261,8 +261,15 @@ BOOT_CAPTURE_MAX_S      = 5.0      # max seconds for a single voice capture
 BOOT_CAPTURE_SILENCE_S  = 1.5      # silence before ending capture
 BOOT_CAPTURE_TIMEOUT_S  = 8.0      # give up waiting for speech
 
-# Speaker embedding (resemblyzer): similarity needed to recognise a voice
-EMBEDDING_MATCH_THRESHOLD = 0.45
+# How like the voice she learned a voice must be to open her
+# (boot/enrollment.py): the cosine between the two, as resemblyzer gives it.
+# 0.75 is the user's word of 14 December, 08:27; it was 0.45. PENDING: it is
+# not measured. His own voice scored 0.80 on the Orin NX that morning, once,
+# and other people's 0.58 to 0.77 against one person's profile on recordings
+# with no room in them, so at 0.75 somebody else may still open her and he
+# may be refused on another day. A script on the Mac is to say whether
+# voices can be told apart with this microphone, and at which score.
+EMBEDDING_MATCH_THRESHOLD = 0.75    # PENDING: not measured
 
 # ---------------------------------------------------------------------------
 # Switches

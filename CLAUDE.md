@@ -1180,8 +1180,8 @@ ops/logs.sh unit aura4.service 300 | grep -e '\[voice_lock\]' -e 'voice lock' -e
 # [boot] The voice lock is ready (2.4 s)
 # [voice_lock] Locked. She opens when she hears the voice she learned
 # [voice_lock] She said (unlock_ask): Let me hear your voice. Say a sentence or two.
-# [voice_lock] Not the voice she learned (score 0.41, 0.45 needed): she stays locked
-# [voice_lock] The voice she learned (score 0.83, 0.45 needed): unlocked
+# [voice_lock] Not the voice she learned (score 0.41, 0.75 needed): she stays locked
+# [voice_lock] The voice she learned (score 0.83, 0.75 needed): unlocked
 # [boot] Unlocked 14.2 s into the start
 ```
 
@@ -1197,7 +1197,7 @@ ops/logs.sh unit aura4.service 300 | grep -e '\[voice_lock\]' -e 'voice lock' -e
 
 **Not known:**
 
-- **Whether 0.45 keeps anybody out.** `EMBEDDING_MATCH_THRESHOLD` is what it was, and was never measured. By the same measure, on recordings with no room in them, other voices scored 0.58 to 0.77 against a profile of Olga's recordings and her own 0.86 ("How well the copy is Olga's voice" under "Speech out"): **at 0.45 any voice may well open her.** The user's next step is a script on the Mac that says whether voices can be told apart, and at what score; the threshold is set from that.
+- **Whether 0.75 keeps anybody out, and lets him in every day: pending.** `EMBEDDING_MATCH_THRESHOLD` is 0.75 since 14 December, 08:27, the user's word; it was 0.45 and never measured. **His own voice scored 0.80 on the Orin NX that morning, once**, five hundredths over it. By the same measure, on recordings with no room in them, other voices scored 0.58 to 0.77 against a profile of Olga's recordings and her own 0.86 ("How well the copy is Olga's voice" under "Speech out"): at 0.75 somebody else may still open her, and he may be refused on a day his voice or the room is different. Refused, there is no other way in at this commit: `data/voice_profiles/` is removed on the board over SSH and she learns him again. The user's next step is a script on the Mac that says whether voices can be told apart, and at what score; the threshold is set from that.
 - **Whether the boot's microphone code hears a person on the board as it is now.** Its thresholds (`vad_start_thresh`, `echo_ratio_min`, `echo_rms_min` in `aura/boot/voice_capture.py`) are from before the microphone's settings were changed and before the enclosure and its fan; it has not recorded anybody since the conversation was switched off.
 - **How long a start takes.** On the Mac, with the simulation's microphone and loudspeaker, Whisper and the voice real and resemblyzer stood in for (`scratch/sound/lock_on_the_mac.py`; a Mac busy with other chats' runs): a line lasts 2.7 to 5.6 s and was made in 0.4 to 5 s (on the Orin NX the voice makes a second of speech in 0.19 s, so about a second for the longest; the whole line is made before it sounds). Unlocking is her ask, the user's sentence, the 1.5 s of silence a recording ends with and the comparison: about ten seconds after her intro, on a board whose models are loaded in fifteen. Learning a voice took 109 s there, 25 s of it Whisper over the name and the "yes"; on the board, where Whisper takes 1.7 s, about a minute and a quarter (worked out).
 - **A start after an update that is left locked.** The pucks' update counts a start as good at `boot.complete` (`mark_booted`, `aura/device/update.py`), which now waits for the user's voice. What `boot/rollback_update.sh` makes of a start that stayed locked and was started again has not been looked at (Aura connectivity's).
