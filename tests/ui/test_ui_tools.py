@@ -166,7 +166,8 @@ CONTROLS = {"files", "sound", "mute", "settings"}
 SETTINGS = {"general", "wifi", "security", "power", "back"}     # the glass of the settings: a row for each page they open
 GENERAL = {"name", "update", "report", "back"}
 SECURITY = {"lock", "unlocks", "passcode", "voice", "back"}
-POWER = {"sleep", "restart", "shutdown", "back"}
+POWER = {"sleep", "restart", "shutdown", "reset", "back"}
+RESET = {"hold", "back"}                                # the page that erases everything: one control, which is held
 SOUND = {"volume", "back"}
 WIFI = {"networks", "back"}                             # and of the Wi-Fi page; the keyboard has none
 # A list is given to look.py as JSON.
@@ -229,18 +230,32 @@ STATES = {
     "the first setup, Security": ({"page": "security", "setup": "true", "lock": "true", "voiced": "true"}, SECURITY - {"back"} | {"next"}),
     "the first setup, a passcode asked for": ({"page": "security", "setup": "true", "securing": "new"}, {"back"}),
     # Locked: the lock's page, and neither the clock nor a control of the face, whatever else it is told.
-    "locked, her voice opens her": ({**LOCKED, "hears": "true"}, set()),
+    # Its one control but what opens her is the way to erasing everything, for whoever cannot open her.
+    "locked, her voice opens her": ({**LOCKED, "hears": "true"}, {"to_the_reset"}),
     "locked, told more than the app would tell it": (
-        {**LOCKED, "hears": "true", "heard": QUESTION, "answer": ANSWER, "level": 0.7, "page": "settings", "seconds": 4}, set()),
-    "locked, her voice or the passcode opens her": ({**LOCKED, "hears": "true", "keys": "true"}, {"unlock_by_passcode"}),
+        {**LOCKED, "hears": "true", "heard": QUESTION, "answer": ANSWER, "level": 0.7, "page": "settings", "seconds": 4},
+        {"to_the_reset"}),
+    "locked, her voice or the passcode opens her": (
+        {**LOCKED, "hears": "true", "keys": "true"}, {"unlock_by_passcode", "to_the_reset"}),
     "locked, a voice that was not recognized": (
-        {**LOCKED, "hears": "true", "keys": "true", "prompt": "Voice not recognized", "denied": "true"}, {"unlock_by_passcode"}),
-    "locked, the keypad in the voice's place": ({**LOCKED, "hears": "true", "keys": "true", "keying": "true"}, {"unlock_by_voice"}),
-    "locked, the passcode opens her": ({**LOCKED, "proof": "passcode", "keys": "true", "keying": "true"}, set()),
+        {**LOCKED, "hears": "true", "keys": "true", "prompt": "Voice not recognized", "denied": "true"},
+        {"unlock_by_passcode", "to_the_reset"}),
+    "locked, the keypad in the voice's place": (
+        {**LOCKED, "hears": "true", "keys": "true", "keying": "true"}, {"unlock_by_voice", "to_the_reset_from_the_keys"}),
+    "locked, the passcode opens her": (
+        {**LOCKED, "proof": "passcode", "keys": "true", "keying": "true"}, {"to_the_reset_from_the_keys"}),
     "locked, a passcode that was wrong": (
         {**LOCKED, "proof": "passcode", "keys": "true", "keying": "true",
-         "prompt": "Wrong passcode. Try again in 30 seconds", "denied": "true"}, set()),
+         "prompt": "Wrong passcode. Try again in 30 seconds", "denied": "true"}, {"to_the_reset_from_the_keys"}),
     "opened, the lock open": ({"mode": "unlocking"}, set()),
+    # Erasing everything: the page that says what is lost, from the Power page and from the lock's; then the
+    # seconds, as a shutdown's are shown; then that it is done.
+    "the page that erases everything": ({"page": "reset"}, RESET),
+    "locked, the page that erases everything": ({**LOCKED, "hears": "true", "keys": "true", "page": "reset"}, RESET),
+    "the seconds before everything is erased": ({"mode": "erasing", "seconds": 7, "progress": 0.6}, set()),
+    "the seconds before everything is erased, told to show a page": (
+        {"mode": "erasing", "seconds": 7, "progress": 0.6, "page": "reset"}, set()),
+    "erased": ({"mode": "erased", "progress": 0}, set()),
     "restarting": ({"mode": "shutdown", "seconds": 7, "progress": 0.6, "restarting": "true"}, set()),
     # A report: the keys for the handle, then the words said or typed, then sent. (The words are given before
     # the state: the keys go on from the words there are when they come up.)

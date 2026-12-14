@@ -44,6 +44,8 @@ Item {
     //   unlocking   she was opened: the lock opens, and then the face is there
     //   shutdown    she shuts down in `seconds`: the ring goes to `progress` through the second that is running
     //   off         the seconds are over: dark
+    //   erasing     everything of the user's is erased in `seconds`: shown as the shutdown's are
+    //   erased      it is, and she starts again as a new device
     property string mode: "rest"
     property string heard: ""                // what the user said, once it has been written down
     property string answer: ""               // the sentence Aura is saying, or said last
@@ -135,6 +137,8 @@ Item {
     signal nextTapped()                      // in the first setup: on, without this
     signal sleepTapped()                     // on the Power page
     signal restartTapped()
+    signal resetTapped()                     // there, and on the lock's page: the page that erases everything
+    signal eraseHeld()                       // on that page: its control was held to its end
     signal handleTapped(string handle)       // on the report page: the Telegram handle that was typed
     signal typeTapped()                      // the report is to be typed, or what was heard put right
     signal wordsTyped(string words)          // and the words that were typed
@@ -186,10 +190,12 @@ Item {
     }
 
     readonly property bool booting: mode === "boot"
-    readonly property bool leaving: mode === "shutdown"
+    readonly property bool erasing: mode === "erasing" || mode === "erased"
+    readonly property bool leaving: mode === "shutdown" || erasing
     readonly property bool locking: mode === "locked" || mode === "unlocking"
     readonly property bool dark: mode === "asleep" || mode === "off" || (mode === "locked" && !asked)
-    readonly property bool paged: page !== "" && !booting && !leaving && !dark && !locking
+    // The one page there is while she is locked is the one that erases everything, for whoever cannot open her.
+    readonly property bool paged: page !== "" && !booting && !leaving && !dark && (!locking || page === "reset")
     readonly property bool talking: mode !== "rest" && !booting && !leaving && !dark && !paged && !locking
     readonly property bool userShown: talking && (mode === "listening" || heard !== "")
     readonly property bool auraShown: talking && (mode === "thinking" || answer !== "")
@@ -328,8 +334,8 @@ Item {
         Item {
             objectName: "lock"
             anchors.fill: parent
-            visible: opacity > 0.01; opacity: face.locks
-            enabled: face.mode === "locked" && face.asked
+            visible: opacity > 0.01; opacity: face.locks * (1 - face.paging)
+            enabled: face.mode === "locked" && face.asked && !face.paged
             Item {
                 anchors.fill: parent
                 visible: opacity > 0.01; opacity: 1 - face.keyed
@@ -353,12 +359,22 @@ Item {
                     size: Look.note; color: face.denied ? Look.warm : Look.dim
                     textFormat: Text.PlainText      // the lock's words, as they are written
                 }
+                // What can be done here: the keypad, where digits open her, and erasing everything, for
+                // whoever has neither her voice nor the passcode.
+                // (Each is given its place in numbers: glass that a Row moves is not told that it was moved.)
                 GlassButton {
                     objectName: "unlock_by_passcode"
                     visible: face.keys && face.mode === "locked"
-                    anchors.horizontalCenter: parent.horizontalCenter; y: 756
+                    x: 376; y: 756
                     backdrop: backdrop; icon: "key-round"; label: "Passcode"; size: 148
                     onTapped: face.keypadTapped()
+                }
+                GlassButton {
+                    objectName: "to_the_reset"
+                    visible: face.mode === "locked"
+                    x: face.keys ? 556 : 466; y: 756
+                    backdrop: backdrop; icon: "trash"; label: "Reset"; size: 148
+                    onTapped: face.resetTapped()
                 }
             }
             Proof {
@@ -372,13 +388,20 @@ Item {
                 GlassButton {
                     objectName: "unlock_by_voice"
                     visible: face.hears
-                    anchors.horizontalCenter: parent.horizontalCenter; y: 828
+                    x: 420; y: 828
                     backdrop: backdrop; icon: "audio-lines"; size: Look.control
                     onTapped: face.byVoiceTapped()
                 }
+                GlassButton {
+                    objectName: "to_the_reset_from_the_keys"
+                    x: face.hears ? 556 : 488; y: 828
+                    backdrop: backdrop; icon: "trash"; size: Look.control
+                    onTapped: face.resetTapped()
+                }
             }
         }
-        // While she shuts down: the seconds that are left where the time was, and how to call it off.
+        // While she shuts down: the seconds that are left where the time was, and how to call it off. The
+        // seconds before everything is erased are shown the same way, and then that it is.
         Item {
             anchors.fill: parent
             visible: opacity > 0.01; opacity: face.going
@@ -391,13 +414,18 @@ Item {
             Type {
                 visible: face.seconds <= 0
                 anchors.horizontalCenter: parent.horizontalCenter; y: 370
-                text: "Goodbye"; size: 120; weight: 200
+                text: face.erasing ? "Erased" : "Goodbye"; size: 120; weight: 200
             }
             Type {
                 anchors.horizontalCenter: parent.horizontalCenter; y: 584
-                text: face.restarting ? "Restarting" : "Shutting down"; size: Look.body; color: Look.dim
+                objectName: "counting to"
+                text: face.mode === "erased" ? "Starting again as a new device" : face.mode === "erasing" ? "Erasing everything"
+                    : face.restarting ? "Restarting" : "Shutting down"
+                size: Look.body; color: face.mode === "erasing" ? Look.warm : Look.dim
             }
             Type {
+                objectName: "call it off"
+                visible: face.mode !== "erased"
                 anchors.horizontalCenter: parent.horizontalCenter; y: 800
                 text: "Tap to cancel"; size: Look.body; weight: Look.strong
             }
@@ -518,7 +546,16 @@ Item {
             onSleepTapped: face.sleepTapped()
             onRestartTapped: face.restartTapped()
             onShutDownTapped: face.shutDownTapped()
+            onResetTapped: face.resetTapped()
             onBackTapped: face.backTapped()
+        }
+        ResetPage {
+            visible: opacity > 0.01; opacity: face.page === "reset" ? face.paging : 0
+            enabled: opacity > 0.99
+            backdrop: backdrop
+            onEraseHeld: face.eraseHeld()
+            onBackTapped: face.backTapped()
+            onTouched: face.touched()
         }
         SoundPage {
             visible: opacity > 0.01; opacity: face.page === "sound" ? face.paging : 0

@@ -1,6 +1,7 @@
 // Shutting her down, starting her again, or putting her to sleep. A page of the face (Face.qml), which the
 // settings open; the face passes on what is tapped. Shutting down and starting again are counted down on
-// the face, where a tap calls them off; asleep, the face is dark until she is spoken to or tapped.
+// the face, where a tap calls them off; asleep, the face is dark until she is spoken to or tapped. The last
+// row opens the page that erases everything of the user's (ResetPage.qml), where it is asked for in earnest.
 import QtQuick
 import AuraKit
 
@@ -11,6 +12,7 @@ Item {
     signal sleepTapped()
     signal restartTapped()
     signal shutDownTapped()
+    signal resetTapped()
     signal backTapped()
 
     Type {
@@ -36,6 +38,12 @@ Item {
             backdrop: page.backdrop; icon: "power"; label: "Shut down"
             width: 640; height: 100
             onTapped: page.shutDownTapped()
+        }
+        GlassRow {
+            objectName: "reset"
+            backdrop: page.backdrop; icon: "trash"; label: "Erase everything"; opens: true
+            width: 640; height: 100
+            onTapped: page.resetTapped()
         }
     }
     GlassButton {

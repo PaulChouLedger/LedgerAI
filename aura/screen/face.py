@@ -24,6 +24,10 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 shutdown    she was told to shut down: the seconds that are
                             left, and the ring going as they go
                 off         the seconds are over: dark, and the power goes
+                erasing     a reset was asked for and confirmed: the seconds
+                            that are left until everything is erased
+                erased      it is: the app ends, and starts again as a new
+                            device
     heard       what the user said, as Whisper wrote it
     answer      the sentence Aura is saying, or said last
     level       how loud her voice is at this moment, 0 to 1
@@ -134,6 +138,15 @@ on the digits that are typed. Opened, the lock is shown opening for a
 moment, and then whatever was waiting: the setup of a new device, or the
 Wi-Fi page of one that is on no network.
 
+Everything of the user's can be erased (boot/reset.py): the way back when
+neither her voice nor the passcode opens her, so the lock's page has a way
+to it, and the Power page has one. It is a page that says what is lost, with
+a control that has to be held (Face.qml counts how long): held to its end,
+the app is asked ("reset.begin"). The app counts ten seconds, which the face
+shows as it shows a shutdown's ("reset.tick"), and a tap calls it off
+("reset.called_off": back to the lock's page, or to the face). When
+everything is erased ("reset.done") the face says so until the app ends.
+
 A new device is set up once, when she has started: the keys for the puck's
 name, then the Security page. Each can be passed over. When the user has
 gone through both the screen is told ("setup.done", which it keeps and does
@@ -175,13 +188,16 @@ STAYS_UNANSWERED_S = 3.0
 # How long a page stays open with nobody touching it.
 PAGE_STAYS_S = 30.0
 SOUND_STAYS_S = 5.0         # the sound page: it is moved, and left
-PAGES = ("settings", "general", "wifi", "security", "power", "files", "report", "sound")
+PAGES = ("settings", "general", "wifi", "security", "power", "files", "report", "sound", "reset")
 # What each page goes back to; the others go back to the face.
-OPENED_FROM = {"general": "settings", "wifi": "settings", "security": "settings", "power": "settings", "report": "general"}
+OPENED_FROM = {"general": "settings", "wifi": "settings", "security": "settings", "power": "settings", "report": "general",
+               "reset": "power"}
 # Opened, the lock is shown opening this long before the face is there.
 UNLOCKING_S = 1.4
 # Where there are no pages, and nothing is opened.
-NO_PAGES = ("boot", "asleep", "locked", "unlocking", "shutdown", "off")
+NO_PAGES = ("boot", "asleep", "locked", "unlocking", "shutdown", "erasing", "erased", "off")
+# But the one that erases everything, which the lock's page has a way to: it is for whoever can not open her.
+RESET = "reset"
 # What the app may ask for on the Security page.
 SECURING = ("prove", "new", "again", "voice")
 # How often the networks are asked for again while their list is shown.
@@ -232,6 +248,7 @@ EVENTS = ("boot.service_up", "boot.complete", "lock.state",
           "transcript.heard", "llm.started", "llm.finished",
           "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled",
           "sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute",
+          "reset.tick", "reset.called_off", "reset.done",
           "volume.changed", "wifi.networks", "wifi.joined", "wifi.refused", "files.listed",
           "report.heard", "report.missed", "report.sent", "report.saved",
           "update.ready", "update.failed")
@@ -382,7 +399,7 @@ class Face:
         The report page asks for a Telegram handle, and what is said is not a question.
         The settings and General also ask whether a pack is ready, and the
         Security page asks how things stand with the lock."""
-        if page in PAGES and self.mode not in NO_PAGES:
+        if page in PAGES and (self.mode not in NO_PAGES or (page == RESET and self.mode == "locked" and self.asked)):
             self._close()
             self.page = page
             self.touched()
@@ -424,10 +441,10 @@ class Face:
                 self.report = "ready"
             else:
                 self._arm_report()
-        elif self.page in OPENED_FROM:
+        elif self.page in OPENED_FROM and self.mode not in NO_PAGES:
             self.open(OPENED_FROM[self.page])
         else:
-            self._close()
+            self._close()       # and from the reset's page to the lock's, when it was opened there
         self.touched()
 
     def touched(self) -> None:
@@ -620,6 +637,14 @@ class Face:
     def restart(self) -> None:
         if self.page == "power":
             self._asks.append(("restart.begin", {}))
+            self.touched()
+
+    def erase(self) -> None:
+        """On the reset's page the control was held until it was full: the
+        app is asked to erase everything. It counts ten seconds first, on
+        the face, where a tap calls it off."""
+        if self.page == RESET:
+            self._asks.append(("reset.begin", {}))
             self.touched()
 
     # The first setup: the name's keys, then the Security page.
@@ -835,11 +860,14 @@ class Face:
             # no network, wait until she is opened.
             self._to_set_up = self._to_set_up or self.setup
             self.setup = False
-            self._close()
+            if not (self.page == RESET and self.asked):
+                self._close()       # the reset's page stays while the lock's page is up, whatever the lock says of a voice
             self.prompt, self.denied = said.get("text", ""), bool(said.get("refused"))
         elif event == "lock.state":
+            if self.mode == "locked":
+                self._close()       # opened, with the reset's page up: whoever can open her does not need it
             self.prompt, self.denied = "", False
-        elif event in ("sleep.begin", "shutdown.tick", "shutdown.execute") or (
+        elif event in ("sleep.begin", "shutdown.tick", "shutdown.execute", "reset.tick", "reset.done") or (
                 event == "listener.wake" and not self.locked
                 and not self.muted and not self.choosing and self.page != "report"
                 and not self.securing and not self.setup):
@@ -849,8 +877,8 @@ class Face:
 
         if self.mode == "boot":
             self._starting(event, said)
-        elif self.mode == "off":
-            pass        # nothing comes after it
+        elif self.mode in ("off", "erased"):
+            pass        # nothing comes after it: the power goes, or the app ends and starts again as a new device
         elif event == "shutdown.tick":
             left, of = int(said["secs_left"]), int(said["of"])
             self._rest()
@@ -863,6 +891,18 @@ class Face:
             if event == "shutdown.called_off":
                 self._rest()
             # What she says meanwhile moves the ring, and is not shown.
+        elif event == "reset.tick":
+            left, of = int(said["secs_left"]), int(said["of"])
+            self._rest()
+            self.mode, self.seconds, self.progress = "erasing", left, max(0, left - 1) / of
+        elif event == "reset.done":
+            self._rest()
+            self.mode, self.progress = "erased", 0.0
+        elif self.mode == "erasing":
+            if event == "reset.called_off":
+                self._rest()
+                if self.locked:
+                    self.mode = "locked"
         elif event == "lock.state":
             if self.locked:
                 self._rest()

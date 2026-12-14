@@ -33,6 +33,9 @@ drawn at every refresh, whatever she is doing.
              "volume.set"    level=0..100  the volume was moved on the sound page
              "shutdown.begin"              "Shut down" was tapped on the Power page
              "restart.begin"               "Restart" was tapped there
+             "reset.begin"                 on the reset's page, the control that erases everything was held to
+                                           its end; the app counts ten seconds before it does (boot/reset.py)
+             "reset.abort"                 the face was tapped while she counted them
              "sleep.ask"                   "Sleep" was tapped there
              "security.look"               the Security page opened: how do things stand with the lock
              "security.lock"   on=bool     she is to be locked when she starts, or no longer
@@ -144,6 +147,8 @@ class Screen(QObject):
         self._root.nextTapped.connect(lambda: self._turn(self._face.go_on))
         self._root.sleepTapped.connect(lambda: self._turn(self._face.sleep))
         self._root.restartTapped.connect(lambda: self._turn(self._face.restart))
+        self._root.resetTapped.connect(lambda: self._turn(lambda: self._face.open("reset")))
+        self._root.eraseHeld.connect(lambda: self._turn(self._face.erase))
         self._root.reportTapped.connect(lambda: self._turn(lambda: self._face.open("report")))
         self._root.handleTapped.connect(lambda handle: self._turn(lambda: self._face.use_handle(handle)))
         self._root.typeTapped.connect(lambda: self._turn(self._face.type_report))
@@ -219,6 +224,8 @@ class Screen(QObject):
             bus.emit("sleep.wake")
         elif self._face.mode == "shutdown":
             bus.emit("shutdown.abort")
+        elif self._face.mode == "erasing":
+            bus.emit("reset.abort")
 
     def _turn(self, to) -> None:
         """Something was tapped on a page, or the control that opens one:

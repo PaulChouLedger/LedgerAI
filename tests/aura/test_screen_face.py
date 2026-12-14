@@ -1563,6 +1563,114 @@ def test_the_seconds_before_a_restart_say_that_it_is_one(told):
     assert counted(told, 10).face.shows()["restarting"] is False, "a shutdown says nothing of it"
 
 
+
+# --- Erasing everything --------------------------------------------------------------------
+# The way back when neither her voice nor the passcode opens her (boot/reset.py): a page that says what is
+# lost, with a control that is held; then ten seconds on the face, where a tap calls it off.
+
+RESET_BEGIN = ("reset.begin", {})
+
+
+def test_the_power_page_opens_the_page_that_erases_everything_and_back_goes_to_it(told):
+    told.opens().opens("power").opens("reset").face.asks()
+    assert told.page == "reset" and told.shows[0] == "rest"
+    told.face.back()
+    assert told.page == "power" and told.face.asks() == [], "nothing was asked for"
+
+
+def test_held_to_its_end_the_app_is_asked_and_nothing_is_shown_as_erased(told):
+    told.opens("reset").face.asks()
+    told.face.erase()
+    assert told.face.asks() == [RESET_BEGIN]
+    assert (told.page, told.shows[0]) == ("reset", "rest"), "the app counts first, and says so"
+
+
+@pytest.mark.parametrize("page", ["", "settings", "power", "security"])
+def test_nothing_is_erased_from_any_other_page(told, page):
+    told.opens(page).face.asks()
+    told.face.erase()
+    assert told.face.asks() == []
+
+
+def test_the_page_closes_by_itself_like_any_other(told):
+    assert told.opens("reset").wait(PAGE_STAYS_S + 1).page == ""
+
+
+def test_the_seconds_before_everything_is_erased_are_on_the_face_and_the_page_is_gone(told):
+    told.opens("reset").face.erase()
+    told.on("reset.tick", secs_left=10, of=10)
+    shown = told.face.shows()
+    assert (shown["mode"], shown["seconds"], shown["progress"], shown["page"]) == ("erasing", 10, 0.9, "")
+    assert told.on("reset.tick", secs_left=3, of=10).face.shows()["seconds"] == 3
+    assert told.says("Erasing everything on this device in ten seconds.").shows == ("erasing", "", ""), "said, not shown"
+    assert told.opens("settings").page == "", "nothing opens meanwhile"
+
+
+def test_called_off_the_face_is_back(told):
+    told.on("reset.tick", secs_left=10, of=10).on("reset.tick", secs_left=9, of=10).on("reset.called_off")
+    assert told.face.shows() == AT_REST
+
+
+def test_erased_the_face_says_so_and_nothing_brings_it_back(told):
+    told.on("reset.tick", secs_left=1, of=10).on("reset.done")
+    assert (told.shows[0], told.face.shows()["seconds"]) == ("erased", 0)
+    told.on("reset.called_off").wake_phrase().on("sleep.begin").on("shutdown.tick", secs_left=10, of=10)
+    assert told.opens("settings").shows[0] == "erased" and told.page == ""
+
+
+def test_the_locks_page_has_a_way_to_it_while_it_is_up(told):
+    locks(told)
+    assert told.opens("settings").page == "", "no other page opens"
+    assert told.opens("reset").page == "reset" and told.shows[0] == "locked"
+    told.face.back()
+    assert (told.page, told.shows[0]) == ("", "locked"), "back is the lock's page, and not the Power page"
+
+
+def test_there_is_no_way_to_it_from_a_dark_panel(told):
+    locks(told, asked=False)
+    assert told.opens("reset").page == ""
+
+
+def test_what_the_lock_says_of_a_voice_does_not_take_the_page_away(told):
+    """Whoever is at the page may be heard meanwhile, and is not her owner."""
+    locks(told).opens("reset")
+    locks(told, text="Voice not recognized", refused=True)
+    assert told.page == "reset"
+    told.face.erase()
+    assert RESET_BEGIN in told.face.asks()
+
+
+def test_with_nobody_there_the_page_goes_down_with_the_locks(told):
+    locks(told).opens("reset")
+    assert locks(told, asked=False).page == ""
+    assert locks(told).page == "", "and is not there when the lock's page comes up again"
+
+
+def test_opened_while_the_page_is_up_it_is_closed_and_the_lock_opens(told):
+    """Whoever can open her does not need it."""
+    locks(told).opens("reset")
+    assert (opens_her(told).page, told.shows[0]) == ("", "unlocking")
+
+
+def test_locked_the_seconds_are_shown_and_called_off_the_locks_page_is_back(told):
+    locks(told).opens("reset").face.erase()
+    told.on("reset.tick", secs_left=10, of=10)
+    assert (told.shows[0], told.page) == ("erasing", "")
+    locks(told, text="Voice not recognized", refused=True)
+    assert told.shows[0] == "erasing", "the lock goes on saying how things stand"
+    assert the_lock(told.on("reset.called_off")) == {**LOCKED_BY_VOICE, "prompt": "Voice not recognized", "denied": True}
+
+
+def test_opened_during_the_seconds_the_app_calls_it_off_and_the_face_is_there(told):
+    locks(told).on("reset.tick", secs_left=10, of=10)
+    opens_her(told).on("reset.called_off")
+    assert told.shows[0] == "rest"
+
+
+def test_the_face_is_drawn_at_every_refresh_while_the_seconds_go(told):
+    assert told.on("reset.tick", secs_left=10, of=10).face.drawn_every() == 1
+
+
 # --- The Security page -------------------------------------------------------------------
 
 LOCKED = {"lock": True, "unlocks": "voice", "passcode": False, "voice": True}
