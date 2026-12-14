@@ -187,6 +187,19 @@ XVF_HOST_DIR="/opt/xvf_host"
 MIC_USB_VENDOR="2886"
 MIC_GROUP="audio"
 MIC_UDEV_FILE="/etc/udev/rules.d/70-ledgerai-xvf3800.rules"
+# The app's loudspeaker and its microphone are the board's two USB sound
+# cards, and the app opens them itself (ALSA). The desktop's sound server,
+# PulseAudio, opens every sound card when it starts and keeps each for five
+# seconds; it starts with the login, and again whenever the boot script has
+# ended it (boot/start_aura.sh ends whatever holds a sound device). For those
+# seconds the app could not open its loudspeaker: on the Orin NX her first
+# line at the boot waited for it, and the boot's music was not heard (14
+# December). A udev rule marks every USB sound card as not PulseAudio's, which
+# is what PULSE_IGNORE is for; ACP_IGNORE says the same to PipeWire. The
+# board's own cards (HDMI, the header) stay PulseAudio's; the app uses neither.
+USB_SOUND_UDEV_FILE="/etc/udev/rules.d/71-ledgerai-usb-sound.rules"
+# Where the kernel lists the sound cards.
+ASOUND_DIR="/proc/asound"
 
 # What the app itself runs through sudo, as arguments to systemctl. Powering
 # the board off is the voice command "shut down" (aura/aura.py).
@@ -351,6 +364,24 @@ mic_udev_rule() {
     echo "# Written by setup/install_board.sh. Lets the $MIC_GROUP group send settings to the XVF3800"
     echo "# microphone array, so xvf3800-tuning.service does not have to run as root."
     echo "SUBSYSTEM==\"usb\", ENV{DEVTYPE}==\"usb_device\", ATTR{idVendor}==\"$MIC_USB_VENDOR\", GROUP=\"$MIC_GROUP\", MODE=\"0664\""
+}
+
+# The udev rule that keeps PulseAudio off the loudspeaker and the microphone.
+usb_sound_udev_rule() {
+    echo "# Written by setup/install_board.sh. The USB sound cards are the app's loudspeaker and microphone,"
+    echo "# which it opens itself: PulseAudio (and PipeWire) leave them alone, so that the loudspeaker is"
+    echo "# free when the app starts."
+    echo "SUBSYSTEM==\"sound\", KERNEL==\"card*\", SUBSYSTEMS==\"usb\", ENV{PULSE_IGNORE}=\"1\", ENV{ACP_IGNORE}=\"1\""
+}
+
+# The USB sound cards that are plugged in, one "NUMBER NAME" a line.
+usb_sound_cards() {
+    sed -n 's/^ *\([0-9][0-9]*\) \[\([^] ]*\) *\]: USB-Audio .*/\1 \2/p' "$ASOUND_DIR/cards" 2>/dev/null || true
+}
+
+# True if udev has that card marked as not PulseAudio's.
+card_is_not_pulseaudios() {
+    udevadm info --query=property --path="/sys/class/sound/card$1" 2>/dev/null | grep -qx "PULSE_IGNORE=1"
 }
 
 # True if sudo lets this account run `systemctl <action>` without a password.
@@ -641,6 +672,22 @@ install_mic_tool() {
     note "Installed $MIC_UDEV_FILE (the $MIC_GROUP group may send settings to the microphone)"
 }
 
+# Install the udev rule that keeps PulseAudio off the USB sound cards, and
+# apply it to the cards that are plugged in. PulseAudio keeps a card it has
+# already taken until it is next started, and takes none it finds marked. It
+# is not started again here: it holds a card it has for a few seconds after
+# it starts and not after, and the next time it starts it finds them marked.
+install_usb_sound_rule() {
+    local rule
+    rule="$(mktemp)"
+    usb_sound_udev_rule > "$rule"
+    sudo install -D -m 644 -o root -g root "$rule" "$USB_SOUND_UDEV_FILE"
+    rm -f "$rule"
+    sudo udevadm control --reload-rules
+    sudo udevadm trigger --subsystem-match=sound --action=change
+    note "Installed $USB_SOUND_UDEV_FILE (PulseAudio leaves the loudspeaker and the microphone alone from its next start)"
+}
+
 # Put the voice's program and its model in models/$VOICE_DIR_NAME. Needs no
 # sudo: the program runs from there as the app's account.
 install_voice() {
@@ -679,6 +726,7 @@ stage_system() {
 
     install_whisper_library
     install_mic_tool
+    install_usb_sound_rule
 
     local group added=""
     for group in $ACCOUNT_GROUPS; do
@@ -1010,6 +1058,28 @@ run_check() {
         echo "ok       a Seeed microphone is on USB"
     else
         echo "warn     no Seeed microphone on USB (vendor $MIC_USB_VENDOR); the app hears nothing without it"
+    fi
+
+    say "Check: the loudspeaker and the microphone are the app's alone"
+    if [ -f "$USB_SOUND_UDEV_FILE" ] && [ "$(cat "$USB_SOUND_UDEV_FILE")" = "$(usb_sound_udev_rule)" ]; then
+        echo "ok       $USB_SOUND_UDEV_FILE (PulseAudio leaves the USB sound cards alone)"
+    else
+        echo "MISSING  $USB_SOUND_UDEV_FILE (PulseAudio leaves the USB sound cards alone); run --stage system"
+        missing=1
+    fi
+    local card_number card_name
+    while read -r card_number card_name; do
+        [ -n "$card_number" ] || continue
+        if card_is_not_pulseaudios "$card_number"; then
+            echo "ok       the sound card $card_name is marked as not PulseAudio's"
+        else
+            echo "warn     the sound card $card_name is not marked as not PulseAudio's; run --stage system, or plug it in again"
+        fi
+    done < <(usb_sound_cards)
+    # PulseAudio keeps a card it took before the rule was there, and takes none when it is next started
+    # (at the board's next start, or when the boot script has ended it: boot/start_aura.sh).
+    if command -v pactl >/dev/null 2>&1 && pactl list short cards 2>/dev/null | grep -q "alsa_card\.usb-"; then
+        echo "warn     PulseAudio still has a USB sound card, taken before the rule was there; it takes none when it is next started"
     fi
 
     say "Check: Python environment and models"

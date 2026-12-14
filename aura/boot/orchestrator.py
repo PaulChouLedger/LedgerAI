@@ -119,7 +119,6 @@ class BootOrchestrator:
         self._mic = BootMic()           # for the intro line's sound; the microphone itself is not opened
         self._music_proc: Optional[subprocess.Popen] = None
         self._music_ff_proc: Optional[subprocess.Popen] = None
-        self._music_sink_input: Optional[int] = None
 
         # The welcome, made by the voice before the boot is complete
         self._welcome_wav: Optional[str] = None
@@ -212,60 +211,9 @@ class BootOrchestrator:
                 cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             print(f"[boot] Music started: {cmd[0]} {path}")
-            # Give PulseAudio a moment to register the stream, then cache sink-input
-            time.sleep(0.5)
-            self._music_sink_input = self._find_music_sink_input()
-            if self._music_sink_input is not None:
-                print(f"[boot] Music sink-input: #{self._music_sink_input}")
-            else:
-                print("[boot] Warning: could not find music sink-input (fades will be skipped)")
         except Exception as e:
             print(f"[boot] Music playback error: {e}")
             self._music_proc = None
-
-    def _find_music_sink_input(self) -> Optional[int]:
-        """Find the PulseAudio sink-input index for the music process."""
-        if self._music_proc is None or self._music_proc.poll() is not None:
-            return None
-        pid = self._music_proc.pid
-        try:
-            result = subprocess.run(
-                ["pactl", "list", "sink-inputs"],
-                capture_output=True, text=True, timeout=3,
-            )
-            if not result.stdout.strip():
-                print("[boot] pactl: no sink-inputs found")
-                return None
-
-            # Pass 1: match by exact PID
-            current_idx = None
-            for line in result.stdout.splitlines():
-                stripped = line.strip()
-                if stripped.startswith("Sink Input #"):
-                    current_idx = int(stripped.split("#")[1])
-                elif "application.process.id" in stripped and current_idx is not None:
-                    try:
-                        found_pid = int(stripped.split('"')[-2])
-                    except (ValueError, IndexError):
-                        continue
-                    if found_pid == pid:
-                        return current_idx
-
-            # Pass 2: fallback — match by binary name "ffplay"
-            current_idx = None
-            for line in result.stdout.splitlines():
-                stripped = line.strip()
-                if stripped.startswith("Sink Input #"):
-                    current_idx = int(stripped.split("#")[1])
-                elif "application.process.binary" in stripped and current_idx is not None:
-                    if "ffplay" in stripped:
-                        print(f"[boot] Matched sink-input #{current_idx} by binary name")
-                        return current_idx
-
-            print(f"[boot] No sink-input found for PID {pid} or ffplay")
-        except Exception as e:
-            print(f"[boot] Error querying sink-inputs: {e}")
-        return None
 
     def _alsa_set_vol(self, pct: int) -> None:
         """Set USB DAC PCM volume via amixer (hardware mixer, no device lock)."""
@@ -378,7 +326,6 @@ class BootOrchestrator:
                 pass
             self._music_ff_proc = None
         self._music_proc = None
-        self._music_sink_input = None
 
     # The intro line, while the boot's screen is up
     # ------------------------------------------------------------------

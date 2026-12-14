@@ -151,8 +151,22 @@ else
   exec /usr/bin/id "$@"
 fi
 """,
+    # The cards PulseAudio has, when the account's PulseAudio runs and a test says which.
+    "pactl": """
+cat "$FAKE_STATE/pulseaudio_cards" 2>/dev/null
+exit 0
+""",
+    # `udevadm info` reads and changes nothing, so it is not logged. A sound card is marked as not
+    # PulseAudio's once the rules were applied to the sound cards (`trigger`) with the rule's file there.
     "udevadm": """
+if [ "$1" = info ]; then
+  [ -e "$FAKE_STATE/sound_cards_marked" ] && echo "PULSE_IGNORE=1"
+  exit 0
+fi
 echo "udevadm $*" >> "$FAKE_STATE/calls.log"
+if [[ "$*" == "trigger --subsystem-match=sound"* ]] && [ -e "$FAKE_USB_SOUND_RULE" ]; then
+  touch "$FAKE_STATE/sound_cards_marked"
+fi
 """,
     # The microphone is on USB when the test says so.
     "lsusb": """
@@ -280,6 +294,10 @@ class Board:
         self.boot_config = self.etc / "boot" / "extlinux" / "extlinux.conf"
         self.mic_tool_dir = self.etc / "opt" / "xvf_host"
         self.udev = self.etc / "udev" / "rules.d" / "70-ledgerai-xvf3800.rules"
+        self.usb_sound_udev = self.etc / "udev" / "rules.d" / "71-ledgerai-usb-sound.rules"
+        # The kernel's list of sound cards: none until a test plugs them in.
+        self.asound = self.etc / "asound"
+        self.asound.mkdir()
         self.lib_dir = self.etc / "lib"
         self.library = self.lib_dir / self.library_name
         self.model = self.repo / "models" / setting("LLM_MODEL_FILE")
@@ -316,6 +334,8 @@ class Board:
             XVF_HOST_DIR="{self.mic_tool_dir}"
             XVF_HOST_FILES="{mic_tool_setting()}"
             MIC_UDEV_FILE="{self.udev}"
+            USB_SOUND_UDEV_FILE="{self.usb_sound_udev}"
+            ASOUND_DIR="{self.asound}"
             NATIVE_LIB_DIR="{self.lib_dir}"
             CTRANSLATE2_LIB_SHA256="{hashlib.sha256(self.tarball).hexdigest()}"
             MIN_FREE_GB=0
@@ -336,9 +356,22 @@ class Board:
             "FAKE_BIN": str(self.bin),
             "FAKE_SUDOERS": str(self.sudoers),
             "FAKE_POLKIT_FILE": str(self.polkit),
+            "FAKE_USB_SOUND_RULE": str(self.usb_sound_udev),
         }
         return subprocess.run(["bash", "-c", program, "install_board.sh", *args],
                               env=env, capture_output=True, text=True, timeout=120)
+
+    def plug_in_the_sound_cards(self) -> None:
+        """The Orin NX's four, as the kernel lists them: the loudspeaker and the microphone on USB, and the board's own two."""
+        (self.asound / "cards").write_text(
+            " 0 [UACDemoV10     ]: USB-Audio - UACDemoV1.0\n"
+            "                      Jieli Technology UACDemoV1.0 at usb-3610000.usb-2.1, full speed\n"
+            " 1 [Array          ]: USB-Audio - reSpeaker XVF3800 4-Mic Array\n"
+            "                      Seeed Studio reSpeaker XVF3800 4-Mic Array at usb-3610000.usb-2.4, high speed\n"
+            " 2 [HDA            ]: tegra-hda - NVIDIA Jetson Orin NX HDA\n"
+            "                      NVIDIA Jetson Orin NX HDA at 0x3518000 irq 120\n"
+            " 3 [APE            ]: tegra-ape - NVIDIA Jetson Orin NX APE\n"
+            "                      NVIDIA-NVIDIAJetsonOrinNXEngineeringReferenceDeveloperKit-NotSpecified-Jetson\n")
 
     def account_session(self) -> str:
         """The session the display manager starts for the account; "" is the Ubuntu desktop."""
@@ -987,6 +1020,7 @@ def test_check_on_a_new_board_lists_what_is_missing_and_changes_nothing(board):
                  "MISSING  aura-clocks.service is not installed",
                  f"MISSING  {board.mic_tool_dir}/xvf_host (Seeed's tuning tool)",
                  f"MISSING  {board.udev} (the tuning runs without root)",
+                 f"MISSING  {board.usb_sound_udev} (PulseAudio leaves the USB sound cards alone)",
                  "MISSING  systemctl poweroff without a password",
                  "MISSING  changing network settings (the Wi-Fi page)"):
         assert line in result.stdout
@@ -1378,6 +1412,67 @@ def test_tuning_tool_comes_from_one_fixed_commit_with_checksums():
     assert not re.search(r"/(master|main|HEAD)/", setting("XVF_HOST_URL"))
     for pair in setting("XVF_HOST_FILES").split():
         assert re.fullmatch(r"[0-9a-f]{64}", pair.split(":")[1]), pair
+
+
+def test_udev_rule_keeps_pulseaudio_off_the_usb_sound_cards(board):
+    """PulseAudio opens every sound card when it starts and keeps it for five seconds: on the Orin NX
+    the app could not open its loudspeaker for the first seconds of every start (14 December)."""
+    assert board.run("--stage", "system").returncode == 0
+    rules = [line for line in board.usb_sound_udev.read_text().splitlines() if not line.startswith("#")]
+    assert rules == ['SUBSYSTEM=="sound", KERNEL=="card*", SUBSYSTEMS=="usb", ENV{PULSE_IGNORE}="1", ENV{ACP_IGNORE}="1"']
+    calls = board.calls()
+    # Applied to the cards that are plugged in, once the rule is where udev reads it.
+    wrote = next(number for number, call in enumerate(calls)
+                 if call.startswith("install -D -m 644 -o root -g root") and call.endswith(str(board.usb_sound_udev)))
+    applied = calls.index("udevadm trigger --subsystem-match=sound --action=change")
+    assert wrote < applied and "udevadm control --reload-rules" in calls[wrote:applied]
+    # The rule names no card: the app's loudspeaker is whichever USB card is not the microphone.
+    config = (REPO / "aura" / "core" / "config.py").read_text()
+    assert 'driver == "USB-Audio" and name != MIC_CARD' in config
+    assert "UACDemoV10" not in board.usb_sound_udev.read_text() and "Array" not in board.usb_sound_udev.read_text()
+
+
+def test_check_says_whether_the_cards_that_are_plugged_in_are_marked(board):
+    board.plug_in_the_sound_cards()
+    result = board.run("--check")
+    assert f"MISSING  {board.usb_sound_udev} (PulseAudio leaves the USB sound cards alone); run --stage system" in result.stdout
+    for card in ("UACDemoV10", "Array"):
+        assert f"warn     the sound card {card} is not marked as not PulseAudio's; run --stage system, or plug it in again" \
+            in result.stdout
+    assert "HDA" not in result.stdout and "APE" not in result.stdout, "the board's own cards stay PulseAudio's"
+    assert board.changes() == [], "asking udev about a card changes nothing"
+
+    assert board.run().returncode == 0
+    result = board.run("--check")
+    assert result.returncode == 0
+    assert f"ok       {board.usb_sound_udev} (PulseAudio leaves the USB sound cards alone)" in result.stdout
+    for card in ("UACDemoV10", "Array"):
+        assert f"ok       the sound card {card} is marked as not PulseAudio's" in result.stdout
+    assert "is not marked" not in result.stdout
+
+    # PulseAudio took the two before the rule was there (the Orin NX on 14 December), and keeps them
+    # until it is next started: said, and nothing is missing.
+    (board.state / "pulseaudio_cards").write_text(
+        "0\talsa_card.platform-3510000.hda\tmodule-alsa-card.c\n"
+        "1\talsa_card.usb-Jieli_Technology_UACDemoV1.0_4150344C3631350A-00\tmodule-alsa-card.c\n")
+    result = board.run("--check")
+    assert result.returncode == 0
+    assert "warn     PulseAudio still has a USB sound card, taken before the rule was there" in result.stdout
+    (board.state / "pulseaudio_cards").write_text("0\talsa_card.platform-3510000.hda\tmodule-alsa-card.c\n")
+    assert "PulseAudio still has" not in board.run("--check").stdout
+
+    # The rule is edited by hand: it no longer keeps PulseAudio off anything.
+    board.usb_sound_udev.write_text(board.usb_sound_udev.read_text().replace("PULSE_IGNORE", "PULSE_IGNORED"))
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert f"MISSING  {board.usb_sound_udev} (PulseAudio leaves the USB sound cards alone); run --stage system" in result.stdout
+    assert board.run("--stage", "system").returncode == 0 and board.run("--check").returncode == 0
+
+
+def test_a_board_with_no_sound_card_plugged_in_is_checked_without_a_word_about_cards(board):
+    assert board.run().returncode == 0
+    result = board.run("--check")
+    assert result.returncode == 0 and "the sound card" not in result.stdout
 
 
 def test_udev_rule_gives_the_microphone_to_the_accounts_group(board):
