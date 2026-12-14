@@ -474,9 +474,6 @@ class Face:
             if self.setup and not self.coded:
                 return                  # the setup's passcode is not gone back from: there is no control for it
             self._leave_it()
-            # What the rows say may be old by now: asked for the voice with no passcode, the lock has
-            # taken a passcode on the way, and says how things stand only when all of it is done.
-            self._asks.append(("security.look", {}))
         elif self.page == "files" and self.way:
             self.way = ""
         elif self.page == "wifi" and (self.choosing or self.about):

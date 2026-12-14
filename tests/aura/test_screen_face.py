@@ -1924,11 +1924,10 @@ def test_a_tap_changes_nothing_by_itself_and_the_app_is_asked(told):
     assert told.face.asks() == [("security.lock", {"on": True}), ("security.unlocks", {"by": "voice"})]
 
 
-def test_without_a_passcode_the_lock_takes_one_on_the_way_to_the_voice_and_the_rows_are_asked_for_anew(told):
+def test_without_a_passcode_the_lock_takes_one_on_the_way_to_the_voice(told):
     """The user, 14 December: "passcode must be set as part of setup wizard". The lock holds it (aura/boot/lock.py):
-    asked for the voice on a device with no passcode it asks for a passcode first, with a line of its own, and
-    goes on to the voice by itself. It says how things stand only when all of it is done, so a page that is
-    gone back from on the way asks."""
+    asked for the voice on a device with no passcode it asks for a passcode first, with a line of its own, says
+    that she has one, and goes on to the voice by itself. The page says what was tapped and shows what it is told."""
     on_the_security_page(told, lock=False, passcode=False, voice=False)
     told.face.record_voice()
     assert told.face.asks() == [("security.voice", {})], "the page says what was tapped; what comes first is the lock's"
@@ -1937,12 +1936,13 @@ def test_without_a_passcode_the_lock_takes_one_on_the_way_to_the_voice_and_the_r
     told.face.enter_code(CODE)
     told.on("security.asked", step="again", by="passcode", text="", refused=False)
     told.face.enter_code(CODE)
+    told.on("security.state", lock=False, unlocks="voice", passcode=True, voice=False)
     told.on("security.asked", step="voice", by="voice", text="Tell me about your day", refused=False)
+    assert (told.face.shows()["coded"], told.face.shows()["securing"]) == (True, "voice"), "the step is not lost to what the lock says"
     told.face.asks()
     told.face.back()
-    assert told.face.asks() == [("security.cancel", {}), ("security.look", {})], "she has a passcode by now, and the rows say she has none"
+    assert told.face.asks() == [("security.cancel", {})]
     told.on("security.asked", step="", by="voice", text="", refused=False)
-    told.on("security.state", lock=False, unlocks="voice", passcode=True, voice=False)
     assert (told.face.shows()["coded"], told.face.shows()["voiced"], told.face.shows()["securing"]) == (True, False, "")
 
 
@@ -2030,7 +2030,7 @@ def test_going_back_from_what_the_app_asks_for_returns_to_the_rows_and_tells_the
     on_the_security_page(told).on("security.asked", step="prove", by="passcode", text="Enter the passcode")
     told.face.back()
     assert security(told) == {"page": "security", "securing": "", "proves": "passcode", "prompt": "", "denied": False}
-    assert told.face.asks() == [("security.cancel", {}), ("security.look", {})], "and asks how things stand now"
+    assert told.face.asks() == [("security.cancel", {})]
     told.face.back()
     assert told.page == "settings" and ("security.cancel", {}) not in told.face.asks(), "nothing was being asked"
 
@@ -2380,7 +2380,7 @@ def test_in_the_setup_the_voice_is_learned_after_the_passcode(new):
     assert new.face.asks() == [("security.voice", {})]
     new.on("security.asked", step="voice", by="voice", text="Say a sentence")
     new.face.back()
-    assert (new.face.shows()["securing"], new.face.asks()) == ("", [("security.cancel", {}), ("security.look", {})]), "which can be left, as in the settings"
+    assert (new.face.shows()["securing"], new.face.asks()) == ("", [("security.cancel", {})]), "which can be left, as in the settings"
 
 
 def test_the_setup_waits_for_the_user(new):
@@ -2404,7 +2404,7 @@ def test_the_lock_can_be_changed_in_the_setup_as_in_the_settings(new):
     new.on("security.asked", step="prove", by="passcode")
     new.face.back()
     assert (new.page, new.face.shows()["securing"], new.face.shows()["setup"]) == ("security", "", True)
-    assert new.face.asks() == [("security.cancel", {}), ("security.look", {})]
+    assert new.face.asks() == [("security.cancel", {})]
 
 
 @pytest.mark.parametrize("by", ["sleep", "a shutdown"])

@@ -2169,7 +2169,7 @@ def test_when_the_app_has_changed_it_the_rows_are_back_and_say_so(security):
 def test_back_from_what_the_app_asks_for_returns_to_the_rows_and_tells_the_app(security):
     new, left, again = security["a new passcode"], security["left half typed"], security["asked for it again"]
     assert (new["securing"], new["prompt"], new["heard"]) == ("new", "Six digits", [["security.passcode"]])
-    assert (left["page"], left["securing"], left["heard"]) == ("security", "", [["security.cancel"], ["security.look"]])
+    assert (left["page"], left["securing"], left["heard"]) == ("security", "", [["security.cancel"]])
     assert left["glass"] == ["back", "lock", "passcode", "unlocks", "voice"]
     assert again["dots"] == 0, "the two digits are not there when it is asked for again"
 
@@ -2273,7 +2273,7 @@ def test_in_the_setup_what_the_app_asks_for_can_be_gone_back_from(new_device):
     asked, back = new_device["the voice asked for"], new_device["back on the rows"]
     assert (asked["securing"], asked["glass"], asked["heard"]) == ("voice", ["back"], [["security.voice"]])
     assert (back["page"], back["securing"], back["setup"]) == ("security", "", True)
-    assert back["heard"] == [["security.cancel"], ["security.look"]] and "next" in back["glass"]
+    assert back["heard"] == [["security.cancel"]] and "next" in back["glass"]
 
 
 def test_when_the_setup_is_gone_through_the_face_is_there_and_it_is_kept_that_it_was(new_device):
