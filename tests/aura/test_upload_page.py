@@ -1171,6 +1171,15 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
         while not listed and time.monotonic() < give_up:
             time.sleep(0.01)
         assert (listed[0]["link"], listed[0]["name"]) == (f"https://192.168.1.20:{port}", "aura-k7m2.local")
+        # The name the screen gives the device: not while she is locked, and again once she is opened.
+        settings, announcer = made[0].settings, Name.started[0]
+        bus.emit("lock.state", locked=True)
+        bus.emit("puck.named", name="somebody-elses")
+        assert announcer.called == "" and not hasattr(settings, "puck_name")
+        assert "[upload] She is locked: the device's name stays as it is" in capsys.readouterr().out
+        bus.emit("lock.state", locked=False)
+        bus.emit("puck.named", name="kitchen")
+        assert (announcer.called, settings.puck_name) == ("kitchen", "kitchen")
     finally:
         bus.clear()
         made[0].shutdown()
@@ -1256,7 +1265,8 @@ def test_the_screen_is_told_the_address_to_open_and_the_documents_and_not_the_pa
     screen.bus.emit("files.look")
     assert answered(screen) == {"link": "https://192.168.1.20:8080", "name": "",
                                 "documents": [{"name": "notes.txt"}],       # as the upload page lists them
-                                "qr": [], "code": "", "let_in": "", "paired": 0}, "nothing to be let in with: the page is not open"
+                                "qr": [], "code": "", "let_in": "", "paired": 0, "locked": False}, \
+        "nothing to be let in with: the page is not open"
 
 
 def test_on_no_network_the_screen_is_given_no_address(screen, monkeypatch):
@@ -1264,7 +1274,7 @@ def test_on_no_network_the_screen_is_given_no_address(screen, monkeypatch):
     screen.announced[0] = "aura-k7m2.local"     # as it may still be said for a moment after the network went
     screen.bus.emit("files.look")
     assert answered(screen) == {"link": "", "name": "", "documents": [],
-                                "qr": [], "code": "", "let_in": "", "paired": 0}
+                                "qr": [], "code": "", "let_in": "", "paired": 0, "locked": False}
 
 
 def test_the_screen_is_told_the_devices_name_while_it_is_announced_and_the_qr_code_keeps_the_numbers(screen, monkeypatch):
@@ -1325,6 +1335,157 @@ def test_what_lets_one_in_is_not_in_the_log_when_the_screen_is_told(screen, monk
 def test_the_app_starts_the_page_with_the_screen_told(upload):
     source = (REPO / "aura" / "device" / "upload.py").read_text()
     assert "    tell_the_screen(listing, pairing, INPUT_DIR, PORT, announcer.announced)\n" in source.split("def start(")[1]
+
+
+# --- while she is locked: what the screen is told, and what it can ask for -------------
+
+LOCKED = {"locked": True, "asked": False, "by": "voice", "passcode": True, "voice": True, "text": "", "refused": False}
+OPENED = {**LOCKED, "locked": False}
+
+
+def test_locked_the_screen_is_told_at_once_that_there_is_nothing_to_be_let_in_with_and_no_documents(screen, data, monkeypatch):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
+    (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    screen.bus.emit("files.opened")
+    assert answered(screen)["code"] and screen.said[0]["qr"] and screen.said[0]["documents"]
+    screen.bus.emit("lock.state", **LOCKED)             # nobody asked: the page that is up loses its code now
+    assert answered(screen, times=2) == {"link": "https://192.168.1.20:8080", "name": "", "documents": [],
+                                         "qr": [], "code": "", "let_in": "", "paired": 0, "locked": True}
+    assert screen.pairing.shown()["key"] == "" and screen.pairing.shown()["code"] == ""
+
+
+def test_locked_the_files_page_can_be_opened_and_there_is_still_nothing_to_be_let_in_with(screen, monkeypatch):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
+    screen.bus.emit("lock.state", **LOCKED)
+    answered(screen)
+    screen.bus.emit("files.opened")
+    told = answered(screen, times=2)
+    assert (told["qr"], told["code"], told["locked"]) == ([], "", True)
+    assert screen.pairing.shown() == {"key": "", "code": "", "let_in": "", "paired": 0}
+
+
+def test_opened_the_screen_is_told_the_documents_again_and_the_page_opened_anew_has_a_code(screen, data, monkeypatch):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
+    (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    screen.bus.emit("files.opened")
+    answered(screen)
+    screen.bus.emit("lock.state", **LOCKED)
+    answered(screen, times=2)
+    screen.bus.emit("lock.state", **OPENED)
+    told = answered(screen, times=3)
+    assert told["documents"] == [{"name": "notes.txt"}] and told["locked"] is False
+    assert (told["qr"], told["code"]) == ([], ""), "what the page showed before she was locked is not good again"
+    screen.bus.emit("files.opened")
+    told = answered(screen, times=4)
+    assert told["qr"] and len(told["code"]) == 6 and screen.pairing.take_code(told["code"])[0]
+
+
+def test_what_the_lock_says_while_it_is_typed_at_is_not_a_new_answer_each_time(screen, monkeypatch, capsys):
+    """The lock says how it stands with every digit typed and every sentence said."""
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
+    screen.bus.emit("lock.state", **LOCKED)
+    answered(screen)
+    for typed in ("That is not the passcode.", "", "I did not know that voice."):
+        screen.bus.emit("lock.state", **{**LOCKED, "asked": True, "text": typed, "refused": bool(typed)})
+    time.sleep(0.3)
+    assert len(screen.said) == 1
+    screen.bus.emit("lock.state", **OPENED)
+    screen.bus.emit("lock.state", **OPENED)
+    answered(screen, times=2)
+    time.sleep(0.3)
+    assert len(screen.said) == 2
+    log = capsys.readouterr().out
+    assert log.count("[upload] She is locked: no phone or computer is let in until she is opened\n") == 1
+    assert log.count("[upload] She is open: a phone or computer can be let in at the screen again\n") == 1
+
+
+def test_locked_nothing_is_removed_and_nobody_forgotten_at_the_screen_and_opened_both_are(screen, data, monkeypatch, capsys):
+    monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
+    (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    screen.pairing.open()
+    token = screen.pairing.take_key(screen.pairing.shown()["key"])
+    screen.bus.emit("lock.state", **LOCKED)
+    answered(screen)
+    screen.bus.emit("files.remove", name="notes.txt")
+    screen.bus.emit("files.forget")
+    time.sleep(0.3)
+    assert files_under(data / "input") == ["notes.txt"] and screen.pairing.knows(token)
+    assert len(screen.said) == 1, "and the screen is told nothing new"
+    log = capsys.readouterr().out
+    assert "[upload] She is locked: no document is removed at the screen\n" in log
+    assert "[upload] She is locked: no phone or computer is forgotten at the screen\n" in log
+
+    screen.bus.emit("lock.state", **OPENED)
+    answered(screen, times=2)
+    screen.bus.emit("files.remove", name="notes.txt")
+    assert answered(screen, times=3)["documents"] == [] and files_under(data / "input") == []
+    screen.bus.emit("files.forget")
+    assert answered(screen, times=4)["paired"] == 0 and not screen.pairing.knows(token)
+
+
+# --- while she is locked: what a browser is given ---------------------------------------
+
+def test_locked_no_browser_is_let_in_by_the_code_or_the_qr_code_and_each_is_told_why(server, capsys):
+    server.pairing.open()
+    shown = server.pairing.shown()
+    server.pairing.she_is_locked(True)
+
+    status, headers, body = request(server, "GET", "/pair", password=None)
+    assert status == 200 and b"Aura is locked." in body and b'name="code"' in body
+
+    status, headers, body = request(server, "POST", "/pair", body=f"code={shown['code']}&room=1".encode(), password=None)
+    assert status == 403 and "Set-Cookie" not in headers and b"Aura is locked." in body
+    status, headers, body = request(server, "POST", "/pair", body=b"code=000000&room=1", password=None)
+    assert status == 403 and "Set-Cookie" not in headers and b"Aura is locked." in body
+
+    status, headers, body = request(server, "GET", "/p/" + shown["key"], password=None)
+    assert status == 403 and "Set-Cookie" not in headers and b"Aura is locked." in body and b"Choose files" not in body
+
+    status, headers, _body = request(server, "GET", "/", password=None)
+    assert status == 303 and headers["Location"] == "/pair" and "Set-Cookie" not in headers
+    assert server.pairing.shown()["paired"] == 0
+    log = capsys.readouterr().out
+    assert "was let in" not in log and "wrong code" not in log, "a code typed while she is locked is not a wrong one"
+
+
+def test_locked_a_browser_that_was_let_in_before_goes_on_sending_listing_and_removing(server, data):
+    """It was let in by somebody at the open device, and she is locked every time she has slept."""
+    token = let_in_by_key(server)
+    server.pairing.she_is_locked(True)
+    status, headers, body = with_cookie(server, "GET", "/", token, origin=None)
+    assert status == 200 and b"Choose files" in body and cookie_of(headers) == token
+    assert with_cookie(server, "POST", "/upload?name=notes.txt", token, body=b"hello")[0] == 200
+    assert (data / "input" / "notes.txt").read_bytes() == b"hello"
+    assert json.loads(with_cookie(server, "GET", "/documents", token, origin=None)[2])["documents"][0]["name"] == "notes.txt"
+    assert with_cookie(server, "POST", "/remove?name=notes.txt", token)[0] == 200
+    assert files_under(data / "input") == []
+    assert request(server, "GET", "/documents")[0] == 200, "and so does a script with the device's password"
+
+
+def test_opened_a_browser_is_let_in_again_once_the_files_page_is_opened_anew(server):
+    server.pairing.open()
+    before = server.pairing.shown()
+    server.pairing.she_is_locked(True)
+    server.pairing.she_is_locked(False)
+    status, _headers, body = request(server, "GET", "/pair", password=None)
+    assert status == 200 and b"Aura is locked." not in body
+    status, headers, body = request(server, "POST", "/pair", body=f"code={before['code']}&room=1".encode(), password=None)
+    assert status == 403 and b"There is no code just now" in body
+    assert request(server, "GET", "/p/" + before["key"], password=None)[0] == 403
+    server.pairing.open()
+    code = server.pairing.shown()["code"]
+    status, headers, body = request(server, "POST", "/pair", body=f"code={code}&room=1".encode(), password=None)
+    assert status == 200 and cookie_of(headers)
+
+
+def test_the_app_tells_the_page_when_she_is_locked(upload):
+    """`lock.state` is the lock's (aura/boot/lock.py), which is made before the boot; the page is started
+    at boot.complete, before the lock is, so it hears the first one."""
+    source = (REPO / "aura" / "device" / "upload.py").read_text()
+    assert '    bus.on("lock.state", lock)\n' in source.split("def tell_the_screen(")[1].split("def start(")[0]
+    assert 'bus.emit("lock.state", **said)' in (REPO / "aura" / "boot" / "lock.py").read_text()
+    app = (REPO / "aura" / "aura.py").read_text()
+    assert app.index("_start_upload(") < app.index("lock.start(speaker)")
 
 
 # --- being let in at the screen ------------------------------------------------------

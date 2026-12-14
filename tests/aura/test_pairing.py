@@ -173,6 +173,55 @@ def test_a_key_that_crossed_the_network_in_the_clear_is_dead_and_the_code_is_not
     assert pairing.take_code(shown["code"])[0]
 
 
+# --- while she is locked ------------------------------------------------------------
+
+def test_while_she_is_locked_opening_the_page_makes_nothing_to_be_let_in_with(pairing):
+    pairing.she_is_locked(True)
+    pairing.open()
+    assert pairing.locked and pairing.shown() == {"key": "", "code": "", "let_in": "", "paired": 0}
+    for given in ("", "000000", "418205"):
+        assert pairing.take_code(given) == ("", "locked"), "and no code is counted as a wrong one"
+    assert pairing.take_key("") == "" and pairing.take_key("A" * 22) == ""
+
+
+def test_a_key_and_a_code_that_are_there_die_when_she_is_locked(pairing):
+    """The page open, a phone held up to it, and she goes to sleep."""
+    pairing.open()
+    shown = pairing.shown()
+    pairing.she_is_locked(True)
+    assert pairing.take_key(shown["key"]) == ""
+    assert pairing.take_code(shown["code"]) == ("", "locked")
+    assert pairing.shown()["paired"] == 0
+
+
+def test_opened_she_has_nothing_to_be_let_in_with_until_the_page_is_opened_anew(pairing):
+    pairing.open()
+    shown = pairing.shown()
+    pairing.she_is_locked(True)
+    pairing.she_is_locked(False)
+    assert not pairing.locked
+    assert pairing.take_key(shown["key"]) == "" and pairing.take_code(shown["code"]) == ("", "closed"), \
+        "what was shown before she was locked is not good again"
+    pairing.open()
+    token, why = pairing.take_code(pairing.shown()["code"])
+    assert token and why == "" and pairing.knows(token)
+
+
+def test_what_was_let_in_before_is_still_let_in_while_she_is_locked(pairing):
+    token = let_in(pairing)
+    pairing.she_is_locked(True)
+    assert pairing.knows(token) and pairing.shown()["paired"] == 1
+
+
+def test_the_pause_after_wrong_codes_does_not_say_she_is_open(pairing):
+    pairing.open()
+    for _ in range(5):
+        pairing.take_code(wrong_code(pairing))
+    assert pairing.take_code("000000") == ("", "wait")
+    pairing.she_is_locked(True)
+    assert pairing.take_code("000000") == ("", "locked")
+
+
 # --- the tokens ---------------------------------------------------------------------
 
 def let_in(pairing) -> str:

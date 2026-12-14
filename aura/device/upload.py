@@ -48,6 +48,17 @@ To read it from the Mac:
 To choose your own, write it to that file and restart the app. A browser
 asks for it at /login.
 
+**While she is locked (boot/lock.py, "lock.state") no phone or computer is
+let in**: there is no QR code and no digits though the files page be opened,
+the code and the QR code's address are refused with a sentence that says
+why, and the screen is told there is nothing to be let in with and no
+documents. Somebody who cannot open her can so not have a phone of theirs
+let in. A browser that was let in before goes on working: it was let in by
+somebody at the open device, and she is locked every time she has slept.
+What the screen's pages ask for is not done either while she is locked (a
+document removed, every phone forgotten, another name): her own page is
+over them then, and this is for a page that is reached all the same.
+
     /           the page; a browser that has not been let in is sent to /pair
     /pair       asks for the six digits; needs nothing
     /p/KEY      what the QR code says: lets the first browser in, once
@@ -830,6 +841,7 @@ NOT_LET_IN = {
     "wait": "Too many wrong codes. Aura's screen shows a new one; try it in half a minute.",
     "closed": "There is no code just now. Open Files on Aura's screen.",
     "key": "That QR code has been used, or is more than five minutes old. Open Files on Aura's screen again.",
+    "locked": "Aura is locked. Open her at the device, then open Files on her screen.",
 }
 
 # What a browser is given with its cookie. It goes on to the page by itself,
@@ -1089,7 +1101,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._kit_file(*KIT_FILES[path])
             return
         if path == "/pair":
-            self._page(200, pair_html())
+            self._page(200, pair_html("locked" if self.server.pairing.locked else ""))
             return
         if path.startswith(KEY_PATH):
             token = self.server.pairing.take_key(path[len(KEY_PATH):])
@@ -1097,7 +1109,7 @@ class _Handler(BaseHTTPRequestHandler):
                 print(f"[upload] {self.client_address[0]} was let in by the QR code on the screen")
                 self._let_in(token)
             else:
-                self._page(403, pair_html("key"))
+                self._page(403, pair_html("locked" if self.server.pairing.locked else "key"))
             return
         if path == "/" and "Authorization" not in self.headers and not self._let_in_before():
             self._send_to("/pair")              # a browser that has not been let in: not the password box
@@ -1352,6 +1364,15 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, input_dir: Pa
                     "computer" or ""
         paired      how many phones and computers are let in, in all
         documents   the documents there are, as `listing` gives them
+        locked      she is locked: there is nothing to be let in with, and
+                    the documents are not told
+
+    **While she is locked** ("lock.state" with `locked`, from boot/lock.py)
+    nobody is let in: the page may be opened and there is still no key and
+    no code, `qr` is [], `code` "" and `documents` []. Nothing is forgotten
+    and nothing removed for the screen either. The answer that says so is
+    given at the moment she is locked, asked for or not, and another when
+    she is opened: to be let in then, the page is opened anew.
 
     The device's password is not among them: it is for a script, and is on
     no screen.
@@ -1377,10 +1398,12 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, input_dir: Pa
             anew.clear()
             address = own_address()
             link = f"https://{address}:{port}" if address else ""
-            shown = pairing.shown()
-            bus.emit("files.listed", link=link, name=name() if link else "", documents=listing(),
-                     qr=qr_for(link + KEY_PATH + shown["key"]) if link and shown["key"] else [],
-                     code=shown["code"], let_in=shown["let_in"], paired=shown["paired"])
+            shown, locked = pairing.shown(), pairing.locked
+            bus.emit("files.listed", link=link, name=name() if link else "",
+                     documents=[] if locked else listing(),
+                     qr=qr_for(link + KEY_PATH + shown["key"]) if link and shown["key"] and not locked else [],
+                     code="" if locked else shown["code"], let_in=shown["let_in"], paired=shown["paired"],
+                     locked=locked)
         except Exception as error:
             print(f"[upload] The screen could not be told the documents: {error}")
         finally:
@@ -1404,10 +1427,17 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, input_dir: Pa
         pairing.close()
 
     def forget(**_said) -> None:
+        if pairing.locked:
+            print("[upload] She is locked: no phone or computer is forgotten at the screen")
+            return
         print(f"[upload] Every phone and computer was forgotten at the screen ({pairing.forget_all()})")
         asked_anew()
 
     def remove(name: object = "", **_said) -> None:
+        if pairing.locked:
+            print("[upload] She is locked: no document is removed at the screen")
+            return
+
         # On a thread of its own: the screen says it between two frames, and a disk can be slow.
         def removed() -> None:
             problem = remove_document(input_dir, name)
@@ -1420,11 +1450,21 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, input_dir: Pa
 
         threading.Thread(target=removed, daemon=True, name="files-remove").start()
 
+    def lock(locked: bool = False, **_said) -> None:
+        # The lock says how it stands with every digit typed; only locked and opened matter here.
+        if bool(locked) == pairing.locked:
+            return
+        pairing.she_is_locked(locked)
+        print("[upload] She is locked: no phone or computer is let in until she is opened" if locked
+              else "[upload] She is open: a phone or computer can be let in at the screen again")
+        asked_anew()
+
     bus.on("files.look", asked)
     bus.on("files.opened", opened)
     bus.on("files.closed", closed)
     bus.on("files.forget", forget)
     bus.on("files.remove", remove)
+    bus.on("lock.state", lock)
 
 
 def start(listing: Callable[[], list], settings) -> None:
@@ -1448,6 +1488,9 @@ def start(listing: Callable[[], list], settings) -> None:
     announcer.start()
 
     def named(name: str = "", **_said) -> None:
+        if pairing.locked:
+            print("[upload] She is locked: the device's name stays as it is")
+            return
         settings.puck_name = name or None
         announcer.use(name or "")
 

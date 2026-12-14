@@ -16,6 +16,13 @@ Both are made when the page opens and die when it closes, and five minutes
 after it opened whatever happens. So nothing gets in unless somebody at the
 device has that page open.
 
+**While she is locked nobody is let in** (boot/lock.py; `she_is_locked`):
+the key and the code die, none is made though the page is opened, and the
+code is refused as "locked". Whoever cannot open her can then not have a
+phone of theirs let in, to list her documents, remove them or send others.
+Opened, the page has to be opened anew for a key and a code. What was let
+in before goes on working, locked or not.
+
 What is let in is given a token, which its browser keeps as a cookie. The
 device keeps the token's SHA-256 and when it was last used, in
 data/upload_sessions.json, readable by the app's account only: whoever reads
@@ -69,13 +76,16 @@ class Pairing:
         self._wrong = 0
         self._paused_until = 0.0
         self._let_in = ""                               # BY_KEY or BY_CODE, since the page was opened
+        self._locked = False                            # she is locked: there is no key and no code, and none is made
         self._used: dict[str, float] = self._read()     # each token's hash, and when it was last used
 
     # --- the key and the code ------------------------------------------------
 
     def open(self) -> None:
-        """The files page was opened: a new key and a new code."""
+        """The files page was opened: a new key and a new code. None while she is locked."""
         with self._lock:
+            if self._locked:
+                return
             self._key = secrets.token_urlsafe(KEY_BYTES)
             self._code = _new_code()
             self._ends_at = self._timer() + LASTS_S
@@ -86,6 +96,19 @@ class Pairing:
         """The files page was closed: the key and the code are dead."""
         with self._lock:
             self._key = self._code = self._let_in = ""
+
+    def she_is_locked(self, locked: bool) -> None:
+        """She is locked, or no longer. Locked, the key and the code are
+        dead and none is made. Opened, there is none until the page is
+        opened anew."""
+        with self._lock:
+            self._locked = bool(locked)
+            if self._locked:
+                self._key = self._code = self._let_in = ""
+
+    @property
+    def locked(self) -> bool:
+        return self._locked
 
     def shown(self) -> dict:
         """What the screen shows: the `key` and the `code` (each "" when
@@ -107,18 +130,21 @@ class Pairing:
         """A token for whoever gives the key, once; "" for anything else."""
         with self._lock:
             self._expire()
-            if not self._key or not _same(given, self._key):
+            if not self._key or not _same(given, self._key):       # locked, there is no key
                 return ""
             self._key, self._let_in = "", BY_KEY
             return self._new_token()
 
     def take_code(self, given: str, confirmed: bool = True) -> tuple[str, str]:
         """A token for whoever gives the code, once: (the token, ""). For
-        anything else ("", why): "closed" when there is no code to give,
-        "wait" during the pause after too many wrong ones, "room" when the
-        code is right and the room has not been confirmed, "wrong"."""
+        anything else ("", why): "locked" while she is locked, "closed" when
+        there is no code to give, "wait" during the pause after too many
+        wrong ones, "room" when the code is right and the room has not been
+        confirmed, "wrong"."""
         with self._lock:
             self._expire()
+            if self._locked:
+                return "", "locked"
             if self._timer() < self._paused_until:
                 return "", "wait"
             if not self._code:

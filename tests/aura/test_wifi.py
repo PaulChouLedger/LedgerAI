@@ -482,6 +482,47 @@ def test_a_wifi_that_will_not_be_switched_is_said_to_be_as_it_is_and_the_log_say
 
 # --- In the app -----------------------------------------------------------------------
 
+# --- While she is locked ----------------------------------------------------------------
+
+LOCKED = {"locked": True, "asked": False, "by": "voice", "passcode": True, "voice": True, "text": "", "refused": False}
+REFUSED = {"why": "Aura is locked."}
+
+
+def test_locked_no_network_is_joined_or_forgotten_and_the_wifi_is_not_switched(app):
+    """Whoever cannot open her could otherwise put her on a network of their own, or take her off hers."""
+    app.nmcli(heard=ONCE_JOINED, once_forgotten=HEARD).starts()
+    app.bus.emit("lock.state", **LOCKED)
+    app.joins("AlderGuest").joins("Number 9", "plum-tree-42").forgets("Alder Home").switches(False)
+    assert app.was_said(("wifi.refused", {"name": "AlderGuest", **REFUSED}),
+                        ("wifi.refused", {"name": "Number 9", **REFUSED}),
+                        ("wifi.refused", {"name": "Alder Home", **REFUSED}))
+    assert app.nmcli_was_asked() == [], "NetworkManager is asked nothing"
+    log = app.log()
+    assert log.count("[wifi] She is locked: the Wi-Fi is not put on another network\n") == 2
+    assert "[wifi] She is locked: the Wi-Fi is not taken off its network\n" in log
+    assert "[wifi] She is locked: the Wi-Fi is not switched\n" in log
+    assert "plum-tree-42" not in log
+
+
+def test_locked_it_still_says_which_networks_there_are(app):
+    app.starts()
+    app.bus.emit("lock.state", **LOCKED)
+    assert app.looks().was_said(networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
+
+
+def test_opened_a_network_is_joined_again(app):
+    app.nmcli(once_joined=ONCE_JOINED).starts()
+    app.bus.emit("lock.state", **LOCKED)
+    app.joins("Alder Home", "plum-tree-42")
+    assert app.was_said(("wifi.refused", {"name": "Alder Home", **REFUSED}))
+    app.bus.emit("lock.state", **{**LOCKED, "locked": False})
+    app.joins("Alder Home", "plum-tree-42")
+    assert app.was_said(("wifi.refused", {"name": "Alder Home", **REFUSED}),
+                        ("wifi.joined", {"name": "Alder Home"}), (JOINED[0], {**JOINED[1], "more": True}), JOINED)
+    app.switches(False)
+    assert until(lambda: "radio wifi off" in app.nmcli_was_asked()), "and it is switched"
+
+
 def test_the_app_has_the_wifi_and_the_board_lets_it_ask_networkmanager():
     aura = (REPO / "aura" / "aura.py").read_text()
     assert "from device.wifi import Wifi" in aura and "\n    Wifi()\n" in aura

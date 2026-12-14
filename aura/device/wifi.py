@@ -10,6 +10,7 @@ screen's Wi-Fi page is what asks, over the bus.
              "wifi.join"      name=str, password=str   join this one ("" for a network without a password)
              "wifi.forget"    name=str                 forget the one the device is on, and leave it
              "wifi.switch"    on=bool                  switch the Wi-Fi on or off
+             "lock.state"     locked=bool              she is locked (boot/lock.py), or no longer
     emits:   "wifi.networks"  networks=[{"name": str, "signal": 0..100, "locked": bool, "joined": bool}, ...],
                               address=str, on=bool, cable=bool, more=bool
                                                        the networks, the one the device is on first and then
@@ -25,6 +26,13 @@ if it knows of any network (`more`), and then what it hears when it has
 listened anew, which takes a few seconds; if that fails, what it knew
 stands. With the Wi-Fi switched off there are no networks. After joining,
 forgetting or switching, or failing to, it looks again.
+
+**While she is locked nothing is joined, forgotten or switched**: whoever
+cannot open her could otherwise put her on a network of their own, or take
+her off hers. Her own page is over the Wi-Fi page then; this is for a page
+that is reached all the same. A join or a forget is refused in words
+("wifi.refused"), and looking goes on, which changes nothing. Opening her
+takes no network.
 
 **With the Wi-Fi switched off the device is reached by nothing but its
 screen** (unless it has a cable): no upload page, no SSH. NetworkManager
@@ -77,6 +85,8 @@ LIST_S = 20             # how long nmcli may take over the list, listening anew 
 JOIN_S = 30             # how long NetworkManager is given to join a network
 # What nmcli says when a password was wrong, or cannot be one.
 WRONG_PASSWORD = ("Secrets were required", "802-11-wireless-security.psk")
+# Why a network is not joined or forgotten while she is locked, in words for the user.
+LOCKED = "Aura is locked."
 
 
 def networks_in(listed: str) -> list[dict]:
@@ -134,10 +144,12 @@ class Wifi:
         self._nmcli = shutil.which("nmcli")
         self._to_do: queue.Queue = queue.Queue()
         self._look_waits = threading.Event()        # a look is waiting its turn: another need not be added
+        self._locked = False                        # she is locked: the Wi-Fi stays as it is
         bus.on("wifi.look", self._on_look)
         bus.on("wifi.join", self._on_join)
         bus.on("wifi.forget", self._on_forget)
-        bus.on("wifi.switch", lambda on=True, **_kw: self._to_do.put(lambda: self._switch(bool(on))))
+        bus.on("wifi.switch", self._on_switch)
+        bus.on("lock.state", self._on_lock)
         threading.Thread(target=self._work, daemon=True, name="wifi").start()
 
     def _on_look(self, **_kw) -> None:
@@ -145,13 +157,29 @@ class Wifi:
             self._look_waits.set()
             self._to_do.put(self._look)
 
-    def _on_join(self, name: str = "", password: str = "", **_kw) -> None:
+    def _on_lock(self, locked: bool = False, **_kw) -> None:
+        self._locked = bool(locked)
+
+    def _stays(self, asked: str, name: str = "") -> bool:
+        """Whether the Wi-Fi stays as it is because she is locked, said in the log and, of a network, to the screen."""
+        if not self._locked:
+            return False
+        print(f"[wifi] She is locked: the Wi-Fi is not {asked}")
         if name:
+            bus.emit("wifi.refused", name=name, why=LOCKED)
+        return True
+
+    def _on_join(self, name: str = "", password: str = "", **_kw) -> None:
+        if name and not self._stays("put on another network", name):
             self._to_do.put(lambda: self._join(name, password))
 
     def _on_forget(self, name: str = "", **_kw) -> None:
-        if name:
+        if name and not self._stays("taken off its network", name):
             self._to_do.put(lambda: self._forget(name))
+
+    def _on_switch(self, on: bool = True, **_kw) -> None:
+        if not self._stays("switched"):
+            self._to_do.put(lambda: self._switch(bool(on)))
 
     def _work(self) -> None:
         while True:
