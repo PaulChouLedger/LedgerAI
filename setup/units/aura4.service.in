@@ -24,7 +24,10 @@ Wants=display-manager.service xvf3800-tuning.service
 Type=simple
 User=@AURA_USER@
 Group=@AURA_GROUP@
-WorkingDirectory=@AURA_REPO_DIR@
+# The folder may be missing for one start: when the power went while a pack
+# of the pucks' update was being put in place. The guard below puts the tree
+# before back, and a start must not fail before it has run.
+WorkingDirectory=-@AURA_REPO_DIR@
 
 # Display / audio environment
 Environment="DISPLAY=:0"
@@ -34,6 +37,10 @@ Environment="XDG_RUNTIME_DIR=/run/user/@AURA_UID@"
 Environment="XAUTHORITY=/run/user/@AURA_UID@/.Xauthority"
 Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@AURA_UID@/bus"
 
+# The way back for the pucks' update, outside the tree and root's, so that
+# no pack can change it or leave it out (setup/update_guard.sh says what it
+# does). It runs before the tree's own script and never fails a start.
+ExecStartPre=-@AURA_GUARD@ start @AURA_REPO_DIR@
 ExecStart=@AURA_REPO_DIR@/boot/start_aura.sh
 
 # The page is on 8080. Ports 80 and 443 are the same page, so a computer that

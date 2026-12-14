@@ -291,6 +291,8 @@ class Board:
 
         self.venv = self.home / "aura-env"
         self.units_dir = self.etc / "systemd"
+        self.guard = self.etc / "usr-local-lib-aura" / "update_guard"       # the update's way back, outside the tree
+        self.guard_owner = getpass.getuser()        # root on a board; the stand-in's copy is the test's own account's
         self.sudoers = self.etc / "sudoers.d" / "ledgerai-ops"
         self.polkit = self.etc / "polkit-1" / "localauthority" / "50-local.d" / "50-ledgerai-network.pkla"
         self.gdm = self.etc / "gdm3" / "custom.conf"
@@ -333,6 +335,8 @@ class Board:
             CUDA_DIR="{self.etc}/cuda"
             CPU_DIR="{self.cpu}"
             SYSTEMD_DIR="{self.units_dir}"
+            GUARD_FILE="{self.guard}"
+            GUARD_OWNER="{self.guard_owner}"
             SUDOERS_FILE="{self.sudoers}"
             POLKIT_FILE="{self.polkit}"
             GDM_CONFIG="{self.gdm}"
@@ -468,7 +472,11 @@ def test_full_install_on_a_new_board(board):
     assert index_of(calls, "install -D -m 755 -o root -g root") < index_of(calls, "systemctl daemon-reload")
     assert index_of(calls, "install -D -m 644 -o root -g root") < index_of(calls, "udevadm control --reload-rules")
     assert "udevadm trigger --subsystem-match=usb --attr-match=idVendor=2886" in calls
-    assert "systemctl enable aura4.service aura-ingest.service xvf3800-tuning.service aura-clocks.service" in calls
+    # Enabled: every unit that says what starts it. The one the timer runs says nothing, and
+    # "systemctl enable" of it would only warn. The timer is started now: it counts from then.
+    assert ("systemctl enable aura4.service aura-ingest.service xvf3800-tuning.service aura-clocks.service "
+            "aura-update-guard.timer") in calls
+    assert index_of(calls, "systemctl enable") < index_of(calls, "systemctl start aura-update-guard.timer")
     assert (board.units_dir / "aura-clocks.service").read_text() == \
         (REPO / "setup" / "units" / "aura-clocks.service.in").read_text()
 
@@ -481,8 +489,9 @@ def test_full_install_on_a_new_board(board):
         assert (str(board.venv) in installed) == (unit != "xvf3800-tuning.service")
     assert f"ExecStart={board.repo}/boot/start_aura.sh" in (board.units_dir / "aura4.service").read_text()
 
-    # The script never starts the app; that is ops/deploy.sh --restart.
-    assert not any(re.search(r"systemctl (start|restart)", call) for call in calls)
+    # The script never starts the app; that is ops/deploy.sh --restart. The one thing it starts is the timer.
+    assert [call for call in calls if re.match(r"systemctl (start|restart)", call)] == \
+        ["systemctl start aura-update-guard.timer"]
 
 
 def test_each_model_the_app_loads_by_name_is_downloaded_under_that_name(board):
@@ -1033,6 +1042,9 @@ def test_check_on_a_new_board_lists_what_is_missing_and_changes_nothing(board):
                  "MISSING  aura4.service is not installed", "MISSING  aura-ingest.service is not installed",
                  "MISSING  xvf3800-tuning.service is not installed",
                  "MISSING  aura-clocks.service is not installed",
+                 "MISSING  aura-update-guard.timer is not installed",
+                 "MISSING  aura-update-guard.service is not installed",
+                 f"MISSING  {board.guard} (puts a pack of the update back that did not start;",
                  f"MISSING  {board.mic_tool_dir}/xvf_host (Seeed's tuning tool)",
                  f"MISSING  {board.udev} (the tuning runs without root)",
                  f"MISSING  {board.usb_sound_udev} (PulseAudio leaves the USB sound cards alone)",
@@ -1466,13 +1478,33 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
     result = board.run("--render-units", str(out))
     assert result.returncode == 0, result.stderr
     assert sorted(path.name for path in out.iterdir()) == \
-        ["aura-clocks.service", "aura-ingest.service", "aura4.service", "xvf3800-tuning.service"]
+        ["aura-clocks.service", "aura-ingest.service", "aura-update-guard.service", "aura-update-guard.timer",
+         "aura4.service", "xvf3800-tuning.service"]
     uid = os.getuid()
     main_unit = (out / "aura4.service").read_text()
-    for line in (f"User={getpass.getuser()}", f"WorkingDirectory={board.repo}",
+    # The folder may be missing (the "-"): a power cut in the middle of an update's swap leaves the
+    # tree under another name, and the unit has to start all the same for the way back to be run.
+    for line in (f"User={getpass.getuser()}", f"WorkingDirectory=-{board.repo}",
                  f'Environment="HOME={board.home}"', f'Environment="XDG_RUNTIME_DIR=/run/user/{uid}"',
+                 f"ExecStartPre=-{board.guard} start {board.repo}",
                  f"ExecStart={board.repo}/boot/start_aura.sh"):
         assert line in main_unit.splitlines()
+    # The way back is run before the tree's own boot script, and a failure of it does not keep her from starting.
+    lines = main_unit.splitlines()
+    assert lines.index(f"ExecStartPre=-{board.guard} start {board.repo}") < \
+        lines.index(f"ExecStart={board.repo}/boot/start_aura.sh")
+    # Every two minutes it is looked whether a start after an update stands still: as the app's
+    # account, which is the tree's owner, by the copy outside the tree.
+    watch = (out / "aura-update-guard.service").read_text().splitlines()
+    for line in ("Type=oneshot", f"User={getpass.getuser()}",
+                 f"ExecStart={board.guard} watch {board.repo} aura4.service"):
+        assert line in watch
+    assert "[Install]" not in watch, "its timer runs it, and nothing else"
+    timer = (out / "aura-update-guard.timer").read_text().splitlines()
+    for line in ("OnUnitActiveSec=2min", "WantedBy=timers.target"):
+        assert line in timer
+    assert not [line for line in timer if line.startswith("OnCalendar=")], \
+        "by the time since it last ran: the board's clock is wrong after a power cut"
     # A name typed with no port is ports 80 and 443. The account is not root.
     # The bounding set stays whole: narrowed, sudo cannot become root, and
     # "sudo systemctl poweroff" would not shut the board down.
@@ -1493,7 +1525,7 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
         assert line in clocks
     kept = [line.split()[-1] for line in clocks if "--store" in line]
     assert kept and [line.split()[-1] for line in clocks if "--restore" in line] == kept
-    for text in (main_unit, ingest, tuning, "\n".join(clocks)):
+    for text in (main_unit, ingest, tuning, "\n".join(clocks), "\n".join(watch), "\n".join(timer)):
         assert "@AURA_" not in text
         assert "/home/ledger" not in text and "Aura4" not in text
     assert board.changes() == []
@@ -1521,9 +1553,17 @@ def test_units_the_script_installs_are_the_ones_ops_controls():
     for _, template in boot_pairs:
         assert (REPO / template).is_file()
         assert "Type=oneshot" in (REPO / template).read_text()
+    # A timer and the unit it runs: installed, and ops neither restarts nor watches them.
+    timed_pairs = [pair.split(":") for pair in setting("TIMED_UNITS").split()]
+    assert not {name for name, _ in timed_pairs} & set(ops_units)
+    timers = [name for name, _ in timed_pairs if name.endswith(".timer")]
+    assert timers and {name for name, _ in timed_pairs} == \
+        set(timers) | {name.replace(".timer", ".service") for name in timers}, "each timer with the unit of its name"
+    for name, template in timed_pairs:
+        assert ("[Install]" in (REPO / template).read_text()) == name.endswith(".timer")
     # No other unit file is left next to them to be installed by hand.
     assert sorted(str(path.relative_to(REPO)) for path in (REPO / "setup" / "units").glob("*")) == \
-        sorted(template for _, template in pairs + boot_pairs)
+        sorted(template for _, template in pairs + boot_pairs + timed_pairs)
 
 
 def test_every_unit_the_app_unit_waits_for_is_installed():
@@ -1536,6 +1576,70 @@ def test_every_unit_the_app_unit_waits_for_is_installed():
     from_the_system = {"network.target", "display-manager.service"}
     assert named - from_the_system <= installed
     assert "xvf3800-tuning.service" in named
+
+
+# --- The update's way back, outside the tree -----------------------------------------
+# A pack of the update replaces the whole tree, boot script and all: one that broke or left out
+# what puts it back could never be put back. So the install copies that script to a place the
+# app's account cannot write, and the app's unit runs the copy before anything of the tree.
+
+def test_the_way_back_is_installed_before_the_unit_that_runs_it(board):
+    assert board.run("--stage", "units").returncode == 0
+    assert board.guard.read_bytes() == (REPO / "setup" / "update_guard.sh").read_bytes()
+    assert os.access(board.guard, os.X_OK)
+    calls = board.calls()
+    its = index_of(calls, "install -D -m 755 -o root -g root")
+    assert calls[its].endswith(f"setup/update_guard.sh {board.guard}"), calls[its]
+    assert its < index_of(calls, "install -m 644 -o root -g root"), "the unit names it, and is installed after it"
+    assert f"ExecStartPre=-{board.guard} start {board.repo}" in (board.units_dir / "aura4.service").read_text()
+
+
+def test_the_way_back_is_where_the_apps_account_cannot_write():
+    """The account owns the tree and its own home; a pack is unpacked as that account."""
+    assert setting("GUARD_OWNER") == "root"
+    place = Path(setting("GUARD_FILE"))
+    assert place.is_absolute() and place.parts[1] == "usr", place
+    assert not {"home", "tmp", "var", "opt"} & set(place.parts)
+    assert (REPO / setting("GUARD_SOURCE")).is_file() and os.access(REPO / setting("GUARD_SOURCE"), os.X_OK)
+
+
+def test_check_says_when_the_way_back_is_missing_differs_or_could_be_changed(board):
+    assert board.run().returncode == 0
+    said = f"ok       {board.guard} is the tree's setup/update_guard.sh, and {getpass.getuser()}'s"
+    result = board.run("--check")
+    assert result.returncode == 0 and said in result.stdout
+    assert "ok       aura-update-guard.timer installed and enabled" in result.stdout
+    assert "ok       aura-update-guard.service installed (run by its timer)" in result.stdout
+
+    # The tree has a newer one than the board was installed with: an update does not install it.
+    source = board.repo / "setup" / "update_guard.sh"
+    source.write_text(source.read_text() + "# changed\n")
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert f"MISSING  {board.guard} differs from the tree's setup/update_guard.sh; run --stage units" in result.stdout
+    assert board.run("--stage", "units").returncode == 0 and board.run("--check").returncode == 0
+
+    # It is somebody else's than it must be, or cannot be run.
+    board.guard.chmod(0o644)
+    result = board.run("--check")
+    assert result.returncode == 1 and f"MISSING  {board.guard} is {getpass.getuser()}'s and not" in result.stdout
+    assert "or cannot be run" in result.stdout
+    board.guard.chmod(0o755)
+    assert board.run("--check").returncode == 0
+
+    board.guard.unlink()
+    result = board.run("--check")
+    assert result.returncode == 1 and f"MISSING  {board.guard} (puts a pack of the update back" in result.stdout
+
+
+def test_a_way_back_that_is_another_accounts_is_missing(board):
+    """On a board it must be root's: the app's account, which a pack is unpacked as, could change any other."""
+    assert board.run().returncode == 0
+    board.guard_owner = "somebody-else"
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert (f"MISSING  {board.guard} is {getpass.getuser()}'s and not somebody-else's, or cannot be run: "
+            "a pack could change it; run --stage units") in result.stdout
 
 
 # --- Microphone tuning ---------------------------------------------------------------

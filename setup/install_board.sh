@@ -163,6 +163,20 @@ UNITS="aura4.service:setup/units/aura4.service.in aura-ingest.service:setup/unit
 # BOOT_UNITS run once at boot and exit. They are installed and enabled the
 # same way, but nothing restarts them.
 BOOT_UNITS="xvf3800-tuning.service:setup/units/xvf3800-tuning.service.in aura-clocks.service:setup/units/aura-clocks.service.in"
+# TIMED_UNITS: a timer and the unit it runs. The timer is enabled; the unit
+# it runs has nothing to be enabled by.
+TIMED_UNITS="aura-update-guard.timer:setup/units/aura-update-guard.timer.in aura-update-guard.service:setup/units/aura-update-guard.service.in"
+
+# The way back for the pucks' update (setup/update_guard.sh says what it
+# does). It is copied out of the tree, to a place only root can write, and
+# the app's unit runs that copy before the tree's own boot script: a pack
+# replaces the whole tree, and one that broke or left out its own way back
+# could never be put back. **It has to be on a puck before the puck leaves:
+# an update cannot add it.** A newer one in the tree is not installed by an
+# update either; --check says when the two differ, and this stage copies it.
+GUARD_SOURCE="setup/update_guard.sh"
+GUARD_FILE="/usr/local/lib/aura/update_guard"
+GUARD_OWNER="root"
 
 # Microphone tuning. The XVF3800 forgets its settings when it loses power, so
 # xvf3800-tuning.service sends them at every boot (boot/tune_xvf3800.py), using
@@ -289,7 +303,7 @@ usage() {
 # Every unit the script installs.
 unit_names() {
     local pair
-    for pair in $UNITS $BOOT_UNITS; do echo "${pair%%:*}"; done
+    for pair in $UNITS $BOOT_UNITS $TIMED_UNITS; do echo "${pair%%:*}"; done
 }
 
 # The units ops/deploy.sh restarts.
@@ -327,7 +341,7 @@ fetch_verified() {
 # Fill in one unit template and print the result.
 render_unit() {
     local template="$1" value
-    for value in "$(id -un)" "$(id -gn)" "$HOME" "$AURA_REPO_DIR" "$AURA_VENV_DIR"; do
+    for value in "$(id -un)" "$(id -gn)" "$HOME" "$AURA_REPO_DIR" "$AURA_VENV_DIR" "$GUARD_FILE"; do
         if printf '%s' "$value" | grep -q '[[:space:]|&\\]'; then
             die "'$value' contains a space, '|', '&' or a backslash, which cannot be written into a unit file"
         fi
@@ -338,6 +352,7 @@ render_unit() {
         -e "s|@AURA_HOME@|$HOME|g" \
         -e "s|@AURA_REPO_DIR@|$AURA_REPO_DIR|g" \
         -e "s|@AURA_VENV_DIR@|$AURA_VENV_DIR|g" \
+        -e "s|@AURA_GUARD@|$GUARD_FILE|g" \
         "$AURA_REPO_DIR/$template"
 }
 
@@ -345,13 +360,33 @@ render_unit() {
 render_units_into() {
     local out="$1" pair name
     mkdir -p "$out"
-    for pair in $UNITS $BOOT_UNITS; do
+    for pair in $UNITS $BOOT_UNITS $TIMED_UNITS; do
         name="${pair%%:*}"
         render_unit "${pair#*:}" > "$out/$name"
         if grep -q '@AURA_[A-Z_]*@' "$out/$name"; then
             die "$name still has an unfilled @AURA_...@ placeholder: $(grep -o '@AURA_[A-Z_]*@' "$out/$name" | sort -u | tr '\n' ' ')"
         fi
     done
+}
+
+# The units that are enabled: every one that says what starts it. The unit a
+# timer runs says nothing, and systemd calls it "static".
+enabled_unit_names() {
+    local pair
+    for pair in $UNITS $BOOT_UNITS $TIMED_UNITS; do
+        if grep -q '^\[Install\]' "$AURA_REPO_DIR/${pair#*:}"; then echo "${pair%%:*}"; fi
+    done
+}
+
+# Who owns a file, by name (GNU's stat, and the Mac's for the tests).
+owner_of() {
+    stat -c %U "$1" 2>/dev/null || stat -f %Su "$1" 2>/dev/null
+}
+
+# True if the update's way back is installed outside the tree, is the tree's own and is its owner's alone to change.
+guard_is_installed() {
+    [ -f "$GUARD_FILE" ] && [ -x "$GUARD_FILE" ] && cmp -s "$AURA_REPO_DIR/$GUARD_SOURCE" "$GUARD_FILE" \
+        && [ "$(owner_of "$GUARD_FILE")" = "$GUARD_OWNER" ]
 }
 
 # The sudo rules: ops/deploy.sh --restart restarts the units without a password,
@@ -1079,9 +1114,12 @@ torch.hub.load("snakers4/silero-vad", "silero_vad", onnx=False, trust_repo=True)
 
 stage_units() {
     say "Stage units: install and enable the systemd units (asks for the sudo password)"
-    local rendered name
+    local rendered name timer
     rendered="$(mktemp -d)"
     render_units_into "$rendered"
+    # The update's way back first: the app's unit names it, and must not be installed without it.
+    sudo install -D -m 755 -o root -g root "$AURA_REPO_DIR/$GUARD_SOURCE" "$GUARD_FILE"
+    note "Installed $GUARD_FILE (puts a pack of the update back that did not start; outside the tree, root's)"
     for name in $(unit_names); do
         sudo install -m 644 -o root -g root "$rendered/$name" "$SYSTEMD_DIR/$name"
         note "Installed $SYSTEMD_DIR/$name"
@@ -1089,7 +1127,11 @@ stage_units() {
     rm -rf "$rendered"
     sudo systemctl daemon-reload
     # shellcheck disable=SC2046
-    sudo systemctl enable $(unit_names)
+    sudo systemctl enable $(enabled_unit_names)
+    # A timer counts from when it is started; the app's units wait for the next boot.
+    for timer in $(unit_names | grep '\.timer$'); do
+        sudo systemctl start "$timer"
+    done
     note "The units start at the next boot. To start them now, from the Mac: ops/deploy.sh --restart"
 }
 
@@ -1205,6 +1247,20 @@ run_check() {
         missing=1
     fi
 
+    say "Check: the update's way back, outside the tree"
+    if guard_is_installed; then
+        echo "ok       $GUARD_FILE is the tree's $GUARD_SOURCE, and $GUARD_OWNER's"
+    elif [ ! -f "$GUARD_FILE" ]; then
+        echo "MISSING  $GUARD_FILE (puts a pack of the update back that did not start; without it the tree's own copy does, which a pack can break); run --stage units"
+        missing=1
+    elif ! cmp -s "$AURA_REPO_DIR/$GUARD_SOURCE" "$GUARD_FILE"; then
+        echo "MISSING  $GUARD_FILE differs from the tree's $GUARD_SOURCE; run --stage units"
+        missing=1
+    else
+        echo "MISSING  $GUARD_FILE is $(owner_of "$GUARD_FILE")'s and not $GUARD_OWNER's, or cannot be run: a pack could change it; run --stage units"
+        missing=1
+    fi
+
     say "Check: systemd units"
     rendered="$(mktemp -d)"
     render_units_into "$rendered"
@@ -1215,6 +1271,8 @@ run_check() {
         elif ! cmp -s "$rendered/$name" "$SYSTEMD_DIR/$name"; then
             echo "MISSING  $name is installed but differs from the repo's template; run --stage units"
             missing=1
+        elif ! enabled_unit_names | grep -qx -- "$name"; then
+            echo "ok       $name installed (run by its timer)"
         elif [ "$(systemctl is-enabled "$name" 2>/dev/null)" != enabled ]; then
             echo "MISSING  $name is installed but not enabled"
             missing=1

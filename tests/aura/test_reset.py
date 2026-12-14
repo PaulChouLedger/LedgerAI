@@ -30,7 +30,10 @@ CODE = "418205"
 # What a used device has in data/ that a reset erases, and what it leaves.
 ERASED = ("input", "embeddings", "voice_profiles", "passcode.json", "lock.json", "upload_sessions.json",
           "upload_password.txt", "reports", "household_profiles.json", "parsed", "models", ".upload-9f2c.part",
-          "passcode.json.new", "lock.json.new", "upload_sessions.json.new", ".DS_Store")
+          "passcode.json.new", "lock.json.new", "upload_sessions.json.new", ".DS_Store",
+          # Which packs of the update were put back here, and how many of them the group was told
+          # (device/update.py, device/report.py): after a reset such a pack may be tried once more.
+          "update_put_back", "update_put_back.told")
 LEFT = ("app_settings.json", "upload_cert.pem", "upload_key.pem", "update_url", "kept_sounds", "voicelines")
 # After it: what is left, and the folder the documents arrive in, with nothing in it.
 AFTER = sorted(LEFT + ("input",))
@@ -91,6 +94,8 @@ class Device:
         (data / ".upload-9f2c.part").write_text(THEIRS)     # an upload that was on its way
         for half_written in ("passcode.json.new", "lock.json.new", "upload_sessions.json.new", ".DS_Store"):
             (data / half_written).write_text(NAME)
+        (data / "update_put_back").write_text("9f2c\t1a2b3c4d\t5e6f7a8b\t2026-12-14T03:10:00Z\tit did not finish starting\n")
+        (data / "update_put_back.told").write_text("1")
         # The device's
         (data / "upload_cert.pem").write_text("the device's certificate")
         (data / "upload_key.pem").write_text("the device's key")
@@ -293,7 +298,7 @@ def test_the_log_says_how_much_and_no_name(device, capsys):
     a = device()
     a.module.erase(a.data, a.settings)
     said = capsys.readouterr().out
-    assert "[reset] Erased: 19 things in data/ (4 documents among them, and what opens her last) and 4 settings" in said
+    assert "[reset] Erased: 21 things in data/ (4 documents among them, and what opens her last) and 4 settings" in said
     for theirs in (NAME, "Elena", "boiler", "passport", "kitchen", CODE):
         assert theirs not in said
 

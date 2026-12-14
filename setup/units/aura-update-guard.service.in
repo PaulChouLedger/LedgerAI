@@ -1,0 +1,23 @@
+# Aura: a pack of the pucks' update that is not proven in time is given up
+# (template for aura-update-guard.service)
+#
+# Run every two minutes by aura-update-guard.timer. It does nothing unless
+# the tree came by a pack that has not yet been proven (it started, and it
+# fetched and checked the update file itself): a quarter of an hour after
+# such a pack's start it ends the app, and the app's next start puts the
+# tree before back. That is the way back from a pack that starts and then
+# stands still, and from one whose own updater no longer works.
+# setup/update_guard.sh says the rest. It runs as the app's account.
+#
+# This file is a template. setup/install_board.sh fills in each @NAME@.
+
+[Unit]
+Description=Aura: give up a pack that is not proven in time
+
+[Service]
+Type=oneshot
+User=@AURA_USER@
+Group=@AURA_GROUP@
+ExecStart=@AURA_GUARD@ watch @AURA_REPO_DIR@ aura4.service
+StandardOutput=journal
+StandardError=journal

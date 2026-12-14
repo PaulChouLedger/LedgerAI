@@ -74,8 +74,12 @@ for dev in /dev/snd/pcmC*c /dev/snd/pcmC*p; do
 done
 sleep 2
 
-# An update that did not finish starting is put back before this one runs.
-"$(dirname "${BASH_SOURCE[0]}")/rollback_update.sh" "$AURA_REPO_DIR"
+# A pack that did not start is put back before this script runs, by the
+# guard the install keeps outside the tree: the unit runs it first. On a
+# board whose unit is older than that, the tree's own copy does it here, as
+# boot/rollback_update.sh did; where the unit's has run, this one finds the
+# start noted and does nothing.
+bash "$AURA_REPO_DIR/setup/update_guard.sh" start "$AURA_REPO_DIR" || true
 
 # The microphone forgets its settings when it loses power. The boot's unit
 # sends them once; this sends them at every start of the app. A start that

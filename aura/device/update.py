@@ -19,8 +19,23 @@ which is wrong after a power cut, is not asked.
 
 When Settings opens, the manifest is read. A tap downloads the pack beside
 the tree, checks its size and checksum, and swaps. .env, data/ and models/
-stay with whichever tree is running. The boot puts the previous tree back if
-this one does not finish starting (boot/rollback_update.sh).
+stay with whichever tree is running.
+
+**A pack stays once it is proven: it finished a start, and it fetched the
+update file and checked its signature itself.** A pack whose updater no
+longer works would otherwise be the last one the puck ever takes. Until
+then the tree before is put back by a script outside the tree
+(setup/update_guard.sh, which the install copies to root's
+/usr/local/lib/aura/ and the unit runs before every start, and a timer every
+two minutes): when the start does not finish, when it stands still, and when
+a quarter of an hour passes without the proof. The files the two speak
+through are described there; **their names and what is in them are not to
+change, because a puck that is out keeps the script it was installed with.**
+
+**A pack that was put back is not taken again**, by a look or a tap: the
+script writes its checksum to data/update_put_back, and the group is told
+(device/report.py). One reason is forgiven three times: that it could not
+look for an update, which a Wi-Fi that was down does to a good pack too.
 
     listens: "update.look"             settings opened: is there a newer pack
              "update.apply"            the user tapped Update
@@ -30,13 +45,16 @@ this one does not finish starting (boot/rollback_update.sh).
                  "current"       it looked, and nothing newer is published
                  "ready"         commit, size: a newer pack is there
                  "unreachable"   the manifest could not be fetched
-                 "refused"       why: what is there is not taken (not signed by us, say)
+                 "refused"       why: what is there is not taken (not signed by us, say).
+                                 With put_back (True), commit and when: it is a pack
+                                 that was put back here, and when that was
                  "downloading"   done, of: bytes of the pack so far
                  "installing"
                  "restarting"
                  "failed"        why: a tap did not end with the pack in place
              "update.ready"  commit    the commit of a pack that is ready, or "" (as before)
              "update.failed"           a tap did not end with the pack in place (as before)
+             "update.installed" commit a pack is proven, and stays (the group is told)
 
 The puck does not run git, and the token is not in the pack.
 """
@@ -67,8 +85,19 @@ from core.config import DATA_DIR, WORKSPACE_ROOT
 URL_FILE = DATA_DIR / "update_url"
 PUBLIC_KEY = Path(__file__).with_name("update_key.pub")     # what a manifest's signature is checked with
 SIGNATURE_SUFFIX = ".sig"       # the signature is at the manifest's address with this after it
-PENDING = ".update_pending"     # this tree came by a pack and has not finished a start yet
-TRIED = ".update_tried"         # it was started once: started again with this still there, it failed
+# What the app and setup/update_guard.sh say to each other (described there; not to be renamed).
+PENDING = ".update_pending"     # this tree came by a pack that is not proven yet: the pack's checksum
+TRIED = ".update_tried"         # the guard: it was started, and when
+STARTED = ".update_started"     # everything loaded in this start
+GIVE_UP = ".update_give_up"     # the guard: the time is up, and why
+PUT_BACK = DATA_DIR / "update_put_back"     # the guard: a line for each pack it put back
+# The guard's words for a pack that started and was not proven in time. The only reason that is forgiven.
+COULD_NOT_LOOK = "it could not look for an update"
+FORGIVEN_TIMES = 3
+# What the screen and the log are told of a pack that is not taken again.
+PUT_BACK_WHY = "it did not start here and was put back"
+# After a start from a pack, when the update file is asked for again until it has been read: seconds after the start.
+PROVE_AT_S = (60, 120, 240, 480, 780)
 # What a pack does not carry, and what has to move with the tree that runs.
 KEPT = (".env", "data", "models")
 
@@ -235,31 +264,79 @@ def install(pack: Path, root: Path, checksum: str, commit: str = "", made: int =
 
 
 def mark_booted(root: Path) -> bool:
-    """The tree finished starting. The boot will not put the previous one
-    back. True when this was the first start from a new pack."""
-    was_new = (root / PENDING).exists()
-    for name in (PENDING, TRIED):
+    """The tree finished starting: everything is loaded. True when it came by
+    a pack that is not proven yet; the guard then waits for the proof
+    (`Updater`), and no longer takes this start for one that failed."""
+    if (root / PENDING).exists():
+        (root / STARTED).write_text("")
+        return True
+    _unmark(root, TRIED, STARTED, GIVE_UP)
+    return False
+
+
+def _unmark(root: Path, *names: str) -> None:
+    for name in names:
         try:
             (root / name).unlink()
         except OSError:
             pass
-    return was_new
+
+
+@dataclass(frozen=True)
+class PutBack:
+    """A line of the guard's: a pack that was put back here."""
+    sha256: str
+    commit: str     # the pack's
+    runs: str       # the commit that runs again
+    when: str       # by the board's clock, as 2026-12-14T21:03:00Z
+    why: str
+
+
+def put_back_in(path: Path) -> list[PutBack]:
+    """The packs that were put back, oldest first. A line that cannot be read is left out."""
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return []
+    found = []
+    for line in lines:
+        parts = line.split("\t")
+        if len(parts) == 5 and re.fullmatch(r"[0-9a-f]{64}", parts[0]):
+            found.append(PutBack(*(part.strip() for part in parts)))
+    return found
+
+
+def not_again(sha256: str, put_back: list[PutBack]) -> PutBack | None:
+    """The line for which a pack with this checksum is not taken again, or
+    None when it may be: it was never put back, or only because it could not
+    look, fewer than three times."""
+    lines = [line for line in put_back if line.sha256 == sha256]
+    if not lines:
+        return None
+    if all(line.why == COULD_NOT_LOOK for line in lines) and len(lines) < FORGIVEN_TIMES:
+        return None
+    return lines[-1]
 
 
 class Updater:
-    """Looks for a pack when Settings opens, and puts it in place when the user taps."""
+    """Looks for a pack when Settings opens, puts it in place when the user
+    taps, and after a start from a pack proves that it can still look."""
 
     def __init__(self, root: Path = WORKSPACE_ROOT, url_file: Path = URL_FILE,
                  fetch: Callable[[str, int], bytes] | None = None,
                  download: Callable[[str, Path, int, Callable[[int], None]], None] | None = None,
-                 restart: Callable[[], None] | None = None, key: Path = PUBLIC_KEY) -> None:
+                 restart: Callable[[], None] | None = None, key: Path = PUBLIC_KEY,
+                 put_back: Path | None = None, wait: Callable[[float], object] | None = None) -> None:
         self._root = root
         self._url_file = url_file
         self._fetch = fetch or _fetch
         self._download = download or _download
         self._restart = restart or _restart
         self._key = key
+        self._put_back = put_back or root / "data" / PUT_BACK.name      # where the guard writes: in the tree's data/
+        self._wait = wait or threading.Event().wait
         self._busy = threading.Lock()       # held while a pack is put in place
+        self._proving = threading.Lock()
         bus.on("update.look", self._on_look)
         bus.on("update.apply", self._on_apply)
 
@@ -268,7 +345,34 @@ class Updater:
         bus.off("update.apply", self._on_apply)
 
     def start(self) -> None:
+        """Look once. After a start from a pack that is not proven yet, look
+        again until the update file has been read: the guard gives it a
+        quarter of an hour."""
         self._on_look()
+        if (self._root / PENDING).exists():
+            threading.Thread(target=self._look_until_proven, daemon=True, name="update-prove").start()
+
+    def _look_until_proven(self) -> None:
+        waited = 0
+        for at in PROVE_AT_S:
+            if not (self._root / PENDING).exists():
+                return
+            self._wait(at - waited)
+            waited = at
+            if not (self._root / PENDING).exists():
+                return
+            self._look()
+
+    def _proven(self, how: str) -> None:
+        """This tree came by a pack, finished its start and can look for the
+        next one: it stays. Said once."""
+        with self._proving:
+            if not ((self._root / PENDING).exists() and (self._root / STARTED).exists()):
+                return
+            _unmark(self._root, PENDING, TRIED, STARTED, GIVE_UP)
+        commit = self._running()[0]
+        print(f"[update] The pack {commit[:8]} stays: it started, and {how}")
+        bus.emit("update.installed", commit=commit)
 
     def _on_look(self, **_kw) -> None:
         threading.Thread(target=self._look, daemon=True, name="update").start()
@@ -277,6 +381,8 @@ class Updater:
         """The pack that is published, as its signed manifest says."""
         url = url_in(self._url_file)
         if not url:
+            # Nothing to look at, so nothing to be proven by: the address was there when the pack was fetched.
+            self._proven("there is no address to look at any more")
             raise Off()
         try:
             manifest = self._fetch(url, MANIFEST_MAX_BYTES)
@@ -286,7 +392,11 @@ class Updater:
         # The bytes that were checked are the bytes that are read.
         if not signed(manifest, signature, self._key):
             raise Refused("the update file is not signed by us")
+        self._proven("it fetched the update file and checked its signature")
         return offer_in(manifest)
+
+    def _not_again(self, offer: Offer) -> PutBack | None:
+        return not_again(offer.sha256, put_back_in(self._put_back))
 
     def _running(self) -> tuple[str, int]:
         """The commit that runs, and when it was put here."""
@@ -314,12 +424,17 @@ class Updater:
             print(f"[update] What is published is not taken: {why}")
             self._nothing("refused", why=str(why))
             return
-        if is_newer(*self._running(), offer.commit, offer.made):
-            print(f"[update] A pack is ready ({offer.commit[:8]})")
-            _say("ready", commit=offer.commit, size=offer.size)
-            bus.emit("update.ready", commit=offer.commit)
-        else:
+        if not is_newer(*self._running(), offer.commit, offer.made):
             self._nothing("current")
+            return
+        back = self._not_again(offer)
+        if back is not None:
+            print(f"[update] The pack that is published ({offer.commit[:8]}) was put back here ({back.why}); it is not taken again")
+            self._nothing("refused", why=PUT_BACK_WHY, put_back=True, commit=offer.commit, when=back.when)
+            return
+        print(f"[update] A pack is ready ({offer.commit[:8]})")
+        _say("ready", commit=offer.commit, size=offer.size)
+        bus.emit("update.ready", commit=offer.commit)
 
     @staticmethod
     def _nothing(state: str, **more) -> None:
@@ -355,6 +470,8 @@ class Updater:
             offer = self._offered()
             if not is_newer(*self._running(), offer.commit, offer.made):
                 return "what is published is not newer than what runs"
+            if self._not_again(offer) is not None:
+                return PUT_BACK_WHY
             shown = -1
 
             def told(done: int) -> None:

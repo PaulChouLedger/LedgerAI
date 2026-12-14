@@ -7,13 +7,16 @@ TELEGRAM_BOT_TOKEN in .env). The puck only sends. It does not listen, so
 the bot on the RTX keeps that token.
 
     listens: "report.send"   text, handle   the words, and who to find in Telegram
+             "update.installed"             a pack is proven and stays: the chat is told
     emits:   "report.sent"                   the chat has them
              "report.saved"                  it could not be sent; it is on disk,
                                              and the next one that can be sent takes it
 
-Besides reports the chat gets one other thing: a line when the device
-has put a new pack in place and started from it (device/update.py). A
-start is not said, and neither is a deploy from a developer's machine.
+Besides reports the chat gets two other things, both of the pucks' update
+(device/update.py): a line when a new pack is proven and stays
+("update.installed"), and one when a pack was put back, with why and with
+the log of the start that failed. A start is not said, and neither is a
+deploy from a developer's machine.
 
 Every message begins with which device it is from, by the name the device
 has on the network ("Report from aura-k7m2"): the boards' hostnames are all
@@ -42,6 +45,7 @@ from pathlib import Path
 from core.bus import bus
 from core.config import DATA_DIR, WORKSPACE_ROOT
 from device.local_name import own_name
+from device.update import PUT_BACK, PutBack, put_back_in
 
 # The feedback group. The number in the Telegram Web address is this without
 # the -100 prefix a supergroup has.
@@ -92,6 +96,36 @@ def recent_log() -> str:
 
 
 INSTALLED = "A new pack was installed, and the device has started from it."
+# The guard's line in the unit's log when it puts a pack back (setup/update_guard.sh).
+PUT_BACK_LINE = "[update] The pack "
+PUT_BACK_LINE_HAS = " is put back: "
+LOG_BEFORE_LINES = 1500     # how far back the unit's log is read for that line
+
+
+def put_back_says(back: PutBack) -> str:
+    """What the chat is told of a pack that was put back."""
+    return (f"The pack {back.commit[:8] or '(no commit)'} was put back: {back.why}. "
+            f"{back.runs[:8] or 'The tree before'} runs again. ({back.when})")
+
+
+def log_of_the_start_that_failed(log: str) -> str:
+    """The stretch of the unit's log before the guard's last line that a
+    pack is put back, without what was said. "" when the line is not there."""
+    lines = log.splitlines()
+    at = max((number for number, line in enumerate(lines)
+              if PUT_BACK_LINE in line and PUT_BACK_LINE_HAS in line), default=-1)
+    return without_what_was_said("\n".join(lines[:at + 1])) if at >= 0 else ""
+
+
+def log_before_the_pack_was_put_back() -> str:
+    try:
+        out = subprocess.run(
+            ["journalctl", "-u", "aura4.service", "-n", str(LOG_BEFORE_LINES), "--no-pager", "-o", "cat"],
+            capture_output=True, text=True, timeout=8,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return log_of_the_start_that_failed(out.stdout) if out.returncode == 0 else ""
 
 
 def _message(hostname: str, text: str, stamp: str, attached: bool, handle: str = "", report: bool = True) -> str:
@@ -158,16 +192,21 @@ def deliver(text: str, log: str, token: str, chat_id: str = CHAT_ID, post=_post,
 class Reporter:
     """Sends reports to the one chat, and anything kept from a time the network was down."""
 
-    def __init__(self, token: str = "", chat_id: str = "", queue: Path = QUEUE, post=_post) -> None:
+    def __init__(self, token: str = "", chat_id: str = "", queue: Path = QUEUE, post=_post,
+                 put_back: Path = PUT_BACK, failed_log=log_before_the_pack_was_put_back) -> None:
         self._token = token
         self._chat_id = chat_id
         self._queue = queue
         self._post = post
+        self._put_back = put_back
+        self._failed_log = failed_log
         self._lock = threading.Lock()
         bus.on("report.send", self._on_send)
+        bus.on("update.installed", self._on_installed)
 
     def close(self) -> None:
         bus.off("report.send", self._on_send)
+        bus.off("update.installed", self._on_installed)
 
     def token(self) -> str:
         return self._token or token_in(ENV_FILE)
@@ -175,14 +214,38 @@ class Reporter:
     def chat(self) -> str:
         return self._chat_id or CHAT_ID
 
-    def start(self, installed: bool = False) -> None:
-        """Send what was kept. With `installed`, this start is the first
-        from a new pack, and the chat is told so; no other start is said."""
-        threading.Thread(target=self._start, args=(installed,), daemon=True, name="report").start()
+    def start(self) -> None:
+        """Send what was kept, and say of each pack that was put back since
+        the chat was last told. No start is said."""
+        threading.Thread(target=self._start, daemon=True, name="report").start()
 
-    def _start(self, installed: bool = False) -> None:
-        if installed:
-            self._keep(INSTALLED, "", _stamp(), "", report=False)      # sent with what was kept, or at a later start
+    def _on_installed(self, **_kw) -> None:
+        """A new pack is proven and stays (device/update.py)."""
+        self._keep(INSTALLED, "", _stamp(), "", report=False)      # sent now, or with what was kept at a later start
+        threading.Thread(target=self._flush, daemon=True, name="report-installed").start()
+
+    def _packs_put_back(self) -> None:
+        """Keep a line for each pack the guard put back that the chat has
+        not been told of. How many were told is kept beside the guard's file."""
+        lines = put_back_in(self._put_back)
+        told_file = self._put_back.with_name(self._put_back.name + ".told")
+        try:
+            told = int(told_file.read_text().strip())
+        except (OSError, ValueError):
+            told = 0
+        if len(lines) <= told:
+            return
+        untold = lines[told:]
+        for back in untold:
+            # The log in reach is that of the last start that failed.
+            self._keep(put_back_says(back), self._failed_log() if back is untold[-1] else "", _stamp(), "", report=False)
+        try:
+            told_file.write_text(f"{len(lines)}\n")
+        except OSError:
+            pass
+
+    def _start(self) -> None:
+        self._packs_put_back()
         if not self.token():
             print("[report] No telegram token in .env — reports will be kept until there is one")
             return
@@ -209,7 +272,8 @@ class Reporter:
 
     def _keep(self, words: str, log: str, stamp: str, handle: str, report: bool = True) -> None:
         self._queue.mkdir(parents=True, exist_ok=True)
-        path = self._queue / f"{time.time():.0f}-{uuid.uuid4().hex[:8]}.json"
+        # Oldest first by name, also for two that are kept in the same second.
+        path = self._queue / f"{time.time():.6f}-{uuid.uuid4().hex[:8]}.json"
         path.write_text(json.dumps({"text": words, "log": log, "stamp": stamp, "handle": handle, "report": report}))
 
     def _flush(self) -> None:

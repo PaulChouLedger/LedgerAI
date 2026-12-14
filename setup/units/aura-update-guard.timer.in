@@ -1,0 +1,16 @@
+# Aura: looks every two minutes whether a pack of the pucks' update is still
+# not proven (template for aura-update-guard.timer; aura-update-guard.service
+# is what it runs).
+#
+# This file is a template. setup/install_board.sh installs it as it is.
+
+[Unit]
+Description=Aura: every two minutes, a pack that is not proven in time is given up
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+AccuracySec=20s
+
+[Install]
+WantedBy=timers.target

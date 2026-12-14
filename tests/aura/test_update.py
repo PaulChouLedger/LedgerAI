@@ -1,15 +1,22 @@
 """A pack is put in place only when its manifest is signed by us and the pack
-matches it, and a start that does not finish puts the previous tree back.
+matches it, and one that is not proven is put back: it has to finish a start
+and read the signed update file itself.
 
 The tests stand in for the network. The signatures are real: made and
-checked by the openssl program, with a key made for the tests. The rollback
-is the boot script.
+checked by the openssl program, with a key made for the tests. What puts a
+tree back is the script the install copies outside the tree
+(setup/update_guard.sh), run as the unit runs it, with the kernel's two
+files and systemctl stood in for and a real process in the app's place.
 """
 
 import hashlib
 import http.server
 import io
 import json
+import os
+import re
+import shutil
+import signal
 import ssl
 import subprocess
 import sys
@@ -27,13 +34,13 @@ sys.path.insert(0, str(REPO / "aura"))
 from core.bus import bus                                    # noqa: E402
 from device import update                                   # noqa: E402
 from device.update import (Refused, Updater, commit_of,     # noqa: E402
-                           install, is_newer, mark_booted, offer_in,
-                           signed, since_of, url_in)
+                           install, is_newer, mark_booted, not_again,
+                           offer_in, put_back_in, signed, since_of, url_in)
 
 OLD, NEW = "a" * 40, "b" * 40
 ADDRESS = "https://updates.example/aura/manifest.json"
 PACK_AT = "https://updates.example/aura/pack.tar"
-ROLLBACK = REPO / "boot" / "rollback_update.sh"
+GUARD = REPO / "setup" / "update_guard.sh"
 
 
 def new_key(folder: Path) -> tuple[Path, Path]:
@@ -121,6 +128,7 @@ def puck(tmp_path, ours):
     bus.on("update.status", lambda state="", **more: heard.append((state, more)))
     bus.on("update.ready", lambda commit="", **_kw: heard.append(("update.ready", commit)))
     bus.on("update.failed", lambda **_kw: heard.append(("update.failed", "")))
+    bus.on("update.installed", lambda commit="", **_kw: heard.append(("update.installed", commit)))
     updater = Updater(root=root, url_file=tmp_path / "url", fetch=published.fetch, download=published.download,
                       restart=lambda: heard.append(("restart", "")), key=ours[1])
     yield type("Puck", (), {"root": root, "published": published, "heard": heard, "updater": updater,
@@ -214,7 +222,7 @@ def test_a_pack_that_matches_takes_the_trees_place_and_keeps_what_the_pack_does_
     assert (commit_of(stamp), since_of(stamp)) == (NEW, 2000), "what runs now, and when it was made"
     assert (root / ".env").read_text().startswith("TELEGRAM_BOT_TOKEN=")
     assert (root / "data" / "note").read_text() == "kept"
-    assert (root / ".update_pending").is_file()
+    assert (root / ".update_pending").read_text() == checksum + "\n", "which pack this is, for whoever puts it back"
     assert (tmp_path / "LedgerAI.previous" / "aura" / "marker.txt").read_text() == "old"
     with pytest.raises(ValueError):
         install(pack, root, "0" * 64)
@@ -262,63 +270,564 @@ def test_a_pack_that_names_its_own_folder_as_tar_does_is_unpacked(tmp_path):
     assert (root / "aura" / "marker.txt").read_text() == "x"
 
 
-# --- a start that does not finish -----------------------------------------------
+# --- a pack that is not proven is put back, by a script outside the tree --------
+
+CHECKSUM = "c" * 64
+
 
 def a_new_tree_beside_the_previous(tmp_path: Path) -> Path:
+    """What install() leaves: the pack's tree with what is kept, and the tree before beside it."""
     root = tmp_path / "LedgerAI"
     (root / "aura").mkdir(parents=True)
     (root / "aura" / "marker.txt").write_text("new")
+    (root / ".deploy_stamp").write_text(f"commit: {NEW}\nmade: 2000\n")
     (root / ".env").write_text("token\n")
-    (root / ".update_pending").write_text("1\n")
+    (root / "data").mkdir()
+    (root / "data" / "note").write_text("kept")
+    (root / ".update_pending").write_text(CHECKSUM + "\n")
     previous = tmp_path / "LedgerAI.previous"
     (previous / "aura").mkdir(parents=True)
     (previous / "aura" / "marker.txt").write_text("old")
+    (previous / ".deploy_stamp").write_text(f"commit: {OLD}\ndeployed_at: 2026-12-13T20:34:41Z\n")
     return root
 
 
-def start(root: Path) -> str:
-    """What the boot script does first, at every start."""
-    done = subprocess.run(["bash", str(ROLLBACK), str(root)], capture_output=True, text=True)
-    assert done.returncode == 0, done.stderr
+def the_board(tmp_path: Path, uptime: float = 100.0, boot: str = "first-boot") -> None:
+    """What the kernel says: which start of the board this is, and how long it has run."""
+    folder = tmp_path / "proc" / "sys" / "kernel" / "random"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "boot_id").write_text(boot + "\n")
+    (tmp_path / "proc" / "uptime").write_text(f"{uptime:.2f} 54321.00\n")
+
+
+def guard(tmp_path: Path, *args: str, complains: bool = False, invocation: str = "") -> str:
+    """The script the install puts outside the tree, with the kernel's files and systemctl stood in for.
+    It ends with 0 whatever it found, and says nothing of an error unless it was run wrongly."""
+    if not (tmp_path / "proc").exists():
+        the_board(tmp_path)
+    env = {"PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin", "AURA_GUARD_PROC": str(tmp_path / "proc")}
+    if invocation:
+        env["INVOCATION_ID"] = invocation       # systemd's number for one start of a unit
+    # In a session of its own, as a unit's process is: it sends signals, and one sent to "0" goes to
+    # everything in the sender's group, which would here be the tests and whoever runs them.
+    done = subprocess.run(["bash", str(GUARD), *args], capture_output=True, text=True, env=env, timeout=60,
+                          start_new_session=True)
+    assert done.returncode == 0, f"the guard ended with {done.returncode}: {done.stderr}"
+    assert bool(done.stderr) == complains, done.stderr
     return done.stdout
+
+
+def start(root: Path) -> str:
+    """What the app's unit does before every start."""
+    return guard(root.parent, "start", str(root))
 
 
 def runs(root: Path) -> str:
     return (root / "aura" / "marker.txt").read_text()
 
 
+def marks(root: Path) -> list[str]:
+    return sorted(path.name for path in root.glob(".update_*"))
+
+
+def put_back_lines(root: Path) -> list[list[str]]:
+    kept = root / "data" / "update_put_back"
+    return [line.split("\t") for line in kept.read_text().splitlines()] if kept.exists() else []
+
+
 def test_a_start_that_does_not_finish_puts_the_previous_tree_back(tmp_path):
     root = a_new_tree_beside_the_previous(tmp_path)
     assert start(root) == "" and runs(root) == "new", "the first start from the pack"
-    assert "did not finish starting" in start(root)
-    assert runs(root) == "old"
-    assert (root / ".env").read_text() == "token\n"
-    assert not (root / ".update_pending").exists()
-    assert (tmp_path / "LedgerAI.failed" / "aura" / "marker.txt").read_text() == "new"
+    assert marks(root) == [".update_pending", ".update_tried"]
+    said = start(root)
+    assert said == f"[update] The pack {NEW[:8]} is put back: it did not finish starting. {OLD[:8]} runs again\n"
+    assert runs(root) == "old" and marks(root) == []
+    assert (root / ".env").read_text() == "token\n" and (root / "data" / "note").read_text() == "kept"
+    failed = tmp_path / "LedgerAI.failed"
+    assert (failed / "aura" / "marker.txt").read_text() == "new", "kept to be looked at"
+    assert marks(failed) == [] and not (failed / "data").exists() and not (failed / ".env").exists()
+    assert not (tmp_path / "LedgerAI.previous").exists()
+    # What the app reads: which pack, what runs again, when and why.
+    [[checksum, pack, back, when, why]] = put_back_lines(root)
+    assert (checksum, pack, back, why) == (CHECKSUM, NEW, OLD, "it did not finish starting")
+    assert re.fullmatch(r"20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ", when)
+    assert [(line.sha256, line.commit, line.runs, line.why) for line in put_back_in(root / "data" / "update_put_back")] == \
+        [(CHECKSUM, NEW, OLD, "it did not finish starting")]
+    # And the tree that is back starts like any other.
+    assert start(root) == "" and runs(root) == "old" and len(put_back_lines(root)) == 1
 
 
-def test_the_first_boot_of_a_pack_is_marked_and_a_finished_start_clears_it(tmp_path):
-    root = tmp_path / "LedgerAI"
-    root.mkdir()
-    (root / "aura").mkdir()
-    (root / ".update_pending").write_text("1\n")
+def test_a_start_that_finished_is_not_put_back_and_the_pack_waits_to_be_proven(tmp_path):
+    root = a_new_tree_beside_the_previous(tmp_path)
     start(root)
-    assert (root / ".update_tried").is_file() and (root / ".update_pending").is_file()
-    assert mark_booted(root) is True, "this was the first start from a new pack"
-    assert not (root / ".update_pending").exists() and not (root / ".update_tried").exists()
-    assert mark_booted(root) is False, "and the next start is a start like any other"
+    assert mark_booted(root) is True, "this start came by a pack that is not proven yet"
+    assert marks(root) == [".update_pending", ".update_started", ".update_tried"]
+    # Started again before the proof (the board was switched off, say): this start has to finish too.
+    assert start(root) == "" and runs(root) == "new"
+    assert marks(root) == [".update_pending", ".update_tried"]
+    assert "starts=2" in (root / ".update_tried").read_text()
+    assert "did not finish starting" in start(root) and runs(root) == "old"
+
+
+def test_a_pack_that_is_started_again_and_again_without_the_proof_is_put_back(tmp_path):
+    root = a_new_tree_beside_the_previous(tmp_path)
+    for number in (1, 2, 3):
+        assert start(root) == "" and runs(root) == "new"
+        assert f"starts={number}\n" in (root / ".update_tried").read_text()
+        mark_booted(root)
+    assert "it could not look for an update" in start(root)
+    assert runs(root) == "old" and put_back_lines(root)[0][4] == update.COULD_NOT_LOOK
+
+
+def test_a_pack_that_is_proven_is_never_put_back(tmp_path, ours):
+    """The app's half and the script's, one after the other as on a puck."""
+    root = tmp_path / "LedgerAI"
+    (root / "aura").mkdir(parents=True)
+    (root / "aura" / "marker.txt").write_text("old")
+    (root / ".deploy_stamp").write_text(f"commit: {OLD}\nmade: 1000\n")
+    (tmp_path / "url").write_text(ADDRESS + "\n")
+    pack, checksum = _pack(tmp_path, "pack.tar", "new")
+    published = Published(tmp_path, ours[0], pack, checksum)
+    heard = []
+    bus.clear()
+    bus.on("update.installed", lambda commit="", **_kw: heard.append(commit))
+    updater = Updater(root=root, url_file=tmp_path / "url", fetch=published.fetch, download=published.download,
+                      restart=lambda: None, key=ours[1])
+    try:
+        updater._apply()
+        assert runs(root) == "new" and (root / ".update_pending").read_text() == checksum + "\n"
+        start(root)
+        updater._look()
+        assert heard == [] and marks(root) == [".update_pending", ".update_tried"], "it has looked, and has not finished starting"
+        mark_booted(root)
+        updater._look()
+        assert heard == [NEW] and marks(root) == []
+        updater._look()
+        assert heard == [NEW], "said once"
+    finally:
+        updater.close()
+        bus.clear()
+    for _ in range(5):
+        assert start(root) == "" and runs(root) == "new"
+    the_board(tmp_path, uptime=5000)
+    assert guard(tmp_path, "watch", str(root), "aura4.service") == ""
+    assert put_back_lines(root) == [] and marks(root) == []
+
+
+def test_a_tree_that_did_not_come_by_a_pack_has_stray_marks_taken_away(tmp_path):
+    root = a_new_tree_beside_the_previous(tmp_path)
+    (root / ".update_pending").unlink()
+    for name in (".update_tried", ".update_started", ".update_give_up"):
+        (root / name).write_text("")
+    assert start(root) == "" and marks(root) == [] and runs(root) == "new"
+    (root / ".update_tried").write_text("")
+    assert mark_booted(root) is False and marks(root) == []
+
+
+def test_a_pack_with_no_tree_before_it_is_never_put_back(tmp_path):
+    """Nothing to go back to: this tree is all there is."""
+    root = a_new_tree_beside_the_previous(tmp_path)
+    shutil.rmtree(tmp_path / "LedgerAI.previous")
+    (tmp_path / "LedgerAI.failed").mkdir()          # a tree that was put back another time, kept to be looked at
+    for _ in range(5):
+        assert start(root) == "" and runs(root) == "new"
+        assert (tmp_path / "LedgerAI.failed").is_dir() and (root / ".env").is_file()
+    the_board(tmp_path, uptime=5000)
+    assert guard(tmp_path, "watch", str(root), "aura4.service") == ""
+    assert not (root / ".update_give_up").exists()
+
+
+def test_the_power_going_while_a_pack_is_put_in_place_leaves_the_tree_before(tmp_path):
+    """install() renames the tree, moves what is kept and renames the pack's tree: between the first
+    and the last there is no tree at the place the unit starts."""
+    root = a_new_tree_beside_the_previous(tmp_path)
+    root.rename(tmp_path / "LedgerAI.next")
+    assert "the power went while a pack was being put in place" in start(root)
+    assert runs(root) == "old" and (root / ".env").read_text() == "token\n"
+    assert (root / "data" / "note").read_text() == "kept"
+    assert not (tmp_path / "LedgerAI.next").exists() and not (tmp_path / "LedgerAI.previous").exists()
+    assert put_back_lines(root) == [], "the pack was never started: it may be fetched again"
+    assert start(root) == ""
+
+
+def test_the_power_going_before_anything_was_moved_leaves_the_tree_before(tmp_path):
+    root = a_new_tree_beside_the_previous(tmp_path)
+    shutil.rmtree(root)
+    (tmp_path / "LedgerAI.previous" / ".env").write_text("token\n")
+    start(root)
+    assert runs(root) == "old" and (root / ".env").read_text() == "token\n"
+
+
+@pytest.mark.parametrize("args", [(), ("start",), ("watch",), ("something", "/nowhere"), ("start", "/nowhere/at/all"),
+                                  ("watch", "/nowhere/at/all", "aura4.service")])
+def test_the_guard_never_fails_a_start(tmp_path, args):
+    assert guard(tmp_path, *args, complains=len(args) < 2 or args[0] == "something") == ""
+
+
+# --- a pack that starts and then stands still ------------------------------------
+
+class App:
+    """A process in the app's place, and a systemctl that says it is the unit's."""
+
+    def __init__(self, tmp_path: Path, hears_term: bool = True):
+        program = "import signal, sys, time\n"
+        if not hears_term:
+            program += "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        program += "print('up', flush=True)\ntime.sleep(300)\n"
+        self.process = subprocess.Popen([sys.executable, "-c", program], stdout=subprocess.PIPE, text=True)
+        assert self.process.stdout.readline() == "up\n"
+        # systemd takes an ended process away at once. One that nobody waits for is still there to
+        # be signalled, and the guard would wait its twenty seconds for it to go.
+        self.reaper = threading.Thread(target=self.process.wait, daemon=True)
+        self.reaper.start()
+        (tmp_path / "bin").mkdir(exist_ok=True)
+        systemctl = tmp_path / "bin" / "systemctl"
+        systemctl.write_text(f'#!/bin/bash\necho "$*" >> "{tmp_path}/systemctl_asked"\necho {self.process.pid}\n')
+        systemctl.chmod(0o755)
+        self.asked = tmp_path / "systemctl_asked"
+
+    def ended_by(self) -> int | None:
+        """The signal that ended it, or None while it runs."""
+        self.reaper.join(timeout=0.5)
+        return None if self.reaper.is_alive() else -self.process.returncode
+
+    def close(self) -> None:
+        if self.reaper.is_alive():
+            self.process.kill()
+        self.reaper.join()
+        self.process.stdout.close()
+
+
+@pytest.fixture
+def app(tmp_path):
+    made = App(tmp_path)
+    yield made
+    made.close()
+
+
+def watch(root: Path, *more: str) -> str:
+    return guard(root.parent, "watch", str(root), "aura4.service", *more)
+
+
+@pytest.mark.parametrize("finished, why", [
+    (False, "it stood still while it started"), (True, "it could not look for an update"),
+], ids=["a start that stands still", "a start that finished and cannot look"])
+def test_a_pack_that_is_not_proven_a_quarter_of_an_hour_after_its_start_is_given_up(tmp_path, app, finished, why):
+    root = a_new_tree_beside_the_previous(tmp_path)
+    the_board(tmp_path, uptime=100)
+    start(root)
+    if finished:
+        mark_booted(root)
+    the_board(tmp_path, uptime=999)
+    assert watch(root) == "" and app.ended_by() is None, "899 s after its start"
+    assert not (root / ".update_give_up").exists()
+    the_board(tmp_path, uptime=1000)
+    said = watch(root)
+    assert said.startswith(f"[update] The pack is not proven 900 s after its start ({why})")
+    assert app.ended_by() == signal.SIGTERM, "the app is ended, and the unit starts it again"
+    assert app.asked.read_text().splitlines() == ["show -p MainPID --value aura4.service"], \
+        "asked of systemd once the time is up, and not before"
+    assert (root / ".update_give_up").read_text() == why + "\n" and runs(root) == "new", "the start puts it back, not the watch"
+    assert f"is put back: {why}. {OLD[:8]} runs again" in start(root)
+    assert runs(root) == "old" and put_back_lines(root)[0][4] == why
+
+
+def test_an_app_that_does_not_hear_that_it_is_to_end_is_ended_all_the_same(tmp_path):
+    """Python hears a signal between two of its own steps: an app that stands still inside a library hears nothing."""
+    app = App(tmp_path, hears_term=False)
+    try:
+        root = a_new_tree_beside_the_previous(tmp_path)
+        the_board(tmp_path, uptime=100)
+        start(root)
+        the_board(tmp_path, uptime=1000)
+        watch(root, "900")
+        assert app.ended_by() == signal.SIGKILL
+    finally:
+        app.close()
+
+
+def test_the_time_is_counted_by_the_clock_that_nothing_sets_and_within_one_start_of_the_board(tmp_path, app):
+    root = a_new_tree_beside_the_previous(tmp_path)
+    the_board(tmp_path, uptime=100, boot="first-boot")
+    start(root)
+    mark_booted(root)
+    tried = (root / ".update_tried").read_text()
+    assert "boot=first-boot\n" in tried and "uptime=100\n" in tried
+    # The board was switched off and on: its uptime begins again, and says nothing of the start before.
+    the_board(tmp_path, uptime=5000, boot="second-boot")
+    assert watch(root) == "" and app.ended_by() is None
+    # The app's start after that is a start of the pack again, and the quarter of an hour begins anew.
+    the_board(tmp_path, uptime=30, boot="second-boot")
+    assert start(root) == "" and runs(root) == "new"
+    the_board(tmp_path, uptime=929, boot="second-boot")
+    assert watch(root) == "" and app.ended_by() is None
+    the_board(tmp_path, uptime=930, boot="second-boot")
+    assert "is not proven 900 s after its start" in watch(root) and app.ended_by() == signal.SIGTERM
+    script = GUARD.read_text()
+    assert "date +%s" not in script, "the board's clock is wrong after a power cut, and is set while she runs"
+
+
+def test_nothing_is_given_up_while_the_app_does_not_run_or_once_it_was(tmp_path, app):
+    root = a_new_tree_beside_the_previous(tmp_path)
+    the_board(tmp_path, uptime=100)
+    start(root)
+    the_board(tmp_path, uptime=5000)
+    systemctl = tmp_path / "bin" / "systemctl"
+    kept = systemctl.read_text()
+    systemctl.write_text("#!/bin/bash\necho 0\n")       # what systemd says of a unit that is stopped
+    assert watch(root) == "" and not (root / ".update_give_up").exists(), "somebody stopped it: it is not judged meanwhile"
+    systemctl.write_text(kept)
+    assert watch(root) != "" and app.ended_by() == signal.SIGTERM
+    # Asked again before the unit has started her again: once is enough.
+    asked = len(app.asked.read_text().splitlines())
+    assert watch(root) == "" and len(app.asked.read_text().splitlines()) == asked
+
+
+@pytest.mark.parametrize("says", ["", "0", "1", "-1", "not a number", "12 34"])
+def test_nothing_is_sent_a_signal_when_systemd_names_no_process_of_the_units(tmp_path, app, says):
+    """0 is what systemd says of a unit that is stopped, and a signal to 0 goes to the sender's whole group."""
+    root = a_new_tree_beside_the_previous(tmp_path)
+    the_board(tmp_path, uptime=100)
+    start(root)
+    the_board(tmp_path, uptime=5000)
+    (tmp_path / "bin" / "systemctl").write_text(f"#!/bin/bash\necho '{says}'\n")
+    assert watch(root) == "" and not (root / ".update_give_up").exists()
+    assert app.ended_by() is None
+
+
+# --- what the app and the guard say to each other --------------------------------
+
+def test_the_app_and_the_guard_speak_through_the_same_files_and_words():
+    """A puck that is out keeps the guard it was installed with, and gets a new update.py with every pack."""
+    script = GUARD.read_text()
+    for name in (update.PENDING, update.TRIED, update.STARTED, update.GIVE_UP):
+        assert f'"$root/{name}"' in script
+    assert f'>> "$root/data/{update.PUT_BACK.name}"' in script
+    assert f'COULD_NOT_LOOK="{update.COULD_NOT_LOOK}"' in script
+    assert tuple(re.search(r"for name in ([^;]+); do", script).group(1).split()) == update.KEPT
+    # The app is given more than the guard's quarter of an hour needs.
+    within = int(re.search(r'within="\$\{4:-(\d+)\}"', script).group(1))
+    assert update.PROVE_AT_S[-1] < within - 60 and update.PROVE_AT_S[0] <= 60
+    assert int(re.search(r"^STARTS_AT_MOST=(\d+)$", script, re.M).group(1)) == update.FORGIVEN_TIMES == 3
+
+
+def test_the_guard_that_runs_second_in_one_start_of_the_unit_does_nothing(tmp_path):
+    """The unit runs the one outside the tree, and then the tree's boot script runs the tree's own, which is
+    all a board with an older unit has. Taken for two starts, the second would put every pack back at once."""
+    root = a_new_tree_beside_the_previous(tmp_path)
+    for _ in (1, 2):
+        assert guard(tmp_path, "start", str(root), invocation="the-first-start") == "" and runs(root) == "new"
+    assert "starts=1\n" in (root / ".update_tried").read_text()
+    assert "invocation=the-first-start\n" in (root / ".update_tried").read_text()
+    mark_booted(root)
+    # The unit starts her again: another number, and a start like any other.
+    for _ in (1, 2):
+        assert guard(tmp_path, "start", str(root), invocation="the-second-start") == "" and runs(root) == "new"
+    assert "starts=2\n" in (root / ".update_tried").read_text() and not (root / ".update_started").exists()
+    # And that one does not finish: the unit's guard puts the pack back, and the tree's own finds nothing to do.
+    assert "did not finish starting" in guard(tmp_path, "start", str(root), invocation="the-third-start")
+    assert guard(tmp_path, "start", str(root), invocation="the-third-start") == "" and runs(root) == "old"
+    assert len(put_back_lines(root)) == 1
+
+
+def test_the_unit_runs_the_guard_outside_the_tree_and_the_boot_script_the_trees_own():
+    unit = (REPO / "setup" / "units" / "aura4.service.in").read_text().splitlines()
+    assert unit.index("ExecStartPre=-@AURA_GUARD@ start @AURA_REPO_DIR@") < \
+        unit.index("ExecStart=@AURA_REPO_DIR@/boot/start_aura.sh")
+    boot = (REPO / "boot" / "start_aura.sh").read_text()
+    assert 'bash "$AURA_REPO_DIR/setup/update_guard.sh" start "$AURA_REPO_DIR" || true' in boot.splitlines()
+    assert boot.index("update_guard.sh") < boot.index("exec python3 -u aura.py")
+    assert not (REPO / "boot" / "rollback_update.sh").exists(), "one script puts a pack back"
+    assert not [line for line in boot.splitlines() if "rollback_update" in line and not line.startswith("#")]
+    assert os.access(GUARD, os.X_OK)
+    excluded = (REPO / "ops" / "deploy.exclude").read_text()
+    assert "update_guard" not in excluded and "setup/" not in excluded.split(), "a board and a pack are given it"
 
 
 def test_a_start_is_finished_when_everything_is_loaded_and_before_anybody_is_waited_for():
-    """The pack stays from boot.complete on. A start that then waits to be opened by its person
-    (the lock) is a finished one: turned off and on while it waits, the puck is not put back.
-    With the lock inside the boot, as it was on 14 December (`df30b639`), it was."""
+    """A start counts as finished from boot.complete on. One that then waits to be opened by its
+    person (the lock) is a finished one: turned off and on while it waits, the puck is not put back
+    for a start that did not finish. With the lock inside the boot, as it was on 14 December
+    (`df30b639`), it was."""
     app = (REPO / "aura" / "aura.py").read_text()
     assert 'bus.once("boot.complete", _on_boot_complete)' in app
     finished = app[app.index("def _on_boot_complete"):]
     assert "mark_booted(config.WORKSPACE_ROOT)" in finished
     if "lock.start(" in finished:
         assert finished.index("mark_booted(") < finished.index("lock.start(")
+    # Whoever tells the group is listening before the updater can say that the pack is proven.
+    assert finished.index("mark_booted(") < finished.index("Reporter().start()") < finished.index("Updater().start()")
+
+
+# --- the proof, and a pack that was put back -------------------------------------
+
+def unproven(puck) -> None:
+    """The puck's tree as it is after a start from a pack: what runs is NEW, the tree before is beside it."""
+    (puck.root / ".deploy_stamp").write_text(f"commit: {NEW}\nmade: 2000\n")
+    (puck.root / ".update_pending").write_text(puck.published.says["sha256"] + "\n")
+    (puck.root / ".update_tried").write_text("boot=first-boot\nuptime=100\nstarts=1\n")
+    (puck.root / ".update_started").write_text("")
+
+
+def test_a_pack_is_proven_when_it_has_started_and_has_read_the_signed_update_file(puck):
+    unproven(puck)
+    puck.updater._look()
+    assert puck.heard == [("looking", {}), ("update.installed", NEW), ("current", {}), ("update.ready", "")]
+    assert marks(puck.root) == []
+    puck.updater._look()
+    assert puck.states().count("update.installed") == 1
+
+
+@pytest.mark.parametrize("what", ["unreachable", "not ours", "changed", "not started"])
+def test_a_pack_is_not_proven_by_a_look_that_could_not_check_the_update_file(puck, somebody_elses, what):
+    unproven(puck)
+    if what == "unreachable":
+        del puck.published.at[ADDRESS]
+    elif what == "not ours":
+        puck.published.sign(somebody_elses[0])
+    elif what == "changed":
+        puck.published.at[ADDRESS] += b" "
+    else:
+        (puck.root / ".update_started").unlink()
+    puck.updater._look()
+    assert "update.installed" not in puck.states()
+    assert (puck.root / ".update_pending").is_file() and (puck.root / ".update_tried").is_file()
+
+
+def test_a_pack_on_a_puck_that_has_no_address_any_more_is_proven_by_having_started(puck):
+    """There is nothing to look at, so nothing it could fail to look at."""
+    unproven(puck)
+    puck.url.write_text("off\n")
+    puck.updater._look()
+    assert puck.heard == [("update.installed", NEW), ("off", {}), ("update.ready", "")] and marks(puck.root) == []
+
+
+def test_after_a_start_from_a_pack_the_update_file_is_asked_for_until_it_has_been_read(puck):
+    unproven(puck)
+    kept = dict(puck.published.at)
+    puck.published.at.clear()
+    waits = []
+
+    def wait(seconds):
+        waits.append(seconds)
+        if len(waits) == 3:
+            puck.published.at.update(kept)          # the Wi-Fi is back four minutes after the start
+
+    updater = Updater(root=puck.root, url_file=puck.url, fetch=puck.published.fetch, key=puck.updater._key, wait=wait)
+    try:
+        updater._look_until_proven()
+    finally:
+        updater.close()
+    assert waits == [60, 60, 120], "one, two and four minutes after the start, and no more once it is proven"
+    assert puck.states() == ["looking", "unreachable", "update.ready"] * 2 + \
+        ["looking", "update.installed", "current", "update.ready"]
+    assert sum(update.PROVE_AT_S[:1]) == 60 and list(update.PROVE_AT_S) == sorted(update.PROVE_AT_S)
+
+
+def test_a_pack_proven_meanwhile_by_a_look_from_the_settings_is_not_asked_for_again(puck):
+    unproven(puck)
+    waits = []
+
+    def wait(seconds):
+        waits.append(seconds)
+        puck.updater._look()            # the user opened the settings in that minute
+
+    updater = Updater(root=puck.root, url_file=puck.url, fetch=puck.published.fetch, key=puck.updater._key, wait=wait)
+    try:
+        updater._look_until_proven()
+    finally:
+        updater.close()
+    assert waits == [60] and puck.states() == ["looking", "update.installed", "current", "update.ready"], "the one look"
+
+
+def test_only_a_start_from_a_pack_goes_on_asking(puck):
+    waits = []
+    updater = Updater(root=puck.root, url_file=puck.url, fetch=puck.published.fetch, key=puck.updater._key,
+                      wait=waits.append)
+    try:
+        updater.start()
+        for _ in range(100):
+            if "update.ready" in puck.states():
+                break
+            threading.Event().wait(0.05)
+        assert not [thread for thread in threading.enumerate() if thread.name == "update-prove"] and waits == []
+        puck.heard.clear()
+        unproven(puck)
+        updater.start()
+        for _ in range(100):
+            if "update.installed" in puck.states() and not [t for t in threading.enumerate() if t.name == "update-prove"]:
+                break
+            threading.Event().wait(0.05)
+    finally:
+        updater.close()
+    assert puck.states().count("update.installed") == 1 and waits[:1] == [60]
+
+
+def put_back_here(puck, why: str = "it did not finish starting", times: int = 1, sha256: str = "") -> None:
+    kept = puck.root / "data" / "update_put_back"
+    kept.parent.mkdir(exist_ok=True)
+    with kept.open("a") as out:
+        for _ in range(times):
+            out.write("\t".join([sha256 or puck.published.says["sha256"], NEW, OLD, "2026-12-14T21:03:00Z", why]) + "\n")
+
+
+def test_a_pack_that_was_put_back_here_is_not_offered_again(puck):
+    put_back_here(puck)
+    puck.updater._look()
+    assert puck.heard == [("looking", {}),
+                          ("refused", {"why": "it did not start here and was put back", "put_back": True,
+                                       "commit": NEW, "when": "2026-12-14T21:03:00Z"}),
+                          ("update.ready", "")]
+
+
+def test_a_tap_does_not_fetch_a_pack_that_was_put_back_here(puck):
+    put_back_here(puck)
+    puck.updater._apply()
+    assert puck.heard == [("failed", {"why": "it did not start here and was put back"}), ("update.failed", "")]
+    assert runs(puck.root) == "old" and PACK_AT not in puck.published.asked
+
+
+def test_another_pack_than_the_one_that_was_put_back_is_offered(puck):
+    put_back_here(puck, sha256="d" * 64)
+    puck.updater._look()
+    assert puck.states() == ["looking", "ready", "update.ready"]
+
+
+@pytest.mark.parametrize("why, times, taken", [
+    ("it could not look for an update", 1, True), ("it could not look for an update", 2, True),
+    ("it could not look for an update", 3, False), ("it stood still while it started", 1, False),
+    ("it did not finish starting", 1, False),
+])
+def test_a_pack_that_could_not_look_is_forgiven_twice_because_a_network_that_is_down_does_that_too(puck, why, times, taken):
+    put_back_here(puck, why, times)
+    puck.updater._look()
+    assert puck.states() == ["looking", "ready" if taken else "refused", "update.ready"]
+
+
+def test_a_pack_that_once_failed_its_start_is_not_forgiven_for_the_times_it_could_not_look(puck):
+    put_back_here(puck, "it could not look for an update")
+    put_back_here(puck, "it did not finish starting")
+    put_back_here(puck, "it could not look for an update")
+    assert not_again(puck.published.says["sha256"], put_back_in(puck.root / "data" / "update_put_back")).why == \
+        "it could not look for an update"
+    puck.updater._look()
+    assert puck.states() == ["looking", "refused", "update.ready"]
+
+
+def test_a_line_of_the_put_back_file_that_cannot_be_read_is_left_out(tmp_path):
+    kept = tmp_path / "update_put_back"
+    assert put_back_in(kept) == []
+    kept.write_text(f"{CHECKSUM}\t{NEW}\t{OLD}\t2026-12-14T21:03:00Z\tit did not finish starting\n"
+                    "half a line\n\n"
+                    f"not-a-checksum\t{NEW}\t{OLD}\t2026-12-14T21:03:00Z\twhy\n"
+                    f"{CHECKSUM}\t\t\t\tit could not look for an update\n")
+    assert [(line.commit, line.why) for line in put_back_in(kept)] == \
+        [(NEW, "it did not finish starting"), ("", "it could not look for an update")]
+
+
+def test_what_was_put_back_is_kept_with_the_tree_that_runs():
+    """In data/, which goes with whichever tree runs and which a reset erases with everything else."""
+    assert update.PUT_BACK.parent == update.DATA_DIR and "data" in update.KEPT
 
 
 # --- looking, and a tap ---------------------------------------------------------
