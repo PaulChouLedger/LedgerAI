@@ -13,8 +13,7 @@ this for you (`setup/install_board.sh --check`); by hand it is:
 One line is printed per item:
 
     ok       the item is in place
-    MISSING  a required item is not; the app cannot run without it
-    warn     an optional item is not; one feature is unavailable
+    MISSING  the item is not; the app cannot run without it
 
 Exit code: 0 when every required item is in place, otherwise 1.
 """
@@ -47,11 +46,10 @@ REQUIRED_IMPORTS = {
     "pymupdf": "pip: PyMuPDF",
     "docx": "pip: python-docx",
     "openpyxl": "pip: openpyxl",
-}
-
-# Imported inside a try/except by the app; one feature is lost without it.
-OPTIONAL_IMPORTS = {
-    "resemblyzer": "optional: resemblyzer",   # recognising who is speaking
+    # The lock: whose voice it is. After torch, and it has to stay there: on the board resemblyzer
+    # imported first loads a BLAS library with scipy that torch cannot use, and torch then fails
+    # ("libtorch_cpu.so: undefined symbol: sbgemm_"). The app imports torch first too (boot/enrollment.py).
+    "resemblyzer": "pip: resemblyzer",
 }
 
 SILERO_CACHE = Path.home() / ".cache" / "torch" / "hub" / "snakers4_silero-vad_master"
@@ -68,9 +66,6 @@ class Report:
         self.missing += 1
         print(f"MISSING  {item}: {detail}")
 
-    def warn(self, item, detail):
-        print(f"warn     {item}: {detail}")
-
 
 def short(error):
     text = f"{type(error).__name__}: {error}".strip()
@@ -84,12 +79,26 @@ def check_imports(report):
             report.ok(f"import {name}")
         except Exception as error:  # ImportError, or OSError from a missing system library
             report.fail(f"import {name}", f"{short(error)}  [{source}]")
-    for name, source in OPTIONAL_IMPORTS.items():
-        try:
-            importlib.import_module(name)
-            report.ok(f"import {name}")
-        except Exception as error:
-            report.warn(f"import {name}", f"{short(error)}  [{source}]")
+
+
+def check_voices_are_told_apart(report, repo_root):
+    """Has the lock's own code make its numbers of a second of noise, as the app does before the first
+    voice: the package, the model inside it and torch, loaded in the app's order. On a new board this is
+    also where numba compiles what librosa needs (half a minute, once), so the lock does not wait for it."""
+    item = "the lock tells voices apart"
+    if "resemblyzer" not in sys.modules:
+        return  # already reported by check_imports
+    sys.path.insert(0, str(repo_root / "aura"))
+    try:
+        from boot.enrollment import VoiceEnrollment
+        with contextlib.redirect_stdout(io.StringIO()):     # nothing of a voice she has learned is printed here
+            seconds = VoiceEnrollment().warm_up()
+    except Exception as error:
+        report.fail(item, f"{short(error)}  [pip: resemblyzer]")
+        return
+    finally:
+        sys.path.pop(0)
+    report.ok(item, f"a second of sound in {seconds:.1f} s")
 
 
 def check_numpy_1(report):
@@ -329,13 +338,14 @@ def main(argv=None):
     check_single_onnxruntime(report)
     check_llm_gpu(report)
     check_whisper_gpu(report)
+    repo_root = Path(__file__).resolve().parents[1]
+    check_voices_are_told_apart(report, repo_root)
 
     if args.models:
         if not (args.llm_file and args.wake_word_file and args.ocr_data_file and args.whisper_model and args.embedding_model
                 and args.voice_program and args.voice_model and args.voice_tokenizer):
             parser.error("--models needs --llm-file, --wake-word-file, --ocr-data-file, --voice-program, --voice-model, "
                          "--voice-tokenizer, --whisper-model and --embedding-model")
-        repo_root = Path(__file__).resolve().parents[1]
         check_model_file(report, "LLM", args.llm_file, args.llm_sha256)
         check_model_file(report, "wake word", args.wake_word_file, args.wake_word_sha256)
         check_wake_word_runs(report, args.wake_word_file, repo_root)

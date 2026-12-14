@@ -568,7 +568,7 @@ def test_packages_with_a_wrong_build_on_pypi_never_come_from_pypi(board):
 
     # Everything installed from PyPI is held to those versions, and to NumPy 1.
     from_pypi = [call for call in installs if "--index-url" not in call and "--upgrade pip" not in call]
-    assert len(from_pypi) >= 3
+    assert len(from_pypi) == 2, "the board's list, and what is installed without its dependencies"
     assert all(" -c " in call for call in from_pypi), from_pypi
     assert "<2" in setting("NUMPY_REQUIREMENT")
 
@@ -1668,12 +1668,13 @@ def third_party_imports() -> dict[str, str]:
     return found
 
 
-def check_env_tables() -> tuple[dict, dict]:
+def required_imports() -> dict:
+    """Every module the check looks for, in the order it imports them."""
     tree = ast.parse(CHECK_ENV.read_text())
-    tables = {node.targets[0].id: ast.literal_eval(node.value) for node in tree.body
-              if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-              and node.targets[0].id in ("REQUIRED_IMPORTS", "OPTIONAL_IMPORTS")}
-    return tables["REQUIRED_IMPORTS"], tables["OPTIONAL_IMPORTS"]
+    [table] = [ast.literal_eval(node.value) for node in tree.body
+               if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+               and node.targets[0].id == "REQUIRED_IMPORTS"]
+    return table
 
 
 def test_the_check_asks_the_gpu_for_the_precision_whisper_is_run_in():
@@ -1685,8 +1686,7 @@ def test_the_check_asks_the_gpu_for_the_precision_whisper_is_run_in():
 
 
 def test_every_module_the_device_code_imports_is_checked_for():
-    required, optional = check_env_tables()
-    known = {name.split(".")[0] for name in list(required) + list(optional)}
+    known = {name.split(".")[0] for name in required_imports()}
     imported = third_party_imports()
     assert len(imported) >= 12, "the import scan found too little to be trusted"
     unknown = {name: where for name, where in imported.items() if name not in known}
@@ -1699,7 +1699,6 @@ def test_every_module_the_device_code_imports_is_checked_for():
 
 
 def test_every_module_checked_for_is_installed_by_the_script():
-    required, optional = check_env_tables()
     requirements = {re.split(r"[<>=!~ ]", line, maxsplit=1)[0].lower()
                     for line in (REPO / "setup" / "requirements-board.txt").read_text().splitlines()
                     if line.strip() and not line.startswith("#")}
@@ -1712,9 +1711,8 @@ def test_every_module_checked_for_is_installed_by_the_script():
         "pytorch-cpu": torch,
         "no-deps": set(setting("NO_DEPS_PACKAGES").split()),
         "apt": set(setting("APT_PACKAGES").split()),
-        "optional": set(setting("OPTIONAL_PACKAGES").split()),
     }
-    for module, source in {**required, **optional}.items():
+    for module, source in required_imports().items():
         kind, package = source.split(": ")
         assert package.lower() in {name.lower() for name in sources[kind]}, \
             f"{module} is said to come from '{source}', but the install script does not install {package} that way"
@@ -1722,6 +1720,125 @@ def test_every_module_checked_for_is_installed_by_the_script():
     special = jetson | torch | sources["no-deps"]
     assert not (requirements & special), requirements & special
     assert "onnxruntime" not in requirements
+
+
+# --- The lock's voice: the package that tells voices apart ------------------------------------
+# The user, 14 December, 15:37: "voice recognition is no longer optional, it is a core feature". Until
+# then the install took resemblyzer "if possible": a board on which that one pip step failed was
+# installed whole by every line of --check, and its lock could neither learn a voice nor compare one.
+
+def board_requirements() -> dict:
+    """What setup/requirements-board.txt names, and the version it is held to ("" when left to pip)."""
+    named = {}
+    for line in (REPO / "setup" / "requirements-board.txt").read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            name, _, version = line.strip().partition("==")
+            named[re.split(r"[<>=!~ ]", name, maxsplit=1)[0].lower()] = version
+    return named
+
+
+def test_nothing_is_installed_if_possible():
+    script, check = SCRIPT.read_text(), CHECK_ENV.read_text()
+    assert "OPTIONAL" not in script and "OPTIONAL" not in check and "optional" not in check.lower()
+    assert "report.warn" not in check and "def warn" not in check, "what the check finds missing, it says MISSING"
+    installs = [line for line in script.splitlines() if re.match(r"\s*venv_pip install\b", line)]
+    assert len(installs) >= 6
+    assert not [line for line in installs if "||" in line], "a pip step that fails, fails the stage"
+
+
+def test_the_package_that_tells_voices_apart_is_at_the_version_the_lock_was_tried_with():
+    """And so is what it brings that is compiled: numba and llvmlite are made for one NumPy and one Python,
+    and a newer librosa is free to ask for another of each. The Orin NX has had these since 11 December."""
+    named = board_requirements()
+    assert named["resemblyzer"] == "0.1.4"
+    for package in ("librosa", "webrtcvad", "numba", "llvmlite", "soundfile", "soxr"):
+        assert re.fullmatch(r"[0-9]+(\.[0-9]+)+", named.get(package, "")), f"{package} is not held to one version"
+    # webrtcvad has no build for the board: it is compiled there.
+    assert {"build-essential", "python3-dev"} <= set(setting("APT_PACKAGES").split())
+
+
+def test_the_package_that_tells_voices_apart_does_not_bring_another_torch(board):
+    """It asks for torch, any. The CPU build is in place before it, and its install is held to that version."""
+    assert board.run().returncode == 0
+    calls = board.calls()
+    its = index_of(calls, "venv-python -m pip install -c")
+    assert "requirements-board.txt" in calls[its], calls[its]
+    assert index_of(calls, f"venv-python -m pip install --index-url {TORCH_CPU_INDEX}") < its
+    assert "torch" not in board_requirements(), "it is installed once, from PyTorch's CPU index"
+    script = SCRIPT.read_text()
+    held = script[script.index('printf \'%s\\n\' "$NUMPY_REQUIREMENT"'):].splitlines()[0]
+    assert '"$TORCH_PACKAGE"' in held and held.rstrip().endswith('> "$constraints"')
+
+
+def test_torch_is_imported_before_the_package_that_tells_voices_apart():
+    """On the board resemblyzer imported first loads a BLAS library with scipy that torch cannot use, and
+    torch then fails ("undefined symbol: sbgemm_"): the check would say MISSING of a board that has both."""
+    order = list(required_imports())
+    assert order.index("torch") < order.index("resemblyzer")
+
+
+def the_check(monkeypatch, tmp_path, encoder):
+    """setup/check_board_env.py with stand-ins for resemblyzer and torch, and the app's own enrollment
+    reading a folder of the test's. Returns what its check of the lock's model printed."""
+    import contextlib
+    import importlib
+    import importlib.util
+    import types
+    import numpy
+    spec = importlib.util.spec_from_file_location("check_board_env_under_test", CHECK_ENV)
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    for name in ("boot", "boot.enrollment", "core", "core.config"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))
+    package = types.ModuleType("resemblyzer")
+    package.VoiceEncoder = encoder
+    package.preprocess_wav = lambda audio, source_sr=None: numpy.asarray(audio)
+    monkeypatch.setitem(sys.modules, "resemblyzer", package)
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    config = importlib.import_module("core.config")
+    monkeypatch.setattr(config, "VOICE_PROFILES_DIR", tmp_path / "voice_profiles")
+    out = io.StringIO()
+    report = check.Report()
+    with contextlib.redirect_stdout(out):
+        check.check_voices_are_told_apart(report, REPO)
+    for name in ("boot", "boot.enrollment", "core", "core.config"):
+        sys.modules.pop(name, None)
+    assert not (tmp_path / "voice_profiles").exists(), "the check writes nothing of a voice"
+    return report.missing, out.getvalue()
+
+
+def test_the_check_has_the_locks_own_code_make_its_numbers_of_a_sound(monkeypatch, tmp_path):
+    import numpy
+    given = []
+
+    class Encoder:
+        def __init__(self, device, verbose=True):
+            given.append((device, verbose))
+
+        def embed_utterance(self, speech):
+            given.append(len(speech))
+            return numpy.ones(256, numpy.float32)
+
+    missing, out = the_check(monkeypatch, tmp_path, Encoder)
+    assert missing == 0 and out.startswith("ok       the lock tells voices apart  (a second of sound in ")
+    assert given == [("cpu", False), 16000], "the model on the CPU, as the app loads it, and a second of sound"
+
+
+def test_a_model_that_does_not_load_is_missing(monkeypatch, tmp_path):
+    def encoder(device, verbose=True):
+        raise FileNotFoundError("pretrained.pt")
+
+    missing, out = the_check(monkeypatch, tmp_path, encoder)
+    assert missing == 1
+    assert out == "MISSING  the lock tells voices apart: FileNotFoundError: pretrained.pt  [pip: resemblyzer]\n"
+
+
+def test_the_check_of_the_locks_model_is_made_without_asking_for_the_models():
+    """It is inside the package, so the stage that installs the package is the one that shows it runs."""
+    check = CHECK_ENV.read_text()
+    main = check[check.index("def main("):]
+    assert main.index("check_voices_are_told_apart(report, repo_root)") < main.index("if args.models:")
 
 
 def test_model_names_are_the_ones_the_app_loads():
@@ -1790,7 +1907,8 @@ def test_environment_check_names_what_is_missing_and_fails(tmp_path):
     assert "MISSING  import torch:" in out and "[pytorch-cpu: torch]" in out
     assert "MISSING  import llama_cpp:" in out and "[jetson: llama-cpp-python]" in out
     assert "MISSING  import PySide6.QtQuick:" in out and "[pip: PySide6-Essentials]" in out
-    assert "warn     import resemblyzer:" in out
+    assert "MISSING  import resemblyzer:" in out and "[pip: resemblyzer]" in out, "the lock's voice is not optional"
+    assert "warn " not in out and "the lock tells voices apart" not in out, "what is not there is said once"
     assert "MISSING  LLM can use the GPU" in out
     assert "MISSING  Whisper can use the GPU" in out
     assert "MISSING  LLM model file none.gguf: not found" in out

@@ -85,9 +85,6 @@ NUMPY_REQUIREMENT="numpy>=1.24,<2"
 # dependencies are in setup/requirements-board.txt.
 NO_DEPS_PACKAGES="faster-whisper"
 
-# Installed if possible; the app runs without them (see setup/check_board_env.py).
-OPTIONAL_PACKAGES="resemblyzer"
-
 # Models. The names must match what the app loads; a test compares them.
 # 4b is the one installed when nobody is there to answer: on the Orin NX 16 GB
 # it answers as well as 7b, the model before it, and sooner. 7b is still a
@@ -904,10 +901,6 @@ stage_python() {
     # shellcheck disable=SC2086
     venv_pip install -c "$constraints" --no-deps $NO_DEPS_PACKAGES
 
-    local package
-    for package in $OPTIONAL_PACKAGES; do
-        venv_pip install -c "$constraints" "$package" || note "Optional package $package did not install; the app runs without it."
-    done
     rm -f "$constraints"
 
     # A dependency may have pulled in PyPI's onnxruntime after all; it shadows the Jetson build.

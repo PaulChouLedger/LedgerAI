@@ -106,8 +106,8 @@ def installed_on_the_board() -> set[str]:
     """Top-level names of the third-party modules the board check looks for."""
     tables = [ast.literal_eval(node.value) for node in tree_of(REPO / "setup" / "check_board_env.py").body
               if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-              and node.targets[0].id in ("REQUIRED_IMPORTS", "OPTIONAL_IMPORTS")]
-    assert len(tables) == 2
+              and node.targets[0].id == "REQUIRED_IMPORTS"]
+    assert len(tables) == 1
     return {name.split(".")[0] for table in tables for name in table}
 
 

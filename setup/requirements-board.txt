@@ -39,6 +39,23 @@ PyMuPDF
 python-docx
 openpyxl
 
+# The lock: whose voice it is (aura/boot/enrollment.py). Not optional: with a
+# voice learned she is opened by it, and the set-up learns one. The model
+# that tells voices apart is inside the package (resemblyzer/pretrained.pt,
+# 17 MB), so nothing more is downloaded for it. The package and the compiled
+# things it brings are at the versions the Orin NX has had since 11 December,
+# which are the ones the lock was built and tried with: numba and llvmlite
+# are made for one NumPy and one Python, and webrtcvad is compiled on the
+# board (build-essential and python3-dev, which the install has from apt).
+# torch it takes as it finds it: the install holds it to the CPU build.
+resemblyzer==0.1.4
+librosa==0.11.0
+webrtcvad==2.0.10
+numba==0.68.1
+llvmlite==0.50.0
+soundfile==0.14.0
+soxr==1.2.0
+
 # Dependencies of faster-whisper (besides ctranslate2 and onnxruntime)
 huggingface-hub
 tokenizers
