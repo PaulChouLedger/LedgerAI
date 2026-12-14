@@ -281,6 +281,31 @@ def test_a_tokens_use_is_written_down_once_an_hour_not_with_every_request(pairin
     assert json.loads(path.read_text())["tokens"] == {hashlib.sha256(token.encode()).hexdigest(): clock.now}
 
 
+def test_one_is_forgotten_and_the_others_stay(module, pairing, tmp_path, clock):
+    first, second, third = (let_in(pairing) for _ in range(3))
+    assert pairing.forget(second) is True
+    assert pairing.knows(first) and not pairing.knows(second) and pairing.knows(third)
+    assert pairing.shown()["paired"] == 2
+    kept = json.loads((tmp_path / "upload_sessions.json").read_text())["tokens"]
+    assert sorted(kept) == sorted(hashlib.sha256(token.encode()).hexdigest() for token in (first, third))
+    again = module.Pairing(tmp_path / "upload_sessions.json", clock=clock, timer=clock)
+    assert again.knows(first) and not again.knows(second), "and after the app starts again"
+    # What is nobody's forgets nobody, and writes nothing.
+    before = (tmp_path / "upload_sessions.json").read_text()
+    for other in ("", second, first[:-1], first + "A", "é", hashlib.sha256(first.encode()).hexdigest()):
+        assert pairing.forget(other) is False
+    assert pairing.shown()["paired"] == 2 and (tmp_path / "upload_sessions.json").read_text() == before
+
+
+def test_one_that_is_forgotten_does_not_end_what_the_page_shows_to_be_let_in_with(pairing):
+    token = let_in(pairing)
+    pairing.open()
+    shown = pairing.shown()
+    assert pairing.forget(token)
+    after = pairing.shown()
+    assert (after["key"], after["code"]) == (shown["key"], shown["code"]) and after["paired"] == 0
+
+
 def test_forgetting_takes_every_phone_and_computer_away(module, pairing, tmp_path, clock):
     tokens = [let_in(pairing) for _ in range(3)]
     assert pairing.shown()["paired"] == 3

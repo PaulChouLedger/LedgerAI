@@ -1671,6 +1671,125 @@ def test_a_browser_that_was_forgotten_is_sent_to_the_page_that_asks_for_the_code
     assert with_cookie(server, "POST", "/upload?name=notes.txt", token, body=b"hello")[0] == 401
 
 
+def leave(server, token, **how):
+    status, headers, body = with_cookie(server, "POST", "/leave", token, **how)
+    return status, headers, json.loads(body)
+
+
+def test_one_browser_is_let_out_at_its_own_word_and_the_others_stay(server, data, capfd):
+    """The user, 14 December: "also need a sign out or exit button". The page asks POST /leave."""
+    mine, other = let_in_by_key(server), let_in_by_key(server)
+    assert server.pairing.shown()["paired"] == 2
+    capfd.readouterr()
+
+    status, headers, said = leave(server, mine)
+    assert (status, said) == (200, {"ok": True})
+    assert headers["Set-Cookie"] == "aura=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Strict", "the cookie is taken away"
+    assert headers["Cache-Control"] == "no-store"
+    assert server.pairing.shown()["paired"] == 1, "which is what the screen's files page is told"
+    assert len(json.loads((data / "upload_sessions.json").read_text())["tokens"]) == 1
+
+    # It is let in again only at the screen: what it had opens nothing, though it be sent all the same.
+    status, headers, _body = with_cookie(server, "GET", "/", mine, origin=None)
+    assert (status, headers["Location"]) == (303, "/pair")
+    assert with_cookie(server, "GET", "/pair", mine, origin=None)[0] == 200, "the page that asks for the code"
+    assert with_cookie(server, "POST", "/upload?name=notes.txt", mine, body=b"hello")[0] == 401
+    assert leave(server, mine)[0] == 401, "out twice: the second is nobody's"
+    assert with_cookie(server, "GET", "/", other, origin=None)[0] == 200 and server.pairing.shown()["paired"] == 1
+    log = capfd.readouterr()
+    assert log.out == "[upload] 127.0.0.1 was let out at its own word\n", "once, with the address and nothing of the token"
+    assert mine not in log.out + log.err and other not in log.out + log.err
+
+
+def test_leaving_is_allowed_while_she_is_locked(server):
+    token = let_in_by_key(server)
+    server.pairing.she_is_locked(True)
+    assert leave(server, token)[0] == 200 and server.pairing.shown()["paired"] == 0
+    status, _headers, body = with_cookie(server, "GET", "/pair", token, origin=None)
+    assert status == 200 and b"locked" in body, "and the page it is sent to says why it asks for no code"
+
+
+@pytest.mark.parametrize("origin", ["https://evil.example", "http://127.0.0.1", None])
+def test_another_sites_page_cannot_have_a_browser_let_out(server, origin):
+    token = let_in_by_key(server)
+    status, headers, _said = leave(server, token, origin=origin)
+    assert status == 403 and "Set-Cookie" not in headers
+    assert with_cookie(server, "GET", "/", token, origin=None)[0] == 200 and server.pairing.shown()["paired"] == 1
+
+
+def test_following_a_link_lets_nobody_out(server):
+    token = let_in_by_key(server)
+    status, headers, _body = with_cookie(server, "GET", "/leave", token, origin=None)
+    assert status == 404 and "Set-Cookie" not in headers
+    assert with_cookie(server, "GET", "/", token, origin=None)[0] == 200
+
+
+def test_what_was_never_let_in_at_the_screen_has_nothing_to_leave(server, capfd):
+    token = let_in_by_key(server)
+    capfd.readouterr()
+    assert request(server, "POST", "/leave", password=None)[0] == 401, "as for anything else"
+    status, headers, body = request(server, "POST", "/leave")       # a script, with the password
+    assert (status, json.loads(body)) == (400, {"error": "not let in at the screen"}) and "Set-Cookie" not in headers
+    assert server.pairing.shown()["paired"] == 1 and with_cookie(server, "GET", "/", token, origin=None)[0] == 200
+    assert capfd.readouterr().out == ""
+
+
+def test_a_browser_that_is_let_in_is_not_asked_for_the_code(server):
+    """The user, 14 December, at the Orin NX: "why does file sscreen on puck say 2 phones and computers can send
+    docuemnts? I've oly logged in once with mac". His Mac was let in by the code twice, 26 minutes apart, and
+    had sent 22 files between. The code is typed at /pair, which is then what a browser has in its history;
+    asked for again, /pair showed the boxes to a browser whose cookie was good."""
+    token = let_in_by_key(server)
+    status, headers, body = with_cookie(server, "GET", "/pair", token, origin=None)
+    assert (status, headers["Location"], body) == (303, "/", b"") and "Set-Cookie" not in headers
+    assert request(server, "GET", "/pair", password=None)[0] == 200, "one that is not let in is asked"
+    assert request(server, "GET", "/pair", password=None, headers={"Cookie": "aura=" + "A" * 43})[0] == 200
+    assert request(server, "GET", "/pair")[0] == 200, "and the password is not what lets a browser in"
+
+
+@pytest.mark.parametrize("how", ["the code", "the QR code"])
+def test_a_browser_let_in_again_while_it_has_its_cookie_counts_once(server, data, capfd, how):
+    """A page that asks for the code and was still open, or the QR code scanned a second time."""
+    first, other = let_in_by_key(server), let_in_by_key(server)
+    capfd.readouterr()
+    server.pairing.open()
+    shown = server.pairing.shown()
+    cookie = {"Cookie": f"theme=dark; aura={first}"}
+    if how == "the code":
+        status, headers, _body = request(server, "POST", "/pair", body=f"code={shown['code']}&room=1".encode(),
+                                         password=None, headers=cookie)
+    else:
+        status, headers, _body = request(server, "GET", "/p/" + shown["key"], password=None, headers=cookie)
+    second = cookie_of(headers)
+    assert status == 200 and second != first
+    assert server.pairing.shown()["paired"] == 2, "it and the other, where there would have been three"
+    assert len(json.loads((data / "upload_sessions.json").read_text())["tokens"]) == 2
+    assert with_cookie(server, "GET", "/", second, origin=None)[0] == 200
+    assert with_cookie(server, "GET", "/", other, origin=None)[0] == 200
+    assert with_cookie(server, "GET", "/", first, origin=None)[0] == 303, "the stay before is ended"
+    log = capfd.readouterr()
+    assert log.out == (f"[upload] 127.0.0.1 was let in by {how} on the screen\n"
+                       "[upload] 127.0.0.1 had been let in before, and counts once\n")
+    for token in (first, second, other):
+        assert token not in log.out + log.err
+
+
+def test_a_cookie_nobody_gave_out_ends_no_stay_when_a_browser_is_let_in(server, capfd):
+    """Neither does one that is not let in, and whoever is not let in takes nobody's place."""
+    other = let_in_by_key(server)
+    capfd.readouterr()
+    server.pairing.open()
+    code = server.pairing.shown()["code"]
+    for form in (b"code=", f"code={code}&room=0".encode()):
+        assert request(server, "POST", "/pair", body=form, password=None, headers={"Cookie": f"aura={other}"})[0] == 403
+    assert server.pairing.shown()["paired"] == 1 and with_cookie(server, "GET", "/", other, origin=None)[0] == 200
+    capfd.readouterr()
+    status, headers, _body = request(server, "POST", "/pair", body=f"code={code}&room=1".encode(), password=None,
+                                     headers={"Cookie": "aura=" + "A" * 43})
+    assert status == 200 and cookie_of(headers) and server.pairing.shown()["paired"] == 2
+    assert capfd.readouterr().out == "[upload] 127.0.0.1 was let in by the code on the screen\n"
+
+
 def test_when_the_files_page_has_closed_what_was_let_in_keeps_the_page_and_nothing_else_gets_in(server, data):
     """Closing the files page ends the key and the code, not what they let in: that holds while it is used
     once in 30 days, or until it is forgotten at the screen."""

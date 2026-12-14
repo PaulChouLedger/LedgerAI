@@ -65,11 +65,26 @@ boot/reset.py): it is asked for by somebody who cannot open her, it says
 a browser that was still let in would write the file of who is let in anew
 with its next request, after the reset erased it.
 
+**One browser is let out at its own word** (POST /leave): the device forgets
+its token and takes its cookie away, locked or open, and it is let in again
+only at the screen. The others stay. The log says that one was let out and
+from which address.
+
+**A browser counts once among what is let in.** One that shows a good cookie
+is not asked for the code: /pair sends it to the page. One that is let in
+again while it has the cookie of a stay before (the QR code scanned a second
+time, the code typed on a page that was still open) has that stay ended. A
+browser that shows no cookie cannot be told from a new one: another browser
+on the same computer, a private window, or the device asked for by its other
+name (a cookie is kept for the name it came from, the address or
+aura-XXXX.local) is let in beside the first and counted beside it.
+
     /           the page; a browser that has not been let in is sent to /pair
-    /pair       asks for the six digits; needs nothing
+    /pair       asks for the six digits; needs nothing. A browser that is let in is sent to the page
     /p/KEY      what the QR code says: lets the first browser in, once
     /login      the browser's own box for the password
     /upload, /remove, /documents, /user     what the page uses
+    /leave      ends this browser's stay ("Sign out" on the page)
     /kit/inter.ttf, /kit/michroma.ttf, /kit/orbitron.ttf, /kit/mark.png
                                     the screen's typefaces and AuraVision's mark; need nothing
 
@@ -1128,6 +1143,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._kit_file(*KIT_FILES[path])
             return
         if path == "/pair":
+            if self._let_in_before():
+                self._send_to("/")              # it is let in: it is not asked for a code it has no need of
+                return
             self._page(200, pair_html("locked" if self.server.pairing.locked else ""))
             return
         if path.startswith(KEY_PATH):
@@ -1170,6 +1188,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/remove":
             self._remove(parse_qs(url.query).get("name", [""])[0])
+            return
+        if url.path == "/leave":
+            self._leave()
             return
         if url.path != "/upload":
             self._json(404, {"error": "not found"})
@@ -1265,7 +1286,25 @@ class _Handler(BaseHTTPRequestHandler):
         self._page(429 if why == "wait" else 403, pair_html(why))
 
     def _let_in(self, token: str) -> None:
+        """Give the browser its token. One that shows the cookie of a stay it
+        had before is the same browser let in again: that stay is ended, so
+        it counts once among what is let in."""
+        before = cookie_given(self.headers.get("Cookie", ""))
+        if before != token and self.server.pairing.forget(before):
+            print(f"[upload] {self.client_address[0]} had been let in before, and counts once")
         self._page(200, _LET_IN_HTML, self._cookie(token))
+
+    def _leave(self) -> None:
+        """This browser's stay ends at its own word: its token is forgotten
+        and its cookie taken away, locked or open. It is let in again only
+        at the screen. A script that came with the password has no stay."""
+        if not self.by_cookie:
+            self._json(400, {"error": "not let in at the screen"})
+            return
+        self.server.pairing.forget(cookie_given(self.headers.get("Cookie", "")))
+        print(f"[upload] {self.client_address[0]} was let out at its own word")
+        self._json(200, {"ok": True}, {"Set-Cookie": f"{COOKIE}=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Strict",
+                                       "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     def _cookie(self, token: str) -> dict[str, str]:
         """The headers that have a browser keep `token`: sent over TLS only,

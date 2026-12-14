@@ -27,7 +27,9 @@ What is let in is given a token, which its browser keeps as a cookie. The
 device keeps the token's SHA-256 and when it was last used, in
 data/upload_sessions.json, readable by the app's account only: whoever reads
 that file cannot make a cookie from it. A token is good while it is used at
-least once in 30 days. forget_all() takes every one away.
+least once in 30 days. forget_all() takes every one away, and forget() the
+one a browser shows: when it leaves at its own word, and when it is let in
+again while it still has the token of before, so that it counts once.
 
 Neither the key, the code nor a token is ever printed. No HTTP here;
 device/upload.py asks.
@@ -183,6 +185,17 @@ class Pairing:
             if now - used > NOTED_AFTER_S:
                 self._used[name] = now
                 self._write()
+            return True
+
+    def forget(self, token: str) -> bool:
+        """The phone or computer that holds `token` has to be let in anew;
+        the others stay. True if it was let in."""
+        if not token:
+            return False
+        with self._lock:
+            if self._used.pop(_hash(token), None) is None:
+                return False
+            self._write()
             return True
 
     def forget_all(self) -> int:
