@@ -12,7 +12,23 @@ about, or that it cannot be used and why (it needs a password, say). What
 became of them is the ingest's to know; the page is given a function that
 tells it (rag.index.listing, by aura.py). Each has a control that removes
 it, which asks "Remove?" first: the file is deleted from data/input/, and
-the ingest forgets what it said within two seconds.
+the ingest forgets what it said within two seconds. "Select" beside the
+list's name has several chosen, or all, and removed after one question that
+says how many; they are asked of the device one after another, as one is.
+
+Files that are sent are a lot, shown under the drop area until the next is
+chosen: one bar for all of it and one for each file. A file's bar is as
+long as what has been sent of it, which the browser tells (the request is
+made with XMLHttpRequest for that). The lot is over when the device has
+read every file, not when it has them, and the page then says so ("All 12
+documents are ready"), or which were not taken and why. When the device is
+not reached the files that have not gone stay in the lot, to be sent again
+at a tap. The names of what a lot has not sent yet are kept in the browser
+(localStorage) while it is going, so a page that was closed in the middle
+says once, when it is opened again, which were not sent.
+
+"Sign out", at the top, ends this browser's stay: it asks first, says POST
+/leave, and goes to the page that asks for the six digits.
 
 The page and the one that asks for the six digits look as AuraVision's
 website does (auravision.co), and as the device's screen does (aura/screen/):
@@ -256,6 +272,7 @@ _LOOK_CSS = """\
     --file: __ICON_FILE__;
     --file-refused: __ICON_FILE_REFUSED__;
     --trash: __ICON_TRASH__;
+    --check: __ICON_CHECK__;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html { background: #08070a; }
@@ -303,7 +320,8 @@ def _drawn(page: str) -> str:
     """A page with the look put in."""
     return (page.replace("__HEAD__", _HEAD_HTML).replace("__LOOK__", _LOOK_CSS).replace("__BRAND__", _BRAND_HTML)
             .replace("__ICON_UPLOAD__", _icon("upload")).replace("__ICON_FILE__", _icon("file-text"))
-            .replace("__ICON_FILE_REFUSED__", _icon("file-x")).replace("__ICON_TRASH__", _icon("trash")))
+            .replace("__ICON_FILE_REFUSED__", _icon("file-x")).replace("__ICON_TRASH__", _icon("trash"))
+            .replace("__ICON_CHECK__", _icon("check")))
 
 
 _UPLOAD_HTML = _drawn("""\
@@ -318,8 +336,16 @@ __HEAD__
      shows only under a pointer. (Under 16 px a phone enlarges the page
      when a field is typed in.) Sending comes first, then the documents
      the device has, then the name. */
-  .top { padding: 18px 20px; border-bottom: 1px solid var(--rule); }
-  .top .brand { max-width: 520px; margin: 0 auto; }               /* in line with what is under it */
+  [hidden] { display: none !important; }
+  .top { padding: 12px 20px; border-bottom: 1px solid var(--rule); }
+  .top .line, .top .leaving { max-width: 520px; margin: 0 auto; }  /* in line with what is under it */
+  .top .line { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; }
+  /* The way out: at the end of the name's line. It asks first, under that line. */
+  .top button { padding: 13px 18px; }
+  .top .leaving { padding: 12px 0 6px; font-size: 14px; color: var(--muted); }
+  .top .leaving footer { display: flex; gap: 8px; margin-top: 10px; }
+  .top .leaving span { display: block; margin-top: 8px; }
+  .top .leaving span:empty { display: none; }
   .sheet {
     display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: "send" "have" "who"; gap: 36px;
     width: 100%; max-width: 560px; margin: 0 auto; padding: 32px 20px 48px;
@@ -345,15 +371,44 @@ __HEAD__
   /* Dropping is for a computer: said only where there is a pointer to drop with. */
   .drop .drops { display: none; font-size: 16px; color: var(--ink); }
   @media (hover: hover) and (pointer: fine) { .drop .drops { display: block; } }
-  .status {
-    margin-top: 12px; font-size: 16px; line-height: 1.6;
-    color: var(--muted); overflow-wrap: anywhere;
-  }
-  .status:empty { margin-top: 0; }
   .ok { color: var(--ink); }
+  /* What was chosen to be sent, under the place it was chosen at: one bar for the lot, which says when
+     all of it is done, and one for each file. A bar is as long as what has been sent; the lot's has a
+     second, full, for what Aura has read as well. Nothing moves but as far as that has come. */
+  .batch {
+    margin-top: 16px; padding: 18px 20px 6px; overflow-wrap: anywhere;
+    background: var(--panel); border: 1px solid var(--rule); border-radius: var(--round);
+  }
+  .batch b { display: block; font-size: 16px; font-weight: 500; line-height: 1.4; white-space: pre-wrap; }
+  .bar { position: relative; height: 6px; margin-top: 10px; overflow: hidden; background: var(--rule); border-radius: 3px; }
+  .bar i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--ember); }
+  .bar .sent { opacity: 0.4; }
+  .batch .notes { margin-top: 12px; font-size: 14px; line-height: 1.4; color: var(--warm); }
+  .batch .notes:empty { display: none; }
+  .batch .notes p { color: var(--muted); }
+  .batch .again { margin-top: 12px; padding: 13px 22px; }
+  .each { margin-top: 16px; max-height: 312px; overflow-y: auto; border-top: 1px solid var(--rule); }
+  .each > div { padding: 12px 0; }
+  .each > div + div { border-top: 1px solid var(--rule); }
+  .each b { font-size: 14px; }
+  .each span { display: block; margin-top: 2px; font-size: 14px; line-height: 1.4; color: var(--muted); }
+  .each .bar { height: 4px; margin-top: 8px; }
+  .each .reading .bar i { opacity: 0.4; }
+  .each .ready span { color: var(--ink); }
+  .each .unusable span, .each .refused span, .each .lost span { color: var(--warm); }
+  .each .unusable .bar, .each .refused .bar, .each .lost .bar, .each .waiting .bar { visibility: hidden; }
   /* The documents, as the screen's files page lists them: each its name, and under it what became of it. */
-  h2 { margin-bottom: 14px; font-size: 18px; line-height: 1.3; }
-  h2:has(+ .documents:empty) { display: none; }
+  h2 { font-size: 18px; line-height: 1.3; }
+  .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 14px; }
+  .head:has(+ .documents:empty) { display: none; }
+  /* Beside "Files": what chooses several of them, and removes those. It asks first, here. */
+  .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 48px; font-size: 14px; color: var(--muted); }
+  /* On a phone what it says has a line to itself, over what is tapped. */
+  .tools:has(span) { flex: 1 0 100%; }
+  .tools span { flex: 1 0 100%; }
+  .tools button { padding: 13px 18px; }
+  .tools button:disabled { color: var(--muted); cursor: default; }
+  .tools button:disabled:active { opacity: 1; }
   .documents { padding: 4px 0; overflow-wrap: anywhere; }
   .documents:empty { display: none; }
   .documents div { position: relative; padding: 14px 64px; }               /* a long name goes over two lines */
@@ -364,7 +419,7 @@ __HEAD__
   .documents div + div::after {
     content: ""; position: absolute; left: 64px; right: 20px; top: 0; border-top: 1px solid var(--rule);
   }
-  .documents b { display: block; font-size: 16px; font-weight: 500; line-height: 1.4; }
+  .documents b { display: block; font-size: 16px; font-weight: 500; line-height: 1.4; white-space: pre-wrap; }
   .documents span { display: block; margin-top: 2px; font-size: 14px; line-height: 1.4; color: var(--muted); }
   .documents .reading::before { opacity: 0.5; }
   .documents .refused::before {
@@ -379,6 +434,15 @@ __HEAD__
     -webkit-mask: var(--trash) center / contain no-repeat; mask: var(--trash) center / contain no-repeat;
   }
   .documents .asking span { color: var(--ink); }
+  /* While several are chosen a row is tapped anywhere, and has a box in the bin's place: ticked when it is one of them. */
+  .documents .pick { cursor: pointer; }
+  .documents .box { position: absolute; right: 20px; top: 20px; width: 24px; height: 24px; border: 2px solid var(--muted); border-radius: 6px; }
+  .documents .picked .box { background: var(--ember); border-color: var(--ember); }
+  .documents .picked .box::before {
+    content: ""; display: block; width: 100%; height: 100%; background: var(--on-ember);
+    -webkit-mask: var(--check) center / 16px no-repeat; mask: var(--check) center / 16px no-repeat;
+  }
+  .documents .pick:focus-visible { outline: 2px solid var(--ember); outline-offset: -2px; }
   .documents .err { color: var(--warm); }
   .documents footer { display: flex; gap: 8px; margin-top: 10px; }
   .documents footer button { padding: 13px 22px; }                         /* as tall as a finger */
@@ -394,8 +458,8 @@ __HEAD__
   /* In a computer's window: AuraVision's name across the top, sending on the left with a wide place to
      drop on, and the documents the device has beside it, as wide as the website. */
   @media (min-width: 900px) {
-    .top { padding: 22px 40px; }
-    .top .brand { max-width: 1120px; }
+    .top { padding: 16px 40px; }
+    .top .line, .top .leaving { max-width: 1120px; }
     .sheet {
       grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); grid-template-rows: auto 1fr;
       grid-template-areas: "send have" "who have"; gap: 48px 64px; align-items: start;
@@ -405,13 +469,22 @@ __HEAD__
     .send > p { font-size: 18px; }
     .drop { margin-top: 36px; padding: 56px 32px 48px; }
     .choose { display: inline-block; width: auto; }
-    h2 { margin: 12px 0 22px; }
+    .head { margin: 6px 0 16px; }
+    .tools:has(span), .tools span { flex: none; }
+    .tools span { margin-right: 4px; }
     .documents p { padding: 96px 20px; }
   }
 </style>
 </head>
 <body>
-<header class="top">__BRAND__</header>
+<header class="top">
+<div class="line">__BRAND__<button type="button" id="out">Sign out</button></div>
+<div class="leaving" id="leaving" hidden>
+  <p>Sign out? This browser is then let in again only at Aura's screen.</p>
+  <footer><button type="button" class="err" id="leave">Sign out</button><button type="button" id="stay">Stay</button></footer>
+  <span class="err" id="left"></span>
+</div>
+</header>
 <main class="sheet">
 <section class="send">
 <h1>Send documents</h1>
@@ -420,11 +493,17 @@ __HEAD__
   <button type="button" class="choose lit">Choose files</button>
   <p class="drops">or drop them here</p>
   <p>__TYPES_SHOWN__</p>
-  <div class="status" id="status"></div>
+</div>
+<div class="batch" id="batch" hidden>
+  <b id="all"></b>
+  <div class="bar"><i class="sent" id="all-sent"></i><i id="all-done"></i></div>
+  <div class="notes" id="notes"></div>
+  <button type="button" class="again" id="again" hidden></button>
+  <div class="each" id="each"></div>
 </div>
 </section>
 <section class="have">
-<h2>Files</h2>
+<div class="head"><h2>Files</h2><div class="tools" id="tools"></div></div>
 <div class="documents" id="documents"></div>
 </section>
 <form class="who" id="who">
@@ -439,48 +518,183 @@ __HEAD__
 <script>
 const drop = document.getElementById('drop');
 const file = document.getElementById('file');
-const status = document.getElementById('status');
 const list = document.getElementById('documents');
 const TYPES = '__TYPES_ACCEPTED__'.split(',');
 const MAX_BYTES = __MAX_BYTES__;
+const UNSENT = 'aura.unsent';       // where this browser keeps the names of what a lot has not sent yet
 
 drop.addEventListener('click', () => file.click());      // the control in it, and all of it
 drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
 drop.addEventListener('dragleave', () => drop.classList.remove('over'));
 drop.addEventListener('drop', e => {
   e.preventDefault(); drop.classList.remove('over');
-  upload(e.dataTransfer.files);
+  choose([...e.dataTransfer.files]);
 });
-file.addEventListener('change', () => upload(file.files));
+file.addEventListener('change', () => {
+  choose([...file.files]);
+  file.value = '';                  // so that the same file chosen again is a choice again
+});
 
-// One line per file, so an error is not hidden by the file after it.
-async function upload(files) {
-  status.replaceChildren();
+// The lot that was chosen to be sent, each file with how far it is:
+//   waiting     its turn has not come
+//   sending     `part` of it (0 to 1) has gone to the puck
+//   reading     the puck has all of it and is reading it: received is not the end
+//   ready       the puck can be asked about it
+//   unusable    the puck could make nothing of it, and `why`
+//   refused     it was not taken, here or by the puck, and `why`
+//   lost        it was not sent, because the puck could not be reached or the page was closed
+// One file is sent at a time. Files chosen while a lot is going join it; chosen after, they are a new lot.
+let batch = [];
+let pumping = false;
+const box = document.getElementById('batch');
+const each = document.getElementById('each');
+const sendAgain = document.getElementById('again');
+const GOING = ['waiting', 'sending', 'reading'];
+
+function choose(files) {
+  if (!files.length) return;
+  if (!batch.some(d => GOING.includes(d.state))) { batch = []; each.replaceChildren(); }
   for (const f of files) {
-    const line = document.createElement('div');
-    status.appendChild(line);
-    const show = (text, kind) => { line.textContent = text; line.className = kind; };
+    const d = { name: f.name, file: f, state: 'waiting', part: 0, why: '' };
     // The puck checks type and size again; checking here gives the reason at once.
-    if (!TYPES.some(t => f.name.toLowerCase().endsWith(t))) {
-      show(f.name + ': file type not accepted', 'err');
-      continue;
+    if (!TYPES.some(t => f.name.toLowerCase().endsWith(t))) { d.state = 'refused'; d.why = 'file type not accepted'; }
+    else if (f.size > MAX_BYTES) { d.state = 'refused'; d.why = 'larger than ' + (MAX_BYTES / 1048576) + ' MB'; }
+    batch.push(d);
+  }
+  showBatch();
+  pump();
+}
+
+// One file to the puck. `sent` is told how much of it has gone, which fetch cannot tell.
+// Gives { why }: null when the puck has it, else why not; `lost` when the puck was not reached.
+function send(f, sent) {
+  return new Promise(done => {
+    const x = new XMLHttpRequest();
+    x.open('POST', location.origin + '/upload?name=' + encodeURIComponent(f.name));
+    x.upload.addEventListener('progress', e => { if (e.lengthComputable && e.total) sent(e.loaded / e.total); });
+    x.addEventListener('load', () => {
+      let why = null;
+      if (x.status !== 200) {
+        try { why = JSON.parse(x.responseText).error; } catch(e) {}
+        why = why || 'refused';
+      }
+      done({ why: why, lost: false });
+    });
+    for (const ended of ['error', 'abort', 'timeout']) {
+      x.addEventListener(ended, () => done({ why: 'the connection to Aura was lost', lost: true }));
     }
-    if (f.size > MAX_BYTES) {
-      show(f.name + ': larger than ' + (MAX_BYTES / 1048576) + ' MB', 'err');
-      continue;
+    x.send(f);
+  });
+}
+
+async function pump() {
+  if (pumping) return;
+  pumping = true;
+  for (let d; (d = batch.find(w => w.state === 'waiting')); ) {
+    d.state = 'sending'; d.part = 0;
+    showBatch();
+    const answer = await send(d.file, part => { d.part = part; showBatch(); });
+    if (answer.lost) {
+      // The puck is not reached: each of the rest would wait for that as well. They stay, to be sent again.
+      d.state = 'lost'; d.why = answer.why;
+      for (const w of batch) if (w.state === 'waiting') { w.state = 'lost'; w.why = 'the connection to Aura was lost'; }
+    } else if (answer.why !== null) {
+      d.state = 'refused'; d.why = answer.why;
+    } else {
+      d.state = 'reading'; d.since = asked;     // what the puck says of it is taken from an answer asked for after this
     }
-    show('Uploading ' + f.name + '...', '');
-    try {
-      const r = await fetch(location.origin + '/upload?name=' + encodeURIComponent(f.name), { method: 'POST', body: f });
-      const j = await r.json();
-      if (r.ok) show(f.name + ': received', 'ok');
-      else show(f.name + ': ' + j.error, 'err');
-    } catch(e) {
-      show(f.name + ': connection error', 'err');
-    }
+    showBatch();
     showDocuments();
   }
+  pumping = false;
 }
+
+sendAgain.addEventListener('click', () => {
+  for (const d of batch) if (d.state === 'lost' && d.file) { d.state = 'waiting'; d.why = ''; }
+  showBatch();
+  pump();
+});
+
+function wordsOf(d) {
+  return d.state === 'waiting' ? 'Waiting'
+       : d.state === 'sending' ? 'Sending, ' + Math.round(100 * d.part) + '%'
+       : d.state === 'reading' ? 'Being read'
+       : d.state === 'ready' ? 'Ready to be asked about'
+       : d.state === 'unusable' ? 'Cannot be used: ' + d.why
+       : 'Not sent: ' + d.why;
+}
+
+// The lot's bar and words, and each file's. A file's row is made once and written on after.
+function showBatch() {
+  const n = batch.length;
+  box.hidden = !n;
+  if (!n) return;
+  const count = state => batch.filter(d => d.state === state).length;
+  const ready = count('ready'), lost = count('lost'), waiting = count('waiting'), sending = count('sending');
+  const done = ready + count('unusable') + count('refused');
+  const sent = batch.reduce((sum, d) => sum + (d.state === 'waiting' || d.state === 'lost' ? 0 : d.state === 'sending' ? d.part : 1), 0);
+  document.getElementById('all-sent').style.width = (100 * sent / n) + '%';
+  document.getElementById('all-done').style.width = (100 * done / n) + '%';
+  const over = !waiting && !sending && !count('reading');
+  document.getElementById('all').textContent =
+      waiting || sending ? 'Sending ' + (1 + batch.findIndex(d => d.state === (sending ? 'sending' : 'waiting'))) + ' of ' + n
+    : !over ? (n === 1 ? 'Aura is reading it' : 'Aura is reading them: ' + done + ' of ' + n + ' done')
+    : ready === n ? (n === 1 ? 'The document is ready' : 'All ' + n + ' documents are ready')
+    : lost === n ? (n === 1 ? 'The document was not sent' : 'None of the ' + n + ' documents was sent')
+    : ready ? ready + ' of ' + n + ' documents ' + (ready === 1 ? 'is' : 'are') + ' ready'
+    : n === 1 ? 'The document was not taken' : 'None of the ' + n + ' documents was taken';
+  // When it is over: which were not taken, and why, where it is seen without looking through the rows.
+  const notes = document.getElementById('notes');
+  notes.replaceChildren(...(over ? batch.filter(d => d.state !== 'ready') : []).map(d => {
+    const line = document.createElement('div');
+    line.textContent = d.name + ': ' + (d.state === 'unusable' ? 'cannot be used, ' : 'not sent, ') + d.why;
+    return line;
+  }));
+  const anew = batch.filter(d => d.state === 'lost' && d.file).length;
+  sendAgain.hidden = !(over && anew);
+  sendAgain.textContent = anew === 1 ? 'Send it again' : 'Send ' + anew + ' again';
+  if (over && lost > anew) {
+    const how = document.createElement('p');
+    how.textContent = 'Choose ' + (lost - anew === 1 ? 'it' : 'them') + ' again to send ' + (lost - anew === 1 ? 'it' : 'them') + '.';
+    notes.append(how);
+  }
+  for (const d of batch) {
+    if (!d.row) {
+      d.row = document.createElement('div');
+      const bar = document.createElement('div');
+      bar.className = 'bar';
+      bar.append(document.createElement('i'));
+      d.row.append(document.createElement('b'), document.createElement('span'), bar);
+      d.row.firstChild.textContent = d.name;
+      each.append(d.row);
+    }
+    d.row.className = d.state;
+    d.row.children[1].textContent = wordsOf(d);
+    d.row.children[2].firstChild.style.width = (d.state === 'waiting' ? 0 : d.state === 'sending' ? 100 * d.part : 100) + '%';
+  }
+  // The names of what has not gone yet are kept in this browser while the lot is going, and no longer:
+  // a page that is closed in the middle says, when it is opened again, which were not sent.
+  const unsent = batch.filter(d => d.file && (d.state === 'waiting' || d.state === 'sending' || d.state === 'lost')).map(d => d.name);
+  try {
+    if (unsent.length) localStorage.setItem(UNSENT, JSON.stringify(unsent));
+    else localStorage.removeItem(UNSENT);
+  } catch(e) {}
+}
+
+// A page closed in the middle of sending is asked about first, by the browser, in its own words.
+window.addEventListener('beforeunload', e => {
+  if (batch.some(d => d.state === 'waiting' || d.state === 'sending')) { e.preventDefault(); e.returnValue = ''; }
+});
+
+// What a lot had not sent when the page was last closed. Said once: the files themselves are gone with the page.
+try {
+  const unsent = JSON.parse(localStorage.getItem(UNSENT) || '[]');
+  localStorage.removeItem(UNSENT);
+  if (Array.isArray(unsent) && unsent.length) {
+    batch = unsent.map(name => ({ name: String(name), file: null, state: 'lost', part: 0, why: 'the page was closed' }));
+    showBatch();
+  }
+} catch(e) {}
 
 // Every document on the puck and what became of it, in the words of the
 // screen's files page. Receiving a file is not the end of it: the puck reads
@@ -492,6 +706,11 @@ let drawn = null;       // and as the rows were last made from them
 let asking = null;      // the name of the one whose row asks "Remove?",
 let going = null;       // and of the one the puck is being asked to remove
 let failed = {};        // name -> why it could not be removed, until the puck is asked again
+let picking = false;    // several are being chosen: a tap on a row chooses it
+let picked = new Set(); // the names of those chosen
+let sure = false;       // "Remove 3 documents?" is asked
+let removing = null;    // { names, at }: those chosen are being removed, one after another
+let removed = '';       // what came of that, said beside "Files" until something else is done there
 async function showDocuments() {
   const mine = ++asked;
   clearTimeout(again);
@@ -510,6 +729,15 @@ async function showDocuments() {
   const said = Object.keys(failed).length > 0;
   listed = found;
   failed = {};
+  // What became of the files of the lot that the puck has: from an answer asked for after it had them.
+  for (const d of batch) {
+    if (d.state !== 'reading' || mine <= d.since) continue;
+    const has = found.find(l => l.name === d.name);
+    if (!has) { d.state = 'refused'; d.why = 'it was removed'; }
+    else if ('error' in has) { d.state = 'unusable'; d.why = has.error; }
+    else if ('passages' in has) d.state = 'ready';
+  }
+  showBatch();
   if (said || JSON.stringify(listed) !== drawn) draw();
   if (found.some(d => !('error' in d) && !('passages' in d))) again = setTimeout(showDocuments, __LISTING_EVERY_MS__);
 }
@@ -519,6 +747,8 @@ async function showDocuments() {
 // While the puck is asked, the row has nothing to tap.
 function draw() {
   if (!listed.some(d => d.name === asking)) asking = null;       // it is gone: there is nothing to ask about
+  picked = new Set(listed.map(d => d.name).filter(name => picked.has(name)));
+  sure = sure && picked.size > 0;
   drawn = JSON.stringify(listed);
   const button = (words, kind, tapped) => {
     const b = document.createElement('button');
@@ -526,6 +756,27 @@ function draw() {
     b.addEventListener('click', tapped);
     return b;
   };
+  // Beside "Files": "Select", when there is more than one to choose from; while they are chosen, how
+  // many are, all or none of them, and "Remove", which asks how many first; and what came of it.
+  const word = words => { const s = document.createElement('span'); s.textContent = words; return s; };
+  const tools = [];
+  if (removing) {
+    tools.push(word('Removing ' + Math.min(removing.at + 1, removing.names.length) + ' of ' + removing.names.length));
+  } else if (!picking) {
+    if (removed) tools.push(word(removed));
+    if (listed.length > 1) tools.push(button('Select', '', () => { picking = true; removed = ''; asking = null; draw(); }));
+  } else if (sure) {
+    tools.push(word('Remove ' + picked.size + (picked.size === 1 ? ' document?' : ' documents?')),
+               button('Remove', 'err', removeThem), button('Keep', '', () => { sure = false; draw(); }));
+  } else {
+    const all = picked.size === listed.length;
+    const remove = button('Remove', picked.size ? 'err' : '', () => { sure = true; draw(); });
+    remove.disabled = !picked.size;
+    tools.push(word(picked.size + ' chosen'),
+               button(all ? 'None' : 'All', '', () => { picked = new Set(all ? [] : listed.map(d => d.name)); draw(); }),
+               remove, button('Done', '', () => { picking = false; picked.clear(); draw(); }));
+  }
+  document.getElementById('tools').replaceChildren(...tools);
   list.replaceChildren(...listed.map(d => {
     const line = document.createElement('div'), name = document.createElement('b'), says = document.createElement('span');
     name.textContent = d.name;
@@ -533,7 +784,23 @@ function draw() {
     else if ('passages' in d) { says.textContent = 'Ready to be asked about'; line.className = 'ready'; }
     else { says.textContent = 'Being read'; line.className = 'reading'; }
     line.append(name, says);
-    if (d.name === asking) {
+    if (picking) {
+      const on = picked.has(d.name), tick = document.createElement('i');
+      const tapped = () => {
+        if (removing) return;
+        if (on) picked.delete(d.name); else picked.add(d.name);
+        draw();
+      };
+      tick.className = 'box';
+      line.className += on ? ' pick picked' : ' pick';
+      line.tabIndex = 0;
+      line.setAttribute('role', 'checkbox');
+      line.setAttribute('aria-checked', on ? 'true' : 'false');
+      line.addEventListener('click', tapped);
+      line.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); tapped(); } });
+      if (removing && removing.names[removing.at] === d.name) says.textContent = 'Being removed';
+      line.append(tick);
+    } else if (d.name === asking) {
       const answers = document.createElement('footer');
       says.textContent = 'Remove?';
       line.className += ' asking';
@@ -544,7 +811,7 @@ function draw() {
       says.textContent = 'Being removed';
     } else {
       if (d.name in failed) { says.textContent = 'Not removed: ' + failed[d.name]; says.className = 'err'; }
-      const bin = button('', 'remove', () => { asking = d.name; draw(); });
+      const bin = button('', 'remove', () => { asking = d.name; removed = ''; draw(); });
       bin.setAttribute('aria-label', 'Remove ' + d.name);
       line.append(bin);
     }
@@ -558,22 +825,65 @@ function draw() {
 }
 
 // The puck deletes the file, and forgets what it said within two seconds.
+// Gives why it was not removed, or null.
+async function removeOne(name) {
+  try {
+    const r = await fetch(location.origin + '/remove?name=' + encodeURIComponent(name), { method: 'POST' });
+    return r.ok ? null : (await r.json()).error;
+  } catch(e) {
+    return 'connection error';
+  }
+}
+
 async function removeIt(name) {
   asking = null; going = name;
   draw();
-  let why = null;
-  try {
-    const r = await fetch(location.origin + '/remove?name=' + encodeURIComponent(name), { method: 'POST' });
-    if (!r.ok) why = (await r.json()).error;
-  } catch(e) {
-    why = 'connection error';
-  }
+  const why = await removeOne(name);
   await showDocuments();
   going = null;
   if (why !== null && listed.some(d => d.name === name)) failed[name] = why;
   draw();
 }
+
+// Those chosen, one after another, as the puck takes them: one that is not removed does not stop the
+// rest. At the end it is said how many went, and each that stayed says why in its row.
+async function removeThem() {
+  const names = listed.map(d => d.name).filter(name => picked.has(name));
+  const not = {};
+  sure = false; removing = { names: names, at: 0 };
+  for (; removing.at < names.length; removing.at++) {
+    draw();
+    const why = await removeOne(names[removing.at]);
+    if (why !== null) not[names[removing.at]] = why;
+  }
+  await showDocuments();
+  const stayed = names.filter(name => name in not && listed.some(d => d.name === name));
+  for (const name of stayed) failed[name] = not[name];
+  const gone = names.length - stayed.length;
+  removed = gone + (gone === 1 ? ' document removed' : ' documents removed') + (stayed.length ? ', ' + stayed.length + ' not' : '');
+  removing = null; picking = false; picked.clear();
+  draw();
+}
 showDocuments();
+
+// The way out. It asks first: after it this browser is let in again only at the device.
+const out = document.getElementById('out');
+const leaving = document.getElementById('leaving');
+const left = document.getElementById('left');
+out.addEventListener('click', () => { left.textContent = ''; leaving.hidden = false; out.hidden = true; });
+document.getElementById('stay').addEventListener('click', () => { leaving.hidden = true; out.hidden = false; });
+document.getElementById('leave').addEventListener('click', async () => {
+  let why = null;
+  try {
+    const r = await fetch(location.origin + '/leave', { method: 'POST' });
+    if (!r.ok) why = (await r.json()).error;
+  } catch(e) {
+    why = 'connection error';
+  }
+  if (why !== null) { left.textContent = 'Not signed out: ' + why; return; }
+  try { localStorage.removeItem(UNSENT); } catch(e) {}
+  location.replace('/pair');        // the page that asks for the code
+});
 
 // The user's name, as the puck has it.
 const who = document.getElementById('name');

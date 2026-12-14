@@ -10,8 +10,9 @@ What became of each document is told by the real ingest and index
 (aura/rag/), with a stand-in for the embedding model, and so is what the
 ingest keeps of a document that was removed. The user's name is kept
 by a stand-in for the app's settings, and in one test by the settings
-themselves (aura/core/state.py). The page's script is not run here: no test
-opens the page in a browser.
+themselves (aura/core/state.py). The page's script is not run here, only
+read: tests/aura/test_upload_page_in_a_browser.py runs it, in Chrome, where
+there is one.
 """
 
 import ast
@@ -713,8 +714,9 @@ def test_the_page_asks_what_became_of_the_documents_and_says_it(upload):
     assert "fetch(location.origin + '/documents')" in page
     for said in ("'Being read'", "'Ready to be asked about'", "'Cannot be used: ' + d.error"):
         assert said in page, said
-    # asked when the page opens, after each upload, after one was removed, and again while a document is being read
-    assert page.count("showDocuments();") == 3
+    # asked when the page opens, after each upload, after one was removed and after several were, and again
+    # while a document is being read
+    assert page.count("showDocuments();") == 4
     assert page.count(f"setTimeout(showDocuments, {upload.LISTING_EVERY_MS})") == 2
 
 
@@ -867,7 +869,7 @@ def test_the_page_has_a_control_on_each_document_that_asks_before_it_removes(upl
     page = upload.page_html()
     script = page[page.index("<script>"):]
     # The control: the screen's bin, named for somebody who cannot see it.
-    assert "const bin = button('', 'remove', () => { asking = d.name; draw(); });" in script
+    assert "const bin = button('', 'remove', () => { asking = d.name; removed = ''; draw(); });" in script
     assert "bin.setAttribute('aria-label', 'Remove ' + d.name);" in script
     assert upload._icon("trash") in page and "mask: var(--trash) center / contain no-repeat;" in page
     # Tapped, the row asks, and has the two answers; only "Remove" removes.
@@ -885,6 +887,63 @@ def test_the_page_has_a_control_on_each_document_that_asks_before_it_removes(upl
     assert "if (said || JSON.stringify(listed) !== drawn) draw();" in script
     # A name is shown as it is, and never as markup.
     assert "innerHTML" not in script
+
+
+def test_several_documents_are_chosen_and_removed_with_the_request_the_device_takes_for_one(upload):
+    """The user, 14 December: "add a select multiple and detele feature". The device takes one name to a
+    request, so those chosen are asked for one after another; run in a browser in
+    test_upload_page_in_a_browser.py."""
+    page = upload.page_html()
+    script = page[page.index("<script>"):]
+    assert '<div class="head"><h2>Files</h2><div class="tools" id="tools"></div></div>' in page
+    # "Select" only when there is more than one to choose from.
+    assert "if (listed.length > 1) tools.push(button('Select', ''," in script
+    # It asks how many, and only the answer removes.
+    assert "word('Remove ' + picked.size + (picked.size === 1 ? ' document?' : ' documents?'))" in script
+    assert "button('Remove', 'err', removeThem), button('Keep', '', () => { sure = false; draw(); })" in script
+    assert script.count("removeThem") == 2, "called from that one place"
+    assert "const why = await removeOne(names[removing.at]);" in script and script.count("removeOne(") == 3
+    # A row that is chosen is a ticked box to somebody who cannot see it, and takes the keys.
+    assert "line.setAttribute('role', 'checkbox');" in script and "line.setAttribute('aria-checked', on ? 'true' : 'false');" in script
+    assert upload._icon("check") in page
+
+
+def test_each_file_is_sent_with_a_request_that_tells_how_much_of_it_has_gone(upload):
+    """The user, 14 December: "need an overall progress bar for document upload ... as well as progress bar
+    per document". `fetch` cannot tell how much of a body has gone."""
+    page = upload.page_html()
+    script = page[page.index("<script>"):]
+    assert "const x = new XMLHttpRequest();" in script
+    assert "x.open('POST', location.origin + '/upload?name=' + encodeURIComponent(f.name));" in script
+    assert "x.upload.addEventListener('progress', e => { if (e.lengthComputable && e.total) sent(e.loaded / e.total); });" in script
+    assert script.count("/upload") == 1 and "x.send(f);" in script
+    lot = page.split('<div class="batch" id="batch" hidden>')[1].split("</section>")[0]
+    for held in ('<b id="all"></b>', '<div class="bar"><i class="sent" id="all-sent"></i><i id="all-done"></i></div>',
+                 '<div class="notes" id="notes"></div>', '<div class="each" id="each"></div>'):
+        assert held in lot, held
+    assert 'id="batch"' not in page.split('id="drop"')[1].split("</div>\n<div")[0], "not in the place that opens the chooser at a tap"
+    # Done is read by the puck: the words for it, and what is not ready when the lot is over.
+    for said in ("'All ' + n + ' documents are ready'", "'Aura is reading them: ' + done + ' of ' + n + ' done'",
+                 "'Sending ' + (1 + batch.findIndex(d => d.state === (sending ? 'sending' : 'waiting'))) + ' of ' + n"):
+        assert said in script, said
+    assert "if (d.state !== 'reading' || mine <= d.since) continue;" in script, "from an answer asked for after the puck had it"
+    # What is kept in the browser of a lot is the names of what has not gone, and it is taken away again.
+    assert script.count("localStorage.setItem(") == 1 and "localStorage.setItem(UNSENT, JSON.stringify(unsent));" in script
+    assert script.count("localStorage.removeItem(UNSENT);") == 3
+
+
+def test_the_page_has_a_way_out_that_asks_first(upload):
+    """The user, 14 December: "also need a sign out or exit button". What forgets the browser is the
+    server's (`POST /leave`); the page asks it, and then is the page that asks for the code."""
+    page = upload.page_html()
+    script = page[page.index("<script>"):]
+    asks = page.split('<div class="leaving" id="leaving" hidden>')[1].split("</div>")[0]
+    assert "<p>Sign out? This browser is then let in again only at Aura's screen.</p>" in asks
+    assert '<button type="button" class="err" id="leave">Sign out</button><button type="button" id="stay">Stay</button>' in asks
+    assert "fetch(location.origin + '/leave', { method: 'POST' })" in script and script.count("/leave") == 1
+    assert "if (why !== null) { left.textContent = 'Not signed out: ' + why; return; }" in script
+    assert "location.replace('/pair');" in script
+    assert "[hidden] { display: none !important; }" in page
 
 
 def test_aura_gives_the_page_the_ingests_own_account_of_the_documents():
@@ -1020,7 +1079,7 @@ def test_the_page_is_made_for_a_phone_first(upload):
     assert "width: 100%; max-width: 560px;" in sheet
     # Nothing that holds words is a fixed number of pixels wide: the mark, an icon and the bin are.
     fixed = set(re.findall(r"([^{}]+)\{[^{}]*?(?<![-\w])width: \d+px", phone))
-    assert {rule.split("*/")[-1].strip() for rule in fixed} <= {".documents .remove", ".documents .remove::before"}, fixed
+    assert {rule.split("*/")[-1].strip() for rule in fixed} <= {".documents .remove", ".documents .remove::before", ".documents .box"}, fixed
     assert '<button type="button" class="choose lit">Choose files</button>' in page.split('id="drop"')[1].split("</div>")[0]
     assert ".choose { display: block; width: 100%;" in phone, "as wide as the column, for a thumb"
     assert ":hover" not in style
@@ -1049,8 +1108,9 @@ def test_the_page_has_a_layout_of_its_own_for_a_computers_window(upload):
     for area in ("send", "have", "who"):
         assert f".{area} {{ grid-area: {area}; }}" in style and f'class="{area}"' in page, area
     # The name across the top stands in line with what is under it, in both.
-    assert '<header class="top">' + upload._BRAND_HTML + "</header>" in page
-    assert ".top .brand { max-width: 520px; margin: 0 auto; }" in style and ".top .brand { max-width: 1120px; }" in wide
+    assert '<header class="top">\n<div class="line">' + upload._BRAND_HTML + '<button type="button" id="out">Sign out</button></div>' in page
+    assert ".top .line, .top .leaving { max-width: 520px; margin: 0 auto; }" in style
+    assert ".top .line, .top .leaving { max-width: 1120px; }" in wide
     # And so has the page that asks for the code: what to do on the left, the panel that is worked beside it.
     pair = upload.pair_html("")
     style = pair.split("<style>")[1].split("</style>")[0]
