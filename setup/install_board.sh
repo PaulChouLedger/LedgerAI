@@ -381,7 +381,19 @@ usb_sound_cards() {
 
 # True if udev has that card marked as not PulseAudio's.
 card_is_not_pulseaudios() {
-    udevadm info --query=property --path="/sys/class/sound/card$1" 2>/dev/null | grep -qx "PULSE_IGNORE=1"
+    local properties
+    # Read whole before it is looked through: grep leaves at its first match, and
+    # with pipefail a program that is still writing then would count as failed.
+    properties="$(udevadm info --query=property --path="/sys/class/sound/card$1" 2>/dev/null || true)"
+    grep -qx "PULSE_IGNORE=1" <<< "$properties"
+}
+
+# True if PulseAudio has a USB sound card.
+pulseaudio_has_a_usb_card() {
+    local cards
+    command -v pactl >/dev/null 2>&1 || return 1
+    cards="$(pactl list short cards 2>/dev/null || true)"
+    grep -q "alsa_card\.usb-" <<< "$cards"
 }
 
 # True if sudo lets this account run `systemctl <action>` without a password.
@@ -1078,7 +1090,7 @@ run_check() {
     done < <(usb_sound_cards)
     # PulseAudio keeps a card it took before the rule was there, and takes none when it is next started
     # (at the board's next start, or when the boot script has ended it: boot/start_aura.sh).
-    if command -v pactl >/dev/null 2>&1 && pactl list short cards 2>/dev/null | grep -q "alsa_card\.usb-"; then
+    if pulseaudio_has_a_usb_card; then
         echo "warn     PulseAudio still has a USB sound card, taken before the rule was there; it takes none when it is next started"
     fi
 
