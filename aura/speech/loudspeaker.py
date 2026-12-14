@@ -138,15 +138,17 @@ class Loudspeaker:
             try:
                 silence.wait(timeout=OPEN_AFTER_S)
             except subprocess.TimeoutExpired:
-                with self._lock:
-                    if self._silence is silence:
-                        self._open_since = began
+                # Said before anybody who waits for the card is told that it is
+                # open, so the log has it before what was waited with.
                 if said != "awake":
                     print(f"[loudspeaker] Kept awake: silence is played to {playback_device()}"
                           + (f", {began - refused_since:.1f} s after the card first could not be opened"
                              if refused_since is not None else ""))
                     said = "awake"
                 refused_since = None
+                with self._lock:
+                    if self._silence is silence:
+                        self._open_since = began
                 silence.wait()
                 with self._lock:
                     self._open_since = None
