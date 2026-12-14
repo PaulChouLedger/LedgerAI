@@ -5,6 +5,11 @@
 // went wrong: said (the page listens as soon as the handle is in) or typed, and shown in a field of its own
 // to be read before it leaves the device. What was heard can be put right with the keys. Then Send.
 //
+// A report is listened to through pauses, longer than a question is: nobody waits for an answer, and whoever
+// says what went wrong thinks while he speaks. So the page says that she goes on listening once something
+// has been said, and has a row that ends it, "Done". It stands where Send will stand, and cannot be tapped
+// for Send by a finger that taps twice: between the two the words are with Whisper, and the page has no rows.
+//
 // Every piece of glass has its place in numbers. The two rows this page had at first stood in a Column,
 // which is nothing wide until a row in it is shown and is then moved to the middle: the rows went with it
 // without being told, and bent the backdrop 360 to their right (tools/ui/look.py now says so).
@@ -15,10 +20,11 @@ Item {
     id: page
     width: 1080; height: 1080
     property Item backdrop                   // what its glass bends: the face's colour
-    // Where the report has got to: "handle" (the keys, for the Telegram handle), "listening", "typing" (the
-    // keys, for the words), "ready" (the words are there to be sent), "missed" (nothing was heard),
-    // "sending", "sent", or "saved" (kept until there is a network).
+    // Where the report has got to: "handle" (the keys, for the Telegram handle), "listening", "noting" (what
+    // was said is being made into words), "typing" (the keys, for the words), "ready" (the words are there
+    // to be sent), "missed" (nothing was heard), "sending", "sent", or "saved" (kept until there is a network).
     property string phase: ""
+    property bool begun: false               // while it listens: something has been said
     property string words: ""                // what was heard or typed; while the handle is typed, why it was not taken
     property string handle: ""               // the Telegram handle, once it has been taken
     property bool muted: false               // the microphone is off: nothing will be heard
@@ -28,6 +34,7 @@ Item {
     signal wordsTyped(string words)          // Done, with the words as they were typed
     signal sendTapped()
     signal againTapped()                     // say it, or say it again
+    signal doneTapped()                      // while it listens: that was all of it
     signal backTapped()
 
     readonly property bool naming: phase === "handle"
@@ -148,7 +155,9 @@ Item {
             fontSizeMode: Text.Fit; minimumPixelSize: 24
             text: page.has ? page.words
                 : page.phase === "missed" ? "I didn't hear that"
-                : page.muted ? "The microphone is muted" : "Say what went wrong"
+                : page.phase === "noting" ? "One moment"
+                : page.muted ? "The microphone is muted"
+                : page.begun ? "I'm listening" : "Say what went wrong"
             size: Look.title; weight: Look.strong; textFormat: Text.PlainText
             color: page.has ? Look.ink : Look.dim
         }
@@ -161,7 +170,9 @@ Item {
                                                            : "Sent with the device's recent log")
             : page.phase === "sending" ? "Sending"
             : page.phase === "missed" ? "Say it again, or type it"
-            : page.muted ? "It can be typed" : "Listening"
+            : page.phase === "noting" ? "Writing down what you said"
+            : page.muted ? "It can be typed"
+            : page.begun ? "Take your time, and tap Done at the end" : "Listening"
         size: Look.note; color: Look.dim; textFormat: Text.PlainText
     }
     Icon {
@@ -184,8 +195,16 @@ Item {
         backdrop: page.backdrop; icon: "send"; label: "Send"; lit: true
         onTapped: page.sendTapped()
     }
+    // While the page listens: that was all of it. Lit once something has been said.
+    GlassRow {
+        objectName: "done"
+        visible: page.phase === "listening" && !page.muted
+        x: 180; y: 476; height: 108
+        backdrop: page.backdrop; icon: "check"; label: "Done"; lit: page.begun
+        onTapped: page.doneTapped()
+    }
     // Under Send, side by side: say it again, or put it right with the keys. With nothing to send they are
-    // where Send would be, and while the page listens the keys alone are offered, as wide as Send.
+    // where Send would be, and while the page listens the keys alone are offered, as wide as Send, under Done.
     GlassRow {
         objectName: "again"
         visible: page.phase === "ready" || page.phase === "missed" || page.over
@@ -197,7 +216,7 @@ Item {
     GlassRow {
         objectName: "type"
         visible: page.phase === "listening" || page.phase === "ready" || page.phase === "missed"
-        x: page.phase === "listening" ? 180 : 548; y: page.phase === "ready" ? 600 : 476
+        x: page.phase === "listening" ? 180 : 548; y: page.phase === "ready" || (page.phase === "listening" && !page.muted) ? 600 : 476
         width: page.phase === "listening" ? 720 : 352; height: 108
         backdrop: page.backdrop; icon: "keyboard"
         label: page.phase === "listening" ? "Type it instead" : page.phase === "ready" ? "Edit" : "Type"

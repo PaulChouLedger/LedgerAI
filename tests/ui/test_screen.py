@@ -194,7 +194,7 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "choosing": "", "about": "", "joining": "", "refused": "",
                                "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
                                "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck",
-                               "documents": [], "report": "", "words": "", "handle": "", "update": "", "updateSays": "",
+                               "documents": [], "report": "", "words": "", "handle": "", "begun": False, "update": "", "updateSays": "",
                                "removing": "", "following": False, "clock": result["clock"][0], "day": result["clock"][1]}
 
 
@@ -1553,7 +1553,7 @@ app = QGuiApplication([])
 shown = Screen(side=540, setup=False)
 face = shown.view.rootObject()
 heard, result = [], {}
-for event in ("report.arm", "report.cancel", "report.send", "wifi.look", "update.look"):
+for event in ("report.arm", "report.cancel", "report.done", "report.send", "wifi.look", "update.look"):
     bus.on(event, lambda event=event, **said: heard.append([event, *said.values()]))
 
 def on_the_face(item=None):
@@ -1646,10 +1646,13 @@ def take(steps):
             tap(about[0])
     elif what == "type":
         type_it(about[0])
+    elif what == "tap at":                  # a place on the face, whatever is or is not there
+        QTest.mouseClick(shown.view, Qt.LeftButton, Qt.NoModifier, face.mapToScene(QPointF(*about)).toPoint())
     elif what != "wait":
         keys = bool(named("keys"))
         result[what] = {
             **{name: face.property(name) for name in ("mode", "page", "report", "words", "handle", "written")},
+            "ring": [round(face.property("hearing"), 2), round(face.property("working"), 2)],     # she listens, she works
             "asked": words("asked"), "name": words("name"), "in_the_field": words("written"),
             "said": words("saidWords"), "note": words("note"), "over": words("over"),
             "glass": sorted(piece.objectName() for piece in glass()),
@@ -1679,7 +1682,12 @@ def report(tmp_path_factory):
         ["tap", "key back"], ["typed on"],
         ["tap", "key back", 7], ["type", "@Elena_Marsh"], ["the handle typed"],
         ["tap", "key enter"], ["listening"],
-        ["the app says", "report.heard", {"text": "She stopped half way."}], ["heard"],
+        ["the app says", "listener.state", {"state": "listening"}],          # as the listener says when it is armed
+        ["the app says", "listener.vad", {"active": True}], ["something said"],
+        ["tap", "done"], ["done tapped"],
+        ["tap at", 540, 530], ["tapped where done was"],          # the middle of the row, which is Send's too
+        ["the app says", "report.heard", {"text": "She stopped half way."}],
+        ["the app says", "listener.state", {"state": "waiting"}], ["heard"],
         ["tap", "type"], ["putting it right"],
         ["tap", "key back", 9], ["type", "halfway."], ["tap", "key enter"], ["put right"],
         ["the app says", "listener.state", {"state": "listening"}],
@@ -1722,7 +1730,25 @@ def test_with_the_handle_in_the_page_listens_and_offers_the_keys(report):
     listening = report["listening"]
     assert (listening["report"], listening["handle"], listening["heard"]) == ("listening", "Elena_Marsh", [["report.arm"]])
     assert (listening["said"], listening["note"]) == ("Say what went wrong", "Listening")
-    assert listening["glass"] == ["back", "type"] and listening["labels"] == {"type": "Type it instead"}
+    assert listening["glass"] == ["back", "done", "type"] and listening["labels"] == {"done": "Done", "type": "Type it instead"}
+
+
+def test_once_something_is_said_the_page_says_that_she_goes_on_listening_and_how_to_end_it(report):
+    """The user, 14 December: "user may pause for a bit to formualte thooughts. add a button that can
+    bepressed saying done recording if speeck option is chosen"."""
+    said = report["something said"]
+    assert (said["report"], said["said"], said["note"]) == ("listening", "I'm listening", "Take your time, and tap Done at the end")
+    assert said["glass"] == ["back", "done", "type"] and said["heard"] == []
+    assert said["ring"] == [1, 0], "and the ring that she listens"
+
+
+def test_done_tells_the_listener_once_and_the_page_has_no_rows_while_whisper_has_the_words(report):
+    done, again = report["done tapped"], report["tapped where done was"]
+    assert done["heard"] == [["report.done"]]
+    assert (done["report"], done["said"], done["note"]) == ("noting", "One moment", "Writing down what you said")
+    assert done["glass"] == ["back"], "nothing where Send will stand"
+    assert done["ring"] == [0, 1], "the ring says that she works, and listens no more"
+    assert (again["heard"], again["report"]) == ([], "noting"), "a second tap there does nothing"
 
 
 def test_what_was_heard_is_in_its_field_with_what_can_be_done_with_it(report):
@@ -1738,7 +1764,7 @@ def test_no_glass_of_the_report_page_bends_what_is_not_under_it_however_the_page
     Column they stood in, they bent the backdrop 360 to their right."""
     for step, shown in report.items():
         assert shown["bent"] == [], step
-    assert {"send", "again", "type", "back"} == {piece for shown in report.values() for piece in shown["glass"]} - {"name", "user", "update", "report"}, "but for General's own"
+    assert {"send", "again", "type", "done", "back"} == {piece for shown in report.values() for piece in shown["glass"]} - {"name", "user", "update", "report"}, "but for General's own"
 
 
 def test_what_was_heard_is_put_right_with_the_keys(report):
@@ -1903,6 +1929,7 @@ def take(steps):
                                                        "user", "whose")},
             "head": words("head"), "called": words("called"),
             "page up": face.property("asked"),          # the lock's page; "asked" below is what a page asks for
+            "hearing": round(face.property("hearing"), 2),          # the ring says that she listens
             "dark": round(face.property("darkness"), 2), "open": round(face.property("opened"), 2),
             "locked says": words("locked says"), "lock says": words("lock prompt"), "touched": len(touches),
             "filled": round(the("hold").property("filled"), 2) if named("hold") else None,
@@ -1958,6 +1985,9 @@ def security(tmp_path_factory):
         ["type", CODE], ["typed on the lock"],
         ["the app says", "lock.state", {**LOCKED, "text": "Wrong passcode", "refused": True}], ["a wrong passcode"],
         ["tap", "unlock_by_voice"], ["wait", 400], ["the voice again"],
+        ["the app says", "lock.state", {**LOCKED, "by": "passcode", "voice": False,
+                                        "text": "Voice not recognized. Enter your passcode", "refused": True}],
+        ["wait", 600], ["only the passcode"],
         ["the app says", "lock.state", {**LOCKED, "asked": False}], ["wait", 1500], ["nobody there"],
         ["touch"], ["touched in the dark"],
         ["the app says", "lock.state", LOCKED], ["wait", 1500], ["up again"],
@@ -2022,6 +2052,16 @@ def test_a_wrong_passcode_is_said_and_typed_again(security):
 def test_the_keypad_can_be_left_for_the_voice_again(security):
     voice = security["the voice again"]
     assert voice["keying"] is False and voice["digits"] == [] and voice["glass"] == ["to_the_reset", "unlock_by_passcode"]
+
+
+def test_when_only_the_passcode_opens_her_the_keypad_is_there_by_itself_and_the_ring_is_still(security):
+    """The user at the Orin NX, 14 December, after three voices that were not hers: "At that point ring
+    should stop pulsating since shes no longer istening and ptompt user to use passcode instead"."""
+    voice, only = security["the voice again"], security["only the passcode"]
+    assert voice["hearing"] == 1, "while a voice can open her the ring says that she listens"
+    assert only["hearing"] == 0 and only["keying"] is True and only["digits"] == list("0123456789")
+    assert only["prompt"] == "Voice not recognized. Enter your passcode"
+    assert only["glass"] == ["to_the_reset_from_the_keys"], "and no way back to the voice"
 
 
 def test_with_nobody_there_the_face_is_dark_and_a_touch_is_told_to_the_lock(security):

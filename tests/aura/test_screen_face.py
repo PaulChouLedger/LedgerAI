@@ -125,7 +125,7 @@ NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking
            "joining": "", "refused": "", "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
            "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck", "updateSays": "",
            "documents": [], "report": "", "words": "",
-           "handle": "", "update": "", "removing": "", "following": False}
+           "handle": "", "begun": False, "update": "", "removing": "", "following": False}
 # Not locked, nothing asked for on the Security page, and not being set up.
 NO_LOCK = {"lock": False, "unlocks": "voice", "coded": False, "voiced": False, "securing": "", "proves": "voice",
            "prompt": "", "denied": False, "attempt": 0, "setup": False,
@@ -1460,6 +1460,90 @@ def test_saying_a_report_again_listens_once_more(told):
     assert told.face.asks() == [("report.arm", {})]
 
 
+def test_done_ends_a_report_that_is_being_said_and_the_listener_is_told(told):
+    """The user, 14 December: "user may pause for a bit to formualte thooughts. add a button that can
+    bepressed saying done recording if speeck option is chosen". A report is listened to through pauses."""
+    told.opens("report").face.use_handle("Elena_Marsh")
+    told.face.asks()
+    told.face.finish_report()
+    assert told.face.asks() == [("report.done", {})]
+    assert told.face.shows()["report"] == "noting", "what was said is with Whisper"
+    told.face.finish_report()
+    assert told.face.asks() == [], "once"
+    told.on("report.heard", text="She stopped halfway.")
+    assert (told.face.shows()["report"], told.face.shows()["words"]) == ("ready", "She stopped halfway.")
+    told.face.finish_report()
+    assert told.face.asks() == [], "and not when nothing is being said"
+
+
+def test_done_with_nothing_said_is_a_report_that_was_not_heard(told):
+    told.opens("report").face.use_handle("Elena_Marsh")
+    told.face.finish_report()
+    told.on("report.missed")
+    assert told.face.shows()["report"] == "missed"
+
+
+def test_once_something_is_said_the_page_says_that_she_goes_on_listening(told):
+    told.opens("report").face.use_handle("Elena_Marsh")
+    assert told.face.shows()["begun"] is False
+    told.on("listener.vad", active=True)
+    assert (told.face.shows()["report"], told.face.shows()["begun"]) == ("listening", True)
+    told.face.type_report()
+    assert told.face.shows()["begun"] is False
+
+
+def test_a_recording_that_ends_by_itself_is_with_whisper_and_there_is_nothing_left_to_end(told):
+    """Done stands where Send will: with the row still there while Whisper works, a tap meant for Done
+    could come as the words do, and send them unread."""
+    told.opens("report").face.use_handle("Elena_Marsh")
+    told.on("listener.state", state="listening").on("listener.state", state="transcribing")
+    assert told.face.shows()["report"] == "listening", "nothing was said yet: it is not the report that Whisper has"
+    told.on("listener.vad", active=True).on("listener.vad", active=False)
+    assert (told.face.shows()["report"], told.face.shows()["begun"]) == ("listening", True), "until Whisper has it he may go on"
+    told.on("listener.state", state="transcribing")
+    assert (told.face.shows()["report"], told.face.shows()["begun"]) == ("noting", False)
+    told.face.asks()
+    told.face.finish_report()
+    assert told.face.asks() == []
+    told.on("report.heard", text="She stopped halfway.")
+    assert (told.face.shows()["report"], told.face.shows()["words"]) == ("ready", "She stopped halfway.")
+
+
+def test_a_recording_with_no_words_in_it_leaves_the_page_listening_with_done_on_it(told):
+    """The listener drops a noise and listens on for the report, and says neither that it heard nor
+    that it missed: a page that waited for one of the two would wait until the window ended."""
+    told.opens("report").face.use_handle("Elena_Marsh")
+    told.on("listener.vad", active=True).on("listener.vad", active=False).on("listener.state", state="transcribing")
+    assert told.face.shows()["report"] == "noting"
+    told.on("listener.state", state="listening")
+    assert (told.face.shows()["report"], told.face.shows()["begun"]) == ("listening", False)
+    told.face.asks()
+    told.face.finish_report()
+    assert told.face.asks() == [("report.done", {})]
+    told.on("listener.state", state="listening")
+    assert told.face.shows()["report"] == "noting", "after Done it is the listener's answer that is waited for"
+    told.on("report.missed")
+    assert told.face.shows()["report"] == "missed"
+
+
+def test_a_page_that_is_left_while_whisper_has_the_report_tells_the_listener(told):
+    told.opens("report").face.use_handle("Elena_Marsh")
+    told.face.finish_report()
+    told.face.asks()
+    told.face.back()
+    assert ("report.cancel", {}) in told.face.asks()
+    told.on("report.heard", text="She stopped halfway.")
+    assert told.face.shows()["words"] == "", "what comes of it is not shown anywhere"
+
+
+def test_what_is_heard_of_a_voice_means_nothing_to_any_other_page(told):
+    told.on("listener.vad", active=True).on("listener.vad", active=False)
+    assert (told.face.shows()["begun"], told.face.shows()["report"]) == (False, "")
+    told.opens("report")
+    told.on("listener.vad", active=True)
+    assert told.face.shows()["begun"] is False, "the handle is being typed"
+
+
 def test_a_report_nothing_was_heard_for_can_be_said_again(told):
     told.opens("report").face.use_handle("Elena_Marsh")
     told.on("report.missed")
@@ -2043,6 +2127,21 @@ def test_a_page_that_asks_for_the_passcode_has_the_keypad_and_no_way_to_the_voic
     assert the_lock(told) == {**LOCKED_BY_VOICE, "proof": "passcode", "keys": True, "hears": False, "keying": True}
     told.face.use_voice()
     assert the_lock(told)["keying"] is True, "a voice does not open her"
+    told.face.enter_code(CODE)
+    assert told.face.asks() == [("security.code", {"code": CODE})]
+
+
+def test_after_three_voices_that_were_not_hers_the_keypad_is_the_page_and_no_voice_is_listened_for(told):
+    """The user at the Orin NX, 14 December: "At that point ring should stop pulsating since shes no longer
+    istening and ptompt user to use passcode instead". The lock then says what the page of a device with
+    a passcode alone is told (aura/boot/lock.py), with why: the keypad comes by itself."""
+    locks(told, passcode=True, voice=True, text="Voice not recognized", refused=True).face.asks()
+    assert (the_lock(told)["hears"], the_lock(told)["keying"]) == (True, False)
+    locks(told, by="passcode", passcode=True, voice=False, text="Voice not recognized. Enter your passcode", refused=True)
+    assert the_lock(told) == {**LOCKED_BY_VOICE, "proof": "passcode", "keys": True, "hears": False, "keying": True,
+                              "prompt": "Voice not recognized. Enter your passcode", "denied": True}
+    told.face.use_voice()
+    assert the_lock(told)["keying"] is True, "there is no way back to the voice"
     told.face.enter_code(CODE)
     assert told.face.asks() == [("security.code", {"code": CODE})]
 

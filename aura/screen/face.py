@@ -52,10 +52,15 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 then what went wrong, then it is sent), "files", "sound" (how
                 loud she speaks, which the loudspeaker's control opens), or ""
     report      while that page is open: "handle" (the Telegram name is being
-                typed), "listening", "typing" (the words are being typed, or
-                what was heard put right), "ready" (the words are there to be
-                sent), "missed" (nothing was heard), "sending", "sent" or
-                "saved"; "" otherwise
+                typed), "listening", "noting" (what was said is with Whisper:
+                the user tapped Done, or the recording ended by itself),
+                "typing" (the words are being typed, or what was heard put
+                right), "ready" (the words are there to be sent), "missed"
+                (nothing was heard), "sending", "sent" or "saved"; ""
+                otherwise
+    begun       while it listens for a report: something has been said, so
+                the page says that she goes on listening (a report is
+                listened to through pauses, and "Done" ends it)
     words       those words, as they were heard or typed, or why a handle was
                 not taken
     handle      the Telegram name that goes with the report
@@ -252,7 +257,7 @@ THEN_DRAWN_EVERY = 2
 # The events of the bus the face is told.
 EVENTS = ("boot.service_up", "boot.complete", "lock.state",
           "security.state", "security.asked",
-          "listener.state", "listener.wake", "listener.follow_up",
+          "listener.state", "listener.vad", "listener.wake", "listener.follow_up",
           "transcript.heard", "llm.started", "llm.finished",
           "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled",
           "sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute", "restart.execute",
@@ -321,6 +326,8 @@ class Face:
         self.documents: list = []
         self.removing = ""          # the document the files page shows alone, to be removed
         self.report = ""            # where a report has got to, while its page is open
+        self.begun = False          # while it listens for one: something has been said
+        self._ended_itself = False  # what was said is with Whisper because the recording ended, not by "Done"
         self.words = ""             # what was said, for the user to send or say again
         self.handle = ""            # the Telegram name that goes with it
         self.update = ""            # the commit of a pack that is ready, or none
@@ -376,7 +383,7 @@ class Face:
                 "user": self.user, "whose": self.whose,
                 "connected": self.connected, "paired": self.paired, "documents": self.documents,
                 "removing": self.removing,
-                "report": self.report, "words": self.words, "handle": self.handle,
+                "report": self.report, "words": self.words, "handle": self.handle, "begun": self.begun,
                 "update": self.update[:8],
                 "updateSays": self.update_says or ("Ready to install" if self.update else "")}
 
@@ -766,7 +773,17 @@ class Face:
         if self.page == "report" and self.report in ("listening", "ready", "missed"):
             if self.report == "listening":
                 self._asks.append(("report.cancel", {}))
-            self.report = "typing"
+            self.report, self.begun = "typing", False
+            self.touched()
+
+    def finish_report(self) -> None:
+        """The user tapped Done while the page listened: what was said so
+        far is the report. The listener is told, and answers with the words
+        ("report.heard") or that there were none ("report.missed"); until
+        it does the page says that what was said is being written down."""
+        if self.page == "report" and self.report == "listening":
+            self._asks.append(("report.done", {}))
+            self.report, self.begun, self._ended_itself = "noting", False, False
             self.touched()
 
     def use_words(self, text: str) -> None:
@@ -795,13 +812,14 @@ class Face:
             self._arm_report()
 
     def _arm_report(self) -> None:
-        self.report, self.words = "listening", ""
+        self.report, self.words, self.begun = "listening", "", False
         self._asks.append(("report.arm", {}))
         self.touched()
 
     def _close(self) -> None:
-        if self.page == "report" and self.report == "listening":
+        if self.page == "report" and self.report in ("listening", "noting"):
             self._asks.append(("report.cancel", {}))
+        self.begun = False
         if self.files == "connect":
             self._asks.append(("files.closed", {}))
         self._leave_it()
@@ -905,12 +923,14 @@ class Face:
             # The name was set somewhere: here, or at the upload page.
             value = said.get("value")
             self.user = value if isinstance(value, str) else ""
-        elif event == "report.heard" and self.page == "report" and self.report == "listening":
-            self.words, self.report = said.get("text", ""), "ready"
+        elif event == "report.heard" and self.page == "report" and self.report in ("listening", "noting"):
+            self.words, self.report, self.begun = said.get("text", ""), "ready", False
             self.touched()
-        elif event == "report.missed" and self.page == "report" and self.report == "listening":
-            self.report = "missed"
+        elif event == "report.missed" and self.page == "report" and self.report in ("listening", "noting"):
+            self.report, self.begun = "missed", False
             self.touched()
+        elif event == "listener.vad" and self.page == "report" and self.report == "listening" and said.get("active"):
+            self.begun = True       # a recording began: she hears him, and the page says that she goes on listening
         elif event == "report.sent" and self.page == "report":
             self.report = "sent"
         elif event == "report.saved" and self.page == "report":
@@ -1064,6 +1084,13 @@ class Face:
         self._ran_on_at = now
 
     def _listener(self, state: str) -> None:
+        if self.page == "report" and self.report == "listening" and self.begun and state == "transcribing":
+            # The recording ended by itself and is with Whisper, as one that "Done" ended is. The row is
+            # taken away: it stands where Send will, and a tap meant for it could come as the words do.
+            self.report, self.begun, self._ended_itself = "noting", False, True
+        elif self.page == "report" and self.report == "noting" and self._ended_itself and state != "transcribing":
+            # Nothing came of it (a noise, no words), and the listener listens on for the report.
+            self.report = "listening"
         if state == "listening":
             self.mode, self.heard, self.answer = "listening", "", ""     # a new exchange begins
         elif state == "waiting" and self.mode == "listening":

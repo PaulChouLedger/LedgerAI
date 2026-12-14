@@ -67,6 +67,8 @@ is not seen as the window goes.
              "report.arm"                  the handle is in: listen, and what is said is the report
              "report.cancel"               the report page was closed while it was listening, or the keys
                                            were taken in the microphone's place
+             "report.done"                 "Done" was tapped while a report was being said: what was said
+                                           so far is the report
              "report.send"   text, handle  the words to send, with the handle and the recent log
              "user.named"    name          the user's name was typed, in the setup or on General ("" takes it away)
              "update.look"                 the settings or General opened: is a pack ready
@@ -200,6 +202,7 @@ class Screen(QObject):
         self._root.wordsTyped.connect(lambda words: self._turn(lambda: self._face.use_words(words)))
         self._root.sendTapped.connect(lambda: self._turn(self._face.send_report))
         self._root.againTapped.connect(lambda: self._turn(self._face.again))
+        self._root.doneTapped.connect(lambda: self._turn(self._face.finish_report))
         self._root.updateTapped.connect(lambda: self._turn(self._face.apply_update))
         self._root.networkTapped.connect(lambda name: self._turn(lambda: self._face.choose(name)))
         self._root.joinTapped.connect(lambda password: self._turn(lambda: self._face.join(password)))
