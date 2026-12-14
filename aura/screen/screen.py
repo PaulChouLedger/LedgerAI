@@ -39,8 +39,8 @@ drawn at every refresh, whatever she is doing.
              "security.unlocks" by         what is to open her: "voice" or "passcode"
              "security.passcode"           she is to have a new passcode
              "security.voice"              she is to learn the voice anew
-             "security.code"   code        six digits, typed for whatever the app asked ("security.asked"), or at
-                                           the keypad of a locked start. Nobody who hears it writes it anywhere
+             "security.code"   code        six digits, typed for whatever the app asked ("security.asked"), or on
+                                           the lock's page to open her. Nobody who hears it writes it anywhere
              "security.cancel"             the page was left: nothing is to come of what was asked
              "wifi.look"                   the settings or the Wi-Fi page want to know which networks there are,
                                            or she has just started
@@ -103,8 +103,8 @@ class Screen(QObject):
         has gone through it before (state.setup_done)."""
         super().__init__()
         self._logs = logs
-        # Locked at the start is the boot's to say (VOICE_ENROLLMENT_ENABLED) until the app says how
-        # things stand ("security.state").
+        # Whether the app has a lock at all (VOICE_ENROLLMENT_ENABLED) is what the Security page's
+        # switch shows until the lock says how things stand ("security.state").
         self._face = Face(volume=state.volume, puck=state.puck_name or "", lock=VOICE_ENROLLMENT_ENABLED,
                           setup=not state.setup_done if setup is None else bool(setup))
         self._shown: dict = {}
@@ -139,6 +139,8 @@ class Screen(QObject):
         self._root.passcodeTapped.connect(lambda: self._turn(self._face.change_passcode))
         self._root.voiceTapped.connect(lambda: self._turn(self._face.record_voice))
         self._root.codeEntered.connect(lambda code: self._turn(lambda: self._face.enter_code(code)))
+        self._root.keypadTapped.connect(lambda: self._turn(self._face.use_passcode))
+        self._root.byVoiceTapped.connect(lambda: self._turn(self._face.use_voice))
         self._root.nextTapped.connect(lambda: self._turn(self._face.go_on))
         self._root.sleepTapped.connect(lambda: self._turn(self._face.sleep))
         self._root.restartTapped.connect(lambda: self._turn(self._face.restart))

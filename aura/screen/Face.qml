@@ -39,6 +39,9 @@ Item {
     //   speaking    she is saying `answer`
     //   after       she has finished; the conversation stays on the face for a while
     //   asleep      dark, until she is spoken to or the face is tapped
+    //   locked      the lock's page: a lock, what opens her, and the keypad or the way to it; dark, as when
+    //               she sleeps, once the page is no longer up (`asked`)
+    //   unlocking   she was opened: the lock opens, and then the face is there
     //   shutdown    she shuts down in `seconds`: the ring goes to `progress` through the second that is running
     //   off         the seconds are over: dark
     property string mode: "rest"
@@ -48,15 +51,21 @@ Item {
     property bool muted: false               // the microphone is off: nothing is heard and nothing is said
     property bool following: false           // the five seconds after an answer: she listens, and what is on the face stays
     property real progress: 1                // how far round the ring is while she starts or shuts down, 0 to 1
-    property string status: ""               // while she starts: what she is doing, or what the lock says, in a few words
-    property string proof: ""                // while she starts, locked: what opens her, "voice" or "passcode" (the keypad)
+    property string status: ""               // while she starts: what she is doing, in a few words
+    // Locked (the app's lock says each, boot/lock.py):
+    property bool asked: false               // the lock's page is up; it is not once nobody has been there for a minute
+    property string proof: ""                // what the page asks for: "voice" or "passcode"
+    property bool keys: false                // digits can open her: the keypad, or the way to it
+    property bool hears: false               // a voice can, and is listened for
+    property bool keying: false              // the keypad is on the page
     property int seconds: 0                  // while she shuts down: the seconds that are left
     property bool restarting: false          // and she starts again when they are over
     // The page that is open over the face, or none: "settings", the four it opens ("general", "wifi",
     // "security", "power"), "report" (which General opens), "files" and "sound".
     property string page: ""
     property int volume: 0                   // how loud the loudspeaker is set, 0 to 100, for the sound page
-    // For the Security page (SecurityPage.qml says what each is), and the keypad of a locked start.
+    // For the Security page (SecurityPage.qml says what each is); `prompt`, `denied` and `attempt` are also
+    // what the lock says of the last thing said or typed while she is locked.
     property bool lock: false
     property string unlocks: "voice"
     property bool coded: false
@@ -120,7 +129,9 @@ Item {
     signal unlocksTapped()                   // what opens her: the other of the two
     signal passcodeTapped()                  // a new passcode
     signal voiceTapped()                     // the voice, learned anew
-    signal codeEntered(string code)          // six digits, there or at the keypad of a locked start
+    signal codeEntered(string code)          // six digits, there or on the lock's page
+    signal keypadTapped()                    // on the lock's page: the keypad, in place of her owner's voice
+    signal byVoiceTapped()                   // and back to the voice
     signal nextTapped()                      // in the first setup: on, without this
     signal sleepTapped()                     // on the Power page
     signal restartTapped()
@@ -176,9 +187,10 @@ Item {
 
     readonly property bool booting: mode === "boot"
     readonly property bool leaving: mode === "shutdown"
-    readonly property bool dark: mode === "asleep" || mode === "off"
-    readonly property bool paged: page !== "" && !booting && !leaving && !dark
-    readonly property bool talking: mode !== "rest" && !booting && !leaving && !dark && !paged
+    readonly property bool locking: mode === "locked" || mode === "unlocking"
+    readonly property bool dark: mode === "asleep" || mode === "off" || (mode === "locked" && !asked)
+    readonly property bool paged: page !== "" && !booting && !leaving && !dark && !locking
+    readonly property bool talking: mode !== "rest" && !booting && !leaving && !dark && !paged && !locking
     readonly property bool userShown: talking && (mode === "listening" || heard !== "")
     readonly property bool auraShown: talking && (mode === "thinking" || answer !== "")
     // 1 while she starts, 0 once she has: her name is there for its first half, the clock for its second.
@@ -187,9 +199,25 @@ Item {
     property real going: leaving ? 1 : 0
     // 1 while the face is dark.
     property real darkness: dark ? 1 : 0
-    // 1 while she starts locked with a passcode to open her: the keypad in place of her mark and name.
-    property real keyed: booting && proof === "passcode" ? 1 : 0
-    Behavior on keyed { enabled: face.moving; NumberAnimation { duration: 300 } }
+    // 1 while she is locked or is being opened: neither the clock nor the controls.
+    property real shut: locking ? 1 : 0
+    Behavior on shut { enabled: face.moving; NumberAnimation { duration: 400; easing.type: Easing.InOutCubic } }
+    // 1 while the lock's page is on the face.
+    property real locks: locking && !dark ? 1 : 0
+    Behavior on locks { enabled: face.moving; NumberAnimation { duration: 400; easing.type: Easing.InOutCubic } }
+    // 1 while that page has the keypad on it, in the lock's place.
+    property real keyed: mode === "locked" && keying ? 1 : 0
+    Behavior on keyed { enabled: face.moving; NumberAnimation { duration: 250 } }
+    // 0 while she is locked, 1 once she is opened: how far the lock's shackle has come out of it. It waits
+    // a moment, so that a keypad that was on the page has gone and the lock is seen to open.
+    property real opened: mode === "unlocking" ? 1 : 0
+    Behavior on opened {
+        enabled: face.moving
+        SequentialAnimation {
+            PauseAnimation { duration: 160 }
+            NumberAnimation { duration: 520; easing.type: Easing.OutBack; easing.overshoot: 1.6 }
+        }
+    }
     // 1 while a page is open: the page in place of the clock and the controls.
     property real paging: paged ? 1 : 0
     // How much of the ring is drawn: as much as she has come while she starts, as much as there is time left
@@ -198,7 +226,7 @@ Item {
     // 0 at rest, 1 in a conversation: where the clock is, and how much colour is in the dial.
     property real wake: userShown || auraShown ? 1 : 0
     // How much of each the ring shows.
-    property real hearing: mode === "listening" || following ? 1 : 0
+    property real hearing: mode === "listening" || following || (mode === "locked" && asked && hears && !keying) ? 1 : 0
     property real working: mode === "thinking" ? 1 : 0
     property real saying: mode === "speaking" ? 1 : 0
     property real voice: level
@@ -262,10 +290,10 @@ Item {
                 sweep: 360 * face.drawnRound
                 thickness: Math.min(28, 5 + 2 * face.wake + face.hearing * (11 + 10 * face.pulse) + face.working * (5 + 3 * face.pulse)
                                         + face.saying * (5 + 16 * face.voice) + (face.starting + face.going) * (5 + 8 * face.voice)
-                                        + 5 * face.gripped)
+                                        + face.locks * (8 * face.voice + 8 * face.opened) + 5 * face.gripped)
                 glow: 0.35 + face.hearing * (0.4 + 0.25 * face.pulse) + face.working * 0.3 + face.saying * (0.3 + 0.35 * face.voice)
-                      + (face.starting + face.going) * 0.35 + 0.3 * face.gripped
-                opacity: (0.55 + 0.45 * Math.max(face.wake, face.saying, face.starting, face.going, face.gripped)) * (1 - face.silenced)
+                      + (face.starting + face.going) * 0.35 + 0.45 * face.locks * face.opened + 0.3 * face.gripped
+                opacity: (0.55 + 0.45 * Math.max(face.wake, face.saying, face.starting, face.going, face.locks, face.gripped)) * (1 - face.silenced)
             }
             // Muted: the ring is one dull red, and still.
             Halo {
@@ -279,7 +307,7 @@ Item {
         // While she starts: AuraVision's mark and name, as the website has them, and under them what she is doing.
         Item {
             anchors.fill: parent
-            visible: opacity > 0.01; opacity: Math.max(0, 2 * face.starting - 1) * (1 - face.keyed)
+            visible: opacity > 0.01; opacity: Math.max(0, 2 * face.starting - 1)
             Mark { anchors.horizontalCenter: parent.horizontalCenter; y: 296; size: 208 }
             Type {
                 objectName: "name"
@@ -290,21 +318,65 @@ Item {
             Type {
                 objectName: "status"
                 anchors.horizontalCenter: parent.horizontalCenter; y: 660
-                // Locked, these are the boot's words and not the face's own: as they are written, and no
-                // wider than the ring leaves room for.
-                width: Math.min(implicitWidth, 760); elide: Text.ElideRight; textFormat: Text.PlainText
                 text: face.status; size: Look.note; color: Look.dim
             }
         }
-        // Locked at her start, with a passcode to open her: the keypad, in the place of her mark and name.
-        // (With her owner's voice to open her, what the lock says is the status under her name.)
-        Proof {
-            objectName: "locked"
-            visible: opacity > 0.01; opacity: Math.max(0, 2 * face.starting - 1) * face.keyed
-            enabled: face.booting && face.proof === "passcode"
-            by: "passcode"; title: "Locked"; prompt: face.prompt !== "" ? face.prompt : "Enter the passcode"
-            refused: face.denied; attempt: face.attempt; t: face.t
-            onEntered: (code) => face.codeEntered(code)
+        // Locked: the lock's page, which comes when everything is loaded and before the face does, and
+        // again when she has slept. A lock, that she is locked, and what the app's lock says: what opens
+        // her, or why what was said or typed did not. Where digits can open her as well as a voice, a
+        // control brings the keypad up in the lock's place, and one there takes it away again.
+        Item {
+            objectName: "lock"
+            anchors.fill: parent
+            visible: opacity > 0.01; opacity: face.locks
+            enabled: face.mode === "locked" && face.asked
+            Item {
+                anchors.fill: parent
+                visible: opacity > 0.01; opacity: 1 - face.keyed
+                enabled: !face.keying
+                Padlock {
+                    objectName: "padlock"
+                    anchors.horizontalCenter: parent.horizontalCenter; y: 214
+                    opened: face.opened
+                }
+                Type {
+                    objectName: "locked says"
+                    anchors.horizontalCenter: parent.horizontalCenter; y: 500
+                    text: face.opened > 0.5 ? "Unlocked" : "Locked"; display: true; size: Look.head
+                }
+                Type {
+                    objectName: "lock prompt"
+                    anchors.horizontalCenter: parent.horizontalCenter; y: 566
+                    width: 600; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight
+                    opacity: 1 - Math.min(1, 2 * face.opened)
+                    text: face.prompt !== "" ? face.prompt : face.hears ? "Say a sentence to unlock" : ""
+                    size: Look.note; color: face.denied ? Look.warm : Look.dim
+                    textFormat: Text.PlainText      // the lock's words, as they are written
+                }
+                GlassButton {
+                    objectName: "unlock_by_passcode"
+                    visible: face.keys && face.mode === "locked"
+                    anchors.horizontalCenter: parent.horizontalCenter; y: 756
+                    backdrop: backdrop; icon: "key-round"; label: "Passcode"; size: 148
+                    onTapped: face.keypadTapped()
+                }
+            }
+            Proof {
+                objectName: "locked"
+                visible: opacity > 0.01; opacity: face.keyed
+                enabled: face.keying
+                by: "passcode"; title: "Locked"; prompt: face.prompt !== "" ? face.prompt : "Enter the passcode"
+                refused: face.denied; attempt: face.attempt; t: face.t
+                onEntered: (code) => face.codeEntered(code)
+                onTouched: face.touched()
+                GlassButton {
+                    objectName: "unlock_by_voice"
+                    visible: face.hears
+                    anchors.horizontalCenter: parent.horizontalCenter; y: 828
+                    backdrop: backdrop; icon: "audio-lines"; size: Look.control
+                    onTapped: face.byVoiceTapped()
+                }
+            }
         }
         // While she shuts down: the seconds that are left where the time was, and how to call it off.
         Item {
@@ -333,7 +405,7 @@ Item {
         // The time: large in the middle at rest, small at the top in a conversation.
         Item {
             anchors.fill: parent
-            visible: opacity > 0.01; opacity: (1 - Math.min(1, 2 * face.starting)) * (1 - face.going) * (1 - face.paging)
+            visible: opacity > 0.01; opacity: (1 - Math.min(1, 2 * face.starting)) * (1 - face.going) * (1 - face.paging) * (1 - face.shut)
             Type {
                 anchors.horizontalCenter: parent.horizontalCenter; y: 236 - 144 * face.wake
                 text: face.clock; size: 310 - 186 * face.wake; weight: 200; font.letterSpacing: -12 + 8 * face.wake
@@ -374,8 +446,8 @@ Item {
         Row {
             anchors.horizontalCenter: parent.horizontalCenter; y: 756; spacing: 32
             visible: opacity > 0.01
-            opacity: (1 - Math.min(1, 2 * face.starting)) * (1 - face.going) * (1 - face.darkness) * (1 - face.paging)
-            enabled: !face.booting && !face.leaving && !face.dark && !face.paged
+            opacity: (1 - Math.min(1, 2 * face.starting)) * (1 - face.going) * (1 - face.darkness) * (1 - face.paging) * (1 - face.shut)
+            enabled: !face.booting && !face.leaving && !face.dark && !face.paged && !face.locking
             GlassButton {
                 objectName: "files"; anchors.verticalCenter: parent.verticalCenter
                 backdrop: backdrop; icon: "folder-open"; size: Look.control

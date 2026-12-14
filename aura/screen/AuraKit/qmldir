@@ -10,6 +10,7 @@ GlassSlider 1.0 GlassSlider.qml
 Toggle 1.0 Toggle.qml
 Keyboard 1.0 Keyboard.qml
 Keypad 1.0 Keypad.qml
+Padlock 1.0 Padlock.qml
 Halo 1.0 Halo.qml
 Mark 1.0 Mark.qml
 SpeechBubble 1.0 SpeechBubble.qml

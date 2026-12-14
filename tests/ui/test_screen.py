@@ -187,7 +187,8 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
     assert result["shows"] == {"mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.5, "muted": False,
                                "progress": 1.0, "status": "", "seconds": 0, "restarting": False, "page": "", "volume": 75,
                                "lock": LOCKED_AS_THE_BOOT_IS, "voiced": LOCKED_AS_THE_BOOT_IS, "unlocks": "voice", "coded": False,
-                               "securing": "", "proves": "voice", "prompt": "", "denied": False, "attempt": 0, "proof": "",
+                               "securing": "", "proves": "voice", "prompt": "", "denied": False, "attempt": 0,
+                               "asked": False, "proof": "", "keys": False, "hears": False, "keying": False,
                                "setup": False,
                                "networks": [], "network": "", "address": "", "radio": True, "looking": False,
                                "choosing": "", "about": "", "joining": "", "refused": "",
@@ -1646,8 +1647,10 @@ shown = Screen(side=540)                        # set up or not as the settings 
 face = shown.view.rootObject()
 heard, result = [], {}
 for event in ("security.look", "security.lock", "security.unlocks", "security.passcode", "security.voice", "security.code",
-              "security.cancel", "setup.done", "puck.named", "wifi.look", "update.look", "mute.toggled"):
+              "security.cancel", "setup.done", "puck.named", "wifi.look", "update.look", "mute.toggled", "sleep.wake"):
     bus.on(event, lambda event=event, **said: heard.append([event, *said.values()]))
+touches = []
+bus.on("screen.touched", lambda **_: touches.append(1))
 
 def on_the_face(item=None):
     """Everything that is shown on the face now."""
@@ -1698,6 +1701,8 @@ def take(steps):
         bus.emit(about[0], **(about[1] if len(about) > 1 else {}))
     elif what == "tap":
         tap(about[0])
+    elif what == "touch":                       # a finger on the middle of the face, whatever is there
+        QTest.mouseClick(shown.view, Qt.LeftButton, Qt.NoModifier, QPointF(270, 270).toPoint())
     elif what == "type":                        # with the keys that are shown, the keypad's or the letters'
         for sign in about[0]:
             tap("key " + sign)
@@ -1705,7 +1710,10 @@ def take(steps):
         kept = json.loads(core.config.SETTINGS_FILE.read_text())
         result[what] = {
             **{name: face.property(name) for name in ("mode", "page", "status", "setup", "naming", "securing", "proof", "lock",
-                                                       "unlocks", "coded", "voiced", "puck")},
+                                                       "unlocks", "coded", "voiced", "puck", "keys", "hears", "keying")},
+            "page up": face.property("asked"),          # the lock's page; "asked" below is what a page asks for
+            "dark": round(face.property("darkness"), 2), "open": round(face.property("opened"), 2),
+            "locked says": words("locked says"), "lock says": words("lock prompt"), "touched": len(touches),
             "glass": sorted(item.objectName() for item in on_the_face() if item.property("shaderStatus") is not None),
             "switch": the("switch").property("on") if named("switch") else None,
             "says": {row: detail(row) for row in ("security", "unlocks", "passcode", "voice") if named(row)},
@@ -1717,6 +1725,7 @@ def take(steps):
             "kept": kept.get("setup_done"),             # the name is kept by the app, which is told it
             "heard": list(heard)}
         heard.clear()
+        touches.clear()
     QTimer.singleShot(about[0] if what == "wait" else 400, lambda: step(rest))
 
 QTimer.singleShot(0, lambda: step(json.loads(sys.argv[2])))
@@ -1735,20 +1744,28 @@ def menus(folder: Path, events, kept=None) -> dict:
     return json.loads(ran.stdout.splitlines()[-1])
 
 
+# The lock says how things stand: locked, its page up, her voice asked for, and digits open her too.
+LOCKED = {"locked": True, "asked": True, "by": "voice", "passcode": True, "voice": True, "text": "", "refused": False}
+OPENED = {"locked": False, "asked": False, "by": "voice", "passcode": True, "voice": True, "text": "", "refused": False}
+
+
 @pytest.fixture(scope="module")
 def security(tmp_path_factory):
-    """A device that was set up, locked at its start, and then its Security page. Nothing in the app answers
-    the page yet (how things stand with the lock, and what it asks for): here the steps say what it would."""
-    locked = {"phase": "LOCKED", "progress": 0.3}
+    """A device that was set up and starts locked: the lock's page, until she is opened, and then her
+    Security page. The app's lock is not run here: the steps say what it says (aura/boot/lock.py)."""
     return menus(tmp_path_factory.mktemp("security"), kept={"setup_done": True}, events=[
-        ["the app says", "boot.phase", {**locked, "text": "Say a sentence to unlock"}], ["locked, her voice opens her"],
-        ["the app says", "boot.phase", {**locked, "text": "Enter the passcode", "by": "passcode"}], ["wait", 600],
-        ["locked, a passcode opens her"],
-        ["type", CODE], ["typed at her start"],
-        ["the app says", "boot.phase", {**locked, "text": "That is not the passcode", "by": "passcode", "refused": True}],
-        ["refused at her start"],
-        ["the app says", "boot.unlocked", {"enrolled": False, "score": 1.0}], ["wait", 600], ["unlocked"],
-        ["the app says", "boot.complete"], ["wait", 1200], ["started"],
+        ["the app says", "boot.complete"], ["the app says", "lock.state", {**LOCKED, "asked": False}],
+        ["the app says", "lock.state", LOCKED], ["wait", 1200], ["locked"],
+        ["the app says", "lock.state", {**LOCKED, "text": "Voice not recognized", "refused": True}], ["not recognized"],
+        ["tap", "unlock_by_passcode"], ["wait", 400], ["the keypad"],
+        ["type", CODE], ["typed on the lock"],
+        ["the app says", "lock.state", {**LOCKED, "text": "Wrong passcode", "refused": True}], ["a wrong passcode"],
+        ["tap", "unlock_by_voice"], ["wait", 400], ["the voice again"],
+        ["the app says", "lock.state", {**LOCKED, "asked": False}], ["wait", 1500], ["nobody there"],
+        ["touch"], ["touched in the dark"],
+        ["the app says", "lock.state", LOCKED], ["wait", 1500], ["up again"],
+        ["the app says", "lock.state", OPENED], ["wait", 500], ["opening"],
+        ["wait", 1600], ["opened"],
         ["tap", "settings"], ["the settings"],
         ["tap", "security"], ["the security page"],
         ["the app says", "security.state", LOCKED_BY_CODE], ["as the app says things stand"],
@@ -1770,30 +1787,51 @@ def security(tmp_path_factory):
     ])
 
 
-def test_locked_at_her_start_the_face_says_what_the_lock_says_where_it_says_what_she_is_loading(security):
-    locked = security["locked, her voice opens her"]
-    assert (locked["mode"], locked["status"], locked["proof"]) == ("boot", "Say a sentence to unlock", "voice")
-    assert locked["digits"] == [] and locked["glass"] == [], "her voice opens her: nothing to tap"
+def test_locked_when_she_has_started_the_locks_page_is_there_and_not_the_face(security):
+    locked = security["locked"]
+    assert (locked["mode"], locked["page up"], locked["locked says"]) == ("locked", True, "Locked")
+    assert locked["lock says"] == "Say a sentence to unlock"
+    assert locked["glass"] == ["unlock_by_passcode"], "no control of the face, and the way to the keypad"
+    assert locked["digits"] == [] and locked["dark"] == 0
 
 
-def test_with_a_passcode_to_open_her_the_keypad_is_on_the_face_and_its_digits_go_to_the_app(security):
-    locked, typed = security["locked, a passcode opens her"], security["typed at her start"]
-    assert (locked["mode"], locked["proof"], locked["prompt"]) == ("boot", "passcode", "Enter the passcode")
-    assert locked["digits"] == list("0123456789") and locked["dots"] == 0
+def test_the_locks_page_says_what_the_lock_says_of_a_voice(security):
+    assert security["not recognized"]["lock says"] == "Voice not recognized"
+
+
+def test_the_keypad_comes_in_the_locks_place_and_its_digits_go_to_the_lock(security):
+    keypad, typed = security["the keypad"], security["typed on the lock"]
+    assert keypad["keying"] is True and keypad["digits"] == list("0123456789") and keypad["dots"] == 0
+    assert keypad["glass"] == ["unlock_by_voice"] and keypad["prompt"] == "Enter the passcode", "not what was said of a voice"
     assert typed["heard"] == [["security.code", CODE]] and typed["dots"] == 6
-    assert typed["mode"] == "boot", "it is the app that opens her"
+    assert typed["mode"] == "locked", "it is the lock that opens her"
 
 
-def test_a_passcode_that_is_refused_at_her_start_is_said_and_typed_again(security):
-    refused = security["refused at her start"]
-    assert (refused["prompt"], refused["dots"], refused["heard"]) == ("That is not the passcode", 0, [])
+def test_a_wrong_passcode_is_said_and_typed_again(security):
+    wrong = security["a wrong passcode"]
+    assert (wrong["prompt"], wrong["dots"], wrong["heard"]) == ("Wrong passcode", 0, [])
 
 
-def test_unlocked_the_keypad_is_gone_and_she_goes_on_starting(security):
-    unlocked, started = security["unlocked"], security["started"]
-    assert (unlocked["mode"], unlocked["proof"], unlocked["digits"]) == ("boot", "", [])
-    assert unlocked["status"] == "Starting", "what she is loading, again"
-    assert (started["mode"], started["page"], started["setup"]) == ("rest", "", False), "she was set up before"
+def test_the_keypad_can_be_left_for_the_voice_again(security):
+    voice = security["the voice again"]
+    assert voice["keying"] is False and voice["digits"] == [] and voice["glass"] == ["unlock_by_passcode"]
+
+
+def test_with_nobody_there_the_face_is_dark_and_a_touch_is_told_to_the_lock(security):
+    """The lock takes its page down, and brings it up when the screen is touched ("screen.touched")."""
+    nobody, touched, again = security["nobody there"], security["touched in the dark"], security["up again"]
+    assert (nobody["mode"], nobody["page up"], nobody["dark"], nobody["glass"]) == ("locked", False, 1, [])
+    assert touched["touched"] == 1 and touched["heard"] == [], "she does not sleep: nothing is woken"
+    assert (again["page up"], again["dark"], again["lock says"]) == (True, 0, "Say a sentence to unlock")
+    assert again["keying"] is False, "it asks for what the lock says it asks for"
+
+
+def test_opened_the_lock_opens_and_then_the_face_is_there(security):
+    opening, opened = security["opening"], security["opened"]
+    assert (opening["mode"], opening["locked says"], opening["glass"]) == ("unlocking", "Unlocked", [])
+    assert opening["open"] > 0.9
+    assert (opened["mode"], opened["page"], opened["setup"]) == ("rest", "", False), "she was set up before"
+    assert opened["glass"] == ["files", "mute", "settings", "sound"] and opened["locked says"] is None
 
 
 def test_the_settings_say_whether_she_is_locked_at_her_start(security):

@@ -181,6 +181,8 @@ DOCUMENTS = json.dumps([{"name": "car_insurance.pdf", "state": "ready", "says": 
 ON_A_NETWORK = {"page": "wifi", "networks": NETWORKS, "network": "Alder Home", "address": "192.168.1.20"}
 # Stands for a QR code: nine modules a side, with a mark in each corner but one.
 QR = json.dumps(["111000111", "101000101", "111000111", "000010000", "000111000", "000010000", "111000000", "101000100", "111000000"])
+# Locked, with the lock's page up.
+LOCKED = {"mode": "locked", "asked": "true", "proof": "voice"}
 # Every state of the face, and the glass that is on it then.
 STATES = {
     "at rest": ({}, CONTROLS),
@@ -226,13 +228,19 @@ STATES = {
     "the first setup, the name": ({"page": "general", "naming": "true", "setup": "true"}, {"next"}),
     "the first setup, Security": ({"page": "security", "setup": "true", "lock": "true", "voiced": "true"}, SECURITY - {"back"} | {"next"}),
     "the first setup, a passcode asked for": ({"page": "security", "setup": "true", "securing": "new"}, {"back"}),
-    # Locked at her start: what the lock says under her name, or the keypad in the place of her mark and name.
-    "locked at her start, her voice opens her": (
-        {"mode": "boot", "progress": 0.3, "proof": "voice", "status": "Say a sentence to unlock"}, set()),
-    "locked at her start, a passcode opens her": (
-        {"mode": "boot", "progress": 0.3, "proof": "passcode", "prompt": "Enter the passcode"}, set()),
-    "locked at her start, a passcode that was refused": (
-        {"mode": "boot", "progress": 0.3, "proof": "passcode", "prompt": "That is not the passcode", "denied": "true"}, set()),
+    # Locked: the lock's page, and neither the clock nor a control of the face, whatever else it is told.
+    "locked, her voice opens her": ({**LOCKED, "hears": "true"}, set()),
+    "locked, told more than the app would tell it": (
+        {**LOCKED, "hears": "true", "heard": QUESTION, "answer": ANSWER, "level": 0.7, "page": "settings", "seconds": 4}, set()),
+    "locked, her voice or the passcode opens her": ({**LOCKED, "hears": "true", "keys": "true"}, {"unlock_by_passcode"}),
+    "locked, a voice that was not recognized": (
+        {**LOCKED, "hears": "true", "keys": "true", "prompt": "Voice not recognized", "denied": "true"}, {"unlock_by_passcode"}),
+    "locked, the keypad in the voice's place": ({**LOCKED, "hears": "true", "keys": "true", "keying": "true"}, {"unlock_by_voice"}),
+    "locked, the passcode opens her": ({**LOCKED, "proof": "passcode", "keys": "true", "keying": "true"}, set()),
+    "locked, a passcode that was wrong": (
+        {**LOCKED, "proof": "passcode", "keys": "true", "keying": "true",
+         "prompt": "Wrong passcode. Try again in 30 seconds", "denied": "true"}, set()),
+    "opened, the lock open": ({"mode": "unlocking"}, set()),
     "restarting": ({"mode": "shutdown", "seconds": 7, "progress": 0.6, "restarting": "true"}, set()),
     # A report: the keys for the handle, then the words said or typed, then sent. (The words are given before
     # the state: the keys go on from the words there are when they come up.)
@@ -447,6 +455,7 @@ print(json.dumps({"ring": ring, "inside_the_ring": max(across(a, range(436, 446)
                   "left_of_a_number": count(290, 390, 350, 490, 600), "over_a_word": count(440, 262, 640, 352, 600),
                   "under_the_title": count(300, 262, 780, 322, 600),
                   "up_the_volume": [light(490, y) for y in range(250, 750, 10)],
+                  "the_locks_short_leg": count(580, 314, 600, 334, 300), "over_the_lock": count(480, 206, 600, 246, 300),
                   "anywhere": count(0, 0, 1080, 1080, 0)}))
 '''
 
@@ -593,7 +602,7 @@ def test_the_wifi_page_shows_what_it_is_told(tmp_path):
                                    "the document shown alone", "what is said of the document shown alone",
                                    "the address that is typed", "the network a phone must be on", "the settings' row",
                                    "the puck's name on General", "what the app says on the Security page",
-                                   "what the lock says at the keypad", "what the lock says under her name"])
+                                   "what the lock says at the keypad", "what the lock says under the lock"])
 def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_path, where):
     """A network's name is what its owner made it, and a password may have any sign in it. Read as markup,
     "<span>plum-tree</span>" would be drawn as "plum-tree"."""
@@ -618,10 +627,27 @@ def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_pat
                            "the settings' row": {"page": "settings", "network": word},
                            "the puck's name on General": {"page": "general", "puck": word},
                            "what the app says on the Security page": {"page": "security", "securing": "voice", "prompt": word},
-                           "what the lock says at the keypad": {"mode": "boot", "progress": 0.3, "proof": "passcode", "prompt": word},
-                           "what the lock says under her name": {"mode": "boot", "progress": 0.3, "proof": "voice", "status": word}}[where])
+                           "what the lock says at the keypad": {**LOCKED, "keys": "true", "keying": "true", "prompt": word},
+                           "what the lock says under the lock": {**LOCKED, "hears": "true", "prompt": word}}[where])
         return kept(tmp_path, name)
     assert differ(picture("plain", "plum-tree"), picture("marked", "<span>plum-tree</span>")) > 60
+
+
+@needs_the_environment
+def test_locked_with_nobody_there_the_face_is_dark_as_when_she_sleeps(tmp_path):
+    """The lock's page is up for a minute from the last sign of somebody (`asked`, which the app's lock says)."""
+    dark = measured(tmp_path, mode="locked", proof="voice", hears="true", keys="true", prompt="Voice not recognized",
+                    heard=QUESTION, answer=ANSWER, level=0.9, page="settings")
+    assert dark["anywhere"] == 0 and dark["glass"] == set()
+
+
+@needs_the_environment
+def test_the_lock_is_shut_while_she_is_locked_and_stands_open_when_she_is_opened(tmp_path):
+    """The shackle comes up out of the body. Looked at where its short leg goes into the body when it is
+    shut, and over where its arch is then, which is where the arch is when it is open."""
+    shut, opened = measured(tmp_path, **LOCKED, hears="true"), measured(tmp_path, mode="unlocking")
+    assert shut["the_locks_short_leg"] > 8 and shut["over_the_lock"] == 0
+    assert opened["the_locks_short_leg"] == 0 and opened["over_the_lock"] > 20
 
 
 @needs_the_environment

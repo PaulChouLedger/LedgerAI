@@ -16,6 +16,11 @@ screen.py hands it the events and the taps and sets what it says on the face.
                             face for a while
                 asleep      she was told to sleep: the face is dark until she
                             is spoken to or the screen is tapped
+                locked      she is locked (boot/lock.py): the lock's page, which
+                            says what opens her; or dark, as when she sleeps,
+                            once nobody has been there for a while (`asked`)
+                unlocking   she was opened this moment: the lock on the page
+                            opens, and then the face is there
                 shutdown    she was told to shut down: the seconds that are
                             left, and the ring going as they go
                 off         the seconds are over: dark, and the power goes
@@ -26,10 +31,15 @@ screen.py hands it the events and the taps and sets what it says on the face.
     progress    how far round the ring is, 0 to 1: while she starts, as far
                 as she has come; while she shuts down, as much as there will
                 be left of the time when the second that is running ends
-    status      while she starts: what she is doing, in a few words; while she
-                is locked, what the lock says ("Say a sentence to unlock")
-    proof       while she starts and is locked: what opens her, "voice" or
-                "passcode" (the face then has the keypad); "" otherwise
+    status      while she starts: what she is doing, in a few words
+    asked       locked: the lock's page is up. It is for a minute from the
+                last sign of somebody (the app says when), and the face is
+                dark once it is not
+    proof       locked: what the page asks for, "voice" or "passcode"
+    keys        locked: digits can open her, so the page has the keypad, or
+                the way to it when it asks for the voice
+    hears       locked: a voice can open her, and is listened for
+    keying      locked: the keypad is on the page
     seconds     while she shuts down: the seconds that are left
     restarting  what she counts the seconds to is a restart
     page        the page that is open over the face: "settings" (four rows,
@@ -57,7 +67,8 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 voice is learned anew); "" while the page shows its rows
     proves      what "prove" asks for: "voice" or "passcode"
     prompt      what the app says of it: what to say, or why what was said
-                or typed was not taken; also what the lock says at the start
+                or typed was not taken; locked, what the lock says of the
+                last thing said or typed ("Voice not recognized")
     denied      the prompt says why not
     attempt     counts each thing the app has said of what was typed, so the
                 keypad is emptied
@@ -116,6 +127,13 @@ alone; the app answers each with what it wants next ("security.asked"). The
 digits of a passcode go to the app once, as they are typed, and are kept
 nowhere here.
 
+Locked, there is the lock's page and nothing else: no controls, no page of
+the settings, no setup, and nothing of what she hears or says. The app says
+when she is locked and when the page is up ("lock.state"); the face passes
+on the digits that are typed. Opened, the lock is shown opening for a
+moment, and then whatever was waiting: the setup of a new device, or the
+Wi-Fi page of one that is on no network.
+
 A new device is set up once, when she has started: the keys for the puck's
 name, then the Security page. Each can be passed over. When the user has
 gone through both the screen is told ("setup.done", which it keeps and does
@@ -160,8 +178,10 @@ SOUND_STAYS_S = 5.0         # the sound page: it is moved, and left
 PAGES = ("settings", "general", "wifi", "security", "power", "files", "report", "sound")
 # What each page goes back to; the others go back to the face.
 OPENED_FROM = {"general": "settings", "wifi": "settings", "security": "settings", "power": "settings", "report": "general"}
-# The steps of the boot at which she is locked, or learns the voice that will open her (boot/orchestrator.py).
-LOCKED_AT = ("WAITING_MIC", "LOCKED", "ASK_NAME", "ASK_VOICE_SAMPLE", "ENROLLMENT")
+# Opened, the lock is shown opening this long before the face is there.
+UNLOCKING_S = 1.4
+# Where there are no pages, and nothing is opened.
+NO_PAGES = ("boot", "asleep", "locked", "unlocking", "shutdown", "off")
 # What the app may ask for on the Security page.
 SECURING = ("prove", "new", "again", "voice")
 # How often the networks are asked for again while their list is shown.
@@ -206,7 +226,7 @@ DRAWN_LESS_OFTEN = ("listening", "thinking")
 THEN_DRAWN_EVERY = 2
 
 # The events of the bus the face is told.
-EVENTS = ("boot.service_up", "boot.complete", "boot.phase", "boot.unlocked",
+EVENTS = ("boot.service_up", "boot.complete", "lock.state",
           "security.state", "security.asked",
           "listener.state", "listener.wake", "listener.follow_up",
           "transcript.heard", "llm.started", "llm.finished",
@@ -226,9 +246,9 @@ class Face:
     def __init__(self, now=time.monotonic, volume: int = 0, puck: str = "", lock: bool = False, setup: bool = False):
         """`volume` is the level the loudspeaker is set to as the screen starts.
         `puck` is the name set for it, the one in the address a computer types.
-        `lock`: she is locked when she starts, as far as is known before the
-        app says. `setup`: she has not been set up yet, and is when she has
-        started."""
+        `lock`: the Security page's switch, until the app says how things
+        stand. `setup`: she has not been set up yet, and is when she has
+        started (and been opened, if she starts locked)."""
         self._now = now
         self.mode = "boot"
         self.following = False      # the five seconds after an answer, or after her greeting: she listens, and what is on the face stays
@@ -271,10 +291,17 @@ class Face:
         self.voiced = lock          # she has learned a voice: locked, she has
         self.securing = ""          # what the app asks for on the Security page, while something there is changed
         self.proves = "voice"       # what it asks for to show it is her owner
-        self.prompt = ""            # what the app says of it, there or at the start
+        self.prompt = ""            # what the app says of it, there or on the lock's page
         self.denied = False         # the prompt says why not
         self.attempt = 0            # each thing the app has said of what was typed
-        self.proof = ""             # locked at the start: what opens her
+        self.locked = False         # she is locked: the lock's page, and nothing else
+        self.asked = False          # the lock's page is up; if not, the face is dark
+        self.proof = ""             # locked: what the page asks for, "voice" or "passcode"
+        self.keys = False           # locked: digits can open her
+        self.hears = False          # locked: a voice can
+        self.keying = False         # locked: the keypad is on the page
+        self._opened_at = 0.0       # when the lock has been shown opening, and the face comes
+        self._said_meanwhile = ""   # what she has begun to say by then
         self.restarting = False     # the seconds she counts are to a restart
         self.setup = False          # the pages of the first setup are on the face
         self._to_set_up = setup     # she has not been set up yet
@@ -292,8 +319,10 @@ class Face:
         """The properties of Face.qml and their values."""
         return {"mode": self.mode, "following": self.following, "heard": self.heard, "answer": self.answer,
                 "level": self.level, "muted": self.muted,
-                "progress": round(self.progress, 4), "status": self.prompt if self.proof else self.status,
-                "seconds": self.seconds, "restarting": self.restarting, "proof": self.proof,
+                "progress": round(self.progress, 4), "status": self.status,
+                "seconds": self.seconds, "restarting": self.restarting,
+                "asked": self.asked, "proof": self.proof, "keys": self.keys, "hears": self.hears,
+                "keying": self.keying or (self.locked and self.proof == "passcode"),
                 "lock": self.lock, "unlocks": self.unlocks, "coded": self.coded, "voiced": self.voiced,
                 "securing": self.securing, "proves": self.proves, "prompt": self.prompt, "denied": self.denied,
                 "attempt": self.attempt, "setup": self.setup,
@@ -332,6 +361,8 @@ class Face:
             self._run_on()
         elif self.mode == "after" and self._now() >= self._rests_at:
             self._rest()
+        elif self.mode == "unlocking" and self._now() >= self._opened_at:
+            self._opened()
         if (self.page and self.page != "report" and not self.joining and not self._lets_in() and not self.securing
                 and self._now() >= self._page_closes_at):
             self._close()
@@ -351,7 +382,7 @@ class Face:
         The report page asks for a Telegram handle, and what is said is not a question.
         The settings and General also ask whether a pack is ready, and the
         Security page asks how things stand with the lock."""
-        if page in PAGES and self.mode not in ("boot", "asleep", "shutdown", "off"):
+        if page in PAGES and self.mode not in NO_PAGES:
             self._close()
             self.page = page
             self.touched()
@@ -554,11 +585,24 @@ class Face:
             self.touched()
 
     def enter_code(self, code: str) -> None:
-        """Six digits were typed, on the Security page or at the keypad of a
-        locked start. They go to the app, and are not kept."""
-        if (self.page == "security" and self.securing in ("prove", "new", "again")) or (self.mode == "boot" and self.proof == "passcode"):
+        """Six digits were typed, on the Security page or on the lock's.
+        They go to the app, and are not kept."""
+        if (self.page == "security" and self.securing in ("prove", "new", "again")) or (
+                self.mode == "locked" and self.asked and self.keys and (self.keying or self.proof == "passcode")):
             self._asks.append(("security.code", {"code": code}))
             self.touched()
+
+    def use_passcode(self) -> None:
+        """Locked, and the page asks for her owner's voice: the user tapped
+        the control that brings the keypad up instead. What the lock said
+        of a voice is not said over the keypad."""
+        if self.mode == "locked" and self.asked and self.keys:
+            self.keying, self.prompt, self.denied = True, "", False
+
+    def use_voice(self) -> None:
+        """And the one that takes it away again, where a voice can open her."""
+        if self.mode == "locked" and self.hears:
+            self.keying, self.prompt, self.denied = False, "", False
 
     def _leave_it(self) -> None:
         """Whatever the Security page was asking for is asked no longer."""
@@ -715,7 +759,7 @@ class Face:
             self.address, self.radio, self.looking = said.get("address", ""), bool(said.get("on", True)), False
             if self.about not in (n["name"] for n in self.networks if n["joined"]):
                 self.about = ""         # the device is no longer on it
-            if self._offers and not said.get("more") and not self.setup:
+            if self._offers and not said.get("more") and not self.setup and not self.locked and self.mode != "unlocking":
                 self._offers = False
                 if self.radio and not said.get("cable") and not any(n["joined"] for n in self.networks) and not self.page:
                     self.open("wifi")
@@ -747,6 +791,14 @@ class Face:
         elif event == "wifi.refused":
             self.joining, self.refused = "", said["why"]
             self.touched()
+        elif event == "lock.state":
+            self.locked = bool(said.get("locked"))
+            self.asked = self.locked and bool(said.get("asked"))
+            self.proof = ("passcode" if said.get("by") == "passcode" else "voice") if self.locked else ""
+            self.keys, self.hears = self.locked and bool(said.get("passcode")), self.locked and bool(said.get("voice"))
+            self.attempt += 1
+            if not (self.asked and self.keys):
+                self.keying = False     # the page that comes up next asks for what the lock says it asks for
         elif event == "security.state":
             self.lock, self.unlocks = bool(said.get("lock")), "passcode" if said.get("unlocks") == "passcode" else "voice"
             self.coded, self.voiced = bool(said.get("passcode")), bool(said.get("voice"))
@@ -778,8 +830,17 @@ class Face:
         # and a report, are not lost to the phrase.
         if event == "listener.follow_up":
             self.following = bool(said.get("open")) and not self.muted
-        if event in ("sleep.begin", "shutdown.tick", "shutdown.execute") or (
-                event == "listener.wake"
+        if event == "lock.state" and self.locked:
+            # Locked: whatever was open is closed. The setup, and the Wi-Fi page of a device that is on
+            # no network, wait until she is opened.
+            self._to_set_up = self._to_set_up or self.setup
+            self.setup = False
+            self._close()
+            self.prompt, self.denied = said.get("text", ""), bool(said.get("refused"))
+        elif event == "lock.state":
+            self.prompt, self.denied = "", False
+        elif event in ("sleep.begin", "shutdown.tick", "shutdown.execute") or (
+                event == "listener.wake" and not self.locked
                 and not self.muted and not self.choosing and self.page != "report"
                 and not self.securing and not self.setup):
             self.setup = False          # not gone through: it comes again at her next start
@@ -802,6 +863,17 @@ class Face:
             if event == "shutdown.called_off":
                 self._rest()
             # What she says meanwhile moves the ring, and is not shown.
+        elif event == "lock.state":
+            if self.locked:
+                self._rest()
+                self.mode = "locked"
+            elif self.mode == "locked":
+                self.mode, self._opened_at, self._said_meanwhile = "unlocking", self._now() + UNLOCKING_S, ""
+        elif self.mode in ("locked", "unlocking"):
+            # What she says to whoever is at the lock moves the ring and is not shown. What she says
+            # once she is opened (the welcome, her greeting) is on the face when the face is there.
+            if self.mode == "unlocking" and event == "tts.sentence":
+                self._said_meanwhile = said.get("text", "")
         elif event == "sleep.begin":
             self._rest()
             self.mode = "asleep"
@@ -848,25 +920,28 @@ class Face:
             self._loaded.add(said.get("name"))
             self.progress = max([self.progress] + [at for name, at, _ in BOOT_MARKS if name in self._loaded])
             self.status = self._waits_for()[1]
-        elif event == "boot.phase":
-            # Locked, or learning the voice that will open her: what the lock says, under her name;
-            # with a passcode, the keypad. Any other step of the boot is not the lock's.
-            if said.get("phase") in LOCKED_AT:
-                self.proof = "passcode" if said.get("by") == "passcode" else "voice"
-                self.prompt, self.denied = said.get("text", ""), bool(said.get("refused"))
-                self.attempt += 1
-            else:
-                self.proof, self.prompt, self.denied = "", "", False
-        elif event == "boot.unlocked":
-            self.proof, self.prompt, self.denied = "", "", False
         elif event == "boot.complete":
             self.status = ""
-            self.proof, self.prompt, self.denied = "", "", False
             self._rest()
             self._offers = True
             self._asks.append(("wifi.look", {}))
-            if self._to_set_up:
+            if self.locked:
+                self.mode = "locked"    # the lock said so before the boot did
+            elif self._to_set_up:
                 self._set_up()
+
+    def _opened(self) -> None:
+        """The lock has been shown opening: the face, with what she is
+        saying if she has begun; and what waited for it, the setup of a new
+        device or the Wi-Fi page of one that is on no network."""
+        saying, self._said_meanwhile = self._said_meanwhile if self._sounding else "", ""
+        self._rest()
+        if saying:
+            self.mode, self.answer = "speaking", saying
+        if self._to_set_up:
+            self._set_up()
+        elif self._offers:
+            self._asks.append(("wifi.look", {}))
 
     def _waits_for(self) -> tuple:
         """The next mark on the ring whose thing is not loaded: how far

@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
 from screen import face as face_module      # noqa: E402
-from screen.face import (BOOT_MARKS, BOOT_USUALLY_S, FILES_LOOK_EVERY_S, PAGE_STAYS_S, SOUND_STAYS_S,    # noqa: E402
+from screen.face import (BOOT_MARKS, BOOT_USUALLY_S, FILES_LOOK_EVERY_S, PAGE_STAYS_S, SOUND_STAYS_S, UNLOCKING_S,    # noqa: E402
                          WIFI_LOOKS_EVERY_S, Face, clock, day)
 
 QUESTION = "Who is the plumber?"
@@ -128,7 +128,8 @@ NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking
            "handle": "", "update": "", "removing": "", "following": False}
 # Not locked, nothing asked for on the Security page, and not being set up.
 NO_LOCK = {"lock": False, "unlocks": "voice", "coded": False, "voiced": False, "securing": "", "proves": "voice",
-           "prompt": "", "denied": False, "attempt": 0, "proof": "", "setup": False}
+           "prompt": "", "denied": False, "attempt": 0, "setup": False,
+           "asked": False, "proof": "", "keys": False, "hears": False, "keying": False}
 AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": "",
            "seconds": 0, "restarting": False, "page": "", "volume": 75, **NO_WIFI, **NO_LOCK}
 # The settings, opened before the app has said which networks there are.
@@ -1362,21 +1363,13 @@ def test_the_face_is_told_every_event_it_has_a_rule_for():
     assert named == set(face_module.EVENTS)
 
 
-# What the face is told of the lock is said by the boot's part (aura/boot/), which is being built anew as
-# this is written. With the commit this came in, the boot says "boot.unlocked" and nothing says how things
-# stand with the lock or what is asked for on the Security page, whose rows therefore do nothing; with the
-# lock that is in the works, something does and the boot's own event is gone. Either is in order here: the
-# test is for an event renamed where it is said, and must not fail the commit that brings the lock.
-THE_LOCKS = {"security.state", "security.asked", "boot.unlocked"}
-
-
 def test_the_app_puts_every_event_the_face_is_told_on_the_bus():
     """By the names used here: an event renamed where it is emitted would leave the face still."""
     emitted = set()
     import re
     for path in (REPO / "aura").rglob("*.py"):
         emitted |= set(re.findall(r'bus\.emit\(\s*"([a-z_.]+)"', path.read_text()))
-    assert set(face_module.EVENTS) - emitted <= THE_LOCKS
+    assert set(face_module.EVENTS) <= emitted
     states = set(re.findall(r'"listener\.state", state="([a-z]+)"', (REPO / "aura" / "speech" / "listener.py").read_text()))
     assert states == {"waiting", "listening", "transcribing"}
 
@@ -1736,59 +1729,184 @@ def test_what_the_app_asks_for_while_the_page_is_not_open_is_not_shown(told):
     assert ("security.code", {"code": CODE}) not in told.face.asks(), "nothing was asked for"
 
 
-# --- Locked at her start -----------------------------------------------------------------
+# --- Locked -----------------------------------------------------------------------------
+# The app's lock (aura/boot/lock.py) says when she is locked, whether its page is up, and what opens her.
 
-def test_locked_the_face_says_what_the_lock_says_under_her_name(starting):
-    """The boot says each step of the lock ("boot.phase"), in a few words for the screen."""
-    starting.loaded("whisper").on("boot.phase", phase="LOCKED", progress=0.4, text="Say a sentence to unlock")
-    assert starting.ring[1] == "Say a sentence to unlock" and starting.face.shows()["proof"] == "voice"
-    starting.on("boot.phase", phase="ASK_VOICE_SAMPLE", progress=0.5, text="Learning your voice, 1 of 3")
-    assert starting.ring[1] == "Learning your voice, 1 of 3"
-    starting.on("boot.phase", phase="UNLOCKED", progress=0.6, text="Unlocked").on("boot.unlocked", enrolled=False, score=0.8)
-    assert starting.face.shows()["proof"] == "" and starting.ring[1] == BOOT_MARKS[2][2], "what she is loading, again"
+def locks(told, asked=True, by="voice", passcode=False, voice=None, text="", refused=False):
+    """The lock says how things stand, with her locked."""
+    return told.on("lock.state", locked=True, asked=asked, by=by, passcode=passcode,
+                   voice=by == "voice" if voice is None else voice, text=text, refused=refused)
 
 
-def test_the_lock_does_not_hold_the_ring_back(starting):
-    starting.on("boot.phase", phase="LOCKED", progress=0.9, text="Say a sentence to unlock")
-    assert starting.ring[0] < 0.1, "the ring is what is loaded, not what the boot says of itself"
-    before = starting.ring[0]
-    assert starting.wait(2).ring[0] > before and starting.ring[1] == "Say a sentence to unlock"
+def opens_her(told):
+    """The lock says she is locked no longer."""
+    return told.on("lock.state", locked=False, asked=False, by="voice", passcode=False, voice=False, text="", refused=False)
 
 
-def test_the_other_steps_of_the_boot_are_not_the_locks(starting):
-    starting.on("boot.phase", phase="WAITING_SERVICES", progress=0.7, text="Loading AI models")
-    assert starting.face.shows()["proof"] == "" and starting.ring[1] == BOOT_MARKS[0][2]
-    starting.on("boot.phase", phase="LOCKED", progress=0.4, text="Say a sentence to unlock")
-    starting.on("boot.phase", phase="WAITING_SERVICES", progress=0.7, text="Loading AI models")
-    assert starting.face.shows()["proof"] == ""
+def the_lock(told):
+    shown = told.face.shows()
+    return {name: shown[name] for name in ("mode", "asked", "proof", "keys", "hears", "keying", "prompt", "denied")}
 
 
-def test_with_a_passcode_to_open_her_the_keypad_is_shown_and_its_digits_go_to_the_app(starting):
-    starting.on("boot.phase", phase="LOCKED", progress=0.4, text="Enter the passcode", by="passcode")
-    shown = starting.face.shows()
-    assert (shown["mode"], shown["proof"], shown["prompt"], shown["denied"]) == ("boot", "passcode", "Enter the passcode", False)
-    starting.face.asks()
-    starting.face.enter_code(CODE)
-    assert starting.face.asks() == [("security.code", {"code": CODE})]
-    assert CODE not in repr(vars(starting.face))
-    attempt = starting.face.shows()["attempt"]
-    starting.on("boot.phase", phase="LOCKED", progress=0.4, text="That is not the passcode", by="passcode", refused=True)
-    assert starting.face.shows()["denied"] is True and starting.face.shows()["attempt"] == attempt + 1
+LOCKED_BY_VOICE = {"mode": "locked", "asked": True, "proof": "voice", "keys": False, "hears": True, "keying": False,
+                   "prompt": "", "denied": False}
 
 
-def test_her_voice_to_open_her_takes_no_digits(starting):
-    starting.on("boot.phase", phase="LOCKED", progress=0.4, text="Say a sentence to unlock").face.asks()
-    starting.face.enter_code(CODE)
-    assert starting.face.asks() == []
+def test_locked_when_she_has_started_the_locks_page_is_there_and_not_the_face(starting):
+    """Everything is loaded first; then the lock says she is locked, and that its page is up."""
+    starting.on("boot.complete")
+    assert locks(starting, asked=False).face.shows()["mode"] == "locked"
+    assert the_lock(locks(starting)) == LOCKED_BY_VOICE
+    assert starting.page == ""
 
 
-def test_when_she_has_started_nothing_of_the_lock_is_left_on_the_face(starting):
-    starting.on("boot.phase", phase="LOCKED", progress=0.4, text="Enter the passcode", by="passcode")
-    shown = starting.on("boot.complete").face.shows()
-    assert (shown["mode"], shown["proof"], shown["prompt"], shown["status"]) == ("rest", "", "", "")
-    starting.face.asks()
-    starting.face.enter_code(CODE)
-    assert starting.face.asks() == [], "and the keypad's digits go nowhere"
+def test_a_lock_that_spoke_before_the_boot_did_is_not_lost(starting):
+    assert locks(starting).face.shows()["mode"] == "boot", "she is still starting"
+    assert the_lock(starting.on("boot.complete")) == LOCKED_BY_VOICE
+
+
+def test_locked_nothing_of_what_she_hears_or_says_is_on_the_face(told):
+    locks(told).wake_phrase().listener("transcribing").on("transcript.heard", text=QUESTION).listener("waiting")
+    assert told.shows == ("locked", "", "")
+    told.says("Let me hear your voice. Say a sentence or two.").on("tts.finished")
+    assert told.shows == ("locked", "", ""), "her ask moves the ring, and the page has words of its own"
+    assert told.wait(60).shows == ("locked", "", "")
+
+
+def test_locked_no_page_opens_and_one_that_was_open_is_closed(told):
+    told.opens("files").face.asks()
+    locks(told, asked=False)
+    assert told.page == "" and ("files.closed", {}) in told.face.asks(), "what let a phone in is on the screen no longer"
+    for page in ("settings", "files", "sound", "security"):
+        assert locks(told).opens(page).page == ""
+    assert told.face.asks() == []
+
+
+def test_with_nobody_there_the_page_goes_and_the_face_is_dark_as_when_she_sleeps(told):
+    assert the_lock(locks(told, asked=False))["asked"] is False
+    assert the_lock(locks(told))["asked"] is True, "the wake phrase or a touch, which the lock hears, brings it up"
+
+
+def test_the_page_says_what_the_lock_says_of_a_voice_it_did_not_know(told):
+    attempt = locks(told).face.shows()["attempt"]
+    locks(told, text="Voice not recognized", refused=True)
+    assert the_lock(told) == {**LOCKED_BY_VOICE, "prompt": "Voice not recognized", "denied": True}
+    assert told.face.shows()["attempt"] == attempt + 1
+
+
+def test_where_digits_open_her_too_a_control_brings_the_keypad_up_and_its_digits_go_to_the_lock(told):
+    locks(told, passcode=True, text="Voice not recognized", refused=True).face.asks()
+    assert the_lock(told) == {**LOCKED_BY_VOICE, "keys": True, "prompt": "Voice not recognized", "denied": True}
+    told.face.enter_code(CODE)
+    assert told.face.asks() == [], "the keypad is not on the page"
+    told.face.use_passcode()
+    assert the_lock(told) == {**LOCKED_BY_VOICE, "keys": True, "keying": True}, "and what was said of a voice is not over it"
+    told.face.enter_code(CODE)
+    assert told.face.asks() == [("security.code", {"code": CODE})]
+    assert CODE not in repr(vars(told.face)), "the digits are kept nowhere"
+    locks(told, passcode=True, text="Wrong passcode", refused=True)
+    assert the_lock(told) == {**LOCKED_BY_VOICE, "keys": True, "keying": True, "prompt": "Wrong passcode", "denied": True}
+    told.face.use_voice()
+    assert the_lock(told) == {**LOCKED_BY_VOICE, "keys": True}
+    told.face.enter_code(CODE)
+    assert told.face.asks() == []
+
+
+def test_a_page_that_asks_for_the_passcode_has_the_keypad_and_no_way_to_the_voice(told):
+    locks(told, by="passcode", passcode=True).face.asks()
+    assert the_lock(told) == {**LOCKED_BY_VOICE, "proof": "passcode", "keys": True, "hears": False, "keying": True}
+    told.face.use_voice()
+    assert the_lock(told)["keying"] is True, "a voice does not open her"
+    told.face.enter_code(CODE)
+    assert told.face.asks() == [("security.code", {"code": CODE})]
+
+
+def test_with_no_passcode_there_is_no_keypad(told):
+    locks(told).face.use_passcode()
+    assert the_lock(told)["keying"] is False
+    told.face.enter_code(CODE)
+    assert told.face.asks() == []
+
+
+def test_the_page_that_comes_up_again_asks_for_the_voice_again(told):
+    locks(told, passcode=True).face.use_passcode()
+    locks(told, passcode=True, asked=False)
+    assert the_lock(locks(told, passcode=True))["keying"] is False
+
+
+def test_digits_go_nowhere_while_the_page_is_not_up(told):
+    locks(told, by="passcode", passcode=True, asked=False).face.asks()
+    told.face.enter_code(CODE)
+    assert told.face.asks() == []
+
+
+def test_opened_the_lock_is_shown_opening_and_then_the_face_is_there(told):
+    locks(told, passcode=True, text="Voice not recognized", refused=True).face.use_passcode()
+    attempt = opens_her(told).face.shows()["attempt"]
+    assert the_lock(told) == {"mode": "unlocking", "asked": False, "proof": "", "keys": False, "hears": False,
+                              "keying": False, "prompt": "", "denied": False}
+    assert told.opens("settings").page == "", "nothing is opened yet"
+    assert told.wait(UNLOCKING_S - 0.1).face.shows()["mode"] == "unlocking"
+    assert told.wait(0.2).face.shows() == {**AT_REST, "attempt": attempt}
+    assert told.opens("settings").page == "settings"
+
+
+def test_what_she_says_when_she_is_opened_is_on_the_face_when_the_face_is_there(told):
+    """The welcome, at the start; her greeting, after sleep. It begins while the lock is seen to open."""
+    opens_her(locks(told)).says("Welcome back.")
+    assert told.shows == ("unlocking", "", "")
+    assert told.wait(UNLOCKING_S).shows == ("speaking", "", "Welcome back.")
+    assert told.on("tts.finished").shows == ("after", "", "Welcome back.")
+
+
+def test_what_she_had_said_before_the_face_was_there_is_not_shown_after_it(told):
+    opens_her(locks(told)).says("Hello. I'm here.").on("tts.finished")
+    assert told.wait(UNLOCKING_S).shows == ("rest", "", "")
+
+
+def test_told_she_is_not_locked_when_she_was_not_nothing_is_shown_opening(told):
+    assert opens_her(told).face.shows() == {**AT_REST, "attempt": 1}
+    told.question().says("Dev Okafor.")
+    assert opens_her(told).shows == ("speaking", QUESTION, "Dev Okafor.")
+
+
+def test_asleep_she_is_locked_and_whoever_wakes_her_finds_the_locks_page(told):
+    """Sleep locks her, with the page down; the wake phrase or a tap has the lock bring it up."""
+    assert locks(told.on("sleep.begin"), asked=False).shows == ("locked", "", "")
+    assert the_lock(locks(told.wake_phrase()))["asked"] is True
+    assert opens_her(told).wait(UNLOCKING_S).shows == ("rest", "", "")
+
+
+def test_locked_the_face_is_drawn_at_every_refresh(told):
+    assert locks(told).wake_phrase().face.drawn_every() == 1
+
+
+def test_a_device_that_starts_locked_is_set_up_when_it_has_been_opened():
+    """One that learned a voice before there was a setup, as the Orin NX did."""
+    new = Told(started=False, setup=True)
+    locks(new.on("boot.complete"))
+    assert (new.page, new.face.shows()["setup"]) == ("", False)
+    opens_her(new)
+    assert new.page == ""
+    shown = new.wait(UNLOCKING_S).face.shows()
+    assert (shown["page"], shown["naming"], shown["setup"]) == ("general", True, True)
+
+
+def test_a_setup_she_was_locked_in_the_middle_of_comes_again_when_she_is_opened(new):
+    new.face.go_on()
+    assert locks(new).page == "" and new.face.shows()["setup"] is False
+    assert opens_her(new).wait(UNLOCKING_S).page == "general"
+    assert ("setup.done", {}) not in new.face.asks()
+
+
+def test_on_no_network_the_wifi_page_waits_until_she_is_opened(starting):
+    locks(starting.on("boot.complete")).hears(*STREET)
+    assert starting.page == ""
+    starting.wake_phrase().face.asks()          # which has the lock bring its page up, and is no reason to leave it out
+    opens_her(starting)
+    assert starting.hears(*STREET).page == "", "not while the lock is seen to open"
+    assert starting.wait(UNLOCKING_S).face.asks() == [LOOK]
+    assert starting.hears(*STREET).page == "wifi"
 
 
 # --- The first setup ---------------------------------------------------------------------
