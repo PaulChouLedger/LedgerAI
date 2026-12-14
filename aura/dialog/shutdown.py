@@ -128,4 +128,9 @@ class Shutdown:
                 return
             self._called_off = None     # too late for a tap
             print("[shutdown] The time is up")
-            bus.emit("restart.execute" if restart else "shutdown.execute")
+            # Each on a line of its own: the tests that hold the screen and the simulation to what the
+            # app says read the source for `bus.emit("name"`, and found only the first of two in one call.
+            if restart:
+                bus.emit("restart.execute")
+            else:
+                bus.emit("shutdown.execute")
