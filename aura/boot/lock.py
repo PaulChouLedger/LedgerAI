@@ -27,7 +27,7 @@ things she asks to be told ("voice"). On a device that has neither, nothing
 is asked for first.
 
     listens: "sleep.begin"                      she goes to sleep: locked
-             "sleep.wake", "listener.wake", "screen.touched"
+             "sleep.wake", "listener.wake", "screen.touched", "reset.begin", "reset.called_off"
                                                 somebody is there: the lock's page comes up
              "lock.heard"       audio, sr, text the listener: something said while it listened for the lock. `text`
                                                 only while a voice is learned and what was said was short: its words,
@@ -57,6 +57,10 @@ passcode, a name, or what was said to her.
 The user's name is typed, at the screen ("user.named") or at the upload
 page, and is kept where it always was (state.active_user_name). She does
 not ask for it aloud, and the voice she learns is kept without it.
+
+When neither opens her there is the reset (boot/reset.py, which the lock
+keeps): asked for and confirmed at the lock's page, it erases everything of
+the user's, what opens her included, and she starts again as a new device.
 """
 
 from __future__ import annotations
@@ -77,6 +81,7 @@ from core.config import DATA_DIR, EMBEDDING_MATCH_THRESHOLD, SAMPLE_RATE
 from core.state import state
 from boot.conversation_engine import line
 from boot.passcode import DIGITS, Passcode, is_one
+from boot.reset import Reset
 
 ASKED_FOR_S = 60.0          # the lock's page is up this long after the last sign of somebody
 SAID_AT_MOST = 3            # lines in a row to voices that do not open her, until the page is brought up again
@@ -136,13 +141,15 @@ class Kept:
 
 
 class Lock:
-    def __init__(self, enrollment=None, passcode: Optional[Passcode] = None, kept: Optional[Kept] = None) -> None:
+    def __init__(self, enrollment=None, passcode: Optional[Passcode] = None, kept: Optional[Kept] = None,
+                 reset: Optional[Reset] = None) -> None:
         if enrollment is None:
             from boot.enrollment import VoiceEnrollment
             enrollment = VoiceEnrollment()
         self._enrollment = enrollment
         self._passcode = passcode or Passcode()
         self._kept = kept or Kept()
+        self._reset = reset or Reset()          # the way back when neither opens her: everything is erased
         self._speaker = None
         self._mutex = threading.RLock()         # for what follows; nothing is said on the bus while it is held
         self._locked = False
@@ -164,7 +171,7 @@ class Lock:
         self._to_learning: queue.Queue = queue.Queue()
 
         bus.on("sleep.begin", self._on_sleep)
-        for event in ("sleep.wake", "listener.wake", "screen.touched"):
+        for event in ("sleep.wake", "listener.wake", "screen.touched", "reset.begin", "reset.called_off"):
             bus.on(event, self._on_somebody)
         bus.on("lock.heard", self._on_heard)
         bus.on("security.code", self._on_code)
@@ -283,7 +290,7 @@ class Lock:
     def start(self, speaker) -> bool:
         """The app has started. She is locked now if the lock is on, and
         says once what opens her. Returns whether she is."""
-        self._speaker = speaker
+        self._speaker = self._reset.speaker = speaker
         if not self._lock_her(first=True):
             if self._kept.enabled and not (self.voiced or self.coded):
                 print("[lock] The lock is switched on and she has neither a voice nor a passcode: not locked")

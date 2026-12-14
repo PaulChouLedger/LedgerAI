@@ -83,9 +83,10 @@ class Device:
 
     def __init__(self, monkeypatch, tmp_path, *, on=None, unlocks=None, voice=False, code=None, start=True):
         monkeypatch.syspath_prepend(str(REPO / "aura"))
-        for name in ("boot.lock", "boot.passcode", "core.bus"):
+        for name in ("boot.lock", "boot.passcode", "boot.reset", "core.bus", "core.state"):
             monkeypatch.delitem(sys.modules, name, raising=False)
         self.module = module = importlib.import_module("boot.lock")
+        self.resets = sys.modules["boot.reset"]
         self.passcodes = sys.modules["boot.passcode"]
         self.bus = module.bus
 
@@ -113,7 +114,10 @@ class Device:
         self.events = []
         for event in ("lock.state", "lock.opened", "lock.listen", "security.state", "security.asked"):
             self.bus.on(event, lambda event=event, **said: self.events.append((event, said)))
-        self.lock = module.Lock(self.voices, self.passcode, self.kept)
+        # The reset the lock keeps is one of the test's folder, and ends no app: never the repo's data/.
+        self.restarted = []
+        self.reset = self.resets.Reset(tmp_path, types.SimpleNamespace(), restart=lambda: self.restarted.append(True))
+        self.lock = module.Lock(self.voices, self.passcode, self.kept, self.reset)
         self.started_locked = self.lock.start(self.speaker) if start else None
 
     # What the rest of the app says
