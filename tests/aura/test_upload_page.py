@@ -1423,6 +1423,37 @@ def test_locked_nothing_is_removed_and_nobody_forgotten_at_the_screen_and_opened
     assert answered(screen, times=4)["paired"] == 0 and not screen.pairing.knows(token)
 
 
+def test_a_reset_forgets_every_phone_and_computer_though_she_is_locked(screen, data, capsys):
+    """A reset is for whoever cannot open her (aura/boot/reset.py). It says "files.forget", which is
+    not done while she is locked, erases data/ and says "reset.done". A phone that was still let in
+    then would write the file of who is let in again with its next request, and be let in to the
+    new device after the app's start."""
+    for state in (LOCKED, OPENED):
+        screen.bus.emit("lock.state", **OPENED)
+        screen.pairing.open()
+        token = screen.pairing.take_key(screen.pairing.shown()["key"])
+        screen.bus.emit("lock.state", **state)
+        screen.bus.emit("files.forget")
+        assert screen.pairing.knows(token) == state["locked"]
+        (data / "upload_sessions.json").unlink()            # the reset erases it
+        capsys.readouterr()
+        screen.bus.emit("reset.done")
+        assert not screen.pairing.knows(token)
+        assert not (data / "upload_sessions.json").exists(), "nothing is written for the reset to erase again"
+        there_were = 1 if state["locked"] else 0
+        assert f"[upload] A reset: every phone and computer is forgotten ({there_were})\n" in capsys.readouterr().out
+
+
+def test_the_reset_says_when_it_has_erased_everything(upload):
+    """What the page hears is the reset's own word, said after data/ is erased and before the app ends."""
+    source = (REPO / "aura" / "device" / "upload.py").read_text()
+    assert '    bus.on("reset.done", reset)\n' in source.split("def tell_the_screen(")[1].split("def start(")[0]
+    reset = (REPO / "aura" / "boot" / "reset.py").read_text()
+    erased, done, ends = (reset.index(said) for said in (
+        "        erase(self._data_dir, self._settings)\n", '        bus.emit("reset.done")\n', "        self._restart()\n"))
+    assert erased < done < ends
+
+
 # --- while she is locked: what a browser is given ---------------------------------------
 
 def test_locked_no_browser_is_let_in_by_the_code_or_the_qr_code_and_each_is_told_why(server, capsys):

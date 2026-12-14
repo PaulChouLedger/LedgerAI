@@ -291,6 +291,20 @@ def test_forgetting_takes_every_phone_and_computer_away(module, pairing, tmp_pat
     assert not module.Pairing(tmp_path / "upload_sessions.json", clock=clock, timer=clock).knows(tokens[0])
 
 
+def test_a_reset_takes_every_phone_and_computer_away_locked_or_not_and_writes_nothing(module, pairing, tmp_path, clock):
+    """The reset erased the file (boot/reset.py); one written now it would have to erase again."""
+    for locked in (False, True):
+        pairing.she_is_locked(False)
+        tokens = [let_in(pairing) for _ in range(2)]
+        pairing.open()
+        pairing.she_is_locked(locked)
+        (tmp_path / "upload_sessions.json").unlink()
+        assert pairing.erased() == 2
+        assert not any(pairing.knows(token) for token in tokens)
+        assert pairing.shown() == {"key": "", "code": "", "let_in": "", "paired": 0}
+        assert not (tmp_path / "upload_sessions.json").exists(), "and a token that is asked after writes nothing"
+
+
 def test_tokens_that_are_too_old_are_dropped_when_the_next_is_let_in(pairing, tmp_path, clock):
     let_in(pairing)
     clock.now += 31 * DAY

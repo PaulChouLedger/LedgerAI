@@ -194,6 +194,18 @@ class Pairing:
             self._write()
             return there_were
 
+    def erased(self) -> int:
+        """Everything of the user's was erased, this part's file with it
+        (boot/reset.py): nobody is let in any more, locked or not, and there
+        is no key and no code. Nothing is written: a file put there now
+        would be one the reset has to erase again. Returns how many there
+        were."""
+        with self._lock:
+            there_were = len(self._used)
+            self._used = {}
+            self._key = self._code = self._let_in = ""
+            return there_were
+
     def _new_token(self) -> str:
         token = secrets.token_urlsafe(TOKEN_BYTES)
         now = self._clock()

@@ -59,6 +59,12 @@ What the screen's pages ask for is not done either while she is locked (a
 document removed, every phone forgotten, another name): her own page is
 over them then, and this is for a page that is reached all the same.
 
+**A reset forgets every phone and computer, locked or not** ("reset.done",
+boot/reset.py): it is asked for by somebody who cannot open her, it says
+"files.forget" before it erases, which is not done while she is locked, and
+a browser that was still let in would write the file of who is let in anew
+with its next request, after the reset erased it.
+
     /           the page; a browser that has not been let in is sent to /pair
     /pair       asks for the six digits; needs nothing
     /p/KEY      what the QR code says: lets the first browser in, once
@@ -1374,6 +1380,10 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, input_dir: Pa
     given at the moment she is locked, asked for or not, and another when
     she is opened: to be let in then, the page is opened anew.
 
+    **A reset** ("reset.done", from boot/reset.py, when everything of the
+    user's has been erased) forgets every phone and computer, locked or not,
+    and writes nothing.
+
     The device's password is not among them: it is for a script, and is on
     no screen.
 
@@ -1459,12 +1469,17 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, input_dir: Pa
               else "[upload] She is open: a phone or computer can be let in at the screen again")
         asked_anew()
 
+    def reset(**_said) -> None:
+        # Everything of the user's was erased, locked or not, and the app is about to end.
+        print(f"[upload] A reset: every phone and computer is forgotten ({pairing.erased()})")
+
     bus.on("files.look", asked)
     bus.on("files.opened", opened)
     bus.on("files.closed", closed)
     bus.on("files.forget", forget)
     bus.on("files.remove", remove)
     bus.on("lock.state", lock)
+    bus.on("reset.done", reset)
 
 
 def start(listing: Callable[[], list], settings) -> None:
