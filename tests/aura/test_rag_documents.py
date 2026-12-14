@@ -452,9 +452,70 @@ def test_a_word_a_pdf_broke_at_the_end_of_a_line_is_whole_again(tmp_path):
     with pymupdf.open() as document:
         document.new_page().insert_text((72, 72), "You pay the first 500 dollars: the deduct-\nible. Cover starts in mid-\nMarch.")
         document.save(tmp_path / "car.pdf")
-    # a hyphen before a capital is the document's own
+    # a hyphen before a capital is the word's own
     assert documents.passages(tmp_path / "car.pdf") == [
-        Passage("", "You pay the first 500 dollars: the deductible. Cover starts in mid- March.")]
+        Passage("", "You pay the first 500 dollars: the deductible. Cover starts in mid-March.")]
+
+
+def a_pdf_of_lines(path, lines):
+    import pymupdf
+    with pymupdf.open() as document:
+        document.new_page().insert_text((72, 72), "\n".join(lines))
+        document.save(path)
+    return documents.passages(path)[0].text
+
+
+def test_a_hyphen_at_the_end_of_a_line_is_kept_when_the_document_writes_the_word_with_it(tmp_path):
+    assert a_pdf_of_lines(tmp_path / "a.pdf", [
+        "We plan for long-term growth. Every long-",
+        "term plan is reviewed in March."]) == "We plan for long-term growth. Every long-term plan is reviewed in March."
+
+
+def test_a_hyphen_at_the_end_of_a_line_is_kept_when_both_halves_are_words_of_the_document(tmp_path):
+    assert a_pdf_of_lines(tmp_path / "a.pdf", [
+        "The data is checked each night. A plan is driven by it: a data-",
+        "driven plan."]) == "The data is checked each night. A plan is driven by it: a data-driven plan."
+
+
+def test_a_hyphen_at_the_end_of_a_line_is_taken_out_when_the_document_writes_the_word_as_one(tmp_path):
+    # "in" and "formation" are both words of it, and "information" is too
+    assert a_pdf_of_lines(tmp_path / "a.pdf", [
+        "The information is in the formation of the report. More in-",
+        "formation follows."]) == "The information is in the formation of the report. More information follows."
+
+
+def test_a_hyphen_between_capitals_or_numbers_at_the_end_of_a_line_is_the_words_own(tmp_path):
+    assert a_pdf_of_lines(tmp_path / "a.pdf", [
+        "She is the Co-",
+        "Founder of an AI-",
+        "driven firm, on a pay-as-you-",
+        "go plan, in the top-",
+        "10 of its kind."]) == "She is the Co-Founder of an AI-driven firm, on a pay-as-you-go plan, in the top-10 of its kind."
+
+
+def test_what_the_document_does_not_tell_is_read_as_its_other_line_ends_are(tmp_path):
+    # three that are a word's own hyphen and none that is a broken word: "know-how" is taken for one too
+    kept = a_pdf_of_lines(tmp_path / "kept.pdf", [
+        "A long term. A real time. A high rate. It is long-",
+        "term, real-",
+        "time and high-",
+        "rate, with know-",
+        "how."])
+    assert kept == "A long term. A real time. A high rate. It is long-term, real-time and high-rate, with know-how."
+    # one broken word among them, and what is not told is a broken word, as it always was
+    broken = a_pdf_of_lines(tmp_path / "broken.pdf", [
+        "A long term. A real time. The information. It is long-",
+        "term, real-",
+        "time in-",
+        "formation, with deduct-",
+        "ible."])
+    assert broken == "A long term. A real time. The information. It is long-term, real-time information, with deductible."
+
+
+def test_a_dash_at_the_end_of_a_line_is_not_a_hyphen(tmp_path):
+    assert a_pdf_of_lines(tmp_path / "a.pdf", [
+        "Cover starts in March -",
+        "not before."]) == "Cover starts in March - not before."
 
 
 # --- PDF: tables -----------------------------------------------------------------

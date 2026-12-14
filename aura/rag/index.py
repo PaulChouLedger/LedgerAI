@@ -38,8 +38,10 @@ EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 # of each, so that an index made the old way is made again. 2: each passage
 # says where its words stand in the document (the page, the paragraph and
 # the sentence; "parts" below), a list in a PDF is read item by item, and a
-# long paragraph is cut where a sentence ends.
-MADE_THE_WAY = 2
+# long paragraph is cut where a sentence ends. 3: in a PDF a word that goes
+# on over the end of a line keeps its hyphen when it is the word's own
+# ("long-term", "Co-Founder", which were read "longterm" and "Co- Founder").
+MADE_THE_WAY = 3
 
 
 def index_file(data_dir: Path) -> Path:

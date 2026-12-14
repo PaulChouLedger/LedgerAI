@@ -24,7 +24,10 @@ How each kind of file is read:
     .pdf    the text blocks and the tables of each page (PyMuPDF); a block
             in larger or bolder type than the body is a heading; lines
             repeated on the pages (a running title, "Page 3 of 9") are left
-            out; a block that is a list is read item by item. A page that
+            out; a block that is a list is read item by item; a word that
+            goes on over the end of a line is one word, with its hyphen
+            when it is the word's own ("long-term") and without when the
+            page's setting broke the word ("deductible"). A page that
             is a picture (a scan) is read with Tesseract,
             which is inside PyMuPDF, after the lines ruled on the page
             have been taken out of the picture.
@@ -49,7 +52,7 @@ import bisect
 import datetime
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _replace
 from pathlib import Path
 
 # The longest a passage gets, in characters. Paragraphs under one heading are
@@ -413,9 +416,10 @@ def _read_pdf(path: Path) -> list[tuple[str, str, int]]:
                 texts = [""]            # the block's text; each item of a list on its own
                 for line in block["lines"]:
                     line = " ".join("".join(span["text"] for span in line["spans"]).split())
-                    # a word broken at the end of a line ("deduct-", "ible") is whole again
-                    if re.search(r"[a-z]-$", texts[-1]) and line[:1].islower():
-                        texts[-1] = texts[-1][:-1] + line
+                    # a word that goes on over the end of a line ("deduct-", "ible"; "long-", "term") is one
+                    # word again; whether its hyphen is its own is told when the whole document is read
+                    if re.search(r"[^\W_]-$", texts[-1]) and line[:1].isalnum():
+                        texts[-1] = texts[-1][:-1] + _LINE_END + line
                     elif line[:1] in _PDF_LIST_MARK and line[:1] and texts[-1].strip(_PDF_LIST_MARK + " "):
                         texts.append(line)
                     else:
@@ -428,6 +432,7 @@ def _read_pdf(path: Path) -> list[tuple[str, str, int]]:
                           for text in texts]
     if pictures:
         print(f"[documents] {path.name}: {pictures} of {pages} pages are pictures; their text was read with Tesseract")
+    found = _with_the_hyphens_told(found)
 
     # The type most of the text is set in is the body; larger or bolder is a heading.
     body_size, body_bold = (sizes.most_common(1)[0][0], bold.most_common(1)[0][0]) if sizes else (0, False)
@@ -467,6 +472,70 @@ def _read_pdf(path: Path) -> list[tuple[str, str, int]]:
             pieces.append((heading, block.text.replace("|", " ") if block.picture else block.text, block.page))
     return [(heading, text, page) for heading, piece, page in pieces
             for text in (_table(piece, pairs=True) if isinstance(piece, list) else [piece])]
+
+
+# Stands where a line ended in a hyphen, until _with_the_hyphens_told() has said whether the hyphen is the word's own.
+_LINE_END = "\x00"
+# This many hyphens at line ends that are a word's own, and none that is not, and a document's others are taken for it too.
+HYPHENS_TELL = 3
+
+
+def _with_the_hyphens_told(found: list) -> list:
+    """The blocks of a PDF, with each hyphen at the end of a line kept or
+    taken out.
+
+    A line ends in a hyphen for two reasons: the word has one ("long-",
+    "term"), or the program that set the page broke a word that did not
+    fit ("deduct-", "ible"). Until 14 December a small letter either side
+    was always taken for the second, and anything else was left with a
+    space after the hyphen. A paper of 29 pages has 21 lines that end so,
+    every one of them a word's own hyphen, and it was read as "longterm",
+    "decisionmaking", "datadriven", "Co- Founder" and "AI- driven".
+
+    The document itself says which: the words it has elsewhere, where no
+    line ends.
+
+    - A capital or a number either side of it ("Co-", "Founder"; "AI-",
+      "driven"), or a hyphen earlier in the same word ("pay-as-you-",
+      "go"): the word's own.
+    - The two halves written as one word elsewhere: a broken word.
+    - The two halves written with the hyphen elsewhere, or each a word
+      of the document by itself: the word's own.
+    - Otherwise as most of the document's others: the word's own when
+      HYPHENS_TELL or more were told so and none was told broken ("know-",
+      "how" in a document that never breaks a word), and a broken word in
+      any other document, as before.
+    """
+    texts = [block.text for block in found if isinstance(block, _Block)]
+    if not any(_LINE_END in text for text in texts):
+        return found
+    elsewhere = " ".join(re.sub(rf"[^\W_]+{_LINE_END}[^\W_]+", " ", text) for text in texts).lower()
+    words = Counter(re.findall(r"[^\W\d_]+", elsewhere))
+    hyphened = Counter(re.findall(r"[^\W\d_]+-[^\W\d_]+", elsewhere))
+    told: dict = {}                     # (the half before, the half after) -> the hyphen is the word's own; None: not told
+    for text in texts:
+        for before, after in re.findall(rf"([^\s{_LINE_END}]+){_LINE_END}([^\W_]+)", text):
+            first, second = re.findall(r"[^\W_]+$", before)[0], after
+            if (first, second) in told:
+                continue
+            if not (first[-1].islower() and second[0].islower()) or "-" in before:
+                told[first, second] = True
+            elif words[(first + second).lower()]:
+                told[first, second] = False
+            elif hyphened[f"{first}-{second}".lower()] or (words[first.lower()] and words[second.lower()]):
+                told[first, second] = True
+            else:
+                told[first, second] = None
+    by_the_document = [own for (first, second), own in told.items() if own is not None and first[-1].islower() and second[0].islower()]
+    others = len(by_the_document) >= HYPHENS_TELL and all(by_the_document)
+
+    def joined(match) -> str:
+        own = told.get((re.findall(r"[^\W_]+$", match.group(1))[0], match.group(2)))
+        return match.group(1) + ("-" if (others if own is None else own) else "") + match.group(2)
+
+    return [block if not isinstance(block, _Block) or _LINE_END not in block.text else
+            _replace(block, text=re.sub(rf"([^\s{_LINE_END}]+){_LINE_END}([^\W_]+)", joined, block.text))
+            for block in found]
 
 
 def _recognised(page, flags: int) -> list[dict]:
