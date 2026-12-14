@@ -455,6 +455,58 @@ def test_the_wake_phrase_or_a_tap_then_brings_the_lock_up_and_her_voice_opens_he
     assert a.last("lock.opened") == {"by": "voice", "first": False, "score": 0.91}, "not the start's lock: she greets"
 
 
+@pytest.mark.parametrize("sign", ["listener.wake", "sleep.wake", "screen.touched"])
+def test_a_minute_after_a_wake_phrase_or_a_tap_nobody_followed_the_page_is_down_and_the_screen_is_told(device, sign):
+    """The screen is dark when she is locked and the page is not asked for, and it is the lock that
+    says so: nothing says "sleep.begin" a second time."""
+    a = device(on=True, voice=True, code=CODE).hears()
+    a.says("sleep.begin").says(sign)
+    assert a.page()[:2] == (True, True)
+    since = len(a.events)
+    a.seconds_pass(61)
+    assert a.last("lock.state")["locked"] is True and a.last("lock.state")["asked"] is False
+    assert not a.listens() and a.lock.locked
+    assert {name for name, _ in a.events[since:]} == {"lock.state", "lock.listen"}, \
+        "the lock says that its page is down, and neither that she sleeps nor that she woke"
+
+
+def test_with_the_conversation_a_wake_phrase_nobody_followed_leaves_her_asleep_and_the_screen_dark(
+        device, monkeypatch, capsys):
+    """The lock and the conversation (aura/dialog/conversation.py) on one bus, as in the app: what a
+    screen is told from the moment she falls asleep. Until 14 December the conversation said
+    "sleep.wake" for the wake phrase though she slept on, and nothing made the screen dark again."""
+    a = device(on=True, voice=True, code=CODE).hears()
+    for name in ("dialog.conversation", "core.state"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    conversation = importlib.import_module("dialog.conversation")
+    assert conversation.bus is a.bus
+    monkeypatch.setattr(conversation, "time", a.clock)
+    monkeypatch.setattr(conversation, "LOOKS_EVERY_S", 3600.0)
+    told = []       # what a screen hears: it asks the bus before the conversation does, as in aura.py
+    for event in ("sleep.begin", "sleep.wake", "lock.state", "lock.opened"):
+        a.bus.on(event, lambda event=event, **said: told.append(
+            (event, said["locked"], said["asked"]) if event == "lock.state" else event))
+    she = conversation.Conversation(a.speaker, types.SimpleNamespace(abort=lambda: False))
+    try:
+        a.clock.now += conversation.ASLEEP_AFTER_S + 1
+        she._look()
+        # Which of the two a screen hears first is a matter of who asked the bus first: dark after either.
+        assert sorted(told, key=str) == [("lock.state", True, False), "sleep.begin"], "asleep, locked, the page down: dark"
+        capsys.readouterr()
+
+        a.says("listener.wake")
+        assert told[2:] == [("lock.state", True, True)], "the phrase brings the lock's page up, and that is all"
+        a.seconds_pass(61)
+        assert told[3:] == [("lock.state", True, False)], "nobody followed it: the page is down, dark again"
+        assert "Woken" not in capsys.readouterr().out and a.kinds() == ["unlock_ask"], "she was not woken, and said nothing"
+
+        a.says("listener.wake").hears()
+        assert told[4:] == [("lock.state", True, True), ("lock.state", False, False), "lock.opened", "sleep.wake"]
+        assert a.speaker.said[-1] == conversation.AWAKE, "opened, she is awake and greets"
+    finally:
+        she.stop()
+
+
 def test_after_sleep_the_passcode_opens_her_too(device):
     a = device(on=True, code=CODE).types(CODE)
     a.says("sleep.begin").says("sleep.wake").types(CODE)

@@ -701,7 +701,23 @@ def test_locked_asleep_the_wake_phrase_and_a_tap_do_not_wake_her(app):
     app.taps_the_dark_screen()
     assert app.speaker.said == [GOING_TO_SLEEP], "no greeting to somebody who has not opened her"
     assert app.listens_on == [], "and nothing is listened for as after a greeting"
-    assert app.events.count("sleep.wake") == 2, "the screen is told, for the lock's page: once by her, once by the tap"
+    assert app.events.count("sleep.wake") == 1, "the tap's own, which the screen says; she says none"
+
+
+def test_locked_asleep_nothing_says_she_was_woken_by_the_wake_phrase(app, capsys):
+    """She sleeps on behind the lock's page, and when nobody opens her the page goes down again:
+    a "sleep.wake" here would have left the screen lit with nothing to make it dark, and the
+    journal saying she was woken when she was not."""
+    app.speaker_speaks().hears("Go to sleep.")
+    app.she_has_said_it()
+    app.says("lock.state", locked=True)
+    capsys.readouterr()
+    app.hears_the_wake_phrase()
+    assert "sleep.wake" not in app.events and app.asleep()
+    assert "Woken" not in capsys.readouterr().out
+    app.says("lock.state", locked=False)          # the lock switched off, say: the phrase wakes her again
+    app.hears_the_wake_phrase()
+    assert app.events.count("sleep.wake") == 1 and not app.asleep()
 
 
 def test_opened_after_sleep_she_greets_and_listens_as_when_she_is_woken(app):

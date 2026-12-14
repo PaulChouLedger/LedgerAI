@@ -25,7 +25,8 @@ has been opened.
              "mute.toggled"      muted=bool
              "listener.wake"     the wake phrase was heard
              "sleep.wake"        the screen was tapped while she slept
-             "lock.state"        locked=bool     she is locked, or no longer
+             "lock.state"        locked=bool     she is locked, or no longer; locked, the wake phrase does
+                                 not wake her and "sleep.wake" is not said for it
              "lock.opened"       first=bool      she was opened: awake, and she greets, unless it was the
                                  start's lock (`first`), after which the welcome is said as at any start
              "tts.started", "tts.finished"   she speaks
@@ -150,8 +151,11 @@ class Conversation:
             bus.emit("sleep.begin")
 
     def _on_wake_phrase(self, **_kw) -> None:
-        """The wake phrase wakes her at the moment it is heard, whatever follows it."""
-        if self._asleep:
+        """The wake phrase wakes her at the moment it is heard, whatever follows it.
+        Not while she is locked: the lock hears the phrase too and brings its
+        page up ("lock.state" with `asked`), she sleeps on, and nothing says
+        that she was woken until she has been opened."""
+        if self._asleep and not self._locked:
             print("[conversation] Woken by the wake phrase")
             bus.emit("sleep.wake")
 
