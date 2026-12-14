@@ -5,7 +5,11 @@ With the lock switched on (the Security page of the screen), she is locked
 when she starts and whenever she has gone to sleep. Locked, she answers
 nobody: the listener gives what it records to the lock and not to Whisper,
 and the conversation does nothing with the wake phrase but bring the lock's
-page up. A tap on the screen brings it up too. Then
+page up. A tap on the screen brings it up too. Each time the page comes up
+so, she says what opens her (the user at the puck, 14 December: "when
+coming back from sleep, aura should speak to prompt unlock"): two seconds
+after it came up, and not while somebody is speaking, who may be saying the
+sentence that opens her in one breath with the wake phrase. Then
 
   - her owner's voice opens her: a sentence, said with no wake phrase while
     the page is up, that is like the voice she learned (boot/enrollment.py);
@@ -27,8 +31,11 @@ things she asks to be told ("voice"). On a device that has neither, nothing
 is asked for first.
 
     listens: "sleep.begin"                      she goes to sleep: locked
-             "sleep.wake", "listener.wake", "screen.touched", "reset.begin", "reset.called_off"
-                                                somebody is there: the lock's page comes up
+             "sleep.wake", "listener.wake", "screen.touched"
+                                                somebody is there: the lock's page comes up, and she says what
+                                                opens her if nobody has begun to speak ASKS_AFTER_S later
+             "reset.begin", "reset.called_off"  the page comes up, and it is the reset that speaks
+             "listener.vad"     active          somebody began to speak, or stopped: she does not ask over them
              "lock.heard"       audio, sr, text the listener: something said while it listened for the lock. `text`
                                                 only while a voice is learned and what was said was short: its words,
                                                 so that "say that again" is not taken for something told her
@@ -84,6 +91,13 @@ from boot.passcode import DIGITS, Passcode, is_one
 from boot.reset import Reset
 
 ASKED_FOR_S = 60.0          # the lock's page is up this long after the last sign of somebody
+# Brought up by the wake phrase or a finger, she says what opens her this long
+# after, unless somebody has begun to speak by then; and this long after they
+# stopped, if nothing was said to them meanwhile. On the Orin NX the user
+# began his question 1.4 s after the wake phrase was heard (14 December):
+# sooner than that she would speak over the sentence that opens her, and the
+# listener is shut while she speaks.
+ASKS_AFTER_S = 2.0
 SAID_AT_MOST = 3            # lines in a row to voices that do not open her, until the page is brought up again
 STEP_FOR_S = 60.0           # what the Security page was asked for is waited for this long
 PROVED_FOR_S = 120.0        # after what opens her was shown there, it is not asked for again this long
@@ -155,6 +169,7 @@ class Lock:
         self._locked = False
         self._asked = False                     # the lock's page is up
         self._asked_until = 0.0
+        self._asks_at: Optional[float] = None   # when she is to say what opens her; inf while somebody speaks
         self._first = False                     # it is the start's lock, which has not been opened yet
         self._refusals = 0                      # voices in a row that did not open her
         self._text, self._refused = "", False   # what the lock says of the last thing typed or said
@@ -171,8 +186,10 @@ class Lock:
         self._to_learning: queue.Queue = queue.Queue()
 
         bus.on("sleep.begin", self._on_sleep)
-        for event in ("sleep.wake", "listener.wake", "screen.touched", "reset.begin", "reset.called_off"):
+        for event in ("sleep.wake", "listener.wake", "screen.touched"):
             bus.on(event, self._on_somebody)
+        for event in ("reset.begin", "reset.called_off"):
+            bus.on(event, self._on_the_reset)
         bus.on("lock.heard", self._on_heard)
         bus.on("security.code", self._on_code)
         bus.on("security.look", lambda **_kw: self._say_how_things_stand())
@@ -184,13 +201,17 @@ class Lock:
         bus.on("user.named", self._on_named)
         bus.on("tts.finished", lambda **_kw: self._while_learning("said"))
         bus.on("listener.vad", lambda active=False, **_kw: self._while_learning("speaking") if active else None)
+        bus.on("listener.vad", self._on_speaking)
         self._stopped = threading.Event()
+        self._looks = threading.Event()         # set for the watch to look now, and see when it is to look next
+        self._looking = threading.RLock()       # one look at a time: what a look does is done when the next begins
         threading.Thread(target=self._watch, daemon=True, name="lock-watch").start()
         if self.enabled and self._voice_opens:
             threading.Thread(target=self._warm_up, daemon=True, name="lock-warm").start()
 
     def stop(self) -> None:
         self._stopped.set()
+        self._looks.set()
         self._leave_the_step()
 
     # ------------------------------------------------------------------
@@ -305,6 +326,7 @@ class Lock:
                 return False
             events = self._end_the_step()       # whatever the Security page was asked for is over
             self._locked, self._asked, self._first = True, False, first
+            self._asks_at = None
             self._refusals, self._text, self._refused = 0, "", False
             events += self._listen(False) + [self._state()]
         print(f"[lock] Locked ({'the start' if first else 'asleep'}). "
@@ -318,34 +340,60 @@ class Lock:
             with self._mutex:
                 if not (self._locked and self._asked):
                     return
-                self._asked = False
+                self._asked, self._asks_at = False, None
                 events = self._listen(False) + [self._state()]
             self._tell(events)
 
     def _on_somebody(self, **_kw) -> None:
-        """The wake phrase, or a finger on the screen."""
+        """The wake phrase, or a finger on the screen: the page comes up,
+        and she will say what opens her (`_look`)."""
+        if self._locked and self._bring_the_page_up():
+            with self._mutex:
+                if self._locked and self._asked:
+                    self._asks_at = time.monotonic() + ASKS_AFTER_S
+            self._looks.set()
+
+    def _on_the_reset(self, **_kw) -> None:
+        """The reset was asked for at the lock's page, or called off: the
+        page is up, and it is the reset that speaks (boot/reset.py)."""
         if self._locked:
+            with self._mutex:
+                self._asks_at = None
             self._bring_the_page_up()
 
-    def _bring_the_page_up(self) -> None:
+    def _on_speaking(self, active: bool = False, **_kw) -> None:
+        """Somebody began to speak, or stopped (the listener): she does not
+        say what opens her over them. What they said is the lock's, and
+        when it opened her, or she said why it did not, there is nothing
+        more to ask; when nothing came of it (too short for the listener
+        to keep), she asks ASKS_AFTER_S after they stopped."""
+        with self._mutex:
+            if self._asks_at is None:
+                return
+            self._asks_at = float("inf") if active else time.monotonic() + ASKS_AFTER_S
+        self._looks.set()
+
+    def _bring_the_page_up(self) -> bool:
         """The lock's page is up, and stays up ASKED_FOR_S from now. While
-        it is, and a voice can open her, the listener listens for one."""
+        it is, and a voice can open her, the listener listens for one.
+        Returns whether it came up now."""
         with self._mutex:
             if not self._locked:
-                return
+                return False
             was_up, self._asked = self._asked, True
             self._asked_until = time.monotonic() + ASKED_FOR_S
             if was_up:
-                return
+                return False
             self._refusals, self._text, self._refused = 0, "", False
             events = self._listen(self._voice_opens) + [self._state()]
         self._tell(events)
+        return True
 
     def _take_the_page_down(self) -> None:
         with self._mutex:
             if not (self._locked and self._asked):
                 return
-            self._asked = False
+            self._asked, self._asks_at = False, None
             events = self._listen(False) + [self._state()]
         print("[lock] Nobody opened her: the lock's page is down until the wake phrase or a tap")
         self._tell(events)
@@ -356,6 +404,7 @@ class Lock:
                 return
             first, self._first = self._first, False
             self._locked = self._asked = False
+            self._asks_at = None
             self._text, self._refused = "", False
             events = self._listen(False) + [self._state(),
                                             lambda: bus.emit("lock.opened", by=by, first=first, score=score)]
@@ -379,6 +428,7 @@ class Lock:
                 says = self._refusals <= SAID_AT_MOST
                 if says:
                     self._asked_until = time.monotonic() + ASKED_FOR_S      # the next try is listened for
+                    self._asks_at = None        # she says why she stays locked: that is what to do next
                 elif self._refusals == SAID_AT_MOST + 1:
                     print("[lock] She says no more to voices that do not open her until the page is brought up again")
             else:
@@ -703,16 +753,39 @@ class Lock:
     # ------------------------------------------------------------------
 
     def _watch(self) -> None:
-        while not self._stopped.wait(LOOKS_EVERY_S):
-            self._look()
+        while not self._stopped.is_set():
+            self._looks.wait(self._looks_in())
+            self._looks.clear()
+            if not self._stopped.is_set():
+                self._look()
+
+    def _looks_in(self) -> float:
+        """How long until the watch looks next: when she is to say what
+        opens her, if that is sooner than its usual look."""
+        with self._mutex:
+            if self._asks_at is None:
+                return LOOKS_EVERY_S
+            return max(0.0, min(LOOKS_EVERY_S, self._asks_at - time.monotonic()))
 
     def _look(self) -> None:
-        now = time.monotonic()
-        with self._mutex:
-            page_over = self._locked and self._asked and now >= self._asked_until
-            step_over = self._step in ("prove", "new", "again") and now >= self._step_until
-        if page_over:
-            self._take_the_page_down()
-        if step_over:
-            print("[lock] The Security page: nothing came of what was asked for")
-            self._leave_the_step()
+        with self._looking:
+            now = time.monotonic()
+            with self._mutex:
+                page_over = self._locked and self._asked and now >= self._asked_until
+                step_over = self._step in ("prove", "new", "again") and now >= self._step_until
+                due = self._asks_at is not None and now >= self._asks_at
+                if due:
+                    self._asks_at = None        # whether or not it is said: the watch is not kept looking for it
+                asks = due and not page_over and self._locked and self._asked
+                voice = self._voice_opens
+            if page_over:
+                self._take_the_page_down()
+            if step_over:
+                print("[lock] The Security page: nothing came of what was asked for")
+                self._leave_the_step()
+            if asks:
+                # Somebody is there (the wake phrase, a finger) and has said nothing since.
+                if voice:
+                    self._say("woken_ask")
+                else:
+                    self._say("woken_code")

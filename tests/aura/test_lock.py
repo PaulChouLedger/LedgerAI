@@ -418,9 +418,12 @@ def test_the_wake_phrase_or_a_tap_brings_the_page_up_again(device, sign):
     a = device(on=True, voice=True).seconds_pass(61)
     a.says(sign)
     assert a.page()[:2] == (True, True) and a.listens()
-    assert a.kinds() == ["unlock_ask"], "the page asks; she does not say it again"
+    assert a.kinds() == ["unlock_ask"], "not at once: whoever said the phrase may be going on to the sentence that opens her"
+    a.seconds_pass(2.1)
+    assert a.kinds() == ["unlock_ask", "woken_ask"], "nobody spoke: she says what opens her"
     a.seconds_pass(50).says(sign).seconds_pass(50)
     assert a.page()[:2] == (True, True), "a minute from the last sign of somebody"
+    assert a.kinds() == ["unlock_ask", "woken_ask"], "the page was up: she does not say it again"
 
 
 def test_something_typed_or_said_keeps_the_page_up(device):
@@ -500,15 +503,181 @@ def test_with_the_conversation_a_wake_phrase_nobody_followed_leaves_her_asleep_a
 
         a.says("listener.wake")
         assert told[2:] == [("lock.state", True, True)], "the phrase brings the lock's page up, and that is all"
-        a.seconds_pass(61)
+        a.seconds_pass(2.1).seconds_pass(61)
         assert told[3:] == [("lock.state", True, False)], "nobody followed it: the page is down, dark again"
-        assert "Woken" not in capsys.readouterr().out and a.kinds() == ["unlock_ask"], "she was not woken, and said nothing"
+        assert "Woken" not in capsys.readouterr().out, "she was not woken"
+        assert a.kinds() == ["unlock_ask", "woken_ask"] and a.speaker.said[-1] != conversation.AWAKE, \
+            "she asked for the voice, and did not greet"
 
         a.says("listener.wake").hears()
         assert told[4:] == [("lock.state", True, True), ("lock.state", False, False), "lock.opened", "sleep.wake"]
         assert a.speaker.said[-1] == conversation.AWAKE, "opened, she is awake and greets"
     finally:
         she.stop()
+
+
+# --- Brought up after she slept, she says what opens her ------------------------------------
+# The user at the puck, 14 December: "when coming back from sleep, aura should speak to prompt unlock".
+# He had said the wake phrase, the page came up, she said nothing, and ten seconds went by.
+
+SIGNS = ["listener.wake", "sleep.wake", "screen.touched"]
+
+
+def asleep(device, **how):
+    """A device that was opened, and has gone to sleep: locked, the page down."""
+    a = device(on=True, **how)
+    a.hears() if how.get("voice") and how.get("unlocks") != "passcode" else a.types(CODE)
+    assert not a.lock.locked
+    a.says("sleep.begin")
+    a.spoken = len(a.speaker.said)      # what she had said by then
+    return a
+
+
+def since_she_slept(a):
+    return a.kinds()[a.spoken:]
+
+
+@pytest.mark.parametrize("sign", SIGNS)
+def test_woken_and_locked_she_says_what_opens_her_two_seconds_after_the_page_came_up(device, sign, capsys):
+    a = asleep(device, voice=True, code=CODE).says(sign)
+    assert a.page()[:2] == (True, True) and since_she_slept(a) == []
+    a.seconds_pass(1.9)
+    assert since_she_slept(a) == [], "somebody who goes on speaking after the phrase has begun by now"
+    a.seconds_pass(0.2)
+    assert since_she_slept(a) == ["woken_ask"]
+    assert f"[lock] She says (woken_ask): {a.speaker.said[-1]}" in capsys.readouterr().out
+    a.seconds_pass(30)
+    assert since_she_slept(a) == ["woken_ask"], "once"
+
+
+@pytest.mark.parametrize("sign", SIGNS)
+def test_with_a_passcode_alone_she_says_that_it_is_typed(device, sign):
+    a = asleep(device, code=CODE).says(sign).seconds_pass(2.1)
+    assert since_she_slept(a) == ["woken_code"]
+
+
+def test_when_the_user_chose_the_passcode_that_is_what_she_asks_for_though_she_knows_a_voice(device):
+    a = asleep(device, voice=True, code=CODE, unlocks="passcode").says("listener.wake").seconds_pass(2.1)
+    assert since_she_slept(a) == ["woken_code"]
+
+
+def test_she_says_it_once_each_time_the_page_comes_up_and_in_other_words(device):
+    a = asleep(device, voice=True)
+    a.says("listener.wake").seconds_pass(2.1)
+    for sign in SIGNS:                          # the page is up: a finger on it, the phrase again
+        a.says(sign).seconds_pass(5)
+    assert since_she_slept(a) == ["woken_ask"]
+    a.seconds_pass(61)
+    assert a.page()[:2] == (True, False)
+    a.says("screen.touched").seconds_pass(2.1)
+    assert since_she_slept(a) == ["woken_ask", "woken_ask"], "it came up again: said again"
+    assert a.speaker.said[-1] != a.speaker.said[-2], "in other words"
+
+
+def test_she_does_not_speak_over_somebody_who_goes_on_after_the_wake_phrase(device):
+    """ "Hey Jarvis, good morning, it is me": the listener is shut while she speaks, so the sentence
+    that opens her would be lost if she asked for it meanwhile."""
+    a = asleep(device, voice=True).says("listener.wake")
+    a.seconds_pass(1.4).says("listener.vad", active=True)       # as late as the user began a question on the Orin NX
+    a.seconds_pass(6)
+    assert since_she_slept(a) == [], "however long they speak"
+    a.says("listener.vad", active=False).hears()
+    assert not a.lock.locked and since_she_slept(a) == []
+    a.seconds_pass(10)
+    assert since_she_slept(a) == [], "opened: nothing is asked for"
+
+
+def test_a_voice_that_did_not_open_her_is_told_why_and_not_asked_as_well(device):
+    a = asleep(device, voice=True).says("listener.wake")
+    a.seconds_pass(1).says("listener.vad", active=True).seconds_pass(3).says("listener.vad", active=False)
+    a.hears(hers=False)
+    assert since_she_slept(a) == ["not_known"]
+    a.seconds_pass(10)
+    assert since_she_slept(a) == ["not_known"], "that line says what to do next"
+
+    b = asleep(device, voice=True).says("listener.wake")
+    b.says("listener.vad", active=True).says("listener.vad", active=False).hears(seconds=0.5)
+    b.seconds_pass(10)
+    assert since_she_slept(b) == ["too_short"]
+
+
+def test_when_nothing_came_of_what_somebody_began_to_say_she_asks_two_seconds_after_they_stopped(device):
+    """A noise, or a word too short for the listener to keep: nothing is given to the lock."""
+    a = asleep(device, voice=True).says("listener.wake")
+    a.seconds_pass(1).says("listener.vad", active=True).seconds_pass(1.5).says("listener.vad", active=False)
+    a.seconds_pass(1.9)
+    assert since_she_slept(a) == []
+    a.seconds_pass(0.2)
+    assert since_she_slept(a) == ["woken_ask"]
+
+
+def test_with_a_passcode_alone_what_is_said_meanwhile_does_not_keep_her_from_saying_so(device):
+    a = asleep(device, code=CODE).says("listener.wake")
+    a.says("listener.vad", active=True).seconds_pass(2).says("listener.vad", active=False).hears()
+    assert a.lock.locked and since_she_slept(a) == []
+    a.seconds_pass(2.1)
+    assert since_she_slept(a) == ["woken_code"]
+
+
+@pytest.mark.parametrize("then", ["the passcode", "asleep again", "the reset"])
+def test_she_does_not_say_it_when_it_is_no_longer_wanted(device, then):
+    a = asleep(device, voice=True, code=CODE).says("screen.touched").seconds_pass(1)
+    if then == "the passcode":
+        a.types(CODE)
+        assert not a.lock.locked
+    elif then == "asleep again":
+        a.says("sleep.begin")
+        assert a.page()[:2] == (True, False)
+    else:
+        a.says("reset.begin")                   # asked for at the lock's page: it is the reset that speaks now
+        assert a.until(lambda: a.resets.BEGINS_WITH in a.speaker.said)
+    assert a.lock._looks_in() == a.module.LOOKS_EVERY_S, "and the watch does not go on looking for when to say it"
+    a.seconds_pass(5)
+    assert not [kind for kind in since_she_slept(a) if kind.startswith("woken")]
+    if then == "the reset":
+        a.says("reset.abort")
+        assert a.until(lambda: a.resets.CALLED_OFF in a.speaker.said) and a.restarted == []
+        a.seconds_pass(5)
+        assert not [kind for kind in since_she_slept(a) if kind.startswith("woken")], "called off: back at the page, unasked"
+
+
+def test_at_the_start_she_asks_at_once_and_only_once(device):
+    a = device(on=True, voice=True)
+    assert a.kinds() == ["unlock_ask"]
+    a.says("screen.touched").says("listener.wake").seconds_pass(10)
+    assert a.kinds() == ["unlock_ask"], "the page was up from the start: a finger on it is not asked again"
+
+
+def test_with_the_wake_word_switched_off_a_voice_brings_the_page_up_and_is_answered_not_asked(device):
+    a = asleep(device, voice=True)
+    a.hears(hers=False)
+    assert a.page()[:2] == (True, True) and since_she_slept(a) == ["not_known"]
+    a.seconds_pass(10)
+    assert since_she_slept(a) == ["not_known"]
+
+
+def test_the_locks_own_watch_says_it_with_nobody_else_looking(device, monkeypatch):
+    """The watch looks once a second, and sooner when she is to say what opens her: here it looks once
+    an hour, so the line is said only if the watch is told when it is due."""
+    a = asleep(device, voice=True)
+    monkeypatch.setattr(a.module, "time", time)                 # the real clock from here on
+    monkeypatch.setattr(a.module, "ASKS_AFTER_S", 0.2)
+    began = time.monotonic()
+    a.says("listener.wake")
+    assert since_she_slept(a) == []
+    assert a.until(lambda: since_she_slept(a) == ["woken_ask"], wait=5.0)
+    assert time.monotonic() - began >= 0.2
+    time.sleep(0.5)
+    assert since_she_slept(a) == ["woken_ask"]
+
+
+def test_what_she_says_when_woken_is_short_and_is_not_the_starts(lines):
+    for woken, starts in ((lines.WOKEN_ASKS, lines.UNLOCK_ASKS), (lines.WOKEN_CODE, lines.UNLOCK_CODE)):
+        assert len(woken) >= 3 and not set(woken) & set(starts), "a line is of one kind"
+        for text in woken:
+            assert len(text.split()) <= 10, text
+            assert "start" not in text.lower(), f"she has started long since: {text}"
+    assert max(len(text.split()) for text in lines.WOKEN_ASKS) < max(len(text.split()) for text in lines.UNLOCK_ASKS)
 
 
 def test_after_sleep_the_passcode_opens_her_too(device):

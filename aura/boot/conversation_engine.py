@@ -163,6 +163,23 @@ UNLOCK_CODE: list[str] = [
     "I'm locked. Type your passcode on the screen, please.",
 ]
 
+# Locked, and somebody is there after she slept (the wake phrase, a finger on
+# the screen): she says what opens her, in fewer words than at the start. It
+# is said to somebody who has just spoken to her or touched her and waits.
+WOKEN_ASKS: list[str] = [
+    "I'm locked. Say a sentence, so I hear it's you.",
+    "Say a sentence, so I know it's you.",
+    "Let me hear your voice. Say a sentence.",
+    "Speak to me, so I know it's you.",
+    "Say something, so I can hear that it's you.",
+]
+
+WOKEN_CODE: list[str] = [
+    "I'm locked. Your passcode opens me, on the screen.",
+    "Type your passcode on the screen.",
+    "Your passcode, please, on the screen.",
+]
+
 # A voice that is not the one she learned.
 NOT_KNOWN: list[str] = [
     "I did not recognize your voice. Say another sentence, a little closer.",
@@ -234,6 +251,8 @@ LINES: dict[str, tuple[list[str], Callable[[str], bool], str]] = {
     "not_enough":   (NOT_ENOUGH, says_the_voice_is_learned, "I need more of your voice. Try again in a moment."),
     "unlock_ask":   (UNLOCK_ASKS, asks_to_unlock, "Say a sentence so I know it's you."),
     "unlock_code":  (UNLOCK_CODE, asks_for_the_passcode, "Enter your passcode on the screen."),
+    "woken_ask":    (WOKEN_ASKS, asks_to_unlock, "Say a sentence so I know it's you."),
+    "woken_code":   (WOKEN_CODE, asks_for_the_passcode, "Enter your passcode on the screen."),
     "not_known":    (NOT_KNOWN, says_it_is_not_her, "I don't know that voice."),
     "too_short":    (TOO_SHORT, asks_for_a_sentence, "Say a whole sentence, please."),
 }
