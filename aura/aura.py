@@ -191,7 +191,8 @@ def main() -> int:
                     print(f"[aura] voiceline lookup failed: {e}")
                 if not played:
                     from speech.speaker import _synth_to_file
-                    welcome_text = "Hello. I'm here."
+                    from boot.conversation_engine import WELCOME_ANYWAY
+                    welcome_text = WELCOME_ANYWAY       # it says that she listens: it is the user's turn
                     welcome_wav = "/tmp/aura_welcome.wav"
                     print(f"[aura] Synthesizing welcome (fallback): \"{welcome_text}\"")
                     _synth_to_file(welcome_text, "warm", welcome_wav)

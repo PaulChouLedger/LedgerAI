@@ -28,44 +28,64 @@ from typing import Callable, Iterable
 # A hello, said a different way each start. Every line begins with Hello,
 # Hi or Hey and stays under ten words. Gone: "What's percolating?",
 # "Throw something at me.", "Don't be shy.", "I missed you."
+#
+# Every line ends by giving the user the turn: with a question to him, or
+# by saying that she is listening (hands_the_turn_over). The user at the
+# Orin NX, 14 December: she "said hello rafael but nothing after that
+# despite ring pulsating". The line had been "Hello, {name}." and no more;
+# she listened for his reply as she does after every greeting, he waited
+# for her to go on, and the five seconds ran out. Asked, he chose: "Her
+# greeting should make clear it's my turn, in a line that fits an advisor
+# rather than an assistant."
+#
+# So none of them offers help or asks what he needs (LIKE_AN_ASSISTANT),
+# which the model's instructions forbid her too (llm/engine.py). Gone with
+# that: "What can I do for you?", "Tell me what you need.", "Ask me
+# anything.", "What would you like to know?", "Ready when you are."
 WELCOME_FIRST_TIME: list[str] = [
-    "Hello, {name}. I'm Aura.",
-    "Hi, {name}. I'm Aura. Glad you're here.",
-    "Hey, {name}. I'm Aura. Ask me anything.",
-    "Hello, {name}. I'm glad you're here.",
-    "Hi, {name}. Welcome. I'm Aura.",
+    "Hello, {name}. I'm Aura. What's on your mind?",
+    "Hi, {name}. I'm Aura. Go ahead, I'm listening.",
+    "Hey, {name}. I'm Aura. Where should we start?",
+    "Hello, {name}. I'm Aura, and I'm listening.",
+    "Hi, {name}. Welcome. What's on your mind?",
 ]
 
 WELCOME_GUEST: list[str] = [
-    "Hello. I'm Aura.",
-    "Hi. I'm Aura. What's on your mind?",
-    "Hey. I'm Aura. I'm all ears.",
-    "Hello. I'm here. What can I do for you?",
-    "Hi. Good to see you.",
-    "Hey. I'm listening. Go ahead.",
-    "Hello. Ask me anything.",
-    "Hi. Ready when you are.",
-    "Hey. What would you like to know?",
-    "Hello. What are we working on?",
-    "Hi. Tell me what you need.",
-    "Hey. Where should we start?",
-    "Hello. I'm Aura. Go ahead.",
-    "Hi. I'm here. What's on your mind?",
-    "Hey. I'm ready. What are we working on?",
+    "Hello. I'm Aura. What's on your mind?",
+    "Hi. I'm Aura. I'm listening.",
+    "Hey. I'm Aura. Go ahead.",
+    "Hello. I'm listening. Go ahead.",
+    "Hi. Good to see you. Go ahead.",
+    "Hey. I'm listening.",
+    "Hello. What's on your mind?",
+    "Hi. Where should we start?",
+    "Hey. What are we working on?",
+    "Hello. What are you thinking about?",
+    "Hi. What do you want to talk through?",
+    "Hey. Go ahead, I'm listening.",
+    "Hello. I'm Aura. Where should we start?",
+    "Hi. I'm here, and I'm listening.",
+    "Hey. What shall we look at?",
 ]
 
 WELCOME_RETURNING: list[str] = [
-    "Hello, {name}.",
-    "Hi, {name}. Good to see you.",
-    "Hey, {name}. What's on your mind?",
-    "Hello, {name}. What can I do for you?",
-    "Hi, {name}. I'm ready when you are.",
-    "Hey, {name}. What would you like to know?",
-    "Hello, {name}. Where should we start?",
+    "Hello, {name}. What's on your mind?",
     "Hi, {name}. I'm listening.",
-    "Hey, {name}. Ask me anything.",
-    "Hello, {name}. Good to see you.",
+    "Hey, {name}. Go ahead, I'm listening.",
+    "Hello, {name}. Where should we start?",
+    "Hi, {name}. What are we working on?",
+    "Hey, {name}. What are you thinking about?",
+    "Hello, {name}. Good to see you. Go ahead.",
+    "Hi, {name}. What do you want to talk through?",
+    "Hey, {name}. What shall we look at?",
+    "Hello, {name}. I'm listening. Go ahead.",
 ]
+
+# Said when a line of the lists cannot be (a name too long for a short hello).
+WELCOME_ANYWAY = "Hello. I'm listening."
+
+# What an assistant says and she does not.
+LIKE_AN_ASSISTANT = ("assist", "help", "can i do", "you need", "anything", "would you like", "ready when", "at your service")
 
 NO_NAME = ("", "User", "friend")        # what the app has when it has no name for the user
 
@@ -81,10 +101,25 @@ def plain_hello(text: str) -> bool:
     return not any(ord(ch) > 0x2600 for ch in text)
 
 
+def hands_the_turn_over(text: str) -> bool:
+    """Its last sentence is a question to the user, or says that she is
+    listening: what tells him that it is his turn now."""
+    sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part.strip()]
+    if not sentences:
+        return False
+    last = sentences[-1].lower()
+    return last.endswith("?") or "listening" in last or "go ahead" in last
+
+
+def like_an_assistant(text: str) -> bool:
+    return any(words in text.lower() for words in LIKE_AN_ASSISTANT)
+
+
 def write_greeting(llm=None, name: str = "", is_first: bool = False) -> str:
     """One greeting from the list, spoken by the voice as it is.
 
-    The model is not asked. A line that is not a short hello is not used.
+    The model is not asked. A line that is not a short hello, or does not
+    end by giving the user the turn, is not used.
     """
     named = bool(name) and name not in NO_NAME
     if is_first and named:
@@ -94,9 +129,9 @@ def write_greeting(llm=None, name: str = "", is_first: bool = False) -> str:
     else:
         pool = WELCOME_GUEST
     line = random.choice(pool).format(name=name or "there")
-    if plain_hello(line):
+    if plain_hello(line) and hands_the_turn_over(line):
         return line
-    return "Hello. I'm here."
+    return WELCOME_ANYWAY
 
 
 # ─────────────────────────────────────────────────────────────────────────
