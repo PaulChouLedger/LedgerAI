@@ -3,8 +3,9 @@ boot.enrollment -- Whose voice it is: one person's, kept on the device.
 
 A voice is turned into 256 numbers by resemblyzer, on the CPU, and two
 voices are compared by the cosine of theirs. The device learns one voice
-(enroll) and learns no second: that voice is what unlocks her at the start
-(boot/voice_lock.py).
+(enroll) and learns no second: that voice is what opens her when she is
+locked (boot/lock.py). Her owner can have it learned anew, which takes the
+place of the one before.
 
 Storage layout in data/voice_profiles/ (on the device only, never in git):
     profiles.json           — index: {user_id: {name, created, embedding_file}}
@@ -15,6 +16,7 @@ Storage layout in data/voice_profiles/ (on the device only, never in git):
 from __future__ import annotations
 
 import json
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -162,20 +164,22 @@ class VoiceEnrollment:
         return heard.user_id, heard.score or 0.0
 
     def enroll(self, name: str, audio: np.ndarray, sr: int = 16000,
-               more: Sequence[np.ndarray] = ()) -> str:
+               more: Sequence[np.ndarray] = (), anew: bool = False) -> str:
         """Learn the user's voice from a recording, and from `more` of them.
 
         The voice is the middle of what each recording gives. Raises
-        OneUserOnly when a voice has been learned already. Returns the
-        new user_id.
+        OneUserOnly when a voice has been learned already, unless it is
+        learned `anew`: then the one before is forgotten, with its
+        recordings, once the new one has been made. Returns the new user_id.
         """
-        if self._profiles:
+        if self._profiles and not anew:
             raise OneUserOnly("a voice has been learned already; data/voice_profiles/ holds it")
 
         recordings = [audio, *more]
         embeddings = [self.extract_embedding(recording, sr) for recording in recordings]
         emb = np.mean(embeddings, axis=0).astype(np.float32)
         emb = emb / (np.linalg.norm(emb) + 1e-8)
+        self._forget()
 
         user_id = uuid.uuid4().hex[:12]
         self._dir.mkdir(parents=True, exist_ok=True)
@@ -200,6 +204,18 @@ class VoiceEnrollment:
         print(f"[enrollment] Learned a voice from {len(recordings)} recordings, as {user_id}")
         return user_id
 
+    def _forget(self) -> None:
+        """Forget every voice that was learned, and the recordings it was learned from."""
+        for user_id, meta in self._profiles.items():
+            try:
+                (self._dir / meta.get("embedding_file", f"{user_id}_embedding.npy")).unlink()
+            except OSError:
+                pass
+            shutil.rmtree(self._dir / f"{user_id}_samples", ignore_errors=True)
+        if self._profiles:
+            print(f"[enrollment] Forgot the voice learned before ({', '.join(self._profiles)})")
+        self._profiles, self._embeddings = {}, {}
+
     def update_name(self, user_id: str, name: str) -> bool:
         """Change the name kept with the voice."""
         if user_id not in self._profiles:
@@ -213,7 +229,7 @@ class VoiceEnrollment:
                        sr: int = 16000) -> bool:
         """Strengthen a voice profile by averaging in additional embeddings.
 
-        The boot does not call this: a voice that is let in must not move
+        The lock does not call this: a voice that opens her must not move
         what the next one is compared with. Only the household service
         (switched off) does.
         """

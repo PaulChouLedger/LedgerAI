@@ -1,0 +1,711 @@
+"""
+boot.lock -- She is locked, and her owner's voice or a passcode opens her.
+
+With the lock switched on (the Security page of the screen), she is locked
+when she starts and whenever she has gone to sleep. Locked, she answers
+nobody: the listener gives what it records to the lock and not to Whisper,
+and the conversation does nothing with the wake phrase but bring the lock's
+page up. A tap on the screen brings it up too. Then
+
+  - her owner's voice opens her: a sentence, said with no wake phrase while
+    the page is up, that is like the voice she learned (boot/enrollment.py);
+  - the passcode opens her: six digits, typed on the page (boot/passcode.py).
+
+Which of the two the page asks for is the user's choice (`unlocks`). With
+"voice" the passcode opens her as well, when she has one: it is the way in
+when she does not know the voice (a cold, a noise). With "passcode" a voice
+does not open her.
+
+    lock = Lock()               # before the boot: the model that tells voices apart is loaded meanwhile
+    lock.start(speaker)         # when the app has started; True when she starts locked
+
+Nothing of the lock is changed while she is locked, and nothing by a tap
+alone: the Security page asks, and the lock answers each time with what it
+wants next ("security.asked"): what opens her first ("prove"), then a new
+passcode twice ("new", "again"), or the voice, which she learns from a few
+things she asks to be told ("voice"). On a device that has neither, nothing
+is asked for first.
+
+    listens: "sleep.begin"                      she goes to sleep: locked
+             "sleep.wake", "listener.wake", "screen.touched"
+                                                somebody is there: the lock's page comes up
+             "lock.heard"       audio, sr, text the listener: something said while it listened for the lock. `text`
+                                                only while a voice is learned and what was said was short: its words,
+                                                so that "say that again" is not taken for something told her
+             "user.named"       name            the user's name, as they typed it on the screen
+             "security.code"    code            six digits, for whatever was asked for, or to open her
+             "security.look"                    how do things stand
+             "security.lock"    on=bool         she is to be locked, or no longer
+             "security.unlocks" by              "voice" or "passcode"
+             "security.passcode"                she is to have a new passcode
+             "security.voice"                   she is to learn the voice (anew)
+             "security.cancel"                  nothing more is to come of what was asked
+    emits:   "lock.state"       locked, asked, by, passcode, voice, text, refused
+                                                whether she is locked; whether the page is up (`asked`); what it
+                                                asks for (`by`); whether digits can open her and whether a voice
+                                                can; and what the lock says of the last thing typed or said
+             "lock.opened"      by, first, score    she was opened. `first`: it was the start's lock
+             "lock.listen"      on, words       to the listener: what is said is for the lock, with no wake phrase;
+                                                `words`: and what is short is written down for it as well
+             "security.state"   lock, unlocks, passcode, voice
+             "security.asked"   step, by, text, refused     "" when nothing more is asked for
+
+What she says is a line of boot/conversation_engine.py, made by the voice
+as it is said. The log has what opened her and a voice's score, and never a
+passcode, a name, or what was said to her.
+
+The user's name is typed, at the screen ("user.named") or at the upload
+page, and is kept where it always was (state.active_user_name). She does
+not ask for it aloud, and the voice she learns is kept without it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Callable, Optional
+
+import numpy as np
+
+from core.bus import bus
+from core.config import DATA_DIR, EMBEDDING_MATCH_THRESHOLD, SAMPLE_RATE
+from core.state import state
+from boot.conversation_engine import line
+from boot.passcode import DIGITS, Passcode, is_one
+
+ASKED_FOR_S = 60.0          # the lock's page is up this long after the last sign of somebody
+SAID_AT_MOST = 3            # lines in a row to voices that do not open her, until the page is brought up again
+STEP_FOR_S = 60.0           # what the Security page was asked for is waited for this long
+PROVED_FOR_S = 120.0        # after what opens her was shown there, it is not asked for again this long
+SAMPLES = 3                 # things she asks to be told, to learn a voice from
+ASKS_AT_MOST = 6            # and no more than this, when they held too little speech
+ENOUGH_SPEECH_S = 6.0       # of them together
+SAID_WITHIN_S = 20.0        # her ask is made and said within this
+ANSWERED_WITHIN_S = 12.0    # and somebody begins to answer it within this of its end
+RECORDED_WITHIN_S = 25.0    # and the answer has been recorded within this of its beginning
+AGAIN_AT_MOST = 2           # times she says one ask again when asked to; asked once more, she goes on to the next
+NAME_CHARS = 60             # of the user's name, at most
+LOOKS_EVERY_S = 1.0
+
+# "Say that again", as the whole of what was said. Not inside something told
+# her: "I went there again" is a sample of the voice like any other.
+_POLITE = (r"(?:i'm sorry|i am sorry|sorry|pardon me|pardon|excuse me|please|aura|hey|wait|hold on|um|uh|oh|hmm|what|huh|"
+           r"can you|could you|would you|will you|can i|could i|may i|just|for me|and|but|so)")
+_AGAIN = (r"(?:repeat (?:that|it|this|the question|yourself)(?: again| once more| one more time)?|"
+          r"(?:say|ask|tell me|hear) (?:that|it|this|the question) (?:again|once more|one more time)|"
+          r"say again|come again|again|once more|one more time|"
+          r"what was (?:that|it|the question)(?: again)?|what did you (?:say|ask)(?: me)?(?: again)?|"
+          r"(?:i )?(?:didn't|did not|couldn't|could not) (?:hear|catch|get|understand) (?:that|you|it|the question))")
+_ONLY_POLITE_OR_AGAIN = re.compile(rf"(?:(?:{_AGAIN}|{_POLITE})(?: |$))+")
+_BARE = re.compile(r"(?:i'm sorry|i am sorry|sorry|pardon me|pardon|excuse me|what|huh)")
+
+
+def asks_again(said: str) -> bool:
+    """Whether what was said is a request to hear her ask once more, and nothing else."""
+    words = " ".join(re.sub(r"[^a-z' ]", " ", (said or "").lower().replace("\u2019", "'")).split())
+    if not words or len(words.split()) > 12 or not _ONLY_POLITE_OR_AGAIN.fullmatch(words):
+        return False
+    return bool(re.search(rf"(?:^| ){_AGAIN}(?: |$)", words) or _BARE.fullmatch(words))
+
+
+class Kept:
+    """What the user chose: whether she is locked at all, and what the
+    lock's page asks for. In data/lock.json, put in place whole."""
+
+    def __init__(self, path: Optional[Path] = None) -> None:
+        self._path = Path(path) if path else Path(DATA_DIR) / "lock.json"
+        try:
+            kept = json.loads(self._path.read_text())
+        except (OSError, ValueError):
+            kept = {}
+        kept = kept if isinstance(kept, dict) else {}
+        self.enabled: Optional[bool] = kept.get("enabled") if isinstance(kept.get("enabled"), bool) else None
+        self.unlocks: Optional[str] = kept.get("unlocks") if kept.get("unlocks") in ("voice", "passcode") else None
+
+    def save(self) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        being_written = self._path.with_name(self._path.name + ".new")
+        with open(being_written, "w") as file:
+            json.dump({"enabled": self.enabled, "unlocks": self.unlocks}, file)
+        os.replace(being_written, self._path)
+
+
+class Lock:
+    def __init__(self, enrollment=None, passcode: Optional[Passcode] = None, kept: Optional[Kept] = None) -> None:
+        if enrollment is None:
+            from boot.enrollment import VoiceEnrollment
+            enrollment = VoiceEnrollment()
+        self._enrollment = enrollment
+        self._passcode = passcode or Passcode()
+        self._kept = kept or Kept()
+        self._speaker = None
+        self._mutex = threading.RLock()         # for what follows; nothing is said on the bus while it is held
+        self._locked = False
+        self._asked = False                     # the lock's page is up
+        self._asked_until = 0.0
+        self._first = False                     # it is the start's lock, which has not been opened yet
+        self._refusals = 0                      # voices in a row that did not open her
+        self._text, self._refused = "", False   # what the lock says of the last thing typed or said
+        self._listens = (False, False)          # what the listener was last told: to listen for the lock, and for words
+        self._said: list[str] = []
+        # The Security page
+        self._step = ""                         # "prove", "new", "again", "voice" or ""
+        self._step_until = 0.0
+        self._then: Optional[tuple] = None      # what is to be done when what opens her has been shown
+        self._proves = "passcode"               # what "prove" asks for
+        self._proved_until = 0.0
+        self._new = ""                          # the new passcode as it was typed first; gone once it is typed again
+        self._learning: Optional[threading.Event] = None    # set to end the learning of a voice that is going on
+        self._to_learning: queue.Queue = queue.Queue()
+
+        bus.on("sleep.begin", self._on_sleep)
+        for event in ("sleep.wake", "listener.wake", "screen.touched"):
+            bus.on(event, self._on_somebody)
+        bus.on("lock.heard", self._on_heard)
+        bus.on("security.code", self._on_code)
+        bus.on("security.look", lambda **_kw: self._say_how_things_stand())
+        bus.on("security.lock", lambda on=False, **_kw: self._want(("lock", bool(on))))
+        bus.on("security.unlocks", lambda by="", **_kw: self._want(("unlocks", by)) if by in ("voice", "passcode") else None)
+        bus.on("security.passcode", lambda **_kw: self._want(("passcode",)))
+        bus.on("security.voice", lambda **_kw: self._want(("voice",)))
+        bus.on("security.cancel", lambda **_kw: self._leave_the_step())
+        bus.on("user.named", self._on_named)
+        bus.on("tts.finished", lambda **_kw: self._while_learning("said"))
+        bus.on("listener.vad", lambda active=False, **_kw: self._while_learning("speaking") if active else None)
+        self._stopped = threading.Event()
+        threading.Thread(target=self._watch, daemon=True, name="lock-watch").start()
+        if self.enabled and self._voice_opens:
+            threading.Thread(target=self._warm_up, daemon=True, name="lock-warm").start()
+
+    def stop(self) -> None:
+        self._stopped.set()
+        self._leave_the_step()
+
+    # ------------------------------------------------------------------
+    # How things stand
+    # ------------------------------------------------------------------
+
+    @property
+    def voiced(self) -> bool:
+        """She has learned a voice."""
+        return not self._enrollment.is_first_boot()
+
+    @property
+    def coded(self) -> bool:
+        """She has a passcode."""
+        return self._passcode.is_set()
+
+    @property
+    def unlocks(self) -> str:
+        """What the lock's page asks for: the user's choice, if she has
+        that; else the one she has."""
+        has = {"voice": self.voiced, "passcode": self.coded}
+        if self._kept.unlocks and has[self._kept.unlocks]:
+            return self._kept.unlocks
+        return "passcode" if self.coded and not self.voiced else "voice"
+
+    @property
+    def enabled(self) -> bool:
+        """She is locked when she starts and when she has slept: she has
+        something to be opened with, and the user did not switch the lock
+        off. So the first voice or passcode she is given locks her from
+        then on, and a device given neither is not locked."""
+        return self._kept.enabled is not False and (self.voiced or self.coded)
+
+    @property
+    def locked(self) -> bool:
+        return self._locked
+
+    @property
+    def _voice_opens(self) -> bool:
+        return self.voiced and self.unlocks == "voice"
+
+    # Nothing is said on the bus with the mutex held: those who hear it have
+    # locks of their own, and say things back. What is to be said is put
+    # together while it is held, as things to do once it is let go (`_tell`).
+
+    def _state(self) -> Callable[[], None]:
+        with self._mutex:
+            said = dict(locked=self._locked, asked=self._asked, by=self.unlocks, passcode=self.coded,
+                        voice=self._voice_opens, text=self._text, refused=self._refused)
+        return lambda: bus.emit("lock.state", **said)
+
+    def _say_how_things_stand(self) -> None:
+        bus.emit("security.state", lock=self.enabled, unlocks=self.unlocks, passcode=self.coded, voice=self.voiced)
+
+    def _listen(self, on: bool, words: bool = False) -> list:
+        """What to say to the listener, if anything, so that it listens for
+        the lock or no longer; `words`: and writes down what is short (while
+        a voice is learned). With the mutex held."""
+        words = bool(on and words)
+        if (on, words) == self._listens:
+            return []
+        self._listens = (on, words)
+        return [lambda: bus.emit("lock.listen", on=on, words=words)]
+
+    @staticmethod
+    def _tell(events: list) -> None:
+        for say in events:
+            say()
+
+    def _warm_up(self) -> None:
+        """Load the model that tells voices apart, so the first voice does not wait for it."""
+        try:
+            print(f"[lock] The model that tells voices apart is loaded ({self._enrollment.warm_up():.1f} s)")
+        except Exception as error:
+            print(f"[lock] The model that tells voices apart did not load, and no voice opens her: "
+                  f"{type(error).__name__}: {error}")
+
+    def _say(self, kind: str) -> str:
+        """Have her say a line of that kind. Returns the line."""
+        text = line(kind, not_these=self._said)
+        self._said.append(text)
+        self._say_again(text, kind)
+        return text
+
+    def _say_again(self, text: str, kind: str = "again") -> None:
+        if self._speaker is not None:
+            try:
+                self._speaker.enqueue(text)
+                print(f"[lock] She says ({kind}): {text}")
+            except Exception as error:
+                print(f"[lock] A line was not said ({kind}): {type(error).__name__}: {error}")
+
+    # ------------------------------------------------------------------
+    # Locked, and opened
+    # ------------------------------------------------------------------
+
+    def start(self, speaker) -> bool:
+        """The app has started. She is locked now if the lock is on, and
+        says once what opens her. Returns whether she is."""
+        self._speaker = speaker
+        if not self._lock_her(first=True):
+            if self._kept.enabled and not (self.voiced or self.coded):
+                print("[lock] The lock is switched on and she has neither a voice nor a passcode: not locked")
+            return False
+        self._bring_the_page_up()
+        self._say("unlock_ask" if self._voice_opens else "unlock_code")
+        return True
+
+    def _lock_her(self, first: bool = False) -> bool:
+        with self._mutex:
+            if self._locked or not self.enabled:
+                return False
+            events = self._end_the_step()       # whatever the Security page was asked for is over
+            self._locked, self._asked, self._first = True, False, first
+            self._refusals, self._text, self._refused = 0, "", False
+            events += self._listen(False) + [self._state()]
+        print(f"[lock] Locked ({'the start' if first else 'asleep'}). "
+              f"{'Her voice or the passcode' if self._voice_opens and self.coded else 'Her voice' if self._voice_opens else 'The passcode'} opens her")
+        self._tell(events)
+        return True
+
+    def _on_sleep(self, **_kw) -> None:
+        """She goes to sleep: locked, and the page is down."""
+        if not self._lock_her():
+            with self._mutex:
+                if not (self._locked and self._asked):
+                    return
+                self._asked = False
+                events = self._listen(False) + [self._state()]
+            self._tell(events)
+
+    def _on_somebody(self, **_kw) -> None:
+        """The wake phrase, or a finger on the screen."""
+        if self._locked:
+            self._bring_the_page_up()
+
+    def _bring_the_page_up(self) -> None:
+        """The lock's page is up, and stays up ASKED_FOR_S from now. While
+        it is, and a voice can open her, the listener listens for one."""
+        with self._mutex:
+            if not self._locked:
+                return
+            was_up, self._asked = self._asked, True
+            self._asked_until = time.monotonic() + ASKED_FOR_S
+            if was_up:
+                return
+            self._refusals, self._text, self._refused = 0, "", False
+            events = self._listen(self._voice_opens) + [self._state()]
+        self._tell(events)
+
+    def _take_the_page_down(self) -> None:
+        with self._mutex:
+            if not (self._locked and self._asked):
+                return
+            self._asked = False
+            events = self._listen(False) + [self._state()]
+        print("[lock] Nobody opened her: the lock's page is down until the wake phrase or a tap")
+        self._tell(events)
+
+    def _open(self, by: str, score: Optional[float] = None) -> None:
+        with self._mutex:
+            if not self._locked:
+                return
+            first, self._first = self._first, False
+            self._locked = self._asked = False
+            self._text, self._refused = "", False
+            events = self._listen(False) + [self._state(),
+                                            lambda: bus.emit("lock.opened", by=by, first=first, score=score)]
+        print(f"[lock] Opened by {'her voice' if by == 'voice' else 'the passcode'}"
+              + (f" (score {score:.2f}, {EMBEDDING_MATCH_THRESHOLD:.2f} needed)" if score is not None else ""))
+        # What she was saying to whoever did not open her is not said on.
+        if self._speaker is not None and self._speaker.is_playing():
+            self._speaker.interrupt()
+        self._tell(events)
+
+    def _refuse(self, text: str, said: Optional[str] = None) -> None:
+        """Say on the page why she was not opened; and aloud (`said`, a kind
+        of line), SAID_AT_MOST times while the page is up."""
+        with self._mutex:
+            if not self._locked:
+                return
+            self._text, self._refused = text, True
+            says = False
+            if said:
+                self._refusals += 1
+                says = self._refusals <= SAID_AT_MOST
+                if says:
+                    self._asked_until = time.monotonic() + ASKED_FOR_S      # the next try is listened for
+                elif self._refusals == SAID_AT_MOST + 1:
+                    print("[lock] She says no more to voices that do not open her until the page is brought up again")
+            else:
+                self._asked_until = time.monotonic() + ASKED_FOR_S
+            events = [self._state()]
+        self._tell(events)
+        if says:
+            self._say(said)
+
+    # ------------------------------------------------------------------
+    # A voice, and a passcode
+    # ------------------------------------------------------------------
+
+    def _whose(self, audio: np.ndarray, sr: int):
+        """What the recording is found to be (enrollment.Heard), or None when it could not be compared."""
+        try:
+            return self._enrollment.compare(audio, sr)
+        except Exception as error:
+            print(f"[lock] The voice could not be compared: {type(error).__name__}: {error}")
+            return None
+
+    def _on_heard(self, audio=None, sr: int = SAMPLE_RATE, text: str = "", **_kw) -> None:
+        """Something was said while the listener listened for the lock."""
+        if audio is None:
+            return
+        with self._mutex:
+            learning = self._learning is not None
+            proving = self._step == "prove" and self._proves == "voice" and self.voiced
+            locked = self._locked
+        if learning:
+            self._to_learning.put(("heard", (audio, text or "")))
+        elif locked:
+            self._bring_the_page_up()           # with the wake word switched off, a voice is what brings it up
+            if not self._voice_opens:
+                return
+            heard = self._whose(audio, sr)
+            if heard is None:
+                return
+            if heard.score is None:
+                print(f"[lock] {heard.speech_s:.1f} s of speech: too little to tell whose voice it is")
+                self._refuse("Say a whole sentence", said="too_short")
+            elif heard.user_id is None:
+                print(f"[lock] Not the voice she learned (score {heard.score:.2f}, "
+                      f"{EMBEDDING_MATCH_THRESHOLD:.2f} needed): she stays locked")
+                self._refuse("Voice not recognized", said="not_known")
+            else:
+                self._open("voice", heard.score)
+        elif proving:
+            heard = self._whose(audio, sr)
+            if heard is None:
+                return
+            if heard.user_id is None:
+                print("[lock] The Security page: " + (f"not the voice she learned (score {heard.score:.2f})"
+                                                       if heard.score is not None else "too little speech to tell"))
+                self._ask_for("prove", text="Voice not recognized" if heard.score is not None else "Say a whole sentence",
+                              refused=True)
+            else:
+                print(f"[lock] The Security page: the voice she learned (score {heard.score:.2f})")
+                self._proved()
+
+    def _wrong(self) -> str:
+        """What the page says of a passcode that did not open her."""
+        wait = self._passcode.wait_s()
+        return f"Wrong passcode. Try again in {wait:.0f} seconds" if wait > 0 else "Wrong passcode"
+
+    def _on_code(self, code: str = "", **_kw) -> None:
+        """Six digits were typed: to open her, or for what the Security page was asked."""
+        code = code if isinstance(code, str) else ""
+        with self._mutex:
+            locked, step = self._locked, self._step
+        if locked:
+            self._bring_the_page_up()
+            opens = self._passcode.opens(code)
+            if opens:
+                self._open("passcode")
+            elif opens is None and self.coded:
+                self._refuse(f"Try again in {self._passcode.wait_s():.0f} seconds")
+            elif opens is False:
+                print(f"[lock] A wrong passcode ({self._passcode.wrong} in a row)")
+                self._refuse(self._wrong())
+        elif step == "prove":
+            opens = self._passcode.opens(code)
+            if opens:
+                self._proved()
+            elif opens is None and self.coded:
+                self._ask_for("prove", text=f"Try again in {self._passcode.wait_s():.0f} seconds", refused=True)
+            elif opens is False:
+                print(f"[lock] The Security page: a wrong passcode ({self._passcode.wrong} in a row)")
+                self._ask_for("prove", text=self._wrong(), refused=True)
+        elif step == "new":
+            if not is_one(code):
+                self._ask_for("new", text=f"{DIGITS} digits", refused=True)
+                return
+            with self._mutex:
+                self._new = code
+            self._ask_for("again")
+        elif step == "again":
+            with self._mutex:
+                same, self._new = bool(self._new) and code == self._new, ""
+            if not same:
+                self._ask_for("new", text="They were not the same. Try again", refused=True)
+                return
+            self._passcode.set(code)
+            print("[lock] She has a new passcode" + ("" if self.enabled else "; the lock is switched off"))
+            self._done()
+
+    # ------------------------------------------------------------------
+    # The Security page
+    # ------------------------------------------------------------------
+
+    def _ask_for(self, step: str, text: str = "", refused: bool = False) -> None:
+        """Say what is wanted next of whoever is at the Security page."""
+        with self._mutex:
+            self._step = step
+            self._step_until = time.monotonic() + STEP_FOR_S
+            by = self._proves if step == "prove" else "voice" if step == "voice" else "passcode"
+            events = self._listen(step == "voice" or (step == "prove" and by == "voice"), words=step == "voice")
+            events.append(lambda: bus.emit("security.asked", step=step, by=by, text=text, refused=refused))
+        self._tell(events)
+
+    def _end_the_step(self, said: bool = True) -> list:
+        """Nothing more is asked for. With the mutex held; returns what to
+        say of it (nothing when something else is asked for at once)."""
+        was, self._step, self._then, self._new = self._step, "", None, ""
+        if self._learning is not None:
+            self._learning.set()
+            self._learning = None
+            self._to_learning.put(("stop", None))
+        by = self.unlocks
+        return [lambda: bus.emit("security.asked", step="", by=by, text="", refused=False)] if was and said else []
+
+    def _leave_the_step(self) -> None:
+        with self._mutex:
+            events = self._end_the_step()
+            if not self._locked:
+                events = self._listen(False) + events
+        self._tell(events)
+
+    def _done(self) -> None:
+        """What was tapped is done, or has come to nothing: the page is told
+        that nothing more is asked for, and how things stand now."""
+        with self._mutex:
+            events = self._end_the_step(said=False)
+            if not self._locked:
+                events = self._listen(False) + events
+            by = self.unlocks
+            events.append(lambda: bus.emit("security.asked", step="", by=by, text="", refused=False))
+        self._tell(events)
+        self._say_how_things_stand()
+
+    def _want(self, then: tuple) -> None:
+        """Something on the Security page was tapped. What opens her is
+        asked for first, unless she has nothing to be opened with or it was
+        shown a moment ago."""
+        with self._mutex:
+            if self._locked:
+                return
+            events = self._listen(False) + self._end_the_step(said=False)
+            self._then = then
+            shown = time.monotonic() < self._proved_until
+            needs = (self.voiced or self.coded) and not shown
+            # What her page asks for is what is asked for here; the passcode when she has no voice.
+            self._proves = "voice" if self._voice_opens else "passcode"
+        self._tell(events)
+        if needs:
+            self._ask_for("prove")
+        else:
+            self._carry_out()
+
+    def _proved(self) -> None:
+        with self._mutex:
+            self._proved_until = time.monotonic() + PROVED_FOR_S
+        self._carry_out()
+
+    def _carry_out(self) -> None:
+        """Do what was tapped, or ask for what it needs."""
+        with self._mutex:
+            then, self._then = self._then, None
+        if then is None:
+            self._done()
+        elif then[0] == "lock":
+            self._kept.enabled = then[1]
+            self._kept.save()
+            print(f"[lock] The lock is switched {'on' if then[1] else 'off'}")
+            if then[1] and not (self.voiced or self.coded):
+                self._ask_for("new")                # on, with nothing to open her: a passcode first
+            else:
+                self._done()
+        elif then[0] == "unlocks":
+            self._kept.unlocks = then[1]
+            self._kept.save()
+            print(f"[lock] The lock's page asks for {'her voice' if then[1] == 'voice' else 'the passcode'}")
+            if then[1] == "voice" and not self.voiced:
+                self._learn_the_voice()
+            elif then[1] == "passcode" and not self.coded:
+                self._ask_for("new")
+            else:
+                self._done()
+        elif then[0] == "passcode":
+            self._ask_for("new")
+        elif then[0] == "voice":
+            self._learn_the_voice()
+
+    # ------------------------------------------------------------------
+    # Learning the voice
+    # ------------------------------------------------------------------
+
+    def _learn_the_voice(self) -> None:
+        with self._mutex:
+            ended = self._learning = threading.Event()
+            while not self._to_learning.empty():
+                self._to_learning.get_nowait()
+        threading.Thread(target=self._learning_the_voice, args=(ended,), daemon=True, name="lock-learn").start()
+
+    def _while_learning(self, what: str) -> None:
+        """She has said her ask to its end, or somebody has begun to answer it."""
+        if self._learning is not None:
+            self._to_learning.put((what, None))
+
+    def _answer(self, ended: threading.Event) -> Optional[tuple]:
+        """What is said to her ask (the recording, and its words where the
+        listener wrote them down), or None when nobody answers it."""
+        deadline, waits_for = time.monotonic() + SAID_WITHIN_S, "her line"
+        while not ended.is_set():
+            try:
+                what, audio = self._to_learning.get(timeout=max(0.01, deadline - time.monotonic()))
+            except queue.Empty:
+                return None
+            if what == "heard":
+                return audio
+            if what == "said" and waits_for == "her line":
+                deadline, waits_for = time.monotonic() + ANSWERED_WITHIN_S, "an answer"
+            elif what == "speaking":
+                deadline, waits_for = time.monotonic() + RECORDED_WITHIN_S, "its end"
+        return None
+
+    def _learning_the_voice(self, ended: threading.Event) -> None:
+        """She asks to be told a few things and learns the voice from the
+        recordings together. On a thread of its own."""
+        threading.Thread(target=self._warm_up, daemon=True, name="lock-warm").start()
+        samples: list[np.ndarray] = []
+        unanswered, speech_s = 0, 0.0
+        try:
+            for ask in range(ASKS_AT_MOST):
+                if ended.is_set():
+                    return
+                while not self._to_learning.empty():
+                    self._to_learning.get_nowait()
+                text = self._say("voice_first" if ask == 0 else "voice_next")
+                self._ask_for("voice", text=text)
+                audio = None
+                for again in range(AGAIN_AT_MOST + 1):
+                    heard = self._answer(ended)
+                    if ended.is_set():
+                        return
+                    if heard is None:
+                        break
+                    if not asks_again(heard[1]):
+                        audio = heard[0]
+                        break
+                    # Asked to say it again: the same words, and what asked
+                    # for them is no sample of the voice.
+                    if again == AGAIN_AT_MOST:
+                        print("[lock] Asked to say it again once more: she goes on to the next")
+                        break
+                    print("[lock] Asked to say it again: she does, and what was said is not kept")
+                    while not self._to_learning.empty():
+                        self._to_learning.get_nowait()
+                    self._say_again(text)
+                    self._ask_for("voice", text=text)
+                if audio is None:
+                    unanswered += 1
+                    if unanswered == 2:
+                        print("[lock] Nobody went on: no voice was learned")
+                        break
+                    continue
+                unanswered = 0
+                samples.append(audio)
+                if len(samples) >= SAMPLES:
+                    self._ask_for("voice", text="Learning your voice")
+                    speech_s = sum(self._enrollment.speech_seconds(sample, SAMPLE_RATE) for sample in samples)
+                    if speech_s >= ENOUGH_SPEECH_S:
+                        break
+            if ended.is_set():
+                return
+            if len(samples) >= SAMPLES and speech_s >= ENOUGH_SPEECH_S:
+                self._enrollment.enroll("", samples[0], SAMPLE_RATE, more=samples[1:], anew=True)
+                print(f"[lock] A voice was learned from {speech_s:.1f} s of speech in {len(samples)} recordings"
+                      + ("" if self.enabled else "; the lock is switched off"))
+                self._say("enrolled")
+            elif samples:
+                speech_s = sum(self._enrollment.speech_seconds(sample, SAMPLE_RATE) for sample in samples)
+                print(f"[lock] {speech_s:.1f} s of speech in {len(samples)} recordings: too little to learn a voice from "
+                      f"({ENOUGH_SPEECH_S:.0f} s needed)")
+                self._say("not_enough")
+        except Exception as error:
+            print(f"[lock] The voice could not be learned: {type(error).__name__}: {error}")
+        finally:
+            with self._mutex:
+                mine = self._learning is ended
+                if mine:
+                    self._learning = None
+            if mine:
+                self._done()
+
+    # ------------------------------------------------------------------
+    # The user's name
+    # ------------------------------------------------------------------
+
+    def _on_named(self, name: str = "", **_kw) -> None:
+        """The user typed their name on the screen: it is the one the app
+        has for them from now on (the model is told it, and the upload page
+        shows it). Empty takes it away. Not while she is locked."""
+        if self._locked or not isinstance(name, str):
+            return
+        name = " ".join(name.split())[:NAME_CHARS].strip()
+        state.active_user_name = name or None
+        print("[lock] The user's name was " + ("set" if name else "taken away") + " at the screen")
+
+    # ------------------------------------------------------------------
+    # What runs out
+    # ------------------------------------------------------------------
+
+    def _watch(self) -> None:
+        while not self._stopped.wait(LOOKS_EVERY_S):
+            self._look()
+
+    def _look(self) -> None:
+        now = time.monotonic()
+        with self._mutex:
+            page_over = self._locked and self._asked and now >= self._asked_until
+            step_over = self._step in ("prove", "new", "again") and now >= self._step_until
+        if page_over:
+            self._take_the_page_down()
+        if step_over:
+            print("[lock] The Security page: nothing came of what was asked for")
+            self._leave_the_step()

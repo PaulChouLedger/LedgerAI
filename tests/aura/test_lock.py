@@ -1,0 +1,1050 @@
+"""The lock: her owner's voice or a passcode opens her, at the start and after she has slept
+(aura/boot/lock.py), and the passcode itself (aura/boot/passcode.py).
+
+The lock, the passcode and her lines are run for real, on the real bus. Stood in for: the
+speaker (a line is noted, not made into sound), the listener (a test says what it recorded,
+"lock.heard"), the screen (a test says what was tapped and typed, "security...") and the model
+that tells voices apart: resemblyzer is not on a development machine, so a recording here is
+one number, which says whose voice it is. The clock goes on when a test says so.
+
+Limit: no voice was told from another here. Whether resemblyzer can, with this microphone and
+at which score, is not known: EMBEDDING_MATCH_THRESHOLD is the user's 0.75, and is still to be measured.
+"""
+
+import ast
+import importlib
+import json
+import math
+import re
+import stat
+import sys
+import time
+import types
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+RATE = 16000
+CODE, ANOTHER = "418205", "770031"
+NAME = "Elena Marsh"
+
+
+def recording(seconds: float = 3.0, hers: bool = True) -> np.ndarray:
+    return np.full(int(RATE * seconds), 0.1 if hers else 0.2, dtype=np.float32)
+
+
+class Speaker:
+    def __init__(self):
+        self.said, self.playing, self.interrupted = [], False, 0
+
+    def enqueue(self, text):
+        self.said.append(text)
+
+    def is_playing(self):
+        return self.playing
+
+    def interrupt(self):
+        self.interrupted += 1
+
+
+class Voices:
+    """Stands in for VoiceEnrollment: a recording of 0.1 is the voice she learned."""
+
+    def __init__(self, learned: bool):
+        self.learned, self.enrolled, self.compared = learned, [], 0
+
+    def is_first_boot(self):
+        return not self.learned
+
+    def warm_up(self):
+        return 0.1
+
+    def speech_seconds(self, audio, rate=RATE):
+        return len(audio) / rate
+
+    def compare(self, audio, rate=RATE):
+        self.compared += 1
+        seconds = len(audio) / rate
+        if seconds < 1.0:
+            return types.SimpleNamespace(user_id=None, score=None, speech_s=seconds)
+        hers = float(audio[0]) == np.float32(0.1)
+        return types.SimpleNamespace(user_id="u1" if hers else None, score=0.91 if hers else 0.31, speech_s=seconds)
+
+    def enroll(self, name, audio, rate=RATE, more=(), anew=False):
+        self.enrolled.append((name, [len(sample) / rate for sample in (audio, *more)], anew))
+        self.learned = True
+        return "u1"
+
+
+class Device:
+    """One device: the lock with its stand-ins, what it kept, and what it said on the bus."""
+
+    def __init__(self, monkeypatch, tmp_path, *, on=None, unlocks=None, voice=False, code=None, start=True):
+        monkeypatch.syspath_prepend(str(REPO / "aura"))
+        for name in ("boot.lock", "boot.passcode", "core.bus"):
+            monkeypatch.delitem(sys.modules, name, raising=False)
+        self.module = module = importlib.import_module("boot.lock")
+        self.passcodes = sys.modules["boot.passcode"]
+        self.bus = module.bus
+
+        class Clock:
+            now = 9_000.0
+            monotonic = staticmethod(lambda: Clock.now)
+
+            @staticmethod
+            def time():
+                raise AssertionError("the lock measured a wait with the clock that can be set while it waits")
+
+        self.clock = Clock
+        monkeypatch.setattr(module, "time", Clock)
+        monkeypatch.setattr(self.passcodes, "time", Clock)
+        monkeypatch.setattr(module, "LOOKS_EVERY_S", 3600.0)
+        monkeypatch.setattr(module, "state", types.SimpleNamespace(active_user_name=NAME))
+
+        self.folder = tmp_path
+        self.passcode = self.passcodes.Passcode(tmp_path / "passcode.json", rounds=1000)
+        if code:
+            self.passcode.set(code)
+        self.kept = module.Kept(tmp_path / "lock.json")
+        self.kept.enabled, self.kept.unlocks = on, unlocks
+        self.voices, self.speaker = Voices(learned=voice), Speaker()
+        self.events = []
+        for event in ("lock.state", "lock.opened", "lock.listen", "security.state", "security.asked"):
+            self.bus.on(event, lambda event=event, **said: self.events.append((event, said)))
+        self.lock = module.Lock(self.voices, self.passcode, self.kept)
+        self.started_locked = self.lock.start(self.speaker) if start else None
+
+    # What the rest of the app says
+    def says(self, event, **values):
+        self.bus.emit(event, **values)
+        return self
+
+    def hears(self, seconds=3.0, hers=True):
+        return self.says("lock.heard", audio=recording(seconds, hers), sr=RATE)
+
+    def types(self, code):
+        return self.says("security.code", code=code)
+
+    def seconds_pass(self, seconds):
+        """And then the lock looks whether anything has run out."""
+        self.clock.now += seconds
+        self.lock._look()
+        return self
+
+    # What the lock said
+    def last(self, event):
+        return next(said for name, said in reversed(self.events) if name == event)
+
+    def all(self, event):
+        return [said for name, said in self.events if name == event]
+
+    def page(self):
+        """The lock's page, as the screen was last told: (locked, up, what it asks for, what it says)."""
+        said = self.last("lock.state")
+        return said["locked"], said["asked"], said["by"], said["text"]
+
+    def listens(self):
+        """Whether the listener was last told to listen for the lock."""
+        told = self.all("lock.listen")
+        return bool(told) and told[-1]["on"]
+
+    def asked(self):
+        """What the Security page was last asked for: (step, by, text, refused)."""
+        if not self.all("security.asked"):
+            return None, None, None, None
+        said = self.last("security.asked")
+        return said["step"], said["by"], said["text"], said["refused"]
+
+    def security(self):
+        return self.last("security.state")
+
+    def kinds(self):
+        """What she said, as the kind of each line."""
+        engine = sys.modules["boot.conversation_engine"]
+        found = []
+        for text in self.speaker.said:
+            kinds = [kind for kind, (pool, _, _) in engine.LINES.items() if text in pool]
+            found.append(kinds[0] if len(kinds) == 1 else "/".join(kinds) or f"NOT A LINE: {text}")
+        return found
+
+    def until(self, happened, wait=3.0):
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline and not happened():
+            time.sleep(0.005)
+        return bool(happened())
+
+    def close(self):
+        self.lock.stop()
+        self.bus.clear()
+
+
+@pytest.fixture
+def device(monkeypatch, tmp_path):
+    made = []
+
+    def make(**how) -> Device:
+        made.append(Device(monkeypatch, tmp_path, **how))
+        return made[-1]
+
+    yield make
+    for one in made:
+        one.close()
+
+
+# --- Whether she is locked at all ---------------------------------------------------------
+
+@pytest.mark.parametrize("how", [
+    dict(),                                     # a new device: nothing was set up
+    dict(on=True),                              # switched on, with nothing to open her
+    dict(on=False, code=CODE, voice=True),      # the user switched it off
+])
+def test_she_is_not_locked_unless_it_is_switched_on_and_something_opens_her(device, how):
+    a = device(**how)
+    assert a.started_locked is False and not a.lock.locked
+    assert a.all("lock.state") == [] and a.speaker.said == []
+    a.says("sleep.begin")
+    assert not a.lock.locked and a.all("lock.state") == [], "nor after she has slept"
+
+
+@pytest.mark.parametrize("has", [dict(voice=True), dict(code=CODE), dict(voice=True, code=CODE)])
+def test_a_device_that_has_something_to_open_her_is_locked_unless_the_user_switched_it_off(device, has):
+    """Nothing was ever said of the lock: the Orin NX, which learned a voice on 14 December before there
+    was a switch, and any device from the moment it is given its first voice or passcode."""
+    a = device(on=None, **has)
+    assert a.started_locked is True and a.says("security.look").security()["lock"] is True
+
+
+def test_a_lock_that_is_on_with_nothing_to_open_her_says_so_in_the_log(device, capsys):
+    device(on=True)
+    assert "[lock] The lock is switched on and she has neither a voice nor a passcode: not locked" in capsys.readouterr().out
+
+
+# --- Locked at the start: the passcode ----------------------------------------------------
+
+def test_with_a_passcode_she_starts_locked_and_says_once_what_opens_her(device):
+    a = device(on=True, code=CODE)
+    assert a.started_locked is True and a.lock.locked
+    assert a.page() == (True, True, "passcode", "")
+    assert a.last("lock.state")["passcode"] is True and a.last("lock.state")["voice"] is False
+    assert a.kinds() == ["unlock_code"]
+    assert not a.listens(), "no voice opens her, so none is listened for"
+
+
+def test_the_passcode_opens_her(device, capsys):
+    a = device(on=True, code=CODE).types(CODE)
+    assert not a.lock.locked and a.page()[:2] == (False, False)
+    assert a.last("lock.opened") == {"by": "passcode", "first": True, "score": None}
+    assert [name for name, _ in a.events][-2:] == ["lock.state", "lock.opened"], "the page is told before the rest"
+    assert "[lock] Opened by the passcode" in capsys.readouterr().out
+
+
+def test_a_wrong_passcode_does_not_and_the_page_says_so(device):
+    a = device(on=True, code=CODE).types(ANOTHER)
+    assert a.lock.locked and a.all("lock.opened") == []
+    assert a.page() == (True, True, "passcode", "Wrong passcode") and a.last("lock.state")["refused"] is True
+    assert a.kinds() == ["unlock_code"], "she says nothing to a wrong passcode: the page does"
+    a.types(CODE)
+    assert not a.lock.locked
+
+
+@pytest.mark.parametrize("typed", ["", "41820", "4182055", "41820a", "４１８２０５", None, 418205])
+def test_what_is_not_six_digits_opens_nothing(device, typed):
+    a = device(on=True, code=CODE).types(typed)
+    assert a.lock.locked and a.all("lock.opened") == []
+
+
+def test_after_five_wrong_passcodes_the_next_is_not_looked_at_for_a_while(device):
+    a = device(on=True, code=CODE)
+    for _ in range(4):
+        a.types(ANOTHER)
+    assert a.page()[3] == "Wrong passcode"
+    a.types(ANOTHER)
+    assert a.page()[3] == "Wrong passcode. Try again in 30 seconds"
+    a.seconds_pass(10).types(CODE)
+    assert a.lock.locked and a.page()[3] == "Try again in 20 seconds", "the right one is not looked at either"
+    a.seconds_pass(21).types(CODE)
+    assert not a.lock.locked
+
+
+def test_the_waits_grow_and_the_count_is_kept_over_a_restart(device):
+    a = device(on=True, code=CODE)
+    waits = []
+    for _ in range(9):
+        a.types(ANOTHER)
+        waits.append(a.passcode.wait_s())
+        a.seconds_pass(a.passcode.wait_s() + 1)
+    assert waits == [0, 0, 0, 0, 30, 60, 120, 300, 300]
+    again = a.passcodes.Passcode(a.folder / "passcode.json", rounds=1000)
+    assert again.wrong == 9 and again.wait_s() == 300, "a restart does not give five more"
+    assert again.opens(CODE) is None
+    a.clock.now += 301
+    assert again.opens(CODE) is True and again.wrong == 0
+
+
+def test_a_passcode_is_kept_as_what_it_comes_to_and_never_as_digits(device, capsys):
+    a = device(on=True, code=CODE).types(ANOTHER).types(CODE)
+    kept = (a.folder / "passcode.json").read_text()
+    assert set(json.loads(kept)) == {"salt", "rounds", "hash", "wrong"}
+    assert CODE not in kept and ANOTHER not in kept
+    assert stat.S_IMODE((a.folder / "passcode.json").stat().st_mode) == 0o600, "for the app's account alone"
+    log = capsys.readouterr().out
+    assert CODE not in log and ANOTHER not in log
+    said = json.dumps([[name, {key: value for key, value in told.items()}] for name, told in a.events], default=str)
+    assert CODE not in said and ANOTHER not in said, "nor does the lock say them on the bus"
+
+
+def test_the_same_passcode_is_kept_differently_each_time_it_is_set(device):
+    a = device(code=CODE)
+    first = json.loads((a.folder / "passcode.json").read_text())
+    a.passcode.set(CODE)
+    second = json.loads((a.folder / "passcode.json").read_text())
+    assert first["salt"] != second["salt"] and first["hash"] != second["hash"]
+    assert a.passcodes.ROUNDS >= 100_000 and a.passcodes.DIGITS == 6
+
+
+def test_a_passcode_file_that_cannot_be_read_is_no_passcode(device, tmp_path, capsys):
+    (tmp_path / "passcode.json").write_text("{not json")
+    a = device(on=True)
+    assert not a.passcode.is_set() and a.started_locked is False
+    assert "cannot be read" in capsys.readouterr().out
+
+
+# --- Locked at the start: her owner's voice ------------------------------------------------
+
+def test_with_a_voice_she_starts_locked_asks_to_hear_it_and_listens(device):
+    a = device(on=True, voice=True)
+    assert a.started_locked is True and a.page() == (True, True, "voice", "")
+    assert a.last("lock.state")["voice"] is True and a.last("lock.state")["passcode"] is False
+    assert a.kinds() == ["unlock_ask"] and a.listens()
+
+
+def test_her_owners_voice_opens_her(device, capsys):
+    a = device(on=True, voice=True).hears()
+    assert not a.lock.locked and not a.listens()
+    assert a.last("lock.opened") == {"by": "voice", "first": True, "score": 0.91}
+    assert a.kinds() == ["unlock_ask"], "what she says next is the welcome, which is not the lock's"
+    assert "[lock] Opened by her voice (score 0.91, 0.75 needed)" in capsys.readouterr().out
+
+
+def test_another_voice_does_not_open_her_and_is_not_learned(device, capsys):
+    a = device(on=True, voice=True).hears(hers=False)
+    assert a.lock.locked and a.listens() and a.voices.enrolled == []
+    assert a.page() == (True, True, "voice", "Voice not recognized") and a.last("lock.state")["refused"] is True
+    assert a.kinds() == ["unlock_ask", "not_known"]
+    assert "[lock] Not the voice she learned (score 0.31, 0.75 needed): she stays locked" in capsys.readouterr().out
+    a.hears()
+    assert not a.lock.locked, "the user after it does"
+
+
+def test_she_says_no_more_than_three_lines_to_voices_that_do_not_open_her(device):
+    """A room with other people talking in it: she does not answer each of them for ever."""
+    a = device(on=True, voice=True)
+    for _ in range(8):
+        a.hears(hers=False)
+    assert a.kinds() == ["unlock_ask"] + ["not_known"] * 3 and a.voices.compared == 8
+    assert len(set(a.speaker.said)) == 4, "and not the same line twice"
+    a.seconds_pass(61).says("listener.wake").hears(hers=False)
+    assert a.kinds()[-1] == "not_known" and len(a.kinds()) == 5, "brought up again, she answers again"
+
+
+def test_too_little_speech_to_tell_is_asked_for_again(device, capsys):
+    a = device(on=True, voice=True).hears(seconds=0.6)
+    assert a.lock.locked and a.page()[3] == "Say a whole sentence" and a.kinds() == ["unlock_ask", "too_short"]
+    assert "0.6 s of speech: too little to tell whose voice it is" in capsys.readouterr().out
+
+
+def test_with_a_voice_and_a_passcode_either_opens_her(device):
+    by_voice = device(on=True, voice=True, code=CODE)
+    assert by_voice.page()[2] == "voice" and by_voice.last("lock.state")["passcode"] is True
+    assert by_voice.kinds() == ["unlock_ask"] and by_voice.listens()
+    assert by_voice.hears().last("lock.opened")["by"] == "voice"
+    by_voice.close()
+
+    by_code = device(on=True, voice=True, code=CODE)
+    by_code.hears(hers=False).types(CODE)
+    assert by_code.last("lock.opened")["by"] == "passcode", "the way in when she does not know the voice"
+
+
+def test_when_the_user_chose_the_passcode_a_voice_does_not_open_her(device):
+    a = device(on=True, unlocks="passcode", voice=True, code=CODE)
+    assert a.page()[2] == "passcode" and a.last("lock.state")["voice"] is False
+    assert a.kinds() == ["unlock_code"] and not a.listens()
+    a.hears()
+    assert a.lock.locked and a.voices.compared == 0, "what the listener records after the wake phrase is not compared"
+    assert not a.types(CODE).lock.locked
+
+
+def test_a_choice_she_has_nothing_for_is_not_what_the_page_asks(device):
+    """The user chose the voice, and the profile is gone (the files were removed): the passcode is asked for."""
+    assert device(on=True, unlocks="voice", code=CODE).page()[2] == "passcode"
+
+
+def test_a_voice_that_cannot_be_compared_leaves_her_locked_and_says_why(device, capsys):
+    a = device(on=True, voice=True, code=CODE)
+    a.voices.compare = lambda audio, rate: (_ for _ in ()).throw(ImportError("libtorch_cpu.so: undefined symbol"))
+    a.hears()
+    assert a.lock.locked and "[lock] The voice could not be compared: ImportError: libtorch_cpu.so" in capsys.readouterr().out
+    assert not a.types(CODE).lock.locked
+
+
+def test_opening_her_stops_what_she_was_saying_to_whoever_did_not(device):
+    a = device(on=True, voice=True)
+    a.hears(hers=False)
+    a.speaker.playing = True
+    a.hears()
+    assert a.speaker.interrupted == 1
+
+
+# --- The lock's page comes up, and goes down ------------------------------------------------
+
+def test_with_nobody_there_the_page_goes_down_after_a_minute_and_nothing_is_listened_for(device, capsys):
+    a = device(on=True, voice=True, code=CODE)
+    a.seconds_pass(59)
+    assert a.page()[:2] == (True, True) and a.listens()
+    a.seconds_pass(2)
+    assert a.page()[:2] == (True, False) and not a.listens() and a.lock.locked
+    assert "Nobody opened her: the lock's page is down until the wake phrase or a tap" in capsys.readouterr().out
+    assert a.kinds() == ["unlock_ask"], "she asked once, and says nothing to an empty room"
+
+
+@pytest.mark.parametrize("sign", ["listener.wake", "screen.touched", "sleep.wake"])
+def test_the_wake_phrase_or_a_tap_brings_the_page_up_again(device, sign):
+    a = device(on=True, voice=True).seconds_pass(61)
+    a.says(sign)
+    assert a.page()[:2] == (True, True) and a.listens()
+    assert a.kinds() == ["unlock_ask"], "the page asks; she does not say it again"
+    a.seconds_pass(50).says(sign).seconds_pass(50)
+    assert a.page()[:2] == (True, True), "a minute from the last sign of somebody"
+
+
+def test_something_typed_or_said_keeps_the_page_up(device):
+    a = device(on=True, voice=True, code=CODE)
+    a.seconds_pass(50).types(ANOTHER).seconds_pass(50)
+    assert a.page()[:2] == (True, True)
+    a.hears(hers=False).seconds_pass(50)
+    assert a.page()[:2] == (True, True)
+    a.seconds_pass(11)
+    assert a.page()[:2] == (True, False)
+
+
+def test_awake_and_open_the_wake_phrase_and_a_tap_are_not_the_locks(device):
+    a = device(on=True, code=CODE).types(CODE)
+    before = len(a.events)
+    a.says("listener.wake").says("screen.touched").says("sleep.wake").hears().types(CODE)
+    assert len(a.events) == before
+
+
+# --- After she has slept ------------------------------------------------------------------
+
+def test_she_is_locked_when_she_goes_to_sleep_and_the_page_is_down(device, capsys):
+    a = device(on=True, voice=True, code=CODE).hears()
+    a.says("sleep.begin")
+    assert a.lock.locked and a.page()[:2] == (True, False) and not a.listens()
+    assert a.kinds() == ["unlock_ask"], "she says nothing: she has just said that she goes to sleep"
+    assert "[lock] Locked (asleep). Her voice or the passcode opens her" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("sign", ["listener.wake", "sleep.wake", "screen.touched"])
+def test_the_wake_phrase_or_a_tap_then_brings_the_lock_up_and_her_voice_opens_her(device, sign):
+    a = device(on=True, voice=True).hears()
+    a.says("sleep.begin").says(sign)
+    assert a.page()[:2] == (True, True) and a.listens()
+    a.hears()
+    assert a.last("lock.opened") == {"by": "voice", "first": False, "score": 0.91}, "not the start's lock: she greets"
+
+
+def test_after_sleep_the_passcode_opens_her_too(device):
+    a = device(on=True, code=CODE).types(CODE)
+    a.says("sleep.begin").says("sleep.wake").types(CODE)
+    assert a.last("lock.opened") == {"by": "passcode", "first": False, "score": None}
+
+
+def test_falling_asleep_while_she_waits_to_be_opened_takes_the_page_down_and_it_is_still_the_starts_lock(device):
+    a = device(on=True, code=CODE)
+    a.says("sleep.begin")
+    assert a.page()[:2] == (True, False)
+    a.says("sleep.wake").types(CODE)
+    assert a.last("lock.opened")["first"] is True, "the welcome is still to be said"
+
+
+def test_a_device_whose_lock_is_off_sleeps_and_wakes_as_before(device):
+    a = device(on=False, code=CODE)
+    a.says("sleep.begin").says("sleep.wake")
+    assert a.events == []
+
+
+# --- The Security page: a passcode ---------------------------------------------------------
+
+def test_a_new_device_is_given_a_passcode_by_typing_it_twice_and_is_locked_from_then_on(device, capsys):
+    a = device()
+    a.says("security.passcode")
+    assert a.asked() == ("new", "passcode", "", False), "she has nothing to be opened with, so nothing is asked for first"
+    a.types(CODE)
+    assert a.asked()[0] == "again" and not a.passcode.is_set()
+    a.types(CODE)
+    assert a.asked()[0] == "" and a.passcode.is_set()
+    assert a.security() == {"lock": True, "unlocks": "passcode", "passcode": True, "voice": False}
+    assert not (a.folder / "lock.json").exists(), "nothing was said of the lock itself: it follows from the passcode"
+    assert not a.lock.locked, "from the next start, or the next sleep: not under the hand that set it"
+    log = capsys.readouterr().out
+    assert "[lock] She has a new passcode" in log and CODE not in log
+    assert a.says("sleep.begin").lock.locked
+
+
+def test_two_passcodes_that_are_not_the_same_are_asked_for_again(device):
+    a = device().says("security.passcode").types(CODE).types(ANOTHER)
+    assert a.asked() == ("new", "passcode", "They were not the same. Try again", True) and not a.passcode.is_set()
+    a.types(ANOTHER)
+    assert a.asked()[0] == "again", "and the first one typed is forgotten"
+    a.types(ANOTHER)
+    assert a.passcode.opens(ANOTHER) is True
+
+
+@pytest.mark.parametrize("typed", ["4182", "41820x", ""])
+def test_a_new_passcode_is_six_digits(device, typed):
+    a = device().says("security.passcode").types(typed)
+    assert a.asked() == ("new", "passcode", "6 digits", True)
+
+
+def test_the_passcode_is_asked_for_before_anything_of_the_lock_is_changed(device):
+    a = device(on=True, code=CODE).types(CODE)
+    a.says("security.lock", on=False)
+    assert a.asked() == ("prove", "passcode", "", False) and a.lock.enabled, "a tap alone changes nothing"
+    a.types(ANOTHER)
+    assert a.asked() == ("prove", "passcode", "Wrong passcode", True) and a.lock.enabled
+    a.types(CODE)
+    assert a.asked()[0] == "" and not a.lock.enabled
+    assert a.security()["lock"] is False and a.security()["passcode"] is True, "switched off, the passcode is kept"
+    assert not a.says("sleep.begin").lock.locked
+
+
+def test_shown_a_moment_ago_it_is_not_asked_for_again(device):
+    a = device(on=True, code=CODE).types(CODE)
+    a.says("security.lock", on=False).types(CODE)
+    a.seconds_pass(100).says("security.lock", on=True)
+    assert a.asked()[0] == "" and a.lock.enabled
+    a.seconds_pass(30).says("security.passcode")
+    assert a.asked()[0] == "prove", "two minutes after it was shown"
+
+
+def test_something_else_tapped_in_the_middle_of_a_new_passcode_ends_that(device):
+    a = device(on=True, code=CODE).types(CODE)
+    a.says("security.passcode").types(CODE).types(ANOTHER)
+    assert a.asked()[0] == "again"
+    a.says("security.lock", on=False)
+    assert a.asked()[0] == "" and a.security()["lock"] is False, "the page is told that nothing more is asked for"
+    a.types(ANOTHER)
+    assert a.passcode.opens(CODE) is True, "and the new passcode came to nothing"
+
+
+def test_opening_her_is_not_showing_it_at_the_security_page(device):
+    """Whoever picks her up after her owner opened her and walked away changes nothing."""
+    a = device(on=True, voice=True).hears()
+    a.says("security.passcode")
+    assert a.asked()[0] == "prove"
+
+
+def test_a_new_passcode_takes_the_old_one_first(device):
+    a = device(on=True, code=CODE).types(CODE)
+    a.says("security.passcode").types(CODE).types(ANOTHER).types(ANOTHER)
+    assert a.passcode.opens(CODE) is False and a.passcode.opens(ANOTHER) is True
+
+
+def test_wrong_passcodes_at_the_security_page_are_waited_after_too(device):
+    a = device(on=True, code=CODE).types(CODE).says("security.lock", on=False)
+    for _ in range(5):
+        a.types(ANOTHER)
+    assert a.asked() == ("prove", "passcode", "Wrong passcode. Try again in 30 seconds", True)
+    a.types(CODE)
+    assert a.asked()[2] == "Try again in 30 seconds" and a.lock.enabled
+
+
+def test_nothing_of_the_lock_is_changed_while_she_is_locked(device):
+    a = device(on=True, code=CODE)
+    before = len(a.events)
+    a.says("security.lock", on=False).says("security.unlocks", by="voice").says("security.passcode").says("security.voice")
+    assert len(a.events) == before and a.lock.enabled and a.lock.locked
+    a.types(ANOTHER)
+    assert a.passcode.opens(CODE) is True, "what is typed while she is locked is tried on the lock, and sets nothing"
+
+
+def test_what_was_asked_for_can_be_called_off_and_runs_out_after_a_minute(device, capsys):
+    a = device().says("security.passcode").types(CODE)
+    a.says("security.cancel")
+    assert a.asked()[0] == "" and not a.passcode.is_set()
+    a.types(CODE)
+    assert not a.passcode.is_set(), "what is typed after that is nobody's"
+
+    a.says("security.passcode").seconds_pass(61)
+    assert a.asked()[0] == "" and "[lock] The Security page: nothing came of what was asked for" in capsys.readouterr().out
+
+
+def test_switched_on_with_nothing_to_open_her_she_asks_for_a_passcode(device):
+    a = device().says("security.lock", on=True)
+    assert a.asked()[0] == "new" and not a.lock.enabled
+    a.types(CODE).types(CODE)
+    assert a.lock.enabled and a.security()["lock"] is True
+
+
+def test_the_first_passcode_does_not_switch_on_a_lock_the_user_switched_off(device):
+    a = device(on=False).says("security.passcode").types(CODE).types(CODE)
+    assert a.passcode.is_set() and not a.lock.enabled and a.security()["lock"] is False
+
+
+def test_the_page_is_told_how_things_stand_when_it_asks(device):
+    assert device().says("security.look").security() == {"lock": False, "unlocks": "voice", "passcode": False, "voice": False}
+    both = device(on=True, voice=True, code=CODE, start=False).says("security.look").security()
+    assert both == {"lock": True, "unlocks": "voice", "passcode": True, "voice": True}
+
+
+def test_choosing_what_the_page_asks_for(device):
+    a = device(on=True, voice=True, code=CODE).hears()
+    a.says("security.unlocks", by="passcode")
+    assert a.asked() == ("prove", "voice", "", False) and a.listens(), "shown by what opens her now: her voice"
+    a.hears(hers=False)
+    assert a.asked() == ("prove", "voice", "Voice not recognized", True) and a.lock.unlocks == "voice"
+    a.hears()
+    assert a.asked()[0] == "" and not a.listens()
+    assert a.lock.unlocks == a.security()["unlocks"] == "passcode"
+    assert json.loads((a.folder / "lock.json").read_text()) == {"enabled": True, "unlocks": "passcode"}
+    a.says("security.unlocks", by="something else")
+    assert a.lock.unlocks == "passcode"
+
+
+def test_choosing_the_passcode_without_one_asks_for_one(device):
+    a = device(on=True, voice=True).hears().says("security.unlocks", by="passcode").hears()
+    assert a.asked()[0] == "new" and a.lock.unlocks == "voice", "until she has it, her voice is what opens her"
+    a.types(CODE).types(CODE)
+    assert a.lock.unlocks == "passcode"
+
+
+def test_going_to_sleep_ends_what_the_security_page_was_asked_for(device):
+    a = device(on=True, code=CODE).types(CODE).says("security.passcode").types(CODE)
+    assert a.asked()[0] == "new"
+    a.says("sleep.begin").says("sleep.wake").types(ANOTHER)
+    assert a.asked()[0] == "" and a.page()[3] == "Wrong passcode", "what is typed now is tried on the lock"
+    assert a.passcode.opens(CODE) is True
+
+
+def test_what_the_lock_keeps_survives_a_restart_and_a_file_that_cannot_be_read_is_nothing_chosen(device, tmp_path):
+    a = device(on=True, unlocks="passcode")
+    a.kept.save()
+    again = a.module.Kept(tmp_path / "lock.json")
+    assert again.enabled is True and again.unlocks == "passcode"
+    (tmp_path / "lock.json").write_text('{"enabled": "yes", "unlocks": "a key"}')
+    odd = a.module.Kept(tmp_path / "lock.json")
+    assert odd.enabled is None and odd.unlocks is None
+    (tmp_path / "lock.json").write_text("[")
+    assert a.module.Kept(tmp_path / "lock.json").enabled is None
+
+
+# --- The Security page: learning the voice --------------------------------------------------
+
+def learns(a, answers, wait=3.0):
+    """Answer each thing she asks with the next of `answers` (seconds of speech, or None for nobody)
+    until nothing more is asked for. Returns what the page was shown as she asked."""
+    shown = []
+
+    def asks():
+        return len([said for said in a.all("security.asked") if said["step"] == "voice" and said["text"] != "Learning your voice"])
+
+    for answer in answers:
+        assert a.until(lambda: asks() > len(shown) or a.asked()[0] == "", wait), "she did not ask"
+        if a.asked()[0] == "":
+            break
+        shown.append(a.asked()[2])
+        a.says("tts.finished")
+        if answer is not None:
+            seconds, words = answer if isinstance(answer, tuple) else (answer, "")
+            a.says("listener.vad", active=True).says("lock.heard", audio=recording(seconds), sr=RATE, text=words)
+    assert a.until(lambda: a.asked()[0] == "" and a.lock._learning is None, wait), "the learning did not end"
+    return shown
+
+
+def test_she_learns_a_voice_from_three_things_she_asks_to_be_told(device, capsys):
+    a = device().says("security.voice")
+    shown = learns(a, [3.0, 3.0, 3.0])
+    assert a.voices.enrolled == [("", [3.0, 3.0, 3.0], True)]
+    assert a.kinds() == ["voice_first", "voice_next", "voice_next", "enrolled"]
+    assert shown == a.speaker.said[:3], "the page shows what she asks"
+    assert a.security() == {"lock": True, "unlocks": "voice", "passcode": False, "voice": True}
+    assert not a.listens(), "the listener is the conversation's again"
+    assert a.all("lock.listen")[0] == {"on": True, "words": True}, "what was said to her needed no wake phrase"
+    log = capsys.readouterr().out
+    assert "[lock] A voice was learned from 9.0 s of speech in 3 recordings" in log
+    assert NAME not in log and "Elena" not in log, "whose voice it is, is not the log's, nor the profile's"
+    assert a.says("sleep.begin").lock.locked and a.says("sleep.wake").hears().last("lock.opened")["by"] == "voice"
+
+
+@pytest.mark.parametrize("said", [
+    "Can you repeat that?", "Say that again.", "What was that?", "Sorry?", "Pardon?", "Could you say that again, please?",
+    "Sorry, I didn't catch that.", "Repeat the question.", "Aura, can you repeat the question please?", "Come again?",
+    "I'm sorry, what did you say?", "One more time, please.", "Again?", "What?", "Sorry, could you repeat that once more?",
+    "I didn\u2019t hear you. Say it again.", "Can I hear that again?",
+])
+def test_asked_to_say_it_again(device, said):
+    assert device().module.asks_again(said)
+
+
+@pytest.mark.parametrize("said", [
+    "", "I had porridge and then I walked the dog again.", "This morning I got up at seven.",
+    "I would say that it has been a quiet day.", "What I did yesterday was repeat the whole walk.",
+    "Sorry, I had a late night, so I got up at ten and then went out again.",
+    "We could not get the car to start, so we took the bus.", "Yes.", "Elena.", "I like to say it again and again.",
+    "Once more I went to the shop.",
+])
+def test_something_told_her_is_not_a_request_to_say_it_again(device, said):
+    assert not device().module.asks_again(said)
+
+
+def test_asked_to_say_it_again_she_says_the_same_words_and_what_asked_is_no_sample(device, capsys):
+    """The user at the Orin NX, 14 December: "can you repeat that" was taken for one of the three things told her."""
+    a = device().says("security.voice")
+    shown = learns(a, [(1.2, "Can you repeat that?"), 3.0, 3.0, (1.5, "Sorry, say that again."), 3.0])
+    assert a.voices.enrolled == [("", [3.0, 3.0, 3.0], True)], "three samples, and neither request among them"
+    first, second, third = [text for text in dict.fromkeys(a.speaker.said[:-1])]
+    assert a.speaker.said == [first, first, second, third, third, a.speaker.said[-1]]
+    assert shown == [first, first, second, third, third], "the page shows the ask again as well"
+    assert a.kinds()[-1] == "enrolled"
+    log = capsys.readouterr().out
+    assert log.count("[lock] Asked to say it again: she does, and what was said is not kept") == 2
+    assert "repeat that" not in log and "say that again" not in log, "what was said to her is not in the log"
+
+
+def test_asked_again_and_again_she_goes_on_to_the_next_thing(device, capsys):
+    a = device().says("security.voice")
+    learns(a, [(1.0, "What?"), (1.0, "What?"), (1.0, "What?"), 3.0, 3.0, 3.0])
+    assert a.speaker.said[:3] == [a.speaker.said[0]] * 3 and a.kinds()[3] == "voice_next"
+    assert a.voices.enrolled == [("", [3.0, 3.0, 3.0], True)]
+    assert "[lock] Asked to say it again once more: she goes on to the next" in capsys.readouterr().out
+
+
+def test_a_sample_with_again_in_it_is_still_a_sample(device):
+    a = device().says("security.voice")
+    learns(a, [(3.0, "I walked the dog again."), 3.0, 3.0])
+    assert a.voices.enrolled == [("", [3.0, 3.0, 3.0], True)]
+
+
+def test_to_prove_or_to_open_her_the_words_are_not_asked_for(device):
+    a = device(on=True, voice=True)
+    assert a.all("lock.listen")[-1] == {"on": True, "words": False}, "locked: what is said is not written down"
+    a.hears().says("security.passcode")
+    assert a.all("lock.listen")[-1] == {"on": True, "words": False}
+
+
+# --- The user's name is typed ---------------------------------------------------------------
+
+def test_the_name_typed_on_the_screen_is_the_one_the_app_has_and_is_not_in_the_log(device, capsys):
+    a = device()
+    a.module.state.active_user_name = None
+    a.says("user.named", name="  Elena   Marsh ")
+    assert a.module.state.active_user_name == "Elena Marsh"
+    a.says("user.named", name="")
+    assert a.module.state.active_user_name is None, "an empty one takes it away"
+    log = capsys.readouterr().out
+    assert "[lock] The user's name was set at the screen" in log and "taken away" in log and "Elena" not in log
+
+
+def test_the_name_is_not_changed_while_she_is_locked_and_is_no_longer_than_sixty_letters(device):
+    a = device(on=True, code=CODE)
+    a.says("user.named", name="Somebody Else")
+    assert a.module.state.active_user_name == NAME
+    a.types(CODE).says("user.named", name="x" * 200).says("user.named", name=None)
+    assert a.module.state.active_user_name == "x" * 60
+
+
+def test_short_answers_are_asked_on_from_until_there_is_enough(device):
+    a = device().says("security.voice")
+    learns(a, [1.5, 1.5, 1.5, 1.5, 1.5])
+    assert a.voices.enrolled == [("", [1.5] * 4, True)], "six seconds of speech, in as many recordings as it took"
+    assert a.kinds() == ["voice_first"] + ["voice_next"] * 3 + ["enrolled"]
+
+
+def test_too_little_speech_in_six_answers_is_not_learned_from_and_she_says_so(device, capsys):
+    a = device().says("security.voice")
+    learns(a, [0.5] * 8)
+    assert a.voices.enrolled == [] and a.kinds() == ["voice_first"] + ["voice_next"] * 5 + ["not_enough"]
+    assert a.security()["voice"] is False and not a.lock.enabled
+    assert "3.0 s of speech in 6 recordings: too little to learn a voice from (6 s needed)" in capsys.readouterr().out
+
+
+def test_when_nobody_answers_twice_running_no_voice_is_learned(device, monkeypatch, capsys):
+    a = device()
+    monkeypatch.setattr(a.module, "ANSWERED_WITHIN_S", 0.05)
+    a.says("security.voice")
+    learns(a, [3.0, None, None, 3.0])
+    assert a.voices.enrolled == [] and a.kinds() == ["voice_first", "voice_next", "voice_next", "not_enough"]
+    assert "[lock] Nobody went on: no voice was learned" in capsys.readouterr().out
+    assert not a.listens()
+
+
+def test_when_nobody_answers_at_all_she_asks_twice_and_says_no_more(device, monkeypatch):
+    a = device()
+    monkeypatch.setattr(a.module, "ANSWERED_WITHIN_S", 0.05)
+    a.says("security.voice")
+    learns(a, [None, None, 3.0])
+    assert a.voices.enrolled == [] and a.kinds() == ["voice_first", "voice_next"]
+
+
+def test_a_line_the_voice_never_says_does_not_hold_the_learning_for_ever(device, monkeypatch):
+    a = device()
+    monkeypatch.setattr(a.module, "SAID_WITHIN_S", 0.05)
+    a.says("security.voice")
+    assert a.until(lambda: a.asked()[0] == "" and a.lock._learning is None)
+    assert a.voices.enrolled == []
+
+
+def test_learning_is_called_off_from_the_page(device):
+    a = device().says("security.voice")
+    assert a.until(lambda: a.asked()[0] == "voice")
+    a.says("security.cancel")
+    assert a.asked()[0] == "" and not a.listens()
+    a.hears()
+    time.sleep(0.05)
+    assert a.voices.enrolled == [] and a.kinds() == ["voice_first"]
+
+
+def test_learning_a_voice_anew_takes_the_old_one_first(device):
+    a = device(on=True, voice=True).hears()
+    a.says("security.voice")
+    assert a.asked() == ("prove", "voice", "", False)
+    a.hears(hers=False)
+    assert a.asked()[3] is True and a.lock._learning is None
+    a.hears()
+    learns(a, [3.0, 3.0, 3.0])
+    assert a.voices.enrolled == [("", [3.0, 3.0, 3.0], True)], "in place of the one before: one voice, one person"
+
+
+def test_choosing_the_voice_without_one_learns_it(device):
+    a = device(on=True, code=CODE).types(CODE)
+    a.says("security.unlocks", by="voice").types(CODE)
+    learns(a, [3.0, 3.0, 3.0])
+    assert a.security() == {"lock": True, "unlocks": "voice", "passcode": True, "voice": True}
+
+
+def test_the_first_voice_does_not_switch_on_a_lock_the_user_switched_off(device):
+    a = device(on=False).says("security.voice")
+    learns(a, [3.0, 3.0, 3.0])
+    assert a.security()["voice"] is True and a.security()["lock"] is False
+
+
+def test_a_voice_that_cannot_be_learned_ends_the_learning_and_says_why(device, capsys):
+    a = device()
+    a.voices.enroll = lambda *given, **how: (_ for _ in ()).throw(RuntimeError("No speech detected"))
+    a.says("security.voice")
+    learns(a, [3.0, 3.0, 3.0])
+    assert "[lock] The voice could not be learned: RuntimeError: No speech detected" in capsys.readouterr().out
+    assert a.security()["voice"] is False
+
+
+# --- Her lines ---------------------------------------------------------------------------
+
+def test_every_line_the_lock_says_is_of_a_kind_there_is_and_passes_its_own_test(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    engine = importlib.import_module("boot.conversation_engine")
+    source = (REPO / "aura" / "boot" / "lock.py").read_text()
+    said = set(re.findall(r'_say\("([a-z_]+)"', source)) | set(re.findall(r'said="([a-z_]+)"', source))
+    assert said and said <= set(engine.LINES), "every kind said is there"
+    assert set(engine.LINES) <= set(re.findall(r'"([a-z_]+)"', source)), "and every kind there is said"
+    for kind, (pool, passes, spare) in engine.LINES.items():
+        assert len(pool) >= 3 and all(passes(text) and engine.plain(text) for text in (*pool, spare)), kind
+        assert "{" not in "".join(pool), f"{kind}: no line has a name in it"
+    for text in engine.UNLOCK_CODE:
+        assert "passcode" in text and "screen" in text and not re.search(r"\d", text)
+    assert engine.line("unlock_code", not_these=engine.UNLOCK_CODE[:-1]) == engine.UNLOCK_CODE[-1]
+
+
+@pytest.fixture
+def lines(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    return importlib.import_module("boot.conversation_engine")
+
+
+def test_a_line_is_one_or_two_short_sentences_in_ordinary_letters(lines):
+    assert lines.plain("Say a few words so I can hear that it's you.")
+    for not_plain in ["", "One. Two. Three.", "No end", "Say a sentence \U0001F600.", "Sure! Here is a prompt: say your name.",
+                      "Say a sentence.\nThen another.", "**Say** a sentence.", 'She said "hello".', "Say 3 words.",
+                      "Say a sentence [warmly].", " Say a sentence.", "Say " + "a very " * 12 + "long sentence.",
+                      "Output ONLY the question, under 22 words, no preamble, no quotes, no markdown, and vary your style each time.",
+                      "<think>What is your name?"]:
+        assert not lines.plain(not_plain), not_plain
+
+
+def test_each_kind_of_line_says_the_thing_it_is_for(lines):
+    assert lines.asks_for_the_voice("Now I'll learn your voice. Tell me about your day.")
+    assert not lines.asks_for_the_voice("Pineapple on pizza, yes or no?")
+    assert not lines.asks_for_the_voice("Tell me about your day.")
+    assert lines.asks_to_unlock("Say a sentence so I know it's you.") and not lines.asks_to_unlock("Good to see you again.")
+    assert lines.asks_for_the_passcode("Enter your passcode on the screen.")
+    assert not lines.asks_for_the_passcode("Tell me your passcode."), "it is typed, never said"
+    assert not lines.asks_for_the_passcode("Say a sentence so I know it's you.")
+    assert lines.says_it_is_not_her("I don't know that voice.") and not lines.says_it_is_not_her("Welcome back.")
+
+
+def test_a_line_that_fails_is_not_said_and_another_is_taken(lines, monkeypatch):
+    good = "Say a sentence so I can hear your voice."
+    monkeypatch.setitem(lines.LINES, "unlock_ask", (["What's percolating?", good, "You have awakened \U0001F31F."],
+                                                   lines.asks_to_unlock, "Say a sentence so I know it's you."))
+    assert {lines.line("unlock_ask") for _ in range(40)} == {good}
+    monkeypatch.setitem(lines.LINES, "unlock_ask", (["What's percolating?"], lines.asks_to_unlock, "Say a sentence so I know it's you."))
+    assert lines.line("unlock_ask") == "Say a sentence so I know it's you."
+
+
+def test_the_wording_changes_and_is_not_said_twice_while_there_is_another(lines):
+    assert len({lines.line("unlock_ask") for _ in range(200)}) == len(lines.UNLOCK_ASKS) >= 8
+    said = []
+    for _ in lines.VOICE_NEXT:
+        said.append(lines.line("voice_next", not_these=said))
+    assert sorted(said) == sorted(lines.VOICE_NEXT)
+    assert lines.line("voice_next", not_these=said) in lines.VOICE_NEXT, "when all have been said, one is said again"
+
+
+def test_the_model_is_not_asked_for_a_line_and_nobody_is_asked_their_name(lines):
+    source = "".join((REPO / "aura" / "boot" / file).read_text() for file in ("conversation_engine.py", "lock.py"))
+    assert "chat_direct" not in source and not re.search(r"\bllm_engine\b|\.llm\b|\bimport llm\b|\bfrom llm\b", source)
+    assert not re.search(r"^\s*(from|import) (speech|llm)\b", source, re.M), "what is said to the lock is not written down"
+    for gone in ("name_in", "says_yes", "says_no", "asks_the_name"):
+        assert not hasattr(lines, gone), "the name is typed (the upload page, the wizard), not asked for aloud"
+
+
+# --- The voice she learned (aura/boot/enrollment.py) ---------------------------------------
+
+def voice(degrees: float, seconds: float = 4.0) -> np.ndarray:
+    """A recording whose voice points `degrees` round: two voices are as alike as the cosine between them."""
+    sound = np.zeros(int(RATE * seconds), dtype=np.float32)
+    sound[:2] = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    return sound
+
+
+@pytest.fixture
+def voices(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    monkeypatch.delitem(sys.modules, "boot.enrollment", raising=False)
+    module = importlib.import_module("boot.enrollment")
+    monkeypatch.setattr(module, "VOICE_PROFILES_DIR", tmp_path / "voice_profiles")
+    monkeypatch.setattr(module.VoiceEnrollment, "_speech", lambda self, audio, rate: audio)
+    monkeypatch.setattr(module.VoiceEnrollment, "_embed", lambda self, speech: speech[:2] / np.linalg.norm(speech[:2]))
+    return module
+
+
+def test_she_learns_one_voice_and_no_second(voices, tmp_path, capsys):
+    kept = voices.VoiceEnrollment()
+    assert kept.is_first_boot()
+    user = kept.enroll("Elena Marsh", voice(0))
+    assert not kept.is_first_boot()
+    with pytest.raises(voices.OneUserOnly):
+        kept.enroll("Jonah Marsh", voice(90))
+    again = voices.VoiceEnrollment()                 # the next start
+    assert not again.is_first_boot() and again.get_name(user) == "Elena Marsh"
+    with pytest.raises(voices.OneUserOnly):
+        again.enroll("Jonah Marsh", voice(90))
+    assert len(list((tmp_path / "voice_profiles").glob("*_embedding.npy"))) == 1
+    said = capsys.readouterr().out
+    assert "[enrollment] Learned a voice from 1 recordings" in said and "Elena" not in said and "Jonah" not in said
+
+
+def test_a_voice_learned_anew_takes_the_place_of_the_one_before(voices, tmp_path, capsys):
+    kept = voices.VoiceEnrollment()
+    old = kept.enroll("Elena Marsh", voice(0), more=[voice(10)])
+    new = kept.enroll("Elena Marsh", voice(90), more=[voice(80), voice(100)], anew=True)
+    folder = tmp_path / "voice_profiles"
+    assert [file.name for file in folder.glob("*_embedding.npy")] == [f"{new}_embedding.npy"]
+    assert [file.name for file in folder.glob("*_samples")] == [f"{new}_samples"], "the old recordings are gone too"
+    assert kept.compare(voice(0)).user_id is None and kept.compare(voice(90)).user_id == new
+    again = voices.VoiceEnrollment()
+    assert again.compare(voice(90)).user_id == new and again.get_name(old) is None
+    assert f"[enrollment] Forgot the voice learned before ({old})" in capsys.readouterr().out
+
+
+def test_a_voice_that_cannot_be_learned_anew_leaves_the_one_before(voices, monkeypatch):
+    kept = voices.VoiceEnrollment()
+    old = kept.enroll("", voice(0))
+    with monkeypatch.context() as broken:
+        broken.setattr(voices.VoiceEnrollment, "_embed", lambda self, speech: (_ for _ in ()).throw(RuntimeError("no speech")))
+        with pytest.raises(RuntimeError):
+            kept.enroll("", voice(90), anew=True)
+    assert kept.compare(voice(0)).user_id == old
+    assert not kept.is_first_boot() and old in kept._embeddings
+
+
+def test_a_voice_is_hers_at_the_score_the_config_says_and_over(voices, monkeypatch):
+    monkeypatch.setattr(voices, "EMBEDDING_MATCH_THRESHOLD", 0.75)
+    kept = voices.VoiceEnrollment()
+    user = kept.enroll("", voice(0))
+    near = kept.compare(voice(30))                      # cos 30° is 0.87
+    assert near.user_id == user and near.score == pytest.approx(0.866, abs=0.001) and near.speech_s == 4.0
+    far = kept.compare(voice(60))                       # cos 60° is 0.5
+    assert far.user_id is None and far.score == pytest.approx(0.5, abs=0.001)
+    assert kept.identify(voice(30)) == (user, pytest.approx(0.866, abs=0.001))
+    assert kept.identify(voice(60)) == (None, pytest.approx(0.5, abs=0.001))
+
+
+def test_the_score_a_voice_must_reach_is_the_users_and_is_still_to_be_measured():
+    """0.75, his word of 14 December, 08:27, where it was 0.45. His own voice scored 0.80 on the board
+    that morning, once; whether voices can be told apart there, and at which score, a script on the
+    Mac is to say."""
+    config = (REPO / "aura" / "core" / "config.py").read_text()
+    line = next(line for line in config.splitlines() if line.startswith("EMBEDDING_MATCH_THRESHOLD"))
+    assert re.match(r"EMBEDDING_MATCH_THRESHOLD = 0\.75\b", line) and "PENDING" in line
+
+
+def test_less_than_a_second_of_speech_is_not_compared(voices):
+    kept = voices.VoiceEnrollment()
+    kept.enroll("", voice(0))
+    heard = kept.compare(voice(0, seconds=0.7))
+    assert (heard.user_id, heard.score) == (None, None) and heard.speech_s == pytest.approx(0.7)
+    assert voices.VoiceEnrollment().compare(voice(0, seconds=0.7)).score is None
+    assert kept.identify(voice(0, seconds=0.7)) == (None, 0.0)
+
+
+def test_with_no_voice_learned_nothing_is_hers(voices):
+    assert voices.VoiceEnrollment().compare(voice(0)) == voices.Heard(None, None, 4.0)
+
+
+def test_the_voice_is_the_middle_of_the_recordings_it_was_learned_from(voices, tmp_path):
+    kept = voices.VoiceEnrollment()
+    user = kept.enroll("", voice(0), more=[voice(40), voice(80)])
+    assert kept.compare(voice(40)).score == pytest.approx(1.0, abs=0.001)
+    assert kept.compare(voice(0)).score == pytest.approx(math.cos(math.radians(40)), abs=0.001)
+    assert len(list((tmp_path / "voice_profiles" / f"{user}_samples").glob("*.npy"))) == 3
+
+
+def test_torch_is_loaded_before_resemblyzer():
+    """On the Orin NX `import resemblyzer` alone ends with "libtorch_cpu.so: undefined symbol: sbgemm_": it
+    imports scipy first, whose BLAS library torch cannot use. With torch imported first both load."""
+    source = (REPO / "aura" / "boot" / "enrollment.py").read_text()
+    tree = ast.parse(source)
+    imports = [(node.lineno, ast.unparse(node)) for node in ast.walk(tree)
+               if isinstance(node, (ast.Import, ast.ImportFrom)) and ("torch" in ast.unparse(node) or "resemblyzer" in ast.unparse(node))]
+    assert [text for _, text in sorted(imports)] == [
+        "import torch", "from resemblyzer import VoiceEncoder", "from resemblyzer import preprocess_wav"]
+    speech = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "_speech")
+    assert ast.unparse(speech.body[1]) == "self._get_encoder()", "which is where torch is imported"
+
+
+def test_a_voice_that_opens_her_does_not_move_what_the_next_is_compared_with():
+    assert "deepen_profile(" not in (REPO / "aura" / "boot" / "lock.py").read_text()
+
+
+# --- Where it stands in the app ---------------------------------------------------------------
+
+def test_the_lock_is_the_apps_and_not_the_boots():
+    """The boot loads the models and asks nobody anything; the app has the lock from before the boot,
+    and holds the welcome back until she is opened."""
+    app = (REPO / "aura" / "aura.py").read_text()
+    assert app.index("lock = Lock()") < app.index("orchestrator.start()"), "the model that tells voices apart loads meanwhile"
+    assert 'if lock is not None and lock.start(speaker):\n            bus.once("lock.opened", _welcome)' in app
+    boot = (REPO / "aura" / "boot" / "orchestrator.py").read_text()
+    for gone in ("voice_lock", "enrollment", "capture_utterance", "wait_for_mic", "VOICE_ENROLLMENT_ENABLED", "boot.unlocked"):
+        assert gone not in boot, gone
+    assert not (REPO / "aura" / "boot" / "voice_lock.py").exists()
+
+
+def test_nothing_of_the_lock_prints_what_was_typed_or_who_it_is():
+    for file in ("lock.py", "passcode.py"):
+        source = (REPO / "aura" / "boot" / file).read_text()
+        for printed in re.findall(r"print\((.*?)\)\n", source, re.S):
+            assert not re.search(r"\{(code|name|self\._new|typed)\b", printed), f"{file}: {printed[:80]}"
+            assert "active_user_name" not in printed, file

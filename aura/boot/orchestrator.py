@@ -1,25 +1,21 @@
 """
-boot.orchestrator -- The start: the models are loaded, and she is unlocked.
+boot.orchestrator -- The start: the models are loaded behind the boot screen.
 
 Runs on a daemon thread. It loads Whisper and the LLM, starts the voice,
-says the intro line, and says on the bus when she has started
-(boot.complete), which is when aura.py starts the listener and everything
-else.
+says the intro line, makes the welcome, and says on the bus when she has
+started (boot.complete), which is when aura.py starts the listener and
+everything else. It asks nobody anything, and the microphone is not opened
+during the boot.
 
-With VOICE_ENROLLMENT_ENABLED (core/config.py) the start is locked: before
-it is complete, the one person whose voice she learned has to be heard
-(boot/voice_lock.py; a new device learns that voice first). Until then
-nothing of the app runs. Nothing else opens her: a tap on the boot screen
-does not. With the switch off she asks nobody anything and the microphone
-is not opened during the boot.
+Whether she then waits to be opened by her owner's voice or a passcode is
+not the boot's: the lock (boot/lock.py) is a state of the app that has
+started, the same at the start as after she has slept.
 
-    INIT → [WAITING_MIC → LOCKED, or ASK_NAME → ASK_VOICE_SAMPLE → ENROLLMENT, → UNLOCKED]
-         → WAITING_SERVICES → COMPLETE
+    INIT → WAITING_SERVICES → COMPLETE
 
 Emits bus events: boot.phase (phase, progress, text: each step, as a
 screen may show it), boot.service_up (name: "voice", "whisper" or "llm",
-when each is loaded), boot.user_enrolled (a voice was learned),
-boot.unlocked (enrolled, score), boot.complete.
+when each is loaded), boot.complete.
 """
 
 from __future__ import annotations
@@ -32,16 +28,12 @@ import time
 from enum import Enum, auto
 from typing import Optional
 
-import numpy as np
-
 from core.bus import bus
 from core.config import (
     mixer_device,
     BOOT_MUSIC_PATH,
     BOOT_TOTAL_S,
     BOOT_SERVICE_TIMEOUT_S,
-    SAMPLE_RATE,
-    VOICE_ENROLLMENT_ENABLED,
 )
 from core.state import state
 from boot.voice_capture import BootMic
@@ -56,12 +48,6 @@ from speech.volume import CARD_AT
 
 class Phase(Enum):
     INIT = auto()
-    WAITING_MIC = auto()            # the lock has no microphone yet
-    LOCKED = auto()                 # a voice has been learned, and she waits to hear it
-    ASK_NAME = auto()               # a new device: she asks who it is
-    ASK_VOICE_SAMPLE = auto()       # and to be told a few things, to learn the voice from
-    ENROLLMENT = auto()             # the voice is being learned
-    UNLOCKED = auto()
     WAITING_SERVICES = auto()
     COMPLETE = auto()
 
@@ -75,18 +61,10 @@ class BootOrchestrator:
 
     def __init__(self) -> None:
         self._thread: Optional[threading.Thread] = None
-        self._mic = BootMic()
-        self._enrollment = None  # made when it is first needed
+        self._mic = BootMic()           # for the intro line's sound; the microphone itself is not opened
         self._music_proc: Optional[subprocess.Popen] = None
         self._music_ff_proc: Optional[subprocess.Popen] = None
         self._music_sink_input: Optional[int] = None
-
-        # The voice lock: whether the model that tells voices apart has
-        # been loaded, and how she was opened (boot.voice_lock.Opened).
-        self._lock_ready = threading.Event()
-        self._lock_stop = threading.Event()     # ends the lock without opening it; nothing in the app sets it
-        self.opened = None
-        self._enrolled_this_boot: bool = False  # the voice was learned at this start
 
         # The welcome, made by the voice before the boot is complete
         self._welcome_wav: Optional[str] = None
@@ -95,8 +73,7 @@ class BootOrchestrator:
         self._phase = Phase.INIT
         self._start_time = 0.0
         # What the boot waits for, for BOOT_SERVICE_TIMEOUT_S at most: both
-        # models, so the app does not listen before it can answer. With the
-        # voice lock on they load while she is locked.
+        # models, so the app does not listen before it can answer.
         self._services_up: dict[str, bool] = {"whisper": False}
         self._services_up["llm"] = False
 
@@ -336,13 +313,11 @@ class BootOrchestrator:
     # Boot intro line — plays during the progress screen
     # ------------------------------------------------------------------
 
-    def _play_boot_intro(self, music_after: bool = True) -> None:
+    def _play_boot_intro(self) -> None:
         """Speak the same line while the boot-progress screen is visible.
         Waits up to 10 s for the voice to start; if it isn't ready by
         then we silently skip rather than block the rest of boot.
         The greeting that changes is the one after this, when the face is up.
-        The music comes back after the line unless the voice lock follows,
-        which listens: the microphone would hear it.
         """
         from speech.speaker import _local_tts_ready, _synth_to_file
 
@@ -372,106 +347,9 @@ class BootOrchestrator:
             self._alsa_set_vol(vol_pct)
             self._mic.play_prompt(intro_wav)
             self._mic.wait_for_prompt(timeout=15.0)
-            if music_after:
-                self._unduck_music()
+            self._unduck_music()
         except Exception as e:
             print(f"[boot] Boot-intro playback failed: {e}")
-
-    # ------------------------------------------------------------------
-    # The voice lock (boot/voice_lock.py)
-    # ------------------------------------------------------------------
-
-    def _get_enrollment(self):
-        if self._enrollment is None:
-            from boot.enrollment import VoiceEnrollment
-            self._enrollment = VoiceEnrollment()
-        return self._enrollment
-
-    def _warm_the_voice_lock(self) -> None:
-        """Load the model that tells voices apart, on a thread of its own
-        from the boot's start, so the lock does not wait for it. It is
-        tried again every minute for as long as it fails: without it no
-        voice can be compared, and she stays locked."""
-        said = None
-        while not self._lock_ready.is_set():
-            try:
-                took = self._get_enrollment().warm_up()
-                print(f"[boot] The voice lock is ready ({took:.1f} s)")
-                self._lock_ready.set()
-            except Exception as e:
-                why = f"{type(e).__name__}: {e}"
-                if why != said:
-                    print(f"[boot] The voice lock cannot be used, and she stays locked: {why}")
-                    said = why
-                time.sleep(60.0)
-
-    def _speak(self, text: str) -> None:
-        """Have the voice make a line and play it to its end. Raises when
-        the line was not made."""
-        from speech.speaker import _synth_to_file
-        tmp_wav = "/tmp/aura_boot_speak.wav"
-        try:
-            os.remove(tmp_wav)          # a line that is not made is not the one before it again
-        except OSError:
-            pass
-        _synth_to_file(text, "warm", tmp_wav)
-        if not os.path.isfile(tmp_wav):
-            raise RuntimeError("the voice made no sound of it")
-        self._mic.play_prompt(tmp_wav)
-        self._mic.wait_for_prompt(timeout=15.0)
-
-    def _transcribe(self, audio: np.ndarray) -> str:
-        """What Whisper makes of a recording; "" while it is not loaded."""
-        if not self._services_up.get("whisper"):
-            return ""
-        try:
-            from speech.listener import transcribe
-            return (transcribe(audio, SAMPLE_RATE)[0] or "").strip()
-        except Exception as e:
-            print(f"[boot] A recording was not transcribed: {e}")
-            return ""
-
-    def _the_voice_lock(self) -> bool:
-        """Stay here until the user's voice has been heard, or learned on a
-        new device. However long that takes: there is no way round it.
-        False only when the lock was stopped, and then she is not open."""
-        from boot.voice_lock import VoiceLock
-
-        self._set_phase(Phase.WAITING_MIC, self._progress_from_time(), "Waiting for the microphone")
-        said = False
-        while not self._mic.wait_for_mic():
-            if not said:
-                print("[boot] No microphone: she stays locked until there is one")
-                said = True
-        self._lock_ready.wait()
-        enrollment = self._get_enrollment()
-
-        # The name the app has already, typed at the upload page, holds: she
-        # asks for one only when there is none, and that takes Whisper.
-        name = state.active_user_name or ""
-        if enrollment.is_first_boot() and not name:
-            deadline = time.monotonic() + BOOT_SERVICE_TIMEOUT_S
-            while not self._services_up["whisper"] and time.monotonic() < deadline:
-                time.sleep(0.2)
-
-        lock = VoiceLock(
-            self._mic, enrollment, say=self._speak, transcribe=self._transcribe, name=name,
-            told=lambda phase, text: self._set_phase(Phase[phase], self._progress_from_time(), text),
-            stop=self._lock_stop)
-        opened = lock.run()
-        if opened is None:
-            return False
-
-        self.opened = opened
-        self._enrolled_this_boot = opened.enrolled
-        state.active_user_id = opened.user_id
-        if opened.enrolled:
-            if opened.name and not state.active_user_name:
-                state.active_user_name = opened.name
-            bus.emit("boot.user_enrolled", user_id=opened.user_id, name=state.active_user_name or "")
-        bus.emit("boot.unlocked", enrolled=opened.enrolled, score=opened.score)
-        print(f"[boot] Unlocked {self._elapsed():.1f} s into the start")
-        return True
 
     # ------------------------------------------------------------------
     # Service polling
@@ -532,11 +410,8 @@ class BootOrchestrator:
         """The start, on the daemon thread.
 
         The models load on a thread of their own from the first moment.
-        Meanwhile the intro line is said and, with the voice lock on, she
-        waits to hear the user (or learns the voice, on a new device).
-        Then the models are waited for, the welcome is made, and
-        boot.complete is said. The boot's microphone is given back before
-        that, whatever happened, for the listener to open.
+        Meanwhile the intro line is said. Then the models are waited for,
+        the welcome is made, and boot.complete is said.
         """
         self._start_time = time.monotonic()
         print("[boot] Orchestrator started")
@@ -561,9 +436,6 @@ class BootOrchestrator:
                 memlog.delta("LLM loaded (in-process)")
             except Exception as e:
                 print(f"[boot] LLM in-process load failed: {e}")
-            # Said now and not when the lock has opened, so the ring on the
-            # boot screen does not stand at a model that is loaded.
-            self._poll_services_once()
 
         threading.Thread(target=_load_engines, daemon=True, name="engine-load").start()
 
@@ -578,28 +450,13 @@ class BootOrchestrator:
             tts_ready.set()
         threading.Thread(target=_tts_thread, daemon=True, name="tts-warmup").start()
 
-        # The model the lock tells voices apart with, from the first moment
-        if VOICE_ENROLLMENT_ENABLED:
-            threading.Thread(target=self._warm_the_voice_lock, daemon=True, name="voice-lock-warm").start()
-
         # Start background music
         self._start_music()
 
         # ── Boot intro line — plays DURING the progress screen ──────
         # This sentence does not change. The greeting that is written
         # fresh is the one when the face comes up.
-        self._play_boot_intro(music_after=not VOICE_ENROLLMENT_ENABLED)
-
-        # ── The voice lock (the boot's microphone is opened and given back here) ──
-        if VOICE_ENROLLMENT_ENABLED:
-            self._stop_music()
-            try:
-                opened = self._the_voice_lock()
-            finally:
-                self._mic.close()
-            if not opened:
-                print("[boot] The voice lock was stopped before it opened: she does not start")
-                return
+        self._play_boot_intro()
 
         # ── Wait for services ──────────────────────────────────────
         self._set_phase(Phase.WAITING_SERVICES, self._progress_from_time(),
@@ -619,10 +476,9 @@ class BootOrchestrator:
         # A line of the list, made by the voice. The model is not asked.
         # A stored line is used only when that line was not made.
         name = state.active_user_name or "friend"
-        is_first = self._enrolled_this_boot
 
         category = (
-            "welcome_returning" if name not in ("User", "friend") and not is_first
+            "welcome_returning" if name not in ("User", "friend")
             else "welcome_guest"
         )
 
@@ -633,16 +489,16 @@ class BootOrchestrator:
         try:
             from boot.conversation_engine import write_greeting
             from llm.engine import llm_engine as _llm_for_welcome
-            welcome_text = write_greeting(
-                _llm_for_welcome, name=name, is_first=is_first,
-            )
+            welcome_text = write_greeting(_llm_for_welcome, name=name)
         except Exception as e:
             print(f"[boot] Greeting was not written: {e}")
         if welcome_text:
             welcome_wav = "/tmp/aura_welcome.wav"
             try:
                 from speech.speaker import _synth_to_file
-                print(f"[boot] Synthesizing welcome: \"{welcome_text}\"")
+                # The log does not have the user's name
+                shown = welcome_text.replace(name, "<name>") if category == "welcome_returning" else welcome_text
+                print(f"[boot] Synthesizing welcome: \"{shown}\"")
                 ms = _synth_to_file(welcome_text, "warm", welcome_wav)
                 self._welcome_wav = welcome_wav
                 print(f"[boot] Welcome synthesized: {ms:.0f}ms")

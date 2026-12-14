@@ -79,7 +79,7 @@ EVENTS = ("transcript.heard", "transcript.ready", "bargein", "listener.state", "
 def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, aura_speaks=(), muted=(), lost_before=(),
         whisper_says=(), muted_while_whisper_runs=False, emitted=None, events=EVENTS[:2], user_over_aura=(),
         wake_word=None, conversation_until_frame=0, unreadable=(), whole=None, begun=None, whisper_thread=False,
-        whisper_works_until_frame=0, report_at=None, cancel_at=None, she_says=()):
+        whisper_works_until_frame=0, report_at=None, cancel_at=None, she_says=(), said_on_the_bus=()):
     """Feed `frames` microphone frames to the listener's loop.
 
     speech       frame numbers that are loud
@@ -108,6 +108,7 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
                  replied_to) for each thing, frame numbers. "tts.started" with the first frame,
                  "tts.finished" with the one after the last, and with it, if `replied_to`, the
                  conversation's "follow_up.open" (an answer or her greeting, not a command's reply)
+    said_on_the_bus  what another part of the app says while the microphone is read: (frame, event, values)
     Returns the list of recordings Whisper transcribed, each a list of frame numbers. A recording Whisper
     was begun on early is in it as far as Whisper was given it: up to WHISPER_BEGINS_AFTER_S into the
     silence that ended it. (With `whisper_thread`, what the listener dropped is in the list too.)
@@ -145,6 +146,9 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
                 listener._arm_report()
             if number == cancel_at:
                 listener._cancel_report()
+            for at, event, values in said_on_the_bus:
+                if number == at:
+                    module.bus.emit(event, **values)
             for first, last, replied_to in she_says:
                 if number == first:
                     module.bus.emit("tts.started")
@@ -1136,3 +1140,157 @@ def test_a_card_that_will_not_open_is_tried_again_and_the_reason_is_logged_once(
     lines = [line for line in capsys.readouterr().out.splitlines() if "Cannot open" in line]
     assert stream.device == "hw:1,0" and opens["n"] == 3 and lines == [
         "[listener] Cannot open mic stream (hw:1,0): Device or resource busy"]
+
+
+# --- Locked (aura/boot/lock.py): what is recorded is the lock's, as sound ---------------------
+
+def for_the_lock(module, monkeypatch, begun=None, **how):
+    """Run the listener; returns (what Whisper was given, what the lock was given as frame numbers, the events).
+    `begun` is given what Whisper was begun on before a recording was over."""
+    given, events, begun = [], [], [] if begun is None else begun
+
+    def heard(audio=None, sr=0, **_kw):
+        assert sr == 16000
+        given.append(frame_numbers(audio, module.MIC_GAIN))
+
+    module.bus.on("lock.heard", heard)
+    try:
+        transcribed = run(module, monkeypatch, emitted=events, begun=begun,
+                          events=("transcript.ready", "transcript.heard", "listener.state", "listener.wake", "listener.follow_up"),
+                          **how)
+    finally:
+        module.bus.off("lock.heard", heard)
+    return transcribed, given, events
+
+
+LOCKED = (0, "lock.state", {"locked": True})
+
+
+def test_locked_what_follows_the_wake_phrase_goes_to_the_lock_and_is_not_transcribed(listener_module, monkeypatch, capsys):
+    said = frames_between(60, 120)
+    begun = []
+    transcribed, given, events = for_the_lock(listener_module, monkeypatch, frames=250, wake_at={20}, speech=said, begun=begun,
+                                              said_on_the_bus=[LOCKED], whisper_says=[("Unlock yourself.", -0.2, 0.1)])
+    assert transcribed == [] and begun == [], "nothing said to her locked is written down, or begun on in its silence"
+    assert len(given) == 1 and said <= set(given[0]), "the lock is given the recording whole"
+    assert ("listener.wake", None) in events, "the wake phrase is still said on the bus: it brings the lock's page up"
+    assert not any(name.startswith("transcript.") for name, _ in events), "and nothing is answered or shown"
+    assert "[listener] The recording goes to the lock, and is not transcribed" in capsys.readouterr().out
+
+
+def test_locked_without_the_wake_phrase_nothing_is_recorded_until_the_lock_listens(listener_module, monkeypatch):
+    assert for_the_lock(listener_module, monkeypatch, frames=200, speech=frames_between(20, 80),
+                        said_on_the_bus=[LOCKED])[1] == []
+
+
+def test_while_the_lock_listens_what_is_said_needs_no_wake_phrase(listener_module, monkeypatch):
+    first, second = frames_between(40, 100), frames_between(600, 660)
+    transcribed, given, events = for_the_lock(
+        listener_module, monkeypatch, frames=800, speech=first | second,
+        said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True})])
+    assert transcribed == [] and len(given) == 2, "for as long as it listens: the second came 16 s after the first"
+    assert first <= set(given[0]) and second <= set(given[1])
+    assert ("listener.wake", None) not in events
+
+
+def test_when_the_lock_no_longer_listens_it_takes_the_wake_phrase_again(listener_module, monkeypatch):
+    """The lock's page went down with nobody there: what is said in the room is nobody's."""
+    transcribed, given, events = for_the_lock(
+        listener_module, monkeypatch, frames=400, speech=frames_between(40, 100) | frames_between(250, 310),
+        said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True}), (150, "lock.listen", {"on": False})])
+    assert len(given) == 1 and min(given[0]) < 100
+    assert [state for name, state in events if name == "listener.state"][-1] == "waiting"
+
+
+def test_opened_what_is_said_is_transcribed_and_answered_again(listener_module, monkeypatch):
+    question = frames_between(300, 360)
+    transcribed, given, events = for_the_lock(
+        listener_module, monkeypatch, frames=500, wake_at={280}, speech=frames_between(40, 100) | question,
+        said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True}),
+                         (150, "lock.listen", {"on": False}), (150, "lock.state", {"locked": False})],
+        whisper_says=[("Who is the plumber?", -0.2, 0.1)])
+    assert len(given) == 1 and len(transcribed) == 1 and question <= set(transcribed[0])
+    assert ("transcript.ready", "Who is the plumber?") in events
+
+
+def test_the_sentence_that_opens_her_is_not_left_for_whisper(listener_module, monkeypatch):
+    """The lock opens her from inside "lock.heard", so she is open by the time the recording would be
+    transcribed: it was the key, and is not answered."""
+    module = listener_module
+    opens = lambda **_kw: (module.bus.emit("lock.listen", on=False), module.bus.emit("lock.state", locked=False))
+    module.bus.on("lock.heard", opens)
+    try:
+        transcribed, given, events = for_the_lock(module, monkeypatch, frames=300, speech=frames_between(40, 100),
+                                                  said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True})],
+                                                  whisper_says=[("It's me, open up.", -0.2, 0.1)])
+    finally:
+        module.bus.off("lock.heard", opens)
+    assert len(given) == 1 and transcribed == []
+    assert not any(name.startswith("transcript.") for name, _ in events)
+
+
+def test_her_own_voice_is_not_given_to_the_lock(listener_module, monkeypatch):
+    """She says what opens her while the lock listens already."""
+    asks = (10, 80, False)
+    transcribed, given, events = for_the_lock(
+        listener_module, monkeypatch, frames=400, speech=frames_between(10, 80) | frames_between(200, 260),
+        she_says=[asks], said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True})])
+    assert len(given) == 1 and min(given[0]) > 80, "only what was said after her"
+    assert frames_between(200, 260) <= set(given[0])
+
+
+def test_a_noise_too_short_to_be_a_word_is_not_given_to_the_lock(listener_module, monkeypatch):
+    assert for_the_lock(listener_module, monkeypatch, frames=200, speech=frames_between(40, 44),
+                        said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True})])[1] == []
+
+
+def test_locked_what_she_said_last_is_not_replied_to(listener_module, monkeypatch):
+    """She says that she goes to sleep, and is locked: the five seconds after an answer are not open."""
+    transcribed, given, events = for_the_lock(
+        listener_module, monkeypatch, frames=400, speech=frames_between(120, 180),
+        she_says=[(10, 80, True)], said_on_the_bus=[(85, "lock.state", {"locked": True})])
+    assert transcribed == [] and given == [] and ("listener.follow_up", True) not in events
+
+
+def test_muted_nothing_is_given_to_the_lock(listener_module, monkeypatch):
+    assert for_the_lock(listener_module, monkeypatch, frames=200, speech=frames_between(40, 100), muted=frames_between(0, 199),
+                        said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True})])[1] == []
+
+
+def test_the_lock_can_listen_while_she_is_open_to_learn_a_voice(listener_module, monkeypatch):
+    """The Security page: what is told her to learn the voice from needs no wake phrase and is not answered."""
+    transcribed, given, events = for_the_lock(
+        listener_module, monkeypatch, frames=300, speech=frames_between(40, 100),
+        said_on_the_bus=[(5, "lock.listen", {"on": True})], whisper_says=[("I had porridge.", -0.2, 0.1)])
+    assert transcribed == [] and len(given) == 1
+
+
+def test_while_a_voice_is_learned_what_is_short_is_written_down_for_the_lock_and_for_nobody_else(listener_module, monkeypatch, capsys):
+    """So that "can you repeat that" is not taken for something told her. A longer recording is a
+    sample of the voice and is not transcribed: on the board that is 1.7 s the next ask does not wait."""
+    module = listener_module
+    words = []
+    module.bus.on("lock.heard", lambda text="", **_kw: words.append(text))
+    try:
+        short, long = frames_between(40, 90), frames_between(300, 500)      # 1.6 s and 6.4 s
+        begun = []
+        transcribed, given, events = for_the_lock(
+            module, monkeypatch, frames=700, speech=short | long, begun=begun,
+            said_on_the_bus=[(5, "lock.listen", {"on": True, "words": True})],
+            whisper_says=[("Can you repeat that?", -0.2, 0.1)])
+    finally:
+        module.bus.clear("lock.heard")
+    assert len(given) == 2 and words == ["Can you repeat that?", ""]
+    assert len(transcribed) == 1 and short <= set(transcribed[0]), "Whisper was given the short one, whole, and not the long one"
+    assert begun == [], "and was begun on neither in its silence: it is not known then how long a recording will be"
+    assert not any(name.startswith("transcript.") for name, _ in events), "nobody but the lock is told, and nothing is answered"
+    log = capsys.readouterr().out
+    assert "repeat that" not in log and "[listener] The recording goes to the lock, with its words" in log
+
+
+def test_locked_nothing_is_written_down_even_when_the_lock_asked_for_words(listener_module, monkeypatch):
+    transcribed, given, _ = for_the_lock(
+        listener_module, monkeypatch, frames=300, speech=frames_between(40, 90),
+        said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True, "words": True})],
+        whisper_says=[("Open up.", -0.2, 0.1)])
+    assert transcribed == [] and len(given) == 1

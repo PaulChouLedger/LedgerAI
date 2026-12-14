@@ -19,11 +19,17 @@ Bus events:
             "listener.vad"      active       a recording began / ended
             "mic.level"         rms          each frame heard while listening
             "bargein"                        the user spoke over Aura
+            "lock.heard"        audio, sr, text   a recording made while she is locked, or while the lock listens:
+                                             to the lock, as sound, and to nobody else. Not transcribed, but
+                                             where the lock asked for the words of what is short (`text`)
     hears:  "tts.started", "tts.finished"    Aura is speaking
             "follow_up.open"    since        what she has just said may be replied to (an answer, her
                                              greeting): listen without the wake phrase. `since` is when
                                              her last sound ended, by time.monotonic()
             "mute.toggled"                   the microphone is muted
+            "lock.state"        locked       she is locked (boot/lock.py): nothing recorded is transcribed
+            "lock.listen"       on, words    the lock listens: what is said needs no wake phrase, and is the lock's.
+                                             `words`: what is short is written down for it too (LOCK_WORDS_UP_TO_S)
 """
 
 from __future__ import annotations
@@ -70,6 +76,10 @@ FOLLOW_UP_S         = 5.0
 # A report from the settings is the same, without the wake phrase, and no
 # longer than this. What is said is not answered: it is sent on, with the log.
 REPORT_S            = 20.0
+# While she learns a voice (boot/lock.py) a recording no longer than this is
+# written down for the lock as well, so that "say that again" can be told
+# from something told her. A longer one is a sample of the voice, and is not.
+LOCK_WORDS_UP_TO_S  = 4.0
 # The wake word reports the phrase up to a quarter second after it ends. A
 # command said in the same breath has begun by then, so a recording may reach
 # this far back before the report. More, and the end of the phrase is in it.
@@ -419,6 +429,14 @@ class Listener:
 
         self._report = 0                    # a report is being taken: which arm, or 0
         self._report_until = 0.0            # it is listened for until then
+        # The lock (boot/lock.py). Locked, nothing that is recorded is given
+        # to Whisper or answered: it goes to the lock, as sound. And while
+        # the lock listens, what is said needs no wake phrase and goes there.
+        self._locked = False
+        self._for_the_lock = False
+        self._lock_wants_words = False
+        bus.on("lock.state", self._on_lock)
+        bus.on("lock.listen", self._on_lock_listens)
         bus.on("tts.started", self._on_tts_start)
         bus.on("tts.finished", self._on_tts_end)
         bus.on("follow_up.open", self._open_follow_up)
@@ -466,6 +484,17 @@ class Listener:
     def _cancel_report(self, **_kw) -> None:
         """The report page was closed before anything was sent."""
         self._report = 0
+
+    def _on_lock(self, locked: bool = False, **_kw) -> None:
+        self._locked = bool(locked)
+        if locked:
+            self._follow_up_until = 0.0     # what she said last is not replied to
+
+    def _on_lock_listens(self, on: bool = False, words: bool = False, **_kw) -> None:
+        self._for_the_lock = bool(on)
+        self._lock_wants_words = bool(on and words)
+        if on:
+            self._follow_up_until = 0.0
 
     def _on_mute(self, muted: bool = False, **_kw):
         self._muted = muted
@@ -555,6 +584,7 @@ class Listener:
         listening = not wake_enabled       # False while waiting for the wake phrase
         window_ends = 0.0                  # the wake phrase was heard, and what is said until then is recorded
         report_window = False              # this listen was opened by the report page, not by the wake phrase
+        lock_window = False                # this one by the lock, which listens for her owner's voice
         follow_up = False                  # this one by her having spoken (FOLLOW_UP_S), with no wake phrase either
         # The last frames heard; a recording starts with them. While the app
         # waits for the wake phrase it holds WAKE_LEAD_FRAMES at most, so a
@@ -602,7 +632,7 @@ class Listener:
                     # recording in it, and what is heard is kept, so a reply
                     # begun in it has its beginning when the wait is over.
                     recent.append(data)
-                if wake_enabled and listening and not report_window:
+                if wake_enabled and listening and not report_window and not lock_window:
                     # She has begun to speak with a listen open and nothing
                     # recorded in it: the wake phrase woke her and she greets,
                     # or the screen was tapped. What the phrase opened is over.
@@ -641,6 +671,31 @@ class Listener:
                 bus.emit("listener.state", state="waiting")
                 print("[listener] The report page was closed — waiting for the wake phrase")
                 continue
+
+            # The lock needs no wake phrase either, for as long as it
+            # listens: what is said is recorded and given to it.
+            if self._for_the_lock:
+                lock_window = True
+                if follow_up:
+                    follow_up = False
+                    bus.emit("listener.follow_up", open=False)
+                if not listening:
+                    listening = True
+                    vad.reset_states()
+                    bus.emit("listener.state", state="listening")
+                window_ends = float("inf")
+            elif lock_window:
+                lock_window = False
+                if report_window:
+                    window_ends = self._report_until
+                else:
+                    listening = not wake_enabled
+                    window_ends = 0.0
+                    speech_frames = 0
+                    recent.clear()
+                    vad.reset_states()
+                    bus.emit("listener.state", state="waiting")
+                    continue
 
             # Waiting for the wake phrase: only the wake word hears the frame.
             if wake_enabled and not listening:
@@ -730,7 +785,9 @@ class Listener:
                   + (f", {time.monotonic() - (window_ends - FOLLOW_UP_S):.1f} s after she stopped, with no wake phrase"
                      if follow_up else ""))
             report_token = self._report
-            frames, spoke_s, begun, woken = self._record(stream, vad, list(recent), wake_word if follow_up else None)
+            for_the_lock = self._locked or self._for_the_lock
+            frames, spoke_s, begun, woken = self._record(stream, vad, list(recent), wake_word if follow_up else None,
+                                                         for_whisper=not for_the_lock)
             recent.clear()
             bus.emit("listener.vad", active=False)
             if woken:
@@ -748,7 +805,12 @@ class Listener:
                 bus.emit("listener.wake")
                 continue
 
-            text = self._transcript(frames, spoke_s, begun)
+            if for_the_lock:
+                # Not transcribed, and not answered: whose voice it is, is all that is asked of it.
+                self._to_the_lock(frames, spoke_s)
+                text = None
+            else:
+                text = self._transcript(frames, spoke_s, begun)
             vad.reset_states()
             if text and self._muted:
                 # Muted while Whisper ran
@@ -814,14 +876,15 @@ class Listener:
             print(f"[listener] Echo gate (vad={speech:.2f}, rms0={level:.4f}, "
                   f"ratio={ratio:.2f}, cnt={self._bargein_frames})")
 
-    def _record(self, stream, vad, frames: list, wake_word: Optional[WakeWord] = None
+    def _record(self, stream, vad, frames: list, wake_word: Optional[WakeWord] = None, for_whisper: bool = True
                 ) -> tuple[list, float, Optional[concurrent.futures.Future], bool]:
         """Add what the microphone hears to `frames` until the speaker has
         been silent for SILENCE_TIMEOUT. Returns the frames (none if the
         microphone was muted meanwhile), how long the sound lasted, in
         seconds (from now to the start of the silence that ended it),
         Whisper's work on the recording, if it was begun in that silence, and
-        False.
+        False. A recording that is not `for_whisper` (it is the lock's) is
+        not begun on by Whisper.
 
         With a `wake_word` (a recording begun with no wake phrase, after she
         spoke) the recording ends when the wake phrase is heard in it: people
@@ -880,7 +943,7 @@ class Listener:
                 silent_since = time.monotonic()
             elif time.monotonic() - silent_since >= SILENCE_TIMEOUT:
                 break
-            elif begun is None and time.monotonic() - silent_since >= WHISPER_BEGINS_AFTER_S:
+            elif for_whisper and begun is None and time.monotonic() - silent_since >= WHISPER_BEGINS_AFTER_S:
                 begun = self._begin_whisper(frames, silent_since - started)
 
         ended = time.monotonic()
@@ -900,6 +963,28 @@ class Listener:
         if self._aura_is_heard():
             return "TTS active after recording — discarding"
         return None
+
+    def _to_the_lock(self, frames: list, spoke_s: float) -> None:
+        """Give a recording to the lock, as sound: the speech channel as the
+        wake word and the speech detector hear it. Whisper is not given it."""
+        if not frames:
+            return
+        why_not = self._not_for_whisper(frames, spoke_s)
+        if why_not:
+            print(f"[listener] {why_not}")
+            return
+        recording = np.concatenate(frames)
+        text = ""
+        if self._lock_wants_words and not self._locked and spoke_s <= LOCK_WORDS_UP_TO_S:
+            # She is learning a voice, and this was short enough to be "say
+            # that again". The lock is told the words; nobody else is, and
+            # they are not printed.
+            bus.emit("listener.state", state="transcribing")
+            text = transcribe(_loud(recording))[0] or ""
+            print(f"[listener] The recording goes to the lock, with its words ({spoke_s:.1f} s of sound)")
+        else:
+            print("[listener] The recording goes to the lock, and is not transcribed")
+        bus.emit("lock.heard", audio=_voice(recording), sr=SAMPLE_RATE, text=text)
 
     def _begin_whisper(self, frames: list, spoke_s: float):
         """Have Whisper begin on the frames recorded so far, on its own

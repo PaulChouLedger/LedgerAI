@@ -277,13 +277,13 @@ EMBEDDING_MATCH_THRESHOLD = 0.75    # PENDING: not measured
 # Household engagement is off for the MVP, which only speaks when spoken to
 # and answers from the user's documents. True makes aura.py start it again.
 HOUSEHOLD_SERVICE_ENABLED = False   # dialog/household.py — speaker ID greetings, new-voice enrollment
-# The voice lock at the start (boot/voice_lock.py). With it on, a new device
-# learns one person's voice, and every start after that stays at the boot
-# screen until that voice is heard: nothing of the app is started before, and
-# nothing else opens her. Nobody is added after the first. With it off the
-# boot loads Whisper and the LLM behind the boot screen and the app starts
-# listening; it asks nobody anything and does not open the microphone.
-VOICE_ENROLLMENT_ENABLED = True     # boot/orchestrator.py — one person's voice unlocks her at the start
+# The lock (boot/lock.py). With it on, the app has one: the user can give
+# her a passcode and have her learn their voice (the screen's Security
+# page), and with that switched on there she is locked when she starts and
+# when she has slept, until that voice or the passcode opens her. A device
+# that was given neither is not locked. With it off the app has no lock and
+# the Security page is answered by nobody.
+VOICE_ENROLLMENT_ENABLED = True     # aura.py — her owner's voice or a passcode opens her
 
 # ---------------------------------------------------------------------------
 # Household engagement

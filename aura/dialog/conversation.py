@@ -17,10 +17,17 @@ while she is still starting, not the reply to a command, not a shutdown's
 lines, not an answer that was stopped, and nothing while she is muted or
 asleep.
 
+Locked (boot/lock.py), she answers nobody, and the wake phrase and a tap
+do not wake her: they bring the lock's page up, and she is woken when she
+has been opened.
+
     listens: "transcript.ready"  text=str
              "mute.toggled"      muted=bool
              "listener.wake"     the wake phrase was heard
              "sleep.wake"        the screen was tapped while she slept
+             "lock.state"        locked=bool     she is locked, or no longer
+             "lock.opened"       first=bool      she was opened: awake, and she greets, unless it was the
+                                 start's lock (`first`), after which the welcome is said as at any start
              "tts.started", "tts.finished"   she speaks
              and what else shows that somebody is there (SOMEBODY_IS_THERE)
              or that she is in the middle of something (BEGINS, ENDS)
@@ -94,6 +101,9 @@ class Conversation:
         # just before the toggle can still produce a transcript. This flag
         # makes sure it is discarded.
         self._muted = False
+        self._locked = False            # she is locked: nobody is answered, and she is not woken until she is opened
+        bus.on("lock.state", self._on_lock)
+        bus.on("lock.opened", self._on_opened)
         bus.on("mute.toggled", self._on_mute)
         bus.on("transcript.ready", self._on_transcript)
         bus.on("listener.wake", self._on_wake_phrase)
@@ -149,8 +159,8 @@ class Conversation:
         """Woken, by the wake phrase (above) or by a tap on the dark screen:
         she says so, and then listens for what the user wants of her."""
         with self._lock:
-            if not self._asleep:
-                return
+            if not self._asleep or self._locked:
+                return          # locked: it is the lock's page that comes up, and she sleeps on until she is opened
             self._asleep = False
             self._something_else()
             self._then_listens = True
@@ -162,6 +172,29 @@ class Conversation:
             self._sounded = self._sounded or self._speaker.is_playing()
             if not self._sounded:
                 self._then_listens = False      # the speaker did not take it
+
+    # ----- Locked -----
+
+    def _on_lock(self, locked: bool = False, **_kw) -> None:
+        with self._lock:
+            if locked and not self._locked:
+                self._something_else()      # what she was saying is not replied to
+            self._locked = bool(locked)
+
+    def _on_opened(self, first: bool = False, **_kw) -> None:
+        """She was opened, by her owner's voice or the passcode."""
+        with self._lock:
+            self._locked = False
+            self._happened()
+            was_asleep = self._asleep
+            if first:
+                # The start's lock: the welcome follows (aura.py), as at any
+                # start, also when she fell asleep waiting to be opened.
+                self._asleep = False
+        if was_asleep:
+            # Awake, for the screen too; and she greets (_on_wake hears it),
+            # but after the start's lock.
+            bus.emit("sleep.wake")
 
     # ----- Listening on after she has spoken -----
 
@@ -235,6 +268,9 @@ class Conversation:
         # Inviolable mute gate: if muted, discard everything — no LLM, no TTS.
         if self._muted:
             print(f"[conversation] Ignoring transcript while muted: \"{text[:60]}\"")
+            return
+        if self._locked:
+            print("[conversation] Ignoring what was said while she is locked")
             return
         self._happened()
 

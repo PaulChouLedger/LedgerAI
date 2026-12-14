@@ -81,6 +81,13 @@ def main() -> int:
     from speech.loudspeaker import loudspeaker
     loudspeaker.keep_awake()
 
+    # The lock, from before the boot: the model that tells voices apart is
+    # loaded while the others are (boot/lock.py).
+    lock = None
+    if config.VOICE_ENROLLMENT_ENABLED:
+        from boot.lock import Lock
+        lock = Lock()
+
     # 3. Start boot orchestrator (runs on daemon thread)
     from boot.orchestrator import BootOrchestrator
     orchestrator = BootOrchestrator()
@@ -155,21 +162,18 @@ def main() -> int:
         _on_boot_complete._speaker = speaker
         _voice_started.set()
 
-        # Welcome greeting
-        is_first = orchestrator._enrolled_this_boot
-
-        # Play pre-synthesized welcome (rendered during boot, zero delay)
-        welcome_wav = orchestrator._welcome_wav
-        if welcome_wav and os.path.isfile(welcome_wav):
-            print(f"[aura] Playing pre-synthesized welcome: {welcome_wav}")
-            speaker.enqueue_wav(welcome_wav)
-        else:
-            # Orchestrator's pre-bake didn't land. Try the random voiceline
-            # pool first (no LLM, no synth -- just pick a WAV) before
-            # falling back to having the voice make it now.
-            name = state.active_user_name or "friend"
-            played = False
-            if not is_first:
+        def _welcome(**_kw):
+            # Play pre-synthesized welcome (rendered during boot, zero delay)
+            welcome_wav = orchestrator._welcome_wav
+            if welcome_wav and os.path.isfile(welcome_wav):
+                print(f"[aura] Playing pre-synthesized welcome: {welcome_wav}")
+                speaker.enqueue_wav(welcome_wav)
+            else:
+                # Orchestrator's pre-bake didn't land. Try the random voiceline
+                # pool first (no LLM, no synth -- just pick a WAV) before
+                # falling back to having the voice make it now.
+                name = state.active_user_name or "friend"
+                played = False
                 try:
                     from speech.voicelines import random_voiceline
                     cat = ("welcome_returning" if name not in ("User", "friend")
@@ -182,20 +186,25 @@ def main() -> int:
                         played = True
                 except Exception as e:
                     print(f"[aura] voiceline lookup failed: {e}")
-            if not played:
-                from speech.speaker import _synth_to_file
-                if is_first and name not in ("User", "friend"):
-                    welcome_text = f"Hello, {name}. I'm Aura."
-                else:
+                if not played:
+                    from speech.speaker import _synth_to_file
                     welcome_text = "Hello. I'm here."
-                welcome_wav = "/tmp/aura_welcome.wav"
-                print(f"[aura] Synthesizing welcome (fallback): \"{welcome_text}\"")
-                _synth_to_file(welcome_text, "warm", welcome_wav)
-                speaker.enqueue_wav(welcome_wav)
-        # The welcome is a greeting: for the listener's five seconds after
-        # it she hears a question with no wake phrase. The line while she
-        # was still starting is already over, and is not this.
-        conversation.the_welcome()
+                    welcome_wav = "/tmp/aura_welcome.wav"
+                    print(f"[aura] Synthesizing welcome (fallback): \"{welcome_text}\"")
+                    _synth_to_file(welcome_text, "warm", welcome_wav)
+                    speaker.enqueue_wav(welcome_wav)
+            # The welcome is a greeting: for the listener's five seconds after
+            # it she hears a question with no wake phrase. The line while she
+            # was still starting is already over, and is not this.
+            conversation.the_welcome()
+
+        # She starts locked when the user has the lock on: the welcome is
+        # said when her owner's voice or the passcode has opened her, and
+        # until then she says what opens her and answers nobody.
+        if lock is not None and lock.start(speaker):
+            bus.once("lock.opened", _welcome)
+        else:
+            _welcome()
 
     bus.once("boot.complete", _on_boot_complete)
 

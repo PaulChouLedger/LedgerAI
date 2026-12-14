@@ -682,3 +682,82 @@ def test_the_screen_draws_the_count_and_her_sleep_and_keeps_neither():
         assert f'"{heard}"' in events
     app = (REPO / "aura" / "aura.py").read_text()
     assert "sleep." not in app and "shutdown.tick" not in app
+
+
+# --- Locked (aura/boot/lock.py): she answers nobody, and is woken when she has been opened ---
+
+def opened(app, **how):
+    """As the lock says it: the page first, then that she was opened."""
+    app.says("lock.state", locked=False)
+    app.says("lock.opened", **how)
+
+
+def test_locked_asleep_the_wake_phrase_and_a_tap_do_not_wake_her(app):
+    """They bring the lock's page up (the lock hears them too); she greets when she has been opened."""
+    app.speaker_speaks().hears("Go to sleep.")
+    app.she_has_said_it()
+    app.says("lock.state", locked=True)
+    app.hears_the_wake_phrase()
+    app.taps_the_dark_screen()
+    assert app.speaker.said == [GOING_TO_SLEEP], "no greeting to somebody who has not opened her"
+    assert app.listens_on == [], "and nothing is listened for as after a greeting"
+    assert app.events.count("sleep.wake") == 2, "the screen is told, for the lock's page: once by her, once by the tap"
+
+
+def test_opened_after_sleep_she_greets_and_listens_as_when_she_is_woken(app):
+    app.speaker_speaks().hears("Go to sleep.")
+    app.she_has_said_it()
+    app.says("lock.state", locked=True)
+    app.hears_the_wake_phrase()
+    opened(app, by="voice", first=False, score=0.8)
+    assert app.speaker.said == [GOING_TO_SLEEP, AWAKE]
+    assert app.listens_on == [app.she_has_said_it()]
+    app.hears("Who is the plumber?")
+    assert app.asked_the_llm() == ["Who is the plumber?"], "and answers again"
+
+
+def test_locked_nothing_that_reaches_her_is_answered_or_carried_out(app):
+    """The listener gives her nothing while she is locked; this is the second door."""
+    app.says("lock.state", locked=True)
+    for said in ("Who is the plumber?", "Aura, shut down.", "Go to sleep.", "Stop."):
+        app.hears(said)
+    assert app.asked_the_llm() == [] and app.speaker.said == [] and app.events == []
+
+
+def test_opened_at_the_start_she_says_nothing_herself_and_the_welcome_is_listened_after(app):
+    """The welcome is the app's to play (aura.py), as at a start with no lock."""
+    app.speaker_speaks()
+    app.says("lock.state", locked=True)
+    opened(app, by="passcode", first=True, score=None)
+    assert app.speaker.said == [] and app.events == []
+    app.speaker.enqueue("Hello. I'm Aura.")
+    app.conversation.the_welcome()
+    assert app.listens_on == [app.she_has_said_it()]
+
+
+def test_fallen_asleep_while_she_waited_to_be_opened_at_the_start_she_is_awake_once_opened(app):
+    app.says("lock.state", locked=True)
+    app.minutes_pass(16)
+    assert app.asleep()
+    app.taps_the_dark_screen()
+    opened(app, by="passcode", first=True, score=None)
+    assert app.speaker.said == [], "the welcome follows, not the greeting"
+    app.hears("Who is the plumber?")
+    assert app.asked_the_llm() == ["Who is the plumber?"], "answered, and not taken for what wakes her"
+
+
+def test_being_opened_counts_as_somebody_being_there(app):
+    app.hears("Go to sleep.")
+    app.says("lock.state", locked=True)
+    app.minutes_pass(14)
+    opened(app, by="voice", first=False, score=0.8)
+    app.minutes_pass(14)
+    assert not app.asleep(), "the fifteen minutes begin when she is opened"
+
+
+def test_locked_while_she_answers_what_she_says_is_not_replied_to(app):
+    app.speaker_speaks().hears("What is on my calendar?")
+    app.answer_is_written()
+    app.says("lock.state", locked=True)
+    app.she_has_said_it()
+    assert app.listens_on == []
