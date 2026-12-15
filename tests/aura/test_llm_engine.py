@@ -172,7 +172,7 @@ def test_the_model_is_told_who_the_user_is_after_the_time(engine_module, monkeyp
     """The documents name people, so "my passport" needs a name."""
     monkeypatch.setattr(engine_module, "_now", lambda: "Today is Thursday 10 December 2026. The time is 3:42 PM.")
     monkeypatch.setitem(engine_module.state._data, "active_user_name", "Elena Marsh")
-    system, *history, user = ask(engine_module, said, [passage(PASSAGE)], history=HISTORY)
+    system, *history, user = ask(engine_module, said, [passage(PASSAGE, score=0.7)], history=HISTORY)
     assert system["content"] == (engine_module.INSTRUCTIONS + "\n\nToday is Thursday 10 December 2026. "
                                  "The time is 3:42 PM. The user is Elena Marsh.")
     assert history == HISTORY, "the turns before are as they were said"
@@ -573,8 +573,10 @@ def test_a_follow_up_that_says_little_by_itself_is_searched_for_as_the_conversat
     ("What is his number?", 0.83, 0.85, "1.txt"),
     # it points back at nothing: something new, small talk, general knowledge
     ("What is the capital of France?", 0.52, 0.78, "1.txt"),
-    ("Thanks.", 0.51, 0.78, "1.txt"),
-    ("Hello there.", 0.51, 0.78, "1.txt"),
+    # ... and a remark that is not close to anything is given nothing, its own or the conversation's
+    ("Thanks.", 0.51, 0.78, None),
+    ("Hello there.", 0.51, 0.78, None),
+    ("Thanks.", 0.63, 0.78, "1.txt"),
 ])
 def test_only_a_question_that_points_back_and_scores_a_tenth_better_with_the_others_is_searched_for_so(
         rule, question, alone, with_the_others, first):
@@ -583,7 +585,7 @@ def test_only_a_question_that_points_back_and_scores_a_tenth_better_with_the_oth
     question that scored high) and got five or six passages about what was asked before; with them, none."""
     engine = engine_with(rule, Model(), {question: scored(alone, alone - 0.01),
                                          " ".join([*FOUNDERS, question]): about_the_founders(with_the_others)})
-    assert files(engine.find(question, FOUNDERS))[0] == first
+    assert (files(engine.find(question, FOUNDERS)) or [None])[0] == first
 
 
 def test_searching_as_the_conversation_can_be_switched_off(rule, monkeypatch):
@@ -766,11 +768,60 @@ def test_what_has_none_of_the_questions_words_and_is_not_close_is_not_given(rule
     were each given passages of the paper at 0.56 to 0.60, 1,596 tokens that took 3.3 s to read, and
     she answered small talk from the paper."""
     engine = engine_with(rule, Model(), scored(0.60, 0.58, 0.57))
-    engine._search.of_its_words = {"That's not very helpful.": 0.0}
+    engine._search.of_its_words = {"What's your favorite color?": 0.0}
     engine._search.has_the_words = [passage("Passage 9.", file="9.txt")]
-    assert engine.find("That's not very helpful.", []) == []
+    assert engine.find("What's your favorite color?", []) == []
     assert engine._search.asked_by_words == [], "and nothing is looked for by its words"
     assert "[llm_engine] Passages: none (the nearest, at 0.60, has none of its words)\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("said", ["Thanks.", "Thank you.", "Not much.", "I have nothing on right now.",
+                                  "I've had a rough day.", "That's not very helpful."])
+def test_a_remark_is_not_given_what_is_not_close_whatever_words_the_documents_have(rule, capsys, said):
+    """One word of anything that is said is in some passage of twenty documents, and is then all of its
+    words: "Thanks." had "thank" in one of the household's 151 passages and was given two of them at
+    0.51, "Not much." had "much" in one paper's. What asks for nothing is given what was found only
+    when that is close."""
+    engine = engine_with(rule, Model(), scored(0.61, 0.58))
+    engine._search.of_its_words = {said: 1.0}
+    assert engine.find(said, []) == []
+    assert "[llm_engine] Passages: none (the nearest, at 0.61, is not close, and this asks for nothing)\n" \
+        in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("said", [
+    # a remark that is close to what the documents say: the household's, 0.66 to 0.74
+    "The boiler says F2.", "I need the number for the plumber.", "The heating has stopped and the display says L2.",
+    "Summarize the whitepaper for me.", "No, I meant the yearly premium for the house."])
+def test_a_remark_that_is_close_is_given_what_was_found(rule, said):
+    engine = engine_with(rule, Model(), scored(0.66, 0.60))
+    engine._search.of_its_words = {said: 0.0}
+    assert files(engine.find(said, [])) == ["1.txt", "2.txt"]
+
+
+@pytest.mark.parametrize("said", [
+    # a question mark, wherever the question begins
+    "By when does Jonah have to ask to move his jury service?", "In which city is the head office?",
+    "Okay, and who set up the home insurance?", "The boiler is showing F1. What do I do?", "And Jonah's?",
+    # as a question or a request begins, with no mark (Whisper leaves it off now and then)
+    "who is the plumber", "whats the number for marta lindquist", "Tell me the number of the plumber.",
+    "Read me the list of the documents.",
+    # what is the user's
+    "The code of our alarm."])
+def test_what_asks_for_something_is_given_what_has_its_words(rule, said):
+    """As before: "What does DYOR stand for?" scored 0.52 and had one word of its own in one passage,
+    which had the answer."""
+    engine = engine_with(rule, Model(), scored(0.52, 0.51))
+    engine._search.of_its_words = {said: 0.3}
+    assert files(engine.find(said, [])) == ["1.txt", "2.txt"]
+    engine._search.of_its_words = {said: 0.2}
+    assert engine.find(said, []) == []
+
+
+def test_a_remark_can_be_taken_as_a_question_is(rule, monkeypatch):
+    monkeypatch.setattr(rule, "ASKS", None)
+    engine = engine_with(rule, Model(), scored(0.61, 0.58))
+    assert files(engine.find("Thanks.", [])) == ["1.txt", "2.txt"]
 
 
 @pytest.mark.parametrize("score, of_its_words, given", [

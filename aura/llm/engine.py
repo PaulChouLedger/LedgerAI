@@ -127,6 +127,25 @@ ONLY_WHAT_GOES_ON_GETS_THE_CONVERSATIONS = True
 # until 14 December.
 WEAK_UNDER = 0.62
 WEAK_WITH = 0.25
+# And a remark needs more than the documents' words: it is given what was found only when that scores
+# WEAK_UNDER. What asks for something (ASKS: it has a question mark, begins as a question or a request
+# does, or speaks of "my" or "our") is given it at a lower score when the documents have its words, as
+# above; one word of anything that is said is in some passage of twenty documents, and is then all of
+# its words ("Thanks." had "thank" in one of the household's 151 passages, "Not much." had "much",
+# "I've had a rough day." had "day"), so the words say nothing of a remark. Of the 109 things in the
+# sets that are no question about the documents, 29 were given passages with the household's twenty
+# or one paper on the device, eight of them remarks under WEAK_UNDER ("Thanks.", "Thank you.", "I
+# have nothing on right now.", "Nothing right now.", "Not much.", "I've had a rough day."), which are
+# now given none; the other 21 ask for something ("What time is it?", "Are you functioning?") or are
+# close ("How long do I boil an egg?", 0.70), and are given them as before: the search cannot tell
+# them from "What does DYOR stand for?" (0.52, one word, in one passage). Of the 310 questions about
+# the documents, six do not ask by ASKS ("The boiler says F2.", "I need the number for the
+# plumber.", "Summarize the whitepaper for me."), and they score 0.66 to 0.74. What is said after
+# something else and points back ("And the electrician's.") is searched for as the conversation, which
+# asks. ASKS None: a remark is taken as a question is, as it was.
+ASKS = re.compile(
+    r"\?|\b(my|our|mine|ours)\b|^\W*(who|whom|whose|what|whats|when|where|which|why|how|is|are|am|was|were|do|does|did|have|has"
+    r"|had|can|could|will|would|should|shall|may|tell|give|show|read|find|look|list|name|check|remind)\b", re.IGNORECASE)
 # A question that asks for all of something ("Name everyone on the team.") is also told how the other
 # paragraphs begin under a heading of which BEGINNINGS_FROM passages or more were found: the first
 # sentence of each paragraph that none of the passages has, BEGINNING_CHARS of it at the most, when the
@@ -490,9 +509,9 @@ class LLMEngine:
         nothing of the conversation's (POINTS_BACK); the top of this file
         says when, and why.
 
-        What was found for something that has none of the documents' words
-        and is not close to any passage either ("Thank you.") is the
-        nearest there is and no more, and is not given (WEAK_UNDER).
+        What was found for something that is not close to any passage, and
+        has none of the documents' words or is a remark ("Thank you."), is
+        the nearest there is and no more, and is not given (WEAK_UNDER).
         """
         alone = self._nearest(question)
         own = alone[0].score if alone else None
@@ -538,7 +557,7 @@ class LLMEngine:
         print("[llm_engine] Passages: " + (", ".join(
             f"{passage.file} {f'({where.span(passage)}) ' if passage.parts else ''}{passage.score:.2f}{mark}"
             for passage, mark in zip(found, marks))
-            or "none" + (f" (the nearest, at {own:.2f}, has none of its words)" if nearest_only else ""))
+            or "none" + (f" (the nearest, at {own:.2f}, {nearest_only})" if nearest_only else ""))
             + ("; searched for as the conversation, which it says little without" if leads else ""))
         return found
 
@@ -549,11 +568,15 @@ class LLMEngine:
         return [passage for place, passage in enumerate(found)
                 if place < PASSAGES_ALWAYS or passage.score >= found[0].score - PASSAGE_SCORE_SPAN]
 
-    def _only_the_nearest(self, text: str, found: list[Found]) -> bool:
-        """Whether `found`, the passages closest to `text`, are that and no more: none scores
-        WEAK_UNDER, and no passage of the documents has WEAK_WITH of its words."""
-        return (bool(found) and WEAK_UNDER is not None and found[0].score < WEAK_UNDER
-                and self._search.has_of_its_words(text) < WEAK_WITH)
+    def _only_the_nearest(self, text: str, found: list[Found]) -> str:
+        """Why `found`, the passages closest to `text`, are that and no more, in the log's words, or
+        "" when they are more: none scores WEAK_UNDER, and `text` is a remark (it does not ask for
+        something: ASKS) or no passage of the documents has WEAK_WITH of its words."""
+        if not found or WEAK_UNDER is None or found[0].score >= WEAK_UNDER:
+            return ""
+        if ASKS is not None and not ASKS.search(text):
+            return "is not close, and this asks for nothing"
+        return "has none of its words" if self._search.has_of_its_words(text) < WEAK_WITH else ""
 
     def _as_the_others_begin(self, question: str, found: list[Found]) -> list[Found]:
         """For a question that asks for all of something: how the paragraphs begin of which nothing
