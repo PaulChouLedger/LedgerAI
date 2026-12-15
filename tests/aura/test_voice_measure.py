@@ -135,6 +135,30 @@ def test_what_is_written_is_numbers_and_no_sound_and_no_voice(tool, tmp_path):
     assert "wave" not in path.read_text()
 
 
+def test_the_files_are_written_anew_after_every_try_and_several_runs_make_one_table(tool, tmp_path):
+    """On the Orin NX on 15 December two runs were ended while the microphone was read and wrote nothing:
+    the files are there after every try. And he and the Mac's voices were three runs, each with a table
+    that had nobody to compare with."""
+    his, _ = tool.scored(said(2.2), speech_of, embed, PROFILE)
+    his.update(n=1, t="13:14:00", who="h", what="l", range="1", by_the_phrase=None)
+    first = tool.write([his], tmp_path, "one")
+    again, _ = tool.scored(said(2.2), speech_of, embed, PROFILE)
+    again.update(n=2, t="13:14:20", who="h", what="l", range="2", by_the_phrase=None)
+    assert tool.write([his, again], tmp_path, "one") == first
+    assert len(first.read_text().splitlines()) == 3 and "2 tries" in first.with_suffix(".txt").read_text()
+    other, _ = tool.scored(said(2.2), speech_of, lambda speech: ANOTHER, PROFILE)
+    other.update(n=1, t="13:22:00", who="m", what="l", range="2", by_the_phrase=None)
+    second = tool.write([other], tmp_path, "two")
+    assert sorted(file.name for file in tmp_path.iterdir()) == ["voice_one.csv", "voice_one.txt", "voice_two.csv", "voice_two.txt"]
+    together = tool.read([first, second])
+    assert [(row["who"], row["what"], row["range"]) for row in together] == [("h", "l", "1"), ("h", "l", "2"), ("m", "l", "2")]
+    assert tool.summary(together) == tool.summary([his, again, other])
+    assert "over every other" in "\n".join(tool.summary(together))
+    source = TOOL.read_text()
+    loop = source[source.index("        while True:\n            print(\"Listening.\""):source.index("    except KeyboardInterrupt:")]
+    assert "write(rows, OUT_DIR, stamp)" in loop
+
+
 def test_the_three_things_checked_off(tool):
     assert tool.tags_of("h w 1") == tool.tags_of("hw1") == tool.tags_of(" H, W, 1 ") == {"who": "h", "what": "w", "range": "1"}
     assert tool.tags_of("q") == "quit" and tool.tags_of("-") == "drop" and tool.tags_of("?") == "help"

@@ -34,6 +34,11 @@ a half around the phrase, which is what a wake could be judged by. When her owne
 three times, the rest of the phrases are also scored against those three (in memory only): whether a
 voice is told better by the phrase when the phrase is what was learned.
 
+The two files are written anew after every try, so a run that is ended in any way has left what it had.
+Runs made one after another (he, then the Mac's voices) are put in one table afterwards, on any machine:
+
+  python3 tools/voice/measure_on_board.py --table scratch/sound/voice_measure/voice_*.csv
+
 No sound is kept, unless --keep DIR is given: then each try is written there as a sound file, on the
 board, for trying another way of comparing afterwards. They are a person's voice: they stay there.
 """
@@ -42,6 +47,8 @@ from __future__ import annotations
 import argparse
 import collections
 import csv
+import os
+import signal
 import sys
 import time
 from datetime import datetime
@@ -189,14 +196,36 @@ FIELDS = (["n", "t", "who", "what", "range", "sound_s", "level", "speech_s", "sc
 
 
 def write(rows: list, folder: Path, stamp: str) -> Path:
+    """The lines and their table, each written beside itself and put in place whole: it is done after
+    every try, and a run that is ended in the middle of it has still the files of the try before."""
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"voice_{stamp}.csv"
-    with path.open("w", newline="") as file:
+    beside = path.with_name(path.name + ".new")
+    with beside.open("w", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=FIELDS, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
-    path.with_suffix(".txt").write_text("\n".join(summary(rows)) + "\n")
+    os.replace(beside, path)
+    beside = path.with_name(path.stem + ".txt.new")
+    beside.write_text("\n".join(summary(rows)) + "\n")
+    os.replace(beside, path.with_suffix(".txt"))
     return path
+
+
+def read(paths) -> list:
+    """The lines of one run's file or of several, as they were written, for one table of them all."""
+    rows = []
+    for path in paths:
+        with Path(path).open(newline="") as file:
+            for line in csv.DictReader(file):
+                row = {field: None for field in FIELDS}
+                for field, value in line.items():
+                    if field in ("who", "what", "range", "t"):
+                        row[field] = value
+                    elif value not in ("", None):
+                        row[field] = float(value)
+                rows.append(row)
+    return rows
 
 
 # --- On the board ------------------------------------------------------------------------------
@@ -262,7 +291,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--auto", metavar='"WHO WHAT RANGE"', help="every try gets these three, and nothing is asked")
     parser.add_argument("--keep", metavar="DIR", type=Path, help="keep each try's sound in this folder, on the board")
+    parser.add_argument("--table", metavar="CSV", nargs="+", type=Path,
+                        help="measure nothing: the table of these runs' files together (on any machine)")
     options = parser.parse_args()
+    if options.table:
+        print("\n".join(summary(read(options.table))))
+        return 0
     auto = tags_of(options.auto) if options.auto else None
     if options.auto and not isinstance(auto, dict):
         parser.error("--auto wants three of the lists, as in \"m w 2\"")
@@ -285,6 +319,11 @@ def main() -> int:
     print(CHECKLIST if not auto else f"every try: {auto['who']} {auto['what']} {auto['range']}  (Ctrl-C when done)", flush=True)
 
     rows, kept, stamp = [], [], datetime.now().strftime("%Y%m%d-%H%M%S")
+
+    def ended(*_):                      # a terminal that is closed and `kill` end the run as Ctrl-C does
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, ended)
+    signal.signal(signal.SIGHUP, ended)
     try:
         while True:
             print("Listening.", end="", flush=True)
@@ -308,6 +347,8 @@ def main() -> int:
             row.update(tags)
             rows.append(row)
             kept.append(embeddings)
+            learned_from_the_phrase(rows, kept)
+            write(rows, OUT_DIR, stamp)             # after every try: whatever ends the run, this much is there
             if options.keep:
                 import wave
                 options.keep.mkdir(parents=True, exist_ok=True)
@@ -315,10 +356,14 @@ def main() -> int:
                     file.setnchannels(1), file.setsampwidth(2), file.setframerate(RATE)
                     file.writeframes((voice * 32767).astype(np.int16).tobytes())
     except KeyboardInterrupt:
-        print()
-    learned_from_the_phrase(rows, kept)
-    path = write(rows, OUT_DIR, stamp)
-    print("\n".join(summary(rows)))
+        pass
+    for ending in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(ending, signal.SIG_IGN)       # a second Ctrl-C does not keep the table from being said
+    if not rows:
+        print("\nNo try was checked off, and nothing was written.", flush=True)
+        return 0
+    path = OUT_DIR / f"voice_{stamp}.csv"           # written after the last try that was checked off
+    print("\n" + "\n".join(summary(rows)))
     print(f"\nwrote {path} and its .txt\nStart the app again:  sudo systemctl start aura4.service", flush=True)
     return 0
 
