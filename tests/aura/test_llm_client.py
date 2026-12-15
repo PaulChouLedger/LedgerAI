@@ -388,6 +388,18 @@ def test_a_question_that_is_given_no_passages_has_no_phrase(llm):
     assert llm.names() == ["llm.started", "llm.sentence", "llm.finished"]
 
 
+def test_the_client_says_whether_the_reply_asked_for_last_was_given_passages(llm):
+    """The conversation listens for a reply to what was answered from the documents, whatever its words."""
+    assert llm.client.gave_passages is False
+    llm.replies("The boiler says F2.", ["That is low pressure."])
+    llm.engine.passages["The boiler says F2."] = PASSAGES
+    llm.client.stream_chat("The boiler says F2.")
+    assert llm.client.gave_passages is True
+    llm.replies("Good to know.", ["Okay."])
+    llm.client.stream_chat("Good to know.")
+    assert llm.client.gave_passages is False, "it is of the last reply, not of any before"
+
+
 def test_the_small_model_is_started_with_the_client_and_not_at_the_first_question(llm):
     assert llm.filler.started == 1 and llm.filler.asked == []
 

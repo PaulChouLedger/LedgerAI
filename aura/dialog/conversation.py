@@ -9,15 +9,17 @@ She is asleep when she was told to sleep, or when nothing has happened for
 ASLEEP_AFTER_S. The wake phrase wakes her, at the moment it is heard, and so
 does a tap on the screen; she then says AWAKE.
 
-After an answer, after that greeting, and after the welcome that ends the
-boot, the user may go on without the wake phrase: when the last of it has
+After an answer to something that asked her for something, after that
+greeting, and after the welcome that ends the boot, the user may go on
+without the wake phrase: when the last of it has
 sounded, the listener is told to listen ("follow_up.open"; how long is the
 listener's, FOLLOW_UP_S). Nothing else she says is followed so: not the line
 while she is still starting, not the reply to a command, not a shutdown's
 lines, not an answer that was stopped, and nothing while she is muted or
 asleep. **And not her answer to the user ending the conversation** ("No,
 thank you. That's all.": `ends_the_conversation` in llm/said.py): she
-answers it, and what comes next needs the wake phrase.
+answers it, and what comes next needs the wake phrase. **Nor her answer to a
+remark** (LISTENS_ONLY_AFTER_WHAT_WAS_ASKED, below).
 
 Locked (boot/lock.py), she answers nobody, and the wake phrase and a tap
 do not wake her: they bring the lock's page up, and she is woken when she
@@ -40,7 +42,7 @@ has been opened.
              "sleep.begin"       she was told to sleep, or was left alone: the screen goes dark
              "sleep.wake"        the wake phrase was heard while she slept
              "mute.toggled"      muted=False     she was woken with the microphone muted: it is on again
-             "follow_up.open"    since=float     an answer, the greeting, or the boot's welcome
+             "follow_up.open"    since=float     an answer to what asked for something, the greeting, or the boot's welcome
                                  has been said to its end, at `since` by time.monotonic():
                                  what is said next needs no wake phrase
 
@@ -49,6 +51,7 @@ Zero Qt imports. Whether she is asleep is kept here; a screen shows it.
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 
@@ -56,6 +59,7 @@ from core.bus import bus
 from core.config import HOUSEHOLD_CONVERSATION_MODE_S
 from core.state import state
 from dialog.intents import detect_intent
+from llm import engine as rule
 from llm.said import ends_the_conversation
 
 # With nothing happening for this long she goes to sleep by herself: the
@@ -91,6 +95,34 @@ GOING_TO_SLEEP = "Going to sleep. Say my name when you need me."
 # waited for her to go on. Like the welcome's lines (boot/conversation_engine.py)
 # it offers no help and asks for nothing she could do.
 AWAKE = "I'm here. Go ahead."
+
+
+# She listens for a reply, with no wake phrase, to what she says in answer to
+# something that asked her for something: a question or a request (by its
+# words, as the engine tells one: a question mark, the way it begins, "my"
+# and "our"), or anything she answered from the user's documents ("The boiler
+# says F2."). A remark she only acknowledges is answered and not listened
+# after. Until 15 December every answer was: on the Orin NX that morning,
+# opened by the passcode with friends in the room, their talk was taken for
+# replies for four minutes, each "Okay.", "Good to know." and "How can I
+# assist you now?" opening five seconds more ("We're not starting, we're done
+# with the show.", "got some water on it."), until the user muted her. None
+# of what was said there asked for anything by this rule. False: after every
+# answer, as it was.
+LISTENS_ONLY_AFTER_WHAT_WAS_ASKED = True
+
+
+_PARTS = re.compile(r"[,;:.!…]+|\s+(?:and|but|so)\s+", re.IGNORECASE)
+
+
+def asks_for_something(text: str) -> bool:
+    """Whether what was said asks her for something, by its words: all of
+    it, or a part of it that begins as a question or a request does ("Not
+    now, tell me about the lease")."""
+    if not LISTENS_ONLY_AFTER_WHAT_WAS_ASKED or rule.ASKS is None:
+        return True
+    return any(rule.ASKS.search(part) or rule.REQUEST.search(part)
+               for part in (text, *_PARTS.split(text)) if part.strip())
 
 
 class Conversation:
@@ -271,17 +303,21 @@ class Conversation:
 
     def _answer(self, text: str, turn: int, ended: bool = False) -> None:
         """Have the LLM answer, and when the answer is all written, listen on
-        once it has been said; not when the user `ended` the conversation
-        with what is answered here. On a thread of its own."""
+        once it has been said: when what is answered here asked for
+        something or was answered from the user's documents, and not when
+        the user `ended` the conversation with it. On a thread of its own."""
         answered = self._llm_client.stream_chat(text)
+        asked = ended or asks_for_something(text) or bool(getattr(self._llm_client, "gave_passages", False))
         with self._lock:
             if turn != self._turn:
                 return          # stopped, or the next question has come
+            if not asked and self._sounded and answered is not False:
+                print("[conversation] What was said asked for nothing: she answers, and does not listen for a reply")
             # Every sentence was given to the speaker as it was written, so
             # an answer of which nothing has begun to sound has none. The
             # phrase said while an answer is worked out ("Let me check the
             # lease.") is not one: after it alone there is nothing to reply to.
-            self._then_listens = self._sounded and answered is not False and not ended
+            self._then_listens = self._sounded and answered is not False and asked and not ended
         self._listen_on()
 
     def _on_speech(self, **_kw) -> None:

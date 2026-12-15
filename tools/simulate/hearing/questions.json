@@ -12,6 +12,8 @@
   {"ask": "Yes.", "hears": "Yes."},
   {"ask": "No.", "hears": "No."},
   {"ask": "Thank you.", "hears": "Thank you."},
+  {"say": "What day is the rubbish collected?", "after": 1.0,
+   "unanswered": true},
   {"ask": "I am trying to remember what was done to the house last year, so can you tell me in which month the boiler was serviced?",
    "hears": "I am trying to remember what was done to the house last year, so can you tell me in which month the boiler was serviced?",
    "expect": ["October"]},

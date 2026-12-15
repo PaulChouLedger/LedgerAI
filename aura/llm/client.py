@@ -59,6 +59,10 @@ class LLMClient:
         # cannot un-cancel the last.
         self._reply: Optional[threading.Event] = None
         self._reply_lock = threading.Lock()
+        # Whether the reply that was asked for last was given passages of
+        # the user's documents: the conversation listens for a reply to an
+        # answer that came from them, whatever the words it was asked in.
+        self.gave_passages = False
         # While muted no reply is started, and the one being generated is
         # cancelled: the speaker would drop its sentences anyway.
         self._muted = False
@@ -113,6 +117,7 @@ class LLMClient:
     def _reply_to(self, text: str, cancelled: threading.Event) -> bool:
         """Emit the sentences of the reply until `cancelled` is set, and keep
         the turn. Whether there was a sentence."""
+        self.gave_passages = False
         if not llm_engine.loaded:
             print("[llm_client] LLM is not loaded; no reply")
             bus.emit("llm.error", error="LLM is not loaded")
@@ -135,6 +140,7 @@ class LLMClient:
             """The search is back. Only a question that is given passages
             gets a phrase: the model reads them now, which is the wait."""
             if found:
+                self.gave_passages = True
                 filler.ask(text, the_phrase)
 
         def the_phrase(phrase: str, why: str, took_s: float) -> None:

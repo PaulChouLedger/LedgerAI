@@ -1559,29 +1559,37 @@ def test_a_reply_is_reported_by_how_long_after_her_last_sound_it_was_said_and_wh
 def test_the_spoken_scenarios_say_a_reply_at_once_one_after_a_few_seconds_and_one_too_late(scenario):
     questions = json.loads((SIMULATE / scenario / "questions.json").read_text())
     replies = [question for question in questions if "after" in question]
-    assert all(questions[index - 1].get("expect") or questions[index - 1].get("does") == ["sleep.wake"]
-               or "after" in questions[index - 1]
-               for index, question in enumerate(questions) if "after" in question), \
-        "a reply follows an answer or her greeting: nothing else she says is listened after"
-    answered = [question["after"] for question in replies if not question.get("unanswered")]
-    assert min(answered) <= 1.0 and all(after < 5.0 for after in answered)
-    assert all("hears" in question for question in replies if not question.get("unanswered")), "heard whole"
-    # A reply that is not answered comes too late, or it follows her answer to the user ending the conversation,
-    # after which she does not listen ("No, thank you. That's all.": llm/said.py).
+    # She listens for a reply after an answer to what asked for something and after her greeting, and after
+    # nothing else she says: not after her answer to the user ending the conversation ("No, thank you. That's
+    # all.": llm/said.py), and not after her answer to a remark ("Thank you.": dialog/conversation.py).
     sys.path.insert(0, str(REPO / "aura"))
     try:
         from llm.said import ends_the_conversation
     finally:
         sys.path.remove(str(REPO / "aura"))
-    after_an_ending = [question for index, question in enumerate(questions)
-                       if "after" in question and ends_the_conversation(questions[index - 1].get("say", ""))]
-    assert all(question.get("unanswered") and question["after"] <= 2.0 for question in after_an_ending), \
-        "said at once after she has answered an ending, and not answered"
-    too_late = [question["after"] for question in replies if question.get("unanswered") and question not in after_an_ending]
+
+    def listened_after(index):
+        before = questions[index - 1]
+        if ends_the_conversation(before.get("say", "")):
+            return False
+        return bool(before.get("expect") or before.get("does") == ["sleep.wake"] or "after" in before)
+
+    at = [index for index, question in enumerate(questions) if "after" in question and not listened_after(index)]
+    not_listened_for = [questions[index] for index in at]
+    assert all(question.get("unanswered") and question["after"] <= 2.0 for question in not_listened_for), \
+        "said at once after something she does not listen after, and not answered"
+    answered = [question["after"] for question in replies if not question.get("unanswered")]
+    assert min(answered) <= 1.0 and all(after < 5.0 for after in answered)
+    assert all("hears" in question for question in replies if not question.get("unanswered")), "heard whole"
+    too_late = [question["after"] for index, question in enumerate(questions)
+                if "after" in question and question.get("unanswered") and index not in at]
     assert too_late and all(after > 6.0 for after in too_late), "five seconds, and the wait before them"
     if scenario == "hearing":
-        assert after_an_ending and "hears" in questions[questions.index(after_an_ending[0]) - 1], \
-            "the user ends the conversation, she answers that, and what he says next with no wake phrase is not heard"
+        before = [questions[index - 1] for index in at]
+        assert all("hears" in question for question in before) and len(before) == 2, "what she answered was heard"
+        assert [question.get("say") or question.get("ask") for question in before] == [
+            "Thank you.", "No, thank you. That's all."], \
+            "thanked, and told that this is all, she answers, and what is said next with no wake phrase is not heard"
         assert any("ask" in question for question in replies), "the wake phrase said from habit where none is needed"
         assert any(2.0 <= question["after"] <= 4.0 and "say" in question for question in replies), "after a few seconds"
 

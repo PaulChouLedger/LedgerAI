@@ -752,12 +752,91 @@ def test_her_answer_to_the_user_ending_the_conversation_is_not_followed_by_liste
 
 
 @pytest.mark.parametrize("said", ENDS_NOTHING)
-def test_what_is_not_plainly_an_ending_is_listened_after_as_ever(app, said, capsys):
-    """Taking something else for an ending would cost the user the wake phrase."""
+def test_what_is_not_plainly_an_ending_is_listened_after_as_ever(app, said, capsys, monkeypatch):
+    """Taking something else for an ending would cost the user the wake phrase. (With every answer
+    listened after, as until 15 December: a remark is not, for a reason of its own, below.)"""
+    monkeypatch.setattr(app.module, "LISTENS_ONLY_AFTER_WHAT_WAS_ASKED", False)
     app.speaker_speaks().hears(said)
     app.answer_is_written()
     assert app.listens_on == [app.she_has_said_it()]
     assert "ended the conversation" not in capsys.readouterr().out
+
+
+# ── She listens for a reply only to her answer to what asked for something ─────
+
+# The Orin NX, 15 December, opened by the passcode with friends in the room: for four minutes their
+# talk was taken for replies to her, each of her answers opening five seconds more.
+THE_ROOMS = ["We're not starting, we're done with the show.", "Oh, it's getting cute…",
+             "Dude, I don't need bar in that pen…", "got some water on it."]
+ASKS_NOTHING = THE_ROOMS + [
+    "Hello.", "Good morning.", "Thank you.", "Thanks.", "Okay.", "Yes.", "No.", "Good to know.", "Not much.",
+    "I'm hungry.", "I have nothing on right now.", "Just testing you.", "I don't know.", "It's nothing.",
+    "I think the earth is flat.", "No, the other one.", "That's it, the blue one.",
+]
+ASKS_FOR_SOMETHING = [
+    "Who is the plumber?", "Who is the plumber", "And Jonah's?", "How are you", "Okay, so what's the plan?",
+    "Tell me about the lease.", "Summarize the lease for me.", "Can you check the lease", "Is that all?",
+    "Not now, tell me about the lease", "I'm done with the report, what is next", "No thanks, but what time is it?",
+    "Thank you, and what about the boiler", "I want to put all my savings into one stock.",
+]
+
+
+@pytest.mark.parametrize("said", ASKS_NOTHING)
+def test_her_answer_to_a_remark_is_not_followed_by_listening(app, said, capsys):
+    """It is answered, as anything said to her is, and the room is not listened to after it."""
+    app.speaker_speaks().hears(said)
+    app.answer_is_written()
+    assert app.asked_the_llm() == [said] and app.speaker.said == ["An answer to: " + said]
+    app.she_has_said_it()
+    assert app.listens_on == []
+    log = capsys.readouterr().out
+    assert "[conversation] What was said asked for nothing: she answers, and does not listen for a reply" in log
+    assert said[:8] not in log, "the log does not have what was said"
+
+
+@pytest.mark.parametrize("said", ASKS_FOR_SOMETHING)
+def test_her_answer_to_what_asked_for_something_is_followed_by_listening(app, said, capsys):
+    app.speaker_speaks().hears(said)
+    app.answer_is_written()
+    assert app.listens_on == [app.she_has_said_it()]
+    assert "asked for nothing" not in capsys.readouterr().out
+
+
+def test_what_she_answered_from_the_documents_is_listened_after_whatever_its_words(app, capsys):
+    """ "The boiler says F2." asks for nothing by its words, and the answer is in the boiler's manual:
+    "How do I put that right?" is what follows."""
+    def writes(text):
+        app.llm.gave_passages = True
+        app.speaker.enqueue("That is low pressure.")
+    app.speaker_speaks().llm.writes = writes
+    app.hears("The boiler says F2.")
+    app.answer_is_written()
+    assert app.listens_on == [app.she_has_said_it()]
+    assert "asked for nothing" not in capsys.readouterr().out
+
+
+def test_the_rooms_talk_is_answered_once_and_she_does_not_go_on_listening(app):
+    """The latch: the welcome is listened after, somebody says something to somebody else, she
+    answers it, and that used to be listened after as well, and so on until she was muted."""
+    app.speaker_speaks().speaker.enqueue("Good morning.")
+    app.conversation.the_welcome()
+    assert app.listens_on == [app.she_has_said_it()], "after her welcome, as ever"
+    for said in THE_ROOMS:
+        app.hears(said)                 # the first within the five seconds; the others would not be recorded
+        app.answer_is_written()
+        app.she_has_said_it()
+    assert len(app.listens_on) == 1, "none of her answers opened five seconds more"
+    app.hears("Who is the plumber?")    # with the wake phrase
+    app.answer_is_written()
+    at = app.she_has_said_it()
+    assert app.listens_on[1:] == [at], "and a question is listened after as ever"
+
+
+def test_every_answer_can_be_listened_after_as_it_was(app, monkeypatch):
+    monkeypatch.setattr(app.module, "LISTENS_ONLY_AFTER_WHAT_WAS_ASKED", False)
+    app.speaker_speaks().hears("got some water on it.")
+    app.answer_is_written()
+    assert app.listens_on == [app.she_has_said_it()]
 
 
 def test_what_comes_after_an_ending_is_listened_after_again(app):
