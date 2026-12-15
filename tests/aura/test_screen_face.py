@@ -1672,6 +1672,76 @@ def test_the_update_row_says_how_far_a_pack_is(told):
     assert told.face.asks() == [("update.apply", {})], "and it can be tried again"
 
 
+def test_the_update_row_says_of_a_pack_that_was_put_back_that_it_was(told):
+    """A pack that was put in place, did not start and was taken out again is not taken a second time
+    (aura/device/update.py). "Not taken" alone would read as if nothing had been tried."""
+    told.on("update.status", state="ready", commit="abcdef1234567890", size=48_000_000).on("update.ready", commit="abcdef1234567890")
+    told.on("update.status", state="refused", why="it did not start here and was put back", put_back=True,
+            commit="abcdef1234567890", when="2026-12-14T21:03:00Z").on("update.ready", commit="")
+    assert (says_of_the_update(told), told.face.shows()["update"]) == ("Did not start, put back", "")
+    told.face.apply_update()
+    assert told.face.asks() == [], "and there is nothing to tap for"
+    assert says_of_the_update(told.on("update.status", state="refused", why="it is not signed by us")) == "Not taken"
+
+
+def fetching(told, done=0):
+    return told.on("update.status", state="downloading", done=done, of=114_000_000)
+
+
+@pytest.mark.parametrize("page", ["general", "settings", "wifi"])
+def test_a_page_stays_open_while_an_update_is_fetched_and_put_in_place(told, page):
+    """The user, 14 December, of the first pack the Orin NX fetched itself (114 MB in 55 s): "update screen
+    closed and when back to home screen with download around 60%. I want settings screen to persist while
+    update is downloading". A page nobody touches closes after thirty seconds, and thirty of fifty-five
+    is 55 %."""
+    told.on("update.ready", commit="abcdef1234567890").opens(page).face.apply_update()
+    fetching(told).wait(PAGE_STAYS_S - 1)
+    assert fetching(told, 60_000_000).wait(PAGE_STAYS_S * 2).page == page, "past the thirty seconds, with nobody touching it"
+    assert told.on("update.status", state="installing").wait(PAGE_STAYS_S * 20).page == page, "however long it takes"
+    assert told.on("update.status", state="restarting").wait(PAGE_STAYS_S * 2).page == page, "until the app is gone"
+    if page == "general":
+        assert says_of_the_update(told) == "Restarting"
+
+
+@pytest.mark.parametrize("ended", [{"state": "failed", "why": "the pack is not the size the update file says"},
+                                   {"state": "refused", "why": "it is not signed by us"},
+                                   {"state": "something new"}])
+def test_when_the_update_has_ended_the_page_stays_as_long_as_any_page_from_then(told, ended):
+    """So that what the row says of it can be read: it had been open far longer than a page stays."""
+    told.on("update.ready", commit="abcdef1234567890").opens("general").face.apply_update()
+    fetching(told).wait(PAGE_STAYS_S * 3)
+    told.on("update.status", **ended)
+    assert told.wait(PAGE_STAYS_S - 1).page == "general", "thirty seconds from when it ended"
+    assert told.wait(1).page == "", "and then it closes like any other"
+
+
+def test_a_page_he_leaves_while_an_update_is_fetched_is_left_and_the_row_has_it_when_he_comes_back(told):
+    told.on("update.ready", commit="abcdef1234567890").opens("general").face.apply_update()
+    told.face.asks()
+    fetching(told, 10_000_000).face.back()
+    told.face.back()
+    assert told.page == "", "it is his to leave"
+    assert fetching(told, 70_000_000).wait(PAGE_STAYS_S).page == "", "and what goes on opens nothing"
+    assert says_of_the_update(told.opens("general")) == "Downloading 61%"
+    assert told.wait(PAGE_STAYS_S * 2).page == "general"
+
+
+def test_the_wake_phrase_still_takes_the_page_while_an_update_is_fetched(told):
+    told.opens("general")
+    assert fetching(told).wake_phrase().page == ""
+
+
+def test_the_loudspeakers_bar_is_left_as_ever_while_an_update_is_fetched(told):
+    """It is on the face, and no page of the settings."""
+    fetching(told).opens("sound")
+    assert told.wait(SOUND_STAYS_S - 0.5).page == "sound" and told.wait(0.5).page == ""
+
+
+def test_an_update_that_ends_with_no_page_open_opens_none(told):
+    fetching(told).on("update.status", state="failed", why="the network went")
+    assert told.wait(1).face.shows()["page"] == ""
+
+
 def test_a_pack_the_app_only_says_is_ready_is_said_so_on_the_row(told):
     """An app that says "update.ready" and nothing of where it stands: the row is lit, and says why."""
     assert says_of_the_update(told.on("update.ready", commit="abcdef1234567890")) == "Ready to install"

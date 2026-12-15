@@ -1451,7 +1451,9 @@ def test_another_phone_or_computer_is_let_in_from_the_list_with_a_new_code(wifi)
 def test_the_documents_are_listed_at_a_tap_and_the_code_is_then_good_no_longer(wifi):
     instead = wifi["the documents instead"]
     assert (instead["files"], instead["qr"], instead["code"]) == ("documents", None, None)
-    assert instead["heard"][0] == ["files.closed"]
+    # The tap's own word, whatever the page asked by itself meanwhile (it looks every two seconds, and on a
+    # Mac with other runs on it the steps before took that long once).
+    assert [said for said in instead["heard"] if said != ["files.look"]][0] == ["files.closed"]
     assert instead["connected"] == "1 phone or computer can send documents"
 
 

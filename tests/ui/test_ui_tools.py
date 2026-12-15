@@ -212,6 +212,8 @@ STATES = {
     "General, with the user's name and the update looked for": (
         {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Up to date"}, GENERAL),
     "General, a pack being fetched": ({"page": "general", "update": "c9ac689e", "updateSays": "Downloading 42%"}, GENERAL),
+    "General, a pack that was put back": (
+        {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Did not start, put back"}, GENERAL),
     "General, naming the puck": ({"page": "general", "naming": "true", "puck": "kitchen"}, {"back"}),
     "General, naming the user": ({"user": "Elena Marsh", "page": "general", "naming": "true", "whose": "user"}, {"back"}),
     "the Security page": ({"page": "security", "lock": "true", "voiced": "true"}, SECURITY),

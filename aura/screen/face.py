@@ -282,7 +282,9 @@ USER_NAME_CHARS = 60
 UPDATE_SAYS = {"off": "Not set up", "looking": "Looking", "current": "Up to date", "ready": "Ready to install",
                "unreachable": "Could not look", "refused": "Not taken", "installing": "Installing",
                "restarting": "Restarting", "failed": "Did not install"}
-# While a pack is being put in place a tap on the row does nothing.
+# Of a pack that was put in place here, did not start and was taken out again ("refused" with `put_back`).
+UPDATE_PUT_BACK = "Did not start, put back"
+# While a pack is being put in place a tap on the row does nothing, and the page that is open stays.
 UPDATE_BUSY = ("downloading", "installing", "restarting")
 
 
@@ -414,8 +416,10 @@ class Face:
         """Called a few times a second: the ring runs on while she starts,
         the conversation leaves the face when it has stayed its time, and so
         does a page nobody touches (but not while a network is being
-        joined, a phone can be let in, or something on the Security page is
-        being changed). While the networks are shown, and
+        joined, a phone can be let in, something on the Security page is
+        being changed, or an update is being fetched and put in place: its
+        row says how far it is, and a pack of a hundred megabytes takes
+        longer than a page stays). While the networks are shown, and
         the Wi-Fi is switched on, they are asked for again every so often."""
         if self.mode == "boot":
             self._run_on()
@@ -424,7 +428,7 @@ class Face:
         elif self.mode == "unlocking" and self._now() >= self._opened_at:
             self._opened()
         if (self.page and self.page != "report" and not self.joining and not self._lets_in() and not self.securing
-                and self._now() >= self._page_closes_at):
+                and not self._stays_for_the_update() and self._now() >= self._page_closes_at):
             self._close()
         if (self.page == "wifi" and self.radio and not self.choosing and not self.joining
                 and self._now() >= self._looks_again_at):
@@ -491,6 +495,12 @@ class Face:
         else:
             self._close()       # and from the reset's page to the lock's, when it was opened there
         self.touched()
+
+    def _stays_for_the_update(self) -> bool:
+        """Whether the page that is open stays because a pack is on its way.
+        Not the loudspeaker's bar, which is on the face and no page of the
+        settings."""
+        return self.updating in UPDATE_BUSY and self.page != "sound"
 
     def touched(self) -> None:
         """The user touched the page that is open: it stays. The pages of
@@ -932,10 +942,15 @@ class Face:
         elif event == "update.status":
             # Where it stands, for the row. Only "current" is "Up to date": that it could not look, or has
             # no address to look at, is said as that.
+            was_busy = self.updating in UPDATE_BUSY
             self.updating = said.get("state", "") or ""
+            if was_busy and self.updating not in UPDATE_BUSY and self.page:
+                self.touched()      # it is over: what the row says of it can be read for as long as a page stays
             if self.updating == "downloading":
                 done, of = int(said.get("done", 0) or 0), int(said.get("of", 0) or 0)
                 self.update_says = f"Downloading {min(100, done * 100 // of)}%" if of > 0 else "Downloading"
+            elif self.updating == "refused" and said.get("put_back"):
+                self.update_says = UPDATE_PUT_BACK
             else:
                 self.update_says = UPDATE_SAYS.get(self.updating, "")
             if self.updating == "ready":
