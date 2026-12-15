@@ -155,7 +155,7 @@ APT_PACKAGES="
     libsndfile1 libasound2-dev alsa-utils pulseaudio-utils ffmpeg
     bluez network-manager policykit-1 openssl avahi-daemon avahi-utils
     libusb-1.0-0 usbutils gpiod jetson-gpio-common
-    unclutter xdotool x11-xserver-utils psmisc libglib2.0-bin openbox xloadimage
+    unclutter xdotool x11-xserver-utils psmisc libglib2.0-bin openbox xloadimage libx11-6 libxfixes3
 "
 
 # Groups the account needs: sound devices, the GPU, reading unit logs, and

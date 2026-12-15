@@ -55,6 +55,15 @@ Item {
     property real progress: 1                // how far round the ring is while she starts or shuts down, 0 to 1
     property string status: ""               // while she starts: what she is doing, in a few words
     property bool late: false                // her start is late: a control that starts the board again is under them
+    // Her start begins with her mark alone, and her name, the words and the ring come in round it. The
+    // first frame is what screen.py keeps as a picture, and the session has that picture on the panel
+    // before the app's window is there and while the app is started again: the page comes up over the same
+    // mark in the same place, and nothing jumps. With the name, the words and the ring in it the picture
+    // was one of a page on which something moves, standing still for as long as a restart takes, and
+    // looked frozen (the user, 14 December). screen.py says when the first frame has been shown.
+    property bool markAlone: false
+    property real come: markAlone ? 0 : 1
+    Behavior on come { enabled: face.moving; NumberAnimation { duration: 700; easing.type: Easing.InOutCubic } }
     property bool sure: false                // it was tapped once, and asks to be tapped again
     property string trouble: ""              // she started without something: what she cannot do, where the day stands
     property string troubleSays: ""          // and in a sentence, on the page a tap on that opens
@@ -308,7 +317,7 @@ Item {
             // Where the ring will be, while she starts, and where it was, while she shuts down.
             Halo {
                 anchors.centerIn: parent; size: 1134
-                visible: opacity > 0; opacity: 0.16 * Math.max(face.starting, face.going)
+                visible: opacity > 0; opacity: 0.16 * Math.max(face.starting, face.going) * face.come
                 thickness: 3; glow: 0
             }
             // The ring: thin at rest; thick and pulsing while she listens; steady while she thinks; as thick as
@@ -326,7 +335,7 @@ Item {
                                         + face.locks * (8 * face.voice + 8 * face.opened) + 5 * face.gripped)
                 glow: 0.35 + face.hearing * (0.4 + 0.25 * face.pulse) + face.working * 0.3 + face.saying * (0.3 + 0.35 * face.voice)
                       + (face.starting + face.going) * 0.35 + 0.45 * face.locks * face.opened + 0.3 * face.gripped
-                opacity: (0.55 + 0.45 * Math.max(face.wake, face.saying, face.starting, face.going, face.locks, face.gripped)) * (1 - face.silenced)
+                opacity: (0.55 + 0.45 * Math.max(face.wake, face.saying, face.starting, face.going, face.locks, face.gripped)) * (1 - face.silenced) * face.come
             }
             // Muted: the ring is one dull red, and still.
             Halo {
@@ -337,20 +346,21 @@ Item {
             }
         }
 
-        // While she starts: AuraVision's mark and name, as the website has them, and under them what she is doing.
+        // While she starts: AuraVision's mark and name, as the website has them, and under them what she is
+        // doing. The mark is there from the first frame; the rest comes in after it (`come`).
         Item {
             anchors.fill: parent
             visible: opacity > 0.01; opacity: Math.max(0, 2 * face.starting - 1)
-            Mark { anchors.horizontalCenter: parent.horizontalCenter; y: 296; size: 208 }
+            Mark { objectName: "mark"; anchors.horizontalCenter: parent.horizontalCenter; y: 296; size: 208 }
             Type {
                 objectName: "name"
                 anchors.horizontalCenter: parent.horizontalCenter; anchors.horizontalCenterOffset: font.letterSpacing / 2
-                y: 560
+                y: 560; opacity: face.come
                 text: "AURAVISION"; display: true; size: 40; font.letterSpacing: 20
             }
             Type {
                 objectName: "status"
-                anchors.horizontalCenter: parent.horizontalCenter; y: 660
+                anchors.horizontalCenter: parent.horizontalCenter; y: 660; opacity: face.come
                 text: face.status; size: Look.note; color: Look.dim
             }
             // Late, the app says, and it waits on (up to ten minutes): the one thing there is to do about

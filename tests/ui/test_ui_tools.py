@@ -526,6 +526,7 @@ ring = [across(a, range(456, 478)) for a in range(0, 360, 10)]
 # What is written is the ink (688 of 765); the ember, what is lit and the ring, is 496, and its lightest 573.
 print(json.dumps({"ring": ring, "inside_the_ring": max(across(a, range(436, 446)) for a in range(0, 360, 10)),
                   "the_mark": gold(436, 296, 644, 504), "beside_the_mark": count(280, 300, 424, 460, 600),
+                  "where_the_mark_is": count(428, 288, 652, 512, 0),
                   "name": count(240, 556, 840, 620, 600), "what_she_is_doing": count(300, 656, 780, 704, 300),
                   "above_the_name": count(280, 270, 800, 460, 600),
                   "under_the_name": count(300, 590, 780, 640, 300), "over_the_controls": count(300, 790, 780, 850, 300),
@@ -581,6 +582,23 @@ def test_the_ring_at_its_thickest_leaves_the_room_the_bubbles_are_held_to(tmp_pa
     loudest = measured(tmp_path, mode="speaking", level=1, answer="Yes.")
     assert min(loudest["ring"]) > THE_RING_IS_DRAWN, loudest["ring"]
     assert loudest["inside_the_ring"] < 330, "the ring reaches further in than 448 from the middle"
+
+
+@needs_the_environment
+def test_the_first_frame_of_her_start_is_her_mark_alone_and_the_rest_comes_in_round_it(tmp_path):
+    """It is the picture the panel has while the app is not there (screen.py keeps it, the session paints
+    it), so nothing is in it that moves on the page: no name, no words, no ring (the user, 14 December)."""
+    first = measured(tmp_path, mode="boot", progress=0.3, status="Getting ready to listen", markAlone="true")
+    assert first["the_mark"] > 300 and first["glass"] == set()
+    assert first["anywhere"] == first["where_the_mark_is"], "nothing is lit but her mark"
+    assert max(first["ring"]) == 0 and first["name"] == 0 and first["what_she_is_doing"] == 0
+    page = measured(tmp_path, mode="boot", progress=0.3, status="Getting ready to listen")
+    assert page["the_mark"] == first["the_mark"] and page["where_the_mark_is"] == first["where_the_mark_is"], \
+        "the same mark in the same place"
+    assert page["name"] > 80 and page["what_she_is_doing"] > 60 and page["ring"][0] > THE_RING_IS_DRAWN
+    face = FACE.read_text()
+    assert "property bool markAlone: false" in face, "a face that nobody tells otherwise is whole (the tools draw it so)"
+    assert "property real come: markAlone ? 0 : 1" in face
 
 
 @needs_the_environment

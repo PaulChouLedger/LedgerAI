@@ -1320,6 +1320,11 @@ def test_the_session_needs_what_the_install_brings():
     for program, package in (("xsetroot", "x11-xserver-utils"), ("xset", "x11-xserver-utils"), ("xdotool", "xdotool"),
                              ("xsetbg", "xloadimage")):
         assert re.search(rf"^ *{program} ", script, re.MULTILINE) and package in packages
+    # What hides the pointer is the tree's own, and uses two of the X server's libraries.
+    assert re.search(r'^python3 -B "\$\(dirname "\$\{BASH_SOURCE\[0\]\}"\)/hide_pointer.py" &$', script, re.MULTILINE)
+    hides = (REPO / "boot" / "hide_pointer.py").read_text()
+    for library, package in (("libX11.so.6", "libx11-6"), ("libXfixes.so.3", "libxfixes3")):
+        assert f'"{library}"' in hides and package in packages
     # The window manager has no shortcuts or menus of its own: an empty section
     # means none, a missing one would bring Openbox's.
     settings = ElementTree.parse(REPO / "boot" / "openbox.xml").getroot()
@@ -1328,9 +1333,14 @@ def test_the_session_needs_what_the_install_brings():
         assert len(found) == 0
 
 
-def run_the_session(folder: Path, picture: bool, xsetbg: str = "exit 0") -> list:
+HIDES_THE_POINTER = "python3 -B REPO/boot/hide_pointer.py"
+
+
+def run_the_session(folder: Path, picture: bool, xsetbg: str = "exit 0", python3: str = "exit 0") -> list:
     """Run boot/aura_session.sh in a copy of the repo's boot/ with stand-ins
-    for the X programs, and give back what it ran, in order."""
+    for the X programs, and give back what it ran, in order. What hides the
+    pointer is run beside the rest, so its line comes where it may: it is
+    looked for, once in every session, and not given back."""
     boot, programs, calls = folder / "repo" / "boot", folder / "bin", folder / "calls"
     boot.mkdir(parents=True), programs.mkdir()
     for name in ("aura_session.sh", "openbox.xml"):
@@ -1338,16 +1348,18 @@ def run_the_session(folder: Path, picture: bool, xsetbg: str = "exit 0") -> list
     if picture:
         (folder / ".cache" / "aura").mkdir(parents=True)
         (folder / ".cache" / "aura" / "first_picture.png").write_bytes(b"a picture")
-    for name in ("xsetroot", "xdotool", "xset", "openbox", "xsetbg"):
+    for name in ("xsetroot", "xdotool", "xset", "openbox", "xsetbg", "python3"):
         if name == "xsetbg" and xsetbg is None:
             continue                                # a board without xloadimage
         program = programs / name
-        program.write_text(f'#!/bin/bash\necho "{name} $*" >> "{calls}"\n' + (xsetbg if name == "xsetbg" else "exit 0") + "\n")
+        program.write_text(f'#!/bin/bash\necho "{name} $*" >> "{calls}"\n' + {"xsetbg": xsetbg, "python3": python3}.get(name, "exit 0") + "\n")
         program.chmod(0o755)
     ran = subprocess.run(["/bin/bash", str(boot / "aura_session.sh")], capture_output=True, text=True, timeout=30,
                          env={"PATH": f"{programs}:/usr/bin:/bin", "HOME": str(folder)})
     assert ran.returncode == 0, ran.stdout + ran.stderr
-    return [line.replace(str(folder / "repo"), "REPO").replace(str(folder), "HOME") for line in calls.read_text().splitlines()]
+    lines = [line.replace(str(folder / "repo"), "REPO").replace(str(folder), "HOME") for line in calls.read_text().splitlines()]
+    assert lines.count(HIDES_THE_POINTER) == 1, lines
+    return [line for line in lines if line != HIDES_THE_POINTER]
 
 
 def test_the_session_paints_her_start_once_the_app_has_kept_a_picture_of_it(tmp_path):
@@ -1363,6 +1375,18 @@ def test_the_session_paints_her_start_once_the_app_has_kept_a_picture_of_it(tmp_
                                   "xsetbg -center HOME/.cache/aura/first_picture.png -border black"], \
         "black first: a file that is no picture leaves it so (xloadimage 4.1 says so and ends, or falls over)"
     assert started_before[2:] == new_board[1:], "and everything else as it was"
+
+
+def test_the_session_has_the_pointer_hidden_and_starts_whether_or_not_it_could_be(tmp_path):
+    """The user at the panel, 14 December, 23:52: "also hide the ubintu cursor. white cursor appears during
+    still image". Every session runs what hides it (run_the_session looks for it), beside the rest: it
+    stays for as long as the X server runs, and the session does not wait for it."""
+    hidden = run_the_session(tmp_path / "hidden", picture=True)
+    not_hidden = run_the_session(tmp_path / "not", picture=True, python3="echo '[session] The pointer is NOT hidden' >&2; exit 1")
+    assert hidden == not_hidden and hidden[-1].startswith("openbox --config-file ")
+    script = (REPO / "boot" / "aura_session.sh").read_text()
+    assert script.index("xsetroot -solid black") < script.index("hide_pointer.py") < script.index("\nexec openbox "), \
+        "before the window manager, which is what gives the screen a pointer"
 
 
 def test_a_picture_that_cannot_be_painted_does_not_keep_the_session_from_starting(tmp_path):

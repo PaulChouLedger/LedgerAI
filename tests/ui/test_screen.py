@@ -225,7 +225,7 @@ FIRST = r'''
 import json, sys, time
 sys.path.insert(0, sys.argv[1])
 from PySide6.QtCore import QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QImage
 import screen.face
 from screen.screen import Screen
 
@@ -234,7 +234,7 @@ began = time.monotonic()
 shown = Screen(side=540, setup=False)
 face = shown.view.rootObject()
 def as_it_is():
-    return {name: face.property(name) for name in ("mode", "starting", "drawnRound", "progress", "wake", "paging")}
+    return {name: face.property(name) for name in ("mode", "starting", "drawnRound", "progress", "wake", "paging", "markAlone", "come")}
 result = {"as it is made": as_it_is()}
 result["the ring ran as far in a second"] = 1 / screen.face.BOOT_USUALLY_S
 result["loaded_in"] = time.monotonic() - began
@@ -243,11 +243,20 @@ first = shown.view.grabWindow()
 def later():
     result["a second later"] = as_it_is()
     now = shown.view.grabWindow()
-    def apart(x, y):
-        a, b = first.pixelColor(x, y), now.pixelColor(x, y)
+    black = QImage(first.size(), QImage.Format_RGB32); black.fill(0)
+    def apart(one, other, x, y):
+        a, b = one.pixelColor(x, y), other.pixelColor(x, y)
         return abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue())
-    result["points"] = sum(1 for x in range(0, first.width(), 3) for y in range(0, first.height(), 3))
-    result["not the same"] = sum(apart(x, y) > 40 for x in range(0, first.width(), 3) for y in range(0, first.height(), 3))
+    # Where her mark stands on the page of her start (Face.qml: 208 across, from 436 and 296), with a little room.
+    scale = first.width() / 1080
+    def in_the_mark(x, y):
+        return 430 * scale <= x <= 650 * scale and 290 * scale <= y <= 510 * scale
+    points = [(x, y) for x in range(0, first.width(), 3) for y in range(0, first.height(), 3)]
+    def count(one, other, where):
+        return sum(apart(one, other, x, y) > 40 for x, y in points if in_the_mark(x, y) == where)
+    result["at first: lit in her mark"], result["at first: lit beside it"] = count(first, black, True), count(first, black, False)
+    result["a second later: lit beside her mark"] = count(now, black, False)
+    result["her mark is not the same a second later"] = count(first, now, True)
     print(json.dumps(result))
     app.quit()
 
@@ -259,13 +268,17 @@ app.exec()
 def test_the_first_thing_on_the_screen_is_her_start_and_not_the_face(tmp_path):
     """The user filmed a board's start on 12 December: the clock and the controls for a second, and then
     AuraVision's mark and name. The face was made as it is at rest and told of her start after, and went
-    over to it as it goes from one thing to the next. It is made showing her start."""
+    over to it as it goes from one thing to the next. It is made showing her start.
+
+    And of her start, her mark alone (the user at the panel, 14 December, of the picture that is on the
+    panel while the app is not there, which is this frame: "just show logo with no words, no ring"). Her
+    name, the words and the ring come in round it when that frame has been shown."""
     ran = run(REPO / "aura", tmp_path / "face.png", script=FIRST)
     assert ran.returncode == 0, ran.stdout + ran.stderr
     first = json.loads(ran.stdout.splitlines()[-1])
     made, later = first["as it is made"], first["a second later"]
     assert made["mode"] == "boot"
-    assert made["starting"] == 1, "her mark and name are there whole, and no clock under them"
+    assert made["starting"] == 1, "her start is there whole, and no clock under it"
     # As far as the ring runs in the time the face took to load there, and no further: how long that is
     # is the machine's (0.65 s on a busy Mac, where this allowed 0.48 s and failed).
     as_far_as_it_ran = first["loaded_in"] * first["the ring ran as far in a second"]
@@ -274,11 +287,15 @@ def test_the_first_thing_on_the_screen_is_her_start_and_not_the_face(tmp_path):
     assert (made["wake"], made["paging"]) == (0, 0)
     assert later["starting"] == 1 and made["drawnRound"] <= later["drawnRound"] <= 0.12 + 0.0001, \
         "from there it only goes on, short of its first mark (0.14), which nothing has been loaded for"
-    assert first["points"] > 30_000 and first["not the same"] < 40, "the first picture is the one that stays"
+    assert (made["markAlone"], made["come"]) == (True, 0) and (later["markAlone"], later["come"]) == (False, 1)
+    assert first["at first: lit in her mark"] > 400 and first["at first: lit beside it"] == 0, \
+        "the first frame is her mark and nothing else: no name, no words, no ring"
+    assert first["a second later: lit beside her mark"] > 100, "her name, the words and the ring have come in"
+    assert first["her mark is not the same a second later"] < 20, "round the same mark in the same place"
 
 
 KEEPS = r'''
-import json, sys, threading, time
+import json, subprocess, sys, threading, time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 folder = Path(sys.argv[3]).parent
@@ -301,22 +318,28 @@ shown = Screen(side=540, logs=True, setup=False, keeps=kept if keeps else None)
 face = shown.view.rootObject()
 result = {}
 
-def apart(one, other):
+def apart(one, other, in_the_mark=None):
+    """How many points differ: anywhere, or only where her mark stands on the page of her start (Face.qml:
+    208 across, from 436 and 296; with a little room), or only beside that."""
     def at(x, y):
         a, b = one.pixelColor(x, y), other.pixelColor(x, y)
         return abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue())
-    return sum(at(x, y) > 40 for x in range(0, 1080, 3) for y in range(0, 1080, 3))
+    return sum(at(x, y) > 40 for x in range(0, 1080, 3) for y in range(0, 1080, 3)
+               if in_the_mark is None or in_the_mark == (430 <= x <= 650 and 290 <= y <= 510))
 
 def a_second_in():
     picture = QImage(str(kept))
-    result["kept"] = kept.is_file()
+    result["kept"], result["file"] = kept.is_file(), str(kept)
     result["beside"] = sorted(path.name for path in kept.parent.iterdir()) if kept.parent.is_dir() else []
     if result["kept"]:
         shown.picture(sys.argv[3])
+        on_the_screen = QImage(sys.argv[3])
         result["size"] = [picture.width(), picture.height()]
-        result["not as the screen has it"] = apart(picture, QImage(sys.argv[3]))
         black = QImage(1080, 1080, QImage.Format_RGB32); black.fill(0)
         result["not black"] = apart(picture, black)
+        result["not black beside her mark"] = apart(picture, black, in_the_mark=False)
+        result["her mark is not as the screen has it"] = apart(picture, on_the_screen, in_the_mark=True)
+        result["the screen has beside her mark"] = apart(on_the_screen, black, in_the_mark=False)
     result["ran while she started"] = list(ran)
     bus.emit("boot.complete")
     QTimer.singleShot(300, started)
@@ -343,8 +366,19 @@ def going():
 
 def gone():
     result["gone"] = list(ran)
+    print("[test] From here on it is the test that has pictures kept", flush=True)
     # A picture that cannot be written is said, and nothing more comes of it.
     screen.screen.keep(QImage(4, 4, QImage.Format_RGB32), Path("/dev/null/screen/first_picture.png"))
+    result["after one that could not be written"] = list(ran)
+    # One that cannot be painted behind the window is kept all the same, and that is said: a machine that
+    # has no such program (this one, without the stand-in), and a program that falls over.
+    def no_such_program(command, **how):
+        raise FileNotFoundError(2, "No such file or directory", command[0])
+    screen.screen.subprocess.run = no_such_program
+    screen.screen.keep(QImage(4, 4, QImage.Format_RGB32), folder / "no_program.png", logs=True)
+    screen.screen.subprocess.run = lambda command, **how: subprocess.CompletedProcess(command, 1)
+    screen.screen.keep(QImage(4, 4, QImage.Format_RGB32), folder / "falls_over.png", logs=True)
+    result["kept though not painted"] = [(folder / name).is_file() for name in ("no_program.png", "falls_over.png")]
     print(json.dumps(result))
     app.quit()
 
@@ -366,25 +400,49 @@ def test_the_first_picture_of_her_start_is_kept_as_the_screen_has_it(kept):
     boot page, so it seems to be there already". The session paints the file at the next start."""
     assert kept["kept"] and kept["size"] == [1080, 1080], "the panel's size, whatever the window is"
     assert kept["beside"] == ["first_picture.png"], "written beside itself and put in place, and nothing left"
-    assert kept["not black"] > 1500, "her mark and name are in it"
-    assert kept["not as the screen has it"] < 40, "a second on the screen still has what the picture has, but for the ring"
     assert "[screen] The first picture of her start is kept for the next start of the board" in kept["log"]
-    assert kept["ran while she started"] == []
+
+
+def test_the_picture_that_is_kept_is_her_mark_alone_where_the_page_has_it(kept):
+    """The user at the panel, 14 December, 23:49, of the 23 seconds an update took: "change boot screen from
+    the boot scplash with loading ring and getting ready to answer yo jus the logo with auravision letters,
+    when its the same, it looks like its frozen", and then: "just show logo with no words, no ring". The
+    picture had her mark, her name, "Starting" and the ring at its beginning: a page on which something
+    moves, standing still. It is the page's first frame, which is the mark and nothing else."""
+    assert kept["not black"] > 1500, "her mark is in it"
+    assert kept["not black beside her mark"] == 0, "and nothing else: no name, no words, no ring"
+    assert kept["her mark is not as the screen has it"] < 40, "a second on, the page has the same mark in the same place"
+    assert kept["the screen has beside her mark"] > 400, "with her name, the words and the ring come in round it"
+
+
+def test_the_picture_is_painted_behind_the_window_when_it_has_been_kept(kept):
+    """What the session painted at its start is the picture of the start before, and it stays behind the
+    window until the board is next started: after an update that changes the picture, every restart of
+    the app until then would still show the old one. The app paints the new one there, as the session would."""
+    assert kept["ran while she started"] == [["xsetbg", "-center", kept["file"], "-border", "black"]]
+    assert "[screen] It is behind her window from now on (painted in " in kept["log"]
+    assert kept["after one that could not be written"] == kept["gone"], "nothing is painted of a picture that was not written"
+    assert kept["kept though not painted"] == [True, True]
+    assert "[screen] It was NOT painted behind her window ([Errno 2] No such file or directory: 'xsetbg'): " \
+           "what is there is as the session left it" in kept["log"]
+    assert "[screen] It was NOT painted behind her window (xsetbg ended with 1)" in kept["log"]
 
 
 def test_a_face_that_is_turned_has_no_picture_of_her_start_any_more(kept):
-    """It has her as she was turned before: painted at the next start, her mark and name would be seen to
-    jump round when the window comes. That start is black, as every start was, and keeps a new one."""
+    """It has her mark as it was turned before: painted at the next start, the mark would be seen to jump
+    round when the window comes. That start is black, as every start was, and keeps a new one. What is
+    behind the window is painted black there and then: it is what is seen if the app is started again."""
     assert kept["mode"] == "rest"
-    assert kept["turned"] == [90.0, False, []]
+    assert kept["turned"] == [90.0, False, kept["ran while she started"] + [["xsetroot", "-solid", "black"]]]
 
 
 def test_when_the_power_is_to_go_what_is_behind_the_window_is_painted_black(kept):
     """The app ends the moment it has asked for the power to go or the board to start again, and its window
     with it: the picture of her start would be on the panel from then until the board is down."""
-    assert kept["counting"] == ["shutdown", []], "not while it can still be called off"
-    assert kept["going"] == ["off", [["xsetroot", "-solid", "black"]]]
-    assert kept["gone"] == [["xsetroot", "-solid", "black"]], "once"
+    before = kept["turned"][2]
+    assert kept["counting"] == ["shutdown", before], "not while it can still be called off"
+    assert kept["going"] == ["off", before + [["xsetroot", "-solid", "black"]]]
+    assert kept["gone"] == before + [["xsetroot", "-solid", "black"]], "once"
     assert "[screen] The first picture of her start was NOT kept (/dev/null/screen/first_picture.png)" in kept["log"]
 
 
@@ -395,7 +453,7 @@ def test_a_screen_that_is_given_no_file_keeps_no_picture_and_paints_nothing(tmp_
     without = json.loads(ran.stdout.splitlines()[-1])
     assert without["kept"] is False and without["beside"] == []
     assert without["going"] == ["off", []] and without["gone"] == []
-    assert "first picture of her start is kept" not in ran.stdout
+    assert "first picture of her start is kept" not in ran.stdout.split("[test] From here on")[0]
 
 
 def test_the_app_has_its_screen_keep_the_picture_where_the_session_looks_for_it():
