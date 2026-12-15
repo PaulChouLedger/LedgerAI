@@ -1,6 +1,6 @@
-// General: the puck's name, the user's, how it stands with an update, and a report of something wrong. A
-// page of the face (Face.qml), which the settings open; the face gives it what it shows and passes on what
-// is done on it.
+// General: the puck's name, the user's, the time zone, how it stands with an update, and a report of
+// something wrong. A page of the face (Face.qml), which the settings open; the face gives it what it shows
+// and passes on what is done on it.
 //
 // The name's row shows the name. ".local" is the address on the files page, not part of the name. Tapping
 // the row brings the keys up in the place of the rows; Done keeps the name when it is one a browser can be
@@ -8,6 +8,11 @@
 // is kept as it is typed, capitals and all, and a word begins with one by itself; Done with nothing typed
 // takes the name away. While she is set up for the first time (`setup`) the page is the keys alone, for
 // the one name and then the other, and the control at its foot goes on without a name.
+//
+// The time zone's row is there once the app has said which zone the board is in (`zone`): a device whose
+// app sets none has four rows, as tall as they were. With it there are five, each a little lower, so that
+// the fifth ends above the control that goes back. Each row has its place in numbers: glass in a Column
+// that grows is moved without being told (GlassRow.qml).
 import QtQuick
 import AuraKit
 
@@ -24,6 +29,10 @@ Item {
     readonly property bool yours: whose === "user"
     property string nameWhy: ""              // why the one that was typed was not taken
     property bool setup: false               // she is being set up: the name is asked for, and may be left out
+    property string zone: ""                 // the place of the time zone the board is in ("Chicago"); "" until the app has said
+    readonly property bool zoned: zone !== ""
+    readonly property real tall: zoned ? 88 : 100        // a row, and from one row's top to the next's
+    readonly property real apart: tall + 10
     property alias typed: keys.text          // what has been typed of the name
     signal reportTapped()
     signal updateTapped()
@@ -31,6 +40,7 @@ Item {
     signal puckNamed(string name)
     signal userTapped()
     signal userNamed(string name)
+    signal zoneTapped()
     signal backTapped()
     signal nextTapped()
     signal touched()
@@ -113,27 +123,35 @@ Item {
         }
     }
 
-    Column {
+    Item {
         visible: !page.naming
-        anchors.horizontalCenter: parent.horizontalCenter; y: 288; spacing: 10
+        anchors.horizontalCenter: parent.horizontalCenter; y: 288; width: 640
         GlassRow {
             objectName: "name"
             backdrop: page.backdrop; icon: "house"; label: "Name"; opens: true
-            width: 640; height: 100
+            width: 640; height: page.tall
             detail: page.puck !== "" ? page.puck : "Not set"
             onTapped: page.nameTapped()
         }
         GlassRow {
             objectName: "user"
             backdrop: page.backdrop; icon: "user"; label: "Your name"; opens: true
-            width: 640; height: 100
+            y: page.apart; width: 640; height: page.tall
             detail: page.user !== "" ? page.user : "Not set"
             onTapped: page.userTapped()
         }
         GlassRow {
+            objectName: "zone"
+            visible: page.zoned
+            backdrop: page.backdrop; icon: "globe"; label: "Time zone"; opens: true
+            y: 2 * page.apart; width: 640; height: page.tall
+            detail: page.zone
+            onTapped: page.zoneTapped()
+        }
+        GlassRow {
             objectName: "update"
             backdrop: page.backdrop; icon: "upload"; label: "Update"
-            width: 640; height: 100
+            y: (page.zoned ? 3 : 2) * page.apart; width: 640; height: page.tall
             lit: page.update !== ""
             detail: page.updateSays
             onTapped: page.updateTapped()
@@ -141,7 +159,7 @@ Item {
         GlassRow {
             objectName: "report"
             backdrop: page.backdrop; icon: "mic"; label: "Report a problem"; opens: true
-            width: 640; height: 100
+            y: (page.zoned ? 4 : 3) * page.apart; width: 640; height: page.tall
             onTapped: page.reportTapped()
         }
     }

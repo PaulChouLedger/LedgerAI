@@ -1,0 +1,207 @@
+// Time zone: where the board's clock is, chosen by region and then by place. A page of the face (Face.qml),
+// which General opens and the first setup goes through; the face gives it what it shows and passes on
+// what is done on it. The app keeps the zone and says which there are; nothing here sets one.
+//
+// It is a list, as the Wi-Fi page's is: first the regions, the one that has the board's zone marked, and
+// UTC after them; a tap on a region lists its places by name, each with how far it is from UTC now, and the
+// board's own marked. A list opens where the marked one is. A tap on a place asks the app for it (`zoning`,
+// while the app has not answered: the list takes no tap), and the line under the page's name says what came
+// of it. A bar at the list's right edge says how far down a long list is: the Americas have 144 places.
+//
+// In the first setup (`setup`) the page begins with the zone the board has (`offered`), to be kept with one
+// tap or changed: a board is in the zone of whoever flashed it. No time is shown with it, which a board
+// that was in a box for a month does not know until a network sets its clock.
+import QtQuick
+import LiquidGlass
+import AuraKit
+
+Item {
+    id: page
+    width: 1080; height: 1080
+    property Item backdrop                   // what its glass bends: the face's colour
+    property string zoneIs: ""               // the place of the zone the board is in, as it is written ("Chicago")
+    property string zoneOffset: ""           // and how far that is from UTC now ("UTC−6"); "" if not known
+    property string region: ""               // the region whose places are listed; "" while the regions are
+    property string regionIs: ""             // and how it is written ("Americas")
+    property var places: []                  // each its name, what it says, its detail, whether it opens and whether it is chosen
+    property string zoning: ""               // the place that is being set, as it is written
+    property string why: ""                  // why the last one was not set
+    property bool setup: false               // she is being set up for the first time
+    property bool offered: false             // and the zone the board has is shown, to be kept or changed
+    signal placeTapped(string name)
+    signal keepTapped()                      // in the setup: the zone the board has is the right one
+    signal otherTapped()                     // and it is not
+    signal backTapped()
+    signal nextTapped()                      // in the setup, with no zone to offer: on, without one
+    signal touched()                         // the list was moved: the page is in use
+    // The zone the board is in, as a line: its place, and how far it is from UTC if that is known.
+    readonly property string inForce: zoneIs === "" ? "Not set" : zoneOffset === "" ? zoneIs : zoneIs + "  ·  " + zoneOffset
+
+    // The list begins where the marked row is, each time the page is opened and each time it lists something
+    // else, for which it is emptied and filled anew. While it lists the same its rows are changed one by one,
+    // so it stays where the finger left it.
+    property string listed: "?"              // what the list was last filled for: a region, or "" for the regions
+    function settle() {
+        let chosen = -1
+        for (let i = 0; i < places.length; i++) {
+            if (places[i].chosen)
+                chosen = i
+        }
+        if (chosen > 0)
+            list.positionViewAtIndex(chosen, ListView.Center)
+        else
+            list.positionViewAtBeginning()
+    }
+    onVisibleChanged: if (visible) settle()
+    onPlacesChanged: {
+        if (listed !== region)
+            rows.clear()
+        for (let i = 0; i < places.length; i++) {
+            if (i < rows.count)
+                rows.set(i, places[i])
+            else
+                rows.append(places[i])
+        }
+        if (rows.count > places.length)
+            rows.remove(places.length, rows.count - places.length)
+        if (listed !== region) {
+            listed = region
+            settle()
+        }
+    }
+    ListModel { id: rows }
+
+    Type {
+        objectName: "head"
+        anchors.horizontalCenter: parent.horizontalCenter; y: 190
+        text: page.offered || page.region === "" ? "Time zone" : page.regionIs; display: true; size: Look.head
+    }
+
+    // The regions, or a region's places.
+    Item {
+        anchors.fill: parent
+        visible: !page.offered
+        Type {
+            objectName: "standing"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 264
+            width: Math.min(implicitWidth, 600); elide: Text.ElideRight
+            text: page.zoning !== "" ? "Setting " + page.zoning : page.why !== "" ? page.why : page.inForce
+            size: Look.note; color: page.why !== "" && page.zoning === "" ? Look.warm : Look.dim
+            textFormat: Text.PlainText       // a place's name is the app's: shown as it is, not as markup
+        }
+        GlassSurface {
+            objectName: "places"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 320
+            width: 720; height: 410; radius: Look.large
+            backdrop: page.backdrop; dark: true; backdropColor: "black"
+            ListView {
+                id: list
+                objectName: "zones"       // not "list": the Wi-Fi page's is found by that name
+                anchors.fill: parent; anchors.topMargin: 12; anchors.bottomMargin: 12
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: rows
+                onMovementStarted: page.touched()
+                delegate: Item {
+                    id: row
+                    required property int index
+                    required property string name
+                    required property string says
+                    required property string detail
+                    required property bool opens
+                    required property bool chosen
+                    objectName: "place " + name
+                    width: list.width; height: 80    // four and most of the fifth are seen: there are more
+                    opacity: touch.pressed || page.zoning !== "" ? 0.5 : 1
+                    Type {
+                        x: 48; anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - x - (row.detail !== "" ? 260 : 100); elide: Text.ElideRight
+                        text: row.says; size: Look.body; weight: Look.strong; textFormat: Text.PlainText
+                    }
+                    Type {
+                        objectName: "offset"
+                        visible: row.detail !== ""
+                        anchors.right: parent.right; anchors.rightMargin: 100; anchors.verticalCenter: parent.verticalCenter
+                        text: row.detail; size: Look.note; color: Look.dim; textFormat: Text.PlainText
+                    }
+                    Icon {
+                        objectName: "mark"
+                        visible: row.chosen || row.opens
+                        anchors.right: parent.right; anchors.rightMargin: 48; anchors.verticalCenter: parent.verticalCenter
+                        name: row.chosen ? "check" : "chevron-right"; size: 32
+                        color: row.chosen ? Look.ink : Look.faint
+                    }
+                    Rectangle {
+                        visible: row.index > 0
+                        x: 48; width: parent.width - x - 48; height: 1; color: Look.line
+                    }
+                    TapHandler {
+                        id: touch
+                        enabled: page.zoning === ""
+                        gesturePolicy: TapHandler.ReleaseWithinBounds
+                        onTapped: page.placeTapped(row.name)
+                    }
+                }
+            }
+            // How far down the list is, when there is more of it than is seen.
+            Rectangle {
+                objectName: "how far"
+                visible: list.visibleArea.heightRatio < 1
+                readonly property real room: parent.height - 2 * Look.large
+                x: parent.width - 18; width: 6; radius: width / 2; color: Look.edge
+                height: Math.max(36, room * list.visibleArea.heightRatio)
+                y: Look.large + (room - height) * Math.min(1, list.visibleArea.yPosition / Math.max(0.001, 1 - list.visibleArea.heightRatio))
+            }
+        }
+        GlassButton {
+            objectName: "back"
+            visible: !page.setup || page.region !== "" || page.zoneIs !== ""
+            anchors.horizontalCenter: parent.horizontalCenter; y: 768
+            backdrop: page.backdrop; icon: "chevron-left"; size: Look.control
+            onTapped: page.backTapped()
+        }
+        GlassButton {
+            objectName: "next"
+            visible: page.setup && page.region === "" && page.zoneIs === ""
+            anchors.horizontalCenter: parent.horizontalCenter; y: 768
+            backdrop: page.backdrop; icon: "chevron-right"; size: Look.control
+            onTapped: page.nextTapped()
+        }
+    }
+
+    // In the setup: the zone the board has, to be kept or changed.
+    Item {
+        anchors.fill: parent
+        visible: page.offered
+        Type {
+            objectName: "asked"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 300
+            text: "This Aura's clock is set for"; size: Look.note; color: Look.dim
+        }
+        Type {
+            objectName: "offered"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 368
+            width: Math.min(implicitWidth, 640); elide: Text.ElideRight
+            text: page.zoneIs; size: Look.title; weight: Look.strong; textFormat: Text.PlainText
+        }
+        Type {
+            objectName: "its offset"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 440
+            text: page.zoneOffset; size: Look.note; color: Look.dim; textFormat: Text.PlainText
+        }
+        GlassRow {
+            objectName: "keep"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 540
+            width: 640; height: 100
+            backdrop: page.backdrop; icon: "check"; label: "This is right"; lit: true
+            onTapped: page.keepTapped()
+        }
+        GlassRow {
+            objectName: "other"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 660
+            width: 640; height: 100
+            backdrop: page.backdrop; icon: "globe"; label: "Choose another"; opens: true
+            onTapped: page.otherTapped()
+        }
+    }
+}

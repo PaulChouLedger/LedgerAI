@@ -94,6 +94,10 @@ the window is painted black, so the picture is not seen as the window goes.
                                            so far is the report
              "report.send"   text, handle  the words to send, with the handle and the recent log
              "user.named"    name          the user's name was typed, in the setup or on General ("" takes it away)
+             "zone.look"                   the settings, General or the time zone's page opened: which zone is
+                                           the board in, and which are there to choose from
+             "zone.set"      name          a place was tapped on the time zone's page: the board is to be in
+                                           that zone ("Europe/Berlin")
              "update.look"                 the settings or General opened: is a pack ready
              "update.apply"                Update was tapped
              "wifi.join"     name, password    a network was chosen on the Wi-Fi page, and its password typed
@@ -102,6 +106,13 @@ the window is painted black, so the picture is not seen as the window goes.
 
 Whatever hears these is run on Qt's thread, between two frames, and has to
 be done at once.
+
+The time on the face is the board's, in the board's time zone, which this
+process reads once, at its start. When the app says that the zone was
+changed ("zone.changed") the screen has the process read it again
+(time.tzset()), so the clock on the face goes to the new zone at once, and
+so does every other time the app tells in this process. It sets nothing on
+the board.
 """
 
 import os
@@ -273,6 +284,10 @@ class Screen(QObject):
         self._root.puckNamed.connect(lambda name: self._turn(lambda: self._face.use_puck_name(name)))
         self._root.userTapped.connect(lambda: self._turn(self._face.name_the_user))
         self._root.userNamed.connect(lambda name: self._turn(lambda: self._face.use_user_name(name)))
+        self._root.zoneTapped.connect(lambda: self._turn(self._face.open_zone))
+        self._root.placeTapped.connect(lambda name: self._turn(lambda: self._face.choose_place(name)))
+        self._root.zoneKept.connect(lambda: self._turn(self._face.keep_zone))
+        self._root.zoneOther.connect(lambda: self._turn(self._face.choose_another_zone))
         self._root.forgetDevicesTapped.connect(lambda: self._turn(self._face.forget_devices))
         self._root.documentTapped.connect(lambda name: self._turn(lambda: self._face.choose_document(name)))
         self._root.removeTapped.connect(lambda: self._turn(self._face.remove_document))
@@ -336,6 +351,8 @@ class Screen(QObject):
         self._root.setProperty("markAlone", False)
 
     def _on_event(self, event: str, said: dict) -> None:
+        if event == "zone.changed" and hasattr(time, "tzset"):
+            time.tzset()                # the board is in another time zone: the clock on the face is read by it from here
         self._face.on(event, **said)
         self._show()
         if self._keeps and self._face.mode == "off" and not self._black_behind:

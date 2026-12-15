@@ -76,7 +76,7 @@ Item {
     property int seconds: 0                  // while she shuts down: the seconds that are left
     property bool restarting: false          // and she starts again when they are over
     // The page that is open over the face, or none: "settings", the four it opens ("general", "wifi",
-    // "security", "power"), "report" (which General opens), "files" and "sound".
+    // "security", "power"), "report" and "zone" (which General opens), "files" and "sound".
     property string page: ""
     property int volume: 0                   // how loud the loudspeaker is set, 0 to 100, for the sound page
     // For the Security page (SecurityPage.qml says what each is); `prompt`, `denied` and `attempt` are also
@@ -111,6 +111,16 @@ Item {
     property bool naming: false              // General is asking for a name
     property string whose: "puck"            // which: the puck's, or the user's
     property string nameWhy: ""              // why the one that was typed was not taken
+    // For the time zone's page, and General's row that opens it (ZonePage.qml says what each is).
+    property string zone: ""                 // the zone the board is in, as the app names it
+    property string zoneIs: ""
+    property string zoneOffset: ""
+    property string region: ""
+    property string regionIs: ""
+    property var places: []
+    property string zoning: ""
+    property string zoneWhy: ""
+    property bool offered: false
     property var qr: []
     property string code: ""
     property string connected: ""
@@ -183,6 +193,10 @@ Item {
     signal puckNamed(string name)            // the name that was typed
     signal userTapped()                      // on General: the user's name
     signal userNamed(string name)            // the name that was typed
+    signal zoneTapped()                      // on General: the time zone
+    signal placeTapped(string name)          // on its page: a region, or a place, in the list
+    signal zoneKept()                        // in the first setup: the zone the board has is the right one
+    signal zoneOther()                       // and it is not: the list
     signal forgetDevicesTapped()             // forget every phone and computer that was let in
     signal documentTapped(string name)       // a document in the files page's list
     signal removeTapped()                    // remove the document that is shown alone, or the ones that were chosen
@@ -587,13 +601,27 @@ Item {
             enabled: opacity > 0.99
             backdrop: backdrop; update: face.update; puck: face.puck; naming: face.naming; nameWhy: face.nameWhy
             updateSays: face.updateSays; user: face.user; whose: face.whose
-            setup: face.setup
+            setup: face.setup; zone: face.zoneIs
+            onZoneTapped: face.zoneTapped()
             onNameTapped: face.nameTapped()
             onPuckNamed: (name) => face.puckNamed(name)
             onUserTapped: face.userTapped()
             onUserNamed: (name) => face.userNamed(name)
             onReportTapped: face.reportTapped()
             onUpdateTapped: face.updateTapped()
+            onBackTapped: face.backTapped()
+            onNextTapped: face.nextTapped()
+            onTouched: face.touched()
+        }
+        ZonePage {
+            visible: opacity > 0.01; opacity: face.page === "zone" ? face.paging : 0
+            enabled: opacity > 0.99
+            backdrop: backdrop; zoneIs: face.zoneIs; zoneOffset: face.zoneOffset
+            region: face.region; regionIs: face.regionIs; places: face.places
+            zoning: face.zoning; why: face.zoneWhy; setup: face.setup; offered: face.offered
+            onPlaceTapped: (name) => face.placeTapped(name)
+            onKeepTapped: face.zoneKept()
+            onOtherTapped: face.zoneOther()
             onBackTapped: face.backTapped()
             onNextTapped: face.nextTapped()
             onTouched: face.touched()

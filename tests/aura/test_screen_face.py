@@ -127,7 +127,10 @@ NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking
            "documents": [], "report": "", "words": "",
            "handle": "", "begun": False, "update": "", "removing": "", "following": False,
            "picking": False, "picked": [], "many": False, "filesSay": "",
-           "late": False, "sure": False, "trouble": "", "troubleSays": ""}
+           "late": False, "sure": False, "trouble": "", "troubleSays": "",
+           # The time zone, of which the app has said nothing (test_screen_zone.py has the rest).
+           "zone": "", "zoneIs": "", "zoneOffset": "", "region": "", "regionIs": "", "places": [], "zoning": "",
+           "zoneWhy": "", "offered": False}
 # Not locked, nothing asked for on the Security page, and not being set up.
 NO_LOCK = {"lock": False, "unlocks": "voice", "coded": False, "voiced": False, "securing": "", "proves": "voice",
            "prompt": "", "denied": False, "attempt": 0, "setup": False,
@@ -139,6 +142,7 @@ SETTINGS = {**AT_REST, "page": "settings", "looking": True}
 STREET = (("Alder Home", 82, True, False), ("AlderGuest", 71, False, False), ("Number 9", 38, True, False))
 LOOK = ("wifi.look", {})
 UPDATE_LOOK = ("update.look", {})
+ZONE_LOOK = ("zone.look", {})      # which time zone the board is in: the settings ask on the way to General, whose row it is
 ON_THE_LIST = {"page": "wifi", "choosing": "", "joining": "", "refused": ""}
 
 
@@ -606,8 +610,8 @@ def test_the_settings_open_a_page_for_each_of_their_rows_and_back_returns_to_the
 def test_each_page_asks_the_app_for_what_it_shows(told):
     """The settings say which network she is on and whether a pack is ready; General the pack; Security
     how things stand with the lock; the Power and sound pages have nothing to ask."""
-    assert told.opens().face.asks() == [LOOK, UPDATE_LOOK]
-    assert told.opens("general").face.asks() == [UPDATE_LOOK]
+    assert told.opens().face.asks() == [LOOK, UPDATE_LOOK, ZONE_LOOK]
+    assert told.opens("general").face.asks() == [UPDATE_LOOK, ZONE_LOOK]
     assert told.opens("wifi").face.asks() == [LOOK]
     assert told.opens("security").face.asks() == [("security.look", {})]
     assert told.opens("power").face.asks() == []
@@ -749,7 +753,7 @@ def test_no_page_opens_while_there_are_no_controls_on_the_face(meanwhile):
 # --- The Wi-Fi page --------------------------------------------------------------------
 
 def test_the_settings_ask_which_networks_there_are_and_say_which_one_the_device_is_on(told):
-    assert told.opens().face.asks() == [LOOK, ("update.look", {})] and told.face.asks() == [], "asked once"
+    assert told.opens().face.asks() == [LOOK, ("update.look", {}), ZONE_LOOK] and told.face.asks() == [], "asked once"
     shown = told.hears(("Alder Home", 82, True, True), ("AlderGuest", 71, False, False), address="192.168.1.20").face.shows()
     assert (shown["network"], shown["address"], shown["looking"]) == ("Alder Home", "192.168.1.20", False)
     assert told.hears(*STREET).face.shows()["network"] == "", "on none"
@@ -780,7 +784,7 @@ def test_the_list_stands_still_while_the_strengths_change_a_little(told):
 
 def test_while_the_list_is_shown_the_networks_are_asked_for_again_every_ten_seconds(told):
     told.opens().opens("wifi")
-    assert told.face.asks() == [LOOK, ("update.look", {}), LOOK], "by the settings, and by the page"
+    assert told.face.asks() == [LOOK, ("update.look", {}), ZONE_LOOK, LOOK], "by the settings, and by the page"
     assert told.wait(WIFI_LOOKS_EVERY_S - 0.5).face.asks() == []
     assert told.wait(0.5).face.asks() == [LOOK]
     told.face.touched()
@@ -881,7 +885,7 @@ def test_back_goes_from_the_password_to_the_list_from_the_list_to_the_settings_a
     told.face.back()
     assert told.wifi == ON_THE_LIST and told.face.asks() == [LOOK], "and the list is brought up to date"
     told.face.back()
-    assert told.page == "settings" and told.face.asks() == [LOOK, ("update.look", {})]
+    assert told.page == "settings" and told.face.asks() == [LOOK, ("update.look", {}), ZONE_LOOK]
     told.face.back()
     assert told.page == "" and told.face.asks() == []
 
@@ -1736,7 +1740,11 @@ def test_the_app_puts_every_event_the_face_is_told_on_the_bus():
     settings = (REPO / "aura" / "core" / "state.py").read_text()
     assert 'bus.emit(f"state.{key}", value=value, old=old)' in settings and '"active_user_name":' in settings
     emitted.add("state.active_user_name")
-    assert set(face_module.EVENTS) <= emitted
+    # The time zone's are not the app's yet: the page was built first, to words that were proposed for the
+    # part that sets the zone on the board (tools/ui/zone_stand_in.py says them in its place). Until that
+    # part is there the page has no row and the setup no step. When it is, they come off this line.
+    not_yet = {"zone.zones", "zone.changed", "zone.refused"}
+    assert set(face_module.EVENTS) - not_yet <= emitted
     states = set(re.findall(r'"listener\.state", state="([a-z]+)"', (REPO / "aura" / "speech" / "listener.py").read_text()))
     assert states == {"waiting", "listening", "transcribing"}
 
@@ -1783,7 +1791,7 @@ def test_going_back_while_it_listens_cancels_it_and_returns_to_general(told):
     told.face.asks()
     told.face.back()
     assert told.page == "general"
-    assert told.face.asks() == [("report.cancel", {}), UPDATE_LOOK]
+    assert told.face.asks() == [("report.cancel", {}), UPDATE_LOOK, ZONE_LOOK]
 
 
 def test_going_back_from_the_handle_does_not_listen(told):
@@ -1791,7 +1799,7 @@ def test_going_back_from_the_handle_does_not_listen(told):
     told.face.asks()
     told.face.back()
     assert told.page == "general"
-    assert told.face.asks() == [UPDATE_LOOK]
+    assert told.face.asks() == [UPDATE_LOOK, ZONE_LOOK]
 
 
 def test_going_back_after_the_words_returns_to_general_without_cancelling(told):
@@ -1800,7 +1808,7 @@ def test_going_back_after_the_words_returns_to_general_without_cancelling(told):
     told.on("report.heard", text="She stopped halfway.")
     told.face.asks()
     told.face.back()
-    assert told.page == "general" and told.face.asks() == [UPDATE_LOOK]
+    assert told.page == "general" and told.face.asks() == [UPDATE_LOOK, ZONE_LOOK]
 
 
 def test_saying_a_report_again_listens_once_more(told):

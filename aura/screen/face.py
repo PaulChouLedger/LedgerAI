@@ -51,8 +51,9 @@ screen.py hands it the events and the taps and sets what it says on the face.
     page        the page that is open over the face: "settings" (four rows,
                 each of which opens a page: "general", "wifi", "security",
                 "power"), "report" (which General opens: a Telegram handle,
-                then what went wrong, then it is sent), "files", "sound" (how
-                loud she speaks, which the loudspeaker's control opens), or ""
+                then what went wrong, then it is sent), "zone" (which General
+                opens too: the time zone), "files", "sound" (how loud she
+                speaks, which the loudspeaker's control opens), or ""
     report      while that page is open: "handle" (the Telegram name is being
                 typed), "listening", "noting" (what was said is with Whisper:
                 the user tapped Done, or the recording ended by itself),
@@ -87,8 +88,27 @@ screen.py hands it the events and the taps and sets what it says on the face.
     attempt     counts each thing the app has said of what was typed, so the
                 keypad is emptied
     setup       she is being set up for the first time: the name's keys, each
-                with a control that goes on; then the passcode, which is not
+                with a control that goes on; then the time zone, if the app
+                has said which there are; then the passcode, which is not
                 passed over; then the Security page's rows, with that control
+    zone        the time zone the board is in, as the app names it
+                ("America/Chicago"); "" until the app has said
+    zoneIs      its place, as it is written ("Chicago"), for General's row
+    zoneOffset  and how far it is from UTC now ("UTC−6"); "" if not known
+    region      on the zone's page: the region whose places are listed
+                ("America"), or "" while the regions are
+    regionIs    and how that region is written ("Americas")
+    places      what the page lists: each its "name" (a region's, or a
+                zone's as the app names it), what it "says" ("Americas",
+                "Buenos Aires, Argentina"), its "detail" (a place's offset),
+                whether it "opens" (a region does) and whether it is "chosen"
+                (the zone in force, or the region that has it); [] while
+                the page is not open
+    zoning      the place that was tapped and is being set, as it is written,
+                until the app says it is or why not; or ""
+    zoneWhy     why the last one was not set, in words
+    offered     in the first setup: the page shows the zone the board has,
+                to be kept or changed, in place of the list
     networks    the Wi-Fi networks there are: each its "name", its "bars" (1 to
                 3), whether it is "locked" (it wants a password) and whether
                 the device is "joined" to it. The one it is on comes first,
@@ -196,8 +216,8 @@ shows as it shows a shutdown's ("reset.tick"), and a tap calls it off
 everything is erased ("reset.done") the face says so until the app ends.
 
 A new device is set up once, when she has started: the keys for the puck's
-name, the keys for the user's, then the Security page. The names can be
-passed over. **A passcode cannot** (the user, 14 December: "passcode must
+name, the keys for the user's, the time zone, then the Security page. The
+names can be passed over. **A passcode cannot** (the user, 14 December: "passcode must
 be set as part of setup wizard"): after three voices that are not hers only
 the passcode opens her, and a device with her voice alone would then be
 shut to its owner. So the Security page begins with the keypad, six digits
@@ -218,6 +238,21 @@ app is told when they come on it ("files.opened") and when they go
 ("files.closed"): the page was closed, the documents were asked for instead,
 or a phone or computer has just been let in. The app makes them, and ends
 them by itself after five minutes; the page then shows the documents.
+
+The time zone is the user's to set (14 December: "The user, in the set-up
+on the screen and later in Settings"): she tells the time by it, and the
+update's night is by it. The app keeps it and says which there are
+("zone.zones": the one in force, and each that can be chosen with how far
+it is from UTC now); the face lists them by region and then by place, asks
+for the one that is tapped ("zone.set") and shows what the app says came of
+it ("zone.changed", "zone.refused"). It changes nothing itself, and until
+the app has said the zones there is neither a row for them on General nor a
+step in the setup. In the setup the zone the board has is offered first, to
+be kept with one tap: a board is in the zone of whoever flashed it. No time
+is shown beside it, which would tell the user at a glance whether it is
+theirs: a board that was in a box for a month begins at the hour it was
+switched off, until a network sets its clock, and the Wi-Fi comes after the
+setup.
 
 One page opens by itself: the Wi-Fi page, when she has started and the
 device is on no network, so that whoever has just plugged it in sees where
@@ -247,10 +282,21 @@ STAYS_UNANSWERED_S = 3.0
 # How long a page stays open with nobody touching it.
 PAGE_STAYS_S = 30.0
 SOUND_STAYS_S = 5.0         # the sound page: it is moved, and left
-PAGES = ("settings", "general", "wifi", "security", "power", "files", "report", "sound", "reset", "trouble")
+PAGES = ("settings", "general", "wifi", "security", "power", "files", "report", "sound", "reset", "trouble", "zone")
 # What each page goes back to; the others go back to the face.
 OPENED_FROM = {"general": "settings", "wifi": "settings", "security": "settings", "power": "settings", "report": "general",
-               "reset": "power"}
+               "reset": "power", "zone": "general"}
+# The time zone's page. The regions it lists, as the zones' names have them and as they are written; a
+# zone of none of these is not listed (the names of before, "US/Central", and "Etc/GMT+6", which is six
+# hours behind), but UTC itself, which stands with the regions.
+ZONE = "zone"
+REGIONS = {"Africa": "Africa", "America": "Americas", "Antarctica": "Antarctica", "Arctic": "Arctic", "Asia": "Asia",
+           "Atlantic": "Atlantic Ocean", "Australia": "Australia", "Europe": "Europe", "Indian": "Indian Ocean",
+           "Pacific": "Pacific Ocean"}
+UTC = "UTC"
+# A zone that was asked for and of which the app has said nothing after this long was not set.
+ZONE_SET_WITHIN_S = 10.0
+ZONE_NOT_SET = "The time zone was not set"
 # Opened, the lock is shown opening this long before the face is there.
 UNLOCKING_S = 1.4
 # Where there are no pages, and nothing is opened.
@@ -332,7 +378,8 @@ EVENTS = ("boot.service_up", "boot.late", "boot.complete", "lock.state",
           "reset.tick", "reset.called_off", "reset.done",
           "volume.changed", "wifi.networks", "wifi.joined", "wifi.refused", "files.listed",
           "report.heard", "report.missed", "report.sent", "report.saved",
-          "update.ready", "update.failed", "update.status", "state.active_user_name")
+          "update.ready", "update.failed", "update.status", "state.active_user_name",
+          "zone.zones", "zone.changed", "zone.refused")
 
 # The user's name: as many characters at the most (the lock keeps as many, boot/lock.py).
 USER_NAME_CHARS = 60
@@ -433,6 +480,15 @@ class Face:
         self.keying = False         # locked: the keypad is on the page
         self._opened_at = 0.0       # when the lock has been shown opening, and the face comes
         self.restarting = False     # the seconds she counts are to a restart
+        self.zone = ""              # the time zone the board is in, as the app names it; "" until it has said
+        self.region = ""            # the region whose places the zone's page lists; "" while it lists the regions
+        self.places: list = []      # what it lists
+        self.zoning = ""            # the zone that was asked for, until the app says what came of it
+        self.zone_why = ""          # why the last one was not set
+        self.offered = False        # in the setup: the page shows the zone the board has, to be kept or changed
+        self._offsets: dict = {}    # each zone the app has named, and how many minutes it is from UTC now
+        self._listed: dict = {}     # the zones that can be chosen: each region's, in the order they are written in
+        self._zone_by = 0.0         # when a zone that was asked for counts as not set
         self.setup = False          # the pages of the first setup are on the face
         self._first_asked = False   # in it: the passcode has been asked for, once, since the Security page came
         self._to_set_up = setup     # she has not been set up yet
@@ -467,6 +523,9 @@ class Face:
                 "files": self.files, "way": self.way, "where": self.where, "qr": self.qr, "code": self.code,
                 "puck": self.puck, "naming": self.naming, "nameWhy": self.name_why,
                 "user": self.user, "whose": self.whose,
+                "zone": self.zone, "zoneIs": place(self.zone), "zoneOffset": offset(self._offsets.get(self.zone)),
+                "region": self.region, "regionIs": REGIONS.get(self.region, ""), "places": self.places,
+                "zoning": place(self.zoning), "zoneWhy": self.zone_why, "offered": self.offered,
                 "connected": self.connected, "paired": self.paired, "documents": self._rows(),
                 "removing": self.removing,
                 "picking": self.picking, "picked": list(self.picked), "many": self.many,
@@ -515,8 +574,11 @@ class Face:
             self._rest()
         elif self.mode == "unlocking" and self._now() >= self._opened_at:
             self._opened()
+        if self.zoning and self._now() >= self._zone_by:
+            self.zoning, self.zone_why = "", ZONE_NOT_SET
+            self._list_places()
         if (self.page and self.page != "report" and not self.joining and not self._lets_in() and not self.securing
-                and not self._stays_for_the_update() and self._now() >= self._page_closes_at):
+                and not self.zoning and not self._stays_for_the_update() and self._now() >= self._page_closes_at):
             self._close()
         if (self.page == "wifi" and self.radio and not self.choosing and not self.joining
                 and self._now() >= self._looks_again_at):
@@ -533,8 +595,14 @@ class Face:
         for what lets one in, for the documents and for the networks.
         The report page asks for a Telegram handle, and what is said is not a question.
         The settings and General also ask whether a pack is ready, and the
-        Security page asks how things stand with the lock."""
+        Security page asks how things stand with the lock. The settings,
+        General and the zone's page ask which time zone the board is in and
+        which there are: General has a row for it once the app has said,
+        and the settings are asked through on the way there. The zone's
+        page opens only once it has."""
         if page == TROUBLE and not self.trouble:
+            return
+        if page == ZONE and not self._listed:
             return
         if page in PAGES and (self.mode not in NO_PAGES or (page == RESET and self.mode == "locked" and self.asked)):
             self._close()
@@ -551,6 +619,10 @@ class Face:
                 self._asks.append(("security.look", {}))
             if page in ("settings", "general"):
                 self._asks.append(("update.look", {}))
+            if page in ("settings", "general", ZONE):
+                self._asks.append(("zone.look", {}))
+            if page == ZONE:
+                self._list_places()
 
     def back(self) -> None:
         """The user tapped the control that goes back: from a password, or
@@ -561,8 +633,16 @@ class Face:
         listening for them. From a document that is shown alone it goes to
         the documents, and the document stays. From something the Security
         page was asking for it goes to that page's rows, and the app is told
-        that nothing is to come of it."""
-        if self.page == "general" and self.naming:
+        that nothing is to come of it. From a region's places it goes to the
+        regions, and in the setup from the regions to the zone that was
+        offered."""
+        if self.page == ZONE and self.region:
+            self.region = ""
+            self._list_places()
+        elif self.page == ZONE and self.setup:
+            self.offered = bool(self.zone)      # with none to offer there is no control that goes back
+            self._list_places()
+        elif self.page == "general" and self.naming:
             self.naming, self.name_why = False, ""
         elif self.page == "security" and self.securing:
             if self.setup and not self.coded:
@@ -741,6 +821,95 @@ class Face:
             self.go_on()
         self.touched()
 
+    # The time zone's page. The app says which there are; the page lists them, and asks for the one that is tapped.
+
+    def _list_places(self) -> None:
+        """What the zone's page lists now: the regions, with UTC after
+        them, or the places of the region that was tapped. A new list each
+        time, so that screen.py sees that it is another."""
+        if self.page != ZONE or self.offered:
+            self.places = []
+        elif self.region:
+            self.places = [{"name": name, "says": place(name), "detail": offset(self._offsets.get(name)), "opens": False,
+                            "chosen": name == self.zone} for name in self._listed.get(self.region, ())]
+        else:
+            self.places = [{"name": region, "says": REGIONS[region], "detail": "", "opens": True,
+                            "chosen": self.zone.partition("/")[0] == region and "/" in self.zone}
+                           for region in sorted((region for region in self._listed if region != UTC), key=REGIONS.get)]
+            if UTC in self._listed:
+                self.places.append({"name": UTC, "says": UTC, "detail": "", "opens": False, "chosen": self.zone == UTC})
+
+    def choose_place(self, name: str) -> None:
+        """The user tapped a row of the zone's page: a region, whose places
+        are then listed, or a place, whose zone the app is asked for. The
+        one the board is in already is asked for all the same: what the
+        app says of it is what takes the page on."""
+        if self.page != ZONE or self.offered or self.zoning or not any(row["name"] == name for row in self.places):
+            return
+        if not self.region and name != UTC:
+            self.region = name
+        else:
+            self.zoning, self.zone_why = name, ""
+            self._zone_by = self._now() + ZONE_SET_WITHIN_S
+            self._asks.append(("zone.set", {"name": name}))
+        self._list_places()
+        self.touched()
+
+    def keep_zone(self) -> None:
+        """In the setup, the user tapped that the zone the board has is
+        the right one: on to the passcode."""
+        if self.page == ZONE and self.setup and self.offered:
+            self.go_on()
+
+    def choose_another_zone(self) -> None:
+        """And that it is not: the regions."""
+        if self.page == ZONE and self.setup and self.offered:
+            self.offered, self.region = False, ""
+            self._list_places()
+            self.touched()
+
+    def open_zone(self) -> None:
+        """The user tapped the time zone's row on General."""
+        if self.page == "general" and not self.naming and not self.setup:
+            self.open(ZONE)
+
+    def _zones(self, said: dict) -> None:
+        """The app says which zone the board is in and which there are:
+        each its name and how many minutes it is from UTC now (east of it,
+        so Chicago's are -360 in winter). Listed are those of a region
+        (REGIONS) and UTC, each region's in the order they are written in."""
+        self._offsets = {}
+        for named in said.get("zones") or ():
+            name, minutes = (named, None) if isinstance(named, str) else (named[0], named[1])
+            self._offsets[str(name)] = None if minutes is None else int(minutes)
+        self._listed = {}
+        for name in self._offsets:
+            region = name.partition("/")[0]
+            if name == UTC or ("/" in name and region in REGIONS):
+                self._listed.setdefault(region, []).append(name)
+        for names in self._listed.values():
+            names.sort(key=lambda name: place(name).lower())
+        if self.region not in self._listed:
+            self.region = ""
+        self._in_force(said)
+        if not self._listed and self.page == ZONE:
+            self._zone_done()           # there is nothing to choose from any more
+
+    def _in_force(self, said: dict) -> None:
+        self.zone = str(said.get("zone") or "")
+        if self.zone and said.get("offset") is not None:
+            self._offsets[self.zone] = int(said["offset"])      # of one that is not among those to choose from, too
+        self._list_places()
+
+    def _zone_done(self) -> None:
+        """The zone's page has done what it was opened for: in the setup
+        the passcode comes next, and in the settings General is back, where
+        the row says the zone."""
+        if self.setup:
+            self.go_on()
+        else:
+            self.open("general")
+
     # The Security page. Each tap is passed on, and the app says what comes of it.
 
     def switch_lock(self) -> None:
@@ -828,7 +997,8 @@ class Face:
             self._asks.append(("reset.begin", {}))
             self.touched()
 
-    # The first setup: the keys for the puck's name, the keys for the user's, the passcode, then the Security page.
+    # The first setup: the keys for the puck's name, the keys for the user's, the time zone, the passcode, then
+    # the Security page.
 
     def _set_up(self) -> None:
         self._to_set_up, self.setup = False, True
@@ -837,15 +1007,22 @@ class Face:
 
     def go_on(self) -> None:
         """The user tapped the control that goes on, or a name was taken:
-        from the puck's name to the user's, from there to the Security
-        page, and from there to the face. Not from the Security page of a
+        from the puck's name to the user's, from there to the time zone,
+        from there to the Security page, and from there to the face. The
+        time zone is passed over when the app has not said which there are
+        (nothing in it sets one), and it is the zone the board has that is
+        shown first, to be kept or changed. Not from the Security page of a
         device that has no passcode yet: there is no control for it there."""
         if not self.setup:
             return
         if self.page == "general" and self.whose == "puck":
             self.naming, self.whose, self.name_why = True, "user", ""
             self.touched()
-        elif self.page == "general":
+        elif self.page == "general" and self._listed:
+            self.open(ZONE)
+            self.offered = bool(self.zone)
+            self._list_places()
+        elif self.page in ("general", ZONE):
             self._first_asked = False
             self.open("security")       # which asks the lock how things stand; the passcode is asked for at its answer
         elif not self.coded:
@@ -1038,6 +1215,8 @@ class Face:
         self._leave_it()
         self.files, self.way, self.qr, self.code, self.connected = "", "", [], "", ""
         self.naming, self.whose, self.name_why = False, "puck", ""
+        self.region = self.zoning = self.zone_why = ""
+        self.offered, self.places = False, []
         self.report = self.words = self.handle = ""
         self.page = self.choosing = self.about = self.refused = ""
         self.looking = False
@@ -1158,6 +1337,20 @@ class Face:
                 self.update = said.get("commit", "") or self.update
             elif self.updating in ("off", "current", "unreachable", "refused"):
                 self.update = ""
+        elif event == "zone.zones":
+            self._zones(said)
+        elif event == "zone.changed":
+            # It is set: by this page, or by something else (then the row says so, and nothing more).
+            asked = bool(self.zoning)
+            self.zoning, self.zone_why = "", ""
+            self._in_force(said)
+            if asked and self.page == ZONE:
+                self._zone_done()
+        elif event == "zone.refused":
+            if self.zoning:
+                self.zoning, self.zone_why = "", str(said.get("why") or ZONE_NOT_SET).rstrip(".")
+                self._list_places()
+                self.touched()
         elif event == "state.active_user_name":
             # The name was set somewhere: here, or at the upload page.
             value = said.get("value")
@@ -1377,6 +1570,22 @@ def as_the_page_says(document: dict) -> dict:
     if "passages" in document:
         return {"name": document["name"], "state": "ready", "says": "Ready to be asked about"}
     return {"name": document["name"], "state": "reading", "says": "Being read"}
+
+
+def place(zone: str) -> str:
+    """A time zone's place as it is written: "Chicago" for "America/Chicago",
+    "Buenos Aires, Argentina" for "America/Argentina/Buenos_Aires", "UTC"."""
+    parts = zone.replace("_", " ").split("/")
+    return ", ".join(reversed(parts[1:])) or parts[0]
+
+
+def offset(minutes) -> str:
+    """How far a zone is from UTC, as it is written: "UTC−6", "UTC+5:30",
+    "UTC"; "" when it is not known."""
+    if minutes is None:
+        return ""
+    hours, rest = divmod(abs(minutes), 60)
+    return UTC + (("+" if minutes > 0 else "−") + str(hours) + (f":{rest:02d}" if rest else "") if minutes else "")
 
 
 def _so_many(documents: int) -> str:

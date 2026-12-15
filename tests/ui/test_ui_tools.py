@@ -186,6 +186,23 @@ KEPT = json.dumps([{"name": "jury_summons.pdf", "state": "reading", "says": "Bei
                    {"name": "holiday_photos.pdf", "state": "kept", "says": "Could not be removed"}])
 MANY_DOCUMENTS = json.dumps([{"name": f"receipt_{n:04}.pdf", "state": "ready", "says": "Ready to be asked about"} for n in range(888)])
 ON_A_NETWORK = {"page": "wifi", "networks": NETWORKS, "network": "Alder Home", "address": "192.168.1.20"}
+# The time zone, as face.py says it once the app has said which there are: the zone the board is in, the
+# regions, and a region's places. The page is a list and the control that goes back.
+ZONE = {"zone": "America/Chicago", "zoneIs": "Chicago", "zoneOffset": "UTC−6"}
+ZONE_PAGE = {"places", "back"}
+REGIONS = json.dumps([{"name": name, "says": says, "detail": "", "opens": name != "UTC", "chosen": name == "America"}
+                      for name, says in (("Africa", "Africa"), ("America", "Americas"), ("Antarctica", "Antarctica"),
+                                         ("Arctic", "Arctic"), ("Asia", "Asia"), ("Atlantic", "Atlantic Ocean"),
+                                         ("Australia", "Australia"), ("Europe", "Europe"), ("Indian", "Indian Ocean"),
+                                         ("Pacific", "Pacific Ocean"), ("UTC", "UTC"))])
+PLACES = json.dumps([{"name": name, "says": says, "detail": detail, "opens": False, "chosen": says == "Chicago"}
+                     for name, says, detail in (("America/Argentina/Buenos_Aires", "Buenos Aires, Argentina", "UTC−3"),
+                                                ("America/Chicago", "Chicago", "UTC−6"),
+                                                ("America/North_Dakota/New_Salem", "New Salem, North Dakota", "UTC−6"),
+                                                ("America/St_Johns", "St Johns", "UTC−3:30"),
+                                                ("America/Port_of_Spain", "Port of Spain", "UTC−4"),
+                                                ("America/Toronto", "Toronto", "UTC−5"))])
+IN_THE_AMERICAS = {"page": "zone", **ZONE, "region": "America", "regionIs": "Americas", "places": PLACES}
 # Stands for a QR code: nine modules a side, with a mark in each corner but one.
 QR = json.dumps(["111000111", "101000101", "111000111", "000010000", "000111000", "000010000", "111000000", "101000100", "111000000"])
 # Locked, with the lock's page up.
@@ -225,6 +242,14 @@ STATES = {
         {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Did not start, put back"}, GENERAL),
     "General, naming the puck": ({"page": "general", "naming": "true", "puck": "kitchen"}, {"back"}),
     "General, naming the user": ({"user": "Elena Marsh", "page": "general", "naming": "true", "whose": "user"}, {"back"}),
+    # Once the app has said which time zone the board is in, General has a row for it, and the page it opens.
+    "General, with the time zone": ({"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Up to date", **ZONE},
+                                    GENERAL | {"zone"}),
+    "the time zone's page": ({"page": "zone", **ZONE, "places": REGIONS}, ZONE_PAGE),
+    "the time zone's page, a region's places": (IN_THE_AMERICAS, ZONE_PAGE),
+    "the time zone's page, a zone being set": ({**IN_THE_AMERICAS, "zoning": "Toronto"}, ZONE_PAGE),
+    "the time zone's page, a zone that was not set": ({**IN_THE_AMERICAS, "zoneWhy": "That time zone could not be set"}, ZONE_PAGE),
+    "the time zone's page, told nothing of the zone": ({"page": "zone"}, ZONE_PAGE),
     "the Security page": ({"page": "security", "lock": "true", "voiced": "true"}, SECURITY),
     "the Security page, not locked, with a passcode to open her": ({"page": "security", "unlocks": "passcode", "coded": "true"}, SECURITY),
     # What the app asks for before it changes anything there, and for a new passcode or voice, takes the rows' place.
@@ -258,6 +283,11 @@ STATES = {
     # The first setup: the name's keys and then the Security page, each with a control that goes on.
     "the first setup, the name": ({"page": "general", "naming": "true", "setup": "true"}, {"next"}),
     "the first setup, the user's name": ({"page": "general", "naming": "true", "whose": "user", "setup": "true"}, {"next"}),
+    # Then the time zone: the one the board has, to be kept or changed; the list has a way back to it. With
+    # zones to choose from and none in force there is the list, and a control that goes on without one.
+    "the first setup, the board's time zone": ({"page": "zone", "setup": "true", "offered": "true", **ZONE}, {"keep", "other"}),
+    "the first setup, the time zones": ({"page": "zone", "setup": "true", **ZONE, "places": REGIONS}, ZONE_PAGE),
+    "the first setup, the time zones and none to go back to": ({"page": "zone", "setup": "true", "places": REGIONS}, {"places", "next"}),
     # In it a passcode comes first, with no control that goes on or back; then the rows.
     "the first setup, a passcode to choose": ({"page": "security", "setup": "true", "securing": "new"}, set()),
     "the first setup, the passcode once more": ({"page": "security", "setup": "true", "securing": "again"}, set()),
@@ -698,7 +728,9 @@ def test_the_wifi_page_shows_what_it_is_told(tmp_path):
                                    "the address that is typed", "the network a phone must be on", "the settings' row",
                                    "the puck's name on General", "the user's name on General",
                                    "what the app says on the Security page",
-                                   "what the lock says at the keypad", "what the lock says under the lock"])
+                                   "what the lock says at the keypad", "what the lock says under the lock",
+                                   "a place in the time zone's list", "the zone on General's row", "the zone the setup shows",
+                                   "why a zone was not set"])
 def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_path, where):
     """A network's name is what its owner made it, and a password may have any sign in it. Read as markup,
     "<span>plum-tree</span>" would be drawn as "plum-tree"."""
@@ -725,7 +757,12 @@ def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_pat
                            "the user's name on General": {"page": "general", "user": word},
                            "what the app says on the Security page": {"page": "security", "securing": "voice", "prompt": word},
                            "what the lock says at the keypad": {**LOCKED, "keys": "true", "keying": "true", "prompt": word},
-                           "what the lock says under the lock": {**LOCKED, "hears": "true", "prompt": word}}[where])
+                           "what the lock says under the lock": {**LOCKED, "hears": "true", "prompt": word},
+                           "a place in the time zone's list": {"page": "zone", "places": json.dumps(
+                               [{"name": "x", "says": word, "detail": "UTC", "opens": False, "chosen": False}])},
+                           "the zone on General's row": {"page": "general", "zoneIs": word},
+                           "the zone the setup shows": {"page": "zone", "setup": "true", "offered": "true", "zoneIs": word},
+                           "why a zone was not set": {"page": "zone", "zoneWhy": word}}[where])
         return kept(tmp_path, name)
     assert differ(picture("plain", "plum-tree"), picture("marked", "<span>plum-tree</span>")) > 60
 
@@ -1093,7 +1130,7 @@ def test_an_icon_that_is_not_there_is_reported(tmp_path):
 
 # --- the look: AuraVision's. A dark dial, the ember its one light, and the pages of a piece -------
 
-PAGES = [SCREEN / name for name in ("SettingsPage.qml", "WifiPage.qml", "FilesPage.qml", "ReportPage.qml")]
+PAGES = [SCREEN / name for name in ("SettingsPage.qml", "WifiPage.qml", "FilesPage.qml", "ReportPage.qml", "ZonePage.qml")]
 PIECES = [SCREEN / "AuraKit" / name for name in ("GlassButton.qml", "GlassRow.qml", "GlassSlider.qml", "Toggle.qml",
                                                  "Keyboard.qml", "SpeechBubble.qml")]
 
@@ -1176,6 +1213,7 @@ def test_how_round_a_thing_is_goes_by_its_size():
             assert rounding.startswith(("Look.", "Math.min(Look.large,")) or rounding in (
                 "1.5",                                  # the mark where the next letter goes
                 "11", "22", "height / 2", "size / 2",   # round altogether: a dot, the knob, the switch, a control
+                "width / 2",                            # and the bar at a list's edge, which stands upright
                 "slider.radius", "least / 2"), f"{path.name}: radius: {rounding}"
 
 
@@ -1210,7 +1248,8 @@ def coloured(picture: Path) -> float:
                                   "the sound page, as loud as she goes, with the microphone muted",
                                   "the Wi-Fi page", "the files page with a phone let in", "a report, the words read back",
                                   "the files page, with what a phone or a computer is let in with", "a password being typed",
-                                  "a document, alone"])
+                                  "a document, alone", "General, with the time zone", "the time zone's page, a region's places",
+                                  "the first setup, the board's time zone"])
 def test_a_page_is_read_on_the_dark_ground(tmp_path, name):
     """While a page is open the warm light is in the ring and in what is lit on the page (the volume as far as
     its level, the thing to do next: a sixth of the dial at the most, measured), and not behind it. The ground
