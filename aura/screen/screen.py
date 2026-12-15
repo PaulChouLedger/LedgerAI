@@ -100,6 +100,14 @@ the window is painted black, so the picture is not seen as the window goes.
                                            the board in, and which are there to choose from
              "zone.set"      name          a place was tapped on the time zone's page: the board is to be in
                                            that zone ("Europe/Berlin")
+             "told.look"                   she has started, or the settings or the memory's page opened: what
+                                           does she keep of what the user told her of himself, and is the
+                                           keeping on
+             "told.forget"   id            "Forget this" was tapped under a thing she keeps: that one is to
+                                           be forgotten (the number the app gave it)
+             "told.forget_all"             the control of the page that asks was held to its end: everything
+                                           she keeps of him is to be forgotten
+             "told.keep"     on=bool       the switch was tapped: she is to keep what she is told, or no longer
              "update.look"                 the settings or General opened: is a pack ready
              "update.apply"                Update was tapped
              "wifi.join"     name, password    a network was chosen on the Wi-Fi page, and its password typed
@@ -290,6 +298,12 @@ class Screen(QObject):
         self._root.placeTapped.connect(lambda name: self._turn(lambda: self._face.choose_place(name)))
         self._root.zoneKept.connect(lambda: self._turn(self._face.keep_zone))
         self._root.zoneOther.connect(lambda: self._turn(self._face.choose_another_zone))
+        self._root.memoryTapped.connect(lambda: self._turn(self._face.open_memory))
+        self._root.thingTapped.connect(lambda name: self._turn(lambda: self._face.choose_thing(name)))
+        self._root.keepTapped.connect(lambda: self._turn(self._face.keep_told))
+        self._root.forgetThingTapped.connect(lambda: self._turn(self._face.forget_thing))
+        self._root.forgetAllTapped.connect(lambda: self._turn(self._face.ask_about_everything))
+        self._root.forgetAllHeld.connect(lambda: self._turn(self._face.forget_everything))
         self._root.forgetDevicesTapped.connect(lambda: self._turn(self._face.forget_devices))
         self._root.documentTapped.connect(lambda name: self._turn(lambda: self._face.choose_document(name)))
         self._root.removeTapped.connect(lambda: self._turn(self._face.remove_document))

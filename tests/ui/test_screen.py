@@ -207,7 +207,10 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "picking": False, "picked": [], "many": False, "filesSay": "",
                                "late": False, "sure": False, "trouble": "", "troubleSays": "",
                                "zone": "", "zoneIs": "", "zoneOffset": "", "region": "", "regionIs": "", "places": [],
-                               "zoning": "", "zoneWhy": "", "offered": False}
+                               "zoning": "", "zoneWhy": "", "offered": False,
+                               "remembers": False, "keeping": True, "told": 0, "folder": "", "folderIs": "", "things": [],
+                               "thing": "", "thingSays": "", "thingTold": "", "thingLimit": False, "everything": False,
+                               "toldSays": "What you tell Aura about yourself is kept here", "toldWhy": ""}
 
 
 def test_while_the_app_starts_the_ring_goes_as_far_round_as_what_is_loaded(result):

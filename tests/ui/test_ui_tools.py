@@ -205,6 +205,21 @@ PLACES = json.dumps([{"name": name, "says": says, "detail": detail, "opens": Fal
 IN_THE_AMERICAS = {"page": "zone", **ZONE, "region": "America", "regionIs": "Americas", "places": PLACES}
 # Stands for a QR code: nine modules a side, with a mark in each corner but one.
 QR = json.dumps(["111000111", "101000101", "111000111", "000010000", "000111000", "000010000", "111000000", "101000100", "111000000"])
+# What she keeps of what the user told her of himself, as face.py says it once the app has said what there
+# is: the sections that have something, and one section's things. Made up.
+MEMORY = {"remembers": "true", "told": 12}
+SECTIONS = json.dumps([{"name": key, "says": says, "detail": detail, "opens": True, "limit": False, "going": False}
+                       for key, says, detail in (("me", "About me", "3 things"), ("people", "People and animals", "4 things"),
+                                                 ("home", "Home and things", "1 thing"), ("health", "Health and food", "3 things"),
+                                                 ("wishes", "What I asked of you", "1 thing"))])
+TOLD = "I am allergic to hazelnuts, and to anything that was made in a place where they are."
+THINGS = [{"name": "11", "says": "I take my tablets at eight in the morning.", "detail": "15 December 2026", "opens": False,
+           "limit": False, "going": False},
+          {"name": "10", "says": "I do not eat pork.", "detail": "15 December 2026", "opens": False, "limit": True, "going": False},
+          {"name": "9", "says": TOLD, "detail": "14 December 2026", "opens": False, "limit": True, "going": False}]
+IN_HEALTH = {"page": "memory", **MEMORY, "folder": "health", "folderIs": "Health and food", "things": json.dumps(THINGS),
+             "toldSays": "3 things"}
+MEMORY_PAGE = {"keep", "kept", "all", "back"}       # the switch, the list, the way to forget everything, and the way back
 # Locked, with the lock's page up.
 LOCKED = {"mode": "locked", "asked": "true", "proof": "voice"}
 # Every state of the face, and the glass that is on it then.
@@ -250,6 +265,24 @@ STATES = {
     "the time zone's page, a zone being set": ({**IN_THE_AMERICAS, "zoning": "Toronto"}, ZONE_PAGE),
     "the time zone's page, a zone that was not set": ({**IN_THE_AMERICAS, "zoneWhy": "That time zone could not be set"}, ZONE_PAGE),
     "the time zone's page, told nothing of the zone": ({"page": "zone"}, ZONE_PAGE),
+    # Once the app has said what she keeps of what he told her, the settings have a row for it, and the page it opens.
+    "the settings, with the memory": ({"page": "settings", "network": "Alder Home", **MEMORY}, SETTINGS | {"memory"}),
+    "the settings, with the memory switched off": ({"page": "settings", **MEMORY, "keeping": "false"}, SETTINGS | {"memory"}),
+    "the memory's page": ({"page": "memory", **MEMORY, "things": SECTIONS, "toldSays": "What you have told Aura about yourself"},
+                          MEMORY_PAGE),
+    "the memory's page, switched off": ({"page": "memory", **MEMORY, "keeping": "false", "things": SECTIONS,
+                                         "toldSays": "Nothing new is kept, and this is still used"}, MEMORY_PAGE),
+    "the memory's page, nothing kept": ({"page": "memory", "remembers": "true",
+                                         "toldSays": "What you tell Aura about yourself is kept here"}, {"keep", "back"}),
+    "the memory's page, a section's things": (IN_HEALTH, {"kept", "back"}),
+    "the memory's page, a thing being forgotten": (
+        {**IN_HEALTH, "things": json.dumps([{**thing, "going": thing["name"] == "10"} for thing in THINGS]),
+         "toldSays": "Forgetting 1 thing"}, {"kept", "back"}),
+    "the memory's page, a thing that was not forgotten": ({**IN_HEALTH, "toldWhy": "Not forgotten"}, {"kept", "back"}),
+    "the memory's page, a thing alone": ({**IN_HEALTH, "thing": "9", "thingSays": TOLD, "thingTold": "Told on 14 December 2026",
+                                          "thingLimit": "true"}, {"whole", "forget", "back"}),
+    "the memory's page, asking whether everything is to be forgotten": ({"page": "memory", **MEMORY, "things": SECTIONS,
+                                                                         "everything": "true"}, {"hold", "back"}),
     "the Security page": ({"page": "security", "lock": "true", "voiced": "true"}, SECURITY),
     "the Security page, not locked, with a passcode to open her": ({"page": "security", "unlocks": "passcode", "coded": "true"}, SECURITY),
     # What the app asks for before it changes anything there, and for a new passcode or voice, takes the rows' place.
@@ -748,7 +781,8 @@ def test_the_wifi_page_shows_what_it_is_told(tmp_path):
                                    "what the app says on the Security page",
                                    "what the lock says at the keypad", "what the lock says under the lock",
                                    "a place in the time zone's list", "the zone on General's row", "the zone the setup shows",
-                                   "why a zone was not set"])
+                                   "why a zone was not set", "a section of what she keeps", "what he told her, in the list",
+                                   "what he told her, shown alone"])
 def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_path, where):
     """A network's name is what its owner made it, and a password may have any sign in it. Read as markup,
     "<span>plum-tree</span>" would be drawn as "plum-tree"."""
@@ -780,7 +814,11 @@ def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_pat
                                [{"name": "x", "says": word, "detail": "UTC", "opens": False, "chosen": False}])},
                            "the zone on General's row": {"page": "general", "zoneIs": word},
                            "the zone the setup shows": {"page": "zone", "setup": "true", "offered": "true", "zoneIs": word},
-                           "why a zone was not set": {"page": "zone", "zoneWhy": word}}[where])
+                           "why a zone was not set": {"page": "zone", "zoneWhy": word},
+                           "a section of what she keeps": {"page": "memory", **MEMORY, "things": json.dumps(
+                               [{"name": "x", "says": word, "detail": "1 thing", "opens": True, "limit": False, "going": False}])},
+                           "what he told her, in the list": {**IN_HEALTH, "things": json.dumps([{**THINGS[0], "says": word}])},
+                           "what he told her, shown alone": {**IN_HEALTH, "thing": "9", "thingSays": word}}[where])
         return kept(tmp_path, name)
     assert differ(picture("plain", "plum-tree"), picture("marked", "<span>plum-tree</span>")) > 60
 
@@ -1169,7 +1207,11 @@ def test_an_icon_that_is_not_there_is_reported(tmp_path):
 
 # --- the look: AuraVision's. A dark dial, the ember its one light, and the pages of a piece -------
 
-PAGES = [SCREEN / name for name in ("SettingsPage.qml", "WifiPage.qml", "FilesPage.qml", "ReportPage.qml", "ZonePage.qml")]
+PAGES = [SCREEN / name for name in ("SettingsPage.qml", "WifiPage.qml", "FilesPage.qml", "ReportPage.qml", "ZonePage.qml",
+                                    "MemoryPage.qml")]
+# What the memory's page says before everything is forgotten are whole sentences, as the reset's page's are.
+SENTENCES = ("The one thing you have told Aura about yourself.",
+             "It cannot be undone. Your documents, your name and the settings stay as they are.")
 PIECES = [SCREEN / "AuraKit" / name for name in ("GlassButton.qml", "GlassRow.qml", "GlassSlider.qml", "Toggle.qml",
                                                  "Keyboard.qml", "SpeechBubble.qml")]
 
@@ -1236,7 +1278,7 @@ def test_the_colours_are_auravisions():
 def test_no_short_line_of_a_page_ends_with_a_full_stop():
     for path in PAGES + [SCREEN / "Face.qml"]:
         for words in re.findall(r'"([A-Z][^"\n]*)"', path.read_text()):
-            assert not words.endswith((".", "!")), f"{path.name}: {words!r}"
+            assert not words.endswith((".", "!")) or path.name == "MemoryPage.qml" and words in SENTENCES, f"{path.name}: {words!r}"
     assert '"That is not a Telegram handle"' in (SCREEN / "face.py").read_text()
     # Why a network was not joined is the device's sentence (device/wifi.py); the page takes its full stop off.
     assert 'refused.replace(/\\.$/, "")' in (SCREEN / "WifiPage.qml").read_text()
@@ -1288,7 +1330,8 @@ def coloured(picture: Path) -> float:
                                   "the Wi-Fi page", "the files page with a phone let in", "a report, the words read back",
                                   "the files page, with what a phone or a computer is let in with", "a password being typed",
                                   "a document, alone", "General, with the time zone", "the time zone's page, a region's places",
-                                  "the first setup, the board's time zone"])
+                                  "the first setup, the board's time zone", "the settings, with the memory", "the memory's page",
+                                  "the memory's page, a thing alone", "the memory's page, asking whether everything is to be forgotten"])
 def test_a_page_is_read_on_the_dark_ground(tmp_path, name):
     """While a page is open the warm light is in the ring and in what is lit on the page (the volume as far as
     its level, the thing to do next: a sixth of the dial at the most, measured), and not behind it. The ground

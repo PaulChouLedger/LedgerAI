@@ -79,8 +79,8 @@ Item {
     property bool keying: false              // the keypad is on the page
     property int seconds: 0                  // while she shuts down: the seconds that are left
     property bool restarting: false          // and she starts again when they are over
-    // The page that is open over the face, or none: "settings", the four it opens ("general", "wifi",
-    // "security", "power"), "report" and "zone" (which General opens), "files" and "sound".
+    // The page that is open over the face, or none: "settings", the five it opens ("general", "wifi",
+    // "security", "memory", "power"), "report" and "zone" (which General opens), "files" and "sound".
     property string page: ""
     property int volume: 0                   // how loud the loudspeaker is set, 0 to 100, for the sound page
     // For the Security page (SecurityPage.qml says what each is); `prompt`, `denied` and `attempt` are also
@@ -125,6 +125,20 @@ Item {
     property string zoning: ""
     property string zoneWhy: ""
     property bool offered: false
+    // For the memory's page, and the settings' row that opens it (MemoryPage.qml says what each is).
+    property bool remembers: false           // the app has said what she keeps of what the user told her
+    property bool keeping: true
+    property int told: 0
+    property string folder: ""
+    property string folderIs: ""
+    property var things: []
+    property string thing: ""
+    property string thingSays: ""
+    property string thingTold: ""
+    property bool thingLimit: false
+    property bool everything: false
+    property string toldSays: ""
+    property string toldWhy: ""
     property var qr: []
     property string code: ""
     property string connected: ""
@@ -201,6 +215,12 @@ Item {
     signal placeTapped(string name)          // on its page: a region, or a place, in the list
     signal zoneKept()                        // in the first setup: the zone the board has is the right one
     signal zoneOther()                       // and it is not: the list
+    signal memoryTapped()                    // on the settings: what she keeps of what the user told her
+    signal thingTapped(string name)          // on its page: a section, or a thing, in the list
+    signal keepTapped()                      // the switch: she keeps what she is told, or no longer
+    signal forgetThingTapped()               // under the thing that is shown alone
+    signal forgetAllTapped()                 // "Forget everything", under the sections
+    signal forgetAllHeld()                   // and the control of the page that asks, held to its end
     signal forgetDevicesTapped()             // forget every phone and computer that was let in
     signal documentTapped(string name)       // a document in the files page's list
     signal removeTapped()                    // remove the document that is shown alone, or the ones that were chosen
@@ -602,9 +622,11 @@ Item {
             enabled: opacity > 0.99
             backdrop: backdrop; network: face.network; looking: face.looking; radio: face.radio
             update: face.update; lock: face.lock
+            remembers: face.remembers; keeping: face.keeping; told: face.told
             onGeneralTapped: face.generalTapped()
             onWifiTapped: face.wifiTapped()
             onSecurityTapped: face.securityTapped()
+            onMemoryTapped: face.memoryTapped()
             onPowerTapped: face.powerTapped()
             onBackTapped: face.backTapped()
         }
@@ -671,6 +693,21 @@ Item {
             title: face.trouble; says: face.troubleSays
             onRestartTapped: face.restartTapped()
             onBackTapped: face.backTapped()
+        }
+        MemoryPage {
+            visible: opacity > 0.01; opacity: face.page === "memory" ? face.paging : 0
+            enabled: opacity > 0.99
+            backdrop: backdrop; keeping: face.keeping; told: face.told
+            folder: face.folder; folderIs: face.folderIs; things: face.things
+            thing: face.thing; thingSays: face.thingSays; thingTold: face.thingTold; thingLimit: face.thingLimit
+            everything: face.everything; says: face.toldSays; why: face.toldWhy
+            onThingTapped: (name) => face.thingTapped(name)
+            onKeepTapped: face.keepTapped()
+            onForgetTapped: face.forgetThingTapped()
+            onAllTapped: face.forgetAllTapped()
+            onAllHeld: face.forgetAllHeld()
+            onBackTapped: face.backTapped()
+            onTouched: face.touched()
         }
         ResetPage {
             visible: opacity > 0.01; opacity: face.page === "reset" ? face.paging : 0

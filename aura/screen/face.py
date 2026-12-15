@@ -50,7 +50,8 @@ screen.py hands it the events and the taps and sets what it says on the face.
     restarting  what she counts the seconds to is a restart
     page        the page that is open over the face: "settings" (four rows,
                 each of which opens a page: "general", "wifi", "security",
-                "power"), "report" (which General opens: a Telegram handle,
+                "power"; and a fifth, "memory", once the app has said what
+                she keeps), "report" (which General opens: a Telegram handle,
                 then what went wrong, then it is sent), "zone" (which General
                 opens too: the time zone), "files", "sound" (how loud she
                 speaks, which the loudspeaker's control opens), or ""
@@ -109,6 +110,31 @@ screen.py hands it the events and the taps and sets what it says on the face.
     zoneWhy     why the last one was not set, in words
     offered     in the first setup: the page shows the zone the board has,
                 to be kept or changed, in place of the list
+    remembers   the app has said what she keeps of what the user told her
+                of himself: the settings have a row for it, and it has a page
+    keeping     she keeps what she is told (the setting); off, nothing new
+                is kept, and what is kept is still used
+    told        how many things are kept, in all
+    folder      on that page: the section whose things are listed ("health"),
+                or "" while the sections are
+    folderIs    and how that section is written ("Health and food")
+    things      what the page lists: each its "name" (a section's key, or a
+                thing's number, written), what it "says" (the section's name,
+                or his own words), its "detail" (how many things, or the day
+                it was told), whether it "opens" (a section does), whether
+                it is a "limit" (a thing he cannot have or does not do) and
+                whether it is "going" (asked to be forgotten, and the app has
+                not answered yet); [] while the page is not open
+    thing       the thing that is shown alone, with the control that forgets
+                it: its number, written, or ""
+    thingSays   his words, whole; thingTold, the day he said them ("Told on
+                15 December 2026"); thingLimit, it is a limit
+    everything  the page asks whether everything is to be forgotten: said
+                what goes, and a control that does nothing unless it is held
+    toldSays    the line under the page's name: what the list is, how many
+                things the section has, or that some are being forgotten
+    toldWhy     what came of the last thing asked when nothing did: it was
+                not forgotten
     networks    the Wi-Fi networks there are: each its "name", its "bars" (1 to
                 3), whether it is "locked" (it wants a password) and whether
                 the device is "joined" to it. The one it is on comes first,
@@ -264,6 +290,23 @@ theirs: a board that was in a box for a month begins at the hour it was
 switched off, until a network sets its clock, and the Wi-Fi comes after the
 setup.
 
+What she keeps of what the user told her of himself (llm/told.py) has a page
+of the settings, "Memory". The app says what is kept ("told.listed": the
+setting, and the sections, each with its things: a number, his own words,
+the day, and whether it is a limit); the face lists the sections that have
+something, and a section's things, the newest first. Nothing is forgotten by
+one tap: a thing is shown alone, whole, with the control that forgets it
+("told.forget", its number), and everything is forgotten by a control that
+is held, on a page that says what goes ("told.forget_all"). The switch asks
+for the other of on and off ("told.keep"). The face changes nothing itself:
+what was asked to be forgotten is dimmed until the app says what is kept
+now, and if it says nothing within six seconds the page says that it was not
+forgotten. Until the app has said what she keeps there is neither a row for
+it in the settings nor a page: the face asks when she has started and each
+time the settings or the page are opened ("told.look"), and takes what the
+app says whenever it says it. His words are on the face while the page shows
+them and are never printed.
+
 One page opens by itself: the Wi-Fi page, when she has started and the
 device is on no network, so that whoever has just plugged it in sees where
 to put it on one. It then stays until it is touched. That is not done when
@@ -292,10 +335,16 @@ STAYS_UNANSWERED_S = 3.0
 # How long a page stays open with nobody touching it.
 PAGE_STAYS_S = 30.0
 SOUND_STAYS_S = 5.0         # the sound page: it is moved, and left
-PAGES = ("settings", "general", "wifi", "security", "power", "files", "report", "sound", "reset", "trouble", "zone")
+PAGES = ("settings", "general", "wifi", "security", "power", "files", "report", "sound", "reset", "trouble", "zone",
+         "memory")
 # What each page goes back to; the others go back to the face.
 OPENED_FROM = {"general": "settings", "wifi": "settings", "security": "settings", "power": "settings", "report": "general",
-               "reset": "power", "zone": "general"}
+               "reset": "power", "zone": "general", "memory": "settings"}
+# The page of what she keeps of what the user told her of himself. What was asked to be forgotten and of
+# which the app has said nothing after this long was not forgotten.
+MEMORY = "memory"
+TOLD_WITHIN_S = 6.0
+NOT_FORGOTTEN = "Not forgotten"
 # The time zone's page. The regions it lists, as the zones' names have them and as they are written; a
 # zone of none of these is not listed (the names of before, "US/Central", and "Etc/GMT+6", which is six
 # hours behind), but UTC itself, which stands with the regions.
@@ -389,7 +438,7 @@ EVENTS = ("boot.service_up", "boot.late", "boot.complete", "lock.state",
           "volume.changed", "wifi.networks", "wifi.joined", "wifi.refused", "files.listed",
           "report.heard", "report.missed", "report.sent", "report.saved",
           "update.ready", "update.failed", "update.status", "state.active_user_name",
-          "zone.zones", "zone.changed", "zone.refused")
+          "zone.zones", "zone.changed", "zone.refused", "told.listed")
 
 # The user's name: as many characters at the most (the lock keeps as many, boot/lock.py).
 USER_NAME_CHARS = 60
@@ -499,6 +548,16 @@ class Face:
         self._offsets: dict = {}    # each zone the app has named, and how many minutes it is from UTC now
         self._listed: dict = {}     # the zones that can be chosen: each region's, in the order they are written in
         self._zone_by = 0.0         # when a zone that was asked for counts as not set
+        self.remembers = False      # the app has said what she keeps of what she is told: there is a page for it
+        self.keeping = True         # she keeps what she is told (the setting)
+        self.folder = ""            # the section whose things the memory's page lists; "" while it lists the sections
+        self.things: list = []      # what it lists
+        self.thing = 0              # the number of the thing it shows alone, to be forgotten; 0 for none
+        self.everything = False     # it asks whether everything is to be forgotten
+        self.told_why = ""          # what came of the last thing asked when nothing did
+        self._sections: list = []   # what is kept, as the app said it: each section's key, its name and its things
+        self._forgetting: list = [] # the numbers of the things asked to be forgotten, until the app says what is kept
+        self._forgotten_by = 0.0    # when they count as not forgotten
         self.setup = False          # the pages of the first setup are on the face
         self._first_asked = False   # in it: the passcode has been asked for, once, since the Security page came
         self._to_set_up = setup     # she has not been set up yet
@@ -538,6 +597,11 @@ class Face:
                 "zone": self.zone, "zoneIs": place(self.zone), "zoneOffset": offset(self._offsets.get(self.zone)),
                 "region": self.region, "regionIs": REGIONS.get(self.region, ""), "places": self.places,
                 "zoning": place(self.zoning), "zoneWhy": self.zone_why, "offered": self.offered,
+                "remembers": self.remembers, "keeping": self.keeping, "told": len(self._all_kept()),
+                "folder": self.folder, "folderIs": self._section(self.folder).get("name", ""), "things": self.things,
+                "thing": str(self.thing or ""), "thingSays": self._thing().get("said", ""),
+                "thingTold": told_on(self._thing().get("when", "")), "thingLimit": bool(self._thing().get("limit")),
+                "everything": self.everything, "toldSays": self._says_of_what_is_kept(), "toldWhy": self.told_why,
                 "connected": self.connected, "paired": self.paired, "documents": self._rows(),
                 "removing": self.removing,
                 "picking": self.picking, "picked": list(self.picked), "many": self.many,
@@ -589,6 +653,9 @@ class Face:
         if self.zoning and self._now() >= self._zone_by:
             self.zoning, self.zone_why = "", ZONE_NOT_SET
             self._list_places()
+        if self._forgetting and self._now() >= self._forgotten_by:
+            self._forgetting, self.told_why = [], NOT_FORGOTTEN      # the app said nothing: they are as they were
+            self._list_things()
         if (self.page and self.page != "report" and not self.joining and not self._lets_in() and not self.securing
                 and not self.zoning and not self._stays_for_the_update() and self._now() >= self._page_closes_at):
             self._close()
@@ -616,6 +683,8 @@ class Face:
             return
         if page == ZONE and not self._listed:
             return
+        if page == MEMORY and not self.remembers:
+            return
         if page in PAGES and (self.mode not in NO_PAGES or (page == RESET and self.mode == "locked" and self.asked)):
             self._close()
             self.page = page
@@ -635,6 +704,10 @@ class Face:
                 self._asks.append(("zone.look", {}))
             if page == ZONE:
                 self._list_places()
+            if page in ("settings", MEMORY):
+                self._asks.append(("told.look", {}))
+            if page == MEMORY:
+                self._list_things()
 
     def back(self) -> None:
         """The user tapped the control that goes back: from a password, or
@@ -647,8 +720,18 @@ class Face:
         page was asking for it goes to that page's rows, and the app is told
         that nothing is to come of it. From a region's places it goes to the
         regions, and in the setup from the regions to the zone that was
-        offered."""
-        if self.page == ZONE and self.region:
+        offered. From a thing she keeps that is shown alone it goes to its
+        section's things, from the question whether everything is to be
+        forgotten and from a section to the sections; nothing is forgotten."""
+        if self.page == MEMORY and (self.thing or self.everything or self.folder):
+            if self.thing:
+                self.thing = 0
+            elif self.everything:
+                self.everything = False
+            else:
+                self.folder = ""
+            self._list_things()
+        elif self.page == ZONE and self.region:
             self.region = ""
             self._list_places()
         elif self.page == ZONE and self.setup:
@@ -921,6 +1004,128 @@ class Face:
             self.go_on()
         else:
             self.open("general")
+
+    # The memory's page: what she keeps of what the user told her of himself. The app says what is kept;
+    # the page lists it, and asks for what is tapped.
+
+    def _all_kept(self) -> list:
+        """Every thing that is kept."""
+        return [thing for section in self._sections for thing in section["things"]]
+
+    def _section(self, key: str) -> dict:
+        return next((section for section in self._sections if section["key"] == key), {})
+
+    def _thing(self) -> dict:
+        """The thing that is shown alone, or nothing."""
+        return next((thing for thing in self._all_kept() if thing["id"] == self.thing), {}) if self.thing else {}
+
+    def _list_things(self) -> None:
+        """What the memory's page lists now: the sections that have
+        something, or the things of the one that was tapped, the newest
+        first. A new list each time, so that screen.py sees that it is
+        another."""
+        going = set(self._forgetting)
+        if self.page != MEMORY:
+            self.things = []
+        elif self.folder:
+            self.things = [{"name": str(thing["id"]), "says": thing["said"], "detail": told_day(thing["when"]), "opens": False,
+                            "limit": thing["limit"], "going": thing["id"] in going}
+                           for thing in reversed(self._section(self.folder).get("things", []))]
+        else:
+            self.things = [{"name": section["key"], "says": section["name"], "detail": so_many_things(len(section["things"])),
+                            "opens": True, "limit": False, "going": all(thing["id"] in going for thing in section["things"])}
+                           for section in self._sections if section["things"]]
+
+    def _says_of_what_is_kept(self) -> str:
+        """The line under the page's name."""
+        if self._forgetting:
+            return "Forgetting everything" if len(self._forgetting) > 1 and len(self._forgetting) == len(self._all_kept()) \
+                else f"Forgetting {so_many_things(len(self._forgetting))}"
+        if self.folder:
+            return so_many_things(len(self._section(self.folder).get("things", [])))
+        if not self.keeping:
+            return "Nothing new is kept, and this is still used" if self._all_kept() else "Nothing is kept"
+        return "What you have told Aura about yourself" if self._all_kept() else "What you tell Aura about yourself is kept here"
+
+    def open_memory(self) -> None:
+        """The user tapped the memory's row of the settings."""
+        if self.page == "settings":
+            self.open(MEMORY)
+
+    def choose_thing(self, name: str) -> None:
+        """The user tapped a row of the memory's page: a section, whose
+        things are then listed, or a thing, which is shown alone, whole,
+        with the control that forgets it. Nothing is forgotten by one tap.
+        A row that is on its way out takes no tap."""
+        row = next((row for row in self.things if row["name"] == name), None)
+        if self.page != MEMORY or self.thing or self.everything or row is None or row["going"]:
+            return
+        if self.folder:
+            self.thing = int(name)
+        else:
+            self.folder = name
+        self.told_why = ""
+        self._list_things()
+        self.touched()
+
+    def keep_told(self) -> None:
+        """The user tapped the switch: she is to keep what she is told, or
+        no longer. The app says how it stands then."""
+        if self.page == MEMORY and not self.folder and not self.everything:
+            self._asks.append(("told.keep", {"on": not self.keeping}))
+            self.touched()
+
+    def forget_thing(self) -> None:
+        """The user tapped the control under the thing that is shown alone:
+        the app is asked to forget it, and its section's things are shown
+        again, that one dimmed until the app says what is kept now."""
+        if self.page == MEMORY and self.thing:
+            self._forget([self.thing])
+            self._asks.append(("told.forget", {"id": self.thing}))
+            self.thing = 0
+            self._list_things()
+            self.touched()
+
+    def ask_about_everything(self) -> None:
+        """The user tapped "Forget everything" under the sections: the page
+        says what goes, and has a control that is held."""
+        if self.page == MEMORY and not self.folder and not self.thing and not self._forgetting and self._all_kept():
+            self.everything, self.told_why = True, ""
+            self.touched()
+
+    def forget_everything(self) -> None:
+        """And held it to its end: the app is asked to forget all of it."""
+        if self.page == MEMORY and self.everything:
+            self._forget([thing["id"] for thing in self._all_kept()])
+            self._asks.append(("told.forget_all", {}))
+            self.everything = False
+            self._list_things()
+            self.touched()
+
+    def _forget(self, numbers: list) -> None:
+        self._forgetting, self.told_why = list(numbers), ""
+        self._forgotten_by = self._now() + TOLD_WITHIN_S
+
+    def _kept(self, said: dict) -> None:
+        """The app says what she keeps: the setting, and each section with
+        its things. Whatever was asked to be forgotten has been dealt with:
+        what is still listed is still kept. A thing that is shown alone and
+        is kept no longer is not shown, and neither is a section that has
+        nothing left."""
+        self.remembers, self.keeping = True, bool(said.get("on", True))
+        self._sections = []
+        for section in said.get("sections") or ():
+            things = [{"id": int(thing["id"]), "said": str(thing.get("said", "")), "when": str(thing.get("when", "")),
+                       "limit": bool(thing.get("limit"))} for thing in section.get("things") or ()]
+            self._sections.append({"key": str(section.get("key", "")), "name": str(section.get("name", "")), "things": things})
+        self._forgetting, self.told_why = [], ""
+        if self.thing and not self._thing():
+            self.thing = 0
+        if self.folder and not self._section(self.folder).get("things"):
+            self.folder = ""
+        if self.everything and not self._all_kept():
+            self.everything = False
+        self._list_things()
 
     # The Security page. Each tap is passed on, and the app says what comes of it.
 
@@ -1237,6 +1442,9 @@ class Face:
         self.naming, self.whose, self.name_why = False, "puck", ""
         self.region = self.zoning = self.zone_why = ""
         self.offered, self.places = False, []
+        # What was asked to be forgotten goes all the same; the page is no longer there to say so.
+        self.folder, self.thing, self.everything, self.told_why, self.things = "", 0, False, "", []
+        self._forgetting = []
         self.report = self.words = self.handle = ""
         self.page = self.choosing = self.about = self.refused = ""
         self.looking = False
@@ -1372,6 +1580,8 @@ class Face:
             self._in_force(said)
             if asked and self.page == ZONE:
                 self._zone_done()
+        elif event == "told.listed":
+            self._kept(said)
         elif event == "zone.refused":
             if self.zoning:
                 self.zoning, self.zone_why = "", str(said.get("why") or ZONE_NOT_SET).rstrip(".")
@@ -1525,6 +1735,7 @@ class Face:
             self._rest()
             self._offers = True
             self._asks.append(("wifi.look", {}))
+            self._asks.append(("told.look", {}))       # so that the settings have their row for it when they are opened
             if self.locked:
                 self.mode = "locked"    # the lock said so before the boot did
             elif self._to_set_up:
@@ -1608,6 +1819,23 @@ def letters(text: str) -> str:
     """The letters and digits of `text`, small: by them a sentence is the same as the speaker writes it
     for the screen (without the marks that are not read out) and as it was given to the speaker."""
     return "".join(character for character in text.casefold() if character.isalnum())
+
+
+def so_many_things(count: int) -> str:
+    return "1 thing" if count == 1 else f"{count} things"
+
+
+def told_day(when: str) -> str:
+    """A day as it is written, "15 December 2026" for "2026-12-15"; what is no such day, as it is."""
+    try:
+        told = time.strptime(when, "%Y-%m-%d")
+    except ValueError:
+        return when
+    return f"{told.tm_mday} {time.strftime('%B', told)} {told.tm_year}"
+
+
+def told_on(when: str) -> str:
+    return f"Told on {told_day(when)}" if when else ""
 
 
 def place(zone: str) -> str:
