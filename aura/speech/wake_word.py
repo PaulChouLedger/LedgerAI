@@ -36,20 +36,26 @@ MODEL_PATH = ASSETS_DIR / "wake_word" / MODEL_FILE
 # other speech): 91 % heard and two false wakes in the hour at 0.5, 91 % and
 # none at 0.52.
 #
-# 0.6 is a stopgap, the user's word of 14 December, from one evening at the
-# Orin NX: a 3D printer and talk in the room woke her four times, at 0.50,
-# 0.51, 0.50 and 0.55 (near misses up to 0.49), and his own three sayings, at
-# the puck, scored 0.68, 0.78 and 0.79; a fourth, later, 0.51. Those are the
-# log's numbers, and the log has the score of the first step at or over the
-# threshold, after which the model starts again from silence: not the highest
-# the sound would have reached. So they do not show that 0.6 keeps those four
-# out, nor that it loses his fourth (the simulation's voice crosses 0.5 at
-# 0.52 to 0.89 and goes on to 0.87 or more every time). What his voice
-# scores from across the room is not known, and 0.6 may cost him wakes there:
-# of LiveKit's 500 sayings it hears 436 where 0.5 hears 457. The tuning run
-# sets it (his voice at four distances, an hour of television, the printer
-# and talk in the room; the jetson-setup skill has the steps).
-THRESHOLD = 0.6
+# 0.54 is the user's word of 15 December, from eleven sayings of his at the
+# Orin NX in its enclosure, each with the highest score it reached (the app
+# stopped; tools/wake_word/measure_on_board.py): soft, normal and loud, at
+# the puck, at his usual distance and far. Ten reached 0.65 to 0.91. One,
+# soft and at the puck, reached 0.546, and 0.54 is the threshold that hears
+# it: 0.55, which he said first from a table that had rounded it, does not.
+# The app, at 0.6 that morning, had heard three of his seven sayings at the
+# puck; the other four reached 0.58, 0.44, 0.42 and 0.29, so 0.54 gains one
+# of them. A soft voice at the puck is not to be had by a threshold: three
+# such reached 0.546, 0.67 and 0.85.
+#
+# What it lets in is not measured: no hour of television, the 3D printer or
+# talk in the room has been run. On 14 December, at 0.5, the printer and
+# talk woke her four times, the first step over the threshold at 0.50, 0.51,
+# 0.50 and 0.55. The last would wake her at 0.54 too; what the other three
+# went on to is not known (the log had only that first step then). From that
+# evening to this measure it was 0.6, his stopgap. Of LiveKit's clips, by
+# the app's code, 0.54 hears 453 of 500 sayings of the phrase and 99 of 500
+# phrases one sound away (0.6: 436 and 82; 0.5: 457 and 115).
+THRESHOLD = 0.54
 FRAME_SAMPLES = 1280                # the model takes 80 ms of 16 kHz audio at a time
 WARMUP_FRAMES = 25                  # a new model first hears 2 s of silence, as in LiveKit's package
 # The threads onnxruntime runs the model with. Left to itself it starts one
