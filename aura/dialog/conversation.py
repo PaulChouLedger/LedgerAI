@@ -15,7 +15,9 @@ sounded, the listener is told to listen ("follow_up.open"; how long is the
 listener's, FOLLOW_UP_S). Nothing else she says is followed so: not the line
 while she is still starting, not the reply to a command, not a shutdown's
 lines, not an answer that was stopped, and nothing while she is muted or
-asleep.
+asleep. **And not her answer to the user ending the conversation** ("No,
+thank you. That's all.": `ends_the_conversation` in llm/said.py): she
+answers it, and what comes next needs the wake phrase.
 
 Locked (boot/lock.py), she answers nobody, and the wake phrase and a tap
 do not wake her: they bring the lock's page up, and she is woken when she
@@ -54,6 +56,7 @@ from core.bus import bus
 from core.config import HOUSEHOLD_CONVERSATION_MODE_S
 from core.state import state
 from dialog.intents import detect_intent
+from llm.said import ends_the_conversation
 
 # With nothing happening for this long she goes to sleep by herself: the
 # screen goes dark, as when she is told to, and she says nothing, because
@@ -266,9 +269,10 @@ class Conversation:
             self._then_listens = self._sounded = False
             return self._turn
 
-    def _answer(self, text: str, turn: int) -> None:
+    def _answer(self, text: str, turn: int, ended: bool = False) -> None:
         """Have the LLM answer, and when the answer is all written, listen on
-        once it has been said. On a thread of its own."""
+        once it has been said; not when the user `ended` the conversation
+        with what is answered here. On a thread of its own."""
         answered = self._llm_client.stream_chat(text)
         with self._lock:
             if turn != self._turn:
@@ -277,7 +281,7 @@ class Conversation:
             # an answer of which nothing has begun to sound has none. The
             # phrase said while an answer is worked out ("Let me check the
             # lease.") is not one: after it alone there is nothing to reply to.
-            self._then_listens = self._sounded and answered is not False
+            self._then_listens = self._sounded and answered is not False and not ended
         self._listen_on()
 
     def _on_speech(self, **_kw) -> None:
@@ -388,11 +392,19 @@ class Conversation:
             speaker.interrupt()
             print(f"[conversation] Interrupted speech for: \"{text[:60]}\"")
 
+        # The user has said that there is nothing more: she answers that, as
+        # she answers anything, and does not listen for a reply to it. The
+        # Orin NX, 14 December: told "I don't need anything right now. Thank
+        # you." she said "Okay." and the face listened for five seconds more.
+        ended = ends_the_conversation(text)
+        if ended:
+            print("[conversation] The user ended the conversation: she answers, and does not listen for a reply")
+
         # Nothing is said while the answer is worked out: the first thing the
         # user hears is its first sentence.
         threading.Thread(
             target=self._answer,
-            args=(text, turn),
+            args=(text, turn, ended),
             daemon=True,
             name="llm-stream",
         ).start()

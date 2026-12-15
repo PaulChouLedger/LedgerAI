@@ -227,6 +227,23 @@ def test_a_remark_comes_as_it_was_said(engine_module, said):
     assert ask(engine_module, said, [])[-1]["content"] == said
 
 
+@pytest.mark.parametrize("said", ["Thank you and nothing further.", "Not right now.", "nothing", "No, thank you. That's all.",
+                                  "I don't need anything right now. Thank you."])
+def test_the_user_ending_the_conversation_comes_with_a_note_that_it_does(engine_module, monkeypatch, said):
+    """Without it the 4B answered three of 44 endings as something else (the Mac, 15 December): "Thank you and
+    nothing further." with "You're welcome. 10:34 AM.", and after a question about the moon "Not right now."
+    with the moon's distance again and "nothing" with "I did not find it in your documents." With it, all
+    44 "Okay." or "You're welcome.", three times with a goodbye."""
+    note = engine_module.AN_ENDING
+    assert note.startswith("[I ") and note.endswith("]"), "in brackets and as the user's own words, like the other"
+    assert ask(engine_module, said, [])[-1]["content"] == f"{note}\n\n{said}"
+    assert "[Nothing was found" not in ask(engine_module, said, [])[-1]["content"], "also when it speaks of what is the user's"
+    found = ask(engine_module, said, [passage(PASSAGE)])[-1]["content"]
+    assert found == f"{note}\n\n{said}", "and nothing of the documents, whatever was found"
+    monkeypatch.setattr(engine_module, "AN_ENDING", None)
+    assert ask(engine_module, said, [])[-1]["content"] == said
+
+
 def test_the_note_can_be_given_with_everything_or_with_nothing(engine_module, monkeypatch):
     monkeypatch.setattr(engine_module, "NOTE_FOR", None)
     assert ask(engine_module, "Thank you.", [])[-1]["content"] == "[Nothing was found in my documents for this.]\n\nThank you."
@@ -846,6 +863,34 @@ def test_a_request_says_you_and_is_weighed_as_a_question_is(rule, said):
     engine = engine_with(rule, Model(), scored(0.58, 0.56))
     engine._search.of_its_words = {said: 0.3}
     assert files(engine.find(said, [])) == ["1.txt", "2.txt"]
+
+
+@pytest.mark.parametrize("said", ["No, thank you, that's all.", "That's all.", "Thanks, that's it.", "Never mind.",
+                                  "I don't need anything right now. Thank you.", "Goodbye."])
+def test_the_user_ending_the_conversation_is_given_nothing_whatever_was_found(rule, capsys, said):
+    """The spoken simulation, 15 December: "No, thank you, that's all." after a question about the boiler was
+    searched for as the conversation (its "that" points back), given the passage at 0.77, and answered "The
+    boiler was serviced in October." """
+    before = "In which month was the boiler serviced?"
+    engine = engine_with(rule, Model(), {said: scored(0.71, 0.60), f"{before} {said}": scored(0.77, 0.61)})
+    engine._search.of_its_words = {said: 1.0}
+    assert engine.find(said, [before]) == []
+    assert engine.find(said, []) == []
+    log = capsys.readouterr().out
+    assert log.count("[llm_engine] Passages: none (the nearest, at 0.71, is not given, as this ends the conversation)\n") == 2
+    assert "searched for as the conversation" not in log
+
+
+@pytest.mark.parametrize("said", ["Thank you.", "That's it, the blue one.", "So that's it?", "That is all I know."])
+def test_what_is_no_ending_is_weighed_as_ever(rule, said):
+    engine = engine_with(rule, Model(), scored(0.71, 0.60))
+    assert files(engine.find(said, [])) == ["1.txt", "2.txt"]
+
+
+def test_an_ending_can_be_weighed_as_any_remark(rule, monkeypatch):
+    monkeypatch.setattr(rule, "AN_ENDING_GETS_NOTHING", False)
+    engine = engine_with(rule, Model(), scored(0.71, 0.60))
+    assert files(engine.find("Never mind.", [])) == ["1.txt", "2.txt"]
 
 
 def test_a_question_about_herself_that_goes_on_is_weighed_by_what_the_conversation_finds(rule):

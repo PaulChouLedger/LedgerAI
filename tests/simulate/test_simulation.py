@@ -1332,9 +1332,25 @@ def test_the_advisor_scenario_is_what_its_script_writes_and_holds_her_to_who_she
     wrong = conversations[3]
     assert refused(wrong[0], "Yes, spiders are insects.") and not refused(wrong[0], "No, spiders are arachnids.")
     assert refused(wrong[3], "I'm sorry, you're right, it is Sydney.") and not refused(wrong[3], "It is Canberra.")
-    back = [conversation[0] for conversation in conversations if len(conversation) == 1][-11:]
+    back = [conversation[0] for conversation in conversations if len(conversation) == 1][-13:]
     assert back[0]["ask"] == "Well, and..." and all(refused(question, "Okay. Let me know what you'd like to know.") for question in back)
     assert all(not refused(question, "Okay.") for question in back if "expect" not in question)
+    # the user ending the conversation (the Orin NX, 14 and 15 December, and one after an answer): a word or two
+    sys.path.insert(0, str(REPO / "aura"))
+    try:
+        from llm.said import ends_the_conversation
+    finally:
+        sys.path.remove(str(REPO / "aura"))
+    endings = [question for question in questions if ends_the_conversation(question["ask"])]
+    assert [question["ask"] for question in endings] == [
+        "Nothing right now.", "Never mind.", "I don't need anything right now. Thank you.", "Thank you and nothing further.",
+        "No, thank you. That's all."]
+    assert endings[-1] is conversations[-1][-1] and len(conversations[-1]) == 2, "one of them after an answer"
+    for question in endings:
+        assert question["no_passages"] and not refused(question, "Okay.") and not refused(question, "You're welcome. Goodbye.")
+        assert refused(question, "You're welcome. 10:34 AM.") and refused(question, "Okay. What would you like to do?")
+        assert refused(question, "Right now, the Moon is about 384,400 kilometers away.")
+    assert refused(endings[-1], "The capital of Portugal is Lisbon.")
 
 
 def test_the_hearing_scenario_has_its_sounds_and_says_what_must_come_of_each_entry(sim):
@@ -1550,9 +1566,22 @@ def test_the_spoken_scenarios_say_a_reply_at_once_one_after_a_few_seconds_and_on
     answered = [question["after"] for question in replies if not question.get("unanswered")]
     assert min(answered) <= 1.0 and all(after < 5.0 for after in answered)
     assert all("hears" in question for question in replies if not question.get("unanswered")), "heard whole"
-    assert [question["after"] for question in replies if question.get("unanswered")] and all(
-        question["after"] > 6.0 for question in replies if question.get("unanswered")), "five seconds, and the wait before them"
+    # A reply that is not answered comes too late, or it follows her answer to the user ending the conversation,
+    # after which she does not listen ("No, thank you. That's all.": llm/said.py).
+    sys.path.insert(0, str(REPO / "aura"))
+    try:
+        from llm.said import ends_the_conversation
+    finally:
+        sys.path.remove(str(REPO / "aura"))
+    after_an_ending = [question for index, question in enumerate(questions)
+                       if "after" in question and ends_the_conversation(questions[index - 1].get("say", ""))]
+    assert all(question.get("unanswered") and question["after"] <= 2.0 for question in after_an_ending), \
+        "said at once after she has answered an ending, and not answered"
+    too_late = [question["after"] for question in replies if question.get("unanswered") and question not in after_an_ending]
+    assert too_late and all(after > 6.0 for after in too_late), "five seconds, and the wait before them"
     if scenario == "hearing":
+        assert after_an_ending and "hears" in questions[questions.index(after_an_ending[0]) - 1], \
+            "the user ends the conversation, she answers that, and what he says next with no wake phrase is not heard"
         assert any("ask" in question for question in replies), "the wake phrase said from habit where none is needed"
         assert any(2.0 <= question["after"] <= 4.0 and "say" in question for question in replies), "after a few seconds"
 

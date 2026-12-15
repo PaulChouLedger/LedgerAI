@@ -19,6 +19,7 @@ from typing import Callable, Iterator, Optional
 from core.config import DATA_DIR, MODELS_DIR
 from core.gpu import gpu_lock
 from core.state import state
+from llm.said import ends_the_conversation
 from rag import about, where
 from rag.search import Found, Search
 
@@ -154,6 +155,13 @@ WEAK_WITH = 0.25
 # the plumber is?", "Do you have my passport number?" and "Tell me what you have on the boiler." are
 # requests and weighed as questions are; "What do you think of the plumber?" under WEAK_UNDER is given
 # nothing. TO_HER None: as it was.
+#
+# And the user ending the conversation ("No, thank you. That's all.", "Never mind.": llm/said.py) is given
+# nothing, whatever was found: it asks for nothing, and its "that" points back at nothing. In the spoken
+# simulation on 15 December "No, thank you, that's all.", said after a question about the boiler, was
+# searched for as the conversation (POINTS_BACK has "that"), given the passage at 0.77, and answered "The
+# boiler was serviced in October." False: weighed as any remark.
+AN_ENDING_GETS_NOTHING = True
 TO_HER = re.compile(r"\b(you|you're|you've|you'd|you'll|yourself)\b", re.IGNORECASE)
 _TELLS = r"(tell|give|show|remind|read|find|list|name|check|look|search|say|summari[sz]e|explain|describe)"
 REQUEST = re.compile(
@@ -236,6 +244,16 @@ What you can do: answer questions, say what you think, and tell the time. You ca
 NO_PASSAGES = "[Nothing was found in my documents for this.]"
 NOTE_FOR = (r"\b(my|our|mine|ours)\b|^\W*(who|whom|whose|what|when|where|which|why|how|is|are|am|was|were|do|does|did|have|has|had"
             r"|can|could|will|would|should|shall|may|tell|give|show|read|find|look|list|name|check|remind)\b")
+
+# What comes with the user ending the conversation (llm/said.py), written as
+# the user's own words and put before what was said, as the note above is.
+# Without it the 4B answers most endings "Okay." or "You're welcome.", and
+# three of 44 as something else: "Thank you and nothing further." with the
+# time, "Not right now." after a question about the moon with the moon's
+# distance again, "nothing" after it with "I did not find it in your
+# documents." (tools/simulate/ask.py, the Mac, 15 December.) AN_ENDING None:
+# what was said comes alone, as until then.
+AN_ENDING = "[I need nothing more for now. Answer in a word or two.]"
 
 # What the user said, once more, after the passages found for it: they are
 # several hundred words, and the question is what the model must have before
@@ -415,6 +433,7 @@ def _build_messages(passages: str, turn_history: list, prompt: str) -> list:
     if name:
         now = f"{now} {USER.format(name=name)}"
     said = (f"{prompt}\n\n{passages}\n\n{QUESTION_AGAIN.format(question=prompt)}" if passages
+            else f"{AN_ENDING}\n\n{prompt}" if AN_ENDING and ends_the_conversation(prompt)
             else f"{NO_PASSAGES}\n\n{prompt}" if NO_PASSAGES and (NOTE_FOR is None or re.search(NOTE_FOR, prompt, re.IGNORECASE))
             else prompt)
     return [{"role": "system", "content": f"{INSTRUCTIONS}\n\n{now}"}, *turn_history,
@@ -588,12 +607,17 @@ class LLMEngine:
 
     def _only_the_nearest(self, text: str, found: list[Found], said: str = "") -> str:
         """Why `found`, the passages closest to `text`, are that and no more, in the log's words, or
-        "" when they are more: none scores WEAK_UNDER, and `text` is a remark (it does not ask for
+        "" when they are more: what was said ends the conversation (AN_ENDING_GETS_NOTHING), whatever
+        they score; or none scores WEAK_UNDER, and `text` is a remark (it does not ask for
         something: ASKS), or what was said is asked of herself (TO_HER; `said`, when `text` is that
         together with what was said before it), or no passage of the documents has WEAK_WITH of
         the words of `text`."""
         said = said or text
-        if not found or WEAK_UNDER is None or found[0].score >= WEAK_UNDER:
+        if not found:
+            return ""
+        if AN_ENDING_GETS_NOTHING and ends_the_conversation(said):
+            return "is not given, as this ends the conversation"
+        if WEAK_UNDER is None or found[0].score >= WEAK_UNDER:
             return ""
         # Each reason is words written here, with no bracket in them: the report by Telegram knows the line
         # by its shape, and a reason made of what was said would carry it out (device/report.py, _NO_PASSAGES).

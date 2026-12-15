@@ -712,6 +712,76 @@ def test_muted_while_she_answers_nothing_is_listened_for_after_it(app):
     assert app.listens_on == []
 
 
+# ── The user ends the conversation: she answers, and does not listen for a reply ────────────────────
+
+ENDS_IT = [
+    "I don't need anything right now. Thank you.",      # the Orin NX, 14 December, said back to her welcome
+    "Thank you and nothing further.",                   # the Orin NX, 15 December, after an answer
+    "No, thank you.", "That's all.", "Thanks, that's it.", "Never mind.", "Goodbye.", "Nothing right now.",
+    "No thanks.", "Okay, thanks, bye.", "I'm good, thanks.", "No, I'm all set.", "That will be all, thank you.",
+    "Not right now.", "Nothing else, thank you.", "We're done.", "That\u2019s everything.", "Nope, thanks.",
+    "Alright, see you later.", "nothing", "Bye bye.", "I am fine for now, thank you.",
+]
+ENDS_NOTHING = [
+    # Thanks alone are thanks, and "No." alone answers something: often the next question follows.
+    "Thank you.", "Thanks.", "Thank you very much.", "No.", "Okay.",
+    # Something else was said with it, or it is a question.
+    "No thanks, but what time is it?", "Never mind, what time is it?", "Not now, tell me about the lease",
+    "I'm done with the report, what is next", "So that's it?", "Is that all?", "Nothing was found in the lease?",
+    # The words in something that is no ending. The first four were said back to her welcome on the Orin NX.
+    "I have nothing on right now.", "Not much.", "Well, and...", "Just testing you.", "I'm hungry.",
+    "I don't know.", "It's nothing.", "That is all I know.", "I'm fine with the second option.",
+    "No, the other one.", "That's it, the blue one.", "Goodbye is a song by who", "Hello.",
+    "Who is the plumber?", "Okay, so what's the plan?",
+]
+
+
+@pytest.mark.parametrize("said", ENDS_IT)
+def test_her_answer_to_the_user_ending_the_conversation_is_not_followed_by_listening(app, said, capsys):
+    """She said "Okay." and the face listened for five seconds more: "it should have stopped listening and
+    closed the loop after responding"."""
+    app.speaker_speaks().hears(said)
+    app.answer_is_written()
+    assert app.asked_the_llm() == [said], "it is answered as anything is: what she says to it is the model's"
+    assert app.speaker.said == ["An answer to: " + said]
+    app.she_has_said_it()
+    assert app.listens_on == []
+    log = capsys.readouterr().out
+    assert "[conversation] The user ended the conversation: she answers, and does not listen for a reply" in log
+    assert said[:8] not in log, "the log does not have what was said"
+
+
+@pytest.mark.parametrize("said", ENDS_NOTHING)
+def test_what_is_not_plainly_an_ending_is_listened_after_as_ever(app, said, capsys):
+    """Taking something else for an ending would cost the user the wake phrase."""
+    app.speaker_speaks().hears(said)
+    app.answer_is_written()
+    assert app.listens_on == [app.she_has_said_it()]
+    assert "ended the conversation" not in capsys.readouterr().out
+
+
+def test_what_comes_after_an_ending_is_listened_after_again(app):
+    """Said with the wake phrase, the next question is a conversation as any."""
+    app.speaker_speaks().hears("No, thank you. That's all.")
+    app.answer_is_written()
+    app.she_has_said_it()
+    app.hears("Who is the plumber?")
+    app.answer_is_written()
+    assert app.listens_on == [app.she_has_said_it()]
+
+
+def test_an_ending_is_no_command():
+    """The commands are carried out without the model; an ending is answered by it."""
+    sys.path.insert(0, str(REPO / "aura"))
+    try:
+        intents, said_is = importlib.import_module("dialog.intents"), importlib.import_module("llm.said")
+    finally:
+        sys.path.remove(str(REPO / "aura"))
+    assert [said for said in ENDS_IT if intents.detect_intent(said)] == []
+    assert all(said_is.ends_the_conversation(said) for said in ENDS_IT)
+    assert not any(said_is.ends_the_conversation(said) for said in ENDS_NOTHING)
+
+
 def test_an_answer_of_which_nothing_was_said_is_not_followed_by_listening(app):
     """The model wrote nothing that could be spoken. Something said later is not that answer."""
     app.speaker_speaks().llm.writes = lambda text: None

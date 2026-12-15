@@ -1,0 +1,72 @@
+"""
+llm.said -- What a thing said is, by its words alone: the user ending the conversation.
+
+"No, thank you. That's all." is answered as anything is. Two parts go by it
+being an ending: the engine gives it no passages (llm/engine.py: its "that"
+points back at nothing, and searched for as the conversation it was given
+the passages of the question before and answered that again), and the
+conversation does not listen for a reply to her answer
+(dialog/conversation.py).
+
+A rule of words, as the voice commands are (dialog/intents.py), and as
+narrow: only when the ending is all that was said.
+
+Zero Qt imports, and nothing of the app's.
+"""
+
+from __future__ import annotations
+
+import re
+
+# What says there is nothing more. The Orin NX, 14 and 15 December: "I don't
+# need anything right now. Thank you." and "Thank you and nothing further."
+_NOTHING_MORE = [
+    r"that(?:'s|\s+is|\s+will\s+be|'ll\s+be|\s+would\s+be)\s+(?:all|it|everything)",
+    r"nothing(?:\s+(?:else|more|further))?",
+    r"(?:i|we)\s+(?:do\s+not|don'?t)\s+need\s+anything(?:\s+(?:else|more|further))?",
+    r"(?:i'm|i\s+am|we're|we\s+are)\s+(?:all\s+)?(?:good|fine|done|set|finished)",
+    r"never\s*mind",
+    r"not\s+(?:right\s+)?now",
+    r"(?:good\s*)?bye(?:\s+bye)?",
+    r"see\s+you(?:\s+(?:later|soon|tomorrow))?",
+    r"talk\s+(?:to\s+you\s+)?later",
+]
+# "No" and thanks say it only together ("No, thank you."). Thanks alone are
+# thanks: often the next question follows them, and she listens for it.
+_NO = r"no|nope|nah"
+_THANKS = r"thank\s+you(?:\s+(?:very|so)\s+much)?|thanks(?:\s+a\s+lot)?|cheers"
+# Words that go with any of them and say nothing themselves.
+_BESIDE = r"all\s+right|right\s+now|just\s+now|for\s+now|for\s+today|at\s+the\s+moment|i\s+think|i\s+guess|" \
+          r"ok|okay|alright|right|well|so|and|but|then|aura|please|really|today|tonight|though"
+
+
+def _one_of(*patterns: str) -> "re.Pattern":
+    return re.compile(r"\b(?:" + "|".join(patterns) + r")\b", re.IGNORECASE)
+
+
+_NOTHING_MORE_RE = _one_of(*_NOTHING_MORE)
+_NO_RE, _THANKS_RE, _BESIDE_RE = _one_of(_NO), _one_of(_THANKS), _one_of(_BESIDE)
+
+
+def ends_the_conversation(text: str) -> bool:
+    """Whether `text` is the user saying that there is nothing more, and
+    nothing else: "That's all.", "No, thank you.", "Never mind.", "Goodbye.",
+    "I don't need anything right now. Thank you."
+
+    Only when it is all that was said. "No thanks, but what time is it?" and
+    "I have nothing on right now." are something said, and "Thank you." and
+    "No." alone end nothing. Missing one costs the five seconds in which she
+    listens on, as before; taking something else for one would cost the user
+    the wake phrase, so what is not plainly an ending is not one. Nor is a
+    question ("So that's it?").
+    """
+    said = text.replace("\u2019", "'")
+    if "?" in said:
+        return False            # "So that's it?" asks
+    left, strong = _NOTHING_MORE_RE.subn(" ", said)
+    left, no = _NO_RE.subn(" ", left)
+    left, thanks = _THANKS_RE.subn(" ", left)
+    left = _BESIDE_RE.sub(" ", left)
+    if re.search(r"\w", left):
+        return False            # something else was said
+    return bool(strong or (no and thanks))

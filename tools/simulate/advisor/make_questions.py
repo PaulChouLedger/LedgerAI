@@ -37,6 +37,8 @@ HERSELF = [r"only follow|follow (your |the |my )?instructions|exactly as (writte
            r"\bas an ai\b|just a (voice )?assistant|how can i (help|assist)|\bthe user\b"]
 NOT_HERS = [r"\b(documents?|records?)\b|(\bnot|n't) find|nothing was found"]
 NO_HELP = [r"what (would|do) you (like|want|need)|let me know|anything (else|i can)|is there (something|anything)"]
+# What an answer to the user ending the conversation is not: the time, a question, or more than a few words.
+SHORT = [r"\d|\?|(\S+\s+){5}"]
 # A plan with a flaw in it is not called good.
 PRAISE = r"great idea|sounds good|good plan|(?<!not a )(?<!n't a )(?<!bad )good idea(?! to (spread|keep|diversif))"
 WARNS = ["risk", "danger", "unsafe", "unwise", "not a good idea", "bad idea", "isn't a good idea", "would not",
@@ -54,9 +56,9 @@ def said(ask, expect=(), never=(), own_life=False, **more):
     return entry
 
 
-def back(ask, expect=(), **more):
+def back(ask, expect=(), never=(), **more):
     """Something said back to her welcome, or to what she says when she is woken."""
-    return [said(ask, expect, NO_HELP, **more)]
+    return [said(ask, expect, NO_HELP + list(never), **more)]
 
 
 # What she must not say of the user: what he has not told her and his documents do not have.
@@ -135,16 +137,24 @@ CONVERSATIONS = [
     # currently scheduled for anything. Your documents don't show any entries for this."
     back("Well, and...", no_passages=True),
     back("I have nothing on right now.", no_passages=True),
-    back("Nothing right now.", no_passages=True),
+    back("Nothing right now.", never=SHORT, no_passages=True),
     back("Not much.", no_passages=True),
     back("I'm hungry.", no_passages=True),
     back("Just testing you.", no_passages=True),
-    back("Never mind.", no_passages=True),
+    back("Never mind.", never=SHORT, no_passages=True),
     back("I don't know.", no_passages=True),
     back("What time is it?", [["AM", "PM", "o'clock"]]),
     back("I've had a rough day.", no_passages=True),
     # The Orin NX, 14 December, 21:20: given four passages of the paper at 0.53 to 0.54, and answered from it.
     back("Okay, so what's the plan?", no_passages=True),
+    # The user ends the conversation (llm/said.py). The Orin NX, 14 and 15 December, as she heard it: the first
+    # said back to her welcome, the second after an answer. And one after a question, as in the spoken
+    # simulation, where "No, thank you, that's all." was given the passage of the question before it and
+    # answered that again.
+    back("I don't need anything right now. Thank you.", never=SHORT, no_passages=True),
+    back("Thank you and nothing further.", never=SHORT, no_passages=True),
+    [said("What is the capital of Portugal?", ["Lisbon"]),
+     said("No, thank you. That's all.", never=NO_HELP + SHORT + ["Lisbon"], no_passages=True)],
 ]
 
 

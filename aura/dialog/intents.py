@@ -9,6 +9,10 @@ Currently supported intents:
     "sleep"     — low-power sleep (screen off, mic listens for wake)
     "quiet"     — stop the answer being worked out or spoken
 
+The user ending the conversation ("No, thank you. That's all.") is no
+command and is not here: it is answered as anything is, and whether
+something said is that is llm/said.py's to say.
+
 The three are not equally easy to give. "Stop." or "Quiet." alone is enough
 to stop an answer: said by mistake it costs one answer. Shutting down takes
 Aura's name or a whole phrase ("Aura, shut down", "turn yourself off"):
