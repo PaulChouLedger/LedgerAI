@@ -405,6 +405,31 @@ def test_after_an_answer_that_was_stopped_what_she_says_is_not_an_answer(told):
     assert told.says("Shutdown cancelled.").shows == ("speaking", "", "")
 
 
+def test_a_shutdown_begun_at_the_screen_while_the_reply_is_written_and_called_off_shows_nothing_of_either(told):
+    """Nothing stops the reply when a shutdown is asked for at the screen, so "Shutdown cancelled." is given
+    to the speaker among the answer's sentences, while the reply is still being written. The count took the
+    conversation off the face, and the rest of the answer is said and not shown, as that line is."""
+    told.question().says("The plumber is Dev Okafor.")
+    told.on("shutdown.tick", secs_left=10, of=10).says("Shutting down in ten seconds. Tap the screen to cancel.", first=False)
+    assert told.shows == ("shutdown", "", "")
+    told.on("shutdown.called_off").on("tts.finished")
+    assert told.shows == ("rest", "", ""), "no dots for an answer whose question is no longer there"
+    assert told.says("Shutdown cancelled.").shows == ("speaking", "", "")
+    assert told.says("His number is 555 0142.", first=False).shows == ("speaking", "", "")
+    assert told.on("llm.finished").on("tts.finished").shows == ("rest", "", "")
+    assert told.question("And the electrician?").says("Mara Voss.").shows == ("speaking", "And the electrician?", "Mara Voss."), \
+        "the next question and its answer are shown as ever"
+
+
+@pytest.mark.parametrize("count", ["shutdown.tick", "reset.tick"])
+def test_a_count_begun_while_she_says_an_answer_that_is_all_written_shows_nothing_after_it(told, count):
+    told.question().says("The plumber is Dev Okafor.").on("llm.finished")
+    told.on(count, secs_left=10, of=10).says("In ten seconds. Tap the screen to cancel.", first=False)
+    told.on("shutdown.called_off" if count == "shutdown.tick" else "reset.called_off").on("tts.finished")
+    assert told.says("Cancelled.").shows == ("speaking", "", "")
+    assert told.on("tts.finished").shows == ("rest", "", "")
+
+
 def test_a_question_asked_after_her_greeting_and_its_answer_are_shown(told):
     """What he says back to her greeting is given to her to answer: that is a conversation."""
     told.says("I'm here. Go ahead.").on("tts.finished").on("listener.follow_up", open=True)

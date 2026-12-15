@@ -172,9 +172,12 @@ whose it is. The face tells an answer's by when it is said: from the moment
 a question is given to her ("llm.started") to the end of the speech that
 follows it ("tts.finished" once the reply is all written). Speech that
 begins while no reply is being written is something else. That holds
-because nothing else is given to the speaker while an answer sounds unless
-the answer is stopped first; a line that the app had her say in the middle
-of an answer, without stopping it, would be taken for a sentence of it.
+while nothing else is given to the speaker in the middle of an answer; a
+line said so would be taken for a sentence of it. One thing is said so: a
+shutdown, a restart or her sleep asked for at the screen while she answers
+does not stop the reply, and what she says of it comes among the answer's
+sentences. The count, or the sleep, takes the conversation off the face,
+and what is left of that answer goes with it: said, and not shown.
 
 Locked, there is the lock's page and nothing else: no controls, no page of
 the settings, no setup, and nothing of what she hears or says. The app says
@@ -1019,6 +1022,11 @@ class Face:
             self._answers = self._answers and self._working
             if not self._sounding:
                 self.level = 0.0
+        elif event in ("shutdown.tick", "reset.tick", "sleep.begin"):
+            # A count, or her sleep, begun at the screen while she answers: nothing stops the reply, and
+            # what she says of the count comes among its sentences. The conversation is off the face from
+            # here, and what is left of the answer with it: said, and not shown.
+            self._answers = False
         elif event == "mute.toggled":
             self.muted = bool(said.get("muted"))
         elif event == "volume.changed":
@@ -1211,7 +1219,7 @@ class Face:
             if self.mode == "thinking" and not self._sounding:
                 self._settle()      # nothing came of it
         elif event == "tts.started":
-            if not self._working:
+            if not self._answers:
                 # Not an answer: a recorded line, her greeting, the reply to
                 # a command. It is said and not shown, and what an earlier
                 # conversation left on the face goes.
@@ -1223,7 +1231,7 @@ class Face:
             if self._answers:
                 self.answer = said.get("text", "")
         elif event == "tts.finished":
-            if self._working:
+            if self._answers:
                 self.mode = "thinking"      # more of the answer is to come
             elif self.mode in ("thinking", "speaking"):
                 self._settle()
