@@ -19,6 +19,16 @@ other way: onto the bus, or to face.py when it is one on a page, which
 says what it wants of the app for it (face.asks()). Any touch, a tap or a
 drag, says "screen.touched", once a second at the most.
 
+While the face is dark for good (she sleeps, or is locked with nobody at
+the lock; face.dark) the panel's light is out, on a board that has it on a
+pin (backlight.py). It goes out when the black has come whole, which Face.qml
+takes 1.2 s over. With the light out nobody sees the picture, so at the tap
+or the wake phrase her face is drawn whole at once, with no black to come up
+out of, and the light is put on when that frame is on the screen: what is
+seen is her face, and neither a lit black nor the page of before. Where the
+light is not switched the black goes over 1.2 s, as it always did. The light
+is on at the screen's start and is put on again when it is closed.
+
 The face is turned by a finger on its ring (Face.qml), so that it is read
 from wherever somebody stands. That is between the finger and the face, and
 nothing of the app hears of it; where the face was left is kept in the
@@ -100,12 +110,18 @@ from PySide6.QtQuick import QQuickItem, QQuickView
 from core.bus import bus
 from core.config import VOICE_ENROLLMENT_ENABLED
 from core.state import state
+from screen.backlight import Backlight
 from screen.face import EVENTS, Face, clock, day
 from screen.pace import Pace
 
 HERE = Path(__file__).resolve().parent
 SIDE = 1080                 # the face is drawn for the round panel: 1080 by 1080
 CLOCK_MS = 250              # how often the time and the conversation's stay are looked at
+# Woken with the panel's light out, her face is drawn first and the light put on after it. A frame that was
+# on its way when she was woken is still black, so it is the second that is waited for; and if no frame
+# comes, the light does all the same.
+FRAMES_BEFORE_THE_LIGHT = 2
+LIGHT_AT_THE_LATEST_MS = 150
 TOUCH_SAID_EVERY_S = 1      # a drag says the finger is there once a second, not at every step
 # Where the window is one of the X server's, as on the board, the driver is told how often to draw it
 # (face.drawn_every(), pace.py). A Mac draws it another way and at every refresh.
@@ -141,12 +157,13 @@ def keep(picture: QImage, where: Path, logs: bool = False) -> None:
 class Screen(QObject):
     _heard = Signal(str, dict)      # an event of the bus, on its way to Qt's thread
 
-    def __init__(self, side: int = 0, logs: bool = False, setup=None, keeps=None):
+    def __init__(self, side: int = 0, logs: bool = False, setup=None, keeps=None, backlight=None):
         """`setup`: whether she is set up for the first time when she has
         started (the name, then Security). Left out, she is unless the user
         has gone through it before (state.setup_done). `keeps`: the file the
         first picture of her start is kept in, for the session to paint at
-        the next start; left out, none is kept."""
+        the next start; left out, none is kept. `backlight`: what switches
+        the panel's light; left out, the board's own (backlight.py)."""
         super().__init__()
         self._logs = logs
         self._keeps = Path(keeps) if keeps else None
@@ -159,6 +176,8 @@ class Screen(QObject):
                           setup=not state.setup_done if setup is None else bool(setup))
         self._shown: dict = {}
         self._counted_from = time.monotonic()
+        self._backlight = backlight or Backlight(logs=logs)     # lit, before there is a frame
+        self._light_after = 0       # frames still to be shown before the light is put on; 0, none is waited for
 
         self.view = QQuickView()
         self.view.setColor(QColor("black"))
@@ -223,6 +242,7 @@ class Screen(QObject):
         self._touched_at = 0.0
         self._root.turnedTo.connect(self._turned)
         self._root.turningChanged.connect(self._paced)
+        self._root.darknessChanged.connect(self._light)         # at the frame in which the black is whole
 
         self._heard.connect(self._on_event)
         self._hears = {event: (lambda event=event, **said: self._heard.emit(event, said)) for event in EVENTS}
@@ -358,6 +378,43 @@ class Screen(QObject):
                 self._root.setProperty(name, value)
         self._drawn_every = self._face.drawn_every()
         self._paced()
+        self._light()
+
+    def _light(self) -> None:
+        """The panel's light: out once the face is dark for good and the
+        black has come whole, so that it is not the face that goes out. On
+        when the face is dark no longer: the face has just been told so and
+        is whole in the next frame (Face.qml, `unlit`), and the light comes
+        when that frame is on the screen."""
+        if self._face.dark:
+            self._light_after = 0       # asleep again before the light had come
+            if self._backlight.lit and float(self._root.property("darkness")) >= 1:
+                self._backlight.put(False)
+                self._root.setProperty("unlit", not self._backlight.lit)
+        elif not self._backlight.lit and not self._light_after:
+            self._light_after = FRAMES_BEFORE_THE_LIGHT
+            self.view.frameSwapped.connect(self._a_frame_before_the_light, Qt.ConnectionType.QueuedConnection)
+            QTimer.singleShot(LIGHT_AT_THE_LATEST_MS, self._lit)
+
+    @Slot()
+    def _a_frame_before_the_light(self) -> None:
+        if self._light_after > 1:
+            self._light_after -= 1
+        else:
+            self._lit()
+
+    def _lit(self) -> None:
+        """Her face is on the screen: the light is put on."""
+        if not self._root.property("unlit"):
+            return
+        try:
+            self.view.frameSwapped.disconnect(self._a_frame_before_the_light)
+        except (RuntimeError, TypeError):
+            pass                        # none was waited for
+        if self._light_after and not self._face.dark:
+            self._backlight.put(True)
+            self._root.setProperty("unlit", False)
+        self._light_after = 0
 
     def shows(self) -> dict:
         """What the face has been told to show."""
@@ -387,6 +444,7 @@ class Screen(QObject):
         return counted
 
     def close(self) -> None:
+        self._backlight.close()         # lit: the line keeps what it was last put at
         for event, carry_over in self._hears.items():
             bus.off(event, carry_over)
         self._timer.stop()

@@ -157,7 +157,9 @@ def test_the_log_says_how_smoothly_the_face_was_drawn_when_it_is_asked_to(tmp_pa
     ran = run(REPO / "aura", tmp_path / "face.png", events=True, script=LOGS)
     assert ran.returncode == 0, ran.stdout + ran.stderr
     said = [re.fullmatch(r"\[screen\] (.+) the face was drawn (\d+) times in ([\d.]+) s \((\d+) a second\); "
-                         r"the longest wait between two was ([\d.]+) s", line) for line in ran.stdout.splitlines()]
+                         r"the longest wait between two was ([\d.]+) s", line) for line in ran.stdout.splitlines()[1:]]
+    # Before anything is drawn: here there is no pin for the panel's light (tests/aura/test_backlight.py).
+    assert ran.stdout.startswith("[backlight] The panel's light is NOT switched by the app, and stays as it is (PAC.06, line 144 of ")
     assert all(said) and [line.group(1) for line in said] == ["While she started", "Up to the end of what she said"]
     started, answered = said
     assert 0.9 <= float(started.group(3)) <= 2.5 and 0.9 <= float(answered.group(3)) <= 2.5, "each from the one before"

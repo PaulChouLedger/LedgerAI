@@ -210,6 +210,10 @@ Item {
     property real starting: booting ? 1 : 0
     // 1 while she shuts down: the seconds in the clock's place.
     property real going: leaving ? 1 : 0
+    // The panel's light is out (screen.py says so, on a board that switches it): nobody sees the picture, so
+    // the black is there or is not, and takes no time over it. Woken, her face is whole in the next frame, and
+    // the light is put on when that frame is on the screen.
+    property bool unlit: false
     // 1 while the face is dark.
     property real darkness: dark ? 1 : 0
     // 1 while she is locked or is being opened: neither the clock nor the controls.
@@ -248,7 +252,7 @@ Item {
     property real silenced: muted && !booting && !leaving ? 1 : 0
     Behavior on starting { enabled: face.moving; NumberAnimation { duration: 900; easing.type: Easing.InOutCubic } }
     Behavior on going { enabled: face.moving; NumberAnimation { duration: 400; easing.type: Easing.InOutCubic } }
-    Behavior on darkness { enabled: face.moving; NumberAnimation { duration: 1200; easing.type: Easing.InOutCubic } }
+    Behavior on darkness { enabled: face.moving && !face.unlit; NumberAnimation { duration: 1200; easing.type: Easing.InOutCubic } }
     // A page and the conversation come in the same way: quickly, and slowly to rest (Look.settles).
     Behavior on paging { enabled: face.moving; NumberAnimation { duration: 300; easing.type: Easing.BezierSpline; easing.bezierCurve: Look.settles } }
     // At a quarter of the ring a second: it follows her smoothly, and catches up in a second with what came early.

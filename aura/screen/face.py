@@ -399,6 +399,14 @@ class Face:
                 "update": self.update[:8],
                 "updateSays": self.update_says or ("Ready to install" if self.update else "")}
 
+    @property
+    def dark(self) -> bool:
+        """Whether the face is dark and stays so until somebody comes: she
+        sleeps, or she is locked with nobody at the lock. The panel's light
+        is out then (screen.py). Not once she has shut down ("off"), though
+        that is black too: the app ends there, and what it leaves is lit."""
+        return self.mode == "asleep" or (self.mode == "locked" and not self.asked)
+
     def drawn_every(self) -> int:
         """How many refreshes of the display each frame of the face waits
         for: two while she listens and thinks, one at any other time, and

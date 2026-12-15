@@ -2547,3 +2547,32 @@ def test_the_face_is_drawn_at_every_refresh_while_she_starts_sleeps_and_shuts_do
         told.on("shutdown.tick", secs_left=10, of=10)
     assert told.shows[0] == {"starts": "boot", "sleeps": "asleep", "shuts down": "shutdown"}[does]
     assert told.face.drawn_every() == 1
+
+
+def test_the_face_is_dark_for_good_while_she_sleeps_and_while_she_is_locked_with_nobody_at_the_lock(told):
+    """The panel's light is out then (aura/screen/screen.py), and at no other time."""
+    assert not told.face.dark, "at rest"
+    assert told.on("sleep.begin").face.dark
+    assert told.on("tts.sentence", text="Good night.").wake_phrase().face.dark, "whatever is heard or said, until she is woken"
+    assert not told.on("sleep.wake").face.dark
+    assert locks(told.on("sleep.begin"), asked=False).face.dark, "asleep and locked: nobody is there"
+    assert not locks(told).face.dark, "the lock's page is up"
+    assert locks(told, asked=False).face.dark, "and down again, nobody having opened her"
+    assert not opens_her(told).face.dark
+
+
+@pytest.mark.parametrize("event, said, shows", [
+    ("shutdown.tick", {"secs_left": 10, "of": 10}, "shutdown"), ("shutdown.execute", {}, "off"),
+    ("restart.execute", {}, "off"), ("reset.tick", {"secs_left": 10, "of": 10}, "erasing"),
+], ids=["the seconds to shutting down", "shut down", "started again", "the seconds to a reset"])
+def test_the_face_is_not_dark_for_good_where_the_app_is_about_to_end(told, event, said, shows):
+    """Black as it may be: what the app leaves behind is lit, and so is whatever comes after it."""
+    assert told.on(event, **said).shows[0] == shows
+    assert not told.face.dark
+
+
+def test_a_face_that_starts_is_not_dark_for_good_and_neither_is_one_with_a_page_open():
+    assert not Told(started=False).face.dark
+    told = Told()
+    assert not told.opens().face.dark
+    assert told.on("sleep.begin").face.dark, "the page went as she fell asleep"
