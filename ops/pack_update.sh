@@ -11,10 +11,17 @@
 # and the line in a puck's data/update_url (ADDRESS/manifest.json), are the
 # lead's.
 #
-#   pack.tar            the commit as ops/deploy.sh would copy it (ops/deploy.exclude of
-#                       that commit): no .git, no .env, no data, no models
+#   pack-COMMIT.tar     the commit as ops/deploy.sh would copy it (ops/deploy.exclude of
+#                       that commit): no .git, no .env, no data, no models. COMMIT is
+#                       the first twelve signs of the commit.
 #   manifest.json       the commit, when the pack was made, its size, its checksum, its address
 #   manifest.json.sig   our signature over manifest.json
+#
+# The tar has a name of its own so that the next pack can be put beside the
+# one that is served, and the manifest changed only when it is whole there
+# (ops/serve_update.sh). Under one name for every pack, the old tar had to be
+# taken away before the new one was sent, and a puck that was told to fetch
+# it in those minutes found nothing (14 December, 21:01, twice).
 #
 # The pack is made from the commit and not from the folder: what is not
 # committed, here or by anybody else working in the checkout, cannot be in it.
@@ -84,7 +91,9 @@ if [ -n "$link" ]; then
 fi
 
 mkdir -p "$out"
-rm -f "$out/pack.tar" "$out/manifest.json" "$out/manifest.json.sig"
+tar_name="pack-${commit:0:12}.tar"
+# The folder has one pack: the tar of another commit that lies there is not what the manifest will name.
+rm -f "$out"/pack.tar "$out"/pack-*.tar "$out/manifest.json" "$out/manifest.json.sig"
 names=()
 while IFS= read -r -d '' name; do
     names+=("${name#./}")
@@ -94,17 +103,17 @@ if [ "${#names[@]}" -eq 0 ]; then
     exit 1
 fi
 # Without the Mac's own notes on each file, which are not the commit's.
-COPYFILE_DISABLE=1 tar --no-xattrs -C "$work/pack" -cf "$out/pack.tar" "${names[@]}"
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$work/pack" -cf "$out/$tar_name" "${names[@]}"
 
-size="$(wc -c < "$out/pack.tar" | tr -d ' ')"
-checksum="$(openssl dgst -sha256 -r "$out/pack.tar" | awk '{print $1}')"
+size="$(wc -c < "$out/$tar_name" | tr -d ' ')"
+checksum="$(openssl dgst -sha256 -r "$out/$tar_name" | awk '{print $1}')"
 made="$(date +%s)"
-printf '{"commit": "%s", "made": %s, "sha256": "%s", "size": %s, "url": "%s/pack.tar"}\n' \
-    "$commit" "$made" "$checksum" "$size" "$address" > "$out/manifest.json"
+printf '{"commit": "%s", "made": %s, "sha256": "%s", "size": %s, "url": "%s/%s"}\n' \
+    "$commit" "$made" "$checksum" "$size" "$address" "$tar_name" > "$out/manifest.json"
 openssl dgst -sha256 -sign "$key" -out "$out/manifest.json.sig" "$out/manifest.json"
 # The key that signed has to be the one this commit's pucks will check the next pack with.
 if ! openssl dgst -sha256 -verify "$work/pack/$public" -signature "$out/manifest.json.sig" "$out/manifest.json" > /dev/null 2>&1; then
-    rm -f "$out/pack.tar" "$out/manifest.json" "$out/manifest.json.sig"
+    rm -f "$out/$tar_name" "$out/manifest.json" "$out/manifest.json.sig"
     echo "The key at $key is not the one whose public half is in that commit ($public). Nothing was written." >&2
     exit 1
 fi
@@ -113,7 +122,8 @@ echo "commit: $commit"
 echo "made:   $made"
 echo "size:   $size"
 echo "sha256: $checksum"
-echo "wrote:  $out/pack.tar"
+echo "wrote:  $out/$tar_name"
 echo "wrote:  $out/manifest.json"
 echo "wrote:  $out/manifest.json.sig"
 echo "A puck looks at $address/manifest.json (the one line of its data/update_url)."
+echo "Served from a GitHub release by: AURA_LEAD=1 ops/serve_update.sh $out"

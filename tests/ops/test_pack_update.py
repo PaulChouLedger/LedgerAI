@@ -87,6 +87,13 @@ def packed(repo, *more: str):
     return done
 
 
+def tar_in(out: Path) -> Path:
+    """The pack's tar, which is named after its commit (pack-COMMIT.tar): the one tar of the folder."""
+    tars = sorted(out.glob("pack*.tar"))
+    assert len(tars) == 1, tars
+    return tars[0]
+
+
 def names_in(pack: Path) -> list[str]:
     with tarfile.open(pack) as archive:
         return archive.getnames()
@@ -94,23 +101,23 @@ def names_in(pack: Path) -> list[str]:
 
 def test_the_pack_is_the_commit_and_not_the_folder(repo):
     packed(repo, "HEAD", str(repo.out))
-    names = names_in(repo.out / "pack.tar")
+    names = names_in(tar_in(repo.out))
     assert "aura/marker.txt" in names and PUBLIC in names and "boot/start_aura.sh" in names
-    with tarfile.open(repo.out / "pack.tar") as archive:
+    with tarfile.open(tar_in(repo.out)) as archive:
         assert archive.extractfile("aura/marker.txt").read() == b"second", "the commit's, not what is in the folder"
     assert not [name for name in names if "new_file" in name or name.endswith(".MOV")], "nothing that is not committed"
 
 
 def test_the_pack_leaves_out_what_a_deploy_leaves_out(repo):
     packed(repo, "HEAD", str(repo.out))
-    names = names_in(repo.out / "pack.tar")
+    names = names_in(tar_in(repo.out))
     left_out = [name for name in names if name.split("/")[0] in ("data", "scratch", ".git") or name.endswith(".env")]
     assert left_out == [], "ops/deploy.exclude of the commit"
 
 
 def test_the_pack_has_only_names_a_puck_unpacks(repo):
     packed(repo, "HEAD", str(repo.out))
-    names = names_in(repo.out / "pack.tar")
+    names = names_in(tar_in(repo.out))
     assert not [name for name in names if name in (".", "./") or name.startswith(("./", "/", "._")) or "/._" in name]
 
 
@@ -118,10 +125,11 @@ def test_the_manifest_says_what_the_pack_is_and_is_signed_with_the_key(repo):
     before = int(time.time())
     said = packed(repo, "HEAD", str(repo.out))
     manifest = (repo.out / "manifest.json").read_bytes()
-    pack = (repo.out / "pack.tar").read_bytes()
+    pack = tar_in(repo.out).read_bytes()
     told = json.loads(manifest)
     assert sorted(told) == ["commit", "made", "sha256", "size", "url"]
-    assert told["commit"] == repo.head and told["url"] == ADDRESS + "/pack.tar"
+    assert told["commit"] == repo.head and told["url"] == f"{ADDRESS}/pack-{repo.head[:12]}.tar"
+    assert tar_in(repo.out).name == f"pack-{repo.head[:12]}.tar"
     assert told["size"] == len(pack) and told["sha256"] == hashlib.sha256(pack).hexdigest()
     assert before <= told["made"] <= int(time.time())
     assert signed(manifest, (repo.out / "manifest.json.sig").read_bytes(), repo.path / PUBLIC)
@@ -132,13 +140,13 @@ def test_the_manifest_says_what_the_pack_is_and_is_signed_with_the_key(repo):
 def test_an_address_that_ends_with_a_slash_is_the_same_address(repo):
     done = pack_update(repo.path, ADDRESS + "/", "HEAD", str(repo.out), key=repo.key)
     assert done.returncode == 0, done.stderr
-    assert json.loads((repo.out / "manifest.json").read_text())["url"] == ADDRESS + "/pack.tar"
+    assert json.loads((repo.out / "manifest.json").read_text())["url"] == f"{ADDRESS}/pack-{repo.head[:12]}.tar"
 
 
 def test_another_commit_than_the_last_can_be_packed(repo):
     packed(repo, repo.first, str(repo.out))
     assert json.loads((repo.out / "manifest.json").read_text())["commit"] == repo.first
-    with tarfile.open(repo.out / "pack.tar") as archive:
+    with tarfile.open(tar_in(repo.out)) as archive:
         assert archive.extractfile("aura/marker.txt").read() == b"first"
 
 
@@ -153,7 +161,7 @@ def test_a_puck_unpacks_the_pack_and_a_script_in_it_can_still_be_run(repo, tmp_p
     root = tmp_path / "puck" / "LedgerAI"
     (root / "aura").mkdir(parents=True)
     (root / "aura" / "marker.txt").write_text("what ran before")
-    install(repo.out / "pack.tar", root, told["sha256"], commit=told["commit"], made=told["made"])
+    install(tar_in(repo.out), root, told["sha256"], commit=told["commit"], made=told["made"])
     assert (root / "aura" / "marker.txt").read_text() == "second"
     assert (root / "boot" / "start_aura.sh").stat().st_mode & stat.S_IXUSR, "the boot script is run, not read"
     assert (root / PUBLIC).read_text() == (repo.path / PUBLIC).read_text(), "it can check the next pack"
@@ -162,7 +170,7 @@ def test_a_puck_unpacks_the_pack_and_a_script_in_it_can_still_be_run(repo, tmp_p
 def test_a_puck_that_looks_at_the_folder_takes_the_pack(repo, tmp_path):
     """The whole way: what the script wrote, served, looked at and put in place by the puck's code."""
     packed(repo, "HEAD", str(repo.out))
-    served = {ADDRESS + "/" + name: repo.out / name for name in ("manifest.json", "manifest.json.sig", "pack.tar")}
+    served = {ADDRESS + "/" + name: repo.out / name for name in ("manifest.json", "manifest.json.sig", tar_in(repo.out).name)}
     root = tmp_path / "puck" / "LedgerAI"
     (root / "aura").mkdir(parents=True)
     (root / "aura" / "marker.txt").write_text("what ran before")
@@ -220,7 +228,7 @@ def test_a_commit_without_the_public_key_is_not_packed(repo):
     git(repo.path, "commit", "-q", "-m", "the key taken out")
     done = pack_update(repo.path, ADDRESS, "HEAD", str(repo.out), key=repo.key)
     assert done.returncode == 1 and PUBLIC in done.stderr
-    assert not (repo.out / "pack.tar").exists()
+    assert not list(repo.out.glob("pack*.tar"))
 
 
 def test_a_commit_with_a_link_in_it_is_not_packed(repo):
@@ -231,7 +239,7 @@ def test_a_commit_with_a_link_in_it_is_not_packed(repo):
     git(repo.path, "commit", "-q", "-m", "a link")
     done = pack_update(repo.path, ADDRESS, "HEAD", str(repo.out), key=repo.key)
     assert done.returncode == 1 and "aura/link" in done.stderr
-    assert not (repo.out / "pack.tar").exists()
+    assert not list(repo.out.glob("pack*.tar"))
 
 
 def test_a_name_that_is_no_commit_is_refused(repo):
