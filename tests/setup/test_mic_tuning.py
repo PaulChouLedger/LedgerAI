@@ -10,6 +10,8 @@ does not show that the microphone accepts them; that needs the hardware.
 import importlib.util
 import stat
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -38,6 +40,19 @@ echo "card 1: Array [reSpeaker XVF3800 4-Mic Array], device 0: USB Audio [USB Au
 }
 
 
+class ItsOwnClock:
+    """What the script has in place of the `time` module: its sleeps are noted and not slept, and the rest
+    is the module's. The process's `time.sleep` is left alone. Replaced there, every sleep of every thread
+    alive in the process went into the script's list: on 14 December a test found 21,475 sleeps of 0.001 to
+    0.05 s beside its own thirty, a thread an earlier test of the same run had left behind."""
+
+    def __init__(self, sleep):
+        self.sleep = sleep
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
 class Tuner:
     """The tuning script, loaded with its tool and the system's commands replaced."""
 
@@ -58,7 +73,7 @@ class Tuner:
         self.slept = []
         monkeypatch.setattr(self.module, "XVF_HOST_PATH", str(self.bin / "xvf_host"))
         monkeypatch.setattr(self.module, "STAMP", str(self.state / "stamp"))
-        monkeypatch.setattr(self.module.time, "sleep", self.slept.append)
+        monkeypatch.setattr(self.module, "time", ItsOwnClock(self.slept.append))
         monkeypatch.setenv("PATH", f"{self.bin}:/usr/bin:/bin")
         monkeypatch.setenv("FAKE_STATE", str(self.state))
         self.monkeypatch = monkeypatch
@@ -153,6 +168,30 @@ def test_without_a_microphone_it_waits_then_gives_up_and_sends_nothing(tuner, ca
     assert asked == ["lsusb -d 2886:"] * tuner.module.USB_WAIT_S
     assert tuner.slept == [1] * tuner.module.USB_WAIT_S
     assert "No microphone on USB" in capsys.readouterr().out
+
+
+def test_the_sleeps_counted_are_the_tunings_own(tuner):
+    """Somebody else's thread sleeps while the tuning waits for a microphone: its sleeps are slept, and are
+    not in the tuning's list."""
+    (tuner.state / "microphone_plugged_in").unlink()
+    stop = threading.Event()
+    slept_by_another = []
+
+    def another():
+        while not stop.is_set():
+            time.sleep(0.001)
+            slept_by_another.append(0.001)
+
+    thread = threading.Thread(target=another, daemon=True)
+    thread.start()
+    try:
+        assert tuner.run() == 1
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+    assert slept_by_another, "the other thread slept meanwhile"
+    assert tuner.slept == [1] * tuner.module.USB_WAIT_S
+    assert time.sleep.__self__ is time, "the process's own sleep is what it was"
 
 
 def test_a_microphone_that_comes_back_is_sent_its_settings_without_a_restart(tuner):
