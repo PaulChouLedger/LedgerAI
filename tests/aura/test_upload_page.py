@@ -1648,9 +1648,15 @@ def test_the_page_that_asks_for_the_code_needs_nothing_and_gives_nothing_away(se
     assert status == 200 and headers["Content-Type"].startswith("text/html")
     assert b'<form method="post" action="/pair">' in body and b'name="code"' in body
     # The script writes the six boxes into that one field. Connect stays quiet until all six
-    # are typed. It asks for nothing.
+    # are typed. It asks the device one thing: whether this browser is let in already, by asking for the
+    # page itself, which sends one that is not back here. (Any other address answers one that is not
+    # let in with 401 and the browser's password box.)
     script = body[body.index(b"<script>"):body.index(b"</script>")]
-    assert body.count(b"<script>") == 1 and b"fetch" not in script and b"XMLHttpRequest" not in script
+    assert body.count(b"<script>") == 1 and b"XMLHttpRequest" not in script
+    assert script.count(b"fetch(") == 1 and b'fetch("/", { redirect: "manual", cache: "no-store" })' in script
+    assert b'if (r.ok) location.replace("/");' in script and b"/user" not in script and b"/documents" not in script
+    status, headers, _nothing = request(server, "GET", "/", password=None)
+    assert (status, headers["Location"]) == (303, "/pair") and "WWW-Authenticate" not in headers, "which is what it relies on"
     assert b"code.value.length === boxes.length" in script and b"go.disabled = !(on && full)" in script
     assert shown["code"].encode() not in body and shown["key"].encode() not in body and PASSWORD.encode() not in body
     assert b"__" not in body

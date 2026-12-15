@@ -251,6 +251,7 @@ def page(chrome, device):
         until=lambda script, what: chrome.until(session, script, what),
         until_says=lambda words: chrome.until(session, f"document.getElementById('all').textContent === {json.dumps(words)}", words),
         network=lambda **how: chrome.network(session, **how),
+        go=lambda url: chrome.ask("Page.navigate", session, url=url),
         open=lambda: (chrome.ask("Page.navigate", session, url=device.at + "/"),
                       chrome.until(session, "document.readyState === 'complete' && (location.pathname === '/pair' || typeof showDocuments === 'function')",
                                    "the page again")))
@@ -426,6 +427,52 @@ def test_choosing_is_left_with_nothing_removed(page, device):
     said = page.says()
     assert said["tools"] == ["[Select]"] and [row[2] for row in said["files"]] == ["bin", "bin"]
     assert len(list(device.input.iterdir())) == 2
+
+
+# --- the page that asks for the code -------------------------------------------------------------
+
+def what_is_asked_of(upload, monkeypatch):
+    """Each request for a page the device gets from here on: its path, and whether it came with the cookie."""
+    asked, as_it_is = [], upload._Handler.do_GET
+
+    def do_get(self):
+        path = urlsplit(self.path).path
+        if path in ("/", "/pair"):
+            asked.append((path, "aura=" in self.headers.get("Cookie", "")))
+        return as_it_is(self)
+
+    monkeypatch.setattr(upload._Handler, "do_GET", do_get)
+    return asked
+
+
+def test_a_browser_that_is_let_in_and_comes_without_its_cookie_is_not_asked_for_the_code(page, device, upload, monkeypatch):
+    """The user, 14 December: "why does file sscreen on puck say 2 phones and computers can send docuemnts?
+    I've oly logged in once with mac". A page reached from a link on another site's page comes without the
+    cookie (SameSite=Strict), so the device shows the six boxes; a request of the page's own carries it."""
+    asked = what_is_asked_of(upload, monkeypatch)
+    page.go("data:text/html,<title>another site</title>")
+    page.until("document.title === 'another site'", "another site's page")
+    page.run(f"location.href = {json.dumps(device.at + '/pair')}; 0")
+    page.until("location.pathname === '/' && typeof showDocuments === 'function'", "the upload page, with no code typed")
+    assert asked[0] == ("/pair", False), "the device was shown no cookie, and gave the page that asks for the code"
+    assert asked[1:] == [("/", True), ("/", True)], "which asked once, with the cookie, and then was the page"
+    assert device.server.pairing.shown()["paired"] == 1, "and it is still the one browser"
+
+
+def test_a_browser_that_is_not_let_in_is_asked_for_the_code_as_before(chrome, device, upload, monkeypatch):
+    asked = what_is_asked_of(upload, monkeypatch)
+    session = chrome.page()
+    chrome.ask("Network.clearBrowserCookies", session)
+    before = len(chrome.errors())
+    chrome.ask("Page.navigate", session, url=device.at + "/pair")
+    chrome.until(session, "document.readyState === 'complete' && document.querySelectorAll('.box').length === 6", "the six boxes")
+    deadline = time.monotonic() + 5
+    while len(asked) < 2 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.3)
+    assert asked == [("/pair", False), ("/", False)], "it asked once"
+    assert chrome.run(session, "location.pathname") == "/pair" and chrome.errors()[before:] == []
+    chrome.ask("Target.closeTarget", targetId=chrome.ask("Target.getTargetInfo", session)["targetInfo"]["targetId"])
 
 
 # --- the way out -------------------------------------------------------------------------

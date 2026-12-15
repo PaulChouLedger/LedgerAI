@@ -30,6 +30,12 @@ says once, when it is opened again, which were not sent.
 "Sign out", at the top, ends this browser's stay: it asks first, says POST
 /leave, and goes to the page that asks for the six digits.
 
+That page asks the device once, as it opens, whether this browser is let in
+already (GET /, which sends one that is not back to it), and is the upload
+page at once if it is: reached from a link on another site's page it comes
+without its cookie, and the device then shows the six boxes to a browser
+that has no need of them.
+
 The page and the one that asks for the six digits look as AuraVision's
 website does (auravision.co), and as the device's screen does (aura/screen/):
 a near-black ground, warm off-white ink, AuraVision's mark and name at the
@@ -1171,6 +1177,14 @@ __HEAD__
     if (room.value !== "1" || code.value.length !== 6) e.preventDefault();
   });
   arm();
+  // A browser that is let in is not asked for the code. The device sees to that when it is shown the
+  // cookie; but a page reached from a link on another site's page comes without it (SameSite=Strict),
+  // and a request of this page's own carries it. It asks for "/" and nothing else: one that is not let
+  // in is sent back here by "/", which is not followed, where any other address would answer with the
+  // browser's own password box.
+  if (window.fetch) fetch("/", { redirect: "manual", cache: "no-store" }).then(function (r) {
+    if (r.ok) location.replace("/");
+  }).catch(function () {});
 })();
 </script>
 </body>
