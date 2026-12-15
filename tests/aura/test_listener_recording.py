@@ -91,7 +91,7 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
         whisper_says=(), muted_while_whisper_runs=False, emitted=None, events=EVENTS[:2], user_over_aura=(),
         wake_word=None, conversation_until_frame=0, unreadable=(), whole=None, begun=None, whisper_thread=False,
         whisper_works_until_frame=0, report_at=None, cancel_at=None, she_says=(), said_on_the_bus=(),
-        faint=(), detector_lingers=0, wake_goes_on=0, given_after_wakes=None):
+        faint=(), detector_lingers=0, wake_goes_on=0, given_after_wakes=None, her_owner=None):
     """Feed `frames` microphone frames to the listener's loop.
 
     speech       frame numbers that are loud
@@ -125,11 +125,12 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
     detector_lingers  frames after a loud one that the speech detector still calls speech, faint or silent
     wake_goes_on  the wake word wants this many frames after the phrase (to say what its score went on to);
                  `given_after_wakes` is given the frame numbers it got after each wake
+    her_owner    what says whose voice a reply with no wake phrase is, as the lock does (`Owner` below)
     Returns the list of recordings Whisper transcribed, each a list of frame numbers. A recording Whisper
     was begun on early is in it as far as Whisper was given it: up to WHISPER_BEGINS_AFTER_S into the
     silence that ended it. (With `whisper_thread`, what the listener dropped is in the list too.)
     """
-    listener = module.Listener()
+    listener = module.Listener(her_owner=her_owner)
     position = [0]
     read_so_far = threading.Condition()
 
@@ -1562,3 +1563,178 @@ def test_locked_nothing_is_written_down_even_when_the_lock_asked_for_words(liste
         said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True, "words": True})],
         whisper_says=[("Open up.", -0.2, 0.1)])
     assert transcribed == [] and len(given) == 1
+
+
+# --- A reply with no wake phrase is answered only in her owner's voice -------------------------
+#
+# The user, 15 December: friends talking in the room were recorded in the five seconds after her
+# answer and answered, each answer opening the next five, for minutes. With a voice learned, the lock
+# says whose a reply is before it is written down (aura/boot/lock.py, `a_reply_is_hers`): it is asked
+# in the silence that may be the reply's end, where Whisper is begun otherwise, and Whisper follows it.
+
+class Owner:
+    """Stands in for the lock: whether she has learned a voice, and what it says of each reply in turn
+    (True: his; False: another's; None: too little speech to tell)."""
+
+    def __init__(self, learned=True, says=(True,)):
+        self.learned, self.says, self.asked = learned, list(says), []
+
+    def tells_replies_apart(self):
+        return self.learned
+
+    def a_reply_is_hers(self, audio, sr):
+        assert sr == 16000
+        self.asked.append(frame_numbers(audio, 3.0))
+        said = self.says.pop(0)
+        if isinstance(said, Exception):
+            raise said
+        return said
+
+
+def the_reply(module):
+    open_at = first_heard_after_her(module)
+    return frames_between(open_at + 20, open_at + 70)
+
+
+def test_a_reply_in_her_owners_voice_is_answered_as_before(listener_module, monkeypatch):
+    module, owner, emitted, begun = listener_module, Owner(says=[True]), [], []
+    assert module.MIC_GAIN == 3.0, "the stand-in reads the frames' numbers back with it"
+    [recording] = run(module, monkeypatch, frames=400, speech=the_reply(module), she_says=[ANSWER], her_owner=owner,
+                      whisper_says=[("And the electrician?", -0.2, 0.0)], emitted=emitted, events=FOLLOW_UP, begun=begun)
+    assert the_reply(module) <= set(recording)
+    assert owner.asked == [recording], "the lock is given the recording Whisper is then given, once"
+    assert begun == [recording] and recording[-1] - max(the_reply(module)) < 0.5 * 16000 / FRAME, \
+        "and is asked in the silence that may be its end, as Whisper is begun otherwise: his reply waits for that and no more"
+    assert emitted == [
+        ("listener.state", "waiting"),
+        ("listener.follow_up", True),
+        ("listener.state", "listening"), ("listener.vad", True), ("listener.vad", False),
+        ("listener.state", "transcribing"),
+        ("listener.follow_up", False), ("transcript.ready", "And the electrician?"),
+        ("listener.state", "waiting"),
+    ]
+
+
+def test_a_reply_in_another_voice_is_not_written_down_or_answered_and_the_wake_phrase_is_needed_again(
+        listener_module, monkeypatch, capsys):
+    module, owner, emitted, begun = listener_module, Owner(says=[False]), [], []
+    open_at = first_heard_after_her(module)
+    theirs, and_more = frames_between(open_at + 10, open_at + 50), frames_between(open_at + 90, open_at + 130)
+    assert max(and_more) < last_inside_the_window(module), "the second thing is said inside her five seconds too"
+    assert run(module, monkeypatch, frames=500, speech=theirs | and_more, she_says=[ANSWER], her_owner=owner,
+               whisper_says=[("We are done with the show.", -0.2, 0.0)], emitted=emitted, events=FOLLOW_UP, begun=begun) == []
+    assert len(begun) == 1, "the lock was asked in its silence; Whisper was given nothing of it, at any moment"
+    assert len(owner.asked) == 1 and theirs <= set(owner.asked[0]), "and what the room said next was not recorded"
+    assert emitted == [
+        ("listener.state", "waiting"),
+        ("listener.follow_up", True),
+        ("listener.state", "listening"), ("listener.vad", True), ("listener.vad", False),
+        ("listener.state", "transcribing"),
+        ("listener.follow_up", False),
+        ("listener.state", "waiting"),
+    ]
+    log = capsys.readouterr().out
+    assert "[listener] The reply is not transcribed and not answered, and from here the wake phrase is needed" in log
+    assert "show" not in log
+    # ... and the wake phrase is anybody's: what follows it is answered, and nobody is asked whose it is
+    owner = Owner(says=[False])
+    question = frames_between(open_at + 120, open_at + 170)
+    recordings = run(module, monkeypatch, frames=600, speech=theirs | question, wake_at={open_at + 100}, she_says=[ANSWER],
+                     her_owner=owner, whisper_says=[("What time is it?", -0.2, 0.0)])
+    assert len(recordings) == 1 and question <= set(recordings[0]) and len(owner.asked) == 1
+
+
+def test_too_little_speech_to_tell_is_not_answered_and_the_reply_may_still_come(listener_module, monkeypatch, capsys):
+    """A word, a door: the lock cannot say whose it was. As after a noise, the five seconds run on."""
+    module, owner, emitted = listener_module, Owner(says=[None, True]), []
+    open_at = first_heard_after_her(module)
+    a_word, reply = frames_between(open_at + 10, open_at + 25), frames_between(open_at + 80, open_at + 130)
+    [recording] = run(module, monkeypatch, frames=500, speech=a_word | reply, she_says=[ANSWER], her_owner=owner,
+                      whisper_says=[("What about Friday?", -0.2, 0.0)], emitted=emitted, events=FOLLOW_UP)
+    assert reply <= set(recording) and len(owner.asked) == 2
+    assert [event for event in emitted if event[0] in ("listener.follow_up", "transcript.ready")] == [
+        ("listener.follow_up", True), ("listener.follow_up", False), ("transcript.ready", "What about Friday?")]
+    assert "[listener] The reply is not transcribed and not answered; one that holds more speech still may be" \
+        in capsys.readouterr().out
+
+
+def test_a_reply_with_a_pause_in_it_is_asked_about_whole(listener_module, monkeypatch, capsys):
+    """What the lock makes of the first half is dropped, as what Whisper makes of it is: the reply went on.
+    (The stand-in for Whisper's thread does nothing with work that is dropped.)"""
+    module = listener_module
+    open_at = first_heard_after_her(module)
+    pause = int(0.6 * 16000 / FRAME)                # longer than Whisper waits, shorter than ends a recording
+    first, second = frames_between(open_at + 20, open_at + 50), frames_between(open_at + 51 + pause, open_at + 100)
+    for his in (True, False):
+        owner, begun = Owner(says=[his]), []
+        recordings = run(module, monkeypatch, frames=500, speech=first | second, she_says=[ANSWER], her_owner=owner,
+                         whisper_says=[("And the electrician?", -0.2, 0.0)], begun=begun)
+        assert len(begun) == 2 and not second & set(begun[0]), "begun in the pause, and again in the silence at its end"
+        assert owner.asked == [begun[1]] and first | second <= set(begun[1]), "it is the whole reply that is his or is not"
+        assert recordings == ([begun[1]] if his else [])
+        assert "[listener] The speaker went on after" in capsys.readouterr().out
+
+
+def test_the_lock_is_asked_on_whispers_thread_and_the_microphone_is_read_meanwhile(listener_module, monkeypatch):
+    module, emitted = listener_module, []
+    on = []
+
+    class OnWhichThread(Owner):
+        def a_reply_is_hers(self, audio, sr):
+            on.append(threading.current_thread().name)
+            return super().a_reply_is_hers(audio, sr)
+
+    reply = the_reply(module)
+    [recording] = run(module, monkeypatch, frames=400, speech=reply, she_says=[ANSWER], her_owner=OnWhichThread(says=[True]),
+                      whisper_says=[("And the electrician?", -0.2, 0.0)], emitted=emitted, events=("transcript.ready",),
+                      whisper_thread=True, whisper_works_until_frame=max(reply) + 20)
+    assert len(on) == 1 and on[0].startswith("listener-whisper") and reply <= set(recording)
+    assert emitted == [("transcript.ready", "And the electrician?")]
+
+
+def test_a_reply_cut_off_at_the_longest_a_recording_may_be_is_asked_about_then(listener_module, monkeypatch):
+    """No silence in it, so nothing was begun: the lock is asked when the recording is over."""
+    module, owner, begun = listener_module, Owner(says=[False]), []
+    open_at = first_heard_after_her(module)
+    long = frames_between(open_at + 20, open_at + 20 + int(16 * 16000 / FRAME))
+    assert run(module, monkeypatch, frames=open_at + 700, speech=long, she_says=[ANSWER], her_owner=owner, begun=begun,
+               whisper_says=[("On and on.", -0.2, 0.0)]) == []
+    assert begun == [] and len(owner.asked) == 1 and len(owner.asked[0]) >= 15 * 16000 / FRAME - 1
+
+
+def test_a_device_that_has_learned_no_voice_takes_anybodys_reply(listener_module, monkeypatch):
+    module, owner, begun = listener_module, Owner(learned=False), []
+    [recording] = run(module, monkeypatch, frames=400, speech=the_reply(module), she_says=[ANSWER], her_owner=owner,
+                      whisper_says=[("And the electrician?", -0.2, 0.0)], begun=begun)
+    assert the_reply(module) <= set(recording) and owner.asked == []
+    assert len(begun) == 1, "and Whisper is begun on it in its silence, as it was"
+
+
+def test_after_the_wake_phrase_nobody_is_asked_whose_voice_it_is(listener_module, monkeypatch):
+    owner = Owner(says=[])
+    [recording] = run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=frames_between(60, 110), her_owner=owner)
+    assert frames_between(60, 110) <= set(recording) and owner.asked == []
+
+
+def test_what_is_no_speech_at_all_is_not_asked_about(listener_module, monkeypatch, capsys):
+    """Three frames of sound: too short for Whisper, and nothing to compare a voice with."""
+    module, owner = listener_module, Owner(says=[True])
+    open_at = first_heard_after_her(module)
+    click, reply = frames_between(open_at + 10, open_at + 12), frames_between(open_at + 80, open_at + 130)
+    [recording] = run(module, monkeypatch, frames=500, speech=click | reply, she_says=[ANSWER], her_owner=owner)
+    assert reply <= set(recording) and len(owner.asked) == 1 and reply <= set(owner.asked[0])
+    assert "[listener] Rejected (too short)" in capsys.readouterr().out
+
+
+def test_a_reply_that_cannot_be_asked_about_is_not_answered(listener_module, monkeypatch, capsys):
+    owner = Owner(says=[RuntimeError("no model")])
+    assert run(listener_module, monkeypatch, frames=400, speech=the_reply(listener_module), she_says=[ANSWER],
+               her_owner=owner, whisper_says=[("And the electrician?", -0.2, 0.0)]) == []
+    assert "[listener] Whose voice a reply was could not be asked: RuntimeError: no model" in capsys.readouterr().out
+
+
+def test_locked_a_recording_is_the_locks_and_is_not_asked_about_as_a_reply(listener_module, monkeypatch):
+    owner = Owner(says=[])
+    transcribed, given, _ = for_the_lock(listener_module, monkeypatch, frames=300, speech=frames_between(40, 90),
+                                         said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True})], her_owner=owner)
+    assert transcribed == [] and len(given) == 1 and owner.asked == []

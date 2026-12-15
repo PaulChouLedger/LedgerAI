@@ -129,7 +129,9 @@ def main() -> int:
         from llm.client import LLMClient
 
         llm_client = LLMClient()
-        listener = Listener()
+        # What is said after her answer with no wake phrase is answered only
+        # in her owner's voice, once she has learned it: the lock says whose it is.
+        listener = Listener(her_owner=lock)
         speaker = Speaker()
         Volume()        # the loudspeaker at the level the settings keep
         from device.report import Reporter
