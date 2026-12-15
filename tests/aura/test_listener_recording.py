@@ -1257,6 +1257,17 @@ def test_muted_nothing_is_given_to_the_lock(listener_module, monkeypatch):
                         said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True})])[1] == []
 
 
+def test_once_the_lock_has_ended_the_mute_what_is_said_is_given_to_it(listener_module, monkeypatch):
+    """A device that fell asleep muted: at a tap the lock says that the mute is over, and then that it
+    listens (aura/boot/lock.py, "Somebody at the lock ends the mute"). What was said before is not kept."""
+    before, after = frames_between(10, 30), frames_between(70, 130)
+    transcribed, given, _ = for_the_lock(
+        listener_module, monkeypatch, frames=300, speech=before | after, muted=frames_between(0, 49),
+        said_on_the_bus=[LOCKED, (50, "mute.toggled", {"muted": False}), (50, "lock.listen", {"on": True})])
+    assert transcribed == [] and len(given) == 1
+    assert after <= set(given[0]) and not before & set(given[0])
+
+
 def test_the_lock_can_listen_while_she_is_open_to_learn_a_voice(listener_module, monkeypatch):
     """The Security page: what is told her to learn the voice from needs no wake phrase and is not answered."""
     transcribed, given, events = for_the_lock(

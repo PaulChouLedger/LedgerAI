@@ -47,6 +47,16 @@ only ever replaced by another. A device that has a voice and no passcode
 all the same (one set up before this) goes on as it was, and the log says
 so at each start.
 
+**Somebody at the lock ends the mute** (the user, 14 December: "aura fell
+asleep while muted, mute should disable once woken up to receive voice
+unlock"). Muted, the listener throws away what the microphone hears and the
+speaker says nothing, and the control that mutes is not on the lock's page:
+a device that fell asleep muted came up locked, heard no voice and did not
+say what opens her. So when a sign of somebody reaches the lock while she is
+locked and muted, it says "mute.toggled" with `muted=False`, before the
+listener is told to listen and the page is shown. Asleep with nobody there
+she stays muted: the microphone does not come on by itself.
+
     lock = Lock()               # before the boot: the model that tells voices apart is loaded meanwhile
     lock.start(speaker)         # when the app has started; True when she starts locked
 
@@ -63,6 +73,7 @@ is asked for first.
                                                 opens her if nobody has begun to speak ASKS_AFTER_S later
              "reset.begin", "reset.called_off"  the page comes up, and it is the reset that speaks
              "listener.vad"     active          somebody began to speak, or stopped: she does not ask over them
+             "mute.toggled"     muted           the microphone was muted (the screen's control), or is on again
              "lock.heard"       audio, sr, text the listener: something said while it listened for the lock. `text`
                                                 only while a voice is learned and what was said was short: its words,
                                                 so that "say that again" is not taken for something told her
@@ -83,6 +94,7 @@ is asked for first.
                                                 says now, with the user's name when the app has one
              "lock.listen"      on, words       to the listener: what is said is for the lock, with no wake phrase;
                                                 `words`: and what is short is written down for it as well
+             "mute.toggled"     muted=False     somebody is at the lock and the microphone was muted: it is on again
              "security.state"   lock, unlocks, passcode, voice
              "security.asked"   step, by, text, refused     "" when nothing more is asked for
 
@@ -211,6 +223,7 @@ class Lock:
         self._not_hers = 0                      # voices that were not hers, since she was last opened
         self._text, self._refused = "", False   # what the lock says of the last thing typed or said
         self._listens = (False, False)          # what the listener was last told: to listen for the lock, and for words
+        self._muted = False                     # the microphone is muted: nothing is heard, and she says nothing
         self._said: list[str] = []
         # The Security page
         self._step = ""                         # "prove", "new", "again", "voice" or ""
@@ -240,6 +253,7 @@ class Lock:
         bus.on("tts.finished", lambda **_kw: self._while_learning("said"))
         bus.on("listener.vad", lambda active=False, **_kw: self._while_learning("speaking") if active else None)
         bus.on("listener.vad", self._on_speaking)
+        bus.on("mute.toggled", self._on_mute)
         self._stopped = threading.Event()
         self._looks = threading.Event()         # set for the watch to look now, and see when it is to look next
         self._looking = threading.RLock()       # one look at a time: what a look does is done when the next begins
@@ -438,21 +452,32 @@ class Lock:
             self._asks_at = float("inf") if active else time.monotonic() + ASKS_AFTER_S
         self._looks.set()
 
+    def _on_mute(self, muted: bool = False, **_kw) -> None:
+        with self._mutex:
+            self._muted = bool(muted)
+
     def _bring_the_page_up(self) -> bool:
         """The lock's page is up, and stays up ASKED_FOR_S from now. While
         it is, and a voice can open her, the listener listens for one.
-        Returns whether it came up now."""
+        Somebody is there, so a mute ends: before the listener is told to
+        listen and the page is shown. Returns whether the page came up now."""
         with self._mutex:
             if not self._locked:
                 return False
             was_up, self._asked = self._asked, True
             self._asked_until = time.monotonic() + ASKED_FOR_S
-            if was_up:
-                return False
-            self._refusals, self._text, self._refused = 0, "", False
-            events = self._listen(self._voice_opens_now) + [self._state()]
+            # Muted she would neither hear the voice that opens her nor say
+            # what does, and nothing on the lock's page takes the mute off.
+            events, was_muted, self._muted = [], self._muted, False
+            if was_muted:
+                events.append(lambda: bus.emit("mute.toggled", muted=False))
+            if not was_up:
+                self._refusals, self._text, self._refused = 0, "", False
+                events += self._listen(self._voice_opens_now) + [self._state()]
+        if was_muted:
+            print("[lock] The microphone was muted: it is on again, now that somebody is at the lock")
         self._tell(events)
-        return True
+        return not was_up
 
     def _take_the_page_down(self) -> None:
         with self._mutex:

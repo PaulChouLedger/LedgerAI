@@ -112,7 +112,7 @@ class Device:
         self.kept.enabled, self.kept.unlocks = on, unlocks
         self.voices, self.speaker = Voices(learned=voice), Speaker()
         self.events = []
-        for event in ("lock.state", "lock.opened", "lock.listen", "security.state", "security.asked"):
+        for event in ("lock.state", "lock.opened", "lock.listen", "security.state", "security.asked", "mute.toggled"):
             self.bus.on(event, lambda event=event, **said: self.events.append((event, said)))
         # The reset the lock keeps is one of the test's folder, and ends no app: never the repo's data/.
         self.restarted = []
@@ -463,6 +463,106 @@ def test_the_wake_phrase_or_a_tap_then_brings_the_lock_up_and_her_voice_opens_he
     said = a.last("lock.opened")
     assert {**said, "greeting": ""} == {"by": "voice", "first": False, "score": 0.91, "greeting": ""}
     assert said["greeting"].split()[0] in ("Hello,", "Hi,", "Hey,"), "not the start's lock: she greets"
+
+
+# --- Muted when she fell asleep (the user, 14 December: "aura fell asleep while muted, mute should
+#     disable once woken up to receive voice unlock") -----------------------------------------------
+
+@pytest.mark.parametrize("sign", ["sleep.wake", "screen.touched"])
+def test_muted_when_she_fell_asleep_a_tap_ends_the_mute_and_her_voice_opens_her(device, sign, capsys):
+    """The mute's control is not on the lock's page, and muted the listener hears nothing and the
+    speaker says nothing: she could not be opened by voice, and did not say what opens her."""
+    a = device(on=True, voice=True, code=CODE).hears()
+    a.says("mute.toggled", muted=True).says("sleep.begin")
+    assert a.all("mute.toggled") == [{"muted": True}], "asleep with nobody there, the microphone stays off"
+    before = len(a.events)
+    a.says(sign)
+    told = [(event, said.get("on", said.get("asked", said.get("muted")))) for event, said in a.events[before:]]
+    assert told == [("mute.toggled", False), ("lock.listen", True), ("lock.state", True)], \
+        "the mute ends first: then the listener is told to listen, and the page is shown"
+    assert "[lock] The microphone was muted: it is on again, now that somebody is at the lock" in capsys.readouterr().out
+    a.seconds_pass(2.1)
+    assert a.kinds()[-1] == "woken_ask", "and she says what opens her, once the speaker says things again"
+    a.hears()
+    assert a.last("lock.opened")["by"] == "voice" and a.all("mute.toggled")[-1] == {"muted": False}
+
+
+def test_with_a_passcode_alone_the_tap_ends_the_mute_too(device):
+    """She says what opens her, and greets when she is opened: muted she would do neither."""
+    a = device(on=True, code=CODE).types(CODE)
+    a.says("mute.toggled", muted=True).says("sleep.begin").says("screen.touched")
+    assert a.all("mute.toggled") == [{"muted": True}, {"muted": False}] and not a.listens()
+    assert a.page()[:3] == (True, True, "passcode")
+
+
+def test_the_mute_is_ended_once_and_only_when_she_was_muted(device, capsys):
+    a = device(on=True, voice=True, code=CODE).hears()
+    a.says("sleep.begin").says("screen.touched")
+    assert a.all("mute.toggled") == [], "not muted: the lock says nothing of it"
+    a.hears().says("mute.toggled", muted=True).says("mute.toggled", muted=False).says("sleep.begin").says("sleep.wake")
+    assert a.all("mute.toggled") == [{"muted": True}, {"muted": False}], "the user had taken it off before she slept"
+    a.hears().says("mute.toggled", muted=True).says("sleep.begin").says("screen.touched").says("screen.touched")
+    assert a.all("mute.toggled")[2:] == [{"muted": True}, {"muted": False}], "once, at the first sign of somebody"
+    assert capsys.readouterr().out.count("The microphone was muted") == 1
+
+
+def test_awake_and_open_a_finger_on_the_screen_leaves_the_mute(device):
+    """Muted and not locked, the screen is touched all the time: the mute is the user's."""
+    a = device(on=True, voice=True, code=CODE).hears()
+    a.says("mute.toggled", muted=True).says("screen.touched").says("sleep.wake").says("listener.wake")
+    assert a.all("mute.toggled") == [{"muted": True}]
+
+
+def test_with_the_conversation_and_the_face_a_muted_device_that_fell_asleep_is_opened_by_voice_and_greets(
+        device, monkeypatch):
+    """The lock, the conversation (aura/dialog/conversation.py) and the screen's face (aura/screen/face.py)
+    on one bus, as in the app, with a speaker that says nothing while it is muted, as the app's does."""
+    a = device(on=True, voice=True, code=CODE).hears()
+    for name in ("dialog.conversation", "core.state"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    conversation = importlib.import_module("dialog.conversation")
+    faces = importlib.import_module("screen.face")
+    monkeypatch.setattr(conversation, "time", a.clock)
+    monkeypatch.setattr(conversation, "LOOKS_EVERY_S", 3600.0)
+    face = faces.Face(now=lambda: a.clock.now, volume=75)
+    face.on("boot.complete")
+    for event in faces.EVENTS:
+        a.bus.on(event, lambda event=event, **said: face.on(event, **said))
+    off, enqueue = [False], a.speaker.enqueue
+    a.bus.on("mute.toggled", lambda muted=False, **_kw: off.__setitem__(0, bool(muted)))
+    monkeypatch.setattr(a.speaker, "enqueue", lambda text: None if off[0] else enqueue(text))
+    she = conversation.Conversation(a.speaker, types.SimpleNamespace(abort=lambda: False))
+    try:
+        a.says("mute.toggled", muted=True)
+        a.clock.now += conversation.ASLEEP_AFTER_S + 1
+        she._look()
+        shown = face.shows()
+        assert (shown["mode"], shown["asked"], shown["muted"]) == ("locked", False, True), "dark, locked, and still muted"
+        said_before = list(a.speaker.said)
+
+        a.says("screen.touched")            # a finger on the dark screen
+        shown = face.shows()
+        assert (shown["mode"], shown["asked"], shown["muted"]) == ("locked", True, False), "the lock's page, and no mute"
+        assert a.listens()
+        a.seconds_pass(2.1)
+        assert a.kinds()[len(said_before):] == ["woken_ask"], "she says what opens her: the speaker is not muted"
+
+        a.hears()
+        assert not a.lock.locked and face.shows()["mode"] == "unlocking" and not face.shows()["muted"]
+        assert a.speaker.said[-1] == a.last("lock.opened")["greeting"] and f", {NAME}." in a.speaker.said[-1], \
+            "opened by her voice, she greets by name"
+    finally:
+        she.stop()
+
+
+def test_a_mute_that_came_while_the_page_was_up_ends_at_the_next_sign_of_somebody(device):
+    """Nothing on the page says it, so it cannot be what whoever is there wants."""
+    a = device(on=True, voice=True, code=CODE)
+    a.says("mute.toggled", muted=True)
+    assert a.page()[:2] == (True, True) and a.all("mute.toggled") == [{"muted": True}]
+    before = len(a.events)
+    a.says("screen.touched")
+    assert a.events[before:] == [("mute.toggled", {"muted": False})], "the page was up: nothing else is said"
 
 
 # --- Opened after she slept, she greets by name (the user, 14 December: "unlocking greeting should
