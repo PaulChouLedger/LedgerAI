@@ -37,6 +37,7 @@ has been opened.
     emits:   "shutdown.begin"    she was told to shut down (shutdown.py counts the seconds)
              "sleep.begin"       she was told to sleep, or was left alone: the screen goes dark
              "sleep.wake"        the wake phrase was heard while she slept
+             "mute.toggled"      muted=False     she was woken with the microphone muted: it is on again
              "follow_up.open"    since=float     an answer, the greeting, or the boot's welcome
                                  has been said to its end, at `since` by time.monotonic():
                                  what is said next needs no wake phrase
@@ -150,7 +151,9 @@ class Conversation:
     def _look(self) -> None:
         """Asleep by herself, if nothing has happened for ASLEEP_AFTER_S and
         she is not in the middle of something. Muted makes no difference:
-        the screen goes dark, and a tap wakes her."""
+        the screen goes dark, and a tap wakes her (and ends the mute:
+        `_on_wake`). The mute is not ended here: the microphone would come on
+        by itself a quarter of an hour after somebody switched it off."""
         with self._lock:
             left_alone_s = time.monotonic() - self._last_happened
             if self._asleep or left_alone_s < ASLEEP_AFTER_S or self._in_the_middle_of or self._speaker.is_playing():
@@ -197,7 +200,16 @@ class Conversation:
 
     def _on_wake(self, **_kw) -> None:
         """Woken, by the wake phrase (above) or by a tap on the dark screen:
-        she says so, and then listens for what the user wants of her."""
+        she says so, and then listens for what the user wants of her.
+
+        Woken, she is no longer muted (the user, 14 December: "waking always
+        ends the mute"). Muted, the speaker says nothing and the listener
+        throws away what the microphone hears, so a device that fell asleep
+        muted was awake at a tap, said no greeting and heard nothing until
+        the control was tapped. It is said as the control says it, before
+        the greeting is given to the speaker. Only here: awake, the mute is
+        the user's, and locked it is the lock that ends it (boot/lock.py),
+        before it opens her, so it is said once."""
         with self._lock:
             if not self._asleep or self._locked:
                 return          # locked: it is the lock's page that comes up, and she sleeps on until she is opened
@@ -205,6 +217,10 @@ class Conversation:
             self._something_else()
             self._then_listens = True
             greeting, self._greets_with = self._greets_with or AWAKE, ""
+            was_muted = self._muted
+        if was_muted:
+            print("[conversation] The microphone was muted: it is on again, now that she is woken")
+            bus.emit("mute.toggled", muted=False)
         print("[conversation] Awake")
         self._speaker.enqueue(greeting)
         with self._lock:

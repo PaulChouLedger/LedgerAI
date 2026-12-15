@@ -145,6 +145,8 @@ def app(monkeypatch):
     for event in ("shutdown.begin", "sleep.begin", "sleep.wake"):
         bus.on(event, lambda event=event, **kw: app.events.append(event))
     bus.on("follow_up.open", lambda since, **kw: app.listens_on.append(round(since - 5_000.0, 3)))
+    app.mutes = []          # each time the microphone was muted or put on again, whoever said it
+    bus.on("mute.toggled", lambda muted=False, **kw: app.mutes.append(muted))
     monkeypatch.setattr(module, "time", Clock)
     monkeypatch.setattr(module, "LOOKS_EVERY_S", 3600.0)
     app.conversation = module.Conversation(app.speaker, app.llm)
@@ -391,6 +393,66 @@ def test_muted_she_still_goes_dark_and_a_tap_wakes_her(app):
     assert app.minutes_pass(15).asleep()
     app.taps_the_dark_screen()
     assert app.events == ["sleep.begin", "sleep.wake"]
+
+
+def test_woken_she_is_no_longer_muted_and_her_greeting_is_said_and_what_follows_listened_to(app, capsys):
+    """The user, 14 December: "aura fell asleep while muted, mute should disable once woken up", and
+    asked whether that holds for a device that is not locked: "Yes, waking always ends the mute".
+    Until then she was awake at the tap, said no greeting (the speaker says nothing while muted) and
+    heard nothing until the control was tapped."""
+    app.mute(True)
+    assert app.minutes_pass(15).asleep()
+    assert app.mutes == [True], "not as she falls asleep: the microphone does not come on by itself"
+    muted_as_she_greeted, enqueue = [], app.speaker.enqueue
+    app.speaker.enqueue = lambda text: (muted_as_she_greeted.append(app.mutes[-1]), enqueue(text))
+    app.speaker_speaks().taps_the_dark_screen()
+    assert app.mutes == [True, False] and app.speaker.said == [AWAKE]
+    assert muted_as_she_greeted == [False], "the speaker is told before it is given the greeting"
+    assert "[conversation] The microphone was muted: it is on again, now that she is woken\n" in capsys.readouterr().out
+    assert app.listens_on == [app.she_has_said_it()], "and a reply to the greeting needs no wake phrase"
+    app.hears("Who is the plumber?")
+    assert app.asked_the_llm() == ["Who is the plumber?"]
+
+
+def test_awake_her_mute_is_the_users(app):
+    """What wakes her ends the mute only when it wakes her: awake, the screen is tapped all the time."""
+    app.mute(True)
+    app.taps_the_dark_screen()
+    app.hears_the_wake_phrase()
+    app.says("screen.touched")
+    assert app.mutes == [True] and app.speaker.said == []
+
+
+def test_woken_when_she_was_not_muted_nothing_is_said_of_the_mute(app):
+    assert app.minutes_pass(15).asleep()
+    app.taps_the_dark_screen()
+    assert app.mutes == [] and app.speaker.said == [AWAKE]
+
+
+def test_locked_it_is_the_lock_that_ends_the_mute_and_it_is_ended_once(app):
+    """Locked, a tap does not wake her: the lock's page comes up, and the lock ends the mute there
+    (boot/lock.py), so that her owner's voice can open her. Opened, she is woken and greets."""
+    app.says("lock.state", locked=True)
+    app.mute(True)
+    assert app.minutes_pass(15).asleep()
+    app.taps_the_dark_screen()
+    assert app.mutes == [True] and app.speaker.said == [], "she sleeps on, and the mute is not hers to end"
+    app.mute(False)                                 # the lock, at the sign of somebody
+    app.says("lock.state", locked=False)
+    app.says("lock.opened", greeting="Welcome back, Elena.")
+    assert app.mutes == [True, False], "once"
+    assert app.speaker.said == ["Welcome back, Elena."] and not app.asleep()
+
+
+def test_opened_while_still_muted_she_is_woken_without_it(app):
+    """A mute that came while the lock's page was up, and no sign of somebody after it: the passcode
+    opens her, and waking ends the mute as at any waking."""
+    app.says("lock.state", locked=True)
+    assert app.minutes_pass(15).asleep()
+    app.mute(True)
+    app.says("lock.state", locked=False)
+    app.says("lock.opened", greeting="Welcome back, Elena.")
+    assert app.mutes == [True, False] and app.speaker.said == ["Welcome back, Elena."]
 
 
 @pytest.mark.parametrize("woken_by", ["a tap", "the wake phrase"])
