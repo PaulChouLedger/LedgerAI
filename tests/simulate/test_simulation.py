@@ -1245,6 +1245,9 @@ def test_the_hearing_scenario_has_its_sounds_and_says_what_must_come_of_each_ent
     assert any(question.get("say", "").lower().startswith("hey ") and "hears" in question for question in questions), \
         "a question in one breath with the wake phrase"
     assert any("unanswered" in question and "then" not in question for question in questions), "one without the wake phrase"
+    assert any(re.match(r"hey \w+\. \[\[slnc [2-5]\d{3}\]\] \w", question.get("say", "").lower()) and "hears" in question
+               and not question["hears"].lower().startswith("hey") for question in questions), \
+        "the wake phrase, a pause of some seconds, and then the question: the question alone is heard"
 
 SMOOTH = {"frames": 1320, "seconds": 22.0, "longest_wait_ms": 31.0, "waits": []}
 ONE_WAIT = {"frames": 1280, "seconds": 22.0, "longest_wait_ms": 231.4, "waits": [[1000.5, 231.4]]}

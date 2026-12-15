@@ -358,6 +358,18 @@ _VOICED_BLOCK = int(SAMPLE_RATE * 0.01)
 # all but this much, over which the sound fades in.
 _LEAD_IN = int(SAMPLE_RATE * 0.03)
 
+# The voice's program stops a sentence three steps of 80 ms after its model
+# says the sentence is over, and ends it with 0.2 s of nothing. A sentence
+# that is whole has died away by then: the last 80 ms before the nothing were
+# 27 dB or more under VOICE_LEVEL in 412 sentences. One the model ended too
+# soon stops in the middle of its last sound, 0 to 16 dB under it ("... of
+# LedgerAI." was heard as "LedgerA", with the model's end taken where Kyutai's
+# config has it: voices/pocket-tts.yaml). The log says so for a sentence whose
+# last 80 ms are louder than this, in dB under VOICE_LEVEL: nobody at the log
+# can hear her.
+STOPPED_SHORT_OVER_DB = -15.0
+_LAST_SOUND = int(SAMPLE_RATE * 0.08)
+
 # The loudness of 20 ms of speech that the screen is shown as 1: the most
 # there was in those sentences as they are played (0.40; 0.31 in the middle
 # sentence).
@@ -636,6 +648,25 @@ def _to_its_last_sound(pieces: Iterable[np.ndarray], quiet_s: float = PART_QUIET
             close()
 
 
+def _how_it_ends(pieces: Iterable[np.ndarray], ends: list) -> Iterator[np.ndarray]:
+    """`pieces` as they come. When they are over, `ends` is given how loud
+    the voice's last 80 ms were, in dB under VOICE_LEVEL (the nothing the
+    program ends with left out), if there was that much sound."""
+    pieces, last = iter(pieces), np.zeros(0, dtype=np.float32)
+    try:
+        for piece in pieces:
+            yield piece
+            last = np.concatenate([last, piece])[-(SAMPLE_RATE // 2):]
+        sound = np.nonzero(np.abs(last) > 1.5 / 32768.0)[0]
+        if sound.size and sound[-1] + 1 >= _LAST_SOUND:
+            level = float(np.sqrt(np.mean(last[sound[-1] + 1 - _LAST_SOUND:sound[-1] + 1] ** 2)))
+            ends.append(20 * math.log10(max(level, 1e-9) / VOICE_LEVEL))
+    finally:
+        close = getattr(pieces, "close", None)              # tells the voice to make no more of it
+        if close:
+            close()
+
+
 def _speech(text: str) -> Iterator[np.ndarray]:
     """The sound of `text` as it is played, float32 at SAMPLE_RATE, piece by
     piece as the voice makes it: from the voice's first sound, made for the
@@ -643,7 +674,8 @@ def _speech(text: str) -> Iterator[np.ndarray]:
     two sentences is the quiet the voice ends a sentence with (0.2 to 0.6 s),
     turned down, and that silence; after the first part of a sentence
     (`text` ends in a comma), PART_QUIET_S of that quiet and that silence."""
-    from_the_voice = _from_its_first_sound(voice.sound_of(text))
+    ends: list = []
+    from_the_voice = _from_its_first_sound(_how_it_ends(voice.sound_of(text), ends))
     if text.endswith(_PART_ENDS):
         from_the_voice = _to_its_last_sound(from_the_voice)
     try:
@@ -663,6 +695,9 @@ def _speech(text: str) -> Iterator[np.ndarray]:
                 yield held
         if not any_sound:
             raise ValueError("the voice made no sound of it")
+        if ends and ends[0] > STOPPED_SHORT_OVER_DB:
+            print(f"[speaker] The voice stopped in the middle of a sound: the last 80 ms of \"{_for_the_log(text)[-40:]}\" "
+                  f"were {-ends[0]:.0f} dB under its level, where a sentence that is whole has died away")
         yield np.concatenate([peaks.take(made.rest()), peaks.rest()])
         yield np.zeros(int(SAMPLE_RATE * END_SILENCE_S), dtype=np.float32)
     finally:

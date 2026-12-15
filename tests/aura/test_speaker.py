@@ -60,6 +60,7 @@ class App:
         self.voice_at = VOICE_AT                        # how loud the voice is
         self.quiet_before_s = 0.0                       # the quiet the voice begins a sentence with
         self.quiet_after_s = 0.0                        # and the quiet it ends one with
+        self.dies_away_s = 0.0                          # its last sound falls to nothing over this long, as a word that is whole does
         self.fails_on = None                            # a text the voice cannot make
         self.breaks_off_after_s = None                  # the voice gives this much of a sentence and fails
         self.stops_for = {}                             # {seconds of sound: seconds}: having given so much, it gives nothing for so long
@@ -96,7 +97,11 @@ class App:
         time.sleep(self.making_s)
         if text == self.fails_on:
             raise RuntimeError("the voice model is gone")
-        sound = np.concatenate([np.zeros(int(RATE * self.quiet_before_s), dtype=np.float32), tone(text, self.voice_at),
+        said = tone(text, self.voice_at)
+        if self.dies_away_s:
+            dying = min(said.size, int(RATE * self.dies_away_s))
+            said[-dying:] *= np.logspace(0.0, -3.5, dying, dtype=np.float32)       # to 70 dB under where it was
+        sound = np.concatenate([np.zeros(int(RATE * self.quiet_before_s), dtype=np.float32), said,
                                 np.zeros(int(RATE * self.quiet_after_s), dtype=np.float32)])
         piece = int(RATE * PIECE_S)
         try:
@@ -443,6 +448,40 @@ def test_a_voice_that_keeps_ahead_of_the_loudspeaker_is_not_said_to_fall_behind(
     app.wait()
     [line] = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[speaker] Said")]
     assert "fell behind" not in line
+
+
+def test_a_sentence_the_voice_stops_in_the_middle_of_a_sound_is_in_the_log(app, capsys):
+    """The voice's program ends a sentence with 0.2 s of nothing, a moment after its model says the
+    sentence is over. "... of LedgerAI." was over too soon for it: the user heard "LedgerA". Nobody at
+    the log can hear her, so the log says when a sentence is loud right up to the nothing."""
+    app.state.active_user_name = "Maria Lopez"
+    app.quiet_after_s = 0.2
+    app.speaker.enqueue("The invoice was sent to Maria Lopez by LedgerAI.")
+    app.wait()
+    [line] = [line for line in capsys.readouterr().out.splitlines() if "stopped in the middle of a sound" in line]
+    assert 'was sent to <name> by LedgerAI."' in line and "Maria" not in line
+    assert "were 4 dB under its level" in line          # the stand-in's tone, which is 4 dB under the voice's sentences
+
+
+def test_a_sentence_whose_last_sound_dies_away_has_no_such_line(app, capsys):
+    app.quiet_after_s, app.dies_away_s = 0.2, 0.25
+    app.speaker.enqueue("The invoice was sent to Maria Lopez by the company.")
+    app.wait()
+    said = capsys.readouterr().out
+    assert "[speaker] Said" in said and "stopped in the middle of a sound" not in said
+
+
+def test_the_sound_is_what_it_was_whether_or_not_its_end_is_looked_at(app):
+    """Looking at the end changes nothing of what is played, and a sentence that is stopped still
+    tells the voice to make no more of it."""
+    app.pace = 1.0
+    app.speaker.enqueue("A sentence that is stopped before the voice has made the whole of it, which takes a while.")
+    app.wait_for_sound()
+    app.speaker.interrupt()
+    began = time.time()
+    while not app.given_up:
+        assert time.time() - began < 5.0, "the voice was not told to make no more of it"
+        time.sleep(0.01)
 
 
 def test_when_the_voice_breaks_off_what_it_made_is_played_and_the_rest_is_said(app, capsys):

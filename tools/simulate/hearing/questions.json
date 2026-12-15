@@ -17,6 +17,8 @@
    "expect": ["October"]},
   {"ask": "In which month [[slnc 700]] was the boiler serviced?",
    "hears": "In which month was the boiler serviced?", "expect": ["October"]},
+  {"say": "Hey Aura. [[slnc 2000]] What day is the rubbish collected?",
+   "hears": "What day is the rubbish collected?", "expect": ["Tuesday"]},
   {"ask": "Be quiet.", "hears": "Be quiet."},
   {"say": "What day is the rubbish collected?", "unanswered": true},
   {"say": "Hey Aura.", "then": "sounds/hum.wav", "unanswered": true},

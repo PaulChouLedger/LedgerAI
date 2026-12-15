@@ -85,6 +85,28 @@ LOCK_WORDS_UP_TO_S  = 4.0
 # command said in the same breath has begun by then, so a recording may reach
 # this far back before the report. More, and the end of the phrase is in it.
 WAKE_LEAD_FRAMES    = 8                             # ~0.26 s
+# The speech detector goes on calling what it hears speech for a frame or two
+# after a voice has stopped, and the frame the phrase is reported in is the
+# phrase's own. Those three were enough to begin a recording (VAD_CONFIRM_FRAMES):
+# on the Orin NX five of twelve recordings after the phrase began 63 to 65 ms
+# after its report, two frames, on a sound at 0.008 to 0.017 (the detector at
+# 0.56 to 0.85) where the phrase itself came at full scale. They held the
+# phrase's last syllable from the frames before the report and were over
+# 0.8 s into his pause: Whisper wrote "this." and "service." for "(Hey
+# Jar)vis", and "Laura" for "(Hey) Aura" in the simulation, and she answered.
+# The other seven began 0.77 to 2.9 s after the report, with his question.
+#
+# So for this long after the phrase a frame fainter than this part of the
+# phrase's own loudest frame does not count towards a recording, whatever the
+# detector makes of it. A question said in the same breath is about as loud as
+# the phrase and is recorded as before. The time is no longer than the frames
+# kept reach back from the moment the detector is sure (PRE_ROLL_FRAMES less
+# VAD_CONFIRM_FRAMES), so a question in the same breath that is fainter than
+# that is recorded from the phrase's report on. What it loses is what of the
+# question came before the report (WAKE_LEAD_FRAMES: the model may report the
+# phrase a quarter second after its end).
+PHRASE_DIES_AWAY_S  = 0.35
+FAINTER_THAN_PHRASE = 0.2
 
 # A recording starts when the speech detector has scored this many frames in
 # a row at VAD_START_THRESH or more (single loud frames are doors and dishes),
@@ -593,6 +615,9 @@ class Listener:
         # reported. Emptied while Aura speaks and on mute.
         recent = collections.deque(maxlen=PRE_ROLL_FRAMES)
         speech_frames = 0                  # frames in a row the speech detector called speech
+        phrase_until = 0.0                 # the wake phrase was just heard: until then its own end is not taken for speech,
+        phrase_floor = 0.0                 # which is anything fainter than this
+        phrase_end_logged = 0.0            # the `phrase_until` of the phrase the log has that line for
         unreadable = False
         heartbeat = time.monotonic()
 
@@ -721,6 +746,7 @@ class Listener:
                         continue
                     listening = True
                     window_ends = time.monotonic() + WAKE_WINDOW_S
+                    phrase_until, phrase_floor = self._the_phrase_dies_away([*recent, data])
                     self._follow_up_until = 0.0
                     vad.reset_states()
                     bus.emit("listener.state", state="listening")
@@ -752,6 +778,7 @@ class Listener:
                 speech_frames = 0
                 while len(recent) > WAKE_LEAD_FRAMES - 1:
                     recent.popleft()
+                phrase_until, phrase_floor = self._the_phrase_dies_away([*recent, data])
                 vad.reset_states()
                 bus.emit("listener.follow_up", open=False)
                 bus.emit("listener.state", state="listening")
@@ -785,6 +812,14 @@ class Listener:
             if speech < VAD_START_THRESH:
                 speech_frames = 0
                 continue
+            if level < phrase_floor and time.monotonic() < phrase_until:
+                # The wake phrase's own end, by the detector still speech.
+                if phrase_end_logged != phrase_until:
+                    phrase_end_logged = phrase_until
+                    print(f"[listener] The wake phrase's own end is not taken for speech (vad={speech:.3f}, "
+                          f"rms={level:.4f}, the phrase's loudest {phrase_floor / FAINTER_THAN_PHRASE:.4f})")
+                speech_frames = 0
+                continue
             speech_frames += 1
             if speech_frames < VAD_CONFIRM_FRAMES:
                 continue
@@ -812,6 +847,7 @@ class Listener:
                 self._follow_up_until = 0.0
                 window_ends = time.monotonic() + WAKE_WINDOW_S
                 recent.extend(frames)
+                phrase_until, phrase_floor = self._the_phrase_dies_away(frames)
                 vad.reset_states()
                 bus.emit("listener.follow_up", open=False)
                 bus.emit("listener.state", state="listening")
@@ -855,6 +891,14 @@ class Listener:
                 bus.emit("listener.follow_up", open=False)
             bus.emit("listener.state", state="listening" if still_asked else "waiting")
             listening = still_asked or not wake_enabled
+
+    @staticmethod
+    def _the_phrase_dies_away(frames: list) -> tuple[float, float]:
+        """The wake phrase was reported with `frames` the last heard, its own
+        end among them: until when, and under which level, what follows is
+        the phrase dying away and not somebody speaking (PHRASE_DIES_AWAY_S)."""
+        loudest = max((_rms(_voice(frame)) for frame in frames), default=0.0)
+        return time.monotonic() + PHRASE_DIES_AWAY_S, loudest * FAINTER_THAN_PHRASE
 
     def _while_aura_speaks(self, data: np.ndarray, vad) -> None:
         """One frame heard while Aura speaks: nothing is recorded, and the

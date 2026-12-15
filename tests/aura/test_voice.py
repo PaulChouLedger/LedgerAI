@@ -220,6 +220,15 @@ def test_the_config_names_the_models_files_in_that_folder_and_nothing_on_the_net
     assert real.VOICE_DIR == REPO / "models" / "pocket-tts"
 
 
+def test_the_config_takes_the_models_end_later_than_kyutais_does():
+    """The program stops a sentence three steps after its model is this sure that the sentence is over.
+    With Kyutai's value (-4.0, which the program takes when the config has none) a sentence that ends in
+    a letter's name was stopped in the middle of it: "... of LedgerAI." was heard as "LedgerA"."""
+    config = re.sub(r"#.*", "", (REPO / "voices" / "pocket-tts.yaml").read_text())
+    [threshold] = re.findall(r"^default_eos_threshold:\s*(\S+)\s*$", config, flags=re.MULTILINE)
+    assert float(threshold) == -1.0
+
+
 def test_it_is_told_not_to_look_on_the_network(program):
     """Nothing is fetched when the app runs. The program would fetch a model
     its config did not name a file for."""

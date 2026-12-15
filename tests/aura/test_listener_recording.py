@@ -55,13 +55,24 @@ class Probability(float):
 
 
 class SpeechDetector:
-    """Loud frames are speech."""
+    """Loud frames are speech. With `lingers`, so are that many frames after a loud one, however faint
+    they are: the real detector has a memory, and goes on saying "speech" after a voice has stopped."""
+    lingers = 0
+
+    def __init__(self):
+        self._since_loud = None
 
     def __call__(self, frame, rate):
-        return Probability(0.9 if np.sqrt(np.mean(frame ** 2)) > 0.05 else 0.0)
+        if np.sqrt(np.mean(frame ** 2)) > 0.05:
+            self._since_loud = 0
+            return Probability(0.9)
+        if self._since_loud is not None and self._since_loud < self.lingers:
+            self._since_loud += 1
+            return Probability(0.7)
+        return Probability(0.0)
 
     def reset_states(self):
-        pass
+        self._since_loud = None
 
 
 def frame_number(samples, gain):
@@ -79,7 +90,8 @@ EVENTS = ("transcript.heard", "transcript.ready", "bargein", "listener.state", "
 def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, aura_speaks=(), muted=(), lost_before=(),
         whisper_says=(), muted_while_whisper_runs=False, emitted=None, events=EVENTS[:2], user_over_aura=(),
         wake_word=None, conversation_until_frame=0, unreadable=(), whole=None, begun=None, whisper_thread=False,
-        whisper_works_until_frame=0, report_at=None, cancel_at=None, she_says=(), said_on_the_bus=()):
+        whisper_works_until_frame=0, report_at=None, cancel_at=None, she_says=(), said_on_the_bus=(),
+        faint=(), detector_lingers=0):
     """Feed `frames` microphone frames to the listener's loop.
 
     speech       frame numbers that are loud
@@ -109,6 +121,8 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
                  "tts.finished" with the one after the last, and with it, if `replied_to`, the
                  conversation's "follow_up.open" (an answer or her greeting, not a command's reply)
     said_on_the_bus  what another part of the app says while the microphone is read: (frame, event, values)
+    faint        frame numbers with a sound a twentieth as loud as speech, which the detector does not call speech
+    detector_lingers  frames after a loud one that the speech detector still calls speech, faint or silent
     Returns the list of recordings Whisper transcribed, each a list of frame numbers. A recording Whisper
     was begun on early is in it as far as Whisper was given it: up to WHISPER_BEGINS_AFTER_S into the
     silence that ended it. (With `whisper_thread`, what the listener dropped is in the list too.)
@@ -161,6 +175,8 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
             samples = np.zeros(count, np.int16)
             if number in speech:
                 samples[1::2], samples[2::2] = LOUD, -LOUD
+            elif number in faint:
+                samples[1::2], samples[2::2] = LOUD // 20, -(LOUD // 20)
             other = samples // 2 if number in user_over_aura else samples.copy()
             samples[0] = number
             app_state.playing = number in aura_speaks or any(first <= number <= last for first, last, _ in she_says)
@@ -238,7 +254,7 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
     monkeypatch.setattr(module, "state", app_state)
     monkeypatch.setattr(module, "time", Clock)
     monkeypatch.setattr(module, "WakeWord", wake_word or WakeWord)
-    monkeypatch.setattr(module, "_get_vad", SpeechDetector)
+    monkeypatch.setattr(module, "_get_vad", type("Detector", (SpeechDetector,), {"lingers": detector_lingers}))
     monkeypatch.setattr(module, "_alsa_card", lambda *args, **kwargs: "stand-in")
     monkeypatch.setattr(module, "transcribe", transcribe)
     try:
@@ -293,6 +309,81 @@ def test_a_command_after_a_pause_holds_nothing_from_before_the_wake_phrase(liste
     [recording] = run(listener_module, monkeypatch, frames=300, wake_at={40}, speech=talk_before | command)
     assert min(recording) > 40
     assert command <= set(recording)
+
+
+# --- The wake phrase's own end ---------------------------------------------------
+#
+# The Orin NX, 14 December: five recordings began two frames after the phrase was reported, on a sound a
+# thirtieth as loud as his voice or fainter, and ended in the pause he made before his question. They
+# held the phrase's last syllable and its dying away, Whisper wrote "this." and "service." for "(Hey
+# Jar)vis", and she answered that. The detector's memory is what began them: the frame the phrase is
+# reported in is loud, and it calls the two after it speech as well.
+
+PHRASE = frames_between(28, 40)             # the phrase's last 0.4 s, reported in its last frame
+DYING_AWAY = frames_between(41, 46)         # what is left of it in the room, which the detector still calls speech
+
+
+def test_the_wake_phrases_own_end_does_not_begin_a_recording(listener_module, monkeypatch, capsys):
+    question = frames_between(110, 170)                     # after a pause of two seconds
+    whole = []
+    [recording] = run(listener_module, monkeypatch, frames=300, wake_at={40}, speech=PHRASE | question,
+                      faint=DYING_AWAY, detector_lingers=6, whole=whole)
+    assert question <= set(recording)
+    assert min(recording) > max(DYING_AWAY), "the question's recording has nothing of the phrase in it"
+    assert len(whole) == 1, "and nothing else was recorded"
+    said = [line for line in capsys.readouterr().out.splitlines() if "own end is not taken for speech" in line]
+    assert len(said) == 1, "the log says it once for a phrase"
+    assert "Rejected" not in "".join(said)
+
+
+def test_without_that_the_phrases_end_is_recorded_and_given_to_whisper_as_it_was_on_the_board(listener_module, monkeypatch):
+    """The same sound with the rule switched off: what the board did, so the test above is of that."""
+    monkeypatch.setattr(listener_module, "FAINTER_THAN_PHRASE", 0.0)
+    question = frames_between(110, 170)
+    recordings = run(listener_module, monkeypatch, frames=300, wake_at={40}, speech=PHRASE | question,
+                     faint=DYING_AWAY, detector_lingers=6)
+    assert len(recordings) == 2
+    assert recordings[0][0] == 40 - listener_module.WAKE_LEAD_FRAMES, "from the phrase's last syllable"
+    assert max(recordings[0]) < 110, "and over before the question"
+
+
+def test_a_silence_the_detector_still_calls_speech_does_not_begin_one_either(listener_module, monkeypatch):
+    """The simulation, where the room is silent after the phrase: a recording began on a sound at 0.0015."""
+    question = frames_between(110, 170)
+    whole = []
+    [recording] = run(listener_module, monkeypatch, frames=300, wake_at={40}, speech=PHRASE | question,
+                      detector_lingers=3, whole=whole)
+    assert question <= set(recording) and min(recording) > 43 and len(whole) == 1
+
+
+@pytest.mark.parametrize("lingers", [0, 6])
+def test_a_question_in_one_breath_is_recorded_from_the_phrases_end_whatever_the_detector_remembers(
+        listener_module, monkeypatch, lingers):
+    lead = listener_module.WAKE_LEAD_FRAMES
+    question = frames_between(41, 100)
+    [recording] = run(listener_module, monkeypatch, frames=200, wake_at={40}, speech=PHRASE | question,
+                      detector_lingers=lingers)
+    assert recording[0] == 40 - lead
+    assert recording == list(range(recording[0], recording[-1] + 1)), "no frame missing or repeated"
+
+
+def test_a_question_in_one_breath_much_fainter_than_the_phrase_is_still_whole(listener_module, monkeypatch):
+    """It does not count while the phrase may be dying away, a third of a second; the recording that
+    begins when that is over reaches back to the phrase's report."""
+    module = listener_module
+    assert module.PHRASE_DIES_AWAY_S <= (module.PRE_ROLL_FRAMES - module.VAD_CONFIRM_FRAMES) * FRAME / 16000
+    question = frames_between(41, 100)
+    [recording] = run(module, monkeypatch, frames=200, wake_at={40}, speech=PHRASE, faint=question, detector_lingers=100)
+    assert recording[0] <= 41 and question <= set(recording)
+
+
+def test_half_a_second_after_the_phrase_a_faint_voice_begins_a_recording_as_anywhere(listener_module, monkeypatch):
+    """The rule is for the phrase's dying away and nothing else: somebody who says the phrase loudly and
+    the question softly, after a breath, is recorded."""
+    question = frames_between(60, 120)
+    [recording] = run(listener_module, monkeypatch, frames=250, wake_at={40}, speech=PHRASE | {60}, faint=question - {60},
+                      detector_lingers=100)
+    assert recording[0] <= 60 and question <= set(recording)
 
 
 def test_leaving_the_report_page_listens_for_the_wake_phrase_again(listener_module, monkeypatch):
@@ -1060,6 +1151,22 @@ def test_the_wake_phrase_said_where_none_was_needed_is_not_part_of_the_question(
         ("listener.state", "transcribing"), ("transcript.ready", "Who is the plumber?"),
         ("listener.state", "waiting"),
     ]
+
+
+def test_the_end_of_a_wake_phrase_said_where_none_was_needed_does_not_begin_a_recording(listener_module, monkeypatch):
+    """As after the phrase anywhere: what is left of it, and what the detector remembers of it, is not
+    the question."""
+    module = listener_module
+    open_at = first_heard_after_her(module)
+    phrase = frames_between(open_at + 20, open_at + 46)
+    reported = open_at + 46
+    dying_away = frames_between(reported + 1, reported + 6)
+    question = frames_between(reported + 70, reported + 130)
+    whole = []
+    [recording] = run(module, monkeypatch, frames=500, speech=phrase | question, faint=dying_away, detector_lingers=6,
+                      wake_at={reported}, she_says=[ANSWER], whisper_says=[("Who is the plumber?", -0.2, 0.0)], whole=whole)
+    assert question <= set(recording) and min(recording) > max(dying_away)
+    assert len(whole) == 1
 
 
 def test_the_wake_phrase_in_the_five_seconds_opens_its_own_eight(listener_module, monkeypatch):
