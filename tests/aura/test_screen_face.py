@@ -123,7 +123,7 @@ def starting():
 
 NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking": False, "choosing": "", "about": "",
            "joining": "", "refused": "", "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
-           "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck", "updateSays": "",
+           "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck", "updateSays": "", "fetching": False,
            "documents": [], "report": "", "words": "",
            "handle": "", "begun": False, "update": "", "removing": "", "following": False}
 # Not locked, nothing asked for on the Security page, and not being set up.
@@ -1735,6 +1735,30 @@ def test_the_loudspeakers_bar_is_left_as_ever_while_an_update_is_fetched(told):
     """It is on the face, and no page of the settings."""
     fetching(told).opens("sound")
     assert told.wait(SOUND_STAYS_S - 0.5).page == "sound" and told.wait(0.5).page == ""
+
+
+@pytest.mark.parametrize("state", ["downloading", "installing", "restarting"])
+def test_the_face_says_that_a_pack_is_on_its_way_from_its_first_byte_to_the_new_start(told, state):
+    """The user, 14 December: "Yes, a small mark on the settings control". With no page open nothing said that
+    the puck was about to start again by itself."""
+    assert told.face.shows()["fetching"] is False
+    assert told.on("update.status", state=state, done=1, of=48_000_000).face.shows()["fetching"] is True
+    assert told.face.shows()["page"] == "", "it opens nothing"
+
+
+@pytest.mark.parametrize("ended", [{"state": "failed"}, {"state": "refused", "why": "it is not signed by us"},
+                                   {"state": "refused", "put_back": True}, {"state": "current"}, {"state": "ready"},
+                                   {"state": "unreachable"}, {"state": "off"}, {"state": "looking"}, {"state": ""}, {}])
+def test_the_face_no_longer_says_so_when_the_update_has_ended_however_it_ended(told, ended):
+    told.on("update.status", state="downloading", done=1, of=48_000_000).on("update.status", state="installing")
+    assert told.face.shows()["fetching"] is True
+    assert told.on("update.status", **ended).face.shows()["fetching"] is False
+
+
+@pytest.mark.parametrize("state", ["looking", "ready", "current", "off", "unreachable", "refused", "failed", "something new"])
+def test_a_pack_that_is_only_looked_for_or_only_ready_is_not_on_its_way(told, state):
+    """Ready, it waits for a tap on its row; the settings say "Update ready" there, and the face nothing."""
+    assert told.on("update.status", state=state, commit="abcdef1234567890").face.shows()["fetching"] is False
 
 
 def test_an_update_that_ends_with_no_page_open_opens_none(told):

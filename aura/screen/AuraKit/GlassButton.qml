@@ -2,6 +2,8 @@
 // smallest size there is, so a control with a word is a large one). `tapped` when a finger, or the mouse,
 // comes down on it and is lifted again inside it.
 //     GlassButton { backdrop: field; icon: "mic-off"; size: 132; lit: true; onTapped: ... }
+// `mark` puts a small light on its upper right, inside the rim: something that is reached through it is
+// under way. It says nothing more, and a tap is the control's as ever.
 import QtQuick
 import LiquidGlass
 
@@ -11,6 +13,7 @@ GlassSurface {
     property string label: ""
     property real size: 132
     property bool lit: false                 // light glass with a dark icon: the thing that is on
+    property bool mark: false                // a small light on it: something behind it is under way
     property color ink: Look.ink
     signal tapped()
     width: size; height: size; radius: size / 2
@@ -33,6 +36,16 @@ GlassSurface {
             text: button.label; size: Look.note; weight: Look.strong
             color: button.lit ? Look.dark : Look.dim
         }
+    }
+    Rectangle {
+        objectName: "mark"
+        readonly property real across: Math.round(button.size * 0.17)
+        // On the line from the middle to the upper right, its own width inside the edge.
+        readonly property real out: (button.size / 2 - across) * Math.SQRT1_2
+        width: across; height: across; radius: height / 2
+        x: button.size / 2 + out - across / 2; y: button.size / 2 - out - across / 2
+        color: Look.light
+        visible: button.mark
     }
     TapHandler {
         id: touch

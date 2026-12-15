@@ -113,6 +113,7 @@ Item {
     property alias written: reporting.typed  // what has been typed of the handle or of the report; the page's own
     property string update: ""               // the commit of a pack that is ready, or none
     property string updateSays: ""           // how it stands with the update, as General's row says it
+    property bool fetching: false            // a pack is being fetched or put in place, or she is about to start again with it
     property string clock: "9:41"
     property string day: "Thursday 10 December"
     // How far round the face is turned, in degrees, clockwise: where its top is. A finger on the ring turns
@@ -507,6 +508,7 @@ Item {
             GlassButton {
                 objectName: "settings"; anchors.verticalCenter: parent.verticalCenter
                 backdrop: backdrop; icon: "settings"; size: Look.control
+                mark: face.fetching          // an update is on its way: its row is in there, under General
                 onTapped: face.settingsTapped()
             }
         }

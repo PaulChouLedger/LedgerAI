@@ -284,7 +284,9 @@ UPDATE_SAYS = {"off": "Not set up", "looking": "Looking", "current": "Up to date
                "restarting": "Restarting", "failed": "Did not install"}
 # Of a pack that was put in place here, did not start and was taken out again ("refused" with `put_back`).
 UPDATE_PUT_BACK = "Did not start, put back"
-# While a pack is being put in place a tap on the row does nothing, and the page that is open stays.
+# While a pack is being put in place a tap on the row does nothing, the page that is open stays, and the
+# settings control on the face has a small light on it (`fetching`): with no page open nothing else says
+# that the puck is about to start again.
 UPDATE_BUSY = ("downloading", "installing", "restarting")
 
 
@@ -396,7 +398,7 @@ class Face:
                 "connected": self.connected, "paired": self.paired, "documents": self.documents,
                 "removing": self.removing,
                 "report": self.report, "words": self.words, "handle": self.handle, "begun": self.begun,
-                "update": self.update[:8],
+                "update": self.update[:8], "fetching": self.updating in UPDATE_BUSY,
                 "updateSays": self.update_says or ("Ready to install" if self.update else "")}
 
     @property
