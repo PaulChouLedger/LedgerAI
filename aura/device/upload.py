@@ -4,7 +4,8 @@ device.upload -- the page for sending documents to the puck.
 A browser on the same network opens https://<puck>:8080 and drops files. It
 has to be let in first, by somebody at the device: the screen's files page
 shows a QR code from the start and the six digits once the room has been confirmed there, and a
-browser that was let in stays so while it is used once in 30 days
+browser that was let in stays so for a quarter of an hour after the last
+thing done on the page, and for two hours at the most
 (device/pairing.py says how). Each file is saved to data/input/, where the ingest
 service (aura-ingest) picks it up. Under the drop area the page lists every
 document on the device and what became of it: being read, ready to be asked
@@ -84,8 +85,8 @@ over them then, and this is for a page that is reached all the same.
 **A reset forgets every phone and computer, locked or not** ("reset.done",
 boot/reset.py): it is asked for by somebody who cannot open her, it says
 "files.forget" before it erases, which is not done while she is locked, and
-a browser that was still let in would write the file of who is let in anew
-with its next request, after the reset erased it.
+a browser that was still let in would go on listing and sending documents
+on a device that has just been erased.
 
 **One browser is let out at its own word** (POST /leave): the device forgets
 its token and takes its cookie away, locked or open, and it is let in again
@@ -95,11 +96,24 @@ from which address.
 **A browser counts once among what is let in.** One that shows a good cookie
 is not asked for the code: /pair sends it to the page. One that is let in
 again while it has the cookie of a stay before (the QR code scanned a second
-time, the code typed on a page that was still open) has that stay ended. A
-browser that shows no cookie cannot be told from a new one: another browser
-on the same computer, a private window, or the device asked for by its other
-name (a cookie is kept for the name it came from, the address or
-aura-XXXX.local) is let in beside the first and counted beside it.
+time, the code typed on a page that was still open) has that stay ended.
+**And an address on the network counts once**: a browser that shows no
+cookie (another browser on the same computer, a private window, or the
+device asked for by its other name, since a cookie is kept for the name it
+came from) is the same computer to whoever counts them, so every earlier
+stay of the address it is let in from ends too. A second phone has an
+address of its own and is counted beside the first.
+
+**A stay ends by itself** (device/pairing.py: a quarter of an hour after the
+last thing done, two hours after it began). What is done is the page being
+loaded and everything that changes something (a document sent or removed,
+the name). What the page asks by itself is not: how far the documents are
+(/documents), the name (/user), and whether it is still let in (/stay),
+which it asks every half minute and whenever it is looked at again. When it
+is not, the page goes to the one that asks for the code. A browser whose
+stay is over still shows its cookie, which is worth nothing: it is answered
+401 "not let in any more", without the line that would have the browser put
+up its own password box, and "/" sends it to /pair.
 
     /           the page; a browser that has not been let in is sent to /pair
     /pair       asks for the six digits; needs nothing. A browser that is let in is sent to the page
@@ -107,6 +121,9 @@ aura-XXXX.local) is let in beside the first and counted beside it.
     /login      the browser's own box for the password
     /upload, /remove, /documents, /user     what the page uses
     /leave      ends this browser's stay ("Sign out" on the page)
+    /stay       whether the browser that asks is let in, and for how many
+                seconds more if nothing is done; needs nothing, and is not
+                something done
     /kit/inter.ttf, /kit/michroma.ttf, /kit/orbitron.ttf, /kit/mark.png
                                     the screen's typefaces and AuraVision's mark; need nothing
 
@@ -160,14 +177,15 @@ from core.bus import bus
 from core.config import DATA_DIR
 from device import qr
 from device.local_name import LocalName, own_name
-from device.pairing import TOKEN_LASTS_S, Pairing
+from device.pairing import Pairing
 
 PORT = 8080
 INPUT_DIR = DATA_DIR / "input"
 PASSWORD_FILE = DATA_DIR / "upload_password.txt"
 CERT_FILE = DATA_DIR / "upload_cert.pem"
 KEY_FILE = DATA_DIR / "upload_key.pem"
-SESSIONS_FILE = DATA_DIR / "upload_sessions.json"   # the phones and computers that were let in (device/pairing.py)
+# Where the app of before kept who was let in. Nothing is kept there now, and the file is removed (device/pairing.py).
+SESSIONS_FILE = DATA_DIR / "upload_sessions.json"
 CERT_DAYS = 3650                # how long a new certificate is valid
 
 # The file types the ingest reads (FILE_TYPES in rag/documents.py; a test keeps the two in step).
@@ -181,6 +199,10 @@ MIN_PASSWORD_LENGTH = 8
 FAILED_LOGIN_DELAY_S = 1.0      # slows down guessing
 REQUEST_TIMEOUT_S = 60          # a stalled connection is dropped after this
 COOKIE = "aura"                 # what a browser that was let in keeps its token in
+# How long the browser keeps it. Far longer than a stay lasts (device/pairing.py), and on purpose: a cookie
+# whose stay is over lets nothing in, and tells the device that this is a browser that was let in once,
+# which is told "not let in any more" and never asked for the password.
+COOKIE_KEPT_S = 30 * 24 * 3600
 KEY_PATH = "/p/"                # the address in the QR code is this and the key
 MAX_CODE_BYTES = 256            # the most that is read of a request that gives the code
 PLAIN_HEAD_BYTES = 8192         # the most that is read of a request that came without TLS
@@ -200,6 +222,8 @@ TEMP_PREFIX = ".upload-"        # unfinished uploads, in data/ next to input/
 # How often the page asks what became of the documents while one of them is
 # still being read, in milliseconds. The ingest looks every two seconds.
 LISTING_EVERY_MS = 2000
+# How often the page asks whether it is still let in, in milliseconds.
+STAY_ASKED_EVERY_MS = 30000
 
 # --- How the pages look ------------------------------------------------------
 #
@@ -528,6 +552,25 @@ const list = document.getElementById('documents');
 const TYPES = '__TYPES_ACCEPTED__'.split(',');
 const MAX_BYTES = __MAX_BYTES__;
 const UNSENT = 'aura.unsent';       // where this browser keeps the names of what a lot has not sent yet
+
+// This browser's stay ends by itself: a quarter of an hour after the last thing done here, and two
+// hours after it was let in at the latest. The puck is asked whether it still holds, every half
+// minute and whenever the page is looked at again, and when it does not the page goes to the one
+// that asks for the code. Asking is not doing something: a page left open keeps no stay alive.
+let over = false;
+async function stillLetIn() {
+  if (over) return;
+  let stay;
+  try {
+    stay = await (await fetch(location.origin + '/stay', { cache: 'no-store' })).json();
+  } catch(e) {
+    return;                         // the puck is not reached: that ends nothing
+  }
+  if (stay.let_in === false && !over) { over = true; location.replace('/pair'); }
+}
+setInterval(stillLetIn, __STAY_ASKED_EVERY_MS__);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) stillLetIn(); });
+window.addEventListener('pageshow', stillLetIn);
 
 drop.addEventListener('click', () => file.click());      // the control in it, and all of it
 drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
@@ -1391,7 +1434,8 @@ def page_html() -> str:
             .replace("__TYPES_ACCEPTED__", ",".join(types))
             .replace("__MAX_BYTES__", str(MAX_UPLOAD_BYTES))
             .replace("__MAX_USER_NAME_CHARS__", str(MAX_USER_NAME_CHARS))
-            .replace("__LISTING_EVERY_MS__", str(LISTING_EVERY_MS)))
+            .replace("__LISTING_EVERY_MS__", str(LISTING_EVERY_MS))
+            .replace("__STAY_ASKED_EVERY_MS__", str(STAY_ASKED_EVERY_MS)))
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -1466,8 +1510,11 @@ class _Handler(BaseHTTPRequestHandler):
         if path in KIT_FILES:
             self._kit_file(*KIT_FILES[path])
             return
+        if path == "/stay":
+            self._stay()
+            return
         if path == "/pair":
-            if self._let_in_before():
+            if self._let_in_before(used=False):
                 self._send_to("/")              # it is let in: it is not asked for a code it has no need of
                 return
             self._page(200, pair_html("locked" if self.server.pairing.locked else ""))
@@ -1480,10 +1527,11 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 self._page(403, pair_html("locked" if self.server.pairing.locked else "key"))
             return
-        if path == "/" and "Authorization" not in self.headers and not self._let_in_before():
-            self._send_to("/pair")              # a browser that has not been let in: not the password box
+        if path == "/" and "Authorization" not in self.headers and not self._let_in_before(used=False):
+            self._send_to("/pair")              # a browser that has not been let in, or no longer: not the password box
             return
-        if not self._authorized():
+        # The page being loaded is something done with a stay. What the page asks by itself is not.
+        if not self._authorized(used=path == "/", box=path == "/login"):
             return
         if path == "/login":
             self._send_to("/")
@@ -1497,7 +1545,7 @@ class _Handler(BaseHTTPRequestHandler):
         if path != "/":
             self._json(404, {"error": "not found"})
             return
-        # A browser that was let in is given its cookie anew with the page, so it keeps it 30 days from now.
+        # A browser that was let in is given its cookie anew with the page. That lengthens no stay (COOKIE_KEPT_S).
         self._page(200, page_html(), self._cookie(cookie_given(self.headers.get("Cookie", ""))) if self.by_cookie else None)
 
     def do_POST(self):
@@ -1505,8 +1553,10 @@ class _Handler(BaseHTTPRequestHandler):
         if url.path == "/pair":
             self._take_code()
             return
-        if not self._authorized() or not self._from_this_page():
+        if not self._authorized(used=False) or not self._from_this_page():
             return
+        # Something is done with the stay, now that it is known to come from the page itself.
+        self._let_in_before(used=True)
         if url.path == "/user":
             self._set_user()
             return
@@ -1611,12 +1661,28 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _let_in(self, token: str) -> None:
         """Give the browser its token. One that shows the cookie of a stay it
-        had before is the same browser let in again: that stay is ended, so
-        it counts once among what is let in."""
+        had before is the same browser let in again, and one at an address
+        that has a stay is the same phone or computer: those stays are
+        ended, so it counts once among what is let in."""
         before = cookie_given(self.headers.get("Cookie", ""))
-        if before != token and self.server.pairing.forget(before):
+        if self.server.pairing.counts_once(token, before if before != token else "", self._peer()):
             print(f"[upload] {self.client_address[0]} had been let in before, and counts once")
         self._page(200, _LET_IN_HTML, self._cookie(token))
+
+    def _peer(self) -> str:
+        """The address on the network that asks: what a phone or computer is told from another by."""
+        return self.client_address[0]
+
+    def _stay(self) -> None:
+        """Whether the browser that asks is let in, and for how many seconds
+        more if nothing is done. The page asks by itself, so this is nothing
+        done with the stay; and it never answers with the password box."""
+        token = cookie_given(self.headers.get("Cookie", ""))
+        let_in = self.server.pairing.knows(token, used=False)
+        answer = {"let_in": True, "ends_in": int(self.server.pairing.ends_in(token))} if let_in else {"let_in": False}
+        if not let_in and self._by_password():
+            answer = {"let_in": True}           # a browser that came with the password has no stay to end
+        self._json(200, answer, {"Cache-Control": "no-store"})
 
     def _leave(self) -> None:
         """This browser's stay ends at its own word: its token is forgotten
@@ -1634,12 +1700,14 @@ class _Handler(BaseHTTPRequestHandler):
         """The headers that have a browser keep `token`: sent over TLS only,
         out of a script's reach, and only with what this device's own pages
         ask for."""
-        return {"Set-Cookie": f"{COOKIE}={token}; Max-Age={TOKEN_LASTS_S}; Path=/; Secure; HttpOnly; SameSite=Strict",
+        return {"Set-Cookie": f"{COOKIE}={token}; Max-Age={COOKIE_KEPT_S}; Path=/; Secure; HttpOnly; SameSite=Strict",
                 "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
-    def _let_in_before(self) -> bool:
-        """True if the request carries the cookie of a phone or computer that was let in."""
-        return self.server.pairing.knows(cookie_given(self.headers.get("Cookie", "")))
+    def _let_in_before(self, used: bool) -> bool:
+        """True if the request carries the cookie of a phone or computer that
+        is let in. With `used` the request is something done with its stay,
+        which then lasts a quarter of an hour from now."""
+        return self.server.pairing.knows(cookie_given(self.headers.get("Cookie", "")), used=used)
 
     def _from_this_page(self) -> bool:
         """True if a request that changes something came from this device's
@@ -1655,24 +1723,37 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(403, {"error": "not sent from this page"})
         return ours
 
-    def _authorized(self) -> bool:
+    def _authorized(self, used: bool = True, box: bool = False) -> bool:
         """True if the request carries the cookie of a phone or computer that
-        was let in, or the password; otherwise answers 401."""
-        self.by_cookie = self._let_in_before()
+        is let in, or the password; otherwise answers 401. With `used` the
+        request is something done with the stay. A browser whose stay is
+        over shows a cookie that is worth nothing: it is told so, and not
+        asked for the password unless it asked for the box itself (`box`)."""
+        self.by_cookie = self._let_in_before(used)
         if self.by_cookie:
             return True
-        scheme, _, encoded = self.headers.get("Authorization", "").partition(" ")
-        if scheme.lower() == "basic":
-            try:
-                _user, _, given = base64.b64decode(encoded, validate=True).decode("utf-8").partition(":")
-            except ValueError:      # not base64, or not text
-                given = ""
-            if hmac.compare_digest(given.encode(), self.server.password.encode()):
-                return True
-            print(f"[upload] wrong password from {self.client_address[0]}")
-            time.sleep(FAILED_LOGIN_DELAY_S)
+        if self._by_password():
+            return True
+        if cookie_given(self.headers.get("Cookie", "")) and "Authorization" not in self.headers and not box:
+            self._json(401, {"error": "not let in any more"}, {"Cache-Control": "no-store"})
+            return False
         self._json(401, {"error": "password required"},
                    {"WWW-Authenticate": 'Basic realm="Aura", charset="UTF-8"'})
+        return False
+
+    def _by_password(self) -> bool:
+        """True if the request carries the password. A wrong one is in the log and answered slowly."""
+        scheme, _, encoded = self.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() != "basic":
+            return False
+        try:
+            _user, _, given = base64.b64decode(encoded, validate=True).decode("utf-8").partition(":")
+        except ValueError:      # not base64, or not text
+            given = ""
+        if hmac.compare_digest(given.encode(), self.server.password.encode()):
+            return True
+        print(f"[upload] wrong password from {self.client_address[0]}")
+        time.sleep(FAILED_LOGIN_DELAY_S)
         return False
 
     def _page(self, code: int, text: str, extra_headers: dict[str, str] | None = None) -> None:

@@ -17,6 +17,7 @@ there is one.
 
 import ast
 import base64
+import contextlib
 import http.client
 import json
 import os
@@ -44,6 +45,8 @@ def upload(monkeypatch):
     from device import upload as module
 
     monkeypatch.setattr(module, "FAILED_LOGIN_DELAY_S", 0.0)
+    # How the server tells which phone or computer asks, before any test has one stand for another.
+    monkeypatch.setattr(module, "peer_as_it_is", module._Handler._peer, raising=False)
     return module
 
 
@@ -78,12 +81,16 @@ def another_devices_certificate(tmp_path_factory):
 
 
 @pytest.fixture
-def server(upload, data, certificate):
+def server(upload, data, certificate, monkeypatch):
     tls = upload.tls_settings(certificate, certificate.with_name("upload_key.pem"))
     from rag.index import listing
     running = upload.UploadServer(("127.0.0.1", 0), PASSWORD, data / "input", data, tls, lambda: listing(data),
                                   types.SimpleNamespace(active_user_name=None))
     running.certificate = certificate
+    # Every request of a test comes from this machine. Which phone or computer one stands for, a test
+    # says (`from_address`); the server takes it from the connection, which two tests of their own hold.
+    running.stands_for = None
+    monkeypatch.setattr(upload._Handler, "_peer", lambda self: self.server.stands_for or self.client_address[0])
     thread = threading.Thread(target=running.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     yield running
@@ -146,6 +153,16 @@ def request(server, method, path, body=None, password=PASSWORD, headers=None):
         return response.status, dict(response.getheaders()), response.read()
     finally:
         connection.close()
+
+
+@contextlib.contextmanager
+def from_address(server, address: str):
+    """What is asked meanwhile is asked by the phone or computer at that address on the network."""
+    server.stands_for = address
+    try:
+        yield
+    finally:
+        server.stands_for = None
 
 
 def files_under(folder: Path) -> list[str]:
@@ -1486,8 +1503,7 @@ def test_locked_nothing_is_removed_and_nobody_forgotten_at_the_screen_and_opened
 def test_a_reset_forgets_every_phone_and_computer_though_she_is_locked(screen, data, capsys):
     """A reset is for whoever cannot open her (aura/boot/reset.py). It says "files.forget", which is
     not done while she is locked, erases data/ and says "reset.done". A phone that was still let in
-    then would write the file of who is let in again with its next request, and be let in to the
-    new device after the app's start."""
+    then would go on listing and sending documents on a device that was just erased."""
     for state in (LOCKED, OPENED):
         screen.bus.emit("lock.state", **OPENED)
         screen.pairing.open()
@@ -1495,11 +1511,10 @@ def test_a_reset_forgets_every_phone_and_computer_though_she_is_locked(screen, d
         screen.bus.emit("lock.state", **state)
         screen.bus.emit("files.forget")
         assert screen.pairing.knows(token) == state["locked"]
-        (data / "upload_sessions.json").unlink()            # the reset erases it
         capsys.readouterr()
         screen.bus.emit("reset.done")
         assert not screen.pairing.knows(token)
-        assert not (data / "upload_sessions.json").exists(), "nothing is written for the reset to erase again"
+        assert files_under(data) == [], "nothing is written for the reset to erase again"
         there_were = 1 if state["locked"] else 0
         assert f"[upload] A reset: every phone and computer is forgotten ({there_were})\n" in capsys.readouterr().out
 
@@ -1588,7 +1603,8 @@ def test_the_app_tells_the_page_when_she_is_locked(upload):
 def cookie_of(headers) -> str:
     """The token in an answer's Set-Cookie, with what the browser is told about it checked."""
     name_and_token, *rules = headers["Set-Cookie"].split("; ")
-    assert rules == ["Max-Age=2592000", "Path=/", "Secure", "HttpOnly", "SameSite=Strict"], "30 days, and this page's alone"
+    assert rules == ["Max-Age=2592000", "Path=/", "Secure", "HttpOnly", "SameSite=Strict"], \
+        "this page's alone; kept longer than any stay lasts, so that a browser whose stay is over is known for one"
     assert name_and_token.startswith("aura=")
     return name_and_token.removeprefix("aura=")
 
@@ -1603,9 +1619,12 @@ def with_cookie(server, method, path, token, body=None, origin="here", headers=N
     return request(server, method, path, body=body, password=None, headers=headers)
 
 
-def let_in_by_key(server) -> str:
+def let_in_by_key(server, address: str = "") -> str:
+    """A phone is let in by the QR code. Each is another phone, at an address of its own, unless one is given."""
+    server.phones = getattr(server, "phones", 0) + 1
     server.pairing.open()
-    status, headers, _body = request(server, "GET", "/p/" + server.pairing.shown()["key"], password=None)
+    with from_address(server, address or f"192.168.1.{100 + server.phones}"):
+        status, headers, _body = request(server, "GET", "/p/" + server.pairing.shown()["key"], password=None)
     assert status == 200
     return cookie_of(headers)
 
@@ -1626,7 +1645,7 @@ def test_the_address_in_the_qr_code_lets_the_first_browser_in_and_the_next_not(s
 
     status, headers, body = with_cookie(server, "GET", "/", token, origin=None)
     assert status == 200 and b"Choose files" in body
-    assert cookie_of(headers) == token, "given anew with the page, so the browser keeps it 30 days from now"
+    assert cookie_of(headers) == token, "given anew with the page"
     assert with_cookie(server, "GET", "/documents", token, origin=None)[0] == 200
     assert with_cookie(server, "POST", "/upload?name=notes.txt", token, body=b"hello")[0] == 200
     assert (data / "input" / "notes.txt").read_bytes() == b"hello"
@@ -1753,7 +1772,6 @@ def test_one_browser_is_let_out_at_its_own_word_and_the_others_stay(server, data
     assert headers["Set-Cookie"] == "aura=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Strict", "the cookie is taken away"
     assert headers["Cache-Control"] == "no-store"
     assert server.pairing.shown()["paired"] == 1, "which is what the screen's files page is told"
-    assert len(json.loads((data / "upload_sessions.json").read_text())["tokens"]) == 1
 
     # It is let in again only at the screen: what it had opens nothing, though it be sent all the same.
     status, headers, _body = with_cookie(server, "GET", "/", mine, origin=None)
@@ -1829,7 +1847,6 @@ def test_a_browser_let_in_again_while_it_has_its_cookie_counts_once(server, data
     second = cookie_of(headers)
     assert status == 200 and second != first
     assert server.pairing.shown()["paired"] == 2, "it and the other, where there would have been three"
-    assert len(json.loads((data / "upload_sessions.json").read_text())["tokens"]) == 2
     assert with_cookie(server, "GET", "/", second, origin=None)[0] == 200
     assert with_cookie(server, "GET", "/", other, origin=None)[0] == 200
     assert with_cookie(server, "GET", "/", first, origin=None)[0] == 303, "the stay before is ended"
@@ -1856,9 +1873,282 @@ def test_a_cookie_nobody_gave_out_ends_no_stay_when_a_browser_is_let_in(server, 
     assert capfd.readouterr().out == "[upload] 127.0.0.1 was let in by the code on the screen\n"
 
 
+# --- a stay ends by itself ----------------------------------------------------------
+#
+# The user, 15 December: "computer document dashboard stayed up overnight, I can still access it, see
+# documents etc. this needs to be secure. whether computer or phone, file upload dashboard needs to timeout
+# and exit back to screen requesting code". A browser was let in for thirty days from its last use.
+
+MINUTE, HOUR = 60, 3600
+
+
+class Timer:
+    def __init__(self):
+        self.now = 5000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def timer(server):
+    """The server's pairing counts with a clock the test puts on."""
+    from device.pairing import Pairing
+    told = Timer()
+    server.pairing = Pairing(timer=told)
+    return told
+
+
+def let_in_by_code(server, cookie: str = "") -> str:
+    """A computer is let in by the six digits, from this machine's own address."""
+    server.pairing.open()
+    status, headers, _body = request(server, "POST", "/pair", body=f"code={server.pairing.shown()['code']}&room=1".encode(),
+                                     password=None, headers={"Cookie": cookie} if cookie else None)
+    assert status == 200
+    return cookie_of(headers)
+
+
+@pytest.mark.parametrize("let_in", [let_in_by_key, let_in_by_code], ids=["a phone, by the QR code", "a computer, by the code"])
+def test_a_quarter_of_an_hour_after_the_last_thing_done_the_browser_is_asked_for_the_code_again(server, timer, data, capfd, let_in):
+    token = let_in(server)
+    server.pairing.close()
+    assert with_cookie(server, "GET", "/", token, origin=None)[0] == 200
+    timer.now += 15 * MINUTE - 1
+    assert with_cookie(server, "GET", "/documents", token, origin=None)[0] == 200, "a second short of it"
+    timer.now += 1
+    capfd.readouterr()
+
+    status, headers, body = with_cookie(server, "GET", "/", token, origin=None)
+    assert (status, headers["Location"], body) == (303, "/pair", b""), "the page that asks for the code"
+    status, _headers, body = with_cookie(server, "GET", "/pair", token, origin=None)
+    assert status == 200 and b'name="code"' in body and b"Choose files" not in body
+    for method, path in (("GET", "/documents"), ("GET", "/user"), ("POST", "/upload?name=notes.txt"), ("POST", "/user"),
+                         ("POST", "/remove?name=notes.txt"), ("POST", "/leave")):
+        status, headers, body = with_cookie(server, method, path, token, body=b"{}" if method == "POST" else None)
+        assert (status, json.loads(body)) == (401, {"error": "not let in any more"}), path
+        assert "WWW-Authenticate" not in headers, "or the browser would put up its own box for the password"
+    assert files_under(data / "input") == []
+    assert server.pairing.shown()["paired"] == 0, "and the screen's files page counts it no longer"
+    log = capfd.readouterr().out
+    assert log.endswith(" has to be let in anew: nothing was done from it for 15 minutes\n") and log.count("\n") == 1
+    assert token not in log
+
+
+def test_what_the_page_asks_by_itself_keeps_no_stay_alive(server, timer):
+    """How far the documents are, the name, and whether it is still let in: a page left open asks these with
+    nobody at it. Neither do the two addresses that only send a browser on to the page."""
+    token = let_in_by_code(server)
+    for minutes in (5, 5, 4):
+        timer.now += minutes * MINUTE
+        for path in ("/documents", "/user", "/stay", "/kit/mark.png"):
+            assert with_cookie(server, "GET", path, token, origin=None)[0] == 200, path
+        for path in ("/pair", "/login"):
+            status, headers, _body = with_cookie(server, "GET", path, token, origin=None)
+            assert (status, headers["Location"]) == (303, "/"), path
+    timer.now += MINUTE
+    assert with_cookie(server, "GET", "/documents", token, origin=None)[0] == 401
+    assert with_cookie(server, "GET", "/", token, origin=None)[0] == 303
+
+
+@pytest.mark.parametrize("method,path,body", [("GET", "/", None), ("POST", "/upload?name=notes.txt", b"hello"),
+                                              ("POST", "/user", b'{"name": "Elena Marsh"}'), ("POST", "/remove?name=notes.txt", None)])
+def test_each_thing_done_on_the_page_begins_the_quarter_of_an_hour_again(server, timer, data, method, path, body):
+    (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    token = let_in_by_code(server)
+    timer.now += 14 * MINUTE
+    assert with_cookie(server, method, path, token, body=body, origin="here" if method == "POST" else None)[0] == 200
+    timer.now += 14 * MINUTE
+    assert with_cookie(server, "GET", "/documents", token, origin=None)[0] == 200, "28 minutes after it was let in"
+    timer.now += MINUTE
+    assert with_cookie(server, "GET", "/documents", token, origin=None)[0] == 401
+
+
+def test_what_another_sites_page_sends_is_nothing_done_with_a_stay(server, timer, data):
+    """Refused, as it was; and it does not lengthen the stay of the browser it was sent from."""
+    token = let_in_by_code(server)
+    timer.now += 14 * MINUTE
+    assert with_cookie(server, "POST", "/upload?name=notes.txt", token, body=b"hello", origin="https://evil.example")[0] == 403
+    timer.now += MINUTE
+    assert with_cookie(server, "GET", "/documents", token, origin=None)[0] == 401
+    assert files_under(data / "input") == []
+
+
+def test_two_hours_after_it_was_let_in_a_browser_is_asked_for_the_code_whatever_it_did(server, timer):
+    token = let_in_by_code(server)
+    for _ in range(11):
+        timer.now += 10 * MINUTE
+        assert with_cookie(server, "GET", "/", token, origin=None)[0] == 200
+    timer.now += 10 * MINUTE - 1
+    assert with_cookie(server, "POST", "/upload?name=notes.txt", token, body=b"hello")[0] == 200
+    timer.now += 1
+    assert with_cookie(server, "POST", "/upload?name=other.txt", token, body=b"hello")[0] == 401
+    status, headers, _body = with_cookie(server, "GET", "/", token, origin=None)
+    assert (status, headers["Location"]) == (303, "/pair")
+
+
+def test_a_browser_whose_stay_is_over_is_let_in_again_at_the_screen_and_only_there(server, timer):
+    token = let_in_by_code(server)
+    timer.now += 15 * MINUTE
+    assert with_cookie(server, "GET", "/", token, origin=None)[0] == 303
+    again = let_in_by_code(server, cookie=f"aura={token}")
+    assert again != token and with_cookie(server, "GET", "/", again, origin=None)[0] == 200
+    assert with_cookie(server, "GET", "/", token, origin=None)[0] == 303, "what it had opens nothing, ever"
+    assert server.pairing.shown()["paired"] == 1
+
+
+def test_the_browsers_own_box_for_the_password_comes_only_where_it_is_asked_for(server, timer):
+    """A cookie whose stay is over tells the device that this is a browser: the box is at /login, as it was."""
+    token = let_in_by_code(server)
+    timer.now += 15 * MINUTE
+    status, headers, body = with_cookie(server, "GET", "/login", token, origin=None)
+    assert (status, json.loads(body)) == (401, {"error": "password required"})
+    assert headers["WWW-Authenticate"] == 'Basic realm="Aura", charset="UTF-8"'
+    # What shows no cookie is asked for the password, as it was: a script that forgot it.
+    status, headers, _body = request(server, "GET", "/documents", password=None)
+    assert status == 401 and "WWW-Authenticate" in headers
+    # And the password is taken with a cookie that is worth nothing beside it.
+    assert request(server, "GET", "/documents", headers={"Cookie": f"aura={token}"})[0] == 200
+    status, headers, body = request(server, "GET", "/documents", password="wrong-horse-battery", headers={"Cookie": f"aura={token}"})
+    assert (status, json.loads(body)) == (401, {"error": "password required"}) and "WWW-Authenticate" in headers
+
+
+def stay(server, **how):
+    status, headers, body = request(server, "GET", "/stay", **how)
+    assert status == 200 and headers["Cache-Control"] == "no-store"
+    assert "WWW-Authenticate" not in headers and "Set-Cookie" not in headers
+    return json.loads(body)
+
+
+def test_a_page_is_told_whether_it_is_still_let_in_and_for_how_long(server, timer, upload, monkeypatch, capfd):
+    """`GET /stay`, which the page asks every half minute. It needs nothing, and is nothing done."""
+    assert stay(server, password=None) == {"let_in": False}
+    assert stay(server, password=None, headers={"Cookie": "aura=" + "A" * 43}) == {"let_in": False}
+    token = let_in_by_code(server)
+    mine = {"password": None, "headers": {"Cookie": f"theme=dark; aura={token}"}}
+    assert stay(server, **mine) == {"let_in": True, "ends_in": 900}
+    timer.now += 5 * MINUTE
+    assert stay(server, **mine) == {"let_in": True, "ends_in": 600}
+    assert stay(server, **mine) == {"let_in": True, "ends_in": 600}, "asking did not begin it again"
+    assert with_cookie(server, "GET", "/", token, origin=None)[0] == 200
+    assert stay(server, **mine) == {"let_in": True, "ends_in": 900}
+    for _ in range(10):
+        timer.now += 10 * MINUTE
+        assert with_cookie(server, "GET", "/", token, origin=None)[0] == 200
+    timer.now += 5 * MINUTE
+    assert with_cookie(server, "GET", "/", token, origin=None)[0] == 200, "an hour and fifty minutes after it was let in"
+    assert stay(server, **mine) == {"let_in": True, "ends_in": 600}, "the two hours, which nothing done puts off"
+    timer.now += 10 * MINUTE
+    assert stay(server, **mine) == {"let_in": False}
+    # A browser that came with the password has no stay, and none that ends.
+    assert stay(server) == {"let_in": True}
+    slept = []
+    monkeypatch.setattr(upload, "FAILED_LOGIN_DELAY_S", 0.25)
+    monkeypatch.setattr(upload.time, "sleep", slept.append)
+    capfd.readouterr()
+    assert stay(server, password="wrong-horse-battery") == {"let_in": False}
+    assert slept == [0.25], "a password is not guessed faster here than anywhere else"
+    assert capfd.readouterr().out == "[upload] wrong password from 127.0.0.1\n"
+
+
+def test_the_page_asks_whether_it_is_still_let_in_and_goes_to_the_code_when_it_is_not(upload):
+    """The script, by its words; tests/aura/test_upload_page_in_a_browser.py runs it."""
+    page = upload.page_html()
+    assert upload.STAY_ASKED_EVERY_MS == 30000
+    assert "__STAY" not in page and "setInterval(stillLetIn, 30000);" in page
+    asks = page[page.index("async function stillLetIn()"):page.index("setInterval(stillLetIn")]
+    assert "fetch(location.origin + '/stay', { cache: 'no-store' })" in asks
+    assert "if (stay.let_in === false && !over) { over = true; location.replace('/pair'); }" in asks
+    assert "catch(e) {\n    return;" in asks, "a puck that is not reached ends nothing"
+    assert "document.addEventListener('visibilitychange', () => { if (!document.hidden) stillLetIn(); });" in page
+    assert "window.addEventListener('pageshow', stillLetIn);" in page
+    assert "/stay" not in upload.pair_html(), "the page that asks for the code has no stay to ask after"
+
+
+# --- an address on the network counts once --------------------------------------------
+
+def test_one_computer_let_in_twice_without_its_cookie_counts_once(server, capfd):
+    """The user at the Orin NX, 15 December: the files page said "2 phones and computers can send documents",
+    and only his Mac ever had. It was let in at 15:58 on the 14th and again at 16:24, at the same address:
+    between the two he gave the device a name, and a browser asked for the device by another name shows no
+    cookie. So does another browser on the same computer, and a private window."""
+    first = let_in_by_code(server)
+    capfd.readouterr()
+    second = let_in_by_code(server)
+    assert second != first
+    assert server.pairing.shown()["paired"] == 1
+    assert with_cookie(server, "GET", "/", second, origin=None)[0] == 200
+    assert with_cookie(server, "GET", "/", first, origin=None)[0] == 303, "the stay before is the one that ended"
+    log = capfd.readouterr()
+    assert log.out == ("[upload] 127.0.0.1 was let in by the code on the screen\n"
+                       "[upload] 127.0.0.1 had been let in before, and counts once\n")
+    assert first not in log.out + log.err and second not in log.out + log.err
+
+
+def test_a_second_phone_is_counted_beside_the_computer_and_each_again_takes_its_own_place(server):
+    computer = let_in_by_code(server)
+    phone = let_in_by_key(server, "192.168.1.31")
+    assert server.pairing.shown()["paired"] == 2
+    phone_again = let_in_by_key(server, "192.168.1.31")
+    assert server.pairing.shown()["paired"] == 2
+    assert with_cookie(server, "GET", "/", computer, origin=None)[0] == 200
+    assert with_cookie(server, "GET", "/", phone, origin=None)[0] == 303
+    assert with_cookie(server, "GET", "/", phone_again, origin=None)[0] == 200
+    another = let_in_by_key(server, "192.168.1.44")
+    assert server.pairing.shown()["paired"] == 3 and with_cookie(server, "GET", "/", another, origin=None)[0] == 200
+
+
+def test_which_phone_or_computer_asks_is_the_connections_address_and_nothing_a_request_says(server, upload, monkeypatch):
+    """A request can say anything of where it comes from. What it says makes nobody a second computer,
+    and ends nobody's stay."""
+    monkeypatch.setattr(upload._Handler, "_peer", upload.peer_as_it_is)
+    source = ast.parse((REPO / "aura" / "device" / "upload.py").read_text())
+    peer = next(node for node in ast.walk(source) if isinstance(node, ast.FunctionDef) and node.name == "_peer")
+    assert ast.unparse(peer.body[-1]) == "return self.client_address[0]"
+    server.pairing.open()
+    says = {"X-Forwarded-For": "192.168.1.31", "Forwarded": "for=192.168.1.31", "X-Real-IP": "192.168.1.31",
+            "Client-IP": "192.168.1.31", "Via": "1.1 192.168.1.31"}
+    first = cookie_of(request(server, "POST", "/pair", body=f"code={server.pairing.shown()['code']}&room=1".encode(),
+                              password=None)[1])
+    server.pairing.open()
+    second = cookie_of(request(server, "POST", "/pair", body=f"code={server.pairing.shown()['code']}&room=1".encode(),
+                               password=None, headers=says)[1])
+    assert server.pairing.shown()["paired"] == 1, "both came from this machine"
+    assert with_cookie(server, "GET", "/", first, origin=None)[0] == 303 and with_cookie(server, "GET", "/", second, origin=None)[0] == 200
+
+
+def test_two_addresses_are_two_phones_or_computers(server, upload, monkeypatch):
+    """With connections that do come from two addresses, which a Linux machine has (127.0.0.1 and 127.0.0.2)."""
+    monkeypatch.setattr(upload._Handler, "_peer", upload.peer_as_it_is)
+    rules = ssl.create_default_context(cafile=server.certificate)
+    rules.check_hostname = False
+
+    def let_in_from(address: str) -> str:
+        server.pairing.open()
+        connection = http.client.HTTPSConnection("127.0.0.1", server.server_address[1], timeout=10, context=rules,
+                                                 source_address=(address, 0))
+        try:
+            connection.request("GET", "/p/" + server.pairing.shown()["key"])
+            response = connection.getresponse()
+            response.read()
+            assert response.status == 200
+            return cookie_of(dict(response.getheaders()))
+        finally:
+            connection.close()
+
+    try:
+        other = let_in_from("127.0.0.2")
+    except OSError:
+        pytest.skip("this machine has no second address of its own (a Mac has 127.0.0.1 alone)")
+    mine = let_in_from("127.0.0.1")
+    assert server.pairing.shown()["paired"] == 2
+    again = let_in_from("127.0.0.2")
+    assert server.pairing.shown()["paired"] == 2
+    assert [with_cookie(server, "GET", "/", token, origin=None)[0] for token in (other, mine, again)] == [303, 200, 200]
+
+
 def test_when_the_files_page_has_closed_what_was_let_in_keeps_the_page_and_nothing_else_gets_in(server, data):
-    """Closing the files page ends the key and the code, not what they let in: that holds while it is used
-    once in 30 days, or until it is forgotten at the screen."""
+    """Closing the files page ends the key and the code, not what they let in: that holds until its stay
+    is over, or until it is forgotten at the screen."""
     server.pairing.open()
     key, code = server.pairing.shown()["key"], server.pairing.shown()["code"]
     status, headers, _body = request(server, "POST", "/pair", body=f"code={code}&room=1".encode(), password=None)
@@ -1927,19 +2217,25 @@ def test_a_key_asked_for_without_tls_is_dead(server):
     assert server.pairing.shown()["code"], "the code was not said, and is still good"
 
 
-def test_what_was_let_in_is_kept_in_a_file_of_the_accounts_own_without_its_token(server, data):
+def test_what_was_let_in_is_kept_in_no_file(server, data):
+    """In the app's memory alone (device/pairing.py): no stay is there after a start of the app."""
     token = let_in_by_key(server)
-    kept = data / "upload_sessions.json"
-    assert files_under(data) == ["upload_sessions.json"]
-    assert stat.S_IMODE(kept.stat().st_mode) == 0o600
-    assert token not in kept.read_text()
+    assert with_cookie(server, "POST", "/upload?name=notes.txt", token, body=b"hello")[0] == 200
+    assert files_under(data) == ["input/notes.txt"]
+
+
+def test_the_file_of_before_is_removed_when_the_app_starts(upload):
+    source = (REPO / "aura" / "device" / "upload.py").read_text()
+    assert "    pairing = Pairing(SESSIONS_FILE)\n" in source, "which removes it (tests/aura/test_pairing.py)"
+    assert upload.SESSIONS_FILE.name == "upload_sessions.json", "the name the app of before wrote, and the reset erases"
 
 
 def test_the_log_says_what_was_let_in_and_never_what_with(server, capfd):
     server.pairing.open()
     shown = server.pairing.shown()
     port = server.server_address[1]
-    by_key = cookie_of(request(server, "GET", "/p/" + shown["key"], password=None)[1])
+    with from_address(server, "192.168.1.31"):          # a phone, and after it a computer
+        by_key = cookie_of(request(server, "GET", "/p/" + shown["key"], password=None)[1])
     request(server, "POST", "/pair", body=b"code=000000" if shown["code"] != "000000" else b"code=111111", password=None)
     by_code = cookie_of(request(server, "POST", "/pair", body=b"code=" + shown["code"].encode() + b"&room=1", password=None)[1])
     with_cookie(server, "GET", "/", by_key, origin=None)
@@ -2057,10 +2353,9 @@ def test_what_is_not_a_document_is_not_removed_at_the_screen(screen, data, monke
     monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
     (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
     (data / "input" / ".hidden.txt").write_text("not a document")
-    screen.pairing.open()       # which writes the file of what was let in
+    screen.pairing.open()
     screen.pairing.take_key(screen.pairing.shown()["key"])
     before = files_under(data)
-    assert "upload_sessions.json" in before
     screen.bus.emit("files.remove", name=name)
     assert answered(screen)["documents"] == [{"name": "notes.txt"}], "the screen is told what there is"
     assert files_under(data) == before

@@ -1,19 +1,18 @@
 """A phone or computer is let in to the upload page by somebody at the device, and by nothing else.
 
 These tests run aura/device/pairing.py with a clock of their own, so five
-minutes and thirty days take no time. What the upload page does with it over
+minutes, a quarter of an hour and two hours take no time. What the upload page does with it over
 HTTPS is in test_upload_page.py.
 """
 
+import ast
 import hashlib
-import json
-import stat
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-DAY = 24 * 3600
+MINUTE, HOUR, DAY = 60, 3600, 24 * 3600
 
 
 class Clock:
@@ -38,7 +37,7 @@ def clock():
 
 @pytest.fixture
 def pairing(module, tmp_path, clock):
-    return module.Pairing(tmp_path / "upload_sessions.json", clock=clock, timer=clock)
+    return module.Pairing(tmp_path / "upload_sessions.json", timer=clock)
 
 
 # --- the key and the code ----------------------------------------------------------
@@ -236,65 +235,200 @@ def test_only_a_token_that_was_given_out_is_known(pairing):
     assert len(token) == 43, "32 random bytes"
     assert pairing.knows(token)
     for other in ("", token[:-1], token + "A", token.swapcase(), "é", hashlib.sha256(token.encode()).hexdigest()):
-        assert not pairing.knows(other)
+        assert not pairing.knows(other) and pairing.ends_in(other) == 0
 
 
-def test_a_token_is_good_while_it_is_used_once_in_thirty_days(pairing, clock):
+# --- a stay ends by itself -----------------------------------------------------------
+#
+# The user, 15 December, of a page that was let in the day before and still listed his documents in the
+# morning: "file upload dashboard needs to timeout and exit back to screen requesting code".
+
+def test_how_long_a_stay_lasts(module):
+    """A quarter of an hour without anything done, and two hours at the most: nothing lasts a night."""
+    assert module.STAY_UNUSED_S == 15 * MINUTE and module.STAY_AT_MOST_S == 2 * HOUR
+    assert not hasattr(module, "TOKEN_LASTS_S"), "the thirty days are gone"
+
+
+def test_a_stay_ends_a_quarter_of_an_hour_after_the_last_thing_done_with_it(pairing, clock, capsys):
     token = let_in(pairing)
     for _ in range(5):
-        clock.now += 29 * DAY
-        assert pairing.knows(token)
-    clock.now += 30 * DAY + 1
+        clock.now += 15 * MINUTE - 1
+        assert pairing.knows(token), "used again in time, it goes on"
+    clock.now += 15 * MINUTE
     assert not pairing.knows(token)
-    clock.now -= 60 * DAY
-    assert not pairing.knows(token), "once it is too old it is gone, whatever the clock says later"
     assert pairing.shown()["paired"] == 0
+    assert capsys.readouterr().out == "[upload] A phone or computer has to be let in anew: nothing was done from it for 15 minutes\n"
+    clock.now -= DAY
+    assert not pairing.knows(token), "once it is over it is gone, whatever the clock says later"
 
 
-def test_the_file_is_the_accounts_alone_and_no_token_can_be_made_from_it(pairing, tmp_path):
+def test_what_a_page_asks_by_itself_keeps_no_stay_alive(pairing, clock):
+    """A page left open asks every half minute whether it is still let in: that is nobody doing anything."""
     token = let_in(pairing)
-    path = tmp_path / "upload_sessions.json"
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    kept = path.read_text()
-    assert token not in kept
-    assert json.loads(kept) == {"tokens": {hashlib.sha256(token.encode()).hexdigest(): 1_800_000_000.0}}
-    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["upload_sessions.json"], "nothing left beside it"
+    for _ in range(29):
+        clock.now += 30
+        assert pairing.knows(token, used=False) and pairing.ends_in(token) > 0
+    assert pairing.ends_in(token) == 30
+    clock.now += 30
+    assert not pairing.knows(token, used=False) and pairing.ends_in(token) == 0
+    assert not pairing.knows(token), "and nothing done after brings it back"
 
 
-def test_what_was_let_in_is_still_let_in_after_the_app_starts_again(module, pairing, tmp_path, clock):
+def test_a_stay_ends_two_hours_after_it_began_whatever_is_done_with_it(pairing, clock, capsys):
+    """Whoever had the cookie of a stay could otherwise keep it for ever by using it."""
     token = let_in(pairing)
-    again = module.Pairing(tmp_path / "upload_sessions.json", clock=clock, timer=clock)
-    assert again.knows(token) and again.shown()["paired"] == 1
-    assert again.shown()["key"] == "" and again.shown()["code"] == "", "the key and the code are not kept"
-
-
-def test_a_tokens_use_is_written_down_once_an_hour_not_with_every_request(pairing, tmp_path, clock):
-    token = let_in(pairing)
-    path = tmp_path / "upload_sessions.json"
-    before = path.read_text()
-    clock.now += 3599
-    for _ in range(50):
+    for _ in range(11):
+        clock.now += 10 * MINUTE
         assert pairing.knows(token)
-    assert path.read_text() == before
-    clock.now += 2
+    assert pairing.ends_in(token) == 10 * MINUTE, "the two hours, and not a quarter of an hour from now"
+    clock.now += 10 * MINUTE - 1
     assert pairing.knows(token)
-    assert json.loads(path.read_text())["tokens"] == {hashlib.sha256(token.encode()).hexdigest(): clock.now}
+    clock.now += 1
+    assert not pairing.knows(token)
+    assert capsys.readouterr().out == "[upload] A phone or computer has to be let in anew: it was let in 2 hours ago\n"
 
 
-def test_one_is_forgotten_and_the_others_stay(module, pairing, tmp_path, clock):
+def test_how_long_a_stay_has_left_is_told_without_touching_it(pairing, clock):
+    token = let_in(pairing)
+    assert pairing.ends_in(token) == 15 * MINUTE
+    clock.now += 5 * MINUTE
+    assert pairing.ends_in(token) == 10 * MINUTE and pairing.ends_in(token) == 10 * MINUTE
+    assert pairing.knows(token)
+    assert pairing.ends_in(token) == 15 * MINUTE
+
+
+def test_what_the_screen_counts_is_what_can_send_documents_at_that_moment(pairing, clock):
+    """"2 phones and computers can send documents", of which neither could: the number is of stays that hold."""
+    first = let_in(pairing)
+    clock.now += 10 * MINUTE
+    second = let_in(pairing)
+    assert pairing.shown()["paired"] == 2
+    clock.now += 5 * MINUTE
+    assert pairing.shown()["paired"] == 1, "the first is over, though nobody asked with its token"
+    assert not pairing.knows(first) and pairing.knows(second)
+    clock.now += 15 * MINUTE
+    assert pairing.forget_all() == 0 and pairing.erased() == 0, "what is over is not counted as forgotten"
+
+
+def test_the_log_says_which_address_has_to_be_let_in_anew(pairing, clock, capsys):
+    token = let_in(pairing)
+    pairing.counts_once(token, "", "192.168.1.20")
+    clock.now += 15 * MINUTE
+    assert pairing.shown()["paired"] == 0
+    assert capsys.readouterr().out == "[upload] 192.168.1.20 has to be let in anew: nothing was done from it for 15 minutes\n"
+
+
+# --- the stays are in the app's memory alone -----------------------------------------
+
+def test_no_stay_is_kept_across_a_start_of_the_app(module, pairing, tmp_path, clock):
+    token = let_in(pairing)
+    assert list(tmp_path.iterdir()) == [], "nothing is written, of a token or of its hash"
+    again = module.Pairing(tmp_path / "upload_sessions.json", timer=clock)
+    assert not again.knows(token) and again.shown()["paired"] == 0
+
+
+@pytest.mark.parametrize("content", ['{"tokens": {"62a8": 1797285490.97, "f532": 1797287050.79}}', "", "not json"])
+def test_the_file_of_the_app_before_is_removed_and_lets_nobody_in(module, tmp_path, clock, content, capsys):
+    """The Orin NX had two stays of 14 December in it, both the user's Mac: they are gone with the file."""
+    path = tmp_path / "upload_sessions.json"
+    path.write_text(content)
+    pairing = module.Pairing(path, timer=clock)
+    assert not path.exists() and pairing.shown()["paired"] == 0
+    assert capsys.readouterr().out == ("[upload] upload_sessions.json of the app before was removed: "
+                                       "every phone and computer has to be let in anew, and none is kept across a start\n")
+    assert module.Pairing(path, timer=clock).shown()["paired"] == 0
+    assert capsys.readouterr().out == "", "said once, when there was one"
+    assert module.Pairing(timer=clock).shown()["paired"] == 0, "and one that is given no file looks for none"
+
+
+def test_a_file_of_before_that_cannot_be_removed_is_not_read_either(module, tmp_path, clock, capsys):
+    path = tmp_path / "upload_sessions.json"
+    path.mkdir()
+    (path / "inside").write_text("x")           # a folder that is not empty: unlink fails
+    pairing = module.Pairing(path, timer=clock)
+    assert pairing.shown()["paired"] == 0
+    log = capsys.readouterr().out
+    assert log.startswith("[upload] upload_sessions.json of the app before could not be removed (") and "nothing is read from it" in log
+
+
+def test_the_pairing_reads_and_writes_no_file_and_no_clock_that_is_set(module):
+    """By its source: what it keeps is in memory, and its times are the timer's."""
+    tree = ast.parse(Path(module.__file__).read_text())
+    called = {ast.unparse(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    assert not {name for name in called if name.split(".")[-1] in
+                ("open", "read_text", "write_text", "read_bytes", "write_bytes", "replace", "dump", "dumps", "load", "loads", "fdopen")}
+    imported = {alias.name for node in ast.walk(tree) if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}
+    assert not imported & {"json", "os", "pickle", "shelve", "sqlite3"}
+    assert "time.time" not in ast.unparse(tree)
+
+
+# --- one that is forgotten, and one that is let in again -------------------------------
+
+def test_one_is_forgotten_and_the_others_stay(pairing):
     first, second, third = (let_in(pairing) for _ in range(3))
     assert pairing.forget(second) is True
     assert pairing.knows(first) and not pairing.knows(second) and pairing.knows(third)
     assert pairing.shown()["paired"] == 2
-    kept = json.loads((tmp_path / "upload_sessions.json").read_text())["tokens"]
-    assert sorted(kept) == sorted(hashlib.sha256(token.encode()).hexdigest() for token in (first, third))
-    again = module.Pairing(tmp_path / "upload_sessions.json", clock=clock, timer=clock)
-    assert again.knows(first) and not again.knows(second), "and after the app starts again"
-    # What is nobody's forgets nobody, and writes nothing.
-    before = (tmp_path / "upload_sessions.json").read_text()
+    # What is nobody's forgets nobody.
     for other in ("", second, first[:-1], first + "A", "é", hashlib.sha256(first.encode()).hexdigest()):
         assert pairing.forget(other) is False
-    assert pairing.shown()["paired"] == 2 and (tmp_path / "upload_sessions.json").read_text() == before
+    assert pairing.shown()["paired"] == 2
+
+
+def test_an_address_that_is_let_in_again_counts_once(pairing):
+    """One Mac let in twice, in another browser or by the device's other name, shows no cookie the
+    second time. To the person who counts them it is one computer: the stay of before ends."""
+    first = let_in(pairing)
+    assert pairing.counts_once(first, "", "192.168.1.20") is False, "the first of that address ends nothing"
+    second = let_in(pairing)
+    assert pairing.shown()["paired"] == 2, "until the page says where it was let in from"
+    assert pairing.counts_once(second, "", "192.168.1.20") is True
+    assert not pairing.knows(first) and pairing.knows(second)
+    assert pairing.shown()["paired"] == 1
+
+
+def test_a_second_phone_has_an_address_of_its_own_and_is_counted_beside_the_first(pairing):
+    mac, phone = let_in(pairing), let_in(pairing)
+    assert pairing.counts_once(mac, "", "192.168.1.20") is False
+    assert pairing.counts_once(phone, "", "192.168.1.31") is False
+    assert pairing.knows(mac) and pairing.knows(phone) and pairing.shown()["paired"] == 2
+    # ... and each let in again takes the place of its own alone.
+    mac_again = let_in(pairing)
+    assert pairing.counts_once(mac_again, "", "192.168.1.20") is True
+    assert not pairing.knows(mac) and pairing.knows(mac_again) and pairing.knows(phone)
+    assert pairing.shown()["paired"] == 2
+
+
+def test_stays_whose_address_is_not_known_are_not_taken_for_one(pairing):
+    """No address is no address in common: nothing is ended for want of knowing where it came from."""
+    one, other = let_in(pairing), let_in(pairing)
+    assert pairing.counts_once(one) is False and pairing.counts_once(other) is False
+    assert pairing.knows(one) and pairing.knows(other) and pairing.shown()["paired"] == 2
+
+
+def test_a_browser_that_shows_the_token_of_a_stay_before_counts_once_whatever_its_address(pairing):
+    """A phone that moved from one network's address to another's and scans the QR code again."""
+    first = let_in(pairing)
+    pairing.counts_once(first, "", "192.168.1.20")
+    other = let_in(pairing)
+    pairing.counts_once(other, "", "192.168.1.31")
+    second = let_in(pairing)
+    assert pairing.counts_once(second, first, "192.168.1.44") is True
+    assert not pairing.knows(first) and pairing.knows(second) and pairing.knows(other)
+    assert pairing.shown()["paired"] == 2
+
+
+def test_what_is_nobodys_ends_no_stay_when_one_is_let_in(pairing):
+    first = let_in(pairing)
+    pairing.counts_once(first, "", "192.168.1.20")
+    second = let_in(pairing)
+    for before in ("", "nobody's", first[:-1], hashlib.sha256(first.encode()).hexdigest()):
+        assert pairing.counts_once(second, before, "") is False, "no address ends nothing either"
+    assert pairing.counts_once(second, second, "192.168.1.31") is False, "its own token is not one of before"
+    assert pairing.knows(first) and pairing.knows(second)
+    assert pairing.counts_once("nobody's", first, "192.168.1.20") is False, "and a token nobody gave out ends nothing"
+    assert pairing.counts_once("", first, "192.168.1.20") is False
+    assert pairing.knows(first) and pairing.shown()["paired"] == 2
 
 
 def test_one_that_is_forgotten_does_not_end_what_the_page_shows_to_be_let_in_with(pairing):
@@ -306,49 +440,25 @@ def test_one_that_is_forgotten_does_not_end_what_the_page_shows_to_be_let_in_wit
     assert (after["key"], after["code"]) == (shown["key"], shown["code"]) and after["paired"] == 0
 
 
-def test_forgetting_takes_every_phone_and_computer_away(module, pairing, tmp_path, clock):
+def test_forgetting_takes_every_phone_and_computer_away(pairing):
     tokens = [let_in(pairing) for _ in range(3)]
     assert pairing.shown()["paired"] == 3
     assert pairing.forget_all() == 3
     assert not any(pairing.knows(token) for token in tokens)
     assert pairing.shown()["paired"] == 0
-    assert json.loads((tmp_path / "upload_sessions.json").read_text()) == {"tokens": {}}
-    assert not module.Pairing(tmp_path / "upload_sessions.json", clock=clock, timer=clock).knows(tokens[0])
 
 
-def test_a_reset_takes_every_phone_and_computer_away_locked_or_not_and_writes_nothing(module, pairing, tmp_path, clock):
-    """The reset erased the file (boot/reset.py); one written now it would have to erase again."""
+def test_a_reset_takes_every_phone_and_computer_away_locked_or_not_and_writes_nothing(pairing, tmp_path):
+    """Whatever the reset erased (boot/reset.py), nothing is put there for it to erase again."""
     for locked in (False, True):
         pairing.she_is_locked(False)
         tokens = [let_in(pairing) for _ in range(2)]
         pairing.open()
         pairing.she_is_locked(locked)
-        (tmp_path / "upload_sessions.json").unlink()
         assert pairing.erased() == 2
         assert not any(pairing.knows(token) for token in tokens)
         assert pairing.shown() == {"key": "", "code": "", "let_in": "", "paired": 0}
-        assert not (tmp_path / "upload_sessions.json").exists(), "and a token that is asked after writes nothing"
-
-
-def test_tokens_that_are_too_old_are_dropped_when_the_next_is_let_in(pairing, tmp_path, clock):
-    let_in(pairing)
-    clock.now += 31 * DAY
-    token = let_in(pairing)
-    assert pairing.shown()["paired"] == 1
-    assert list(json.loads((tmp_path / "upload_sessions.json").read_text())["tokens"]) == [
-        hashlib.sha256(token.encode()).hexdigest()]
-
-
-@pytest.mark.parametrize("content", ["", "not json", "[]", '{"tokens": [1]}', '{"tokens": {"abc": "soon"}}', "{}"])
-def test_a_file_that_cannot_be_read_lets_nobody_in_and_the_log_says_so(module, tmp_path, clock, content, capsys):
-    path = tmp_path / "upload_sessions.json"
-    path.write_text(content)
-    pairing = module.Pairing(path, clock=clock, timer=clock)
-    assert pairing.shown()["paired"] == 0
-    log = capsys.readouterr().out
-    assert log.startswith("[upload] upload_sessions.json cannot be read (") and "let in anew" in log
-    token = let_in(pairing)
-    assert pairing.knows(token), "and the next one that is let in is kept"
+        assert list(tmp_path.iterdir()) == []
 
 
 def test_neither_the_key_the_code_nor_a_token_is_printed(pairing, clock, capsys):
@@ -358,9 +468,13 @@ def test_neither_the_key_the_code_nor_a_token_is_printed(pairing, clock, capsys)
     token = pairing.take_key(shown["key"])
     other, _why = pairing.take_code(shown["code"])
     pairing.knows(token)
+    pairing.counts_once(other, token, "192.168.1.20")
     clock.now += 31 * DAY
     pairing.knows(token)
     pairing.forget_all()
     pairing.close()
     assert token and other
-    assert capsys.readouterr().out == ""
+    log = capsys.readouterr().out
+    assert log == "[upload] 192.168.1.20 has to be let in anew: nothing was done from it for 15 minutes\n"
+    for secret in (shown["key"], shown["code"], token, other, hashlib.sha256(other.encode()).hexdigest()):
+        assert secret not in log

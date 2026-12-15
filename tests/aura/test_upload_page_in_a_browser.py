@@ -502,3 +502,78 @@ def test_when_the_device_does_not_let_it_out_the_page_says_so_and_stays(page, de
     said = page.says()
     assert (said["at"], said["left"], said["leaving"]) == ("/", "Not signed out: not now", True)
     assert device.server.pairing.shown()["paired"] == 1
+
+
+# --- the stay ends by itself ---------------------------------------------------------------
+#
+# The user, 15 December: "computer document dashboard stayed up overnight, I can still access it, see documents
+# etc. this needs to be secure. whether computer or phone, file upload dashboard needs to timeout and exit back
+# to screen requesting code".
+
+def asked_whether_let_in(upload, monkeypatch) -> list:
+    """Each time the page asks the device whether it is still let in, from here on."""
+    asked, as_it_is = [], upload._Handler.do_GET
+
+    def do_get(self):
+        if urlsplit(self.path).path == "/stay":
+            asked.append(time.monotonic())
+        return as_it_is(self)
+
+    monkeypatch.setattr(upload._Handler, "do_GET", do_get)
+    return asked
+
+
+@pytest.fixture
+def asks_often(upload, monkeypatch):
+    """The page asks whether it is still let in five times a second, where it asks every half minute."""
+    monkeypatch.setattr(upload, "STAY_ASKED_EVERY_MS", 200)
+
+
+def test_a_page_left_open_goes_to_the_one_that_asks_for_the_code_when_its_stay_is_over(asks_often, page, device, upload, monkeypatch):
+    """Nobody touches it. It asks by itself all the while, and that keeps no stay alive."""
+    from device import pairing
+    put_on_the_device(device, "boiler.txt")
+    page.open()
+    page.until("document.getElementById('documents').textContent.includes('boiler.txt')", "the document, listed")
+    asked = asked_whether_let_in(upload, monkeypatch)
+    began = time.monotonic()
+    monkeypatch.setattr(pairing, "STAY_UNUSED_S", 2.0)      # where it is a quarter of an hour
+    page.until("location.pathname === '/pair' && document.querySelectorAll('.box').length === 6", "the six boxes")
+    assert time.monotonic() - began >= 1.0, "not before its time"
+    assert len(asked) >= 3, "it asked meanwhile, and was let in until it was not"
+    assert "boiler.txt" not in page.run("document.documentElement.innerHTML"), "nothing of the documents is left in it"
+    assert device.server.pairing.shown()["paired"] == 0, "and the screen's files page counts it no longer"
+    page.open()
+    assert page.run("location.pathname") == "/pair", "the page is not given to this browser until it is let in again"
+    page.run("history.back(); 0")
+    time.sleep(0.5)
+    assert page.run("location.pathname") != "/", "nor is the page of before one step back"
+
+
+def test_a_page_that_is_looked_at_again_asks_at_once_and_does_not_wait_its_half_minute(page, device, upload, monkeypatch):
+    """A computer that slept, a tab that was behind another: what is there when somebody comes back to it."""
+    asked = asked_whether_let_in(upload, monkeypatch)
+    assert device.server.pairing.forget_all() == 1          # as when its stay is over
+    time.sleep(0.5)
+    assert page.run("location.pathname") == "/" and asked == [], "it has not asked yet"
+    page.run("document.dispatchEvent(new Event('visibilitychange')); 0")
+    page.until("location.pathname === '/pair'", "the page that asks for the code")
+    assert len(asked) == 1
+
+
+def test_a_page_whose_stay_holds_stays_and_one_that_cannot_reach_the_puck_stays_too(asks_often, page, device, upload, monkeypatch):
+    asked = asked_whether_let_in(upload, monkeypatch)
+    deadline = time.monotonic() + LONG
+    while len(asked) < 4 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert len(asked) >= 4 and page.says()["at"] == "/"
+    page.network(offline=True)
+    time.sleep(1.0)                                         # five times it asks, and is not answered
+    assert page.says()["at"] == "/", "a puck that is not reached ends nothing"
+    page.network()
+    before = len(asked)
+    deadline = time.monotonic() + LONG
+    while len(asked) < before + 2 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert len(asked) >= before + 2 and page.says()["at"] == "/", "and it asks on when the puck is there again"
+    assert device.server.pairing.shown()["paired"] == 1

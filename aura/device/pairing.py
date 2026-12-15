@@ -23,28 +23,42 @@ phone of theirs let in, to list her documents, remove them or send others.
 Opened, the page has to be opened anew for a key and a code. What was let
 in before goes on working, locked or not.
 
-What is let in is given a token, which its browser keeps as a cookie. The
-device keeps the token's SHA-256 and when it was last used, in
-data/upload_sessions.json, readable by the app's account only: whoever reads
-that file cannot make a cookie from it. A token is good while it is used at
-least once in 30 days. forget_all() takes every one away, and forget() the
-one a browser shows: when it leaves at its own word, and when it is let in
-again while it still has the token of before, so that it counts once.
+What is let in is given a token, which its browser keeps as a cookie, and
+has a stay from then on. **A stay ends by itself** (the user, 15 December,
+of a page that was still let in the morning after: "file upload dashboard
+needs to timeout and exit back to screen requesting code"):
 
-Neither the key, the code nor a token is ever printed. No HTTP here;
-device/upload.py asks.
+    STAY_UNUSED_S     a quarter of an hour after the last thing that was
+                      done with it. What a page asks by itself, to see
+                      whether it is still let in or how far a document is,
+                      is not something done (`used=False`): a page left
+                      open keeps no stay alive.
+    STAY_AT_MOST_S    two hours after it began, whatever is done with it:
+                      whoever had the cookie of a stay could otherwise keep
+                      it for ever by using it.
 
-The 30 days are counted by the board's clock, which is wrong after a power
-cut until the network sets it (it starts where it stopped). Slow, it keeps a
-token a little longer; that is all.
+It also ends when the browser leaves at its own word (forget), when
+everything is forgotten at the screen (forget_all), **when the same address
+on the network is let in again** (counts_once: one computer in two browsers,
+or by the device's two names, is one computer to the person who counts
+them, and the stay of before is the one that ends), and when the app ends:
+**the stays are in this process's memory and nowhere else.** They used to be
+in data/upload_sessions.json, good for 30 days from the last use by the
+board's clock; a file of that name left by the app of before is removed
+when this starts. So "paired", which the screen's files page shows, is the
+number of phones and computers that can send documents at that moment.
+
+The times are counted with the clock nothing sets (`timer`), as the five
+minutes of the key and the code are.
+
+Neither the key, the code nor a token is ever printed, and of a token only
+its SHA-256 is kept. No HTTP here; device/upload.py asks.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
-import json
-import os
 import secrets
 import threading
 import time
@@ -56,20 +70,27 @@ LASTS_S = 300.0                 # how long a key and a code live at the most
 WRONG_CODES = 5                 # this many wrong codes make a new one
 PAUSE_S = 30.0                  # and no code is taken for this long after
 TOKEN_BYTES = 32
-TOKEN_LASTS_S = 30 * 24 * 3600  # from its last use
-# A token's last use is written down when the one on file is older than this,
-# so the file is not written with every request.
-NOTED_AFTER_S = 3600.0
+STAY_UNUSED_S = 15 * 60.0       # a stay ends when nothing has been done with it for this long,
+STAY_AT_MOST_S = 2 * 3600.0     # and this long after it began, whatever is done with it
 
 BY_KEY, BY_CODE = "phone", "computer"       # what was let in last, as the screen says it
 
 
+class _Stay:
+    """One phone or computer that is let in: when its stay began, when
+    something was last done with it, and the address it was let in from."""
+    __slots__ = ("began", "used", "peer")
+
+    def __init__(self, now: float, peer: str = ""):
+        self.began = self.used = now
+        self.peer = peer
+
+
 class Pairing:
-    def __init__(self, path: Path, clock=time.time, timer=time.monotonic):
-        """`path` is the file the tokens' hashes are kept in. `clock` is the
-        time of day, for the 30 days; `timer` counts the five minutes."""
-        self._path = path
-        self._clock = clock
+    def __init__(self, left_from_before: Path | None = None, timer=time.monotonic):
+        """`timer` counts the five minutes of a key and a code and how long
+        a stay has lasted. `left_from_before` is the file the app of before
+        kept the stays in: it is removed, and nothing is kept in it."""
         self._timer = timer
         self._lock = threading.Lock()
         self._key = ""
@@ -79,7 +100,17 @@ class Pairing:
         self._paused_until = 0.0
         self._let_in = ""                               # BY_KEY or BY_CODE, since the page was opened
         self._locked = False                            # she is locked: there is no key and no code, and none is made
-        self._used: dict[str, float] = self._read()     # each token's hash, and when it was last used
+        self._stays: dict[str, _Stay] = {}              # by each token's hash
+        if left_from_before is not None:
+            try:
+                left_from_before.unlink()
+                print(f"[upload] {left_from_before.name} of the app before was removed: "
+                      f"every phone and computer has to be let in anew, and none is kept across a start")
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                print(f"[upload] {left_from_before.name} of the app before could not be removed "
+                      f"({type(error).__name__}); nothing is read from it")
 
     # --- the key and the code ------------------------------------------------
 
@@ -118,7 +149,8 @@ class Pairing:
         "computer" or ""), and how many phones and computers are `paired`."""
         with self._lock:
             self._expire()
-            return {"key": self._key, "code": self._code, "let_in": self._let_in, "paired": len(self._used)}
+            self._end_what_is_over()
+            return {"key": self._key, "code": self._code, "let_in": self._let_in, "paired": len(self._stays)}
 
     def spoil(self, given: str) -> None:
         """`given` crossed the network where anybody could read it. If it is
@@ -166,26 +198,49 @@ class Pairing:
         if (self._key or self._code) and self._timer() >= self._ends_at:
             self._key = self._code = ""
 
-    # --- the tokens ------------------------------------------------------------
+    # --- the stays --------------------------------------------------------------
 
-    def knows(self, token: str) -> bool:
-        """True if `token` was given out here and has been used in the last 30 days."""
+    def knows(self, token: str, used: bool = True) -> bool:
+        """True if `token` was given out here and its stay is not over. With
+        `used`, something is done with it now, and the quarter of an hour
+        begins again; without, it is only asked after."""
         if not token:
             return False
-        name = _hash(token)
         with self._lock:
-            used = self._used.get(name)
-            if used is None:
+            self._end_what_is_over()
+            stay = self._stays.get(_hash(token))
+            if stay is None:
                 return False
-            now = self._clock()
-            if now - used > TOKEN_LASTS_S:
-                del self._used[name]
-                self._write()
-                return False
-            if now - used > NOTED_AFTER_S:
-                self._used[name] = now
-                self._write()
+            if used:
+                stay.used = self._timer()
             return True
+
+    def ends_in(self, token: str) -> float:
+        """How many seconds `token`'s stay has left if nothing more is done
+        with it; 0 for one that is not let in. Asking does nothing to it."""
+        if not token:
+            return 0.0
+        with self._lock:
+            self._end_what_is_over()
+            stay = self._stays.get(_hash(token))
+            return max(0.0, self._ends_at_for(stay) - self._timer()) if stay is not None else 0.0
+
+    def counts_once(self, token: str, before: str = "", peer: str = "") -> bool:
+        """`token` was just given to a browser at the address `peer`, which
+        showed the token `before` if it had one. The stay of that token and
+        every other stay of that address end: it is the same phone or
+        computer let in again, and counts once. True if one ended."""
+        with self._lock:
+            mine = _hash(token) if token else ""
+            stay = self._stays.get(mine)
+            if stay is None:
+                return False
+            stay.peer = peer
+            again = [name for name, other in self._stays.items()
+                     if name != mine and ((before and name == _hash(before)) or (peer and other.peer == peer))]
+            for name in again:
+                del self._stays[name]
+            return bool(again)
 
     def forget(self, token: str) -> bool:
         """The phone or computer that holds `token` has to be let in anew;
@@ -193,62 +248,57 @@ class Pairing:
         if not token:
             return False
         with self._lock:
-            if self._used.pop(_hash(token), None) is None:
-                return False
-            self._write()
-            return True
+            return self._stays.pop(_hash(token), None) is not None
 
     def forget_all(self) -> int:
         """Every phone and computer has to be let in anew. Returns how many there were."""
         with self._lock:
-            there_were = len(self._used)
-            self._used = {}
+            self._end_what_is_over()
+            there_were = len(self._stays)
+            self._stays = {}
             self._let_in = ""
-            self._write()
             return there_were
 
     def erased(self) -> int:
-        """Everything of the user's was erased, this part's file with it
-        (boot/reset.py): nobody is let in any more, locked or not, and there
-        is no key and no code. Nothing is written: a file put there now
-        would be one the reset has to erase again. Returns how many there
-        were."""
+        """Everything of the user's was erased (boot/reset.py): nobody is
+        let in any more, locked or not, and there is no key and no code.
+        Returns how many there were."""
         with self._lock:
-            there_were = len(self._used)
-            self._used = {}
+            self._end_what_is_over()
+            there_were = len(self._stays)
+            self._stays = {}
             self._key = self._code = self._let_in = ""
             return there_were
 
+    def _ends_at_for(self, stay: _Stay) -> float:
+        return min(stay.used + STAY_UNUSED_S, stay.began + STAY_AT_MOST_S)
+
+    def _end_what_is_over(self) -> None:
+        """The stays whose time is up end, and the log says of each why."""
+        now = self._timer()
+        for name, stay in list(self._stays.items()):
+            if now < self._ends_at_for(stay):
+                continue
+            del self._stays[name]
+            whose = stay.peer or "A phone or computer"
+            if stay.began + STAY_AT_MOST_S <= stay.used + STAY_UNUSED_S:     # whichever was over first
+                print(f"[upload] {whose} has to be let in anew: it was let in {_spoken(STAY_AT_MOST_S)} ago")
+            else:
+                print(f"[upload] {whose} has to be let in anew: nothing was done from it for {_spoken(STAY_UNUSED_S)}")
+
     def _new_token(self) -> str:
         token = secrets.token_urlsafe(TOKEN_BYTES)
-        now = self._clock()
-        self._used = {name: used for name, used in self._used.items() if now - used <= TOKEN_LASTS_S}
-        self._used[_hash(token)] = now
-        self._write()
+        self._end_what_is_over()
+        self._stays[_hash(token)] = _Stay(self._timer())
         return token
 
-    def _read(self) -> dict[str, float]:
-        try:
-            kept = json.loads(self._path.read_text())["tokens"]
-            return {str(name): float(used) for name, used in kept.items()}
-        except FileNotFoundError:
-            return {}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-            # Nothing is let in on the strength of a file that cannot be read.
-            print(f"[upload] {self._path.name} cannot be read ({type(error).__name__}); "
-                  f"every phone and computer has to be let in anew")
-            return {}
 
-    def _write(self) -> None:
-        """The file is written beside itself and put in place whole, and is
-        the app's account's alone from the moment it exists."""
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        unfinished = self._path.with_name(self._path.name + ".new")
-        unfinished.unlink(missing_ok=True)
-        descriptor = os.open(unfinished, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "w") as handle:
-            json.dump({"tokens": self._used}, handle)
-        os.replace(unfinished, self._path)
+def _spoken(seconds: float) -> str:
+    """A length of time as the log says it: "15 minutes", "2 hours"."""
+    minutes = round(seconds / 60)
+    if minutes >= 120 and minutes % 60 == 0:
+        return f"{minutes // 60} hours"
+    return f"{minutes} minute" + ("" if minutes == 1 else "s")
 
 
 def _new_code() -> str:
