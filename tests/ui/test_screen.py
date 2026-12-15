@@ -69,8 +69,12 @@ def after_the_events():
     result["seen"], result["ring"], result["words"] = list(seen), list(ring), list(words)
     result["on_qts_thread"] = sorted(set(on_qts_thread))
     result["level"] = face.property("level")
+    # The face looks at the clock four times a second, so what it shows is the time of a moment ago, and
+    # the minute may turn before it is read here. Two moments that have it between them, each read once
+    # for the time and the date, so that at midnight the day goes with its minute.
+    a_moment_before = time.localtime(time.time() - 5)
     result["clock"] = [face.property("clock"), face.property("day")]
-    result["now"] = [screen.face.clock(time.localtime()), screen.face.day(time.localtime())]
+    result["now"] = [[screen.face.clock(moment), screen.face.day(moment)] for moment in (a_moment_before, time.localtime())]
     result["shows"] = shown.shows()
     result["drawn"], result["drawn_again"] = shown.drawn(), shown.drawn()
     shown.picture(sys.argv[3])
@@ -400,7 +404,10 @@ def test_the_events_reach_the_face_on_qts_thread_whichever_thread_they_come_from
 
 
 def test_the_face_shows_the_time_and_the_date(result):
-    assert result["clock"] == result["now"]
+    """Either of two moments five seconds apart, with the reading of the face between them: read in one
+    minute and compared with the next, this failed once (the lead's run of 14 December, '7:11' and '7:12')."""
+    assert result["clock"] in result["now"]
+    assert len(result["now"]) == 2 and all(len(moment) == 2 for moment in result["now"])
 
 
 def test_a_picture_of_the_face_is_the_size_of_the_panel_whatever_the_window_is(result):
