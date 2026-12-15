@@ -1534,6 +1534,64 @@ def test_the_bin_at_the_end_of_a_row_chooses_that_document_and_the_others_are_th
     assert told.face.asks() == [] and len(names(told)) == 4
 
 
+def test_select_under_the_list_begins_the_choosing_with_none_chosen(told):
+    """The user at a puck, 15 December: "I still cant delete multiple files at once on puck. no select
+    feature yet". The bin at a row's end was the only way in, and he did not take it for one."""
+    listing(told).face.pick_documents()
+    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "filesSay": "Tap the ones to remove"}
+    assert told.face.asks() == [], "nothing is asked of the app by it"
+    told.face.choose_document("jury_summons.pdf")
+    told.face.choose_document("car_insurance.pdf")
+    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "picked": ["car_insurance.pdf", "jury_summons.pdf"],
+                            "filesSay": "2 of 4 chosen"}, "a tap on a row chooses it now, and shows no document alone"
+    told.face.remove_chosen()
+    assert chosen(told)["many"] and told.face.asks() == [], "asked first, as ever"
+    told.face.back()
+    assert chosen(told)["picking"] and len(chosen(told)["picked"]) == 2 and not chosen(told)["many"]
+    told.face.remove_chosen()
+    told.face.remove_document()
+    assert told.face.asks() == removes("car_insurance.pdf", "jury_summons.pdf")
+    assert chosen(told) == {**NOTHING_CHOSEN, "filesSay": "Removing 2 documents"}
+
+
+def test_the_way_back_from_select_is_to_the_list_with_nothing_chosen_and_nothing_removed(told):
+    listing(told).face.pick_documents()
+    told.face.choose_document("empty.txt")
+    told.face.back()
+    assert told.page == "files" and chosen(told) == NOTHING_CHOSEN and len(names(told)) == 4 and told.face.asks() == []
+
+
+def test_select_tapped_while_documents_are_chosen_lets_none_of_them_go(told):
+    choosing(told, "empty.txt", "jury_summons.pdf").face.pick_documents()
+    assert chosen(told)["picked"] == ["jury_summons.pdf", "empty.txt"]
+
+
+def test_select_is_for_the_list_and_for_documents_that_can_be_chosen(told):
+    told.opens("files").on("files.listed", **LETS_IN)
+    told.face.pick_documents()
+    assert chosen(told) == NOTHING_CHOSEN, "not where a phone is let in"
+    told.on("files.listed", **{**LISTED, "documents": []})
+    told.face.list_documents()
+    told.face.pick_documents()
+    assert chosen(told) == NOTHING_CHOSEN, "nor with no document"
+    listing(told).face.choose_document("car_insurance.pdf")
+    told.face.pick_documents()
+    assert chosen(told) == {**NOTHING_CHOSEN, "removing": "car_insurance.pdf"}, "nor behind a document that is shown alone"
+
+
+def test_select_while_every_document_is_on_its_way_out_does_nothing_and_after_it_what_was_said_is_read(told):
+    choosing(told, "car_insurance.pdf", "jury_summons.pdf", "empty.txt", "holiday_photos.pdf").face.remove_chosen()
+    told.face.remove_document()
+    told.face.asks()
+    told.face.pick_documents()
+    assert chosen(told) == {**NOTHING_CHOSEN, "filesSay": "Removing 4 documents"}
+    told.on("files.listed", **{**LISTED, "documents": DOCUMENTS[1:2]}).wait(FILES_GO_WITHIN_S)
+    assert chosen(told)["filesSay"] == "3 removed, 1 could not be"
+    told.face.pick_documents()
+    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "filesSay": "Tap the ones to remove"}
+    assert [state for _name, state, _says in rows(told)] == ["refused"], "what was said of the last time has been read"
+
+
 def test_a_tap_on_a_chosen_document_lets_it_go_and_with_none_chosen_the_page_says_what_to_do(told):
     choosing(told, "jury_summons.pdf", "empty.txt").face.choose_document("jury_summons.pdf")
     assert chosen(told)["picked"] == ["empty.txt"]
@@ -1736,7 +1794,8 @@ def test_locked_there_is_no_files_page_so_none_is_chosen_or_removed(told):
     choosing(told, *THREE).face.remove_chosen()
     told.on("lock.state", locked=True, by="voice", passcode=True, voice=True, text="", refused=False)
     assert told.page == "" and chosen(told) == NOTHING_CHOSEN
-    for tap in (lambda: told.face.pick_document("empty.txt"), told.face.choose_all, told.face.remove_chosen, told.face.remove_document):
+    for tap in (told.face.pick_documents, lambda: told.face.pick_document("empty.txt"), told.face.choose_all,
+                told.face.remove_chosen, told.face.remove_document):
         tap()
     assert "files.remove" not in str(told.face.asks())
 

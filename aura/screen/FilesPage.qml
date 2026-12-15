@@ -11,12 +11,14 @@
 // there another can be let in, and every one that was let in forgotten. A tap on a document (`removing`)
 // shows it alone, with the control that removes it: nothing is removed by one tap.
 //
-// Several are removed together. Each row ends in a bin; a tap on it chooses that document, and from then on
-// (`picking`) a tap anywhere on a row chooses it or lets it go: the rows begin with a circle, filled for the
-// ones that are chosen, the line over the list says how many there are, and under the list one control
-// chooses all of them or none. The control with the bin, at the bottom, asks ("Remove 12 documents?",
-// `many`), and the control on that page removes them. The way back leaves everything where it is. While
-// they go, their rows say "Being removed"; one that could not be removed stays and says so.
+// Several are removed together. Under the list, while there is a document, is "Select": a tap on it makes the
+// page one for choosing (`picking`), in which a tap anywhere on a row chooses it or lets it go: the rows begin
+// with a circle, filled for the ones that are chosen, the line over the list says how many there are, and
+// where "Select" was one control chooses all of them or none. The control with the bin, at the bottom, asks
+// ("Remove 12 documents?", `many`), and the control on that page removes them. The way back leaves everything
+// where it is. While they go, their rows say "Being removed"; one that could not be removed stays and says so.
+// Each row also ends in a bin, which is a shorter way to the same: a tap on it begins the choosing with that
+// document chosen.
 import QtQuick
 import LiquidGlass
 import AuraKit
@@ -51,7 +53,8 @@ Item {
     signal forgetTapped()                    // forget every phone and computer that was let in
     signal documentTapped(string name)       // a document in the list
     signal removeTapped()                    // remove the document that is shown alone, or the ones that were chosen
-    signal pickTapped(string name)           // the bin at the end of a row: choose that document, and go on choosing
+    signal selectTapped()                    // "Select", under the list: the documents are chosen from now on
+    signal pickTapped(string name)           // the bin at the end of a row: the same, with that document chosen
     signal allTapped()                       // choose every document, or none
     signal chosenTapped()                    // the control that removes the chosen ones: the page asks first
     signal touched()                         // the list was moved: the page is in use
@@ -242,6 +245,25 @@ Item {
             text: choice.hint; size: Look.note; color: Look.dim
         }
         TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: choice.picked() }
+    }
+
+    // A strip of glass with words on it that say what a tap on it does.
+    component Strip: GlassSurface {
+        id: strip
+        property string label
+        signal tapped()
+        height: 64; radius: Look.medium
+        dark: true; backdropColor: "black"
+        Type {
+            anchors.centerIn: parent
+            opacity: held.pressed ? 0.5 : 1
+            text: strip.label; size: Look.note; weight: Look.strong
+        }
+        TapHandler {
+            id: held
+            gesturePolicy: TapHandler.ReleaseWithinBounds
+            onTapped: strip.tapped()
+        }
     }
 
     // The face is round, with the ring of light 448 from its middle at its thickest. The question is set
@@ -505,44 +527,39 @@ Item {
                 }
             }
         }
+        // Under the list, one line of controls that say what they do. "Select" begins the choosing of
+        // documents to remove; it is there while there is one to choose, and says it in a word: the bin at
+        // a row's end was not taken for it (the user at a puck, 15 December: "no select feature yet").
+        // The line is as wide as the list at the most, which is what the ring leaves room for there.
+        Strip {
+            id: select
+            objectName: "select"
+            visible: !page.picking && page.choosable > 0
+            x: forget.visible ? 190 : 440; y: 716
+            width: 200
+            backdrop: page.backdrop; label: "Select"
+            onTapped: page.selectTapped()
+        }
         // Every phone and computer that was let in has to be let in anew. It says what it does: a mark
         // alone, beside a list of documents, would be taken to remove those.
-        GlassSurface {
+        Strip {
             id: forget
             objectName: "forget"
             visible: page.paired > 0 && !page.picking
-            x: 270; y: 716
-            width: 540; height: 64; radius: Look.medium
-            backdrop: page.backdrop; dark: true; backdropColor: "black"
-            Type {
-                anchors.centerIn: parent
-                opacity: forgetting.pressed ? 0.5 : 1
-                text: "Forget every phone and computer"; size: Look.note; weight: Look.strong
-            }
-            TapHandler {
-                id: forgetting
-                gesturePolicy: TapHandler.ReleaseWithinBounds
-                onTapped: page.forgetTapped()
-            }
+            x: select.visible ? 410 : 270; y: 716
+            width: select.visible ? 480 : 540
+            backdrop: page.backdrop; label: "Forget every phone and computer"
+            onTapped: page.forgetTapped()
         }
         // While the documents are chosen: all of them at one tap, and none when all are.
-        GlassSurface {
+        Strip {
             objectName: "all"
             visible: page.picking
             x: 270; y: 716
-            width: 540; height: 64; radius: Look.medium
-            backdrop: page.backdrop; dark: true; backdropColor: "black"
-            Type {
-                anchors.centerIn: parent
-                opacity: allOfThem.pressed ? 0.5 : 1
-                text: page.picked.length > 0 && page.picked.length >= page.choosable ? "Choose none" : "Choose all"
-                size: Look.note; weight: Look.strong
-            }
-            TapHandler {
-                id: allOfThem
-                gesturePolicy: TapHandler.ReleaseWithinBounds
-                onTapped: page.allTapped()
-            }
+            width: 540
+            backdrop: page.backdrop
+            label: page.picked.length > 0 && page.picked.length >= page.choosable ? "Choose none" : "Choose all"
+            onTapped: page.allTapped()
         }
         GlassButton {
             objectName: "connect"

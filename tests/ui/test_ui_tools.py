@@ -366,7 +366,10 @@ STATES = {
     "the files page on no network": ({"page": "files", "files": "connect", "code": "418 205"}, {"list", "back"}),
     "the files page with a phone let in": (
         {"page": "files", "files": "documents", "where": "192.168.1.20", "connected": "phone", "paired": 2, "documents": DOCUMENTS},
-        {"documents", "forget", "connect", "back"}),
+        {"documents", "select", "forget", "connect", "back"}),
+    # "Select" alone under the list: nothing is let in, so there is nothing to forget beside it.
+    "the documents with nothing let in": (
+        {"page": "files", "files": "documents", "documents": DOCUMENTS}, {"documents", "select", "connect", "back"}),
     "the files page with nothing let in and no documents": ({"page": "files", "files": "documents"}, {"documents", "connect", "back"}),
     "a document, alone": (
         {"page": "files", "files": "documents", "where": "192.168.1.20", "paired": 2, "documents": DOCUMENTS,
@@ -390,10 +393,10 @@ STATES = {
          "picked": json.dumps([f"receipt_{n:04}.pdf" for n in range(888)])}, {"confirm", "back"}),
     "the documents while two of them are removed": (
         {"page": "files", "files": "documents", "paired": 2, "documents": GOING, "filesSay": "Removing 2 documents"},
-        {"documents", "forget", "connect", "back"}),
+        {"documents", "select", "forget", "connect", "back"}),
     "the documents after one could not be removed": (
         {"page": "files", "files": "documents", "documents": KEPT, "filesSay": "1 removed, 1 could not be"},
-        {"documents", "connect", "back"}),
+        {"documents", "select", "connect", "back"}),
     # The page is told a document to show alone only while it lists them: otherwise it shows what it showed.
     "the files page told of a document while it lets a phone in": (
         {"page": "files", "files": "connect", "way": "phone", "where": "192.168.1.20", "qr": QR, "code": "418 205",
@@ -1064,6 +1067,27 @@ def test_what_is_written_over_the_ring_is_reported_when_the_tool_is_told_where_t
 
 
 @needs_the_environment
+def test_select_is_under_the_documents_in_a_word_while_there_is_one_to_choose(tmp_path):
+    """The user at a puck, 15 December: "I still cant delete multiple files at once on puck. no select feature
+    yet". Several could be chosen by then, from the bin at a row's end, which he did not take for the way in."""
+    found, _ = drawn(tmp_path, page="files", files="documents", paired=2, documents=DOCUMENTS)
+    (x, y, wide, high), forget, documents = found["select"], found["forget"], found["documents"]
+    assert y == forget[1] >= documents[1] + documents[3] and high == forget[3] >= 64, "one line under the list, for a finger"
+    assert wide >= 180 and documents[0] <= x and x + wide + 16 <= forget[0], "beside what forgets, and clear of it"
+    assert forget[0] + forget[2] <= documents[0] + documents[2], "the line is no wider than the list"
+    assert abs((x + forget[0] + forget[2]) / 2 - 540) <= 1, "and in the middle"
+    assert 'objectName: "select"' in (SCREEN / "FilesPage.qml").read_text().split('label: "Select"')[0][-420:], "it says so"
+
+    alone, _ = drawn(tmp_path, page="files", files="documents", documents=DOCUMENTS)
+    assert "forget" not in alone and abs(alone["select"][0] + alone["select"][2] / 2 - 540) <= 1, "alone, in the middle"
+    nothing, _ = drawn(tmp_path, page="files", files="documents", paired=2)
+    assert "select" not in nothing and nothing["forget"] == (270, 716, 540, 64), "with no document, what forgets as it was"
+    every_one_going = json.dumps([{**document, "state": "going"} for document in json.loads(DOCUMENTS)])
+    assert "select" not in drawn(tmp_path, page="files", files="documents", documents=every_one_going)[0]
+    choosing, _ = drawn(tmp_path, page="files", files="documents", paired=2, documents=DOCUMENTS, picking="true")
+    assert "select" not in choosing and "forget" not in choosing and choosing["all"] == (270, 716, 540, 64)
+
+
 def test_sending_files_asks_which_and_then_shows_that_one(tmp_path):
     """The question, then a phone (the QR code once the room is confirmed, and no digits) or a computer
     (the address, and the digits once the room is confirmed)."""

@@ -204,7 +204,8 @@ Item {
     signal forgetDevicesTapped()             // forget every phone and computer that was let in
     signal documentTapped(string name)       // a document in the files page's list
     signal removeTapped()                    // remove the document that is shown alone, or the ones that were chosen
-    signal pickTapped(string name)           // the bin at the end of a document's row: choose it, and go on choosing
+    signal selectTapped()                    // "Select", under the documents: they are chosen from now on
+    signal pickTapped(string name)           // the bin at the end of a document's row: the same, with it chosen
     signal allTapped()                       // choose every document, or none
     signal chosenTapped()                    // the control that removes the chosen ones: ask first
     signal touched()                         // a page was touched in a way that is no tap: it stays open
@@ -722,6 +723,7 @@ Item {
             connected: face.connected; paired: face.paired; network: face.network; documents: face.documents
             removing: face.removing
             picking: face.picking; picked: face.picked; many: face.many; says: face.filesSay
+            onSelectTapped: face.selectTapped()
             onPickTapped: (name) => face.pickTapped(name)
             onAllTapped: face.allTapped()
             onChosenTapped: face.chosenTapped()

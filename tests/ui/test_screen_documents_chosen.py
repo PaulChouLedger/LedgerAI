@@ -3,7 +3,9 @@ face.py, screen.py).
 
 The user, 14 December, with 23 documents on the Orin NX, 20 of them receipts whose names differ in a number:
 "we need an easier way to delete multiple files on both puck and dashboard. add a select multiple and detele
-feature". On the puck it was three taps for each.
+feature". On the puck it was three taps for each. And on 15 December, with that on the board: "I still cant
+delete multiple files at once on puck. no select feature yet". The only way in was the bin at a row's end,
+which he did not take for one; since then the list has "Select" under it, in a word.
 
 The screen runs here as in the app, as test_screen.py runs it: in a process of its own with the environment
 tools/ui/setup.sh makes, on Qt's "offscreen" platform, and is tapped where its controls are. The other end
@@ -104,7 +106,7 @@ def look(name):
         "rows": [[row.objectName()[len("document "):], row.property("state"), row.property("says")]
                  for row in sorted(listed, key=lambda row: row.property("y"))],
         "chosen": len(named("chosen")), "not chosen": len(named("not chosen")), "bins": len(named("choose ")),
-        "controls": sorted(set(named("")) & {"back", "connect", "discard", "all", "forget", "remove", "confirm"}),
+        "controls": sorted(set(named("")) & {"back", "connect", "discard", "all", "forget", "remove", "confirm", "select"}),
         "the bin control is lit": the("discard").property("lit") if named("discard") else None,
         "heard": list(heard), "in the folder": sorted(path.name for path in input_dir.iterdir())}
 
@@ -174,7 +176,7 @@ def test_the_list_is_as_ever_with_a_bin_at_the_end_of_each_row(seen):
     listed = seen["the list"]
     assert listed["page"] == "files" and not listed["picking"] and listed["picked"] == []
     assert listed["bins"] == len(listed["rows"]) >= 4 and listed["chosen"] + listed["not chosen"] == 0
-    assert listed["controls"] == ["back", "connect"], "nothing of choosing is on the page until a bin is tapped"
+    assert listed["controls"] == ["back", "connect", "select"], "of the choosing, the control that begins it and no more"
     assert listed["in the folder"] == sorted(NAMES)
 
 
@@ -228,7 +230,7 @@ def test_back_from_the_question_leaves_them_all_and_still_chosen(seen):
 def test_confirmed_the_app_is_asked_for_each_one_and_their_rows_say_that_they_are_going(seen):
     at_once = seen["as they are removed"]
     assert at_once["heard"] == [name for name in NAMES if name != "stuck.pdf"], "one `files.remove` each, in the list's order"
-    assert not at_once["picking"] and at_once["picked"] == [] and at_once["controls"] == ["back", "connect"]
+    assert not at_once["picking"] and at_once["picked"] == [] and at_once["controls"] == ["back", "connect", "select"]
     assert at_once["over the list"] == "Removing 5 documents"
     going = [row for row in at_once["rows"] if row[1] == "going"]
     assert going and all(row[2] == "Being removed" for row in going)
@@ -261,3 +263,65 @@ def test_a_document_that_could_not_be_removed_stays_and_the_page_says_which(seen
 
 def test_the_way_back_from_the_list_is_to_the_face(seen):
     assert seen["the page left"]["page"] == ""
+
+
+# ----------------------------------------------------------------- from "Select", under the list
+@pytest.fixture(scope="module")
+def selected(tmp_path_factory) -> dict:
+    steps = [["boot.complete"], ["wait", 600],
+             ["tap", "files"], ["wait", 800], ["tap", "list"], ["wait", 800],
+             ["tap", "select"], ["look", "select tapped"],
+             ["tap", OF_THE_ROW + "receipt_0413.pdf", 0.3], ["tap", OF_THE_ROW + "receipt_0412.pdf", 0.95], ["look", "two chosen"],
+             ["tap", "discard"], ["wait", 400], ["look", "asked"],
+             ["tap", "back"], ["look", "not removed after all"],
+             ["tap", "back"], ["look", "back at the list"],
+             ["tap", "select"], ["tap", OF_THE_ROW + "receipt_0414.pdf", 0.5], ["tap", OF_THE_ROW + "receipt_0412.pdf", 0.5],
+             ["tap", "discard"], ["wait", 400], ["tap", "confirm"], ["look", "as they are removed"],
+             ["wait", GONE_WITHIN_MS], ["look", "removed"],
+             # With one document left it is still there; with none it is not. (One chosen is shown alone.)
+             ["tap", "select"], ["tap", "all"], ["tap", "discard"], ["wait", 400], ["tap", "remove"],
+             ["wait", GONE_WITHIN_MS], ["look", "none left"]]
+    names = ["receipt_0412.pdf", "receipt_0413.pdf", "receipt_0414.pdf"]
+    done = subprocess.run([str(PYTHON), "-B", "-c", RUN, str(REPO / "aura"), json.dumps(steps),
+                           str(tmp_path_factory.mktemp("selected")), json.dumps(names)],
+                          capture_output=True, text=True, timeout=180, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+def test_select_under_the_list_makes_the_page_one_for_choosing_with_none_chosen(selected):
+    """The lead's task: "a control that starts picking ... not only the bin on the row"."""
+    begun = selected["select tapped"]
+    assert begun["picking"] and begun["picked"] == [] and begun["removing"] == ""
+    assert begun["over the list"] == "Tap the ones to remove"
+    assert begun["chosen"] == 0 and begun["not chosen"] == len(begun["rows"]) == 3, "a circle on each row, none filled"
+    assert begun["bins"] == 0 and begun["controls"] == ["all", "back", "discard"], "\"Select\" has given way to \"Choose all\""
+    assert begun["the bin control is lit"] is False
+    assert begun["heard"] == [] and len(begun["in the folder"]) == 3
+
+
+def test_then_two_are_chosen_by_a_tap_on_their_rows(selected):
+    two = selected["two chosen"]
+    assert two["picked"] == ["receipt_0412.pdf", "receipt_0413.pdf"] and two["over the list"] == "2 of 3 chosen"
+    assert two["chosen"] == 2 and two["the bin control is lit"] is True and two["removing"] == ""
+
+
+def test_asked_how_many_and_the_way_back_removes_nothing(selected):
+    asked, back, again = selected["asked"], selected["not removed after all"], selected["back at the list"]
+    assert asked["many"] and asked["asks"] == "Remove 2 documents?" and asked["controls"] == ["back", "confirm"]
+    assert back["picking"] and not back["many"] and len(back["picked"]) == 2, "to the choosing, with the same two"
+    assert not again["picking"] and again["picked"] == [] and again["controls"] == ["back", "connect", "select"]
+    assert again["heard"] == [] and len(again["in the folder"]) == 3, "and from there to the list, with all of them"
+
+
+def test_chosen_again_and_confirmed_they_go(selected):
+    going, gone = selected["as they are removed"], selected["removed"]
+    assert going["heard"] == ["receipt_0412.pdf", "receipt_0414.pdf"] and going["over the list"] == "Removing 2 documents"
+    assert gone["in the folder"] == ["receipt_0413.pdf"] and gone["over the list"] == "2 documents removed"
+    assert gone["controls"] == ["back", "connect", "select"], "one is left, and can be chosen"
+
+
+def test_with_no_document_left_there_is_no_select(selected):
+    none = selected["none left"]
+    assert none["rows"] == [] and none["in the folder"] == [] and none["over the list"] == "1 document removed"
+    assert none["controls"] == ["back", "connect"], "there is nothing to choose"

@@ -147,8 +147,9 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 could be made of it) and what the page "says" of it
     removing    the name of the document the page shows alone, with the
                 control that removes it; or ""
-    picking     the documents are being chosen, to be removed together: a
-                tap on one chooses it, where otherwise it shows it alone
+    picking     the documents are being chosen, to be removed together
+                ("Select" under the list, or the bin at a row's end): a tap
+                on one chooses it, where otherwise it shows it alone
     picked      the names of the ones that are chosen
     many        the page asks whether the chosen ones are to be removed
                 ("Remove 12 documents?"); with one chosen it shows that
@@ -1058,15 +1059,23 @@ class Face:
             self.picked = self._as_listed(self.picked + [name])
         self.touched()
 
-    def pick_document(self, name: str) -> None:
-        """The user tapped the bin at the end of a document's row: that one
-        is chosen, and from now on a tap on a row chooses it or lets it go,
-        until the chosen ones are removed or the way back is taken. What
-        the page said of the last ones that were removed is read by now."""
-        if self._can_be_chosen(name) and not self.picking:
-            self.picking, self.picked = True, [name]
+    def pick_documents(self) -> None:
+        """The user tapped "Select" under the list: from now on a tap on a
+        row chooses that document or lets it go, until the chosen ones are
+        removed or the way back is taken. None is chosen yet. What the page
+        said of the last ones that were removed is read by now."""
+        if (self.page == "files" and self.files == "documents" and not self.removing and not self.many
+                and not self.picking and any(document["name"] not in self.going for document in self.documents)):
+            self.picking, self.picked = True, []
             self.kept, self._asked_for = [], 0
             self.touched()
+
+    def pick_document(self, name: str) -> None:
+        """The user tapped the bin at the end of a document's row: the
+        shorter way to the same, with that one chosen."""
+        if self._can_be_chosen(name) and not self.picking:
+            self.pick_documents()
+            self.picked = [name]
 
     def choose_all(self) -> None:
         """The user tapped the control that chooses every document, which
