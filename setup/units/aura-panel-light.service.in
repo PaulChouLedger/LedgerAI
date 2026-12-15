@@ -1,0 +1,46 @@
+# The panel's light: header pin 7 made an output and lit (template for aura-panel-light.service)
+#
+# The puck's panel is lit and put out by one line, a wire from the panel's
+# board to the Jetson's header pin 7 (setup/panel_light.py says how, and
+# why nothing else puts this panel out). As the board starts, that pin does
+# not drive, and with the wire on it the panel is black. This runs once at
+# every start, as root, as early as systemd runs anything: it has the pin's
+# pad drive, and puts the line high. On the Orin NX systemd starts 8 s after
+# the kernel, which is when this can run at the earliest; the picture of
+# her start is painted at about 15 s.
+#
+# It is not ordered before the system's own start (sysinit.target), so that
+# nothing of the board waits for it; only the login and the app do. If the
+# pad cannot be made to drive it fails, and the board starts all the same.
+#
+# After it the line is the app's account's to drive (the group gpio), and
+# the app's unit puts it high before every start and after every end
+# (aura4.service), so the panel is lit when nothing of ours runs.
+#
+# setup/install_board.sh fills in @AURA_PANEL_LIGHT@, the place outside the
+# tree it copies setup/panel_light.py to, and installs this as
+# /etc/systemd/system/aura-panel-light.service. Run it again after changing
+# this file.
+#
+# What it did at the last start:
+#   journalctl -u aura-panel-light -b
+#   cat /run/aura-panel-light
+
+[Unit]
+Description=Aura: the panel's light (header pin 7 made an output, and lit)
+DefaultDependencies=no
+Wants=sys-kernel-debug.mount
+After=sys-kernel-debug.mount
+Before=display-manager.service aura4.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=15
+ExecStart=@AURA_PANEL_LIGHT@ output
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=sysinit.target

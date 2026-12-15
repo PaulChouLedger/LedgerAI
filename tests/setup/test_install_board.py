@@ -199,6 +199,18 @@ case "$1" in
   enable) shift; for unit in "$@"; do touch "$FAKE_STATE/enabled_$unit"; done ;;
   is-enabled) if [ -e "$FAKE_STATE/enabled_$2" ]; then echo enabled; else echo disabled; exit 1; fi ;;
   is-active) echo inactive; exit 3 ;;
+  restart)
+    # The unit that makes header pin 7 an output leaves a note of what it found, for --check.
+    if [ "$2" = aura-panel-light.service ]; then
+      mkdir -p "$(dirname "$FAKE_PANEL_NOTE")"
+      if [ -e "$FAKE_STATE/pin_7_is_not_that_pad" ]; then
+        printf '%s\\n' "drives=no" "what=the register at 0x02448030 reads 0x00000000, which is not how the kernel says soc_gpio59_pac6 is set: it is not that pad's, and nothing changed" \\
+          "kernel=enable-input=1 pull=2 tristate=1" "lit=no" "uptime=9.02" > "$FAKE_PANEL_NOTE"
+        exit 1
+      fi
+      printf '%s\\n' "drives=yes" "what=0x0000000a written at 0x02448030, where 0x0000005a was" \\
+        "kernel=enable-input=0 pull=2 tristate=0" "lit=$(cat "$FAKE_STATE/panel_line" 2>/dev/null || echo yes)" "uptime=9.02" > "$FAKE_PANEL_NOTE"
+    fi ;;
 esac
 """,
     "curl": """
@@ -265,7 +277,7 @@ class Board:
         # A Jetson with JetPack 6.2, Python 3.10 and the usual groups.
         (self.state / "machine").write_text("aarch64\n")
         (self.state / "python_version").write_text("3.10\n")
-        (self.state / "groups").write_text("audio\nvideo\nsystemd-journal\n")
+        (self.state / "groups").write_text("audio\nvideo\nsystemd-journal\ngpio\n")
         (self.state / "download_content").write_bytes(MODEL_BYTES)
         (self.state / "ocr_data").write_bytes(OCR_DATA_BYTES)
         self.voice_archive = voice_archive()
@@ -291,6 +303,8 @@ class Board:
         self.units_dir = self.etc / "systemd"
         self.guard = self.etc / "usr-local-lib-aura" / "update_guard"       # the update's way back, outside the tree
         self.guard_owner = getpass.getuser()        # root on a board; the stand-in's copy is the test's own account's
+        self.panel_light = self.etc / "usr-local-lib-aura" / "panel_light"      # makes header pin 7 an output, as root
+        self.panel_note = self.etc / "run" / "aura-panel-light"     # what it found at this start of the board
         self.sudoers = self.etc / "sudoers.d" / "ledgerai-ops"
         self.polkit = self.etc / "polkit-1" / "localauthority" / "50-local.d" / "50-ledgerai-network.pkla"
         self.gdm = self.etc / "gdm3" / "custom.conf"
@@ -338,6 +352,8 @@ class Board:
             SYSTEMD_DIR="{self.units_dir}"
             GUARD_FILE="{self.guard}"
             GUARD_OWNER="{self.guard_owner}"
+            PANEL_LIGHT_FILE="{self.panel_light}"
+            PANEL_LIGHT_NOTE="{self.panel_note}"
             SUDOERS_FILE="{self.sudoers}"
             POLKIT_FILE="{self.polkit}"
             GDM_CONFIG="{self.gdm}"
@@ -371,6 +387,7 @@ class Board:
             "FAKE_SUDOERS": str(self.sudoers),
             "FAKE_POLKIT_FILE": str(self.polkit),
             "FAKE_USB_SOUND_RULE": str(self.usb_sound_udev),
+            "FAKE_PANEL_NOTE": str(self.panel_note),
         }
         return subprocess.run(["bash", "-c", program, "install_board.sh", *args],
                               env=env, capture_output=True, text=True, timeout=120)
@@ -400,7 +417,7 @@ class Board:
         """Calls that change the machine (reading its state does not count)."""
         changing = ("sudo ", "apt-get ", "usermod ", "install ", "curl ", "ldconfig", "udevadm ", "python3 -m venv",
                     "venv-python -m pip install", "venv-python -m pip uninstall", "venv-python -c",
-                    "systemctl enable", "systemctl daemon-reload")
+                    "systemctl enable", "systemctl daemon-reload", "systemctl start", "systemctl restart")
         return [call for call in self.calls() if call.startswith(changing)]
 
     def pip_installs(self) -> list[str]:
@@ -476,7 +493,7 @@ def test_full_install_on_a_new_board(board):
     # Enabled: every unit that says what starts it. The one the timer runs says nothing, and
     # "systemctl enable" of it would only warn. The timer is started now: it counts from then.
     assert ("systemctl enable aura4.service aura-ingest.service xvf3800-tuning.service aura-clocks.service "
-            "aura-update-guard.timer") in calls
+            "aura-panel-light.service aura-update-guard.timer") in calls
     assert index_of(calls, "systemctl enable") < index_of(calls, "systemctl start aura-update-guard.timer")
     assert (board.units_dir / "aura-clocks.service").read_text() == \
         (REPO / "setup" / "units" / "aura-clocks.service.in").read_text()
@@ -490,9 +507,10 @@ def test_full_install_on_a_new_board(board):
         assert (str(board.venv) in installed) == (unit != "xvf3800-tuning.service")
     assert f"ExecStart={board.repo}/boot/start_aura.sh" in (board.units_dir / "aura4.service").read_text()
 
-    # The script never starts the app; that is ops/deploy.sh --restart. The one thing it starts is the timer.
+    # The script never starts the app; that is ops/deploy.sh --restart. What it starts is the timer,
+    # and the unit that makes the panel's pin an output, which changes nothing that is seen.
     assert [call for call in calls if re.match(r"systemctl (start|restart)", call)] == \
-        ["systemctl start aura-update-guard.timer"]
+        ["systemctl start aura-update-guard.timer", "systemctl restart aura-panel-light.service"]
 
 
 def test_each_model_the_app_loads_by_name_is_downloaded_under_that_name(board):
@@ -1053,7 +1071,7 @@ def test_account_is_added_only_to_groups_that_exist(board):
     added = [call.split()[2] for call in board.calls() if call.startswith("usermod -aG")]
     mine = subprocess.run(["id", "-nG"], capture_output=True, text=True).stdout.split()
     # The stand-in has no "render" group.
-    assert added == [group for group in ("audio", "video", "systemd-journal") if group not in mine]
+    assert added == [group for group in ("audio", "video", "systemd-journal", "gpio") if group not in mine]
 
 
 # --- --check ---------------------------------------------------------------------
@@ -1066,6 +1084,13 @@ def test_check_on_a_new_board_lists_what_is_missing_and_changes_nothing(board):
                  "MISSING  aura4.service is not installed", "MISSING  aura-ingest.service is not installed",
                  "MISSING  xvf3800-tuning.service is not installed",
                  "MISSING  aura-clocks.service is not installed",
+                 "MISSING  aura-panel-light.service is not installed",
+                 f"MISSING  {board.panel_light} (makes header pin 7 an output at every start;",
+                 f"MISSING  header pin 7 has not been made an output since this board started (no {board.panel_note}); "
+                 "run --stage units",
+                 f"MISSING  {getpass.getuser()} is not in the gpio group, so the app cannot put the panel's light out or on; "
+                 "run --stage system",
+                 "MISSING  gpiod", "MISSING  jetson-gpio-common",
                  "MISSING  aura-update-guard.timer is not installed",
                  "MISSING  aura-update-guard.service is not installed",
                  f"MISSING  {board.guard} (puts a pack of the update back that did not start;",
@@ -1502,8 +1527,8 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
     result = board.run("--render-units", str(out))
     assert result.returncode == 0, result.stderr
     assert sorted(path.name for path in out.iterdir()) == \
-        ["aura-clocks.service", "aura-ingest.service", "aura-update-guard.service", "aura-update-guard.timer",
-         "aura4.service", "xvf3800-tuning.service"]
+        ["aura-clocks.service", "aura-ingest.service", "aura-panel-light.service", "aura-update-guard.service",
+         "aura-update-guard.timer", "aura4.service", "xvf3800-tuning.service"]
     uid = os.getuid()
     main_unit = (out / "aura4.service").read_text()
     # The folder may be missing (the "-"): a power cut in the middle of an update's swap leaves the
@@ -1549,7 +1574,8 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
         assert line in clocks
     kept = [line.split()[-1] for line in clocks if "--store" in line]
     assert kept and [line.split()[-1] for line in clocks if "--restore" in line] == kept
-    for text in (main_unit, ingest, tuning, "\n".join(clocks), "\n".join(watch), "\n".join(timer)):
+    for text in (main_unit, ingest, tuning, "\n".join(clocks), "\n".join(watch), "\n".join(timer),
+                 (out / "aura-panel-light.service").read_text()):
         assert "@AURA_" not in text
         assert "/home/ledger" not in text and "Aura4" not in text
     assert board.changes() == []
@@ -1664,6 +1690,152 @@ def test_a_way_back_that_is_another_accounts_is_missing(board):
     assert result.returncode == 1
     assert (f"MISSING  {board.guard} is {getpass.getuser()}'s and not somebody-else's, or cannot be run: "
             "a pack could change it; run --stage units") in result.stdout
+
+
+# --- The panel's light: header pin 7 --------------------------------------------------
+# The panel is lit by a line wired to header pin 7, whose pad does not drive as the board starts.
+# setup/panel_light.py makes it drive, as root, once at every start (tests/setup/test_panel_light.py);
+# the install copies it out of the tree, has it run at once, and --check says what it found.
+
+def test_what_makes_the_pin_an_output_is_installed_before_its_unit_and_run_at_once(board):
+    result = board.run("--stage", "units")
+    assert result.returncode == 0, result.stdout
+    assert board.panel_light.read_bytes() == (REPO / "setup" / "panel_light.py").read_bytes()
+    assert os.access(board.panel_light, os.X_OK)
+    calls = board.calls()
+    its = [call for call in calls if call.startswith("install ") and call.endswith(f"setup/panel_light.py {board.panel_light}")]
+    assert len(its) == 1 and its[0].startswith("install -D -m 755 -o root -g root "), its
+    assert "sudo " + its[0] in calls, "root's: the account cannot write there"
+    assert calls.index(its[0]) < index_of(calls, "install -m 644 -o root -g root"), "the units name it"
+    unit = (board.units_dir / "aura-panel-light.service").read_text()
+    assert f"ExecStart={board.panel_light} output" in unit.splitlines() and "@AURA_" not in unit
+    app = (board.units_dir / "aura4.service").read_text().splitlines()
+    assert f"ExecStartPre=-{board.panel_light} lit" in app and f"ExecStopPost=-{board.panel_light} lit" in app
+    # Run now, where it would otherwise be at the next start of the board: once the unit is there and enabled.
+    assert index_of(calls, "systemctl enable") < index_of(calls, "sudo systemctl restart aura-panel-light.service")
+    assert "Header pin 7 drives (the panel's light): 0x0000000a written at 0x02448030" in result.stdout
+
+
+def test_a_board_whose_pin_cannot_be_made_to_drive_is_installed_all_the_same_and_the_check_says_so(board):
+    board.flag("pin_7_is_not_that_pad")
+    result = board.run("--stage", "units")
+    assert result.returncode == 0, result.stdout
+    assert "FAILED" not in result.stdout
+    assert "Header pin 7 could NOT be made to drive: the register at 0x02448030 reads 0x00000000" in result.stdout
+    assert "journalctl -u aura-panel-light.service -b" in result.stdout
+    # Everything of the stage is there: the units after it too, and the timer is started.
+    assert (board.units_dir / "aura-update-guard.timer").is_file()
+    assert "systemctl start aura-update-guard.timer" in board.calls()
+    assert board.run().returncode == 1, "the check at the end of an install says what is missing"
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert ("MISSING  header pin 7 does not drive: the register at 0x02448030 reads 0x00000000, which is not how "
+            "the kernel says soc_gpio59_pac6 is set") in result.stdout
+    assert "ok       aura-panel-light.service installed and enabled" in result.stdout
+
+
+def test_check_asks_of_every_unit_that_is_enabled_whether_it_is(board):
+    """It took an enabled unit for one that a timer runs, and did not ask: the list of the enabled
+    was searched while it was still being written, and whoever wrote it was ended by that."""
+    assert board.run().returncode == 0
+    enabled = ("aura4.service", "aura-ingest.service", "xvf3800-tuning.service", "aura-clocks.service",
+               "aura-panel-light.service", "aura-update-guard.timer")
+    for _ in range(3):
+        result = board.run("--check")
+        for unit in enabled:
+            assert f"ok       {unit} installed and enabled" in result.stdout, unit
+        assert result.stdout.count("(run by its timer)") == 1 and "Broken pipe" not in result.stdout
+    (board.state / "enabled_aura4.service").unlink()
+    result = board.run("--check")
+    assert result.returncode == 1 and "MISSING  aura4.service is installed but not enabled" in result.stdout
+
+
+def test_check_says_that_the_pin_drives_and_what_was_found(board):
+    assert board.run().returncode == 0
+    result = board.run("--check")
+    assert result.returncode == 0, result.stdout
+    for line in (f"ok       {board.panel_light} is the tree's setup/panel_light.py, and {getpass.getuser()}'s",
+                 "ok       header pin 7 drives since this start (9.02 s after the kernel's): 0x0000000a written at "
+                 "0x02448030, where 0x0000005a was. The kernel: enable-input=0 pull=2 tristate=0",
+                 "ok       the line was put high then: a panel wired to pin 7 is lit when nothing of ours runs",
+                 f"ok       {getpass.getuser()} is in the gpio group (the header's lines)",
+                 "ok       gpiod", "ok       jetson-gpio-common"):
+        assert line in result.stdout, line
+    assert board.changes() == [call for call in board.changes() if "--check" not in call]
+
+
+def test_check_says_missing_after_a_start_of_the_board_at_which_the_unit_did_not_run(board):
+    """The note is in /run, which is empty at every start: no note, and the pin is as the firmware left it."""
+    assert board.run().returncode == 0
+    board.panel_note.unlink()
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert (f"MISSING  header pin 7 has not been made an output since this board started (no {board.panel_note}); "
+            "run --stage units") in result.stdout
+    assert board.run("--stage", "units").returncode == 0 and board.run("--check").returncode == 0
+
+
+def test_check_says_whose_the_line_was_when_it_was_not_put_high(board):
+    board.flag("panel_line", "held")
+    assert board.run().returncode == 0
+    result = board.run("--check")
+    assert result.returncode == 0
+    assert "ok       the line was another program's then, which decides whether the panel is lit" in result.stdout
+    board.flag("panel_line", "no")
+    assert board.run("--stage", "units").returncode == 0
+    result = board.run("--check")
+    assert result.returncode == 0, "the pad drives; that the line was not put high is said, and the app does it at its start"
+    assert "warn     the line could not be put high then; journalctl -u aura-panel-light.service -b says why" in result.stdout
+
+
+def test_check_says_when_what_makes_the_pin_an_output_is_missing_differs_or_could_be_changed(board):
+    assert board.run().returncode == 0
+    source = board.repo / "setup" / "panel_light.py"
+    source.write_text(source.read_text() + "# changed\n")
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert f"MISSING  {board.panel_light} differs from the tree's setup/panel_light.py; run --stage units" in result.stdout
+    assert board.run("--stage", "units").returncode == 0 and board.run("--check").returncode == 0
+
+    board.panel_light.chmod(0o644)
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert f"MISSING  {board.panel_light} is {getpass.getuser()}'s and not" in result.stdout
+    assert "it runs as root, and the app's account could change it" in result.stdout
+    board.panel_light.chmod(0o755)
+
+    board.guard_owner = "somebody-else"         # on a board: root. The stand-in's copy is the test's own account's.
+    assert f"MISSING  {board.panel_light} is {getpass.getuser()}'s and not somebody-else's" in board.run("--check").stdout
+    board.guard_owner = getpass.getuser()
+
+    board.panel_light.unlink()
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert f"MISSING  {board.panel_light} (makes header pin 7 an output at every start;" in result.stdout
+
+
+def test_check_notices_an_account_that_cannot_drive_the_line(board):
+    assert board.run().returncode == 0
+    mine = subprocess.run(["id", "-nG"], capture_output=True, text=True).stdout.split()
+    if "gpio" in mine:
+        pytest.skip("this machine's account is in a gpio group of its own")
+    (board.state / "added_groups").write_text("audio\nvideo\nsystemd-journal\n")
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert (f"MISSING  {getpass.getuser()} is not in the gpio group, so the app cannot put the panel's light out "
+            "or on; run --stage system") in result.stdout
+
+
+def test_check_warns_on_a_jetpack_whose_kernel_does_not_keep_a_line_that_is_let_go(board):
+    """Before L4T 36.5 the kernel gave a line that was let go to its pad's other function (NVIDIA's forum)."""
+    assert board.run().returncode == 0
+    warning = "warn     L4T R36.4: before R36.5 the kernel gives a line that is let go to its pad's other function"
+    result = board.run("--check")       # the stand-in is R36, REVISION: 4.3
+    assert result.returncode == 0 and warning in result.stdout
+    (board.etc / "nv_tegra_release").write_text(        # the Orin NX's
+        "# R36 (release), REVISION: 5.2, GCID: 46426093, BOARD: generic, EABI: aarch64, DATE: Thu Jul 16 18:56:22 UTC 2026\n")
+    result = board.run("--check")
+    assert result.returncode == 0 and "the kernel gives a line that is let go" not in result.stdout
 
 
 # --- Microphone tuning ---------------------------------------------------------------

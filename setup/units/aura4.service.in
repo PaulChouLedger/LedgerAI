@@ -41,6 +41,11 @@ Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@AURA_UID@/bus"
 # no pack can change it or leave it out (setup/update_guard.sh says what it
 # does). It runs before the tree's own script and never fails a start.
 ExecStartPre=-@AURA_GUARD@ start @AURA_REPO_DIR@
+# The panel's light, a line the app's account drives (setup/panel_light.py):
+# put high before every start, and below after every end, however she ended.
+# The screen puts it out while she sleeps; a puck must never be left dark
+# with nothing of ours running to light it again.
+ExecStartPre=-@AURA_PANEL_LIGHT@ lit
 ExecStart=@AURA_REPO_DIR@/boot/start_aura.sh
 
 # The page is on 8080. Ports 80 and 443 are the same page, so a computer that
@@ -57,6 +62,8 @@ KillSignal=SIGTERM
 TimeoutStopSec=10
 # Belt-and-suspenders: release ALSA devices after teardown
 ExecStopPost=+/bin/bash -c 'for d in /dev/snd/pcmC*c /dev/snd/pcmC*p; do [ -e "$d" ] && fuser -k "$d" 2>/dev/null; done; true'
+# And the panel lit, whatever she was when she ended: asleep, stopped, or fallen.
+ExecStopPost=-@AURA_PANEL_LIGHT@ lit
 
 Restart=always
 RestartSec=10

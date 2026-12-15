@@ -154,12 +154,14 @@ APT_PACKAGES="
     python3-venv python3-pip python3-dev build-essential cmake pkg-config git curl
     libsndfile1 libasound2-dev alsa-utils pulseaudio-utils ffmpeg
     bluez network-manager policykit-1 openssl avahi-daemon avahi-utils
-    libusb-1.0-0 usbutils
+    libusb-1.0-0 usbutils gpiod jetson-gpio-common
     unclutter xdotool x11-xserver-utils psmisc libglib2.0-bin openbox xloadimage
 "
 
-# Groups the account needs: sound devices, the GPU, and reading unit logs.
-ACCOUNT_GROUPS="audio video render systemd-journal"
+# Groups the account needs: sound devices, the GPU, reading unit logs, and
+# the header's lines (the panel's light is one: setup/panel_light.py).
+# jetson-gpio-common makes the group gpio and gives it the lines.
+ACCOUNT_GROUPS="audio video render systemd-journal gpio"
 
 # The systemd units, as "installed-name:template" pairs, and where they go.
 # UNITS are the app: ops/deploy.sh restarts them, and the board counts as up
@@ -169,7 +171,7 @@ SUDOERS_FILE="/etc/sudoers.d/ledgerai-ops"
 UNITS="aura4.service:setup/units/aura4.service.in aura-ingest.service:setup/units/aura-ingest.service.in"
 # BOOT_UNITS run once at boot and exit. They are installed and enabled the
 # same way, but nothing restarts them.
-BOOT_UNITS="xvf3800-tuning.service:setup/units/xvf3800-tuning.service.in aura-clocks.service:setup/units/aura-clocks.service.in"
+BOOT_UNITS="xvf3800-tuning.service:setup/units/xvf3800-tuning.service.in aura-clocks.service:setup/units/aura-clocks.service.in aura-panel-light.service:setup/units/aura-panel-light.service.in"
 # TIMED_UNITS: a timer and the unit it runs. The timer is enabled; the unit
 # it runs has nothing to be enabled by.
 TIMED_UNITS="aura-update-guard.timer:setup/units/aura-update-guard.timer.in aura-update-guard.service:setup/units/aura-update-guard.service.in"
@@ -184,6 +186,20 @@ TIMED_UNITS="aura-update-guard.timer:setup/units/aura-update-guard.timer.in aura
 GUARD_SOURCE="setup/update_guard.sh"
 GUARD_FILE="/usr/local/lib/aura/update_guard"
 GUARD_OWNER="root"
+
+# The panel's light (setup/panel_light.py says what it is and does): header
+# pin 7 is made an output once at every start, as root, by
+# aura-panel-light.service. It runs as root, so it is copied out of the tree
+# as the way back is, to where the app's account cannot write. What it found
+# at this start it leaves in PANEL_LIGHT_NOTE, which is what --check reads:
+# the kernel's own account of the pin is root's alone to read. A line that is
+# let go keeps its level from L4T 36.5 on (PANEL_LIGHT_L4T_REVISION).
+PANEL_LIGHT_SOURCE="setup/panel_light.py"
+PANEL_LIGHT_FILE="/usr/local/lib/aura/panel_light"
+PANEL_LIGHT_UNIT="aura-panel-light.service"
+PANEL_LIGHT_NOTE="/run/aura-panel-light"
+PANEL_LIGHT_GROUP="gpio"            # whose the header's lines are (jetson-gpio-common's udev rule)
+PANEL_LIGHT_L4T_REVISION=5
 
 # Microphone tuning. The XVF3800 forgets its settings when it loses power, so
 # xvf3800-tuning.service sends them at every boot (boot/tune_xvf3800.py), using
@@ -348,7 +364,7 @@ fetch_verified() {
 # Fill in one unit template and print the result.
 render_unit() {
     local template="$1" value
-    for value in "$(id -un)" "$(id -gn)" "$HOME" "$AURA_REPO_DIR" "$AURA_VENV_DIR" "$GUARD_FILE"; do
+    for value in "$(id -un)" "$(id -gn)" "$HOME" "$AURA_REPO_DIR" "$AURA_VENV_DIR" "$GUARD_FILE" "$PANEL_LIGHT_FILE"; do
         if printf '%s' "$value" | grep -q '[[:space:]|&\\]'; then
             die "'$value' contains a space, '|', '&' or a backslash, which cannot be written into a unit file"
         fi
@@ -360,6 +376,7 @@ render_unit() {
         -e "s|@AURA_REPO_DIR@|$AURA_REPO_DIR|g" \
         -e "s|@AURA_VENV_DIR@|$AURA_VENV_DIR|g" \
         -e "s|@AURA_GUARD@|$GUARD_FILE|g" \
+        -e "s|@AURA_PANEL_LIGHT@|$PANEL_LIGHT_FILE|g" \
         "$AURA_REPO_DIR/$template"
 }
 
@@ -394,6 +411,24 @@ owner_of() {
 guard_is_installed() {
     [ -f "$GUARD_FILE" ] && [ -x "$GUARD_FILE" ] && cmp -s "$AURA_REPO_DIR/$GUARD_SOURCE" "$GUARD_FILE" \
         && [ "$(owner_of "$GUARD_FILE")" = "$GUARD_OWNER" ]
+}
+
+# The same of what makes the panel's pin an output.
+panel_light_is_installed() {
+    [ -f "$PANEL_LIGHT_FILE" ] && [ -x "$PANEL_LIGHT_FILE" ] && cmp -s "$AURA_REPO_DIR/$PANEL_LIGHT_SOURCE" "$PANEL_LIGHT_FILE" \
+        && [ "$(owner_of "$PANEL_LIGHT_FILE")" = "$GUARD_OWNER" ]
+}
+
+# One line of PANEL_LIGHT_NOTE: `panel_light_noted drives` prints "yes" or "no", or nothing when there is no note.
+panel_light_noted() {
+    [ -r "$PANEL_LIGHT_NOTE" ] || return 0
+    sed -n "s/^$1=//p" "$PANEL_LIGHT_NOTE" | head -1
+}
+
+# The second number of this board's L4T ("5" of R36, REVISION: 5.2), or nothing.
+l4t_revision() {
+    [ -r "$L4T_RELEASE_FILE" ] || return 0
+    sed -n 's/^# R[0-9][0-9]* .*REVISION: \([0-9][0-9]*\).*/\1/p' "$L4T_RELEASE_FILE" | head -1
 }
 
 # The sudo rules: ops/deploy.sh --restart restarts the units without a password,
@@ -1133,6 +1168,8 @@ stage_units() {
     # The update's way back first: the app's unit names it, and must not be installed without it.
     sudo install -D -m 755 -o root -g root "$AURA_REPO_DIR/$GUARD_SOURCE" "$GUARD_FILE"
     note "Installed $GUARD_FILE (puts a pack of the update back that did not start; outside the tree, root's)"
+    sudo install -D -m 755 -o root -g root "$AURA_REPO_DIR/$PANEL_LIGHT_SOURCE" "$PANEL_LIGHT_FILE"
+    note "Installed $PANEL_LIGHT_FILE (makes header pin 7 an output at every start, for the panel's light; root's)"
     for name in $(unit_names); do
         sudo install -m 644 -o root -g root "$rendered/$name" "$SYSTEMD_DIR/$name"
         note "Installed $SYSTEMD_DIR/$name"
@@ -1145,6 +1182,14 @@ stage_units() {
     for timer in $(unit_names | grep '\.timer$'); do
         sudo systemctl start "$timer"
     done
+    # The panel's pin is made an output now as well, where it otherwise would be at the next
+    # start of the board: nothing is seen of it (the line is put high, which is lit), and
+    # --check can say at once whether the pin drives. A board it fails on is installed all the same.
+    if sudo systemctl restart "$PANEL_LIGHT_UNIT"; then
+        note "Header pin 7 drives (the panel's light): $(panel_light_noted what)"
+    else
+        note "Header pin 7 could NOT be made to drive: $(panel_light_noted what). journalctl -u $PANEL_LIGHT_UNIT -b says more; --check will say MISSING."
+    fi
     note "The units start at the next boot. To start them now, from the Mac: ops/deploy.sh --restart"
 }
 
@@ -1274,9 +1319,58 @@ run_check() {
         missing=1
     fi
 
+    say "Check: the panel's light (header pin 7)"
+    if panel_light_is_installed; then
+        echo "ok       $PANEL_LIGHT_FILE is the tree's $PANEL_LIGHT_SOURCE, and $GUARD_OWNER's"
+    elif [ ! -f "$PANEL_LIGHT_FILE" ]; then
+        echo "MISSING  $PANEL_LIGHT_FILE (makes header pin 7 an output at every start; without it a panel whose light is wired to that pin is black); run --stage units"
+        missing=1
+    elif ! cmp -s "$AURA_REPO_DIR/$PANEL_LIGHT_SOURCE" "$PANEL_LIGHT_FILE"; then
+        echo "MISSING  $PANEL_LIGHT_FILE differs from the tree's $PANEL_LIGHT_SOURCE; run --stage units"
+        missing=1
+    else
+        echo "MISSING  $PANEL_LIGHT_FILE is $(owner_of "$PANEL_LIGHT_FILE")'s and not $GUARD_OWNER's, or cannot be run: it runs as root, and the app's account could change it; run --stage units"
+        missing=1
+    fi
+    case "$(panel_light_noted drives)" in
+        yes)
+            echo "ok       header pin 7 drives since this start ($(panel_light_noted uptime) s after the kernel's): $(panel_light_noted what). The kernel: $(panel_light_noted kernel)"
+            case "$(panel_light_noted lit)" in
+                yes)  echo "ok       the line was put high then: a panel wired to pin 7 is lit when nothing of ours runs" ;;
+                held) echo "ok       the line was another program's then, which decides whether the panel is lit" ;;
+                *)    echo "warn     the line could not be put high then; journalctl -u $PANEL_LIGHT_UNIT -b says why" ;;
+            esac
+            ;;
+        no)
+            echo "MISSING  header pin 7 does not drive: $(panel_light_noted what). A panel whose light is wired to it is black; journalctl -u $PANEL_LIGHT_UNIT -b"
+            missing=1
+            ;;
+        *)
+            echo "MISSING  header pin 7 has not been made an output since this board started (no $PANEL_LIGHT_NOTE); run --stage units"
+            missing=1
+            ;;
+    esac
+    # The app's account drives the line once it is an output: the unit before each start and
+    # after each end, and the screen while she runs. Asked by name, as for the microphone's group.
+    if id -nG "$(id -un)" | tr ' ' '\n' | grep -qx "$PANEL_LIGHT_GROUP"; then
+        echo "ok       $(id -un) is in the $PANEL_LIGHT_GROUP group (the header's lines)"
+    else
+        echo "MISSING  $(id -un) is not in the $PANEL_LIGHT_GROUP group, so the app cannot put the panel's light out or on; run --stage system"
+        missing=1
+    fi
+    name="$(l4t_revision)"
+    if [ -n "$name" ] && [ "$name" -lt "$PANEL_LIGHT_L4T_REVISION" ]; then
+        echo "warn     L4T R$SUPPORTED_L4T_MAJOR.$name: before R$SUPPORTED_L4T_MAJOR.$PANEL_LIGHT_L4T_REVISION the kernel gives a line that is let go to its pad's other function (NVIDIA's forum; not tried here), so the panel may go dark when nothing holds the line"
+    fi
+
     say "Check: systemd units"
     rendered="$(mktemp -d)"
     render_units_into "$rendered"
+    # The list is made first and then searched. Searched as it was written, grep ended at the
+    # name it looked for, whoever wrote the names after it was ended by that, and with pipefail
+    # an enabled unit was then taken for one a timer runs and never asked whether it is enabled.
+    local enabled
+    enabled="$(enabled_unit_names)"
     for name in $(unit_names); do
         if [ ! -f "$SYSTEMD_DIR/$name" ]; then
             echo "MISSING  $name is not installed"
@@ -1284,7 +1378,7 @@ run_check() {
         elif ! cmp -s "$rendered/$name" "$SYSTEMD_DIR/$name"; then
             echo "MISSING  $name is installed but differs from the repo's template; run --stage units"
             missing=1
-        elif ! enabled_unit_names | grep -qx -- "$name"; then
+        elif ! grep -qx -- "$name" <<<"$enabled"; then
             echo "ok       $name installed (run by its timer)"
         elif [ "$(systemctl is-enabled "$name" 2>/dev/null)" != enabled ]; then
             echo "MISSING  $name is installed but not enabled"
