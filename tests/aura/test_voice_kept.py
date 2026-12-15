@@ -1,0 +1,314 @@
+"""tools/voice/models.py and tools/voice/score_kept.py: newer models that tell voices apart, and sound
+kept at the puck gone through again with them and with another gain.
+
+The models' features are held to numbers made by Kaldi's own code (kaldi-native-fbank 1.22, as sherpa-onnx
+sets it up) for a made sound; the models themselves and the lock's are stood in for.
+"""
+import importlib.util
+import sys
+import types
+import wave
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+RATE = 16000
+
+
+def loaded(name):
+    spec = importlib.util.spec_from_file_location(f"voice_{name}", REPO / "tools" / "voice" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def models():
+    return loaded("models")
+
+
+@pytest.fixture(scope="module")
+def tool():
+    return loaded("score_kept")
+
+
+def a_made_sound():
+    """Half a second: a tone that rises, a tone that stays and a hiss. Made of whole numbers and sines, so
+    it is the same sound on every machine."""
+    n = np.arange(8000)
+    t = n / RATE
+    return (0.3 * np.sin(2 * np.pi * (200.0 + 1500.0 * t) * t) + 0.1 * np.sin(2 * np.pi * 3100.0 * t)
+            + 0.02 * np.sin(0.37 * (n % 1009) ** 2)).astype(np.float32)
+
+
+# What Kaldi's own code makes of that sound: (frame, band) -> the band's log energy, and a frame's sum.
+KALDIS = {(0, 0): 16.7108, (0, 40): 17.1717, (0, 79): 20.9953, (25, 10): 12.5398, (25, 33): 15.0376,
+          (25, 60): 20.1949, (49, 0): 13.5867, (49, 55): 24.4504, (49, 79): 21.3094}
+KALDIS_SUMS = {0: 1507.929, 12: 1381.557, 25: 1376.001, 37: 1335.853, 49: 1569.420}
+
+
+def test_the_features_are_kaldis(models):
+    made = models.features(a_made_sound())
+    assert made.shape == (50, 80) and made.dtype == np.float32, "a frame every 10 ms, the ends mirrored, 80 bands"
+    for (frame, band), kaldis in KALDIS.items():
+        assert made[frame, band] == pytest.approx(kaldis, abs=0.002), (frame, band)
+    for frame, kaldis in KALDIS_SUMS.items():
+        assert float(made[frame].sum()) == pytest.approx(kaldis, abs=0.02), frame
+    assert float(made.mean()) == pytest.approx(17.3288, abs=0.001)
+
+
+def test_a_short_sound_and_no_sound_have_their_frames(models):
+    assert models.features(a_made_sound()[:int(0.26 * RATE)]).shape == (26, 80)
+    assert models.features(a_made_sound()[:100]).shape == (1, 80), "shorter than a frame: mirrored to one"
+    assert models.features(np.zeros(0, np.float32)).shape == (0, 80)
+    assert np.isfinite(models.features(np.zeros(RATE, np.float32))).all(), "silence has a floor, not minus infinity"
+
+
+def test_the_sound_is_counted_as_a_sound_file_counts_it(models):
+    """The models were trained on 16-bit samples: twice as loud is 2 ln 2 more in every band."""
+    sound = a_made_sound()
+    assert np.allclose(models.features(sound * 0.5), models.features(sound) - 2 * np.log(2), atol=0.001)
+
+
+class Session:
+    """Stands in for onnxruntime's: gives back the sum of each band's first half of the frames, so the
+    features it was given can be told from what comes out."""
+    said = {"normalize_samples": "0", "feature_normalize_type": "global-mean"}
+    given = []
+
+    def __init__(self, path, sess_options=None, providers=None):
+        self.providers = providers
+
+    def get_modelmeta(self):
+        return types.SimpleNamespace(custom_metadata_map=dict(self.said))
+
+    def get_inputs(self):
+        return [types.SimpleNamespace(name="feats")]
+
+    def run(self, _, feeds):
+        Session.given.append(feeds["feats"])
+        return [feeds["feats"][:, :feeds["feats"].shape[1] // 2, :].sum(axis=1)]
+
+
+@pytest.fixture
+def onnxruntime(monkeypatch):
+    module = types.SimpleNamespace(InferenceSession=Session, SessionOptions=lambda: types.SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "onnxruntime", module)
+    monkeypatch.setattr(Session, "said", dict(Session.said))
+    monkeypatch.setattr(Session, "given", [])
+    return module
+
+
+def test_a_model_is_given_the_features_with_each_bands_mean_taken_off_and_runs_on_the_cpu(models, onnxruntime):
+    model = models.Model("a_model.onnx")
+    assert model._session.providers == ["CPUExecutionProvider"], "beside the app, not on its GPU"
+    numbers = model.numbers(a_made_sound())
+    given = Session.given[0]
+    assert given.shape == (1, 50, 80) and given.dtype == np.float32
+    assert np.abs(given[0].mean(axis=0)).max() < 1e-4, "the mean over the recording is taken off each band"
+    assert np.allclose(given[0], models.features(a_made_sound()) - models.features(a_made_sound()).mean(axis=0), atol=1e-4)
+    assert np.linalg.norm(numbers) == pytest.approx(1.0, abs=1e-6), "a voice's numbers have the length 1"
+    assert model.numbers(a_made_sound()[:int(0.19 * RATE)]) is None, "next to nothing is no voice"
+
+
+def test_a_file_that_wants_other_features_is_refused(models, onnxruntime):
+    Session.said["normalize_samples"] = "1"
+    with pytest.raises(ValueError, match="other features"):
+        models.Model("another.onnx")
+
+
+def test_only_a_file_with_its_checksum_is_taken_for_a_model(models, tmp_path, monkeypatch):
+    import hashlib
+    monkeypatch.setattr(models, "FILES", {"one": ("one.onnx", hashlib.sha256(b"one").hexdigest()),
+                                          "two": ("two.onnx", hashlib.sha256(b"two").hexdigest()),
+                                          "three": ("three.onnx", hashlib.sha256(b"three").hexdigest())})
+    (tmp_path / "one.onnx").write_bytes(b"one")
+    (tmp_path / "two.onnx").write_bytes(b"half of two")
+    assert models.found(tmp_path) == {"one": tmp_path / "one.onnx"}
+
+
+def test_the_two_models_are_named_with_where_they_come_from_and_their_checksums(models):
+    assert set(models.FILES) == {"cam++", "resnet34"}
+    for file, checksum in models.FILES.values():
+        assert file.endswith(".onnx") and len(checksum) == 64 and int(checksum, 16) >= 0
+    assert models.RELEASE.startswith("https://github.com/k2-fsa/sherpa-onnx/releases/download/")
+    tool_says = (REPO / "tools" / "voice" / "score_kept.py").read_text()
+    for file, _ in models.FILES.values():
+        assert models.RELEASE + file in tool_says, "the tool's own words say where to fetch each from"
+
+
+# --- the kept sound ---------------------------------------------------------------------------------
+
+def test_whose_try_a_file_is_stands_in_its_name(tool):
+    assert tool.named("20261215-141203_07_hl1_mic2.wav") == \
+        {"voice": "h", "what": "l", "where": "1", "mic_gain": 2.0, "kept": True}
+    assert tool.named("20261215-141203_12_mw2.wav") == \
+        {"voice": "m", "what": "w", "where": "2", "mic_gain": None, "kept": True}
+    assert tool.named("/somewhere/20261215-141203_03_os3_mic1.5.wav")["mic_gain"] == 1.5
+    assert tool.named("v70_Daniel.wav") == {"voice": "Daniel", "what": "l", "where": "70", "mic_gain": None, "kept": False}
+    assert tool.named("mac_100_Karen.wav")["voice"] == "Karen" and tool.named("mac_100_Karen.wav")["where"] == "100"
+    for other in ("room_before.wav", "q3.wav", "mac_100.wav", "20261215-141203_07_xl1.wav"):
+        assert tool.named(other) is None, other
+
+
+def test_the_kept_names_are_the_measuring_tools(tool):
+    """The file names are made in measure_on_board.py; what they are made of has to be what is read here."""
+    source = (REPO / "tools" / "voice" / "measure_on_board.py").read_text()
+    assert """name = (f"{stamp}_{row['n']:02d}_{row['who']}{row['what']}{row['range']}\"""" in source
+    assert """(f"_mic{mic_gain:g}" if mic_gain is not None else "") + ".wav")""" in source
+    measure = loaded("measure_on_board")
+    assert set(measure.WHO) == {"h", "o", "m"} and measure.WHAT == tool.WHAT and measure.RANGE == tool.RANGE
+
+
+def test_a_try_is_read_as_the_microphone_gave_it_and_given_on_as_the_listener_gives_it(tool, tmp_path):
+    two = np.stack([np.array([0, 16384, -32768, 20000], "<i2"), np.array([1, 2, 3, 4], "<i2")], axis=1)
+    with wave.open(str(tmp_path / "a.wav"), "wb") as file:
+        file.setnchannels(2), file.setsampwidth(2), file.setframerate(RATE)
+        file.writeframes(two.tobytes())
+    assert tool.given(tmp_path / "a.wav").tolist() == [0, 16384, -32768, 20000], "the app's channel is the first"
+    assert tool.given(tmp_path / "a.wav", channel=1).tolist() == [1, 2, 3, 4]
+    sound = tool.given(tmp_path / "a.wav")
+    assert tool.as_the_lock_is_given(sound, 1.0).tolist() == pytest.approx([0, 0.5, -1.0, 20000 / 32768])
+    assert tool.as_the_lock_is_given(sound, 3.0).tolist() == pytest.approx([0, 1.0, -1.0, 1.0]), \
+        "with a gain, what is beyond full scale is cut off, as the listener's _voice does"
+    assert tool.levels(sound, 3.0) == {"mic_peak": 1.0, "mic_rail_pct": 25.0, "app_cut_pct": 75.0}
+    assert tool.levels(sound, 1.0)["app_cut_pct"] == 0.0
+
+
+def of(angle):
+    return np.array([np.cos(angle), np.sin(angle)])
+
+
+def tries_of(*tags):
+    return [{"voice": voice, "what": what, "where": where, "speech_s": speech_s, "kept": True}
+            for voice, what, where, speech_s in tags]
+
+
+def test_a_voice_is_learned_from_three_long_sentences_and_a_try_it_was_learned_from_is_not_held_against_it(tool):
+    tries = tries_of(("h", "l", "1", 3.0), ("h", "l", "1", 3.0), ("h", "l", "1", 3.0), ("h", "l", "1", 3.0),
+                     ("h", "s", "2", 1.0), ("m", "l", "1", 3.0), ("h", "l", "1", 1.5), ("o", "w", "2", 0.6))
+    numbers = [of(0.0), of(0.1), of(-0.1), of(0.05), of(0.3), of(1.2), of(0.0), None]
+    own, others, profiles = tool.held_against(numbers, tries, "h", {"1"})
+    assert profiles == 4, "each three of the four long sentences near that have two seconds of speech"
+    assert sorted(own) == [0, 1, 2, 3, 4, 6] and sorted(others) == [5], "a try with no numbers is held against nothing"
+    assert [len(own[i]) for i in (0, 1, 2, 3)] == [1, 1, 1, 1], "each long one only against the profile it is not in"
+    assert len(own[4]) == 4 and len(own[6]) == 4 and len(others[5]) == 4
+    assert min(own[0] + own[1] + own[2] + own[3]) > 0.98 and max(others[5]) < 0.45
+
+
+def test_with_fewer_than_three_to_learn_from_nothing_is_learned(tool):
+    tries = tries_of(("h", "l", "1", 3.0), ("h", "l", "1", 3.0), ("h", "l", "2", 3.0), ("h", "s", "1", 3.0))
+    numbers = [of(0.0)] * 4
+    assert tool.held_against(numbers, tries, "h", {"1"}) == ({}, {}, 0), "across the room and short are not learned from"
+    assert tool.held_against(numbers, tries, "h", None)[2] == 1
+
+
+def test_many_long_sentences_make_twenty_profiles_and_the_same_ones_every_run(tool):
+    tries = tries_of(*[("h", "l", "1", 3.0)] * 9)
+    numbers = [of(0.01 * i) for i in range(9)]
+    first = tool.held_against(numbers, tries, "h")
+    assert first[2] == tool.PROFILES_AT_MOST == 20 and first == tool.held_against(numbers, tries, "h")
+
+
+def test_a_voice_can_be_learned_from_the_sound_at_one_gain_and_held_against_it_at_another(tool):
+    tries = tries_of(*[("h", "l", "1", 3.0)] * 4)
+    whole, cut = [of(0.0)] * 4, [of(0.5)] * 4
+    own, _, _ = tool.held_against(whole, tries, "h", None, learned_from=cut)
+    assert own[0] == [pytest.approx(np.cos(0.5))]
+
+
+def test_the_table_says_his_by_range_the_others_and_how_many_of_his_are_over_every_other(tool):
+    his_near, his_far, another, phrase = tries_of(("h", "l", "1", 3.0), ("h", "l", "2", 3.0), ("m", "l", "1", 3.0),
+                                                  ("m", "w", "1", 0.6))
+    lines = tool.table([(his_near, [0.9, 0.8]), (his_far, [0.7, 0.5])], [(another, [0.3, 0.59]), (phrase, [0.95])],
+                       passes_at=0.75)
+    text = "\n".join(lines)
+    assert "the wake phrase alone" in lines[0] and "a long sentence" in lines[2], "in the order of the checklist"
+    near = next(line for line in lines if "his, near" in line)
+    far = next(line for line in lines if "his, across the room" in line)
+    assert "0.80 / 0.90 / 0.90" in near and "over every other (0.60): 100 %" in near and "let in at 0.75: 100 %" in near
+    assert "over every other (0.60):  50 %" in far and "let in at 0.75:   0 %" in far, \
+        "over every other long sentence: the phrase's score is the phrase's"
+    assert "0.30 / 0.59 / 0.59" in text and "the wake phrase alone" in text
+    assert "let in at" not in "\n".join(tool.table([(his_near, [0.9])], [(another, [0.3])]))
+
+
+def speech_of(voice):
+    return voice[np.abs(voice) > 0.01]
+
+
+def numbers_of(speech):
+    """Stands in for a model: a voice is its level, and one that is cut off at full scale is another."""
+    level = float(np.abs(speech).mean())
+    return of(1.4) if level > 0.95 else of(level)
+
+
+def said(level, seconds=3.0):
+    return np.concatenate([np.zeros(RATE // 2, "<i2"), np.full(int(seconds * RATE), int(level * 32768), "<i2")])
+
+
+def test_every_try_is_gone_through_at_each_gain_by_each_model_and_what_is_written_is_numbers(tool):
+    tries = [dict(a_try, file=f"t_{i:02d}.wav", mic_gain=2.0, sound=sound) for i, (a_try, sound) in enumerate(zip(
+        tries_of(("h", "l", "1", 0), ("h", "l", "1", 0), ("h", "l", "1", 0), ("h", "l", "1", 0), ("h", "l", "2", 0),
+                 ("m", "l", "1", 0), ("m", "w", "1", 0)),
+        [said(0.40), said(0.42), said(0.38), said(0.41), said(0.30), said(0.10), said(0.10, 0.1)]))]
+    heard = []
+    rows = tool.gone_through(tries, {"one": (speech_of, numbers_of), "two": (speech_of, numbers_of)}, [1.0, 3.0],
+                             say=heard.append, passes_at={"one": 0.99})
+    assert len(rows) == 7 * 2 * 2 and all(list(row) == tool.FIELDS for row in rows)
+    for row in rows:
+        for name, value in row.items():
+            assert value is None or isinstance(value, (int, float, str)), "numbers and tags: nothing of a voice's own numbers"
+            assert name in ("file", "voice", "what", "where", "model") or not isinstance(value, str)
+    by = {(row["file"], row["app_gain"], row["model"]): row for row in rows}
+    near, across, another, short = (by[(f"t_{i:02d}.wav", 1.0, "one")] for i in (0, 4, 5, 6))
+    assert near["as_his"] > 0.99 and near["as_anothers"] is None and near["speech_s"] == 3.0 and near["app_cut_pct"] == 0.0
+    assert across["as_his"] == pytest.approx(np.cos(0.1), abs=0.01)
+    assert another["as_his"] is None and another["as_anothers"] == pytest.approx(np.cos(0.3), abs=0.02)
+    assert short["as_his"] is None and short["as_anothers"] is None and short["speech_s"] == 0.1, "too little to tell a voice by"
+    # With the app's gain at 3 his near sentences are beyond full scale and cut off: another voice to this model.
+    cut = by[("t_04.wav", 3.0, "one")]
+    assert by[("t_00.wav", 3.0, "one")]["app_cut_pct"] > 80 and cut["as_his"] == pytest.approx(np.cos(1.4 - 0.9), abs=0.01)
+    text = "\n".join(heard)
+    assert "The app's gain 1: of 7 tries, 0 with" in text and "The app's gain 3: of 7 tries, 4 with" in text
+    assert text.count("let in at 0.99") == 6, "only the model that has a number says who it lets in: his twice and the others, a gain"
+
+
+def test_a_voice_learned_at_another_gain_is_said_so(tool):
+    tries = [dict(a_try, file=f"t_{i}.wav", mic_gain=None, sound=said(0.4)) for i, a_try in enumerate(
+        tries_of(*[("h", "l", "1", 0)] * 4))]
+    heard = []
+    rows = tool.gone_through(tries, {"one": (speech_of, numbers_of)}, [1.0], learn_gain=3.0, say=heard.append)
+    assert "(the voice learned at the gain 3)" in "\n".join(heard)
+    assert rows[0]["as_his"] == pytest.approx(np.cos(1.4 - 0.4), abs=0.01), "learned cut off, heard whole"
+
+
+def test_made_voices_are_each_taken_for_her_owner_in_turn(tool):
+    tags = [(voice, "l", where, 0) for voice in ("Daniel", "Karen") for where in ("60", "70", "85", "100")]
+    tries = [dict(a_try, kept=False, file=f"v{a_try['where']}_{a_try['voice']}.wav", mic_gain=None,
+                  sound=said(0.2 if a_try["voice"] == "Daniel" else 0.6)) for a_try in tries_of(*tags)]
+    heard = []
+    rows = tool.gone_through(tries, {"one": (speech_of, numbers_of)}, [1.0], learn_where={"60", "70", "85"}, say=heard.append)
+    text = "\n".join(heard)
+    assert "(each of 2 voices as her owner in turn, together)" in text and "his, at 100" in text
+    assert all(row["as_his"] is not None or row["where"] != "100" for row in rows)
+    assert all(row["as_anothers"] == pytest.approx(np.cos(0.4), abs=0.01) for row in rows)
+
+
+def test_a_folder_with_no_voice_to_learn_says_so(tool):
+    tries = [dict(a_try, file="t.wav", mic_gain=None, sound=said(0.4)) for a_try in tries_of(("h", "l", "1", 0), ("m", "l", "1", 0))]
+    heard = []
+    tool.gone_through(tries, {"one": (speech_of, numbers_of)}, [1.0], learn_where={"1"}, say=heard.append)
+    assert "no voice here has 3 long sentences of 2 s of speech to learn it from (at 1)" in "\n".join(heard)
+
+
+def test_the_tool_writes_nothing_of_a_voice_and_touches_nothing_of_the_boards(tool):
+    source = (REPO / "tools" / "voice" / "score_kept.py").read_text()
+    for writes in ("np.save", "savez", ".enroll(", "_save_profiles", "deepen_profile", "wave.open(str(path), \"w", "alsaaudio",
+                   "subprocess", "xvf_host"):
+        assert writes not in source, writes
+    assert source.count("open(options.out, \"w\"") == 1 and "writer.writerows(rows)" in source
+    assert source.index("import torch") < source.index("from boot.enrollment import"), \
+        "torch before resemblyzer: imported after it on the board, torch fails"
