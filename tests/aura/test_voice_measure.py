@@ -159,6 +159,48 @@ def test_the_files_are_written_anew_after_every_try_and_several_runs_make_one_ta
     assert "write(rows, OUT_DIR, stamp)" in loop
 
 
+def test_a_try_says_how_loud_it_was_at_the_microphone_and_after_the_apps_gain(tool):
+    """On 15 December every try but two said `level 1.00`, which is one sample at full scale after the
+    app's gain and says nothing of how much was cut off, or whether the microphone itself was at its end."""
+    given = np.array([0, 8000, -12000, 20000, -32768, 32767, 100, -100, 11000, -10000], dtype=np.int16)
+    found = tool.levels(given, 3.0)
+    assert found["mic_peak"] == 1.0
+    assert found["mic_rail_pct"] == 20.0                    # two of ten at the microphone's own full scale
+    assert found["app_cut_pct"] == 50.0                     # and three more that only the app's gain takes beyond it
+    assert tool.levels(given // 2, 3.0) == {"mic_peak": 0.5, "mic_rms": tool.levels(given // 2, 3.0)["mic_rms"],
+                                            "mic_rail_pct": 0.0, "app_cut_pct": 20.0}
+    assert tool.levels(given // 2, 1.0)["app_cut_pct"] == 0.0
+    assert tool.levels(given[:0], 3.0)["mic_peak"] == 0.0
+    for field in ("mic_gain", "app_gain", "mic_peak", "mic_rms", "mic_rail_pct", "app_cut_pct"):
+        assert field in tool.FIELDS
+    row, _ = tool.scored(said(2.2), speech_of, embed, PROFILE)
+    row.update(found, n=1, t="14:00:00", who="h", what="l", range="1", by_the_phrase=None, mic_gain=1.0, app_gain=3.0)
+    table = "\n".join(tool.summary([row]))
+    assert "the microphone's own gain: 1" in table and "at the microphone's full scale" in table
+    assert "20.00" in table and "50.00" in table
+
+
+def test_what_is_kept_is_the_sound_as_the_microphone_gave_it(tool):
+    """So that another gain, another cut and another model can be tried on it afterwards: with the app's
+    gain on it and cut off, as it was kept at first, what was beyond full scale is gone for good."""
+    source = TOOL.read_text()
+    keeping = source[source.index("if options.keep:"):source.index("    except KeyboardInterrupt:")]
+    assert "given" in keeping and "voice" not in keeping.replace("voice_", "")
+    assert "setnchannels(given.shape[1])" in keeping
+    a_try = source[source.index("def _a_try("):source.index("def _wake_scores(")]
+    assert "given.append(frames.copy())" in a_try, "the frames as they were read, before any gain"
+
+
+def test_the_microphones_own_gain_is_put_back_after_a_run_that_changed_it(tool):
+    source = TOOL.read_text()
+    main = source[source.index("def main()"):]
+    assert main.index("mic_gain_was = _mic_gain()") < main.index("_mic_gain(options.mic_gain)") < main.index("_mic_gain(mic_gain_was)")
+    assert 'MIC_GAIN_SETTING = "PP_AGCGAIN"' in source
+    tuning = (REPO / "boot" / "tune_xvf3800.py").read_text()
+    assert 'run_xvf_command("PP_AGCGAIN", 2)' in tuning, "the tool says the boot holds it at 2"
+    assert tool.XVF_HOST == "/opt/xvf_host/xvf_host" and 'XVF_HOST_PATH = "/opt/xvf_host/xvf_host"' in tuning
+
+
 def test_the_three_things_checked_off(tool):
     assert tool.tags_of("h w 1") == tool.tags_of("hw1") == tool.tags_of(" H, W, 1 ") == {"who": "h", "what": "w", "range": "1"}
     assert tool.tags_of("q") == "quit" and tool.tags_of("-") == "drop" and tool.tags_of("?") == "help"
