@@ -100,6 +100,13 @@ LLM_MODEL_1_5B_FILE="Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
 LLM_MODEL_1_5B_URL="https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
 LLM_MODEL_1_5B_SHA256="1adf0b11065d8ad2e8123ea110d1ec956dab4ab038eab665614adba04b6c3370"
 LLM_CHOICE_NAME="llm_model"
+# The small model that writes the phrase said while an answer is worked out
+# ("Let me check the lease."; aura/llm/filler.py). It runs on the CPU, in a
+# process of its own, beside whichever LLM the board was installed with.
+# About 400 MB, from the publisher of the files above.
+FILLER_MODEL_FILE="Qwen2.5-0.5B-Instruct-Q4_K_M.gguf"
+FILLER_MODEL_URL="https://huggingface.co/bartowski/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf"
+FILLER_MODEL_SHA256="6eb923e7d26e9cea28811e1a8e852009b21242fb157b26149d3b188f3a8c8653"
 # Set by --model. Empty until the user chooses or a saved choice is read.
 LLM_MODEL_PICK=""
 WHISPER_MODEL="distil-whisper/distil-large-v3.5-ct2"
@@ -1204,6 +1211,9 @@ stage_models() {
         fetch_verified "$LLM_SELECTED_URL" "$LLM_SELECTED_SHA256" "$target"
     fi
 
+    note "The small model, for the phrase said while an answer is worked out: $FILLER_MODEL_FILE"
+    fetch_verified "$FILLER_MODEL_URL" "$FILLER_MODEL_SHA256" "$MODELS_DIR/$FILLER_MODEL_FILE"
+
     # The app starts with HF_HUB_OFFLINE=1, so everything it loads by name
     # has to be in the local cache before the first start.
     note "Whisper model: $WHISPER_MODEL"
@@ -1377,6 +1387,7 @@ run_check() {
         fi
         "$VENV_PYTHON" "$AURA_REPO_DIR/setup/check_board_env.py" --models \
             --llm-file "$MODELS_DIR/$LLM_SELECTED_FILE" --llm-sha256 "$LLM_SELECTED_SHA256" \
+            --filler-file "$MODELS_DIR/$FILLER_MODEL_FILE" --filler-sha256 "$FILLER_MODEL_SHA256" \
             --wake-word-file "$AURA_REPO_DIR/$WAKE_WORD_MODEL_DIR/$WAKE_WORD_MODEL_FILE" --wake-word-sha256 "$WAKE_WORD_MODEL_SHA256" \
             --ocr-data-file "$MODELS_DIR/$OCR_DATA_FILE" --ocr-data-sha256 "$OCR_DATA_SHA256" \
             --voice-program "$MODELS_DIR/$VOICE_DIR_NAME/$VOICE_PROGRAM_FILE" --voice-program-sha256 "${VOICE_PROGRAM_BUILD##*:}" \

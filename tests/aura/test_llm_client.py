@@ -3,7 +3,9 @@ conversation so far (aura/llm/client.py).
 
 The client is run for real, on the real bus. The stand-in is the engine: it
 replies to each question with the sentences a test gives it, and can wait in
-the middle of a reply for the test to do something.
+the middle of a reply for the test to do something. The small model that
+writes the phrase said meanwhile is a stand-in too: a test gives it the
+phrase (its own tests are tests/aura/test_llm_filler.py).
 
 Limit: nothing here loads the model. That the real engine stops generating
 when it is told to is in tests/aura/test_llm_engine.py.
@@ -25,11 +27,32 @@ class Engine:
     loaded = True
 
     def __init__(self):
-        self.replies, self.asked = {}, []
+        self.replies, self.asked, self.passages = {}, [], {}
 
-    def reply(self, prompt, turn_history, abort_event):
+    def reply(self, prompt, turn_history, abort_event, given=None):
         self.asked.append((prompt, list(turn_history)))
+        if given is not None:
+            given(self.passages.get(prompt, []))            # what the search found for it: nothing, unless a test says
         yield from self.replies[prompt](abort_event)
+
+
+class Filler:
+    """Stands in for llm.filler.filler: a test writes the phrase itself."""
+
+    def __init__(self):
+        self.started, self.asked = 0, []                    # asked: (the question, what to call with the phrase)
+
+    def start(self):
+        self.started += 1
+        return True
+
+    def ask(self, question, then):
+        self.asked.append((question, then))
+        return True
+
+    def writes(self, phrase, why="", took_s=0.7):
+        """The phrase for the question asked last is written."""
+        self.asked[-1][1](phrase, why, took_s)
 
 
 @pytest.fixture
@@ -37,9 +60,12 @@ def llm(monkeypatch):
     monkeypatch.syspath_prepend(str(REPO / "aura"))
     for name in ("llm.client", "core.bus"):
         monkeypatch.delitem(sys.modules, name, raising=False)
-    engine = Engine()
-    importlib.import_module("llm")
-    monkeypatch.setitem(sys.modules, "llm.engine", types.SimpleNamespace(llm_engine=engine))
+    engine, filler = Engine(), Filler()
+    package = importlib.import_module("llm")
+    for name, stand_in in (("engine", types.SimpleNamespace(llm_engine=engine)),
+                           ("filler", types.SimpleNamespace(filler=filler))):
+        monkeypatch.setitem(sys.modules, "llm." + name, stand_in)
+        monkeypatch.setattr(package, name, stand_in, raising=False)
     module = importlib.import_module("llm.client")
     bus = importlib.import_module("core.bus").bus
 
@@ -67,8 +93,8 @@ def llm(monkeypatch):
             return thread
 
     llm = LLM()
-    llm.engine, llm.bus = engine, bus
-    for event in ("llm.started", "llm.sentence", "llm.finished", "llm.error"):
+    llm.engine, llm.bus, llm.filler = engine, bus, filler
+    for event in ("llm.started", "llm.filler", "llm.sentence", "llm.finished", "llm.error"):
         bus.on(event, lambda event=event, **values: llm.events.append((event, values)))
     yield llm
     bus.clear()
@@ -313,3 +339,145 @@ def test_without_the_model_there_is_an_error_and_no_reply(llm):
     llm.client.stream_chat("Hello.")
     assert llm.names() == ["llm.started", "llm.error", "llm.finished"]
     assert llm.client.abort() is False
+
+
+# ----- The phrase said while an answer is worked out -----
+
+PASSAGES = ["a passage of the lease"]
+
+
+def a_reply_that_reads_first(sentences):
+    """A reply whose first sentence comes only when the test lets it: the model is reading the passages."""
+    reading, go_on = threading.Event(), threading.Event()
+
+    def tokens(cancelled):
+        reading.set()
+        assert go_on.wait(5)
+        yield from sentences
+
+    return tokens, reading, go_on
+
+
+def test_a_question_that_is_given_passages_has_a_phrase_said_before_its_answer(llm, capsys):
+    """The user, 14 December: a phrase only for a question that is given passages, written from the question
+    while the model reads them, and the answer after it."""
+    tokens, reading, go_on = a_reply_that_reads_first(["Mara Voss signed it.", "In March."])
+    llm.replies("Who signed the lease?", tokens)
+    llm.engine.passages["Who signed the lease?"] = PASSAGES
+    asking = llm.ask_in_the_background("Who signed the lease?")
+    assert reading.wait(5)
+    assert [question for question, _ in llm.filler.asked] == ["Who signed the lease?"]
+    llm.filler.writes("Let me check the lease.")
+    go_on.set()
+    asking.join(5)
+    assert llm.events == [("llm.started", {"text": "Who signed the lease?"}),
+                          ("llm.filler", {"text": "Let me check the lease."}),
+                          ("llm.sentence", {"text": "Mara Voss signed it."}),
+                          ("llm.sentence", {"text": "In March."}),
+                          ("llm.finished", {})]
+    assert '[llm_client] While the answer is worked out: "Let me check the lease." (written in 0.70 s)' \
+        in capsys.readouterr().out
+
+
+def test_a_question_that_is_given_no_passages_has_no_phrase(llm):
+    """General knowledge, a remark, a question about herself: the answer's first sentence is there in a second,
+    and the small model is not asked."""
+    llm.replies("What is the capital of France?", ["Paris."])
+    llm.client.stream_chat("What is the capital of France?")
+    assert llm.filler.asked == []
+    assert llm.names() == ["llm.started", "llm.sentence", "llm.finished"]
+
+
+def test_the_small_model_is_started_with_the_client_and_not_at_the_first_question(llm):
+    assert llm.filler.started == 1 and llm.filler.asked == []
+
+
+def test_a_phrase_that_fails_its_test_is_not_said_and_nothing_is_said_in_its_place(llm, capsys):
+    tokens, reading, go_on = a_reply_that_reads_first(["In May."])
+    llm.replies("When does the lease end?", tokens)
+    llm.engine.passages["When does the lease end?"] = PASSAGES
+    asking = llm.ask_in_the_background("When does the lease end?")
+    assert reading.wait(5)
+    llm.filler.writes("Let me check the renewal date.", why="words of its own: renewal date", took_s=0.81)
+    go_on.set()
+    asking.join(5)
+    assert llm.names() == ["llm.started", "llm.sentence", "llm.finished"]
+    assert ('[llm_client] No phrase while the answer is worked out: "Let me check the renewal date." is not said '
+            "(words of its own: renewal date); written in 0.81 s") in capsys.readouterr().out
+
+
+def test_a_phrase_that_comes_after_the_answers_first_sentence_is_not_said(llm, capsys):
+    """It would be said in the middle of the answer."""
+    tokens, reached, go_on = a_reply_that_waits("Mara Voss signed it.", "In March.")
+    llm.replies("Who signed the lease?", tokens)
+    llm.engine.passages["Who signed the lease?"] = PASSAGES
+    asking = llm.ask_in_the_background("Who signed the lease?")
+    assert reached.wait(5)
+    llm.filler.writes("Let me check the lease.", took_s=2.5)
+    go_on.set()
+    asking.join(5)
+    assert llm.names() == ["llm.started", "llm.sentence", "llm.sentence", "llm.finished"]
+    assert "it was written in 2.50 s, and the answer was there first or was called off" in capsys.readouterr().out
+
+
+def test_a_phrase_that_comes_when_the_reply_is_over_is_not_said(llm):
+    """A reply that broke down or said nothing: a phrase alone would promise an answer that does not come."""
+    llm.replies("Who signed the lease?", [])
+    llm.engine.passages["Who signed the lease?"] = PASSAGES
+    llm.client.stream_chat("Who signed the lease?")
+    llm.filler.writes("Let me check the lease.")
+    assert llm.names() == ["llm.started", "llm.finished"]
+
+
+def test_a_phrase_for_a_question_that_was_called_off_is_not_said(llm):
+    """"Stop.", or the next question: nothing more of that reply reaches the speaker, its phrase included."""
+    tokens, reading, go_on = a_reply_that_reads_first(["Mara Voss signed it."])
+    llm.replies("Who signed the lease?", tokens)
+    llm.engine.passages["Who signed the lease?"] = PASSAGES
+    asking = llm.ask_in_the_background("Who signed the lease?")
+    assert reading.wait(5)
+    assert llm.client.abort()
+    llm.filler.writes("Let me check the lease.")
+    go_on.set()
+    asking.join(5)
+    assert llm.names() == ["llm.started", "llm.finished"]
+
+
+def test_the_phrase_of_the_question_before_is_not_said_for_the_next(llm):
+    tokens, reading, go_on = a_reply_that_reads_first(["Mara Voss signed it."])
+    llm.replies("Who signed the lease?", tokens)
+    llm.replies("And who is the plumber?", ["Dev Okafor."])
+    llm.engine.passages["Who signed the lease?"] = PASSAGES
+    first = llm.ask_in_the_background("Who signed the lease?")
+    assert reading.wait(5)
+    llm.client.stream_chat("And who is the plumber?")       # which cancels the first
+    llm.filler.asked[0][1]("Let me check the lease.", "", 0.7)
+    go_on.set()
+    first.join(5)
+    assert "llm.filler" not in llm.names()
+
+
+def test_the_phrase_is_no_part_of_the_turn_the_model_is_shown(llm):
+    """It is not the model's own: shown it as its answer's beginning, it would begin every answer so."""
+    tokens, reading, go_on = a_reply_that_reads_first(["Mara Voss signed it."])
+    llm.replies("Who signed the lease?", tokens)
+    llm.replies("When?", ["In March."])
+    llm.engine.passages["Who signed the lease?"] = PASSAGES
+    asking = llm.ask_in_the_background("Who signed the lease?")
+    assert reading.wait(5)
+    llm.filler.writes("Let me check the lease.")
+    go_on.set()
+    asking.join(5)
+    llm.client.stream_chat("When?")
+    assert llm.engine.asked[1] == ("When?", [{"role": "user", "content": "Who signed the lease?"},
+                                             {"role": "assistant", "content": "Mara Voss signed it."}])
+
+
+def test_the_client_says_whether_there_was_an_answer(llm):
+    """The conversation listens for a reply after an answer, and a phrase alone is none."""
+    llm.replies("Who signed the lease?", ["Mara Voss signed it."])
+    llm.replies("Who is the plumber?", [])
+    assert llm.client.stream_chat("Who signed the lease?") is True
+    assert llm.client.stream_chat("Who is the plumber?") is False
+    llm.bus.emit("mute.toggled", muted=True)
+    assert llm.client.stream_chat("Who signed the lease?") is False

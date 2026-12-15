@@ -60,10 +60,12 @@ class LLMClient:
         return was_replying
 
     def stream_chat(self, text):
+        """As the real one: says whether anything of an answer was given to the speaker, when the test says
+        (`writes` returns it); the tests from before the phrase say nothing, and it is taken that there was."""
         self.asked.append((text, self.aborted))
-        if self.writes:
-            self.writes(text)
+        answered = self.writes(text) if self.writes else None
         self.answered.set()
+        return answered
 
 
 @pytest.fixture
@@ -538,6 +540,38 @@ def test_an_answer_the_voice_was_done_with_before_the_model_was_is_counted_from_
     app.hears("Tell me about the lease.")
     app.answer_is_written()
     assert app.listens_on == ended
+
+
+def test_the_silence_between_the_phrase_and_a_late_answer_is_not_listened_in(app):
+    """A question that is given passages has a phrase said while the model reads them ("Let me check the
+    lease."). When the phrase is over and the answer is not there yet, the speaker has nothing to say: that
+    is not the end of an answer, and what the user says then still wants the wake phrase."""
+    def writes(text):
+        app.speaker.enqueue("Let me check the lease.")      # the phrase, as the speaker is given it
+        app.she_has_said_it()
+        app.seconds_pass(2.7)                               # the model is still reading
+        assert app.listens_on == []
+        app.speaker.enqueue("Mara Voss signed it.")
+        return True
+
+    app.speaker_speaks().llm.writes = writes
+    app.hears("Who signed the lease?")
+    app.answer_is_written()
+    assert app.listens_on == [], "she is still saying the answer"
+    assert app.listens_on == [app.she_has_said_it()], "from the answer's end, not the phrase's"
+
+
+def test_a_phrase_that_no_answer_followed_is_not_followed_by_listening(app):
+    """The reply broke down after the phrase was said: there is nothing to reply to."""
+    def writes(text):
+        app.speaker.enqueue("Let me check the lease.")
+        app.she_has_said_it()
+        return False
+
+    app.speaker_speaks().llm.writes = writes
+    app.hears("Who signed the lease?")
+    app.answer_is_written()
+    assert app.listens_on == []
 
 
 @pytest.mark.parametrize("woken_by", ["a tap", "the wake phrase"])

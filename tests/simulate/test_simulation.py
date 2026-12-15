@@ -578,6 +578,87 @@ def test_the_report_says_where_the_wait_went_over_all_the_questions(sim):
     assert simulate.where_the_wait_went([{"wait": None}, {}]) == []
 
 
+# --- The phrase said while an answer is worked out --------------------------------
+
+def with_a_phrase(sim, heard=True):
+    """The question above, with "Let me check the rubbish." written 1.9 s after its last word, begun to sound
+    at 2.0 s and lasting 2.1 s; the answer's first sentence, written at 2.9 s, sounds when the phrase is over."""
+    def events(before):
+        phrase = [(1005.9, "llm.filler", {"text": "Let me check the rubbish."})]
+        said = [(1006.0, "tts.sentence", {"text": "Let me check the rubbish."})] if heard else []
+        return before[:6] + phrase + said + before[6:] + [(1008.1, "tts.sentence", {"text": "It is collected on Tuesday."})]
+
+    result = one_question(sim, reply=REPLY, events=events)
+    return result
+
+
+def test_the_phrase_is_reported_apart_from_the_answer_and_the_wait_is_still_the_answers(sim, monkeypatch):
+    simulate = sim.simulate
+    measure = simulate.measure
+
+    def with_its_sound(question, utterance, said_at, until, probes, sounds, *more, **named):
+        sounds = sounds[:1] + [{"started": 1006.0, "file": None, "seconds": 2.1, "pcm": b"phrase", "rate": 22050},
+                               {"started": 1008.1, "file": None, "seconds": 1.5, "pcm": b"one", "rate": 22050},
+                               {"started": 1009.7, "file": None, "seconds": 2.0, "pcm": b"two", "rate": 22050}] + sounds[3:]
+        return measure(question, utterance, said_at, until, probes, sounds, *more, **named)
+
+    monkeypatch.setattr(simulate, "measure", with_its_sound)
+    result = with_a_phrase(sim)
+    assert result["phrase"] == {"text": "Let me check the rubbish.", "written_s": 1.9, "first_sound_s": 2.0,
+                                "length_s": 2.1, "ended_s": 4.1}
+    assert result["answer"]["text"] == "It is collected on Tuesday. Bins go out by seven.", "the phrase is no part of it"
+    assert result["speech"]["first_words_s"] == 4.1 and result["speech"]["length_s"] == 3.5
+    assert result["speech"]["between_sentences_s"] == [0.1], "the answer's own sentences"
+    assert result["wait"]["in_all"] == 4.1 and result["wait"]["voice"] == 1.2, "the answer waited for the phrase's end"
+    assert len(result["_spoken"]) == 3, "the sound that is kept has the phrase in it"
+    text = simulate.describe(1, result)
+    assert ('   phrase      "Let me check the rubbish.", written 1.90 s after the question ended, heard from 2.00 s to '
+            "4.10 s; the answer's first sentence was written at 2.90 s and heard from 4.10 s") in text
+    assert simulate.failed([result]) == []
+    lines = simulate.where_the_wait_went([result, one_question(sim, reply=REPLY)])
+    assert lines[-1] == ("  For 1 of the 2 that were given passages a phrase was said meanwhile: her first sound came "
+                         "2.00 s after the question's last word (the longest 2.00 s), and the answer's 4.10 s.")
+
+
+def test_a_question_with_no_phrase_is_reported_as_it_was(sim):
+    result = one_question(sim, reply=REPLY)
+    assert result["phrase"] is None and "   phrase " not in sim.simulate.describe(1, result)
+    assert not [line for line in sim.simulate.where_the_wait_went([result]) if "phrase" in line]
+
+
+def test_a_phrase_that_was_written_and_not_said_is_in_the_report_with_the_reason(sim):
+    result = one_question(sim, reply=REPLY)
+    result["phrase"] = {"text": "Let me check the bins.", "took_s": 0.71, "not_said": "words of its own: bins"}
+    assert ('   phrase      "Let me check the bins.", written in 0.71 s, NOT said (words of its own: bins); '
+            "nothing is said in its place") in sim.simulate.describe(1, result)
+
+
+def asked_in_text(phrase=None, found=True):
+    return {"asked": "Who is the plumber?", "answer": {"text": "Dev Okafor.", "seconds": 1.2}, "checks": [],
+            "passages": {"found": [{"file": "notes.txt", "heading": "", "score": 0.7, "text": "The plumber"}] if found else []},
+            "phrase": phrase}
+
+
+def test_the_questions_asked_in_text_say_what_the_small_model_wrote_and_whether_it_was_said(sim, monkeypatch):
+    monkeypatch.delitem(sys.modules, "ask", raising=False)
+    ask = importlib.import_module("ask")
+    said = {"text": "Let me check the plumber.", "written_s": 0.42, "said": True, "why": ""}
+    not_said = {"text": "Let me check the pipes.", "written_s": 0.4, "said": False, "why": "words of its own: pipes"}
+    late = {"text": "Let me check the plumber.", "written_s": 2.5, "said": False, "why": ""}
+    assert ask.the_phrase(said) == 'the phrase: "Let me check the plumber.", written in 0.42 s'
+    assert ask.the_phrase(not_said) == ('the phrase: "Let me check the pipes.", written in 0.40 s, '
+                                            "NOT said (words of its own: pipes)")
+    assert ask.the_phrase(late).endswith("NOT said (the answer was there first)")
+    results = [asked_in_text(said), asked_in_text(said), asked_in_text(not_said), asked_in_text(late), asked_in_text(),
+               asked_in_text(found=False)]
+    assert ask.phrases_said(results) == [
+        "Phrases: of the 5 questions that were given passages, a phrase was said for 2 while the answer was worked out. "
+        "Written in 0.42 s (the longest 2.50 s).",
+        "         Not said: 1 words of its own, 1 the answer was there first, 1 not written when the answer was over. "
+        "Nothing is said in their place."]
+    assert ask.phrases_said([asked_in_text(found=False), asked_in_text()]) == [], "a run without the small model"
+
+
 # --- Where an answer comes from ---------------------------------------------------
 
 def with_places(found: list) -> list:
@@ -1644,7 +1725,7 @@ def test_the_simulations_own_environment_is_not_committed_or_deployed():
 # --- setup.sh ---------------------------------------------------------------------
 
 WAKE_WORD_BYTES = b"stand-in for the wake word model\n"       # in git with the code: not downloaded
-MODEL_BYTES = {"LLM_MODEL": b"stand-in for the LLM file\n",
+MODEL_BYTES = {"LLM_MODEL": b"stand-in for the LLM file\n", "FILLER_MODEL": b"stand-in for the small model\n",
                "OCR_DATA": b"stand-in for Tesseract's data\n", "VOICE_MODEL": b"stand-in for the voice's model\n",
                "VOICE_TOKENIZER": b"stand-in for its tokenizer\n"}
 VOICE_PROGRAM_BYTES = b"#!/bin/sh\necho stand-in for the voice's program\n"

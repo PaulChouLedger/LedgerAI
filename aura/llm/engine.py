@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 import threading
 import time
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 
 from core.config import DATA_DIR, MODELS_DIR
 from core.gpu import gpu_lock
@@ -685,6 +685,7 @@ class LLMEngine:
         prompt: str,
         turn_history: list,
         abort_event: Optional[threading.Event] = None,
+        given: Optional[Callable[[list], None]] = None,
     ) -> Iterator[str]:
         """The reply to `prompt`, one sentence at a time, each as soon as the
         model has finished it; a long first sentence in two parts, the first
@@ -694,11 +695,16 @@ class LLMEngine:
             prompt: what the user said
             turn_history: the turns before it, as {"role": ..., "content": ...} dicts
             abort_event: set to stop generating; nothing more is given then
+            given: called with the passages the model is given for it (none: an
+                empty list), as soon as the search is back and before the model
+                reads them, which is where the wait is
         """
         asked = time.monotonic()
         earlier = [turn["content"] for turn in turn_history if turn["role"] == "user"]
         found = self.find(prompt, earlier)
         self.timing = timing = {"search_s": time.monotonic() - asked}
+        if given is not None:
+            given(found)
         messages = _build_messages(_as_passages(found), turn_history, prompt)
         print(f"[llm_engine] Replying: {len(turn_history)//2} turn(s) of history")
 

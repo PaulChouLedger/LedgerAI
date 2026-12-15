@@ -16,9 +16,17 @@ answer and the speech, with the time each took, and checks the answer against
 what the scenario expects.
 
 Real: every model (wake word, speech detector, Whisper, embedding model, LLM,
+the small model that writes the phrase said while an answer is worked out,
 the voice) at the board's versions, and all the app's code from reading the
 microphone to running `aplay`. The voice's program is the board's at the
-same version, built for this machine.
+same version, built for this machine. The small model runs in a process of
+its own, started by the app's code as on the board (aura/llm/filler.py).
+
+A question that is given passages has a line `phrase` in its report: what the
+small model wrote ("Let me check the electrician."), how long it took over
+it, when its sound began and how long it lasted, or why it was not said. The
+times of the speech (`first words`, the wait) are the answer's, as they were:
+what the user hears first is then the phrase, and the line says when.
 
 Stood in for: the microphone (room.py), the loudspeaker (bin/aplay) and the
 user's voice (user.py). Whisper runs on the CPU unless the machine has a
@@ -158,7 +166,7 @@ LOOKS_FOR_HER_END_EVERY_S = 0.02    # how often when the next entry is said a gi
 COMMANDS = ("sleep.begin", "sleep.wake", "shutdown.begin", "shutdown.called_off", "shutdown.execute")
 EVENTS = (
     "listener.state", "listener.vad", "audio.captured", "transcript.ready",
-    "llm.started", "llm.sentence", "llm.finished", "llm.error",
+    "llm.started", "llm.filler", "llm.sentence", "llm.finished", "llm.error",
     "tts.started", "tts.sentence", "tts.finished", "bargein", "shutdown.tick",
     "listener.wake", "follow_up.open", "listener.follow_up",
 ) + COMMANDS
@@ -574,7 +582,18 @@ def measure(question: dict, utterance: user.Utterance, said_at: float, until: fl
     # Speech: sounds given to aplay on its input are words. (A sound aplay was given as a file is not part
     # of the answer; the speaker gives it none since the volume is in the samples, a recording's too.)
     played = [sound for sound in sounds if said_at <= sound["started"] < until]
-    words = [sound for sound in played if sound["file"] is None]
+    spoken = words = [sound for sound in played if sound["file"] is None]
+    # The phrase said while the answer is worked out ("Let me check the lease.": llm/client.py): what it was,
+    # when it was written, and its sound, which is the first of the words when it was said. The words after
+    # it are the answer's, and the wait for the answer is counted to those.
+    result["phrase"] = None
+    phrases = [(at, values["text"]) for at, event, values in events if event == "llm.filler"]
+    if phrases:
+        result["phrase"] = {"text": phrases[0][1], "written_s": after_question(phrases[0][0]), "first_sound_s": None}
+        if words and result["said"][:1] == [phrases[0][1]]:
+            sound, words = words[0], words[1:]
+            result["phrase"].update(first_sound_s=after_question(sound["started"]), length_s=round(sound["seconds"], 2),
+                                    ended_s=after_question(sound["started"] + sound["seconds"]))
     result["speech"] = {"first_sound_s": after_question(played[0]["started"] if played else None),
                         "first_words_s": after_question(words[0]["started"] if words else None),
                         "length_s": round(sum(sound["seconds"] for sound in words), 2),
@@ -582,7 +601,7 @@ def measure(question: dict, utterance: user.Utterance, said_at: float, until: fl
                         "between_sentences_s": [round(after["started"] - before["started"] - before["seconds"], 2)
                                                 for before, after in zip(words, words[1:])],
                         "ended_s": after_question(words[-1]["started"] + words[-1]["seconds"] if words else None)}
-    result["_spoken"] = words
+    result["_spoken"] = spoken
     result["wait"] = wait_in_parts(result)
 
     result["asked_at"] = said_at
@@ -619,6 +638,15 @@ def where_the_wait_went(results: list[dict]) -> list[str]:
         lines.append(f"  {what:<36} {statistics.median(took):5.2f} s  {max(took):5.2f} s  "
                      f"{100 * statistics.median(took) / whole:3.0f} %")
     lines.append(f"  {'in all':<36} {whole:5.2f} s  {max(wait['in_all'] for wait in waits):5.2f} s")
+    # With a phrase said while the answer is worked out, her first sound is the phrase's, and the voice's part
+    # above has in it the answer's wait for the phrase to be over.
+    heard = [result for result in results if result.get("wait") and (result.get("phrase") or {}).get("first_sound_s") is not None]
+    given = [result for result in results if result.get("wait") and (result.get("passages") or {}).get("found")]
+    if heard:
+        first = [result["phrase"]["first_sound_s"] for result in heard]
+        lines.append(f"  For {len(heard)} of the {len(given)} that were given passages a phrase was said meanwhile: her first sound came "
+                     f"{statistics.median(first):.2f} s after the question's last word (the longest {max(first):.2f} s), "
+                     f"and the answer's {statistics.median(result['wait']['in_all'] for result in heard):.2f} s.")
     return lines
 
 
@@ -789,6 +817,16 @@ def describe(number: int, result: dict) -> str:
                      + (f" ({passage['where']})" if passage.get("where") else "") + f": {passage['text'][:90]}...")
 
     answer, speech = result["answer"], result["speech"]
+    phrase = result.get("phrase")
+    if phrase and phrase.get("not_said"):
+        line("phrase", f'"{phrase["text"]}", written in {seconds(phrase["took_s"])}, NOT said ({phrase["not_said"]}); '
+             "nothing is said in its place")
+    elif phrase:
+        line("phrase", f'"{phrase["text"]}", written {seconds(phrase["written_s"])} after the question ended, '
+             + ("not heard" if phrase["first_sound_s"] is None else
+                f'heard from {seconds(phrase["first_sound_s"])} to {seconds(phrase["ended_s"])}; the answer\'s first '
+                f'sentence was written at {seconds(answer["first_sentence_s"])} and heard from '
+                f'{seconds(speech["first_words_s"])}'))
     line("answer", f'"{answer["text"]}"' if answer["text"] else "none from the LLM")
     for rests in answer.get("from", [])[:1]:
         line("from", f'{in_words(rests)} of {rests["file"]} ({rests["score"]:.2f}): "{" ".join(rests["text"].split())[:90]}"')
@@ -956,6 +994,11 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
         if time.time() - began > 60:
             raise SystemExit(f"simulate: the listener did not start; see {out / 'app.log'}")
         time.sleep(0.1)
+    # The small model that writes the phrase said while an answer is worked out is started with the client
+    # (llm/filler.py). On a device it has long been loaded when the first question comes.
+    from llm.filler import filler
+    if filler.is_running():
+        filler.ready.wait(60)
 
     phrase = wake_phrase()
     tell(f'The app is listening for "{phrase}".\n')
@@ -987,6 +1030,12 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
         if searched and result["answer"]["text"]:
             result["answer"].update(rests_on(result["answer"]["text"], searched[0][2], result["transcript"]["text"]))
         result["where"] = where_it_was(question, result)
+        # A phrase the small model wrote for this question and that was not said: what it was and why not.
+        wrote = filler.wrote
+        if result["phrase"] is None and result["transcript"] and wrote.get("question") == result["transcript"]["text"]:
+            result["phrase"] = {"text": wrote["phrase"], "took_s": round(wrote["took_s"], 2),
+                                "not_said": wrote["why"] or "the answer was there first"}
+        filler.wrote = {}
         result["app_log_from_s"] = round(said_at - log.began, 1)
         if screen:
             result["screen"] = {**screen.drawn(), "pictures": screen.pictures()}

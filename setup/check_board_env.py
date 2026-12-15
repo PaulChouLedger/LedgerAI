@@ -6,7 +6,7 @@ this for you (`setup/install_board.sh --check`); by hand it is:
 
     ~/aura-env/bin/python setup/check_board_env.py
     ~/aura-env/bin/python setup/check_board_env.py --models \\
-        --llm-file <path> --wake-word-file <path> --ocr-data-file <path>
+        --llm-file <path> --filler-file <path> --wake-word-file <path> --ocr-data-file <path>
         --voice-program <path> --voice-model <path> --voice-tokenizer <path>
         --whisper-model <name> --embedding-model <name>
 
@@ -23,10 +23,13 @@ import contextlib
 import hashlib
 import importlib
 import importlib.metadata
+import importlib.util
 import io
 import os
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 # Every third-party module the code on the board imports, and where the
@@ -176,7 +179,7 @@ def sha256_of(path):
 
 
 def check_model_file(report, kind, path, expected_sha256):
-    """kind is "LLM", "wake word", "text recognition" or "voice"."""
+    """kind is "LLM", "small", "wake word", "text recognition" or "voice"."""
     check_file(report, f"{kind} model file {Path(path).name}", path, expected_sha256)
 
 
@@ -218,6 +221,55 @@ def check_wake_word_runs(report, path, repo_root):
         report.fail(item, "it heard the wake phrase in silence")
     else:
         report.ok(item)
+
+
+def check_a_phrase_is_written(report, path, repo_root):
+    """Starts the small model's process the way the app does and has it write the phrase for a question:
+    what she says while an answer is worked out (aura/llm/filler.py)."""
+    item = "the small model writes a phrase"
+    if not os.path.isfile(path):
+        return  # already reported by check_model_file
+    if importlib.util.find_spec("llama_cpp") is None:
+        return  # already reported by check_imports
+    question = "What is the deductible on my home insurance?"
+    sys.path.insert(0, str(repo_root / "aura"))
+    try:
+        from llm import filler as module
+        if Path(path).resolve() != (module.MODELS_DIR / module.FILLER_MODEL_FILE).resolve():
+            report.fail(item, f"the app looks for the small model at {module.MODELS_DIR / module.FILLER_MODEL_FILE}, not at {path}")
+            return
+        filler, wrote, said = module.Filler(), [], io.StringIO()
+        with contextlib.redirect_stdout(said):
+            try:
+                # The first is asked while the model is loaded, and waits for that; the second is timed.
+                for patience in (90, 30):
+                    written, began = threading.Event(), time.monotonic()
+                    if not filler.ask(question, lambda *about, written=written: (wrote.append(about), written.set())):
+                        break
+                    # A process that ends takes the question with it and is started again, three times
+                    # at the most: then it is given up, and so is this.
+                    while not written.wait(0.2) and time.monotonic() - began < patience:
+                        if not filler.asked_and_not_written() and not filler.ask(
+                                question, lambda *about, written=written: (wrote.append(about), written.set())):
+                            break
+                    if not written.is_set():
+                        break
+            finally:
+                filler.stop()
+    except Exception as error:
+        report.fail(item, short(error))
+        return
+    finally:
+        sys.path.pop(0)
+    if len(wrote) < 2:
+        report.fail(item, "its process wrote none: " + (" | ".join(said.getvalue().splitlines()[-2:]) or "it said nothing")
+                    + "  [jetson: llama-cpp-python]")
+        return
+    phrase, why, took = wrote[1]
+    if not phrase.startswith("Let me"):
+        report.fail(item, f"it wrote {phrase!r} for {question!r}" + (f" ({why})" if why else ""))
+    else:
+        report.ok(item, f"{phrase!r} in {took:.2f} s, on the CPU with {module.THREADS} threads, in a process of its own")
 
 
 def check_whisper_cached(report, repo_id):
@@ -319,6 +371,8 @@ def main(argv=None):
     parser.add_argument("--models", action="store_true", help="also check the model files")
     parser.add_argument("--llm-file", help="path of the LLM model file")
     parser.add_argument("--llm-sha256", default="", help="expected SHA-256 of the LLM model file")
+    parser.add_argument("--filler-file", help="path of the small model's file, which writes the phrase said while an answer is worked out")
+    parser.add_argument("--filler-sha256", default="", help="expected SHA-256 of the small model's file")
     parser.add_argument("--wake-word-file", help="path of the wake word model file")
     parser.add_argument("--wake-word-sha256", default="", help="expected SHA-256 of the wake word model file")
     parser.add_argument("--ocr-data-file", help="path of Tesseract's data file, which scanned PDFs are read with")
@@ -345,11 +399,13 @@ def main(argv=None):
     check_voices_are_told_apart(report, repo_root)
 
     if args.models:
-        if not (args.llm_file and args.wake_word_file and args.ocr_data_file and args.whisper_model and args.embedding_model
-                and args.voice_program and args.voice_model and args.voice_tokenizer):
-            parser.error("--models needs --llm-file, --wake-word-file, --ocr-data-file, --voice-program, --voice-model, "
-                         "--voice-tokenizer, --whisper-model and --embedding-model")
+        if not (args.llm_file and args.filler_file and args.wake_word_file and args.ocr_data_file and args.whisper_model
+                and args.embedding_model and args.voice_program and args.voice_model and args.voice_tokenizer):
+            parser.error("--models needs --llm-file, --filler-file, --wake-word-file, --ocr-data-file, --voice-program, "
+                         "--voice-model, --voice-tokenizer, --whisper-model and --embedding-model")
         check_model_file(report, "LLM", args.llm_file, args.llm_sha256)
+        check_model_file(report, "small", args.filler_file, args.filler_sha256)
+        check_a_phrase_is_written(report, args.filler_file, repo_root)
         check_model_file(report, "wake word", args.wake_word_file, args.wake_word_sha256)
         check_wake_word_runs(report, args.wake_word_file, repo_root)
         check_model_file(report, "text recognition", args.ocr_data_file, args.ocr_data_sha256)

@@ -12,6 +12,7 @@ sentence is made while the one before it is played, so what lies between two
 sentences is the quiet the first one ends with.
 
     listens: "llm.sentence"   text=str      a sentence of the reply, or the first part of a long one (it ends in a comma)
+             "llm.filler"     text=str      the phrase said while an answer is worked out: said as a sentence is
              "llm.started"                  a reply begins
              "mute.toggled"   muted=bool    muted: stop, and say nothing until unmuted
              "bargein"                      the user spoke over Aura: stop
@@ -880,6 +881,9 @@ class Speaker:
         self._sentence_so_far = ""      # the first part of a sentence, as written, until the rest of it is asked for
 
         bus.on("llm.sentence", lambda text="", **_kw: self.enqueue(text))
+        # The phrase said while an answer is worked out (llm/client.py): said as a sentence is, and the
+        # answer's first sentence, which comes after it, is made meanwhile and said when it is over.
+        bus.on("llm.filler", lambda text="", **_kw: self.enqueue(text))
         bus.on("llm.started", lambda **_kw: self._a_reply_begins())
         bus.on("mute.toggled", self._on_mute_toggled)
         bus.on("bargein", lambda **_kw: self.interrupt())

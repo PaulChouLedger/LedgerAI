@@ -37,6 +37,7 @@ CHECK_ENV = REPO / "setup" / "check_board_env.py"
 JETSON_INDEX_HOST = "https://pypi.jetson-ai-lab.io/"
 TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 MODEL_BYTES = b"stand-in for the LLM model file\n"
+FILLER_BYTES = b"stand-in for the small model that writes the phrase\n"
 WAKE_WORD_BYTES = b"stand-in for the wake word model file\n"
 OCR_DATA_BYTES = b"stand-in for Tesseract's data file\n"
 LIBRARY_BYTES = b"stand-in for libctranslate2.so\n"
@@ -231,6 +232,7 @@ case "$url" in
   *.tar.gz) cat "$FAKE_STATE/library_tarball" > "$out" ;;
   */host_control/jetson/*) cat "$FAKE_STATE/mic_tool/$(basename "$url")" > "$out" ;;
   *.traineddata) cat "$FAKE_STATE/ocr_data" > "$out" ;;
+  */Qwen2.5-0.5B-*) cat "$FAKE_STATE/filler_model" > "$out" ;;
   *) cat "$FAKE_STATE/download_content" > "$out" ;;
 esac
 """,
@@ -287,6 +289,7 @@ class Board:
         (self.state / "groups").write_text("audio\nvideo\nsystemd-journal\ngpio\n")
         (self.state / "download_content").write_bytes(MODEL_BYTES)
         (self.state / "ocr_data").write_bytes(OCR_DATA_BYTES)
+        (self.state / "filler_model").write_bytes(FILLER_BYTES)
         self.voice_archive = voice_archive()
         (self.state / "voice_archive").write_bytes(self.voice_archive)
         (self.state / "voice_model").write_bytes(VOICE_MODEL_BYTES)
@@ -342,6 +345,7 @@ class Board:
         self.wake_word_model.parent.mkdir(parents=True)
         self.wake_word_model.write_bytes(WAKE_WORD_BYTES)
         self.ocr_data = self.repo / "models" / setting("OCR_DATA_FILE")
+        self.filler_model = self.repo / "models" / setting("FILLER_MODEL_FILE")
         self.voice_dir = self.repo / "models" / setting("VOICE_DIR_NAME")
         self.voice_program = self.voice_dir / setting("VOICE_PROGRAM_FILE")
         self.voice_model = self.voice_dir / setting("VOICE_MODEL_FILE")
@@ -390,6 +394,7 @@ class Board:
             LLM_MODEL_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
             LLM_MODEL_7B_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
             LLM_MODEL_1_5B_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
+            FILLER_MODEL_SHA256="{hashlib.sha256(FILLER_BYTES).hexdigest()}"
             WAKE_WORD_MODEL_SHA256="{hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}"
             OCR_DATA_SHA256="{hashlib.sha256(OCR_DATA_BYTES).hexdigest()}"
             VOICE_PROGRAM_BUILD="{self.voice_build()}"
@@ -489,10 +494,11 @@ def test_full_install_on_a_new_board(board):
     assert board.model.read_bytes() == MODEL_BYTES
     assert board.wake_word_model.read_bytes() == WAKE_WORD_BYTES
     assert board.ocr_data.read_bytes() == OCR_DATA_BYTES
+    assert board.filler_model.read_bytes() == FILLER_BYTES
     assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == setting("LLM_MODEL_FILE")
     voice = setting("VOICE_DIR_NAME")
     assert sorted(str(path.relative_to(board.model.parent)) for path in board.model.parent.rglob("*") if path.is_file()) == \
-        sorted([board.model.name, setting("OCR_DATA_FILE"), setting("LLM_CHOICE_NAME"),
+        sorted([board.model.name, board.filler_model.name, setting("OCR_DATA_FILE"), setting("LLM_CHOICE_NAME"),
                 f"{voice}/{setting('VOICE_PROGRAM_FILE')}", f"{voice}/LICENSE", f"{voice}/{setting('VOICE_MODEL_FILE')}",
                 f"{voice}/{setting('VOICE_TOKENIZER_FILE')}"])
 
@@ -541,6 +547,7 @@ def test_each_model_the_app_loads_by_name_is_downloaded_under_that_name(board):
     for module in ("faster_whisper", "sentence_transformers", "silero-vad"):
         assert module in downloads
     assert setting("LLM_MODEL_URL") in downloads
+    assert setting("FILLER_MODEL_URL") in downloads
     assert not [call for call in board.calls() if call.startswith("curl ") and ".onnx" in call], \
         "the wake word's model is in git: nothing is downloaded for it"
     assert not list((board.repo / "models").glob("*.onnx")), "and nothing of it is put in models/"
@@ -557,6 +564,7 @@ def test_the_model_can_be_chosen_for_the_board(board):
     assert small.read_bytes() == MODEL_BYTES
     assert not board.model.exists()
     assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == small.name
+    assert board.filler_model.read_bytes() == FILLER_BYTES, "the small model that writes the phrases, whichever LLM"
     calls = "\n".join(board.calls())
     assert setting("LLM_MODEL_1_5B_URL") in calls
     assert setting("LLM_MODEL_URL") not in calls
@@ -814,6 +822,32 @@ def test_the_model_of_the_phrase_before_is_left_where_it_is_and_named(board):
     assert f"{before}, the phrase before, is not used any more and may be deleted." in result.stdout
     assert before.read_bytes() == b"the phrase before"
     assert not (board.repo / "models" / setting("WAKE_WORD_MODEL_FILE")).exists(), "nothing of the new one is copied there"
+
+
+def test_the_small_model_with_the_wrong_checksum_is_not_used(board):
+    """The model that writes the phrase said while an answer is worked out ("Let me check the lease.")."""
+    board.flag("filler_model", "an error page, not the model\n")
+    result = board.run()
+    assert result.returncode == 1
+    assert "does not have the expected checksum" in result.stdout
+    assert "Stage models FAILED" in result.stdout
+    assert not board.filler_model.exists()
+
+    board.flag("filler_model", FILLER_BYTES.decode())
+    (board.filler_model.parent / (board.filler_model.name + ".part")).unlink()
+    assert board.run("--stage", "models").returncode == 0
+    assert board.filler_model.read_bytes() == FILLER_BYTES
+
+
+def test_a_board_installed_before_the_small_model_gets_it_when_the_stage_is_run_again(board):
+    """And nothing it has is downloaded again: the Orin NX, installed before 15 December."""
+    assert board.run().returncode == 0
+    board.filler_model.unlink()
+    (board.state / "calls.log").unlink()
+    result = board.run("--stage", "models")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert board.filler_model.read_bytes() == FILLER_BYTES
+    assert [call.split()[-1] for call in board.calls() if call.startswith("curl ")] == [setting("FILLER_MODEL_URL")]
 
 
 def test_text_recognition_data_with_the_wrong_checksum_is_not_used(board):
@@ -1195,6 +1229,7 @@ def test_check_is_told_which_model_files_to_verify(board):
     assert checks
     for call in checks:
         assert f"--llm-file {board.model} --llm-sha256 {hashlib.sha256(MODEL_BYTES).hexdigest()}" in call
+        assert f"--filler-file {board.filler_model} --filler-sha256 {hashlib.sha256(FILLER_BYTES).hexdigest()}" in call
         assert (f"--wake-word-file {board.wake_word_model} "
                 f"--wake-word-sha256 {hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}") in call
         assert f"--ocr-data-file {board.ocr_data} --ocr-data-sha256 {hashlib.sha256(OCR_DATA_BYTES).hexdigest()}" in call
@@ -2291,6 +2326,99 @@ def test_a_model_that_does_not_load_is_missing(monkeypatch, tmp_path):
     assert out == "MISSING  the lock tells voices apart: FileNotFoundError: pretrained.pt  [pip: resemblyzer]\n"
 
 
+# --- The small model: the phrase said while an answer is worked out ----------------------------
+
+SMALL_MODEL = '''
+import os
+
+WRITES = os.environ["SMALL_MODEL_WRITES"]
+if WRITES == "nothing: it cannot be loaded":
+    raise ImportError("libllama.so: cannot open shared object file")
+
+
+def llama_synchronize(ctx):
+    pass
+
+
+class _Context:
+    ctx = None
+
+    def kv_cache_seq_rm(self, seq_id, p0, p1):
+        pass
+
+    def decode(self, batch):
+        pass
+
+
+class Llama:
+    def __init__(self, **how):
+        self._ctx = _Context()
+
+    def create_chat_completion(self, messages, **how):
+        return {"choices": [{"message": {"content": WRITES}}]}
+'''
+
+
+def the_small_models_check(monkeypatch, tmp_path, writes, looked_for_in="models"):
+    """setup/check_board_env.py's check that a phrase is written, with the app's own code starting the small
+    model's process and a stand-in for llama_cpp in that process. Returns what it printed."""
+    import contextlib
+    import importlib
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("check_board_env_under_test", CHECK_ENV)
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    (tmp_path / "stand_in" / "llama_cpp").mkdir(parents=True)
+    (tmp_path / "stand_in" / "llama_cpp" / "__init__.py").write_text(SMALL_MODEL)
+    monkeypatch.syspath_prepend(str(tmp_path / "stand_in"))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "stand_in"))
+    monkeypatch.setenv("SMALL_MODEL_WRITES", writes)
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    for name in ("llm", "llm.filler", "core", "core.config"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    module = importlib.import_module("llm.filler")
+    for folder in ("models", "elsewhere"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / module.FILLER_MODEL_FILE).write_bytes(FILLER_BYTES)
+    monkeypatch.setattr(module, "MODELS_DIR", tmp_path / "models")
+    out, report = io.StringIO(), check.Report()
+    with contextlib.redirect_stdout(out):
+        check.check_a_phrase_is_written(report, str(tmp_path / looked_for_in / module.FILLER_MODEL_FILE), REPO)
+    for name in ("llm", "llm.filler", "core", "core.config"):
+        sys.modules.pop(name, None)
+    left = subprocess.run(["pgrep", "-f", str(tmp_path / "models")], capture_output=True, text=True).stdout
+    assert not left, "the check leaves no process behind"
+    return report.missing, out.getvalue()
+
+
+def test_the_check_has_the_small_model_write_a_phrase_in_a_process_started_as_the_app_starts_it(monkeypatch, tmp_path):
+    missing, out = the_small_models_check(monkeypatch, tmp_path, "Let me check the deductible on your home insurance.")
+    assert missing == 0
+    assert re.fullmatch(r"ok       the small model writes a phrase  \('Let me check the deductible on your home insurance\.' "
+                        r"in \d+\.\d\d s, on the CPU with \d threads, in a process of its own\)\n", out), out
+
+
+def test_a_small_model_that_writes_something_else_is_missing(monkeypatch, tmp_path):
+    """A file with the right checksum that llama.cpp reads as another model would, or a build that reads it wrongly."""
+    missing, out = the_small_models_check(monkeypatch, tmp_path, "The deductible is $500.")
+    assert missing == 1
+    assert out.startswith("MISSING  the small model writes a phrase: it wrote 'The deductible is $500.' for "
+                          "'What is the deductible on my home insurance?' (not the shape)"), out
+
+
+def test_a_small_model_whose_process_does_not_stay_up_is_missing(monkeypatch, tmp_path):
+    missing, out = the_small_models_check(monkeypatch, tmp_path, "nothing: it cannot be loaded")
+    assert missing == 1
+    assert out.startswith("MISSING  the small model writes a phrase: its process wrote none: "), out
+    assert "no phrase is said until the app is started again" in out and out.endswith("[jetson: llama-cpp-python]\n")
+    assert out.count("\n") == 1, "one line, whatever the process said as it ended"
+
+
+def test_a_small_model_where_the_app_does_not_look_for_it_is_missing(monkeypatch, tmp_path):
+    missing, out = the_small_models_check(monkeypatch, tmp_path, "Let me check the lease.", looked_for_in="elsewhere")
+    assert missing == 1 and "the app looks for the small model at " in out
+
+
 def test_the_check_of_the_locks_model_is_made_without_asking_for_the_models():
     """It is inside the package, so the stage that installs the package is the one that shows it runs."""
     check = CHECK_ENV.read_text()
@@ -2314,6 +2442,12 @@ def test_model_names_are_the_ones_the_app_loads():
     assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_SHA256"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_7B_SHA256"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_1_5B_SHA256"))
+    # The small model that writes the phrase said while an answer is worked out: the file the app starts.
+    assert constant("aura/llm/filler.py", r'^FILLER_MODEL_FILE\s*=\s*"([^"]+)"') == {setting("FILLER_MODEL_FILE")}
+    assert setting("FILLER_MODEL_URL").endswith("/" + setting("FILLER_MODEL_FILE"))
+    assert re.fullmatch(r"[0-9a-f]{64}", setting("FILLER_MODEL_SHA256"))
+    assert setting("FILLER_MODEL_FILE") not in {setting("LLM_MODEL_FILE"), setting("LLM_MODEL_7B_FILE"),
+                                                setting("LLM_MODEL_1_5B_FILE")}
     assert constant("aura/speech/whisper_engine.py", r'^MODEL_NAME\s*=\s*"([^"]+)"') == {setting("WHISPER_MODEL")}
     assert constant("aura/speech/wake_word.py", r'^MODEL_FILE\s*=\s*"([^"]+)"') == {setting("WAKE_WORD_MODEL_FILE")}
     # The wake word's model is in git, where the app reads it, and the checksum is of that very file.
@@ -2359,6 +2493,7 @@ def test_environment_check_names_what_is_missing_and_fails(tmp_path):
     # -S -I: no site-packages, so every third-party import is missing whatever this machine has installed.
     result = subprocess.run(
         [sys.executable, "-S", "-I", str(CHECK_ENV), "--models", "--llm-file", str(tmp_path / "none.gguf"),
+         "--filler-file", str(tmp_path / "none-small.gguf"),
          "--wake-word-file", str(tmp_path / "none.onnx"), "--ocr-data-file", str(tmp_path / "none.traineddata"),
          "--voice-program", str(tmp_path / "pocket-tts"), "--voice-model", str(tmp_path / "model.safetensors"),
          "--voice-tokenizer", str(tmp_path / "tokenizer.json"),
@@ -2374,6 +2509,8 @@ def test_environment_check_names_what_is_missing_and_fails(tmp_path):
     assert "MISSING  LLM can use the GPU" in out
     assert "MISSING  Whisper can use the GPU" in out
     assert "MISSING  LLM model file none.gguf: not found" in out
+    assert "MISSING  small model file none-small.gguf: not found" in out
+    assert "the small model writes a phrase" not in out, "said once: the file is missing"
     assert "MISSING  wake word model file none.onnx: not found" in out
     assert "MISSING  text recognition model file none.traineddata: not found" in out
     assert "MISSING  Whisper model: some/whisper is not in the local cache" in out

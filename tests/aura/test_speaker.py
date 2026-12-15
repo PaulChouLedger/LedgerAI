@@ -814,6 +814,22 @@ def test_the_screen_is_told_each_sentence_as_its_sound_begins_and_as_it_is_writt
     assert app.sentences[0][0] - app.events[0][0] > 0.25, "and so after the app was told that she speaks"
 
 
+def test_the_phrase_said_while_an_answer_is_worked_out_is_said_before_the_answer_and_shown(app):
+    """"Let me check the lease.", which the client gives it before the answer's first sentence (llm/client.py):
+    it is said as a sentence is, the answer after it, and the screen is told both as each begins to sound (the
+    user, 14 December: "filler phrases are part of the conversation as reponses to user so should be part of
+    thread")."""
+    app.making_s = 0.2
+    app.bus.emit("llm.started", text="Who signed the lease?")
+    app.bus.emit("llm.filler", text="Let me check the lease.")
+    app.bus.emit("llm.sentence", text="Mara Voss signed it.")
+    app.wait()
+    assert [text for _, text in app.sentences] == ["Let me check the lease.", "Mara Voss signed it."]
+    phrase, answer = app.sounds()
+    assert answer["started"] >= phrase["ended"] - 0.05, "the answer waits for the phrase's end"
+    assert [event for _, event in app.events].count("tts.started") == 1, "one speech, with no silence between the two"
+
+
 def test_the_screen_is_not_told_a_sentence_that_is_never_heard(app):
     app.making_s = 0.3
     app.fails_on = "The second cannot be made."

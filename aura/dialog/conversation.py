@@ -269,13 +269,15 @@ class Conversation:
     def _answer(self, text: str, turn: int) -> None:
         """Have the LLM answer, and when the answer is all written, listen on
         once it has been said. On a thread of its own."""
-        self._llm_client.stream_chat(text)
+        answered = self._llm_client.stream_chat(text)
         with self._lock:
             if turn != self._turn:
                 return          # stopped, or the next question has come
             # Every sentence was given to the speaker as it was written, so
-            # an answer of which nothing has begun to sound has none.
-            self._then_listens = self._sounded
+            # an answer of which nothing has begun to sound has none. The
+            # phrase said while an answer is worked out ("Let me check the
+            # lease.") is not one: after it alone there is nothing to reply to.
+            self._then_listens = self._sounded and answered is not False
         self._listen_on()
 
     def _on_speech(self, **_kw) -> None:

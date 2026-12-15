@@ -1142,6 +1142,25 @@ def test_a_long_first_sentence_is_given_in_two_parts_at_a_comma(engine_module, r
     assert " ".join(expected) == reply, "nothing of the reply is lost or added"
 
 
+def test_whoever_asks_is_told_which_passages_the_model_is_given_before_it_reads_them(engine_module):
+    """The model reads them for seconds, and that is the wait: the phrase said meanwhile is asked for here
+    (llm/client.py), for a question that is given passages and for no other."""
+    model, told = Model(), []
+    reply = engine_with(engine_module, model, scored(0.8, 0.75)).reply("Who is the plumber?", [], None, told.append)
+    assert told == [] and model.asked == [], "nothing happens until the reply is taken"
+    next(reply)
+    assert [files(found) for found in told] == [["1.txt", "2.txt"]]
+    list(reply)
+    assert len(told) == 1
+
+
+def test_whoever_asks_is_told_when_the_model_is_given_no_passages(engine_module):
+    told = []
+    list(engine_with(engine_module, Model(), []).reply("What is the capital of France?", [], None, told.append))
+    list(engine_with(engine_module, Model(), scored(0.55, 0.52)).reply("How are you?", [], None, told.append))
+    assert told == [[], []]
+
+
 def test_the_first_part_is_given_as_soon_as_the_word_after_its_comma_begins(engine_module):
     """And not when the sentence is whole: the speaker starts on it while the model writes the rest."""
     model = Model(words("The plumber is Dev Okafor of Okafor and Sons, and his number is 555 0177."))

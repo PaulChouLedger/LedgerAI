@@ -8,7 +8,15 @@ and keeps the last few turns so the model sees the conversation so far. A conver
 ends when nothing has been asked for a while. The reply being generated can
 be cancelled.
 
+A question that is given passages of the documents waits for the model to
+read them. For such a question, and for no other, a phrase is said meanwhile
+("Let me check the lease."), which the small model writes from the question
+(llm/filler.py). It is said before the answer's first sentence or not at
+all, the speaker says the answer after it, and it is no part of the turn the
+model is shown later: it is not the model's own.
+
     emits:   "llm.started"   text=str   (what the user said)
+             "llm.filler"    text=str   (the phrase, to be said before the answer)
              "llm.sentence"  text=str
              "llm.error"     error=str
              "llm.finished"
@@ -25,6 +33,7 @@ from typing import Optional
 
 from core.bus import bus
 from llm.engine import llm_engine
+from llm.filler import filler
 
 # The turns the model is shown of the conversation so far. Each is a question
 # and its reply.
@@ -54,6 +63,9 @@ class LLMClient:
         # cancelled: the speaker would drop its sentences anyway.
         self._muted = False
         bus.on("mute.toggled", self._on_mute_toggled)
+        # The small model that writes the phrases is loaded now, in a process
+        # of its own, so the first question does not wait for it.
+        filler.start()
 
     def _on_mute_toggled(self, muted: bool = False, **_kw) -> None:
         self._muted = muted
@@ -71,13 +83,15 @@ class LLMClient:
         reply.set()
         return True
 
-    def stream_chat(self, text: str) -> None:
+    def stream_chat(self, text: str) -> bool:
         """Generate the reply to `text` and emit it sentence by sentence.
-        Returns when the reply is finished or cancelled."""
+        Returns when the reply is finished or cancelled: whether anything of
+        an answer was given to the speaker (the phrase said while it is
+        worked out is not an answer)."""
         if self._muted:
             print(f"[llm_client] Skipping stream_chat — muted: '{text[:60]}'")
             bus.emit("llm.finished")
-            return
+            return False
 
         cancelled = threading.Event()
         with self._reply_lock:
@@ -86,21 +100,23 @@ class LLMClient:
             previous.set()
 
         bus.emit("llm.started", text=text)
+        answered = False
         try:
-            self._reply_to(text, cancelled)
+            answered = self._reply_to(text, cancelled)
         finally:
             with self._reply_lock:
                 if self._reply is cancelled:
                     self._reply = None
         bus.emit("llm.finished")
+        return answered
 
-    def _reply_to(self, text: str, cancelled: threading.Event) -> None:
+    def _reply_to(self, text: str, cancelled: threading.Event) -> bool:
         """Emit the sentences of the reply until `cancelled` is set, and keep
-        the turn."""
+        the turn. Whether there was a sentence."""
         if not llm_engine.loaded:
             print("[llm_client] LLM is not loaded; no reply")
             bus.emit("llm.error", error="LLM is not loaded")
-            return
+            return False
 
         if time.monotonic() - self._last_reply_at > CONVERSATION_ENDS_AFTER_S:
             self._turn_history = []
@@ -109,10 +125,36 @@ class LLMClient:
             history += [{"role": "user", "content": question}, {"role": "assistant", "content": reply}]
 
         said: list = []
+        # The phrase is given to the speaker before the answer's first
+        # sentence or not at all: whichever of the two comes first closes
+        # the way for the other, under this lock.
+        order = threading.Lock()
+        too_late = threading.Event()                # the answer has begun, or there will be none
+
+        def the_passages(found: list) -> None:
+            """The search is back. Only a question that is given passages
+            gets a phrase: the model reads them now, which is the wait."""
+            if found:
+                filler.ask(text, the_phrase)
+
+        def the_phrase(phrase: str, why: str, took_s: float) -> None:
+            with order:
+                if why:
+                    print(f"[llm_client] No phrase while the answer is worked out: \"{phrase}\" is not said "
+                          f"({why}); written in {took_s:.2f} s")
+                elif cancelled.is_set() or too_late.is_set():
+                    print(f"[llm_client] No phrase while the answer is worked out: it was written in {took_s:.2f} s, "
+                          "and the answer was there first or was called off")
+                else:
+                    print(f"[llm_client] While the answer is worked out: \"{phrase}\" (written in {took_s:.2f} s)")
+                    bus.emit("llm.filler", text=phrase)
+
         try:
-            for sentence in llm_engine.reply(text, history, cancelled):
+            for sentence in llm_engine.reply(text, history, cancelled, the_passages):
                 if cancelled.is_set():
                     break
+                with order:
+                    too_late.set()
                 if not said:
                     part = ", as far as its first comma" if sentence.endswith((",", ";", ":")) else ""
                     print(f"[llm_client] first sentence to TTS{part} ({len(sentence)} chars)")
@@ -124,9 +166,13 @@ class LLMClient:
             else:
                 print(f"[llm_client] Generation error: {e}")
                 bus.emit("llm.error", error=str(e))
+        finally:
+            with order:
+                too_late.set()
 
         # The turn as the user heard it: a reply that was cut short is kept
         # as far as it got.
         if said:
             self._turn_history = [*self._turn_history, (text, " ".join(said))][-MAX_TURNS:]
             self._last_reply_at = time.monotonic()
+        return bool(said)
