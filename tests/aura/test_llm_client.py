@@ -94,6 +94,9 @@ def llm(monkeypatch):
 
     llm = LLM()
     llm.engine, llm.bus, llm.filler = engine, bus, filler
+    # No thread of the keeper's looks whether the conversation is over (it would go on looking after
+    # the test, and keep with another test's engine 45 s later): a test says when it is.
+    llm.client.keeper.stop()
     for event in ("llm.started", "llm.filler", "llm.sentence", "llm.finished", "llm.error"):
         bus.on(event, lambda event=event, **values: llm.events.append((event, values)))
     yield llm
@@ -398,6 +401,66 @@ def test_the_client_says_whether_the_reply_asked_for_last_was_given_passages(llm
     llm.replies("Good to know.", ["Okay."])
     llm.client.stream_chat("Good to know.")
     assert llm.client.gave_passages is False, "it is of the last reply, not of any before"
+
+
+# ── What the user tells her of himself (llm/keeps.py) ───────────────────────
+
+def test_what_the_user_says_waits_with_the_keeper_until_the_conversation_has_ended(llm):
+    heard = []
+    llm.client.keeper.heard = heard.append
+    for question in ("I get up at six every day.", "What time is it?"):
+        llm.replies(question, ["Noted."])
+        llm.client.stream_chat(question)
+    assert heard == ["I get up at six every day.", "What time is it?"]
+
+
+def test_what_is_said_while_she_is_muted_or_has_no_model_is_not_kept(llm):
+    heard = []
+    llm.client.keeper.heard = heard.append
+    llm.bus.emit("mute.toggled", muted=True)
+    llm.client.stream_chat("I get up at six every day.")
+    llm.bus.emit("mute.toggled", muted=False)
+    llm.engine.loaded = False
+    llm.client.stream_chat("I get up at six every day.")
+    assert heard == []
+
+
+@pytest.mark.parametrize("event", ["sleep.begin", "shutdown.begin", "restart.begin"])
+def test_put_to_sleep_or_shut_down_the_conversation_is_over_at_once(llm, event):
+    """The 45 seconds are not waited for: the power may go."""
+    over = threading.Event()
+    llm.client.keeper.over = over.set
+    llm.bus.emit(event)
+    assert over.wait(2)
+
+
+def test_told_to_forget_something_the_conversation_so_far_is_not_answered_from_or_kept(llm):
+    llm.client.keeper._stop.set()
+    for said in ("My car is a red Volvo.", "I get up at six every day."):
+        llm.replies(said, ["Noted."])
+        llm.client.stream_chat(said)
+    assert llm.client.forgot("my car") == ["My car is a red Volvo."]
+    assert llm.client.keeper._said == ["I get up at six every day."]
+    llm.replies("What car do I drive?", ["I did not find it."])
+    llm.client.stream_chat("What car do I drive?")
+    assert llm.engine.asked[-1] == ("What car do I drive?", []), "the turns before it are not shown"
+    assert llm.client.forgot("my boat") == []
+
+
+def test_the_keeper_asks_the_engine_and_keeps_nothing_while_a_reply_is_worked_out(llm):
+    asked = []
+    llm.engine.chat_direct = lambda *said, **how: asked.append((said, how)) or "none"
+    llm.engine.instructions_again = lambda: asked.append("again")
+    keeper = llm.client.keeper
+    keeper._stop.set()                      # no thread looks: the test says when the conversation is over
+    assert keeper._busy() is False
+    llm.replies("I get up at six every day.", ["Noted."])
+    llm.client.stream_chat("I get up at six every day.")
+    assert keeper.over() == []
+    (said, how), again = asked
+    assert said[1] == "1. I get up at six every day." and how["again"] is False and again == "again"
+    llm.client._reply = object()
+    assert keeper._busy() is True
 
 
 def test_the_small_model_is_started_with_the_client_and_not_at_the_first_question(llm):

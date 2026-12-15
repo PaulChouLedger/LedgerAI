@@ -15,12 +15,16 @@ read them. For such a question, and for no other, a phrase is said meanwhile
 all, the speaker says the answer after it, and it is no part of the turn the
 model is shown later: it is not the model's own.
 
+What the user said waits with the keeper (llm/keeps.py) until the
+conversation has ended, and what he told her of himself is kept then.
+
     emits:   "llm.started"   text=str   (what the user said)
              "llm.filler"    text=str   (the phrase, to be said before the answer)
              "llm.sentence"  text=str
              "llm.error"     error=str
              "llm.finished"
     listens: "mute.toggled"  muted=bool
+             "sleep.begin", "shutdown.begin", "restart.begin"   the conversation is over: what was told is kept now
 
 Zero Qt imports.
 """
@@ -34,6 +38,7 @@ from typing import Optional
 from core.bus import bus
 from llm.engine import llm_engine
 from llm.filler import filler
+from llm.keeps import Keeper
 
 # The turns the model is shown of the conversation so far. Each is a question
 # and its reply.
@@ -70,12 +75,31 @@ class LLMClient:
         # The small model that writes the phrases is loaded now, in a process
         # of its own, so the first question does not wait for it.
         filler.start()
+        # What the user tells her of himself is kept when the conversation
+        # has ended: by itself after a while with nothing said, and at once
+        # when she is put to sleep or the power is to go.
+        self.keeper = Keeper(lambda *asked, **how: llm_engine.chat_direct(*asked, **how),
+                             busy=lambda: self._reply is not None,
+                             after=lambda: llm_engine.instructions_again())
+        for event in ("sleep.begin", "shutdown.begin", "restart.begin"):
+            bus.on(event, self._conversation_over)
+
+    def _conversation_over(self, **_kw) -> None:
+        threading.Thread(target=self.keeper.over, daemon=True, name="keeps-now").start()
 
     def _on_mute_toggled(self, muted: bool = False, **_kw) -> None:
         self._muted = muted
         if muted:
             print("[llm_client] Mute on — aborting any in-flight generation")
             self.abort()
+
+    def forgot(self, what: str) -> list:
+        """The user had her forget something he told her of himself
+        (dialog/conversation.py): she does not answer from the conversation
+        so far, in which he may have said it, and what he said of it there
+        is not kept when it ends. Returns those sentences."""
+        self._turn_history = []
+        return self.keeper.forget(what)
 
     def abort(self) -> bool:
         """Cancel the reply being generated: nothing more of it is sent to the
@@ -122,6 +146,7 @@ class LLMClient:
             print("[llm_client] LLM is not loaded; no reply")
             bus.emit("llm.error", error="LLM is not loaded")
             return False
+        self.keeper.heard(text)
 
         if time.monotonic() - self._last_reply_at > CONVERSATION_ENDS_AFTER_S:
             self._turn_history = []

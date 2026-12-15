@@ -76,6 +76,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import shutil
 import statistics
 import sys
 import time
@@ -178,6 +179,12 @@ def summary(results: list[dict], answered: bool) -> list[str]:
                       f"{statistics.median(answer['prompt_tokens'] for answer in timed):.0f} tokens, and the model "
                       f"wrote {statistics.median(answer['tokens_a_second'] for answer in timed):.1f} tokens a second."]
         lines += phrases_said(results)
+        said = [result for result in results if result.get("to_be_kept") is not None]
+        if said:
+            to_keep = [result for result in said if result["to_be_kept"]]
+            lines.append(f"Kept:    {sum(bool(result['kept']) for result in to_keep)} of the {len(to_keep)} things said that "
+                         f"were to be kept, and {sum(bool(result['kept']) for result in said if not result['to_be_kept'])} "
+                         f"of the {len(said) - len(to_keep)} that were not.")
     return lines + simulate.where_the_answers_came_from(results)
 
 
@@ -205,11 +212,32 @@ def phrases_said(results: list[dict]) -> list[str]:
     return lines
 
 
+def kept_checks(question: dict, thing) -> list[dict]:
+    """Whether a thing said was kept as the scenario expects, when the conversation had ended: "kept" (it
+    is, or is not), "section" and "limit". `thing` is what the app keeps of it, or None."""
+    outcome = []
+    if "kept" in question:
+        outcome.append({"what": "it is kept" if question["kept"] else "it is not kept",
+                        "ok": (thing is not None) == bool(question["kept"])})
+    if "section" in question:
+        sections = question["section"] if isinstance(question["section"], list) else [question["section"]]
+        outcome.append({"what": f'it is filed under {" or ".join(sections)}',
+                        "ok": thing is not None and thing.section in sections})
+    if "limit" in question:
+        outcome.append({"what": "it is a limit" if question["limit"] else "it is no limit",
+                        "ok": thing is not None and thing.limit == bool(question["limit"])})
+    return outcome
+
+
 def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered: bool, whole: bool,
-        settings: list[str], user: str | None, index: Path | None = None) -> dict:
-    """Index the scenario's documents, or take the index at `index`, and ask the questions."""
+        settings: list[str], user: str | None, index: Path | None = None, told: Path | None = None) -> dict:
+    """Index the scenario's documents, or take the index at `index`, and ask the questions. What the user
+    has told her of himself is what is in the folder `told`, or in the scenario's own told/, or nothing."""
     data = out / "data"
     simulate.use_data_folder(data)
+    told = told or (scenario / "told" if (scenario / "told").is_dir() else None)
+    if told:
+        shutil.copytree(told, data / "told")
     from core.bus import bus
     from core.state import state
     from llm.client import LLMClient
@@ -239,9 +267,42 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
         llm_engine.load_search()
     tell("")
 
+    from llm.told import NOTHING_TO_FORGET, SHE_FORGOT, asks_to_forget, told as she_keeps
+    if told:
+        tell(f"What the user has told her: {len(she_keeps.things())} things, from {told}")
+    report["told"] = len(she_keeps.things())
+
     client, earlier = None, []
+    conversation: list = []         # (question, result) of the conversation that is going on
+
+    def the_conversation_is_over() -> None:
+        """As when nothing has been said for a while: she keeps what the user told her of himself
+        (llm/keeps.py), and what the scenario says of that is checked."""
+        if client is None or not answered:
+            return
+        began = time.time()
+        client.keeper.over()
+        took = time.time() - began
+        for question, result in conversation:
+            # (a sentence that leans on the one before it is kept with it, as one thing)
+            thing = next((one for one in she_keeps.things() if question["ask"] in one.said), None)
+            result["kept"] = thing and {"section": thing.section, "limit": thing.limit, "line": thing.line,
+                                        "words": thing.words, "also": thing.also}
+            result["to_be_kept"] = question.get("kept")
+            more = kept_checks(question, thing)
+            result["checks"] += more
+            if more or thing:
+                is_kept = (f'kept under {thing.section}{", a limit" if thing.limit else ""}: "{thing.line}" '
+                           f'({", ".join(thing.words)}; {", ".join(thing.also)})' if thing else "not kept")
+                wrong = [check["what"] for check in more if not check["ok"]]
+                tell(f"{result['number']:>6}  {'NOT ' + '; '.join(wrong) if wrong else 'ok':<6}  {is_kept}")
+        if conversation and any(result.get("kept") is not None or "kept" in question for question, result in conversation):
+            report.setdefault("keeping_s", []).append(round(took, 2))
+        conversation.clear()
+
     for number, question, begins in asked:
         if begins:
+            the_conversation_is_over()
             client, earlier = LLMClient(), []
             # In the app the small model that writes the phrases has long been loaded when the first
             # question comes: the client is made as the boot ends.
@@ -252,7 +313,15 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
         phrases.clear()
         state.active_user_name = name = question.get("user", user)
         asked_at = time.time()
-        if answered:
+        forget = asks_to_forget(question["ask"]) if answered else None
+        if forget is not None:
+            # Told to forget something he told her: the conversation does that (dialog/conversation.py), and
+            # nothing is asked of the model. What she says of it is the answer.
+            says, thing = she_keeps.forgets(forget)
+            waiting = client.forgot(forget)
+            sentences.append((time.time(), SHE_FORGOT.format(said=waiting[-1])
+                              if thing is None and waiting and says == NOTHING_TO_FORGET else says))
+        elif answered:
             client.stream_chat(question["ask"])
         else:
             llm_engine.find(question["ask"], earlier)
@@ -269,7 +338,9 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
                                 "first_sentence_s": round(sentences[0][0] - asked_at, 2) if sentences else None,
                                 "finished_s": round(finished_at - asked_at, 2)}
             # Where the wait for the first sentence went, as the engine timed the reply.
-            timing = llm_engine.timing
+            timing = llm_engine.timing if forget is None else {}
+            # How many of the things he told her of himself it was given, his limits among them (llm/told.py).
+            result["of_himself"] = llm_engine.of_himself + llm_engine.of_his_limits if forget is None else 0
             if sentences and "first_token_s" in timing:
                 result["answer"].update(
                     search_s=round(timing["search_s"], 3),
@@ -289,8 +360,14 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
         result["where"] = simulate.where_it_was(question, result)
         result["search_checks"] = simulate.checks(question, result, answered=False)
         result["checks"] = simulate.checks(question, result, answered=answered)
+        if answered and "of_himself" in question:
+            result["checks"].append({"what": "it is given what he told her of himself" if question["of_himself"]
+                                     else "it is given nothing of what he told her of himself",
+                                     "ok": bool(result["of_himself"]) == bool(question["of_himself"])})
         report["questions"].append(result)
+        conversation.append((question, result))
         tell(describe(result, whole))
+    the_conversation_is_over()
     return report
 
 
@@ -308,6 +385,8 @@ def main() -> int:
     parser.add_argument("--user", metavar="NAME", help="the name the app has for the user, for the questions that give none")
     parser.add_argument("--index", type=Path, metavar="FILE",
                         help="ask this index (a board's data/embeddings/index.npz) in place of the scenario's documents")
+    parser.add_argument("--told", type=Path, metavar="FOLDER",
+                        help="what the user has told her of himself, as the app keeps it (a data/told/ folder)")
     parser.add_argument("--out", type=Path, help="folder for the report (must not exist)")
     arguments = parser.parse_args()
 
@@ -324,7 +403,8 @@ def main() -> int:
     with simulate.app_output_in(out):
         report = run(arguments.scenario.resolve(), asked, out, answered=not arguments.search,
                      whole=bool(arguments.ask), settings=arguments.set, user=arguments.user,
-                     index=arguments.index and arguments.index.resolve())
+                     index=arguments.index and arguments.index.resolve(),
+                     told=arguments.told and arguments.told.resolve())
 
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     wrong = [result["number"] for result in report["questions"] if not all(check["ok"] for check in result["checks"])]

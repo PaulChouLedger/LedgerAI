@@ -20,6 +20,7 @@ from core.config import DATA_DIR, MODELS_DIR
 from core.gpu import gpu_lock
 from core.state import state
 from llm.said import ends_the_conversation
+from llm.told import told
 from rag import about, where
 from rag.search import Found, Search
 
@@ -244,6 +245,12 @@ What you can do: answer questions, say what you think, and tell the time. You ca
 NO_PASSAGES = "[Nothing was found in my documents for this.]"
 NOTE_FOR = (r"\b(my|our|mine|ours)\b|^\W*(who|whom|whose|what|when|where|which|why|how|is|are|am|was|were|do|does|did|have|has|had"
             r"|can|could|will|would|should|shall|may|tell|give|show|read|find|look|list|name|check|remind)\b")
+# ... but not with what tells her something of his ("My wife's name is Elena.", "Our anniversary is on the
+# twelfth of May."): it begins with "my" or "our", says what that is or has, and is no question. With
+# the note the 4B answered five such of seven "I did not find it in your documents" (tools/simulate/told),
+# which is no answer to being told something. None: the note comes with these too.
+TELLS = re.compile(r"^\W*((and|so|well|oh|also|okay|ok)\b\W*)*(my|our)\b[^?]*?\s(is|are|was|were|has|have|had|isn't|aren't"
+                   r"|wasn't|doesn't|don't|can't|cannot|won't|will)\s+\S[^?]*$", re.IGNORECASE)
 
 # What comes with the user ending the conversation (llm/said.py), written as
 # the user's own words and put before what was said, as the note above is.
@@ -401,12 +408,16 @@ def _as_passages(found: list[Found]) -> str:
     return "\n\n".join(written)
 
 
-def _build_messages(passages: str, turn_history: list, prompt: str) -> list:
+def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: str = "") -> list:
     """The chat messages for one reply. `passages` is the text found in the
-    user's documents, or "" when nothing was found.
+    user's documents, or "" when nothing was found; `of_himself` is what the
+    user told her of himself that bears on a question about himself, or "".
 
-    The system message is the instructions, the time and, when the app has
-    their name, who the user is. What the search found goes in the last
+    The system message is the instructions, then the time and, when the app
+    has their name, who the user is, and then the limits the user has told
+    her of that what he says touches, when there are any (llm/told.py: last,
+    so that what stands before them is read once and not at every question).
+    What the search found goes in the last
     message, with what the user said; the "qwen" chat
     format the model is loaded with drops every system message but the first.
     The order within that message was measured on the example documents:
@@ -428,16 +439,21 @@ def _build_messages(passages: str, turn_history: list, prompt: str) -> list:
       made the fact up; after the question it was all the model answered to,
       general knowledge included. It comes with what asks for something
       (NOTE_FOR), and not with a remark.
+    - What he told her of himself comes as the passages do, after the
+      question and before them, and the question is said again after it.
     """
     now, name = _now(), state.active_user_name
     if name:
         now = f"{now} {USER.format(name=name)}"
-    said = (f"{prompt}\n\n{passages}\n\n{QUESTION_AGAIN.format(question=prompt)}" if passages
+    limits = "" if ends_the_conversation(prompt) else told.limits_text(prompt)
+    given = "\n\n".join(part for part in (of_himself, passages) if part)
+    said = (f"{prompt}\n\n{given}\n\n{QUESTION_AGAIN.format(question=prompt)}" if given
             else f"{AN_ENDING}\n\n{prompt}" if AN_ENDING and ends_the_conversation(prompt)
-            else f"{NO_PASSAGES}\n\n{prompt}" if NO_PASSAGES and (NOTE_FOR is None or re.search(NOTE_FOR, prompt, re.IGNORECASE))
+            else f"{NO_PASSAGES}\n\n{prompt}" if NO_PASSAGES and (NOTE_FOR is None or re.search(NOTE_FOR, prompt, re.IGNORECASE)
+                                                             and not (TELLS and TELLS.match(prompt)))
             else prompt)
-    return [{"role": "system", "content": f"{INSTRUCTIONS}\n\n{now}"}, *turn_history,
-            {"role": "user", "content": said}]
+    system = f"{INSTRUCTIONS}\n\n{now}\n\n{limits}" if limits else f"{INSTRUCTIONS}\n\n{now}"
+    return [{"role": "system", "content": system}, *turn_history, {"role": "user", "content": said}]
 
 
 def _name_the_sequence(llm) -> None:
@@ -493,6 +509,7 @@ class LLMEngine:
         # from the moment the reply was asked for "first_token_s" (the search and the prompt being
         # read), "prompt_tokens", and "tokens" written in "written_s". Empty until a reply has begun.
         self.timing: dict = {}
+        self.of_himself = self.of_his_limits = 0
         # How many prompts of a caller's own have been read (chat_direct): the instructions are
         # read again after the last of them.
         self._direct = 0
@@ -728,9 +745,17 @@ class LLMEngine:
         earlier = [turn["content"] for turn in turn_history if turn["role"] == "user"]
         found = self.find(prompt, earlier)
         self.timing = timing = {"search_s": time.monotonic() - asked}
+        # What he told her of himself that bears on it (llm/told.py), unless he is ending the conversation.
+        of_himself = "" if ends_the_conversation(prompt) else told.about_text(prompt, earlier[-1] if earlier and POINTS_BACK.search(prompt) else "")
+        limits = [] if ends_the_conversation(prompt) else told.limits(prompt)
+        # how many things and how many limits, for the simulation's report
+        self.of_himself, self.of_his_limits = of_himself.count("\n- "), len(limits)
+        if of_himself or limits:
+            print(f"[llm_engine] What the user told her of himself: {self.of_himself} thing(s) and "
+                  f"{self.of_his_limits} limit(s) are given")
         if given is not None:
-            given(found)
-        messages = _build_messages(_as_passages(found), turn_history, prompt)
+            given(found or ([of_himself] if of_himself or limits else []))
+        messages = _build_messages(_as_passages(found), turn_history, prompt, of_himself)
         print(f"[llm_engine] Replying: {len(turn_history)//2} turn(s) of history")
 
         text, cut, begun = "", False, False         # begun: something of the reply has been given
@@ -780,21 +805,43 @@ class LLMEngine:
         user: str,
         max_tokens: int = 100,
         temperature: float = 0.8,
+        examples: tuple = (),
+        again: bool = True,
+        until=None,
     ) -> str:
         """One reply, whole, to a prompt of the caller's own: no instructions,
         no passages, no history. For the lines the boot conversation and the
-        household greetings make up. "" if the model is not loaded or fails.
+        household greetings make up, and for the keeping of what the user
+        told her (llm/keeps.py), which shows it `examples`: (said, answer)
+        pairs, given as turns before `user`, and asks several things in a
+        row: with `again` false the instructions are not read again after
+        this one, and the caller says when it is done (instructions_again).
+        `until()` is asked after every token, and what is written is given
+        back as it stands once it says yes: the keeping gives the model up
+        so when a question has come, which would else wait for all it has
+        to write (seconds, on a board).
+        "" if the model is not loaded or fails.
         """
         if not self._loaded or self._llm is None:
             return ""
         messages = [
             {"role": "system", "content": system},
+            *(turn for said, answer in examples
+              for turn in ({"role": "user", "content": said}, {"role": "assistant", "content": answer})),
             {"role": "user", "content": user},
         ]
         with self._direct_lock:
             self._direct += 1
         try:
             with gpu_lock:
+                if until is not None:
+                    text = ""
+                    for chunk in self._llm.create_chat_completion(messages=messages, max_tokens=max_tokens,
+                                                                  temperature=temperature, top_p=TOP_P, stream=True):
+                        text += chunk["choices"][0]["delta"].get("content") or ""
+                        if until():
+                            break
+                    return text.strip()
                 resp = self._llm.create_chat_completion(
                     messages=messages,
                     max_tokens=max_tokens,
@@ -806,7 +853,8 @@ class LLMEngine:
             print(f"[llm_engine] chat_direct error: {e}")
             return ""
         finally:
-            self._instructions_again()
+            if again:
+                self._instructions_again()
         try:
             return resp["choices"][0]["message"]["content"].strip()
         except Exception:
@@ -818,6 +866,11 @@ class LLMEngine:
         from the last one, so the next question does not wait for them."""
         with gpu_lock:
             self._llm.create_chat_completion(messages=_build_messages("", [], "Hello."), max_tokens=1)
+
+    def instructions_again(self) -> None:
+        """The caller's prompts in a row are over (chat_direct with `again` false)."""
+        if self._loaded and self._llm is not None:
+            self._instructions_again()
 
     def _instructions_again(self) -> None:
         """A prompt of the caller's own has been read (chat_direct), and what

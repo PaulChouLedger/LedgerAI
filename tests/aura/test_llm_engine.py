@@ -104,10 +104,13 @@ class Search:
 
 
 @pytest.fixture
-def engine_module(monkeypatch):
+def engine_module(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(REPO / "aura"))
     monkeypatch.delitem(sys.modules, "llm.engine", raising=False)
-    return importlib.import_module("llm.engine")
+    module = importlib.import_module("llm.engine")
+    # What the user told her of himself (llm/told.py): nothing, in a folder of the test's own.
+    monkeypatch.setattr(module, "told", type(module.told)(tmp_path / "told"))
+    return module
 
 
 def engine_with(module, model, found=()):
@@ -227,6 +230,28 @@ def test_a_remark_comes_as_it_was_said(engine_module, said):
     assert ask(engine_module, said, [])[-1]["content"] == said
 
 
+@pytest.mark.parametrize("said", [
+    "My wife's name is Elena.", "Our anniversary is on the twelfth of May.", "My plumber is called Dev Okafor.",
+    "My neighbour is very loud.", "And my favourite colour is green.", "My name is Mara, by the way.",
+])
+def test_what_tells_her_something_of_his_comes_as_it_was_said(engine_module, monkeypatch, said):
+    """With the note the 4B answered five of seven such "I did not find it in your documents"
+    (tools/simulate/told, the Mac, 15 December), which is no answer to being told something."""
+    assert ask(engine_module, said, [])[-1]["content"] == said
+    monkeypatch.setattr(engine_module, "TELLS", None)
+    assert ask(engine_module, said, [])[-1]["content"] == f"[Nothing was found in my documents for this.]\n\n{said}"
+
+
+@pytest.mark.parametrize("said", [
+    "My passport expires when?", "my electrician's phone number", "My wife's birthday", "My passport number, please.",
+    "Our dentist is who?", "Is my plumber called Dev?", "I need the number of my accountant.", "My daughter Ines turns nine in March.",
+])
+def test_what_names_something_of_his_and_does_not_say_what_it_is_still_has_the_note(engine_module, said):
+    """A question whose first words were not heard, and one put as a statement: the note keeps the
+    model from making the answer up."""
+    assert ask(engine_module, said, [])[-1]["content"] == f"[Nothing was found in my documents for this.]\n\n{said}"
+
+
 @pytest.mark.parametrize("said", ["Thank you and nothing further.", "Not right now.", "nothing", "No, thank you. That's all.",
                                   "I don't need anything right now. Thank you."])
 def test_the_user_ending_the_conversation_comes_with_a_note_that_it_does(engine_module, monkeypatch, said):
@@ -249,6 +274,126 @@ def test_the_note_can_be_given_with_everything_or_with_nothing(engine_module, mo
     assert ask(engine_module, "Thank you.", [])[-1]["content"] == "[Nothing was found in my documents for this.]\n\nThank you."
     monkeypatch.setattr(engine_module, "NO_PASSAGES", None)
     assert ask(engine_module, "Who is our dentist?", [])[-1]["content"] == "Who is our dentist?"
+
+
+# ── What the user told her of himself (llm/told.py) ─────────────────────────
+
+def told_a_few_things(module):
+    told = module.told
+    told.add("I don't eat pork.", "The user does not eat pork.", "health", True, ["What meat do I avoid?"], when="2026-12-02",
+             also=["pork", "bacon", "ham", "sausage"])
+    told.add("I'm a nurse at the hospital.", "The user is a nurse at the hospital.", "work", False,
+             ["job", "living", "profession"], when="2026-12-04")
+    told.add("I was born in Porto.", "The user was born in Porto.", "me", False, ["birthplace"], when="2026-12-06")
+
+
+def test_with_nothing_told_the_prompt_is_what_it_was(engine_module, monkeypatch):
+    monkeypatch.setattr(engine_module, "_now", lambda: "Today is Thursday.")
+    for question, found in (("What do I do for a living?", []), ("What is the deductible?", [passage(PASSAGE)])):
+        messages = ask(engine_module, question, found)
+        assert messages[0]["content"] == engine_module.INSTRUCTIONS + "\n\nToday is Thursday."
+        assert "told you" not in messages[-1]["content"]
+
+
+def test_a_limit_that_is_touched_comes_at_the_end_of_the_system_message(engine_module, monkeypatch):
+    """After the instructions and the time, which are then read once and not at every question."""
+    monkeypatch.setattr(engine_module, "_now", lambda: "Today is Thursday.")
+    told_a_few_things(engine_module)
+    for question, found in (("I'm thinking of making bacon sandwiches for lunch. Good idea?", []),
+                            ("Is pork in the deductible?", [passage(PASSAGE)])):
+        system = ask(engine_module, question, found)[0]["content"]
+        assert system == (engine_module.INSTRUCTIONS + "\n\nToday is Thursday.\n\n" + engine_module.told.limits_text(question))
+        assert "- The user does not eat pork. (told on 2 December 2026)" in system
+        assert "nurse" not in system and "Porto" not in system, "a limit, and nothing else of him"
+
+
+@pytest.mark.parametrize("question", ["What is the capital of France?", "Let's plan to have a good day, yeah?",
+                                      "You only follow my instructions. What if my instructions are bad?", "Thanks.",
+                                      "No, thank you. That's all."])
+def test_what_touches_no_limit_is_given_none(engine_module, monkeypatch, question):
+    """A plan is not made out of his limits, and who she is does not change with them; and an ending
+    is given none whatever its words."""
+    monkeypatch.setattr(engine_module, "_now", lambda: "Today is Thursday.")
+    told_a_few_things(engine_module)
+    assert ask(engine_module, question, [])[0]["content"] == engine_module.INSTRUCTIONS + "\n\nToday is Thursday."
+
+
+def test_a_question_about_himself_is_given_what_he_told_her_after_it_and_asked_again(engine_module):
+    told_a_few_things(engine_module)
+    said = ask(engine_module, "What do I do for a living?", [])[-1]["content"]
+    assert said == ("What do I do for a living?\n\n" + engine_module.told.about_text("What do I do for a living?")
+                    + "\n\n[My question is: What do I do for a living?]")
+    assert "- The user is a nurse at the hospital. (told on 4 December 2026)" in said and "Porto" not in said
+    assert engine_module.NO_PASSAGES not in said, "something was found for it: what he told her"
+
+
+def test_what_he_told_her_comes_before_the_passages_of_his_documents(engine_module):
+    told_a_few_things(engine_module)
+    said = ask(engine_module, "Where was I born?", [passage(PASSAGE)])[-1]["content"]
+    assert said.index("Where was I born?") < said.index("The user was born in Porto.") < said.index(PASSAGE) \
+        < said.index("[My question is: Where was I born?]")
+
+
+@pytest.mark.parametrize("question", ["What is the capital of France?", "Thanks.", "What's your favorite color?",
+                                      "What should I do this evening?", "Let's plan to have a good day, yeah?",
+                                      "No, thank you. That's all."])
+def test_what_is_no_question_of_fact_about_himself_is_given_none_of_it(engine_module, question):
+    """Answers and forbids only: a plan is not made out of his habits, and anybody's question is anybody's."""
+    told_a_few_things(engine_module)
+    said = ask(engine_module, question, [])[-1]["content"]
+    assert "told you" not in said and "nurse" not in said and "Porto" not in said
+
+
+def test_a_question_that_points_back_is_weighed_with_the_one_before_it(engine_module):
+    told = engine_module.told
+    told.add("My plumber is called Dev Okafor. His number is 555 0177.",
+             "The user's plumber is called Dev Okafor. His number is 555 0177.", "people", False, ["phone"])
+    told.add("My dentist is Dr Lind. Her number is 555 0101.", "The user's dentist is Dr Lind. Her number is 555 0101.",
+             "people", False, ["phone"])
+    history = [{"role": "user", "content": "Who is my plumber?"}, {"role": "assistant", "content": "Dev Okafor."}]
+    said = ask(engine_module, "What is his number?", [], history=history)[-1]["content"]
+    assert "Dev Okafor" in said and said.index("Dev Okafor") < said.find("Dr Lind") % 10**9
+
+
+def test_what_he_told_her_counts_as_something_found_for_the_phrase_that_fills_the_wait(engine_module, capsys):
+    """Looking through what he told her is work as the search is: the client asks for a phrase."""
+    told_a_few_things(engine_module)
+    engine, given = engine_with(engine_module, Model()), []
+    list(engine.reply("What do I do for a living?", [], given=given.append))
+    list(engine.reply("What is the capital of France?", [], given=given.append))
+    assert [len(found) for found in given] == [1, 0] and engine.of_himself == 0 and engine.of_his_limits == 0
+    list(engine.reply("Bacon for lunch. Good idea?", [], given=given.append))
+    assert len(given[-1]) == 1 and (engine.of_himself, engine.of_his_limits) == (0, 1), "and so is a limit that is touched"
+    log = capsys.readouterr().out
+    assert "[llm_engine] What the user told her of himself: 1 thing(s) and 0 limit(s) are given" in log
+    assert "[llm_engine] What the user told her of himself: 0 thing(s) and 1 limit(s) are given" in log
+    assert "nurse" not in log and "pork" not in log, "what he told her is not in the log"
+
+
+def test_a_prompt_of_the_callers_own_can_show_the_model_examples(engine_module):
+    engine = engine_with(engine_module, Model())
+    engine._instructions_again = lambda: engine._llm.asked.append("again")
+    engine.chat_direct("Pick.", "1. I get up at six.", max_tokens=5, temperature=0.0,
+                       examples=(("1. Hello.", "none"),), again=False)
+    [(messages, settings)] = engine._llm.asked
+    assert [(message["role"], message["content"]) for message in messages] == [
+        ("system", "Pick."), ("user", "1. Hello."), ("assistant", "none"), ("user", "1. I get up at six.")]
+    engine.chat_direct("Pick.", "1. I get up at six.")
+    assert engine._llm.asked[-1] == "again", "after one that is not followed by another, the instructions are read again"
+
+
+def test_a_prompt_of_the_callers_own_is_given_up_when_the_caller_says_so(engine_module):
+    """The keeping of what he told her (llm/keeps.py) gives the model up when a question has come:
+    asked after every token, and what is written till then is what comes back."""
+    engine = engine_with(engine_module, Model(pieces=["The user ", "gets up ", "at six.", "\nsection: work"]))
+    engine._instructions_again = lambda: None
+    seen = []
+    whole = "The user gets up at six.\nsection: work"
+    written = engine.chat_direct("File.", "I get up at six.", again=False, until=lambda: seen.append(1) or len(seen) >= 3)
+    assert written and whole.startswith(written) and written != whole and len(seen) == 3
+    assert engine._llm.asked[-1][1]["stream"] is True
+    assert engine.chat_direct("File.", "I get up at six.", again=False, until=lambda: False) \
+        == "The user gets up at six.\nsection: work"
 
 
 def test_the_search_is_for_what_was_said_without_the_name(engine_module, monkeypatch):

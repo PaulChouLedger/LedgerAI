@@ -33,7 +33,9 @@ ERASED = ("input", "embeddings", "voice_profiles", "passcode.json", "lock.json",
           "passcode.json.new", "lock.json.new", "upload_sessions.json.new", ".DS_Store",
           # Which packs of the update were put back here, and how many of them the group was told
           # (device/update.py, device/report.py): after a reset such a pack may be tried once more.
-          "update_put_back", "update_put_back.told")
+          "update_put_back", "update_put_back.told",
+          # What he told her of himself, a file a section (llm/told.py): his, and erased.
+          "told")
 LEFT = ("app_settings.json", "upload_cert.pem", "upload_key.pem", "update_url", "kept_sounds", "voicelines")
 # After it: what is left, and the folder the documents arrive in, with nothing in it.
 AFTER = sorted(LEFT + ("input",))
@@ -96,6 +98,8 @@ class Device:
             (data / half_written).write_text(NAME)
         (data / "update_put_back").write_text("9f2c\t1a2b3c4d\t5e6f7a8b\t2026-12-14T03:10:00Z\tit did not finish starting\n")
         (data / "update_put_back.told").write_text("1")
+        (data / "told").mkdir()
+        (data / "told" / "health.json").write_text(json.dumps([{"id": 1, "said": THEIRS, "line": THEIRS}]))
         # The device's
         (data / "upload_cert.pem").write_text("the device's certificate")
         (data / "upload_key.pem").write_text("the device's key")
@@ -298,7 +302,7 @@ def test_the_log_says_how_much_and_no_name(device, capsys):
     a = device()
     a.module.erase(a.data, a.settings)
     said = capsys.readouterr().out
-    assert "[reset] Erased: 21 things in data/ (4 documents among them, and what opens her last) and 4 settings" in said
+    assert "[reset] Erased: 22 things in data/ (4 documents among them, and what opens her last) and 4 settings" in said
     for theirs in (NAME, "Elena", "boiler", "passport", "kitchen", CODE):
         assert theirs not in said
 

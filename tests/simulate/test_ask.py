@@ -141,6 +141,67 @@ def test_the_summary_counts_the_search_and_the_answers_apart(ask):
         "         A search took 0.26 s (the longest 0.50 s)."]
 
 
+# --- what the user tells her of himself (aura/llm/told.py, aura/llm/keeps.py) ----
+
+class Thing:
+    def __init__(self, section="work", limit=False):
+        self.section, self.limit = section, limit
+
+
+def test_what_was_kept_of_a_thing_said_is_checked_when_the_conversation_is_over(ask):
+    def said(question, thing):
+        return [(check["what"], check["ok"]) for check in ask.kept_checks(question, thing)]
+    assert said({"ask": "I get up at six.", "kept": True}, Thing()) == [("it is kept", True)]
+    assert said({"ask": "I get up at six.", "kept": True}, None) == [("it is kept", False)]
+    assert said({"ask": "What time is it?", "kept": False}, None) == [("it is not kept", True)]
+    assert said({"ask": "What time is it?", "kept": False}, Thing()) == [("it is not kept", False)]
+    assert said({"ask": "I don't eat pork.", "kept": True, "limit": True, "section": ["health", "likes"]},
+                Thing("health", True)) == [("it is kept", True), ("it is filed under health or likes", True),
+                                           ("it is a limit", True)]
+    assert said({"ask": "I don't eat pork.", "kept": True, "limit": True, "section": "health"}, Thing("other")) == [
+        ("it is kept", True), ("it is filed under health", False), ("it is a limit", False)]
+    assert said({"ask": "Who is the plumber?", "expect": ["Dev"]}, None) == [], "a question says nothing of it"
+
+
+def test_the_summary_says_how_much_of_what_was_said_was_kept(ask):
+    results = []
+    for to_be, kept in ((True, {"section": "work"}), (True, None), (False, None), (False, {"section": "other"}),
+                        (False, None)):
+        results.append(dict(result(ask, {"ask": "Hello."}, "Hello!", None), to_be_kept=to_be, kept=kept))
+    results.append(result(ask, {"ask": "Hello."}, "Hello!", None))        # of a set that says nothing of it
+    assert ask.summary(results, answered=True)[-1] == \
+        "Kept:    1 of the 2 things said that were to be kept, and 1 of the 3 that were not."
+    assert not any(line.startswith("Kept:") for line in ask.summary(results[-1:], answered=True))
+
+
+def test_the_set_of_what_he_tells_her_is_what_its_script_writes(ask, monkeypatch):
+    """Thirty conversations in which he tells her things, and then what he asks on a later day. Every
+    name in it is made up."""
+    told = SIMULATE / "told"
+    assert not (told / "documents").exists()
+    monkeypatch.syspath_prepend(str(told))
+    monkeypatch.delitem(sys.modules, "make_questions", raising=False)
+    made = importlib.import_module("make_questions")
+    assert (told / "questions.json").read_text() == made.written(), "run tools/simulate/told/make_questions.py"
+    said = [entry for conversation in made.TOLD for entry in conversation]
+    assert all("kept" in entry for entry in said) and len(said) == 94
+    to_keep = [entry for entry in said if entry["kept"]]
+    assert len(to_keep) == 27 and sum(entry["limit"] for entry in to_keep) == 6
+    asked = [entry for conversation in made.ASKED for entry in conversation]
+    assert not any("kept" in entry for entry in asked)
+    assert all(set(entry) & {"expect", "never", "not_found"} for entry in asked), "each says what must come of it"
+    assert sum(entry.get("of_himself") is True for entry in asked) >= 10
+    assert sum(entry.get("of_himself") is False for entry in asked) >= 5
+    assert sum(bool(entry.get("not_found")) for entry in asked) >= 5
+    # the app is asked to forget in the words the conversation takes for that (dialog/conversation.py)
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    asks_to_forget = importlib.import_module("llm.told").asks_to_forget
+    assert [entry["ask"] for entry in asked if asks_to_forget(entry["ask"]) is not None] == [
+        "Forget that I don't like fish.", "Forget what I told you about my car."]
+    entries = ask.entries_of(told, set())
+    assert len(entries) == 94 + len(asked) and sum(begins for _number, _question, begins in entries) == 64
+
+
 # --- the household scenario -----------------------------------------------------
 
 def made_by():

@@ -61,6 +61,7 @@ from core.state import state
 from dialog.intents import detect_intent
 from llm import engine as rule
 from llm.said import ends_the_conversation
+from llm.told import NOTHING_TO_FORGET, SHE_FORGOT, asks_to_forget, told
 
 # With nothing happening for this long she goes to sleep by herself: the
 # screen goes dark, as when she is told to, and she says nothing, because
@@ -265,6 +266,20 @@ class Conversation:
             if not self._sounded:
                 self._then_listens = False      # the speaker did not take it
 
+    # ----- What he told her of himself -----
+
+    def _forget(self, what: str) -> str:
+        """Forget the thing nearest to `what`, and what she says of it."""
+        says, thing = told.forgets(what)
+        # ... and what he said of it in this conversation, which is not kept yet, and which she is not to
+        # answer from either.
+        waiting = self._llm_client.forgot(what)
+        if thing is None and waiting and says == NOTHING_TO_FORGET:
+            says = SHE_FORGOT.format(said=waiting[-1])
+        print("[conversation] Asked to forget something he told her: "
+              + ("one thing is forgotten" if thing or waiting else "nothing is forgotten"))
+        return says
+
     # ----- Locked -----
 
     def _on_lock(self, locked: bool = False, **_kw) -> None:
@@ -411,6 +426,17 @@ class Conversation:
                   f" ({'an answer was stopped' if stopped else 'nothing to stop'})")
             if not stopped:
                 speaker.enqueue("Got it, I'll keep quiet.")
+            return
+
+        # "Forget that I get up at six.": what she keeps of what he told her
+        # of himself (llm/told.py) loses the thing nearest to those words,
+        # and she says which, in his own words, so that a wrong one is heard.
+        forget = asks_to_forget(text)
+        if forget is not None:
+            self._something_else()
+            llm_client.abort()
+            speaker.interrupt()
+            speaker.enqueue(self._forget(forget))
             return
 
         # A word or two heard while Aura is speaking ("yeah", "mm-hmm", "ok")

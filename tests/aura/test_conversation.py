@@ -52,12 +52,18 @@ class LLMClient:
         self.asked, self.aborted, self.answered = [], 0, threading.Event()
         self.replying = False
         self.writes = None          # what happens while it writes a reply, if a test says
+        self.forgotten, self.waiting = [], []
 
     def abort(self):
         """As the real one: says whether a reply was being generated."""
         self.aborted += 1
         was_replying, self.replying = self.replying, False
         return was_replying
+
+    def forgot(self, what):
+        """As the real one: what he said of it in this conversation and was not kept yet."""
+        self.forgotten.append(what)
+        return list(self.waiting)
 
     def stream_chat(self, text):
         """As the real one: says whether anything of an answer was given to the speaker, when the test says
@@ -69,7 +75,7 @@ class LLMClient:
 
 
 @pytest.fixture
-def app(monkeypatch):
+def app(monkeypatch, tmp_path):
     """A conversation wired to the real bus, with a stand-in speaker and LLM client. Its clock
     goes on when the test says so, and it looks whether she has been left alone when the test does:
     the thread that looks every second is there and waits an hour."""
@@ -78,6 +84,8 @@ def app(monkeypatch):
         monkeypatch.delitem(sys.modules, name, raising=False)
     module = importlib.import_module("dialog.conversation")
     bus = importlib.import_module("core.bus").bus
+    # What the user told her of himself (llm/told.py): nothing, in a folder of the test's own.
+    monkeypatch.setattr(module, "told", type(module.told)(tmp_path / "told"))
 
     class Clock:
         now = 5_000.0
@@ -672,6 +680,78 @@ def test_a_welcome_the_speaker_did_not_take_opens_nothing(app):
     app.speaker_speaks()
     app.conversation.the_welcome()
     assert app.listens_on == []
+
+
+# ── Told to forget something he told her of himself (llm/told.py) ───────────
+
+def told_a_few_things(app):
+    told = app.module.told
+    told.add("I get up at six every day.", "The user gets up at six every day.", "work", False, ["wake", "morning"])
+    told.add("I don't like fish.", "The user does not like fish.", "likes", False, ["food", "seafood"])
+    told.add("My plumber is called Dev Okafor.", "The user's plumber is called Dev Okafor.", "people", False, ["pipes"])
+    return told
+
+
+@pytest.mark.parametrize("said, forgotten", [
+    ("Forget that I don't like fish.", "I don't like fish."),
+    ("Aura, forget that I get up at six.", "I get up at six every day."),
+    ("Please forget what I told you about my plumber.", "My plumber is called Dev Okafor."),
+    ("Don't remember that I get up at six.", "I get up at six every day."),
+])
+def test_told_to_forget_something_she_forgets_the_nearest_thing_and_says_which_in_his_words(app, said, forgotten, capsys):
+    """She says which, so that a wrong one is heard. The model is not asked."""
+    told = told_a_few_things(app)
+    app.hears(said)
+    assert app.speaker.said == [f'I have forgotten this. You had told me: "{forgotten}"']
+    assert [thing.said for thing in told.things()] == [thing for thing in (
+        "I get up at six every day.", "I don't like fish.", "My plumber is called Dev Okafor.") if thing != forgotten]
+    assert app.asked_the_llm() == []
+    log = capsys.readouterr().out
+    assert "[conversation] Asked to forget something he told her: one thing is forgotten" in log
+    assert forgotten not in log, "what he told her is not in the log"
+
+
+def test_told_to_forget_what_she_was_never_told_she_says_that_she_has_nothing_of_it(app):
+    told = told_a_few_things(app)
+    app.hears("Forget what I told you about my car.")
+    assert app.speaker.said == ["I have nothing kept about that."] and len(told.things()) == 3
+    assert app.asked_the_llm() == []
+
+
+def test_what_he_said_in_this_conversation_and_is_not_kept_yet_is_forgotten_too(app):
+    """Said a minute ago, it waits with the keeper until the conversation has ended: it is not kept then,
+    and she does not answer from the conversation so far either (the client is told)."""
+    told = told_a_few_things(app)
+    app.llm.waiting = ["My car is a red Volvo."]
+    app.hears("Forget what I told you about my car.")
+    assert app.speaker.said == ['I have forgotten this. You had told me: "My car is a red Volvo."']
+    assert app.llm.forgotten == ["my car"] and len(told.things()) == 3
+
+
+def test_she_forgets_one_thing_at_a_time(app):
+    told = told_a_few_things(app)
+    app.hears("Forget everything.")
+    assert app.speaker.said == ["I forget one thing at a time. Tell me which."] and len(told.things()) == 3
+
+
+@pytest.mark.parametrize("said", ["Forget it.", "Never mind, forget that.", "Did I forget my keys?",
+                                  "I always forget that the bins go out on Tuesday."])
+def test_what_is_not_told_her_to_forget_is_answered_as_anything_is(app, said):
+    told = told_a_few_things(app)
+    app.hears(said)
+    assert app.asked_the_llm() == [said] and app.speaker.said == [] and len(told.things()) == 3
+
+
+def test_what_she_says_of_forgetting_is_not_listened_after_and_stops_what_she_was_saying(app):
+    told_a_few_things(app)
+    app.speaker_speaks()
+    app.hears("What is the capital of France?")
+    app.answer_is_written()
+    assert app.speaker.playing
+    app.hears("Forget that I don't like fish.")
+    assert app.speaker.interrupted == 1 and app.llm.aborted >= 1
+    app.she_has_said_it()
+    assert app.listens_on == [], "neither the answer that was stopped nor the line about forgetting is replied to"
 
 
 def test_an_answer_that_was_stopped_is_not_followed_by_listening(app):
