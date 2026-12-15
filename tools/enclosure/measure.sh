@@ -49,9 +49,10 @@ for a in "${remote_args[@]:-}"; do
   qargs+=" $(printf '%q' "$a")"
 done
 # -t when interactive so Ctrl-C reaches the remote stress; omit in pipes/CI.
+# The Mac's bash (3.2) takes an empty array for unset under `set -u`, hence the `+`.
 ssh_tty=()
 [ -t 0 ] && [ -t 1 ] && ssh_tty=(-t)
-ssh "${ssh_tty[@]}" "${SSH_OPTS[@]}" "$JETSON_SSH_HOST" "chmod +x /tmp/aura_thermal_stress.sh && /tmp/aura_thermal_stress.sh$qargs"
+ssh ${ssh_tty[@]+"${ssh_tty[@]}"} "${SSH_OPTS[@]}" "$JETSON_SSH_HOST" "chmod +x /tmp/aura_thermal_stress.sh && /tmp/aura_thermal_stress.sh$qargs"
 
 if [ -n "$remote_csv" ]; then
   scp "${SSH_OPTS[@]}" "$JETSON_SSH_HOST:$remote_csv" "$local_csv" >/dev/null
