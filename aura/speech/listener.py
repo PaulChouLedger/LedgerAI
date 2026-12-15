@@ -114,11 +114,17 @@ FAINTER_THAN_PHRASE = 0.2
 VAD_START_THRESH    = 0.45                          # raised: 0.30 triggered on dishes/clanks, real speech at 4ft scores 0.6+
 VAD_CONFIRM_FRAMES  = 3                             # ~96 ms
 VAD_SILENCE_THRESH  = 0.10
-# How long a pause ends a recording. Every answer starts this much later, and
-# a pause as long as this inside a question cuts the question in two. It was
-# 0.5: "What is the deductible ... on my home insurance?" with 0.8 s between
-# the halves was answered as "What is the deductible?".
-SILENCE_TIMEOUT     = 0.8
+# How long a pause ends a recording, and a pause as long as this inside a
+# question cuts the question in two. It was 0.5: "What is the deductible ...
+# on my home insurance?" with 0.8 s between the halves was answered as "What
+# is the deductible?". And 0.8 until 15 December: a pause of 0.7 s as it is
+# said is 0.6 to 0.8 s of silence to the speech detector (a word's last sound
+# dies away under its threshold), and "In which month ... was the boiler
+# serviced?" was cut at the pause in four of ten sayings in the simulation,
+# and in none of six at a second. An answer is no later for it where Whisper
+# takes longer than SILENCE_TIMEOUT less WHISPER_BEGINS_AFTER_S, which it
+# does on a board (1.2 to 1.7 s): the transcript is what is waited for there.
+SILENCE_TIMEOUT     = 1.0
 # Whisper is begun on what has been recorded when the speaker has been silent
 # this long, and the listener goes on listening. If the silence lasts the
 # SILENCE_TIMEOUT, that transcript is the recording's, and it is there this

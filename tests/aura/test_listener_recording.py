@@ -480,7 +480,7 @@ def test_a_wake_just_as_the_first_one_runs_out_reaches_no_further_back_either(li
 
 
 def test_with_the_wake_word_off_one_recording_does_not_reach_back_into_the_last(listener_module, monkeypatch):
-    first, second = frames_between(20, 80), frames_between(110, 170)
+    first, second = frames_between(20, 80), frames_between(120, 180)
     whole = []
     run(listener_module, monkeypatch, frames=300, wake_word_on=False, speech=first | second, whole=whole)
     one, two = whole
@@ -554,20 +554,25 @@ def test_a_short_pause_inside_a_question_does_not_end_the_recording(listener_mod
     assert first | second | third | fourth <= set(recording)
 
 
-def test_a_recording_ends_eight_tenths_of_a_second_after_the_last_word(listener_module, monkeypatch):
-    """Long enough for a pause inside a question; every answer waits this long."""
+def test_a_recording_ends_a_second_after_the_last_word(listener_module, monkeypatch):
+    """Long enough for a pause inside a question. Whisper does not wait for it (below)."""
     module = listener_module
-    assert module.SILENCE_TIMEOUT == 0.8
+    assert module.SILENCE_TIMEOUT == 1.0
     question, said_later = frames_between(100, 160), frames_between(200, 260)
     whole = []
     run(module, monkeypatch, frames=400, wake_at={20}, speech=question | said_later, whole=whole)
     recording, later = whole
-    assert 0.8 <= (recording[-1] - 160) * FRAME / 16000 <= 0.9
+    assert 1.0 <= (recording[-1] - 160) * FRAME / 16000 <= 1.1
     assert said_later <= set(later), "said over a second later: a recording of its own"
 
 
 def test_a_pause_of_seven_tenths_of_a_second_inside_a_question_does_not_cut_it_in_two(listener_module, monkeypatch):
+    """Nor one the speech detector takes for longer than it was said: a word's last sound dies away under
+    its threshold, and the 0.7 s were 0.6 to 0.8 s of silence to it in the simulation."""
     first_half, second_half = frames_between(100, 130), frames_between(153, 190)      # 22 frames between: 0.7 s
+    [recording] = run(listener_module, monkeypatch, frames=400, wake_at={20}, speech=first_half | second_half)
+    assert first_half | second_half <= set(recording)
+    first_half, second_half = frames_between(100, 130), frames_between(158, 190)      # 27 frames: 0.86 s
     [recording] = run(listener_module, monkeypatch, frames=400, wake_at={20}, speech=first_half | second_half)
     assert first_half | second_half <= set(recording)
 
@@ -576,7 +581,7 @@ def test_the_length_of_a_sound_is_counted_without_the_silence_that_ends_its_reco
     """Or a longer wait for silence would let every click through as long enough."""
     module = listener_module
     click = frames_between(100, 103)
-    for timeout in (0.5, 0.8, 1.5):
+    for timeout in (0.5, 1.0, 1.5):
         monkeypatch.setattr(module, "SILENCE_TIMEOUT", timeout)
         assert run(module, monkeypatch, frames=300, wake_at={20}, speech=click) == []
         assert "Rejected (too short): 0.06s of sound" in capsys.readouterr().out
@@ -593,10 +598,10 @@ def test_a_recording_is_cut_off_at_fifteen_seconds(listener_module, monkeypatch)
 # ── Whisper is begun before the recording is over ─────────────────────────────
 
 def test_whisper_is_begun_three_tenths_of_a_second_into_the_silence_and_the_recording_goes_on(listener_module, monkeypatch):
-    """The answer comes sooner by the rest of the wait for silence, half a second, and a pause inside a
-    question is waited out as before."""
+    """The answer comes sooner by the rest of the wait for silence, seven tenths of a second, and a pause
+    inside a question is waited out as before."""
     module = listener_module
-    assert (module.WHISPER_BEGINS_AFTER_S, module.SILENCE_TIMEOUT) == (0.3, 0.8)
+    assert (module.WHISPER_BEGINS_AFTER_S, module.SILENCE_TIMEOUT) == (0.3, 1.0)
     question = frames_between(100, 160)
     begun, whole, emitted = [], [], []
     captured = []
@@ -609,7 +614,7 @@ def test_whisper_is_begun_three_tenths_of_a_second_into_the_silence_and_the_reco
     assert begun == [transcribed], "the transcript is of what Whisper was begun on, and Whisper is not run again"
     assert question <= set(transcribed) and transcribed[0] == whole[0][0]
     assert 0.3 <= (transcribed[-1] - 160) * FRAME / 16000 <= 0.4
-    assert 0.45 <= (whole[0][-1] - transcribed[-1]) * FRAME / 16000 <= 0.55, "begun half a second before the recording ends"
+    assert 0.65 <= (whole[0][-1] - transcribed[-1]) * FRAME / 16000 <= 0.75, "begun 0.7 s before the recording ends"
     assert ("transcript.ready", "Who is the plumber?") in emitted
     assert captured == whole, "what is kept of the recording is all of it"
 
