@@ -299,6 +299,30 @@ RUNNING_COMMAND_LINE="/proc/cmdline"
 # the word reaches it through the initial RAM disk's modprobe, which loads it.
 DISK_AWAKE_READ="/sys/module/nvme_core/parameters/default_ps_max_latency_us"
 DISK_STALL_WORDS="timeout, completion polled"
+# A read the disk leaves unanswered is found after five seconds, where the
+# driver waits thirty by itself. Telling the disk not to save power did not
+# end the stalls: on 14 December a start of the app took 67 s on the Orin NX
+# with two reads left unanswered, thirty seconds each, and she was deaf for
+# the first half minute after it. With the wait at five seconds, set by hand,
+# a lost answer was found after five to six, in twenty minutes of a reading
+# probe, and nothing was worse (Aura UI's trial of that day). It is a setting
+# of NVIDIA's own kernel, and it is given twice, because neither way covers
+# everything:
+#   - the word on the kernel's command line is the driver's from the moment
+#     it is loaded, so it holds for the first reads of a start (three of four
+#     stalls at a start were asked for seven to eight seconds after the
+#     kernel's, before udev runs). It holds from the board's next start;
+#   - the udev rule writes the same number to each NVMe disk as udev comes to
+#     it, nine seconds into a start, and at once when the install runs: no
+#     start of the board is needed for it, and it holds on a board whose
+#     command line has lost the word.
+DISK_WAIT_S=5
+DISK_WAIT_WORDS="nvme_core.io_timeout=$DISK_WAIT_S"
+# What the disk's driver says it was given, in the start the board runs from.
+DISK_WAIT_READ="/sys/module/nvme_core/parameters/io_timeout"
+DISK_WAIT_UDEV_FILE="/etc/udev/rules.d/72-ledgerai-nvme-wait.rules"
+# Where the kernel lists the disks; each has its wait in queue/io_timeout, in milliseconds.
+BLOCK_DIR="/sys/block"
 
 # Free space needed in the home folder before installing (packages plus models).
 MIN_FREE_GB=20
@@ -477,6 +501,27 @@ usb_sound_udev_rule() {
     echo "SUBSYSTEM==\"sound\", KERNEL==\"card*\", SUBSYSTEMS==\"usb\", ENV{PULSE_IGNORE}=\"1\", ENV{ACP_IGNORE}=\"1\""
 }
 
+# The udev rule that has every NVMe disk wait DISK_WAIT_S for a read.
+disk_wait_udev_rule() {
+    echo "# Written by setup/install_board.sh. A read the disk leaves unanswered is found after $DISK_WAIT_S s,"
+    echo "# not after the driver's own 30 (\"timeout, completion polled\" in the kernel's log): a start of the"
+    echo "# app stood still that long. The kernel's command line says the same for the first seconds of a start."
+    echo "ACTION==\"add|change\", SUBSYSTEM==\"block\", KERNEL==\"nvme*\", ENV{DEVTYPE}==\"disk\", ATTR{queue/io_timeout}=\"$((DISK_WAIT_S * 1000))\""
+}
+
+# The NVMe disks the kernel has, one name a line ("nvme0n1").
+nvme_disks() {
+    local wait
+    for wait in "$BLOCK_DIR"/nvme*/queue/io_timeout; do
+        if [ -r "$wait" ]; then basename "${wait%/queue/io_timeout}"; fi
+    done
+}
+
+# How long that disk waits for a read now, in milliseconds.
+disk_waits_ms() {
+    cat "$BLOCK_DIR/$1/queue/io_timeout" 2>/dev/null || true
+}
+
 # The USB sound cards that are plugged in, one "NUMBER NAME" a line.
 usb_sound_cards() {
     sed -n 's/^ *\([0-9][0-9]*\) \[\([^] ]*\) *\]: USB-Audio .*/\1 \2/p' "$ASOUND_DIR/cards" 2>/dev/null || true
@@ -637,6 +682,11 @@ quiet_boot_is_on() {
 # True if every one has the words of DISK_AWAKE_WORDS.
 disk_is_kept_awake() {
     command_lines_have "$BOOT_CONFIG" "$DISK_AWAKE_WORDS" ""
+}
+
+# True if every one has the words of DISK_WAIT_WORDS.
+disk_wait_is_on_the_line() {
+    command_lines_have "$BOOT_CONFIG" "$DISK_WAIT_WORDS" ""
 }
 
 # True if the kernel that is running was started with the words $1 and
@@ -855,6 +905,37 @@ install_mic_tool() {
     note "Installed $MIC_UDEV_FILE (the $MIC_GROUP group may send settings to the microphone)"
 }
 
+# The disk's driver waits DISK_WAIT_S for a read from the moment it is loaded:
+# DISK_WAIT_WORDS on the kernel's command line.
+shorten_the_disks_wait_from_the_start() {
+    if [ ! -f "$BOOT_CONFIG" ]; then
+        note "There is no $BOOT_CONFIG, so in the first seconds of a start the disk's driver waits as long as it did"
+        return 0
+    fi
+    if disk_wait_is_on_the_line; then
+        note "The disk's driver is told to wait $DISK_WAIT_S s for a read already"
+        return 0
+    fi
+    change_command_lines "$DISK_WAIT_WORDS" ""
+    note "The kernel's command line in $BOOT_CONFIG has '$DISK_WAIT_WORDS' (the file as it was: $BOOT_CONFIG.before-aura). From the board's next start"
+}
+
+# The udev rule, and the disks that are there told at once: no start of the board is needed for it.
+install_disk_wait_rule() {
+    local rule disk
+    rule="$(mktemp)"
+    disk_wait_udev_rule > "$rule"
+    sudo install -D -m 644 -o root -g root "$rule" "$DISK_WAIT_UDEV_FILE"
+    rm -f "$rule"
+    sudo udevadm control --reload-rules
+    sudo udevadm trigger --subsystem-match=block --sysname-match='nvme*' --action=change
+    sudo udevadm settle --timeout=10 || true
+    note "Installed $DISK_WAIT_UDEV_FILE (a read the disk leaves unanswered is found after $DISK_WAIT_S s)"
+    for disk in $(nvme_disks); do
+        note "The disk $disk now waits $(disk_waits_ms "$disk") ms for a read"
+    done
+}
+
 # Install the udev rule that keeps PulseAudio off the USB sound cards, and
 # apply it to the cards that are plugged in. PulseAudio keeps a card it has
 # already taken until it is next started, and takes none it finds marked. It
@@ -942,6 +1023,8 @@ stage_system() {
     install_session
     enable_quiet_boot
     keep_the_disk_awake
+    shorten_the_disks_wait_from_the_start
+    install_disk_wait_rule
 }
 
 # ----------------------------------------------------------------------------
@@ -1461,11 +1544,37 @@ run_check() {
         echo "MISSING  the disk may save power by itself, after which a read has been kept waiting 30 s ($BOOT_CONFIG); run --stage system"
         missing=1
     fi
+    if disk_wait_is_on_the_line; then
+        echo "ok       the disk's driver is told to wait $DISK_WAIT_S s for a read, from the first read of a start ($DISK_WAIT_WORDS)"
+        if ! running_kernel_has "$DISK_WAIT_WORDS" ""; then
+            echo "warn     but the board has not been started since: in this start's first seconds it waited as long as before"
+        elif [ -r "$DISK_WAIT_READ" ] && [ "$(cat "$DISK_WAIT_READ")" != "$DISK_WAIT_S" ]; then
+            echo "warn     but the disk's driver did not take it: $DISK_WAIT_READ says $(cat "$DISK_WAIT_READ")"
+        fi
+    elif [ -f "$BOOT_CONFIG" ]; then
+        echo "MISSING  in the first seconds of a start a read the disk leaves unanswered is waited for 30 s: the kernel's command line lacks '$DISK_WAIT_WORDS' ($BOOT_CONFIG); run --stage system"
+        missing=1
+    fi
+    if [ -f "$DISK_WAIT_UDEV_FILE" ] && [ "$(cat "$DISK_WAIT_UDEV_FILE")" = "$(disk_wait_udev_rule)" ]; then
+        echo "ok       $DISK_WAIT_UDEV_FILE (every NVMe disk waits $DISK_WAIT_S s for a read, from when udev comes to it)"
+    else
+        echo "MISSING  $DISK_WAIT_UDEV_FILE (every NVMe disk waits $DISK_WAIT_S s for a read, from when udev comes to it); run --stage system"
+        missing=1
+    fi
+    local disk
+    for disk in $(nvme_disks); do
+        if [ "$(disk_waits_ms "$disk")" = "$((DISK_WAIT_S * 1000))" ]; then
+            echo "ok       the disk $disk waits $DISK_WAIT_S s for a read now"
+        else
+            echo "MISSING  the disk $disk waits $(disk_waits_ms "$disk") ms for a read it is not answered, and the app stands still that long; run --stage system"
+            missing=1
+        fi
+    done
     stalls="$(disk_stalls_this_start)"
     if [ -n "$stalls" ] && [ "$stalls" -gt 0 ]; then
-        echo "warn     in this start the disk kept a read waiting 30 s, $stalls time(s) ('$DISK_STALL_WORDS' in the kernel's log)"
+        echo "warn     in this start the disk left a read unanswered $stalls time(s), each found when its wait ran out ('$DISK_STALL_WORDS' in the kernel's log)"
     elif [ -n "$stalls" ]; then
-        echo "ok       in this start no read of the disk was kept waiting 30 s"
+        echo "ok       in this start the disk left no read unanswered"
     fi
     echo "         not changed by this script: the NVIDIA logo the board's firmware shows first"
 

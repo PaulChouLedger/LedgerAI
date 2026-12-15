@@ -172,6 +172,13 @@ echo "udevadm $*" >> "$FAKE_STATE/calls.log"
 if [[ "$*" == "trigger --subsystem-match=sound"* ]] && [ -e "$FAKE_USB_SOUND_RULE" ]; then
   touch "$FAKE_STATE/sound_cards_marked"
 fi
+# The rules applied to the NVMe disks: each is given the wait the rule's file has, as udev writes it.
+if [[ "$*" == "trigger --subsystem-match=block --sysname-match=nvme*"* ]] && [ -e "$FAKE_DISK_WAIT_RULE" ]; then
+  wait="$(sed -n 's/.*KERNEL=="nvme[*]".*ATTR{queue[/]io_timeout}="\\([0-9]*\\)".*/\\1/p' "$FAKE_DISK_WAIT_RULE")"
+  for disk in "$FAKE_BLOCK_DIR"/nvme*/queue/io_timeout; do
+    if [ -n "$wait" ] && [ -e "$disk" ]; then echo "$wait" > "$disk"; fi
+  done
+fi
 """,
     # The microphone is on USB when the test says so.
     "lsusb": """
@@ -316,6 +323,14 @@ class Board:
         self.mic_tool_dir = self.etc / "opt" / "xvf_host"
         self.udev = self.etc / "udev" / "rules.d" / "70-ledgerai-xvf3800.rules"
         self.usb_sound_udev = self.etc / "udev" / "rules.d" / "71-ledgerai-usb-sound.rules"
+        # The disk, as the kernel lists it: it waits thirty seconds for a read, until it is told otherwise.
+        self.disk_wait_udev = self.etc / "udev" / "rules.d" / "72-ledgerai-nvme-wait.rules"
+        self.block = self.etc / "block"
+        self.disk_wait = self.block / "nvme0n1" / "queue" / "io_timeout"
+        self.disk_wait.parent.mkdir(parents=True)
+        self.disk_wait.write_text("30000\n")
+        (self.block / "zram0" / "queue").mkdir(parents=True)       # no disk of that kind, and it has no wait
+        self.disk_wait_read = self.etc / "nvme_core_io_timeout"     # what the disk's driver says it was given: not there until a test writes it
         # The kernel's list of sound cards: none until a test plugs them in.
         self.asound = self.etc / "asound"
         self.asound.mkdir()
@@ -365,6 +380,9 @@ class Board:
             XVF_HOST_FILES="{mic_tool_setting()}"
             MIC_UDEV_FILE="{self.udev}"
             USB_SOUND_UDEV_FILE="{self.usb_sound_udev}"
+            DISK_WAIT_UDEV_FILE="{self.disk_wait_udev}"
+            DISK_WAIT_READ="{self.disk_wait_read}"
+            BLOCK_DIR="{self.block}"
             ASOUND_DIR="{self.asound}"
             NATIVE_LIB_DIR="{self.lib_dir}"
             CTRANSLATE2_LIB_SHA256="{hashlib.sha256(self.tarball).hexdigest()}"
@@ -387,6 +405,8 @@ class Board:
             "FAKE_SUDOERS": str(self.sudoers),
             "FAKE_POLKIT_FILE": str(self.polkit),
             "FAKE_USB_SOUND_RULE": str(self.usb_sound_udev),
+            "FAKE_DISK_WAIT_RULE": str(self.disk_wait_udev),
+            "FAKE_BLOCK_DIR": str(self.block),
             "FAKE_PANEL_NOTE": str(self.panel_note),
         }
         return subprocess.run(["bash", "-c", program, "install_board.sh", *args],
@@ -1097,6 +1117,10 @@ def test_check_on_a_new_board_lists_what_is_missing_and_changes_nothing(board):
                  f"MISSING  {board.mic_tool_dir}/xvf_host (Seeed's tuning tool)",
                  f"MISSING  {board.udev} (the tuning runs without root)",
                  f"MISSING  {board.usb_sound_udev} (PulseAudio leaves the USB sound cards alone)",
+                 f"MISSING  {board.disk_wait_udev} (every NVMe disk waits 5 s for a read, from when udev comes to it); "
+                 "run --stage system",
+                 "MISSING  the disk nvme0n1 waits 30000 ms for a read it is not answered, and the app stands still that long; "
+                 "run --stage system",
                  "MISSING  systemctl poweroff without a password",
                  "MISSING  systemctl reboot without a password",
                  "MISSING  changing network settings (the Wi-Fi page)"):
@@ -1390,6 +1414,8 @@ LABEL primary
 """
 QUIET = "quiet loglevel=0 systemd.show_status=false vt.global_cursor_default=0"
 AWAKE = "nvme_core.default_ps_max_latency_us=0"
+WAIT = "nvme_core.io_timeout=5"
+WAIT_OK = f"ok       the disk's driver is told to wait 5 s for a read, from the first read of a start ({WAIT})"
 QUIET_OK = "ok       neither the kernel nor the start's first programs write on the screen at boot"
 AWAKE_OK = f"ok       the disk is told not to save power by itself ({AWAKE})"
 NOT_STARTED_SINCE = "warn     but the board has not been started since"
@@ -1408,22 +1434,25 @@ def test_system_stage_keeps_text_off_the_screen_at_boot_and_the_disk_awake(board
     check = board.run("--check").stdout
     assert f"MISSING  text is written on the screen at boot: the kernel's command line lacks one of '{QUIET}' or has 'console=tty0' ({board.boot_config})" in check
     assert f"MISSING  the disk may save power by itself, after which a read has been kept waiting 30 s ({board.boot_config})" in check
+    assert (f"MISSING  in the first seconds of a start a read the disk leaves unanswered is waited for 30 s: the kernel's "
+            f"command line lacks '{WAIT}' ({board.boot_config}); run --stage system") in check
     assert board.boot_config.read_text() == BOOT_CONFIG, "the check changes nothing"
 
     assert board.run().returncode == 0
-    assert (setting("QUIET_BOOT_WORDS"), setting("QUIET_BOOT_WITHOUT"), setting("DISK_AWAKE_WORDS")) == (QUIET, "console=tty0", AWAKE)
+    assert (setting("QUIET_BOOT_WORDS"), setting("QUIET_BOOT_WITHOUT"), setting("DISK_AWAKE_WORDS"), setting("DISK_WAIT_WORDS")) == \
+        (QUIET, "console=tty0", AWAKE, WAIT)
     # Only the kernel's command line changed: the screen's console is off it, and the words are at its end.
     before, after = BOOT_CONFIG.splitlines(), board.boot_config.read_text().splitlines()
     changed = [(old, new) for old, new in zip(before, after) if old != new]
     assert " console=tty0 " in before[9] and " console=ttyTCU0,115200 " in before[9]
-    assert len(before) == len(after) and changed == [(before[9], f"{before[9].replace(' console=tty0', '')} {QUIET} {AWAKE}")]
+    assert len(before) == len(after) and changed == [(before[9], f"{before[9].replace(' console=tty0', '')} {QUIET} {AWAKE} {WAIT}")]
     assert " console=ttyTCU0,115200 " in after[9], "the serial console stays: the text is still to be had by cable"
     assert board.boot_config.read_text().endswith("\n")
     kept = board.boot_config.with_name("extlinux.conf.before-aura")
     assert kept.read_text() == BOOT_CONFIG
     assert not board.boot_config.with_name("extlinux.conf.new").exists()
     result = board.run("--check")
-    assert result.returncode == 0 and QUIET_OK in result.stdout and AWAKE_OK in result.stdout
+    assert result.returncode == 0 and QUIET_OK in result.stdout and AWAKE_OK in result.stdout and WAIT_OK in result.stdout
     assert NOT_STARTED_SINCE not in result.stdout, "where the running kernel's command line cannot be read, nothing is said of it"
 
     # Already done: the file is not written again, and the copy stays the one from before the first change.
@@ -1436,7 +1465,7 @@ def test_system_stage_keeps_text_off_the_screen_at_boot_and_the_disk_awake(board
     assert board.run("--check").returncode == 1
     assert board.run("--stage", "system").returncode == 0
     line = command_line(board)
-    assert line.endswith(f"nv-auto-config loglevel=0 systemd.show_status=false vt.global_cursor_default=0 {AWAKE}")
+    assert line.endswith(f"nv-auto-config loglevel=0 systemd.show_status=false vt.global_cursor_default=0 {AWAKE} {WAIT}")
     assert line.split().count("quiet") == 1 and "console=tty0" not in line.split()
     assert kept.read_text() == BOOT_CONFIG
 
@@ -1450,7 +1479,7 @@ def test_a_board_installed_before_gets_the_screens_console_taken_off_and_nothing
     assert check.returncode == 1 and "MISSING  text is written on the screen at boot" in check.stdout
     assert board.run("--stage", "system").returncode == 0
     words = command_line(board).split()
-    assert words == [word for word in quiet_before.splitlines()[9].split() if word != "console=tty0"] + [AWAKE]
+    assert words == [word for word in quiet_before.splitlines()[9].split() if word != "console=tty0"] + [AWAKE, WAIT]
     assert command_line(board).startswith("      APPEND "), "as far in as it was"
     assert QUIET_OK in board.run("--check").stdout
 
@@ -1463,7 +1492,7 @@ def test_only_the_screens_console_is_taken_off_and_wherever_it_stands(board):
     assert board.run("--stage", "system").returncode == 0
     words = command_line(board).split()
     assert [word for word in words if word.startswith("console=")] == ["console=ttyTCU0,115200", "console=tty01"]
-    assert words[-6:] == ["nv-auto-config", *QUIET.split(), AWAKE]
+    assert words[-7:] == ["nv-auto-config", *QUIET.split(), AWAKE, WAIT]
 
 
 def test_the_check_says_when_the_board_has_not_been_started_since(board):
@@ -1476,6 +1505,7 @@ def test_the_check_says_when_the_board_has_not_been_started_since(board):
     assert result.returncode == 0, "nothing is missing"
     assert f"{NOT_STARTED_SINCE}: this start was not quiet" in result.stdout
     assert f"{NOT_STARTED_SINCE}: in this start it still may" in result.stdout
+    assert f"{NOT_STARTED_SINCE}: in this start's first seconds it waited as long as before" in result.stdout
     board.running_command_line.write_text(command_line(board).split("APPEND ${cbootargs} ")[1] + "\n")
     assert NOT_STARTED_SINCE not in board.run("--check").stdout
 
@@ -1484,6 +1514,11 @@ def test_the_check_says_when_the_board_has_not_been_started_since(board):
     result = board.run("--check")
     assert result.returncode == 0 and f"warn     but the disk's driver did not take it: {board.disk_awake_read} says 100000" in result.stdout
     board.disk_awake_read.write_text("0\n")
+    assert "did not take it" not in board.run("--check").stdout
+    board.disk_wait_read.write_text("30\n")
+    result = board.run("--check")
+    assert result.returncode == 0 and f"warn     but the disk's driver did not take it: {board.disk_wait_read} says 30" in result.stdout
+    board.disk_wait_read.write_text("5\n")
     assert "did not take it" not in board.run("--check").stdout
 
 
@@ -1497,11 +1532,109 @@ STALLED = """\
 
 def test_the_check_says_when_the_disk_kept_a_read_waiting_in_this_start(board):
     """As the Orin NX's kernel wrote it on 14 December, 11:19; it is said, and is not something the install lacks."""
-    assert "ok       in this start no read of the disk was kept waiting 30 s" in board.run("--check").stdout
+    assert "ok       in this start the disk left no read unanswered" in board.run("--check").stdout
     board.flag("kernel_log", STALLED)
     result = board.run("--check")
-    assert "warn     in this start the disk kept a read waiting 30 s, 2 time(s) ('timeout, completion polled' in the kernel's log)" in result.stdout
-    assert "MISSING" not in "".join(line for line in result.stdout.splitlines() if "kept a read waiting" in line and "this start" in line)
+    assert ("warn     in this start the disk left a read unanswered 2 time(s), each found when its wait ran out "
+            "('timeout, completion polled' in the kernel's log)") in result.stdout
+    assert "MISSING" not in "".join(line for line in result.stdout.splitlines() if "left a read unanswered" in line)
+
+
+# --- The disk's wait for a read ---------------------------------------------------------
+# A read the Orin NX's disk leaves unanswered is found when the driver's wait runs out: thirty
+# seconds by itself, and a start of the app stood still that long, twice in one start. The wait is
+# put at five seconds twice over: by a word on the kernel's command line, which the driver has
+# from the moment it is loaded, and by a udev rule, which holds at once and without that word.
+
+def disk_rule(board) -> list[str]:
+    return [line for line in board.disk_wait_udev.read_text().splitlines() if not line.startswith("#")]
+
+
+def test_system_stage_has_every_nvme_disk_wait_five_seconds_at_once(board):
+    """No start of the board is needed for it: the rule is applied to the disks that are there."""
+    assert board.disk_wait.read_text() == "30000\n"
+    result = board.run("--stage", "system")
+    assert result.returncode == 0, result.stdout
+    assert disk_rule(board) == \
+        ['ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="nvme*", ENV{DEVTYPE}=="disk", ATTR{queue/io_timeout}="5000"']
+    calls = board.calls()
+    installed = next(number for number, call in enumerate(calls)
+                     if call.startswith("install -D -m 644 -o root -g root") and call.endswith(str(board.disk_wait_udev)))
+    applied = index_of(calls, "udevadm trigger --subsystem-match=block --sysname-match=nvme* --action=change")
+    # The rules are read anew after the file is there and before they are applied, and the install
+    # waits for udev to have done it before it says what the disk now waits.
+    assert installed < [n for n, call in enumerate(calls) if call == "udevadm control --reload-rules"][-1] < applied
+    assert applied < index_of(calls, "udevadm settle")
+    assert board.disk_wait.read_text() == "5000\n"
+    assert "The disk nvme0n1 now waits 5000 ms for a read" in result.stdout
+    assert not (board.block / "zram0" / "queue" / "io_timeout").exists(), "only the NVMe disks"
+    # The number is the one of the word on the kernel's line, in the queue's milliseconds.
+    assert setting("DISK_WAIT_S") == "5" and setting("DISK_WAIT_WORDS") == f"nvme_core.io_timeout={setting('DISK_WAIT_S')}"
+
+
+def test_check_says_what_each_disk_waits_and_whether_the_rule_is_there(board):
+    assert board.run().returncode == 0
+    result = board.run("--check")
+    assert result.returncode == 0, result.stdout
+    assert f"ok       {board.disk_wait_udev} (every NVMe disk waits 5 s for a read, from when udev comes to it)" in result.stdout
+    assert "ok       the disk nvme0n1 waits 5 s for a read now" in result.stdout
+
+    # The board was started again and the rule did not reach the disk, or somebody wrote another number.
+    board.disk_wait.write_text("30000\n")
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert ("MISSING  the disk nvme0n1 waits 30000 ms for a read it is not answered, and the app stands still that long; "
+            "run --stage system") in result.stdout
+    assert board.disk_wait.read_text() == "30000\n", "the check changes nothing"
+    assert board.run("--stage", "system").returncode == 0 and board.run("--check").returncode == 0
+
+    # The rule's file was changed, or is gone: the disk has its five seconds until the next start, and not after.
+    board.disk_wait_udev.write_text(board.disk_wait_udev.read_text().replace("5000", "30000"))
+    result = board.run("--check")
+    assert result.returncode == 1 and f"MISSING  {board.disk_wait_udev} (every NVMe disk waits 5 s" in result.stdout
+    board.disk_wait_udev.unlink()
+    result = board.run("--check")
+    assert result.returncode == 1 and f"MISSING  {board.disk_wait_udev} (every NVMe disk waits 5 s" in result.stdout
+    assert "ok       the disk nvme0n1 waits 5 s for a read now" in result.stdout
+
+
+def test_a_second_disk_is_told_and_checked_as_the_first(board):
+    """The user has ordered a second NVMe disk."""
+    second = board.block / "nvme1n1" / "queue" / "io_timeout"
+    second.parent.mkdir(parents=True)
+    second.write_text("30000\n")
+    result = board.run()
+    assert result.returncode == 0
+    assert second.read_text() == "5000\n" and "The disk nvme1n1 now waits 5000 ms for a read" in result.stdout
+    second.write_text("30000\n")
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert "ok       the disk nvme0n1 waits 5 s for a read now" in result.stdout
+    assert "MISSING  the disk nvme1n1 waits 30000 ms" in result.stdout
+
+
+def test_a_board_with_no_nvme_disk_is_installed_and_checked_without_a_word_about_one(board):
+    board.disk_wait.unlink()
+    result = board.run()
+    assert result.returncode == 0 and "now waits" not in result.stdout
+    result = board.run("--check")
+    assert result.returncode == 0 and "waits 5 s for a read now" not in result.stdout and "the disk nvme" not in result.stdout
+    assert f"ok       {board.disk_wait_udev}" in result.stdout, "the rule is there for the day a disk is"
+
+
+def test_the_word_alone_is_not_enough_and_neither_is_the_rule(board):
+    """Each is checked by itself: the word covers the first reads of a start, the rule a board that lost the word."""
+    board.boot_config.parent.mkdir(parents=True)
+    board.boot_config.write_text(BOOT_CONFIG)
+    assert board.run().returncode == 0
+    board.boot_config.write_text(board.boot_config.read_text().replace(f" {WAIT}", ""))
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert f"the kernel's command line lacks '{WAIT}'" in result.stdout
+    assert "ok       the disk nvme0n1 waits 5 s for a read now" in result.stdout
+    assert AWAKE_OK in result.stdout and QUIET_OK in result.stdout, "the other words are there"
+    assert board.run("--stage", "system").returncode == 0
+    assert command_line(board).split().count(WAIT) == 1 and board.run("--check").returncode == 0
 
 
 def test_a_boot_configuration_without_a_command_line_is_left_alone(board):
