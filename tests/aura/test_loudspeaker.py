@@ -93,8 +93,8 @@ def test_the_card_is_open_once_the_silence_has_lasted_and_says_for_how_long(modu
     """Her first line is given to the loudspeaker when its card has been open long enough to be loud."""
     aplay_that(monkeypatch, tmp_path, "exec sleep 30")
     assert module.loudspeaker.open_for() == 0.0
+    began = time.monotonic()            # before the card is opened: it counts from a moment inside keep_awake()
     module.loudspeaker.keep_awake()
-    began = time.monotonic()
     assert module.loudspeaker.wait_until_open(for_s=0.4, within_s=5.0)
     assert 0.4 <= time.monotonic() - began < 2.0 and module.loudspeaker.open_for() >= 0.4
     assert module.loudspeaker.wait_until_open(), "open now: nothing to wait for"

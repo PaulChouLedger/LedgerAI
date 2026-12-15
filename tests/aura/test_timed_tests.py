@@ -127,6 +127,8 @@ def test_not_timed(request):
         "test_the_log_has_what_is_needed_to_time_a_sentence",
         "test_the_screen_is_told_how_loud_the_sound_is_as_it_plays",
         "test_the_screen_is_told_each_sentence_as_its_sound_begins_and_as_it_is_written"]),
+    ("tests/aura/test_voice.py", [
+        "test_each_piece_is_given_on_when_it_is_made_not_when_all_are"]),
     ("tests/simulate/test_simulation.py", [
         "test_the_apps_microphone_code_hears_what_is_said_in_the_room",
         "test_audio_arrives_at_the_speed_it_happens",

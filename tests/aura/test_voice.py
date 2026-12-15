@@ -295,6 +295,7 @@ def test_the_sound_of_a_text_is_what_the_program_made_of_it(program):
     assert np.array_equal(np.concatenate(pieces), tone(text)), "every sample, a sample that came in two halves too"
 
 
+@pytest.mark.times_a_sound
 def test_each_piece_is_given_on_when_it_is_made_not_when_all_are(program):
     """The speaker plays a sentence while the rest of it is being made."""
     program.how(pace=1.0)
