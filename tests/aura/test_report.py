@@ -319,3 +319,198 @@ def test_the_reporter_hears_of_a_proven_pack_on_the_bus_and_is_listening_before_
     assert "installed=" not in wired
     assert 'bus.emit("update.installed", commit=commit)' in (REPO / "aura" / "device" / "update.py").read_text()
     assert 'bus.on("update.installed", self._on_installed)' in (REPO / "aura" / "device" / "report.py").read_text()
+
+
+# --- What the log that is sent does not have -----------------------------------
+
+NAMES = ("Order 4412-9983 (final).pdf", "my, list 0.50, x.txt", "tax return 2025.pdf", "car_insurance.pdf",
+         "home.pdf", "notes, 2026 (old).txt", "a (page 2) b.md")
+THE_APPS_LOG = """\
+[upload] Order 4412-9983 (final).pdf (48213 bytes) → /home/aura/LedgerAI/data/input/Order 4412-9983 (final).pdf
+[upload] Order 4412-9983 (final).pdf was removed, from 192.168.1.20
+[upload] my, list 0.50, x.txt was removed at the screen
+[upload] tax return 2025.pdf was not removed at the screen: it could not be deleted (Permission denied)
+[upload] tax return 2025.pdf was not removed at the screen: there is no such document
+[upload] 192.168.1.20 was let in by the code on the screen
+[llm_engine] Passages: car_insurance.pdf (page 2, paragraphs 3 to 5) 0.86, home.pdf (page 1, paragraph 4) 0.74, \
+car_insurance.pdf (page 1, paragraph 2) 0.61 by its words
+[llm_engine] Passages: notes, 2026 (old).txt 0.71, a (page 2) b.md (pages 5 to 6) 0.66 as its other paragraphs begin\
+; searched for as the conversation, which it says little without
+[llm_engine] Passages: home.pdf (paragraph 4) 1.00
+[llm_engine] Passages: none (the nearest, at 0.52, has none of its words)
+[llm_engine] Passages: none; searched for as the conversation, which it says little without
+[llm_engine] Reply: the search 0.09 s, the prompt's 912 tokens read in 1.48 s, 17 tokens written in 1.59 s"""
+WHAT_LEAVES_OF_IT = """\
+[upload] a document (48213 bytes)
+[upload] a document was removed, from 192.168.1.20
+[upload] a document was removed at the screen
+[upload] a document was not removed at the screen: it could not be deleted (Permission denied)
+[upload] a document was not removed at the screen: there is no such document
+[upload] 192.168.1.20 was let in by the code on the screen
+[llm_engine] Passages: document 1 (page 2, paragraphs 3 to 5) 0.86, document 2 (page 1, paragraph 4) 0.74, \
+document 1 (page 1, paragraph 2) 0.61 by its words
+[llm_engine] Passages: document 1 0.71, document 2 (pages 5 to 6) 0.66 as its other paragraphs begin\
+; searched for as the conversation, which it says little without
+[llm_engine] Passages: document 1 (paragraph 4) 1.00
+[llm_engine] Passages: none (the nearest, at 0.52, has none of its words)
+[llm_engine] Passages: none; searched for as the conversation, which it says little without
+[llm_engine] Reply: the search 0.09 s, the prompt's 912 tokens read in 1.48 s, 17 tokens written in 1.59 s"""
+
+
+def test_the_log_that_is_sent_has_no_name_of_a_document():
+    """The user's file names say what he keeps: an order's number, whose tax return. Until 14 December a
+    report took them to the chat, in the upload page's lines and in the engine's line of the passages."""
+    leaves = without_what_was_said(THE_APPS_LOG)
+    assert leaves == WHAT_LEAVES_OF_IT
+    for name in NAMES:
+        assert name not in leaves and name.split(".")[0] not in leaves
+    assert "4412" not in leaves and "data/input" not in leaves
+
+
+def test_a_passage_line_that_cannot_be_told_apart_is_not_written_out():
+    """Better no line than a name: the engine's line in a form this file does not know."""
+    assert without_what_was_said("[llm_engine] Passages: policy.pdf, scored high") == (
+        "[llm_engine] Passages: (not written out: its documents' names could not be told from the rest)")
+    assert without_what_was_said("[llm_engine] Passages: policy.pdf 0.86, and then policy two") == (
+        "[llm_engine] Passages: (not written out: its documents' names could not be told from the rest)")
+    # A document that is called as the line begins when nothing was found is a document all the same.
+    assert "none.pdf" not in without_what_was_said("[llm_engine] Passages: none.pdf (page 1) 0.80")
+
+
+def test_the_lines_that_name_a_document_are_the_ones_the_app_writes():
+    """What is struck out is found by the lines' own shapes: when one changes, this fails, not the user's privacy."""
+    upload = (REPO / "aura" / "device" / "upload.py").read_text()
+    for line in ('print(f"[upload] {name} ({length} bytes) → {self.server.input_dir / name}")',
+                 'print(f"[upload] {name} was removed, from {self.client_address[0]}")',
+                 'print(f"[upload] {name} was not removed at the screen: {problem}" if problem',
+                 'else f"[upload] {name} was removed at the screen")'):
+        assert line in upload
+    # No other line the upload page prints has a document's name in it.
+    named = [line.strip() for line in upload.splitlines() if "[upload]" in line and "{name}" in line]
+    assert len(named) == 4, "a new line with a document's name in it: add its shape to report.py"
+    engine = (REPO / "aura" / "llm" / "engine.py").read_text()
+    assert 'print("[llm_engine] Passages: " + (", ".join(' in engine
+    assert "f\"{passage.file} {f'({where.span(passage)}) ' if passage.parts else ''}{passage.score:.2f}{mark}\"" in engine
+    for words in ('" by its words"', '" as its other paragraphs begin"', '"none" + (f" (the nearest, at {own:.2f}, has none of its words)"',
+                  '"; searched for as the conversation, which it says little without"'):
+        assert words in engine
+    # Every way the engine says where a passage stands is one this file takes for a place.
+    sys.path.insert(0, str(REPO / "aura"))
+    import re
+    from device.report import _PLACE
+    from rag import where
+
+    class Passage:
+        def __init__(self, *parts):
+            self.parts = parts
+
+    for passage in (Passage((0, 12, 3, 1), (0, 12, 5, 2)), Passage((0, 5, 1, 1), (0, 6, 2, 1)),
+                    Passage((0, None, 4, 1)), Passage((0, 1, 2, 1)), Passage((0, None, 2, 1), (0, None, 9, 1))):
+        assert re.fullmatch(_PLACE, where.span(passage)), where.span(passage)
+
+
+def test_the_log_that_is_sent_has_nothing_a_line_quotes():
+    """What she heard and what she answered: the transcript, every sentence she spoke, a command's words.
+    The answer is often what a document says."""
+    log = without_what_was_said(
+        "[whisper_engine] 'What's the alarm code?' (1.62s, 2.1s audio, conf=-0.21, nsp=0.01)\n"
+        "[speaker] Saying \"The alarm code is 4471.\", begun 0.52 s after it was asked for\n"
+        "[conversation] Sleep intent detected: \"good night\"\n"
+        "[conversation] Interrupted speech for: \"no the other one\"\n"
+        "[listener] Rejected (too quiet): 'call Dev Okafor'\n"
+        "[llm_client] Skipping stream_chat — muted: 'who is the plumber'\n"
+        "[llm_engine] The reply reached 150 tokens; not spoken: 'The policy\\'s number is \"HX-22\"'\n"
+        "[speaker] Cannot say \"Dev's number is 555 0199\": the voice does not run\n"
+        "[boot] Synthesizing welcome: \"Welcome back, Elena.\"\n"
+        "[speaker] Said 1.3 s, made in 0.41 s\n"
+        "[llm_engine] Reply: the search 0.09 s, the prompt's 912 tokens read in 1.48 s\n"
+        "[update] The pack is not proven: it looked, but the voice's program does not run\n"
+        "[wake_word] Listening for \"hey aura\"")
+    assert log == (
+        "[whisper_engine] (what was said, 22 signs) (1.62s, 2.1s audio, conf=-0.21, nsp=0.01)\n"
+        "[speaker] Saying (what was said, 23 signs), begun 0.52 s after it was asked for\n"
+        "[conversation] Sleep intent detected: (what was said, 10 signs)\n"
+        "[conversation] Interrupted speech for: (what was said, 16 signs)\n"
+        "[listener] Rejected (too quiet): (what was said, 15 signs)\n"
+        "[llm_client] Skipping stream_chat — muted: (what was said, 18 signs)\n"
+        "[llm_engine] The reply reached 150 tokens; not spoken: (what was said, 31 signs)\n"
+        "[speaker] Cannot say (what was said, 24 signs): the voice does not run\n"
+        "[boot] Synthesizing welcome: (what was said, 20 signs)\n"
+        "[speaker] Said 1.3 s, made in 0.41 s\n"
+        "[llm_engine] Reply: the search 0.09 s, the prompt's 912 tokens read in 1.48 s\n"
+        "[update] The pack is not proven: it looked, but the voice's program does not run\n"
+        "[wake_word] Listening for \"hey aura\"")
+    for said in ("alarm", "4471", "good night", "other one", "Okafor", "plumber", "HX-22", "0199", "Elena"):
+        assert said not in log
+
+
+def test_every_part_of_the_app_whose_lines_quote_something_is_one_whose_quotes_are_struck_out():
+    """A new line that quotes what was said, in a part this file does not know of, would go to the chat."""
+    import re
+    from device.report import QUOTES_WHAT_WAS_SAID
+    not_what_anybody_said = {"[bus]"}       # the name of an event
+    quoting = {}
+    for path in sorted((REPO / "aura").rglob("*.py")):
+        lines = path.read_text().splitlines()
+        for number, line in enumerate(lines):
+            if "print(" not in line:
+                continue
+            whole = " ".join(lines[number:number + 4])
+            part = re.search(r"\[[a-z_]+\]", whole)
+            if part and re.search(r"""\\"\{|'\{|\{[^{}]*!r\}""", whole):
+                quoting.setdefault(part.group(), f"{path.relative_to(REPO)}:{number + 1}")
+    assert len(quoting) >= 9, "the lines were found at all"
+    unknown = {part: where for part, where in quoting.items()
+               if part not in QUOTES_WHAT_WAS_SAID and part not in not_what_anybody_said}
+    assert unknown == {}, "add the part to QUOTES_WHAT_WAS_SAID in aura/device/report.py"
+
+
+def test_what_the_journal_gives_is_sent_without_names_and_without_what_was_said(monkeypatch):
+    """The whole way: the log as the board's journal has it, to what the chat is given as a file."""
+    import subprocess
+    import types
+    from device import report
+
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: types.SimpleNamespace(
+        returncode=0, stdout=THE_APPS_LOG + "\n[speaker] Saying \"Your order 4412-9983 has shipped.\", begun 0.4 s after\n"
+                                            "HEARD: where is my order\n"))
+    sent = []
+
+    def post(url, fields, filename="", file_bytes=b""):
+        sent.append(file_bytes.decode() if filename else fields["text"])
+        return {"ok": True}
+
+    assert deliver("She stopped halfway.", report.recent_log(), "123:abc", post=post, hostname="aura-k7m2")
+    assert sent[1] == WHAT_LEAVES_OF_IT + "\n[speaker] Saying (what was said, 33 signs), begun 0.4 s after"
+    assert "4412" not in "".join(sent) and "order" not in sent[1]
+
+
+def test_the_log_of_a_start_that_failed_has_no_name_and_nothing_quoted_either():
+    log = ("[upload] tax return 2025.pdf (9 bytes) → /x/tax return 2025.pdf\n"
+           "[speaker] Saying \"Your tax return is due in April.\", begun 0.5 s after it was asked for\n"
+           f"[update] The pack {PACK[:8]} is put back: it did not finish starting. {BEFORE[:8]} runs again\n")
+    sent = log_of_the_start_that_failed(log)
+    assert "tax" not in sent and sent.splitlines()[0] == "[upload] a document (9 bytes)"
+    assert sent.splitlines()[-1].startswith(f"[update] The pack {PACK[:8]} is put back")
+
+
+def test_a_report_kept_before_this_was_so_is_sent_without_them_too(tmp_path):
+    """A report that could not be sent is kept with its log. One kept by the code of before has the log as it came."""
+    import json
+    (tmp_path / "1700000000_old.json").write_text(json.dumps({
+        "text": "She stopped halfway.", "stamp": "", "handle": "",
+        "log": THE_APPS_LOG + "\n[speaker] Saying \"Your order 4412-9983 has shipped.\", begun 0.4 s after"}))
+    sent = []
+
+    def post(url, fields, filename="", file_bytes=b""):
+        sent.append(file_bytes.decode() if filename else fields["text"])
+        return {"ok": True}
+
+    made = Reporter(token="123:abc", queue=tmp_path, post=post)
+    try:
+        made._flush()
+    finally:
+        made.close()
+    assert sent[1] == WHAT_LEAVES_OF_IT + "\n[speaker] Saying (what was said, 33 signs), begun 0.4 s after"
+    assert without_what_was_said(sent[1]) == sent[1], "struck out once, it is not struck out again"
+    assert list(tmp_path.glob("*.json")) == []

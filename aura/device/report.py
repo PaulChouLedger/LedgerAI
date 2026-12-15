@@ -23,15 +23,26 @@ has on the network ("Report from aura-k7m2"): the boards' hostnames are all
 "ubuntu".
 
 A report that cannot be sent is kept in data/reports/ until one can, and
-so is that line. What was said in the house (the lines the diagnostic log
-marks HEARD and SAID, and the transcripts the listener prints) is not in
-the log that is sent.
+so is that line.
+
+**What was said in the house, what she answered and the names of the
+user's documents are not in the log that is sent** (`without_what_was_said`).
+The lines that are nothing but what was said are left out; in every other
+line of the parts that hear, answer and speak, what the line quotes is
+struck out and its length left ("Saying (what was said, 41 signs), begun
+0.52 s after it was asked for"); and a document is "a document" where it
+was uploaded or removed, and "document 1", "document 2" in the line that
+says which passages a question was given. Until 14 December only the first
+was done: every sentence she spoke ("[speaker] Saying ..."), every
+transcript ("[whisper_engine] '...'") and every file name went to the chat
+with a report. The log on the device is as it was.
 The token is never printed.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import socket
 import subprocess
 import threading
@@ -75,9 +86,80 @@ def token_in(path: Path) -> str:
     return ""
 
 
+# The parts that hear, answer and speak. Whatever one of their lines quotes
+# is what somebody said, or what she said, which is often what a document says.
+QUOTES_WHAT_WAS_SAID = ("[listener]", "[mic]", "[whisper_engine]", "[conversation]", "[llm_client]", "[llm_engine]",
+                        "[speaker]", "[boot]", "[lock]", "[household]", "[enrollment]")
+_QUOTE_MARKS = "\"'"
+
+# The lines of the upload page that name a document (device/upload.py), and what is left of each.
+_UPLOAD_LINES = (
+    (re.compile(r"^(.*?\[upload\] ).+ \((\d+) bytes\) → .*$"), r"\1a document (\2 bytes)"),
+    (re.compile(r"^(.*?\[upload\] ).+ (was removed, from \S+)$"), r"\1a document \2"),
+    (re.compile(r"^(.*?\[upload\] ).+ (was removed at the screen)$"), r"\1a document \2"),
+    (re.compile(r"^(.*?\[upload\] ).+ (was not removed at the screen: "
+                r"(?:there is no such document|it could not be deleted \([^()]*\)))$"), r"\1a document \2"),
+)
+# The engine's line that says which passages a question was given (llm/engine.py):
+# "[llm_engine] Passages: policy.pdf (page 3, paragraphs 2 to 4) 0.86, notes.txt 0.61 by its words"
+_PASSAGES = "[llm_engine] Passages: "
+_PLACE = r"pages? \d+(?: to \d+)?(?:, paragraphs? \d+(?: to \d+)?)?|paragraphs? \d+(?: to \d+)?"
+_PASSAGE = re.compile(rf"(?P<name>.+?) (?:\((?P<place>{_PLACE})\) )?(?P<score>-?\d\.\d\d)"
+                      r"(?P<mark> by its words| as its other paragraphs begin)?(?:, |$)")
+_NO_PASSAGES = re.compile(r"none(?: \(the nearest, at -?\d\.\d\d, has none of its words\))?")
+_AS_THE_CONVERSATION = "; searched for as the conversation, which it says little without"
+
+
+def _without_the_documents_names(line: str) -> str:
+    """`line` with "a document" where it names one of the user's documents."""
+    if "[upload] " in line:
+        for shape, left in _UPLOAD_LINES:
+            if shape.match(line):
+                return shape.sub(left, line)
+        return line
+    before, mark, found = line.partition(_PASSAGES)
+    if not mark:
+        return line
+    after = ""
+    if found.endswith(_AS_THE_CONVERSATION):
+        found, after = found[:-len(_AS_THE_CONVERSATION)], _AS_THE_CONVERSATION
+    if _NO_PASSAGES.fullmatch(found):
+        return line
+    # Each document is numbered as it first comes, so that two passages of one are still seen to be of one.
+    numbers: dict[str, int] = {}
+    said, at = [], 0
+    while at < len(found):
+        passage = _PASSAGE.match(found, at)
+        if passage is None:
+            return f"{before}{mark}(not written out: its documents' names could not be told from the rest)"
+        number = numbers.setdefault(passage["name"], len(numbers) + 1)
+        place = f"({passage['place']}) " if passage["place"] else ""
+        said.append(f"document {number} {place}{passage['score']}{passage['mark'] or ''}")
+        at = passage.end()
+    return before + mark + ", ".join(said) + after
+
+
+def _without_what_it_quotes(line: str) -> str:
+    """`line` with what it quotes struck out, when it is a line of a part
+    that hears, answers or speaks. From the first quotation mark of the
+    line to its last, of either kind: what was said may have marks of its
+    own in it, and a line that loses more than it had to has lost nothing
+    that was anybody's."""
+    if not any(part in line for part in QUOTES_WHAT_WAS_SAID):
+        return line
+    marks = [at for at, sign in enumerate(line) if sign in _QUOTE_MARKS]
+    if len(marks) < 2:
+        return line
+    first, last = marks[0], marks[-1]
+    return f"{line[:first]}(what was said, {last - first - 1} signs){line[last + 1:]}"
+
+
 def without_what_was_said(log: str) -> str:
-    """`log` with the lines that quote anyone, and only the last stretch of what remains."""
-    kept = [line for line in log.splitlines() if not any(mark in line for mark in _NOT_IN_THE_LOG)]
+    """`log` as it may leave the device: without the lines that are what
+    anyone said, without what the other lines quote, without the names of
+    the user's documents, and only the last stretch of what remains."""
+    kept = [_without_what_it_quotes(_without_the_documents_names(line))
+            for line in log.splitlines() if not any(mark in line for mark in _NOT_IN_THE_LOG)]
     return "\n".join(kept[-LOG_LINES:])
 
 
@@ -173,6 +255,8 @@ def deliver(text: str, log: str, token: str, chat_id: str = CHAT_ID, post=_post,
     """Send `text` to `chat_id`, and `log` after it as a file. False when
     the message does not go: the caller keeps the report and tries again."""
     host = hostname or signs_as()
+    # Whatever the caller made of the log: a report kept by code of before this was written has its log as it came.
+    log = without_what_was_said(log)
     note = _message(host, text, stamp, bool(log.strip()), handle, report)
     api = f"https://api.telegram.org/bot{token}"
     try:
