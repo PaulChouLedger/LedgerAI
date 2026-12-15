@@ -39,7 +39,12 @@ MODEL_PATH = ASSETS_DIR / "wake_word" / MODEL_FILE
 # 0.6 is a stopgap, the user's word of 14 December, from one evening at the
 # Orin NX: a 3D printer and talk in the room woke her four times, at 0.50,
 # 0.51, 0.50 and 0.55 (near misses up to 0.49), and his own three sayings, at
-# the puck, scored 0.68, 0.78 and 0.79. That is seven numbers. What his voice
+# the puck, scored 0.68, 0.78 and 0.79; a fourth, later, 0.51. Those are the
+# log's numbers, and the log has the score of the first step at or over the
+# threshold, after which the model starts again from silence: not the highest
+# the sound would have reached. So they do not show that 0.6 keeps those four
+# out, nor that it loses his fourth (the simulation's voice crosses 0.5 at
+# 0.52 to 0.89 and goes on to 0.87 or more every time). What his voice
 # scores from across the room is not known, and 0.6 may cost him wakes there:
 # of LiveKit's 500 sayings it hears 436 where 0.5 hears 457. The tuning run
 # sets it (his voice at four distances, an hour of television, the printer
