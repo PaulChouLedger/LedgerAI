@@ -29,6 +29,10 @@ seen is her face, and neither a lit black nor the page of before. Where the
 light is not switched the black goes over 1.2 s, as it always did. The light
 is on at the screen's start and is put on again when it is closed.
 
+The panel's touch is a device of the X server, on a USB cable. When it
+leaves the X server, Qt is not told (devices.py): told, it falls if a finger
+was on the glass. The face goes on, and a tap works again when it is back.
+
 The face is turned by a finger on its ring (Face.qml), so that it is read
 from wherever somebody stands. That is between the finger and the face, and
 nothing of the app hears of it; where the face was left is kept in the
@@ -111,6 +115,7 @@ from core.bus import bus
 from core.config import VOICE_ENROLLMENT_ENABLED
 from core.state import state
 from screen.backlight import Backlight
+from screen.devices import Stays, input_extension
 from screen.face import EVENTS, Face, clock, day
 from screen.pace import Pace
 
@@ -249,6 +254,15 @@ class Screen(QObject):
         for event, carry_over in self._hears.items():
             bus.on(event, carry_over)
         self._pace = Pace(int(self.view.winId())) if QGuiApplication.platformName() == PACED_ON else None
+        # Between the X server and Qt: the word that an input device has left is kept back (devices.py).
+        self._stays = None
+        if QGuiApplication.platformName() == PACED_ON:
+            extension = input_extension()
+            if extension:
+                self._stays = Stays(extension, logs=logs)
+                QGuiApplication.instance().installNativeEventFilter(self._stays)
+            elif logs:
+                print("[screen] The X server's input extension was NOT found: if the touch leaves it, Qt is told, and may fall", flush=True)
         self._drawn_every = 1
         self._paced_for = 1         # what the driver was last told
         self._timer = QTimer(self)
@@ -445,6 +459,8 @@ class Screen(QObject):
 
     def close(self) -> None:
         self._backlight.close()         # lit: the line keeps what it was last put at
+        if self._stays is not None:
+            QGuiApplication.instance().removeNativeEventFilter(self._stays)
         for event, carry_over in self._hears.items():
             bus.off(event, carry_over)
         self._timer.stop()

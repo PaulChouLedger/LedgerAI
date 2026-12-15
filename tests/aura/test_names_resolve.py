@@ -25,6 +25,9 @@ USERS_OF_THE_APP = sorted(p for folder in ("tools", "setup") for p in (REPO / fo
                           if "__pycache__" not in p.parts)
 # Not in the board check's lists: it comes with faster-whisper, and only the board check imports it.
 COMES_WITH_ANOTHER_PACKAGE = {"huggingface_hub"}
+# Run in a container of its own and nowhere else (tools/ui/touch_leaves/run.sh), with what its image has
+# beyond the board's: the module, and the package of the folder's Dockerfile that brings it.
+IN_A_CONTAINER_OF_ITS_OWN = {"tools/ui/touch_leaves/cable.py": {"evdev": "python3-evdev"}}
 
 
 def tree_of(path: Path) -> ast.Module:
@@ -182,7 +185,10 @@ def test_imports_between_app_modules_exist(path):
 @pytest.mark.parametrize("path", USERS_OF_THE_APP, ids=relative)
 def test_code_outside_the_app_imports_only_what_exists(path):
     assert missing_imports(path) == []
-    assert unknown_imports(path) == []
+    its_own = IN_A_CONTAINER_OF_ITS_OWN.get(relative(path), {})
+    assert [module for module in unknown_imports(path) if module not in its_own] == []
+    for module, package in its_own.items():
+        assert f" {package} " in (path.parent / "Dockerfile").read_text(), f"{module} is not in the container's image"
 
 
 def test_the_code_outside_the_app_that_uses_it_is_found():
