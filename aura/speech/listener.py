@@ -13,7 +13,8 @@ Bus events:
             "transcript.heard"  text, ...    the same, for the screen
             "audio.captured"    audio, sr    the recording behind that transcript
             "listener.state"    state        "waiting" | "listening" | "transcribing"
-            "listener.wake"                  the wake phrase was heard, whatever follows it
+            "listener.wake"                  the wake phrase was heard, whatever follows it. While she is
+                                             locked that is all the phrase does: nothing is recorded after it
             "listener.follow_up" open        she has spoken and what is said now needs no wake phrase (True),
                                              until something is said or FOLLOW_UP_S are over (False)
             "listener.vad"      active       a recording began / ended
@@ -706,6 +707,18 @@ class Listener:
                     bus.emit("listener.state", state="listening")
                     print("[listener] Conversation mode — wake word bypassed")
                 elif wake_word.heard(mono):
+                    if self._locked:
+                        # Locked, the phrase is a sign of somebody and no
+                        # more: the lock's page comes up and she asks for
+                        # what opens her (boot/lock.py). Neither the phrase's
+                        # end nor what is said in the same breath is recorded,
+                        # so only what is said once she has asked is the
+                        # lock's to compare.
+                        self._follow_up_until = 0.0
+                        recent.clear()
+                        vad.reset_states()
+                        bus.emit("listener.wake")
+                        continue
                     listening = True
                     window_ends = time.monotonic() + WAKE_WINDOW_S
                     self._follow_up_until = 0.0

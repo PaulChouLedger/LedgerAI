@@ -172,9 +172,16 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
 
         def close(self): pass
 
+    asked_of_the_wake_word = []
+
     class WakeWord:
+        """The model has a memory: when it has heard the phrase it starts again from silence, so the
+        same frame given to it a second time is not the phrase (aura/speech/wake_word.py)."""
+
         def heard(self, mono):
-            return frame_number(mono, module.MIC_GAIN) in wake_at
+            number = frame_number(mono, module.MIC_GAIN)
+            asked_of_the_wake_word.append(number)
+            return number in wake_at and asked_of_the_wake_word.count(number) == 1
 
     recordings = []
     answers = list(whisper_says)
@@ -241,6 +248,8 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
             module.bus.off(name, handler)
         if whisper_thread:
             listener._whisper.shutdown(wait=True)
+    assert len(asked_of_the_wake_word) == len(set(asked_of_the_wake_word)), \
+        "a frame was given to the wake word's model twice: it has a memory, and does not hear the phrase the second time"
     return recordings
 
 
@@ -1166,16 +1175,101 @@ def for_the_lock(module, monkeypatch, begun=None, **how):
 LOCKED = (0, "lock.state", {"locked": True})
 
 
-def test_locked_what_follows_the_wake_phrase_goes_to_the_lock_and_is_not_transcribed(listener_module, monkeypatch, capsys):
-    said = frames_between(60, 120)
+def test_locked_the_wake_phrase_is_said_on_the_bus_and_nothing_that_follows_it_is_recorded(listener_module, monkeypatch, capsys):
+    """Locked, the phrase is a sign of somebody and no more: the lock's page comes up at it and she asks for
+    what opens her (aura/boot/lock.py). Until 14 December what followed the phrase was recorded and given to
+    the lock: on the Orin NX the phrase's end and two seconds of the room were compared with the user's
+    voice and refused, before she had asked for anything."""
+    said = frames_between(21, 120)          # in the same breath as the phrase, and on
     begun = []
-    transcribed, given, events = for_the_lock(listener_module, monkeypatch, frames=250, wake_at={20}, speech=said, begun=begun,
+    transcribed, given, events = for_the_lock(listener_module, monkeypatch, frames=400, wake_at={20}, speech=said, begun=begun,
                                               said_on_the_bus=[LOCKED], whisper_says=[("Unlock yourself.", -0.2, 0.1)])
     assert transcribed == [] and begun == [], "nothing said to her locked is written down, or begun on in its silence"
+    assert given == [], "and nothing is the lock's until it listens"
+    assert events.count(("listener.wake", None)) == 1, "the wake phrase is said on the bus: it brings the lock's page up"
+    assert ("listener.state", "listening") not in events and "Recording started" not in capsys.readouterr().out
+
+
+def test_locked_what_is_said_once_the_lock_listens_goes_to_it_and_is_not_transcribed(listener_module, monkeypatch, capsys):
+    said = frames_between(60, 120)
+    begun = []
+    transcribed, given, events = for_the_lock(listener_module, monkeypatch, frames=250, speech=said, begun=begun,
+                                              said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True})],
+                                              whisper_says=[("Unlock yourself.", -0.2, 0.1)])
+    assert transcribed == [] and begun == [], "nothing said to her locked is written down, or begun on in its silence"
     assert len(given) == 1 and said <= set(given[0]), "the lock is given the recording whole"
-    assert ("listener.wake", None) in events, "the wake phrase is still said on the bus: it brings the lock's page up"
     assert not any(name.startswith("transcript.") for name, _ in events), "and nothing is answered or shown"
     assert "[listener] The recording goes to the lock, and is not transcribed" in capsys.readouterr().out
+
+
+def test_with_the_lock_the_wake_phrase_wakes_her_she_asks_and_only_what_is_said_after_that_is_compared(
+        listener_module, monkeypatch, tmp_path, capsys):
+    """The listener and the lock (aura/boot/lock.py) on one bus, in the order the Orin NX's log had on
+    14 December, 19:00: told to sleep, locked; the wake phrase; and the user going on in the same breath.
+    Then: she asks, and the sentence said after her asking opens her."""
+    module = listener_module
+    for name in ("boot.lock", "boot.passcode", "boot.reset"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    locks = importlib.import_module("boot.lock")
+    engine = sys.modules["boot.conversation_engine"]
+    assert locks.bus is module.bus
+    with module.bus._lock:          # the lock asks the bus for a dozen things: they are taken off it again below
+        asked_before = {event: list(handlers) for event, handlers in module.bus._subs.items()}
+    monkeypatch.setattr(locks, "LOOKS_EVERY_S", 3600.0)
+    monkeypatch.setattr(locks, "state", types.SimpleNamespace(active_user_name=""))
+    same_breath, sentence = frames_between(41, 90), frames_between(200, 280)
+    compared = []
+
+    class Voices:
+        """Stands in for the voice she learned: what is said after she has asked is her owner's."""
+        is_first_boot = staticmethod(lambda: False)
+        warm_up = staticmethod(lambda: 0.1)
+
+        @staticmethod
+        def compare(audio, rate=16000):
+            compared.append(frame_numbers(audio, module.MIC_GAIN))
+            hers = min(compared[-1]) > 130
+            return types.SimpleNamespace(user_id="u1" if hers else None, score=0.91 if hers else 0.65, speech_s=len(audio) / rate)
+
+    class Speaker:
+        """Says on the bus that she speaks as the app's speaker does: before enqueue() returns."""
+        said = []
+
+        def enqueue(self, text):
+            self.said.append(text)
+            module.bus.emit("tts.started")
+
+        is_playing = staticmethod(lambda: False)
+        interrupt = staticmethod(lambda: None)
+
+    passcode = sys.modules["boot.passcode"].Passcode(tmp_path / "passcode.json", rounds=1000)
+    passcode.set("271828")
+    kept = locks.Kept(tmp_path / "lock.json")
+    kept.enabled = True
+    reset = sys.modules["boot.reset"].Reset(tmp_path, types.SimpleNamespace(), restart=lambda: None)
+    lock = locks.Lock(Voices(), passcode, kept, reset)
+    module.bus.on("the app has started", lambda **_kw: lock.start(Speaker()))
+    try:
+        transcribed, given, events = for_the_lock(
+            module, monkeypatch, frames=400, wake_at={40}, speech=same_breath | sentence,
+            said_on_the_bus=[(0, "the app has started", {}),            # locked, and she asks at once (the start's lock)
+                             (2, "security.code", {"code": "271828"}),  # opened
+                             (3, "tts.finished", {}),
+                             (5, "sleep.begin", {}),                    # told to sleep: locked, the page down
+                             (130, "tts.finished", {})])                # what she says at the phrase (frame 40) is said
+        out = capsys.readouterr().out
+        assert [text in engine.WOKEN_ASKS for text in Speaker.said] == [False, True], "she asked at the phrase, once"
+        assert len(compared) == 1 and sentence <= set(compared[0]) and min(compared[0]) > 130, \
+            "only what was said after she had asked: neither the phrase nor what was said in the same breath"
+        assert given == compared and transcribed == []
+        assert not lock.locked and "Not the voice she learned" not in out
+        assert out.index("[lock] She says (woken_ask)") < out.index("[lock] Opened by her voice")
+        assert events.count(("listener.wake", None)) == 1
+    finally:
+        lock.stop()
+        with module.bus._lock:
+            module.bus._subs.clear()
+            module.bus._subs.update(asked_before)
 
 
 def test_locked_without_the_wake_phrase_nothing_is_recorded_until_the_lock_listens(listener_module, monkeypatch):

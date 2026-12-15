@@ -47,6 +47,21 @@ only ever replaced by another. A device that has a voice and no passcode
 all the same (one set up before this) goes on as it was, and the log says
 so at each start.
 
+**The wake phrase that brings the page up is not a try** (the user at the
+Orin NX, 14 December: "woken up from sleep with wake word taken as attempt
+tyo unlock. it should wake up with wake word and once UI is up, aura asks
+for voice verification"). Until then the page came up at the phrase, the
+listener gave the lock what followed it, and she asked only if nobody spoke
+for ASKS_AFTER_S: the end of the phrase and two seconds of the room were
+compared with the voice she learned, counted as a voice that is not hers,
+and she said so before she had asked for anything. Now the phrase is a sign
+of somebody and no more: the page comes up and she asks at once
+("listener.wake"), so she is speaking before the listener reads its next
+frame, and the listener records nothing of the phrase or of what is said in
+the same breath (speech/listener.py). Only what is said once she has asked
+is compared. A finger on the screen is as it was: the page comes up, and she
+asks ASKS_AFTER_S later if nobody has begun to speak.
+
 **Somebody at the lock ends the mute** (the user, 14 December: "aura fell
 asleep while muted, mute should disable once woken up to receive voice
 unlock"). Muted, the listener throws away what the microphone hears and the
@@ -68,9 +83,10 @@ things she asks to be told ("voice"). On a device that has neither, nothing
 is asked for first.
 
     listens: "sleep.begin"                      she goes to sleep: locked
-             "sleep.wake", "listener.wake", "screen.touched"
-                                                somebody is there: the lock's page comes up, and she says what
-                                                opens her if nobody has begun to speak ASKS_AFTER_S later
+             "listener.wake"                    the wake phrase: the lock's page comes up, and she says at once
+                                                what opens her. With the page up already, it stays up
+             "sleep.wake", "screen.touched"     a finger on the screen: the lock's page comes up, and she says
+                                                what opens her if nobody has begun to speak ASKS_AFTER_S later
              "reset.begin", "reset.called_off"  the page comes up, and it is the reset that speaks
              "listener.vad"     active          somebody began to speak, or stopped: she does not ask over them
              "mute.toggled"     muted           the microphone was muted (the screen's control), or is on again
@@ -237,7 +253,8 @@ class Lock:
         self._to_learning: queue.Queue = queue.Queue()
 
         bus.on("sleep.begin", self._on_sleep)
-        for event in ("sleep.wake", "listener.wake", "screen.touched"):
+        bus.on("listener.wake", self._on_wake_phrase)
+        for event in ("sleep.wake", "screen.touched"):
             bus.on(event, self._on_somebody)
         for event in ("reset.begin", "reset.called_off"):
             bus.on(event, self._on_the_reset)
@@ -423,9 +440,23 @@ class Lock:
                 events = self._listen(False) + [self._state()]
             self._tell(events)
 
+    def _on_wake_phrase(self, **_kw) -> None:
+        """The wake phrase: the page comes up, and she says at once what
+        opens her. On the listener's thread, as her greeting is when the
+        phrase wakes a device that is not locked: she is speaking before
+        the next frame of the microphone is read, so neither the phrase nor
+        what is said in the same breath is recorded, and nothing is
+        compared that was said before she asked."""
+        if self._locked and self._bring_the_page_up():
+            with self._mutex:
+                asks, voice = self._locked and self._asked, self._voice_opens_now
+                self._asks_at = None
+            if asks:
+                self._say("woken_ask" if voice else "woken_code")
+
     def _on_somebody(self, **_kw) -> None:
-        """The wake phrase, or a finger on the screen: the page comes up,
-        and she will say what opens her (`_look`)."""
+        """A finger on the screen: the page comes up, and she will say
+        what opens her (`_look`) unless whoever it is speaks first."""
         if self._locked and self._bring_the_page_up():
             with self._mutex:
                 if self._locked and self._asked:
