@@ -548,6 +548,10 @@ def gold(x0, y0, x1, y1):
             colour = image.pixelColor(x, y)
             found += colour.red() - colour.blue() > 60 and light(x, y) > 250
     return found
+def lit():
+    """Everything that is not black: [the leftmost, the topmost, the rightmost, the lowest], or nothing."""
+    points = [(x, y) for x in range(0, 1080, 4) for y in range(0, 1080, 4) if light(x, y) > 0]
+    return [min(x for x, y in points), min(y for x, y in points), max(x for x, y in points), max(y for x, y in points)] if points else []
 # The ring every ten degrees from the top, clockwise: the most light across where it is drawn.
 def across(a, radii):
     return max(light(540 + r * math.sin(math.radians(a)), 540 - r * math.cos(math.radians(a))) for r in radii)
@@ -557,6 +561,7 @@ ring = [across(a, range(456, 478)) for a in range(0, 360, 10)]
 print(json.dumps({"ring": ring, "inside_the_ring": max(across(a, range(436, 446)) for a in range(0, 360, 10)),
                   "the_mark": gold(436, 296, 644, 504), "beside_the_mark": count(280, 300, 424, 460, 600),
                   "where_the_mark_is": count(428, 288, 652, 512, 0),
+                  "the_mark_alone": gold(284, 284, 796, 796), "lit": lit(),
                   "name": count(240, 556, 840, 620, 600), "what_she_is_doing": count(300, 656, 780, 704, 300),
                   "above_the_name": count(280, 270, 800, 460, 600),
                   "under_the_name": count(300, 590, 780, 640, 300), "over_the_controls": count(300, 790, 780, 850, 300),
@@ -617,18 +622,28 @@ def test_the_ring_at_its_thickest_leaves_the_room_the_bubbles_are_held_to(tmp_pa
 @needs_the_environment
 def test_the_first_frame_of_her_start_is_her_mark_alone_and_the_rest_comes_in_round_it(tmp_path):
     """It is the picture the panel has while the app is not there (screen.py keeps it, the session paints
-    it), so nothing is in it that moves on the page: no name, no words, no ring (the user, 14 December)."""
+    it), so nothing is in it that moves on the page: no name, no words, no ring (the user, 14 December).
+
+    And there the mark is large and in the middle of the face (the user at the panel, 15 December: "still
+    image boot needs larger logo in the middle of the screen"): the picture at its own size, 512 of the
+    face's 1080, of which the mark's disc is 480. On the page it is over her name, 208 across."""
     first = measured(tmp_path, mode="boot", progress=0.3, status="Getting ready to listen", markAlone="true")
-    assert first["the_mark"] > 300 and first["glass"] == set()
-    assert first["anywhere"] == first["where_the_mark_is"], "nothing is lit but her mark"
-    assert max(first["ring"]) == 0 and first["name"] == 0 and first["what_she_is_doing"] == 0
+    assert first["glass"] == set() and max(first["ring"]) == 0
+    left, top, right, bottom = first["lit"]
+    assert 284 <= left and right <= 796 and 284 <= top and bottom <= 796, "nothing is lit but her mark: her name is wider than that"
+    assert 470 <= right - left <= 512 and 470 <= bottom - top <= 512, "nearly half the face across"
+    assert abs((left + right) / 2 - 540) <= 4 and abs((top + bottom) / 2 - 540) <= 4, "in the middle of the face"
+    # Whatever she is doing and however far she is, it is the same picture: no words are over the mark.
+    assert first == measured(tmp_path, mode="boot", progress=0.9, status="", markAlone="true")
     page = measured(tmp_path, mode="boot", progress=0.3, status="Getting ready to listen")
-    assert page["the_mark"] == first["the_mark"] and page["where_the_mark_is"] == first["where_the_mark_is"], \
-        "the same mark in the same place"
+    assert page["the_mark"] > 300 and first["the_mark_alone"] > 4 * page["the_mark"], "on the page it is at the size it has there"
+    assert page["lit"][1] < 100 and page["where_the_mark_is"] > 1500, "over her name, with the ring round the face"
     assert page["name"] > 80 and page["what_she_is_doing"] > 60 and page["ring"][0] > THE_RING_IS_DRAWN
     face = FACE.read_text()
     assert "property bool markAlone: false" in face, "a face that nobody tells otherwise is whole (the tools draw it so)"
     assert "property real come: markAlone ? 0 : 1" in face
+    assert "size: 512 - 304 * face.come" in face and "middle: 540 - 140 * face.come" in face, \
+        "from the picture's own size in the middle to 208 across, 400 down"
 
 
 @needs_the_environment

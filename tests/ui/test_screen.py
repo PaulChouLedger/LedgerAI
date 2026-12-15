@@ -249,16 +249,20 @@ def later():
     def apart(one, other, x, y):
         a, b = one.pixelColor(x, y), other.pixelColor(x, y)
         return abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue())
-    # Where her mark stands on the page of her start (Face.qml: 208 across, from 436 and 296), with a little room.
+    # Where her mark is while it is alone (Face.qml: 512 across, in the middle of the face) and where it
+    # stands on the page of her start (208 across, from 436 and 296), each with a little room; and the part
+    # of the first that is under the page's words, where the page has nothing.
+    ALONE, ON_THE_PAGE, UNDER_THE_WORDS = (278, 278, 802, 802), (430, 290, 650, 510), (278, 712, 802, 802)
     scale = first.width() / 1080
-    def in_the_mark(x, y):
-        return 430 * scale <= x <= 650 * scale and 290 * scale <= y <= 510 * scale
     points = [(x, y) for x in range(0, first.width(), 3) for y in range(0, first.height(), 3)]
-    def count(one, other, where):
-        return sum(apart(one, other, x, y) > 40 for x, y in points if in_the_mark(x, y) == where)
-    result["at first: lit in her mark"], result["at first: lit beside it"] = count(first, black, True), count(first, black, False)
-    result["a second later: lit beside her mark"] = count(now, black, False)
-    result["her mark is not the same a second later"] = count(first, now, True)
+    def count(one, other, box, inside=True):
+        return sum(apart(one, other, x, y) > 40 for x, y in points
+                   if inside == (box[0] * scale <= x <= box[2] * scale and box[1] * scale <= y <= box[3] * scale))
+    result["at first: lit in her mark"], result["at first: lit beside it"] = count(first, black, ALONE), count(first, black, ALONE, False)
+    result["at first: lit under where the page's words will be"] = count(first, black, UNDER_THE_WORDS)
+    result["a second later: lit there"] = count(now, black, UNDER_THE_WORDS)
+    result["a second later: lit where her mark stands on the page"] = count(now, black, ON_THE_PAGE)
+    result["a second later: lit beside that"] = count(now, black, ON_THE_PAGE, False)
     print(json.dumps(result))
     app.quit()
 
@@ -274,7 +278,11 @@ def test_the_first_thing_on_the_screen_is_her_start_and_not_the_face(tmp_path):
 
     And of her start, her mark alone (the user at the panel, 14 December, of the picture that is on the
     panel while the app is not there, which is this frame: "just show logo with no words, no ring"). Her
-    name, the words and the ring come in round it when that frame has been shown."""
+    name, the words and the ring come in when that frame has been shown.
+
+    Alone the mark is large and in the middle of the face (the user at the panel, 15 December, of the same
+    picture: "still image boot needs larger logo in the middle of the screen"), and it goes from there to
+    its place over her name."""
     ran = run(REPO / "aura", tmp_path / "face.png", script=FIRST)
     assert ran.returncode == 0, ran.stdout + ran.stderr
     first = json.loads(ran.stdout.splitlines()[-1])
@@ -290,10 +298,12 @@ def test_the_first_thing_on_the_screen_is_her_start_and_not_the_face(tmp_path):
     assert later["starting"] == 1 and made["drawnRound"] <= later["drawnRound"] <= 0.12 + 0.0001, \
         "from there it only goes on, short of its first mark (0.14), which nothing has been loaded for"
     assert (made["markAlone"], made["come"]) == (True, 0) and (later["markAlone"], later["come"]) == (False, 1)
-    assert first["at first: lit in her mark"] > 400 and first["at first: lit beside it"] == 0, \
+    assert first["at first: lit in her mark"] > 2000 and first["at first: lit beside it"] == 0, \
         "the first frame is her mark and nothing else: no name, no words, no ring"
-    assert first["a second later: lit beside her mark"] > 100, "her name, the words and the ring have come in"
-    assert first["her mark is not the same a second later"] < 20, "round the same mark in the same place"
+    assert first["at first: lit under where the page's words will be"] > 100, "large: it reaches further down than the page's words"
+    assert first["a second later: lit there"] == 0 and first["a second later: lit where her mark stands on the page"] > 400, \
+        "it has gone to its place on the page, at the size it has there"
+    assert first["a second later: lit beside that"] > 100, "and her name, the words and the ring have come in"
 
 
 KEEPS = r'''
@@ -320,14 +330,18 @@ shown = Screen(side=540, logs=True, setup=False, keeps=kept if keeps else None)
 face = shown.view.rootObject()
 result = {}
 
-def apart(one, other, in_the_mark=None):
-    """How many points differ: anywhere, or only where her mark stands on the page of her start (Face.qml:
-    208 across, from 436 and 296; with a little room), or only beside that."""
+# Where her mark is while it is alone (Face.qml: 512 across, in the middle of the face) and where it stands on
+# the page of her start (208 across, from 436 and 296), each with a little room; and the part of the first
+# that is under the page's words, where the page has nothing.
+ALONE, ON_THE_PAGE, UNDER_THE_WORDS = (278, 278, 802, 802), (430, 290, 650, 510), (278, 712, 802, 802)
+
+def apart(one, other, box=None, inside=True):
+    """How many points differ: anywhere, or only in `box`, or only outside it."""
     def at(x, y):
         a, b = one.pixelColor(x, y), other.pixelColor(x, y)
         return abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue())
     return sum(at(x, y) > 40 for x in range(0, 1080, 3) for y in range(0, 1080, 3)
-               if in_the_mark is None or in_the_mark == (430 <= x <= 650 and 290 <= y <= 510))
+               if box is None or inside == (box[0] <= x <= box[2] and box[1] <= y <= box[3]))
 
 def a_second_in():
     picture = QImage(str(kept))
@@ -339,9 +353,11 @@ def a_second_in():
         result["size"] = [picture.width(), picture.height()]
         black = QImage(1080, 1080, QImage.Format_RGB32); black.fill(0)
         result["not black"] = apart(picture, black)
-        result["not black beside her mark"] = apart(picture, black, in_the_mark=False)
-        result["her mark is not as the screen has it"] = apart(picture, on_the_screen, in_the_mark=True)
-        result["the screen has beside her mark"] = apart(on_the_screen, black, in_the_mark=False)
+        result["not black beside her mark"] = apart(picture, black, ALONE, False)
+        result["not black under where the page's words will be"] = apart(picture, black, UNDER_THE_WORDS)
+        result["the screen has there"] = apart(on_the_screen, black, UNDER_THE_WORDS)
+        result["the screen has where her mark stands on the page"] = apart(on_the_screen, black, ON_THE_PAGE)
+        result["the screen has beside that"] = apart(on_the_screen, black, ON_THE_PAGE, False)
     result["ran while she started"] = list(ran)
     bus.emit("boot.complete")
     QTimer.singleShot(300, started)
@@ -405,16 +421,21 @@ def test_the_first_picture_of_her_start_is_kept_as_the_screen_has_it(kept):
     assert "[screen] The first picture of her start is kept for the next start of the board" in kept["log"]
 
 
-def test_the_picture_that_is_kept_is_her_mark_alone_where_the_page_has_it(kept):
+def test_the_picture_that_is_kept_is_her_mark_alone_large_and_in_the_middle(kept):
     """The user at the panel, 14 December, 23:49, of the 23 seconds an update took: "change boot screen from
     the boot scplash with loading ring and getting ready to answer yo jus the logo with auravision letters,
     when its the same, it looks like its frozen", and then: "just show logo with no words, no ring". The
     picture had her mark, her name, "Starting" and the ring at its beginning: a page on which something
-    moves, standing still. It is the page's first frame, which is the mark and nothing else."""
-    assert kept["not black"] > 1500, "her mark is in it"
-    assert kept["not black beside her mark"] == 0, "and nothing else: no name, no words, no ring"
-    assert kept["her mark is not as the screen has it"] < 40, "a second on, the page has the same mark in the same place"
-    assert kept["the screen has beside her mark"] > 400, "with her name, the words and the ring come in round it"
+    moves, standing still. It is the page's first frame, which is the mark and nothing else.
+
+    And on 15 December, of the picture that was then her mark as the page has it, 208 across over where her
+    name comes: "still image boot needs larger logo in the middle of the screen"."""
+    assert kept["not black"] > 8000, "her mark is in it, large (as the page has it, it was under 3500)"
+    assert kept["not black beside her mark"] == 0, "in the middle, and nothing else: no name, no words, no ring"
+    assert kept["not black under where the page's words will be"] > 500 and kept["the screen has there"] == 0, \
+        "a second on, the mark has gone from there"
+    assert kept["the screen has where her mark stands on the page"] > 1500, "to its place on the page"
+    assert kept["the screen has beside that"] > 400, "with her name, the words and the ring come in round it"
 
 
 def test_the_picture_is_painted_behind_the_window_when_it_has_been_kept(kept):

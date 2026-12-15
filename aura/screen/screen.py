@@ -39,16 +39,18 @@ nothing of the app hears of it; where the face was left is kept in the
 settings (state.face_turned), and it starts there. While it is turned it is
 drawn at every refresh, whatever she is doing.
 
-The first frame of her start is AuraVision's mark alone, where it stands on
-the page of her start, and her name, the words and the ring come in round it
-once that frame has been shown (Face.qml, `markAlone`).
+The first frame of her start is AuraVision's mark alone, large and in the
+middle of the face; once that frame has been shown the mark goes to its
+place on the page of her start, and her name, the words and the ring come in
+(Face.qml, `markAlone`).
 
 Screen(keeps=FILE) keeps a picture of that first frame in that file, as it
 is on the panel. The session paints it on the screen at the next start of
 the board, before the app's window is there, and it is what is seen while
 the app is started again (boot/aura_session.sh): her mark is there already,
 where the screen was black for eight seconds on the Orin NX, and her start
-comes up over it without a jump. Nothing is in it that moves on the page:
+comes up with the mark where the picture has it. Nothing is in it that moves
+on the page:
 with her name, the words and the ring in it, it stood still for the 23
 seconds an update took, and looked frozen. It is taken once, when the first
 frame has been shown, and written on a thread of its own, which then paints
