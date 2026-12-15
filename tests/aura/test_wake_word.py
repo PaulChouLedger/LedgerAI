@@ -188,7 +188,9 @@ def test_a_wake_is_not_also_logged_as_a_near_miss(wake_word, capsys):
     capsys.readouterr()
     assert feed(detector, audio_with_scores(0.3, 0.6, 0.0, 0.0), piece=1280) == [1]
     assert lines_logged(capsys) == ["[wake_word] Heard the wake phrase (score 0.60, level 0.60)"]
-    # And what comes after a wake is judged on its own.
+    # And what comes after a wake, once the model has been run on past it, is judged on its own.
+    feed(detector, audio_with_scores(*[0.0] * (wake_word.WENT_ON_FRAMES - 2)), piece=1280)
+    assert lines_logged(capsys) == ["[wake_word] Its score went no higher in the 0.64 s after it was heard"]
     feed(detector, audio_with_scores(0.25, 0.0), piece=1280)
     assert lines_logged(capsys) == ["[wake_word] Close to the wake phrase, under the threshold (score 0.25, level 0.25)"]
 
@@ -216,15 +218,65 @@ def test_after_a_wake_the_model_starts_again_from_silence(wake_word):
     frames_so_far = len(session.frames)
     assert frames_so_far == 26                       # it stopped at the first waking frame
 
+    # For WENT_ON_FRAMES steps the model is run on, on what is left of that piece and what follows it,
+    # and nothing of that is the phrase again, whatever it scores.
+    assert detector.follows_a_wake
+    assert feed(detector, np.full(1280 * wake_word.WENT_ON_FRAMES - 1280 - 700, 0.9, np.float32)) == []
+    assert not detector.follows_a_wake and len(session.frames) == frames_so_far + wake_word.WENT_ON_FRAMES
+
     del session.memory_seen[:]
-    # The rest of that piece is gone: the next frame is the next audio, from its first sample.
+    # Then what is left over is gone: the next frame is the next audio, from its first sample.
     assert detector.heard(audio_with_scores(0.25)) is False
-    assert session.frames[-1][0] == 0.25 and len(session.frames) == frames_so_far + 1
-    # And the memory is what it was after the opening silence, not what the waking frame left.
+    assert session.frames[-1][0] == 0.25 and len(session.frames) == frames_so_far + wake_word.WENT_ON_FRAMES + 1
+    # And the memory is what it was after the opening silence, not what the waking frames left.
     assert session.memory_seen == [(25, [0.0, 0.0, 0.0])]
 
     # It can wake again.
     assert detector.heard(audio_with_scores(0.7)) is True
+
+
+def test_the_log_says_what_a_wakes_score_went_on_to(wake_word, capsys):
+    """The score in a wake's line is that of the first step at or over the threshold, which says nothing
+    of a higher threshold: the user's saying at 0.51 and a 3D printer at 0.50 looked alike in the log
+    (the Orin NX, 14 December). The model is run on past the wake, and the log has the highest score."""
+    assert wake_word.WENT_ON_FRAMES == 8
+    detector = wake_word.WakeWord(wake_word.TEST_MODEL)
+    session = detector._session
+    capsys.readouterr()
+    # His saying: over the threshold at 0.61, and on to 0.93 three steps later.
+    saying = audio_with_scores(0.3, 0.61, 0.8, 0.9, 0.93, 0.7, 0.4, 0.1, 0.0, 0.0, 0.0)
+    assert feed(detector, saying) == [next(n for n in range(100) if (n + 1) * LISTENER_FRAME >= 2 * 1280)], \
+        "reported at the step it always was"
+    assert lines_logged(capsys) == ["[wake_word] Heard the wake phrase (score 0.61, level 0.61)",
+                                    "[wake_word] Its score went on to 0.93, 0.24 s after it was heard"]
+    # The steps past the wake are the model going on: its memory is what the waking step left, and no
+    # sample between them is lost.
+    steps = [step for step, _ctx in session.memory_seen]
+    assert steps[25:25 + 2 + wake_word.WENT_ON_FRAMES] == list(range(25, 25 + 2 + wake_word.WENT_ON_FRAMES))
+    assert [float(frame[0]) for frame in session.frames[25:35]] == pytest.approx([0.3, 0.61, 0.8, 0.9, 0.93, 0.7, 0.4, 0.1, 0.0, 0.0])
+    assert steps[35:] in ([], [25]), "and then it starts again from silence"
+
+    # The printer: at the threshold for one step, and down again.
+    assert feed(detector, audio_with_scores(0.3, 0.6, 0.45, 0.3, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0), piece=1280) == [1]
+    assert lines_logged(capsys) == ["[wake_word] Heard the wake phrase (score 0.60, level 0.60)",
+                                    "[wake_word] Its score went no higher in the 0.64 s after it was heard"]
+
+
+def test_what_follows_a_wake_can_be_given_without_asking(wake_word, capsys):
+    """The listener does not ask for the phrase while it listens to a question: it gives the wake word
+    what the microphone hears all the same, until the steps past the wake are through."""
+    detector = wake_word.WakeWord(wake_word.TEST_MODEL)
+    capsys.readouterr()
+    detector.goes_on(audio_with_scores(0.9))                    # nothing to follow: nothing is done with it
+    assert len(detector._session.frames) == 25 and not detector.follows_a_wake
+    assert detector.heard(audio_with_scores(0.7)) is True and detector.follows_a_wake
+    rest = audio_with_scores(0.75, 0.95, *[0.2] * 6)
+    for start in range(0, len(rest), LISTENER_FRAME):
+        detector.goes_on(rest[start:start + LISTENER_FRAME])
+    assert not detector.follows_a_wake
+    assert lines_logged(capsys) == ["[wake_word] Heard the wake phrase (score 0.70, level 0.70)",
+                                    "[wake_word] Its score went on to 0.95, 0.16 s after it was heard"]
+    assert detector.heard(audio_with_scores(0.8)) is True, "and the phrase is heard again after it"
 
 
 def test_a_missing_model_file_is_an_error(wake_word, tmp_path):

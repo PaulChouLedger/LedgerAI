@@ -91,7 +91,7 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
         whisper_says=(), muted_while_whisper_runs=False, emitted=None, events=EVENTS[:2], user_over_aura=(),
         wake_word=None, conversation_until_frame=0, unreadable=(), whole=None, begun=None, whisper_thread=False,
         whisper_works_until_frame=0, report_at=None, cancel_at=None, she_says=(), said_on_the_bus=(),
-        faint=(), detector_lingers=0):
+        faint=(), detector_lingers=0, wake_goes_on=0, given_after_wakes=None):
     """Feed `frames` microphone frames to the listener's loop.
 
     speech       frame numbers that are loud
@@ -123,6 +123,8 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
     said_on_the_bus  what another part of the app says while the microphone is read: (frame, event, values)
     faint        frame numbers with a sound a twentieth as loud as speech, which the detector does not call speech
     detector_lingers  frames after a loud one that the speech detector still calls speech, faint or silent
+    wake_goes_on  the wake word wants this many frames after the phrase (to say what its score went on to);
+                 `given_after_wakes` is given the frame numbers it got after each wake
     Returns the list of recordings Whisper transcribed, each a list of frame numbers. A recording Whisper
     was begun on early is in it as far as Whisper was given it: up to WHISPER_BEGINS_AFTER_S into the
     silence that ended it. (With `whisper_thread`, what the listener dropped is in the list too.)
@@ -194,10 +196,24 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
         """The model has a memory: when it has heard the phrase it starts again from silence, so the
         same frame given to it a second time is not the phrase (aura/speech/wake_word.py)."""
 
+        follows_a_wake = False          # as the real one: for some steps after the phrase it is given what follows it
+        given_after = []
+
         def heard(self, mono):
+            assert not self.follows_a_wake, "asked for the phrase while it is given what follows a wake"
             number = frame_number(mono, module.MIC_GAIN)
             asked_of_the_wake_word.append(number)
-            return number in wake_at and asked_of_the_wake_word.count(number) == 1
+            woke = number in wake_at and asked_of_the_wake_word.count(number) == 1
+            if woke and wake_goes_on:
+                self.follows_a_wake = True
+                del self.given_after[:]
+            return woke
+
+        def goes_on(self, mono):
+            self.given_after.append(frame_number(mono, module.MIC_GAIN))
+            if len(self.given_after) >= wake_goes_on:
+                given_after_wakes.append(list(self.given_after))
+                self.follows_a_wake = False
 
     recordings = []
     answers = list(whisper_says)
@@ -309,6 +325,41 @@ def test_a_command_after_a_pause_holds_nothing_from_before_the_wake_phrase(liste
     [recording] = run(listener_module, monkeypatch, frames=300, wake_at={40}, speech=talk_before | command)
     assert min(recording) > 40
     assert command <= set(recording)
+
+
+# --- What follows the wake phrase goes to the wake word too ----------------------
+#
+# The log's score of a wake is the first at or over the threshold. So that it can say what the score
+# went on to, the wake word is given the microphone's frames for a moment after the phrase, whatever the
+# listener does with them meanwhile: waits, records, or hears her greet.
+
+@pytest.mark.parametrize("question_at", [41, 44, 120])
+def test_after_the_phrase_the_wake_word_is_given_every_frame_once_whatever_is_recorded(listener_module, monkeypatch, question_at):
+    """In one breath (the recording begins inside those frames), a moment later, and after a pause."""
+    after, with_it, without = [], [], []
+    question = frames_between(question_at, question_at + 60)
+    for wake_goes_on, whole in ((20, with_it), (0, without)):
+        run(listener_module, monkeypatch, frames=300, wake_at={40}, speech=frames_between(28, 40) | question,
+            wake_goes_on=wake_goes_on, given_after_wakes=after, whole=whole)
+    assert after == [list(range(41, 61))], "the twenty frames after the phrase, each once, none missing"
+    assert with_it == without and len(with_it) == 1, "and what is recorded is what it was"
+
+
+def test_locked_the_wake_word_is_given_what_follows_the_phrase_and_not_asked(listener_module, monkeypatch):
+    """Locked, the listener goes on waiting for the phrase after it has heard it: it does not ask for
+    it again in the frames that follow the wake (the stand-in fails if it is asked then)."""
+    after, emitted = [], []
+    run(listener_module, monkeypatch, frames=120, wake_at={40}, speech=frames_between(28, 40), wake_goes_on=20,
+        given_after_wakes=after, said_on_the_bus=[(0, "lock.locked", {"locked": True})], emitted=emitted,
+        events=("listener.wake",))
+    assert after == [list(range(41, 61))] and emitted == [("listener.wake", None)]
+
+
+def test_asleep_the_wake_word_still_gets_them_while_she_greets(listener_module, monkeypatch):
+    after = []
+    run(listener_module, monkeypatch, frames=200, wake_at={40}, speech=frames_between(28, 40), wake_goes_on=20,
+        given_after_wakes=after, she_says=[(43, 90, False)])
+    assert after == [list(range(41, 61))]
 
 
 # --- The wake phrase's own end ---------------------------------------------------

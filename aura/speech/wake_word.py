@@ -67,6 +67,17 @@ THREADS = 1
 # Ordinary speech rarely scores 0.2; a missed phrase usually scores more.
 LOG_FROM = 0.2
 LEVEL_FRAMES = 20                   # the level is the loudest sample (0 to 1) of the last 1.6 s
+# The score of a wake's line is that of the first step at or over THRESHOLD,
+# and says nothing of a higher threshold: his saying at 0.51 and a 3D printer
+# at 0.50 look alike in it (the Orin NX, 14 December). So the model is run on
+# for this many steps past a wake, on what the microphone hears next, before
+# it starts again from silence, and the log says the highest score it reached:
+# a wake whose score went on to 0.9 is one a threshold of 0.8 would have
+# heard too, this much later at the most. The simulation's voice reaches its
+# highest 2 to 5 steps after the first at 0.5 or more (80 sayings). It costs
+# the wake nothing: the phrase is reported at the step it was, and a step
+# takes the listener 5 ms of 80, as while it waits for the phrase.
+WENT_ON_FRAMES = 8                  # 0.64 s
 
 AUDIO_INPUT = "chunk"
 SCORE_OUTPUT = "score"
@@ -92,13 +103,24 @@ class WakeWord:
         self._waiting = np.zeros(0, np.float32)     # audio short of a full frame
         self._levels = collections.deque(maxlen=LEVEL_FRAMES)
         self._near_miss = None                      # (score, level) of the best frame since scores rose to LOG_FROM
+        self._after_wake = None                     # after a wake: [the highest score since, the step it came at, steps taken]
         phrase = self._session.get_modelmeta().custom_metadata_map["wake_word"]
         print(f'[wake_word] Listening for "{phrase}" ({Path(model_path).name}, threshold {THRESHOLD})')
 
+    @property
+    def follows_a_wake(self) -> bool:
+        """The phrase was heard and the model is still run on past it (WENT_ON_FRAMES)."""
+        return self._after_wake is not None
+
     def heard(self, audio: np.ndarray) -> bool:
         """Take the next stretch of microphone audio: mono float32 at 16 kHz,
-        any length. True when the phrase has just been heard. The model then
-        starts again from silence, so one utterance is not heard twice."""
+        any length. True when the phrase has just been heard. For
+        WENT_ON_FRAMES steps after that, what it is given is the same
+        utterance going on and is not the phrase again; the model then starts
+        again from silence, so one utterance is not heard twice."""
+        if self._after_wake is not None:
+            self.goes_on(audio)
+            return False
         self._waiting = np.concatenate([self._waiting, audio])
         while len(self._waiting) >= FRAME_SAMPLES:
             frame, self._waiting = self._waiting[:FRAME_SAMPLES], self._waiting[FRAME_SAMPLES:]
@@ -107,9 +129,8 @@ class WakeWord:
             level = max(self._levels)
             if score >= THRESHOLD:
                 print(f"[wake_word] Heard the wake phrase (score {score:.2f}, level {level:.2f})")
-                self._memory = self._memory_after_silence
-                self._waiting = np.zeros(0, np.float32)
-                self._levels.clear()
+                # What is left of `audio` is kept: it is where the model goes on from.
+                self._after_wake = [score, 0, 0]
                 self._near_miss = None
                 return True
             if score >= LOG_FROM:
@@ -119,6 +140,34 @@ class WakeWord:
                       "(score {:.2f}, level {:.2f})".format(*self._near_miss))
                 self._near_miss = None
         return False
+
+    def goes_on(self, audio: np.ndarray) -> None:
+        """After a wake: the audio that follows it, from whoever has it,
+        asking nothing. The model is run on it as if the phrase had not been
+        reported, and when WENT_ON_FRAMES steps are through the log says the
+        highest score there was, and the model starts again from silence.
+        Does nothing when no wake is being followed."""
+        if self._after_wake is None:
+            return
+        self._waiting = np.concatenate([self._waiting, audio])
+        while self._after_wake is not None and len(self._waiting) >= FRAME_SAMPLES:
+            frame, self._waiting = self._waiting[:FRAME_SAMPLES], self._waiting[FRAME_SAMPLES:]
+            score = self._score(frame)
+            after = self._after_wake
+            after[2] += 1
+            if score > after[0]:
+                after[0], after[1] = score, after[2]
+            if after[2] >= WENT_ON_FRAMES:
+                highest, at, steps = after
+                seconds = FRAME_SAMPLES / 16000
+                if at:
+                    print(f"[wake_word] Its score went on to {highest:.2f}, {at * seconds:.2f} s after it was heard")
+                else:
+                    print(f"[wake_word] Its score went no higher in the {steps * seconds:.2f} s after it was heard")
+                self._memory = self._memory_after_silence
+                self._waiting = np.zeros(0, np.float32)
+                self._levels.clear()
+                self._after_wake = None
 
     def _score(self, frame: np.ndarray) -> float:
         inputs = {**self._memory, AUDIO_INPUT: frame.reshape(1, FRAME_SAMPLES)}

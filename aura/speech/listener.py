@@ -456,6 +456,7 @@ class Listener:
         # to Whisper or answered: it goes to the lock, as sound. And while
         # the lock listens, what is said needs no wake phrase and goes there.
         self._locked = False
+        self._wake_word = None             # the wake word's model, while the microphone is read
         self._for_the_lock = False
         self._lock_wants_words = False
         bus.on("lock.state", self._on_lock)
@@ -555,6 +556,7 @@ class Listener:
             except Exception as e:
                 print(f"[listener] The wake word model did not load — cannot listen: {e}")
                 return
+        self._wake_word = wake_word
 
         stream = self._open_microphone()
         if stream is None:
@@ -638,6 +640,9 @@ class Listener:
             unreadable = False
             if lost_audio:
                 print(LOST_AUDIO)
+            # Just after the wake phrase the wake word is given what follows
+            # it, whatever else becomes of the frame (wake_word.WENT_ON_FRAMES).
+            after_a_wake = self._the_wake_goes_on(data)
 
             if self._muted:
                 # Muted: what the microphone hears is read and thrown away.
@@ -731,7 +736,7 @@ class Listener:
                     vad.reset_states()
                     bus.emit("listener.state", state="listening")
                     print("[listener] Conversation mode — wake word bypassed")
-                elif wake_word.heard(mono):
+                elif not after_a_wake and wake_word.heard(mono):
                     if self._locked:
                         # Locked, the phrase is a sign of somebody and no
                         # more: the lock's page comes up and she asks for
@@ -769,7 +774,7 @@ class Listener:
                     while len(recent) > WAKE_LEAD_FRAMES:
                         recent.popleft()
                     continue
-            elif follow_up and wake_word.heard(mono):
+            elif follow_up and not after_a_wake and wake_word.heard(mono):
                 # The wake phrase, said where none was needed: from here on
                 # it is as after the phrase anywhere.
                 follow_up = False
@@ -892,6 +897,17 @@ class Listener:
             bus.emit("listener.state", state="listening" if still_asked else "waiting")
             listening = still_asked or not wake_enabled
 
+    def _the_wake_goes_on(self, data: np.ndarray) -> bool:
+        """For a moment after the wake phrase the wake word is given every
+        frame, so the log can say what the phrase's score went on to: it is
+        given `data` here, and True says so. Nothing is heard by it then, and
+        it is not to be asked about the same frame."""
+        wake_word = self._wake_word
+        if wake_word is None or not getattr(wake_word, "follows_a_wake", False):
+            return False
+        wake_word.goes_on(_voice(data))
+        return True
+
     @staticmethod
     def _the_phrase_dies_away(frames: list) -> tuple[float, float]:
         """The wake phrase was reported with `frames` the last heard, its own
@@ -976,7 +992,9 @@ class Listener:
                 print(LOST_AUDIO)
             frames.append(data)
 
-            if wake_word is not None and wake_word.heard(_voice(data)):
+            if self._the_wake_goes_on(data):
+                pass                    # the phrase was just heard: this is what follows it
+            elif wake_word is not None and wake_word.heard(_voice(data)):
                 print("[listener] The wake phrase, in a recording that needed none: the recording is dropped, "
                       "and what follows the phrase is recorded")
                 if begun:
