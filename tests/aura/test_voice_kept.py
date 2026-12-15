@@ -153,6 +153,16 @@ def test_whose_try_a_file_is_stands_in_its_name(tool):
         assert tool.named(other) is None, other
 
 
+def test_a_folder_kept_at_two_gains_of_the_microphones_is_gone_through_one_at_a_time(tool):
+    tries = [{"mic_gain": 2.0, "n": 1}, {"mic_gain": 1.0, "n": 2}, {"mic_gain": None, "n": 3}, {"mic_gain": 2.0, "n": 4}]
+    assert [a_try["n"] for a_try in tool.at_the_microphones(tries, 2.0)] == [1, 4]
+    assert [a_try["n"] for a_try in tool.at_the_microphones(tries, 1.0)] == [2], "a try whose name does not say is not taken"
+    assert tool.at_the_microphones(tries, None) == tries
+    source = (REPO / "tools" / "voice" / "score_kept.py").read_text()
+    assert "tries = at_the_microphones(tries, options.mic)" in source
+    assert "kept at more than one gain of the microphone's" in source, "and it says so when they are gone through together"
+
+
 def test_the_kept_names_are_the_measuring_tools(tool):
     """The file names are made in measure_on_board.py; what they are made of has to be what is read here."""
     source = (REPO / "tools" / "voice" / "measure_on_board.py").read_text()

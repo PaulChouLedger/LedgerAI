@@ -23,7 +23,9 @@ install: neither is chosen yet); without them the lock's model alone is gone thr
   curl -LO https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx
 
 Which try is whose it reads from the file's name: `..._07_hl1_mic2.wav` is try 7, her owner (h), a long
-sentence (l), near (1), the microphone's own gain at 2, as --keep names them. A sound file named
+sentence (l), near (1), the microphone's own gain at 2, as --keep names them. A folder that has tries
+kept at two gains of the microphone's is gone through one gain at a time (--mic 2, then --mic 1): a voice
+learned at the one and heard at the other is a third thing, and nothing a board does. A sound file named
 `v70_Daniel.wav` or `mac_100_Karen.wav` is a made voice at one of the Mac's volumes; each such voice is
 taken for her owner in turn.
 
@@ -97,6 +99,14 @@ def levels(sound: np.ndarray, gain: float) -> dict:
     return {"mic_peak": round(float(size.max()) / 32768.0, 3),
             "mic_rail_pct": round(100.0 * float(np.mean(size >= 32767)), 2),
             "app_cut_pct": round(100.0 * float(np.mean(size * gain > 32768.0)), 2)}
+
+
+def at_the_microphones(tries: list, mic_gain: float | None) -> list:
+    """The tries kept with the microphone's own gain at `mic_gain`; all of them when none is asked for.
+    A try whose name does not say is not among them."""
+    if mic_gain is None:
+        return tries
+    return [a_try for a_try in tries if a_try["mic_gain"] is not None and abs(a_try["mic_gain"] - mic_gain) < 1e-3]
 
 
 def held_against(numbers: list, tries: list, his: str, learn_where=None, learned_from=None) -> tuple[dict, dict, int]:
@@ -235,6 +245,7 @@ def main() -> int:
     parser.add_argument("--learn-where", metavar="A,B", help="learn it only from tries at these ranges (or volumes); "
                         "kept sound: near (1) when this is not given")
     parser.add_argument("--his", metavar="VOICE", help="the voice to take for her owner's (h, or a made voice's name)")
+    parser.add_argument("--mic", metavar="N", type=float, help="only the tries kept with the microphone's own gain at this")
     parser.add_argument("--channel", type=int, default=0, help="the microphone's channel (0 is the app's)")
     parser.add_argument("--out", metavar="FILE", type=Path, help="a line a try for each gain and model, numbers only")
     options = parser.parse_args()
@@ -245,9 +256,16 @@ def main() -> int:
             tags = named(path)
             if tags is not None:
                 tries.append({**tags, "file": path.name, "sound": given(path, options.channel)})
+    kept_at = sorted({a_try["mic_gain"] for a_try in tries if a_try["mic_gain"] is not None})
+    tries = at_the_microphones(tries, options.mic)
     if not tries:
-        print("No kept try in " + ", ".join(str(folder) for folder in options.folders), file=sys.stderr)
+        print("No kept try in " + ", ".join(str(folder) for folder in options.folders)
+              + (f" with the microphone's gain at {options.mic:g}" if options.mic is not None else ""), file=sys.stderr)
         return 1
+    if options.mic is None and len(kept_at) > 1:
+        print("These tries were kept at more than one gain of the microphone's ("
+              + ", ".join(f"{gain:g}" for gain in kept_at) + "), and are gone through together: say --mic N for one.",
+              flush=True)
     learn_where = (set(options.learn_where.split(",")) if options.learn_where
                    else {"1"} if all(a_try["kept"] for a_try in tries) else None)
 
