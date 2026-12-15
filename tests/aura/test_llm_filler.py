@@ -144,6 +144,17 @@ def small(monkeypatch, tmp_path):
     ("What number do I call to make a claim on the house?", "Let me check the number for making a claim on the house."),
     ("How many people does the lentil soup serve?", "Let me check how many people the lentil soup serves."),
     ("What does she need to bring?", "Let me check what she needs to bring."),
+    # What she says she will do is to look, or what was asked for in the user's own word for it. The first is
+    # what the Orin NX wrote and did not say on 15 December, when only a phrase of looking was let through.
+    ("summarize my expenses.", "Let me summarize your expenses."),
+    ("Summarize all my expenses for the company.", "Let me summarize your expenses for the company."),
+    ("Name everyone on the team.", "Let me name everyone on the team."),
+    ("Give me a summary of the insurance policy.", "Let me summarize the insurance policy."),
+    # A form of the question's word that no ending makes.
+    ("How much did I spend in September?", "Let me check how much you spent in September."),
+    ("What did I buy in August?", "Let me check what you bought in August."),
+    ("Which kennels does Biscuit go to?", "Let me check which kennels Biscuit goes to."),
+    ("How much electricity did we use in the whole of 2025?", "Let me check how much electricity you used in 2025."),
 ])
 def test_a_phrase_of_the_questions_own_words_may_be_said(small, question, phrase):
     assert small.module.fit(question, phrase) == ""
@@ -159,7 +170,9 @@ def test_a_phrase_of_the_questions_own_words_may_be_said(small, question, phrase
     ("Who is the plumber?", "The plumber is Dev Okafor.", "not the shape"),
     ("Who is the plumber?", "Let me check the plumber. He is Dev Okafor.", "not the shape"),
     ("Who is the plumber?", "Let me check the plumber", "not the shape"),
-    ("Summarize my expenses.", "Let me summarize your expenses.", "not the shape"),
+    ("Thanks.", "Let me know if you need anything else.", "words of its own: know need anything else"),
+    ("How much did I spend?", "Let me add up what you spent.", "words of its own: add"),
+    ("Who is the plumber?", "Let me tell you who the plumber is.", "words of its own: tell"),
     ("Who is the plumber?", "Sure, let me check the plumber.", "not the shape"),
     ("Who is the plumber?", "Let me check who the plumber is, I am happy to.", "an assistant's word"),
     ("When does our lease end?", "Let me check when our lease ends.", "speaks as the user"),

@@ -90,9 +90,14 @@ EXAMPLES = [
 ]
 
 # ── The test a phrase must pass before it is said ──────────────────────────
-OPENINGS = r"Let me (check|look at|look for|look into|look up|find|go through|see|pull up|read through)"
-# Words a phrase may have that the question does not: the opening's, and the
-# small words of any sentence.
+# How a phrase begins. What may follow is held by its words, and not by a
+# list of beginnings: the verb is one of looking (SMALL) or the question's
+# own. Until 15 December only the ten beginnings of looking were let through,
+# and on the Orin NX "summarize my expenses." was written "Let me summarize
+# your expenses." and not said.
+BEGINS = "Let me"
+# Words a phrase may have that the question does not: those of looking, and
+# the small words of any sentence.
 SMALL = set("""let me check look at for into up find go through see pull read what who when where which how much many
     the a an your you that this these those of in on to about and or is are was were it its their there here
     out whether if said says say has have had do does did with from by as be been one ones all any some
@@ -102,6 +107,15 @@ MINE_TO_YOURS = {"my": "your", "our": "your", "mine": "yours", "ours": "yours", 
 ASSISTANT = r"\b(help|assist|happy|glad|sure|certainly|of course|please|sorry|great|question)\b"
 MOST_WORDS = 12
 ENDINGS = ("ies", "es", "s", "ed", "ing", "al", "e")    # a word of the question's in another form is the question's
+# The forms no ending makes: asked "How much did I spend in September?" the small model writes "how much you
+# spent". English's, and nothing of anybody's documents.
+SAME_WORD = {form: word for word, forms in {
+    "go": "goes went gone", "use": "uses used using", "owe": "owes owed owing", "pay": "paid", "buy": "bought",
+    "spend": "spent", "sell": "sold", "send": "sent", "make": "made", "take": "took taken", "give": "gave given",
+    "get": "got", "tell": "told", "keep": "kept", "leave": "left", "lose": "lost", "write": "wrote written",
+    "know": "knew known", "come": "came", "find": "found", "hold": "held", "bring": "brought", "meet": "met",
+    "cost": "costs", "summarize": "summary summaries summarise summarized summarised",
+}.items() for form in forms.split()}
 
 _AURA_DIR = Path(__file__).resolve().parents[1]
 
@@ -121,8 +135,10 @@ def _words(text: str) -> list:
 
 def _stem(word: str) -> str:
     """A word without its endings, so that the question's "expire", "renew"
-    and "agree" are the phrase's "expires", "renewal" and "agreed"."""
+    and "agree" are the phrase's "expires", "renewal" and "agreed", and its
+    "spend" the phrase's "spent" (SAME_WORD)."""
     word = re.sub(r"'s$", "", word)
+    word = SAME_WORD.get(word, word)
     while True:
         for ending in ENDINGS:
             if word.endswith(ending) and len(word) - len(ending) >= 3:
@@ -134,12 +150,13 @@ def _stem(word: str) -> str:
 
 def fit(question: str, phrase: str) -> str:
     """"" when `phrase` may be said for `question`, and else why not. It
-    names what was asked about and nothing else: one sentence that begins as
-    a look begins, MOST_WORDS words at the most, nothing an assistant says,
-    and no word that is neither the question's own nor a small one. So no
-    fact can be in it that the user did not say."""
+    names what was asked about and nothing else: one sentence that begins
+    "Let me", MOST_WORDS words at the most, nothing an assistant says, and
+    no word that is neither the question's own nor a small one. So no fact
+    can be in it that the user did not say, and what she says she will do
+    is to look, or what the user asked for in the user's word for it."""
     phrase = phrase.strip()
-    if not re.fullmatch(OPENINGS + r" [^.?!\n]+\.", phrase):
+    if not re.fullmatch(re.escape(BEGINS) + r" [^.?!\n]+\.", phrase):
         return "not the shape"
     said = _words(phrase)
     if len(said) > MOST_WORDS:
