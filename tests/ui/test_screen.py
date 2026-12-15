@@ -184,9 +184,8 @@ def result(tmp_path_factory):
 def test_what_the_app_does_is_on_the_face_step_by_step(result):
     assert result["seen"] == [
         ["rest", "", "", False],
-        ["listening", "", "", False],
-        ["listening", QUESTION, "", False],
-        ["thinking", QUESTION, "", False],
+        ["listening", "", "", False],                                                   # what was heard is not shown yet:
+        ["thinking", "", "", False], ["thinking", QUESTION, "", False],                 # it is when it is given to her to answer
         ["speaking", QUESTION, "", False], ["speaking", QUESTION, ANSWER, False],       # one step: the mode, then the words
     ]
     assert result["level"] == 0.5

@@ -234,8 +234,8 @@ def test_once_started_the_face_is_at_rest(told):
 def test_a_question_and_its_answer_from_the_wake_phrase_to_rest(told):
     assert told.wake_phrase().shows == ("listening", "", "")
     assert told.listener("listening").listener("transcribing").shows == ("listening", "", ""), "the dots, until the words"
-    assert told.on("transcript.heard", text=QUESTION).shows == ("listening", QUESTION, "")
-    assert told.on("llm.started", text=QUESTION).shows == ("thinking", QUESTION, "")
+    assert told.on("transcript.heard", text=QUESTION).shows == ("listening", "", ""), "written down: not shown yet"
+    assert told.on("llm.started", text=QUESTION).shows == ("thinking", QUESTION, ""), "given to her to answer: shown"
     assert told.listener("waiting").shows == ("thinking", QUESTION, "")
     # The first sentence is asked for: Piper is making it, and nothing is heard yet.
     assert told.on("tts.started").shows == ("thinking", QUESTION, "")
@@ -248,9 +248,9 @@ def test_a_question_and_its_answer_from_the_wake_phrase_to_rest(told):
 
 
 def test_the_listener_going_back_to_waiting_before_the_llm_starts_does_not_take_the_question_away(told):
-    """The two come from different threads, in either order."""
+    """The two come from different threads, in either order. Until it is given to her there is nothing to show."""
     told.wake_phrase().on("transcript.heard", text=QUESTION).listener("waiting")
-    assert told.shows == ("after", QUESTION, "")
+    assert told.shows == ("rest", "", "")
     assert told.on("llm.started", text=QUESTION).shows == ("thinking", QUESTION, "")
     assert told.wait(60).shows == ("thinking", QUESTION, ""), "however long the answer takes"
 
@@ -288,11 +288,11 @@ def test_a_noise_after_the_wake_phrase_leaves_the_face_listening_for_the_questio
     assert told.listener("waiting").shows == ("rest", "", "")
 
 
-def test_a_command_nothing_is_said_to_stays_on_the_face_for_a_moment(told):
-    told.wake_phrase().on("transcript.heard", text="Stop.").listener("waiting")
-    assert told.shows == ("after", "Stop.", "")
-    assert told.wait(face_module.STAYS_UNANSWERED_S - 0.1).shows == ("after", "Stop.", "")
-    assert told.wait(0.2).shows == ("rest", "", "")
+def test_a_command_is_not_shown(told):
+    """It was not given to her to answer: it is no conversation. Until 14 December it stayed three seconds."""
+    told.wake_phrase().on("transcript.heard", text="Stop.")
+    assert told.shows == ("listening", "", ""), "the dots, as for anything that is being written down"
+    assert told.listener("waiting").shows == ("rest", "", "")
 
 
 def test_a_reply_nothing_comes_of_leaves_the_question_for_a_moment_and_no_dots(told):
@@ -324,7 +324,7 @@ def test_the_wake_phrase_while_an_answer_is_worked_out_begins_anew(told):
     told.question()
     assert told.wake_phrase().shows == ("listening", "", "")
     told.on("transcript.heard", text="Stop.").on("llm.finished").listener("waiting")
-    assert told.shows == ("after", "Stop.", "")
+    assert told.shows == ("rest", "", ""), "the question that was stopped has gone, and the command is not shown"
 
 
 def test_a_recorded_line_moves_the_ring_and_shows_no_words(told):
@@ -334,21 +334,90 @@ def test_a_recorded_line_moves_the_ring_and_shows_no_words(told):
     assert told.on("tts.finished").shows == ("rest", "", "")
 
 
-def test_what_she_says_unasked_is_shown_and_stays_like_an_answer(told):
-    assert told.says("Shutdown cancelled.").shows == ("speaking", "", "Shutdown cancelled.")
-    assert told.on("tts.finished").shows == ("after", "", "Shutdown cancelled.")
-    assert told.wait(face_module.STAYS_AFTER_AN_ANSWER_S + 0.1).shows == ("rest", "", "")
+# ----------------------------------------------------------------- only a conversation is in the bubbles
+# The user at the panel, 14 December: "only conversations should appear in thread view with chat bubbles. For
+# exmaple shutdown cancelled should not appear, or from now your voice unlocks me", and then: "only direct
+# repsonses to questions asked shoulnd appear in thread as fontonuaiton of conversation being had. any speech
+# that spart of UX, should not".
+
+# What she says by herself and no model wrote, each as the app has it (the list of the lead's task).
+NOT_AN_ANSWER = ["Shutdown cancelled.", "Restart cancelled.", "From now on your voice unlocks me.",
+                 "Going to sleep. Say my name when you need me.", "I'm here. Go ahead.", "Hello. I'm here.",
+                 "Hey, Elena. What shall we look at?", "Got it, I'll keep quiet.",
+                 "I started without my documents' search, so I cannot answer from your documents."]
 
 
-def test_her_reply_to_a_command_stands_under_the_command(told):
-    told.wake_phrase().on("transcript.heard", text="Stop.").listener("waiting")
-    assert told.says("Got it, I'll keep quiet.").shows == ("speaking", "Stop.", "Got it, I'll keep quiet.")
+@pytest.mark.parametrize("line", NOT_AN_ANSWER)
+def test_what_she_says_unasked_is_said_and_not_shown(told, line):
+    assert told.says(line).shows == ("speaking", "", ""), "the face of her speaking, and no bubble"
+    assert told.on("tts.amplitude", level=0.6).face.shows()["level"] == 0.6, "the ring moves with her voice"
+    assert told.on("tts.finished").shows == ("rest", "", ""), "and nothing stays of it"
 
 
-def test_what_she_says_after_an_answer_has_ended_does_not_stand_under_that_answers_question(told):
+def test_her_reply_to_a_command_is_not_shown_and_neither_is_the_command(told):
+    told.wake_phrase().on("transcript.heard", text="Quiet.").listener("waiting")
+    assert told.says("Got it, I'll keep quiet.").shows == ("speaking", "", "")
+    assert told.on("tts.finished").shows == ("rest", "", "")
+
+
+def test_what_she_says_after_an_answer_has_ended_takes_that_conversation_off_the_face(told):
     told.question().says("The plumber is Dev Okafor.").on("llm.finished").on("tts.finished").wait(2)
+    assert told.shows == ("after", QUESTION, "The plumber is Dev Okafor.")
     assert told.on("tts.started").shows == ("speaking", "", "")
-    assert told.on("tts.sentence", text="Good night.").shows == ("speaking", "", "Good night.")
+    assert told.on("tts.sentence", text="Good night.").shows == ("speaking", "", "")
+    assert told.on("tts.finished").shows == ("rest", "", "")
+
+
+def test_every_sentence_of_her_answer_is_shown_though_the_reply_was_all_written_before_it_sounded(told):
+    """The model has written a short reply before its first sound: its sentences are still her answer."""
+    told.question().on("tts.started").on("llm.finished")
+    assert told.shows == ("thinking", QUESTION, "")
+    assert told.on("tts.sentence", text="The plumber is Dev Okafor.").shows == ("speaking", QUESTION, "The plumber is Dev Okafor.")
+    assert told.on("tts.sentence", text="His number is 555 0177.").shows == ("speaking", QUESTION, "His number is 555 0177.")
+    assert told.on("tts.finished").shows == ("after", QUESTION, "His number is 555 0177.")
+
+
+def test_an_answer_said_in_two_runs_of_speech_is_shown_in_both(told):
+    """The speaker ran out of sentences while the model was still writing: more of the answer is to come."""
+    told.question().says("The plumber is Dev Okafor.").on("tts.finished")
+    assert told.shows == ("thinking", QUESTION, "The plumber is Dev Okafor.")
+    assert told.says("His number is 555 0177.").shows == ("speaking", QUESTION, "His number is 555 0177.")
+    assert told.on("llm.finished").on("tts.finished").shows == ("after", QUESTION, "His number is 555 0177.")
+
+
+def test_what_she_says_first_once_a_question_is_given_to_her_is_the_beginning_of_her_answer(told):
+    """A phrase that fills the wait, if one is built (the user, 14 December: "filler phrases are part of the
+    conversation as reponses to user so should be part of thread"): said after the question is given to
+    her, it is shown as any sentence of the answer is."""
+    told.question().says("Let me check the deductible on your home insurance.")
+    assert told.shows == ("speaking", QUESTION, "Let me check the deductible on your home insurance.")
+    assert told.says("It is 500 dollars.", first=False).shows == ("speaking", QUESTION, "It is 500 dollars.")
+
+
+def test_after_a_reply_that_nothing_came_of_what_she_says_is_not_an_answer(told):
+    told.question().on("llm.finished")
+    assert told.says("Going to sleep. Say my name when you need me.").shows == ("speaking", "", "")
+
+
+def test_after_an_answer_that_was_stopped_what_she_says_is_not_an_answer(told):
+    """Stopped mid-sentence (a tap that calls a shutdown off, "stop"): the speech ends, and the reply."""
+    told.question().says("The plumber is Dev Okafor.").on("tts.finished").on("llm.finished")
+    assert told.says("Shutdown cancelled.").shows == ("speaking", "", "")
+
+
+def test_a_question_asked_after_her_greeting_and_its_answer_are_shown(told):
+    """What he says back to her greeting is given to her to answer: that is a conversation."""
+    told.says("I'm here. Go ahead.").on("tts.finished").on("listener.follow_up", open=True)
+    assert told.shows == ("rest", "", "")
+    told.listener("listening").listener("transcribing").on("transcript.heard", text=QUESTION)
+    told.on("llm.started", text=QUESTION).listener("waiting")
+    assert told.says("The plumber is Dev Okafor.").shows == ("speaking", QUESTION, "The plumber is Dev Okafor.")
+
+
+def test_the_words_shown_are_the_ones_she_was_given_to_answer(told):
+    """The app says them with "llm.started"; what was written down before is not what is shown."""
+    told.wake_phrase().on("transcript.heard", text="who is the plumber")
+    assert told.on("llm.started", text=QUESTION).shows == ("thinking", QUESTION, "")
 
 
 def test_muting_clears_the_face_at_once_and_it_stays_at_rest(told):
@@ -393,17 +462,18 @@ def test_asleep_nothing_that_is_heard_or_said_is_shown(told):
     assert told.on("mute.toggled", muted=True).shows == ("asleep", "", "")
 
 
-def test_woken_the_face_is_at_rest_and_her_greeting_is_shown(told):
+def test_woken_the_face_is_at_rest_and_her_greeting_is_said_and_not_shown(told):
     """By a word or by a tap: the conversation says "sleep.wake" for both, and then greets."""
     asleep(told).on("tts.finished").wake_phrase().on("transcript.heard", text="Hello?")
     assert told.on("sleep.wake").face.shows() == AT_REST
-    assert told.listener("waiting").says("Good morning. I'm here.").shows == ("speaking", "", "Good morning. I'm here.")
+    assert told.listener("waiting").says("Good morning. I'm here.").shows == ("speaking", "", "")
 
 
 def test_woken_while_an_answer_was_being_worked_out_she_is_not_taken_to_be_working_on_one(told):
     """What happened while the face was dark is known when it is not."""
     asleep(told).on("llm.started").on("llm.finished").on("tts.finished").on("sleep.wake")
-    assert told.says("Good morning. I'm here.").on("tts.finished").shows == ("after", "", "Good morning. I'm here.")
+    assert told.says("Good morning. I'm here.").shows == ("speaking", "", ""), "her greeting: no answer, and no dots"
+    assert told.on("tts.finished").shows == ("rest", "", "")
 
 
 def test_being_woken_changes_nothing_on_a_face_that_is_not_asleep(told):
@@ -438,7 +508,7 @@ def test_called_off_the_face_is_at_rest_with_the_whole_ring_and_she_says_so(told
     counted(told, 10, 9, 8).on("tts.started")
     assert told.on("shutdown.called_off").face.shows() == AT_REST
     told.on("tts.finished")         # what she was saying is cut off
-    assert told.says("Shutdown cancelled.").shows == ("speaking", "", "Shutdown cancelled.")
+    assert told.says("Shutdown cancelled.").shows == ("speaking", "", ""), "said, and not shown"
 
 
 def test_when_the_seconds_are_over_the_face_is_dark_and_nothing_brings_it_back(told):
@@ -2549,12 +2619,13 @@ def test_opened_the_lock_is_shown_opening_and_then_the_face_is_there(told):
     assert told.opens("settings").page == "settings"
 
 
-def test_what_she_says_when_she_is_opened_is_on_the_face_when_the_face_is_there(told):
-    """The welcome, at the start; her greeting, after sleep. It begins while the lock is seen to open."""
+def test_what_she_says_when_she_is_opened_is_said_and_not_shown_when_the_face_is_there(told):
+    """The welcome, at the start; her greeting, after sleep. It begins while the lock is seen to open, and
+    the face that comes is the one of her speaking."""
     opens_her(locks(told)).says("Welcome back.")
     assert told.shows == ("unlocking", "", "")
-    assert told.wait(UNLOCKING_S).shows == ("speaking", "", "Welcome back.")
-    assert told.on("tts.finished").shows == ("after", "", "Welcome back.")
+    assert told.wait(UNLOCKING_S).shows == ("speaking", "", "")
+    assert told.on("tts.finished").shows == ("rest", "", ""), "and nothing of it stays"
 
 
 def test_what_she_had_said_before_the_face_was_there_is_not_shown_after_it(told):

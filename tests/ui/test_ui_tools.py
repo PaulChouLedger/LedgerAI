@@ -194,13 +194,16 @@ LOCKED = {"mode": "locked", "asked": "true", "proof": "voice"}
 STATES = {
     "at rest": ({}, CONTROLS),
     "listening, before any words": ({"mode": "listening"}, CONTROLS | {"heard"}),
-    "listening, the words written down": ({"mode": "listening", "heard": QUESTION}, CONTROLS | {"heard"}),
+    # (The face says the words once they are given to her to answer, when she is thinking; Face.qml draws them here too.)
+    "listening, told the words": ({"mode": "listening", "heard": QUESTION}, CONTROLS | {"heard"}),
     "thinking": ({"mode": "thinking", "heard": QUESTION}, CONTROLS | {"heard", "answer"}),
     "speaking": ({"mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, CONTROLS | {"heard", "answer"}),
     "after": ({"mode": "after", "heard": QUESTION, "answer": ANSWER}, CONTROLS | {"heard", "answer"}),
-    "after a command nothing is said to": ({"mode": "after", "heard": "Stop."}, CONTROLS | {"heard"}),
-    "speaking a recorded line": ({"mode": "speaking", "level": 0.8}, CONTROLS),
-    "speaking unasked": ({"mode": "speaking", "answer": "Shutdown cancelled."}, CONTROLS | {"answer"}),
+    # What she says that is not an answer is said and not shown (the user, 14 December): the face of her speaking.
+    "speaking what is not an answer": ({"mode": "speaking", "level": 0.8}, CONTROLS),
+    # Neither of these is said by the face since: a command is not shown, and nor is what she says unasked.
+    "after, told words with no answer": ({"mode": "after", "heard": "Stop."}, CONTROLS | {"heard"}),
+    "speaking, told words with no question": ({"mode": "speaking", "answer": "Shutdown cancelled."}, CONTROLS | {"answer"}),
     "muted": ({"muted": "true"}, CONTROLS),
     "starting": ({"mode": "boot", "progress": 0.3, "status": "Getting ready to listen"}, set()),
     # While she starts nothing is heard: no conversation and no controls, whatever else the face is told.
@@ -470,7 +473,7 @@ def test_everything_the_face_shows_is_on_the_dial_that_turns():
 @needs_the_environment
 def test_the_states_of_the_face_look_different(tmp_path):
     """The ring is what tells listening from thinking from speaking when the words are the same."""
-    names = ("listening, the words written down", "thinking", "speaking", "after", "at rest", "muted", "starting", "shutting down",
+    names = ("listening, told the words", "thinking", "speaking", "after", "at rest", "muted", "starting", "shutting down",
              "the settings", "the settings while she speaks", "the Wi-Fi page", "the Wi-Fi page before a network is known",
              "a password being typed")
     pictures = []

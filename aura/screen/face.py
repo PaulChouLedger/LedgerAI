@@ -28,8 +28,10 @@ screen.py hands it the events and the taps and sets what it says on the face.
                             that are left until everything is erased
                 erased      it is: the app ends, and starts again as a new
                             device
-    heard       what the user said, as Whisper wrote it
-    answer      the sentence Aura is saying, or said last
+    heard       what the user said that was given to her to answer, as
+                Whisper wrote it
+    answer      the sentence of her answer to it that she is saying, or
+                said last
     level       how loud her voice is at this moment, 0 to 1
     muted       the microphone is off
     progress    how far round the ring is, 0 to 1: while she starts, as far
@@ -150,6 +152,29 @@ what is tapped and typed. Nothing on the Security page changes by a tap
 alone; the app answers each with what it wants next ("security.asked"). The
 digits of a passcode go to the app once, as they are typed, and are kept
 nowhere here.
+
+Only a conversation is in the two bubbles (the user at the panel, 14
+December: "only direct repsonses to questions asked shoulnd appear in
+thread as fontonuaiton of conversation being had. any speech that spart of
+UX, should not"; he had seen "Shutdown cancelled." there, and the line that
+ends the learning of a voice). What the user said is shown once it has been
+given to her to answer ("llm.started", which has the words), and not when
+it was written down: a command, a word that was let pass and a noise taken
+for a word are not a conversation. Of what she says, the sentences of her
+answer to it are shown, and nothing else she says: her welcome, her
+greeting when she wakes, what she says of sleep, of a shutdown that was
+called off, of the lock and of a voice she has learned. While she says
+those the face is the one of her speaking, the ring moving with her voice,
+with no bubble; what an earlier conversation left on the face goes.
+
+The speaker says each sentence as its sound begins ("tts.sentence") and not
+whose it is. The face tells an answer's by when it is said: from the moment
+a question is given to her ("llm.started") to the end of the speech that
+follows it ("tts.finished" once the reply is all written). Speech that
+begins while no reply is being written is something else. That holds
+because nothing else is given to the speaker while an answer sounds unless
+the answer is stopped first; a line that the app had her say in the middle
+of an answer, without stopping it, would be taken for a sentence of it.
 
 Locked, there is the lock's page and nothing else: no controls, no page of
 the settings, no setup, and nothing of what she hears or says. The app says
@@ -282,7 +307,7 @@ THEN_DRAWN_EVERY = 2
 EVENTS = ("boot.service_up", "boot.complete", "lock.state",
           "security.state", "security.asked",
           "listener.state", "listener.vad", "listener.wake", "listener.follow_up",
-          "transcript.heard", "llm.started", "llm.finished",
+          "llm.started", "llm.finished",
           "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled",
           "sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute", "restart.execute",
           "reset.tick", "reset.called_off", "reset.done",
@@ -384,7 +409,6 @@ class Face:
         self.hears = False          # locked: a voice can
         self.keying = False         # locked: the keypad is on the page
         self._opened_at = 0.0       # when the lock has been shown opening, and the face comes
-        self._said_meanwhile = ""   # what she has begun to say by then
         self.restarting = False     # the seconds she counts are to a restart
         self.setup = False          # the pages of the first setup are on the face
         self._first_asked = False   # in it: the passcode has been asked for, once, since the Security page came
@@ -397,6 +421,7 @@ class Face:
         self._ran_on_at = now()     # when the ring was last moved on
         self._working = False       # the LLM is working on a reply
         self._sounding = False      # the speaker has something to say that has not ended
+        self._answers = False       # and it is her answer to what was asked: its sentences are shown
         self._rests_at = 0.0        # when "after" ends
 
     def shows(self) -> dict:
@@ -985,8 +1010,13 @@ class Face:
         # Kept whatever the face shows meanwhile.
         if event in ("llm.started", "llm.finished"):
             self._working = event == "llm.started"
+            # What is said from here on is her answer, until it has been said; with nothing to say, it is over.
+            self._answers = self._working or (self._answers and self._sounding)
         elif event in ("tts.started", "tts.finished"):
             self._sounding = event == "tts.started"
+            # Speech that begins while no reply is being written is not an answer; and an answer whose
+            # reply is all written is over when the speech is.
+            self._answers = self._answers and self._working
             if not self._sounding:
                 self.level = 0.0
         elif event == "mute.toggled":
@@ -1157,12 +1187,9 @@ class Face:
                 self._rest()
                 self.mode = "locked"
             elif self.mode == "locked":
-                self.mode, self._opened_at, self._said_meanwhile = "unlocking", self._now() + UNLOCKING_S, ""
+                self.mode, self._opened_at = "unlocking", self._now() + UNLOCKING_S
         elif self.mode in ("locked", "unlocking"):
-            # What she says to whoever is at the lock moves the ring and is not shown. What she says
-            # once she is opened (the welcome, her greeting) is on the face when the face is there.
-            if self.mode == "unlocking" and event == "tts.sentence":
-                self._said_meanwhile = said.get("text", "")
+            pass        # what she says to whoever is at the lock, and her welcome once she is opened, are not shown
         elif event == "sleep.begin":
             self._rest()
             self.mode = "asleep"
@@ -1173,28 +1200,28 @@ class Face:
         elif event == "mute.toggled":
             self.following = False
             self._rest()
-        elif self.muted and event in ("listener.state", "transcript.heard"):
+        elif self.muted and event == "listener.state":
             pass        # what the listener was in the middle of when it was muted is not shown
         elif event == "listener.state":
             self._listener(said.get("state"))
-        elif event == "transcript.heard" and self.page != "report":
-            self.heard = said.get("text", "")
         elif event == "llm.started":
-            self.mode, self.answer = "thinking", ""
+            # What was said has been given to her to answer: now it is shown, and not before.
+            self.mode, self.heard, self.answer = "thinking", said.get("text", ""), ""
         elif event == "llm.finished":
             if self.mode == "thinking" and not self._sounding:
                 self._settle()      # nothing came of it
         elif event == "tts.started":
             if not self._working:
-                # Not an answer: a recorded line, or the reply to a command.
-                # What an earlier answer left on the face goes.
-                if self.answer:
-                    self.heard = ""
-                self.mode, self.answer = "speaking", ""
+                # Not an answer: a recorded line, her greeting, the reply to
+                # a command. It is said and not shown, and what an earlier
+                # conversation left on the face goes.
+                self.mode, self.heard, self.answer = "speaking", "", ""
             # An answer's first sentence is still being made into sound: the
             # dots stay until it is heard.
         elif event == "tts.sentence":
-            self.mode, self.answer = "speaking", said.get("text", "")
+            self.mode = "speaking"
+            if self._answers:
+                self.answer = said.get("text", "")
         elif event == "tts.finished":
             if self._working:
                 self.mode = "thinking"      # more of the answer is to come
@@ -1220,13 +1247,13 @@ class Face:
                 self._set_up()
 
     def _opened(self) -> None:
-        """The lock has been shown opening: the face, with what she is
-        saying if she has begun; and what waited for it, the setup of a new
-        device or the Wi-Fi page of one that is on no network."""
-        saying, self._said_meanwhile = self._said_meanwhile if self._sounding else "", ""
+        """The lock has been shown opening: the face, of her speaking if
+        she has begun her welcome (which is said and not shown); and what
+        waited for it, the setup of a new device or the Wi-Fi page of one
+        that is on no network."""
         self._rest()
-        if saying:
-            self.mode, self.answer = "speaking", saying
+        if self._sounding:
+            self.mode = "speaking"
         if self._to_set_up:
             self._set_up()
         elif self._offers:
@@ -1256,8 +1283,9 @@ class Face:
         if state == "listening":
             self.mode, self.heard, self.answer = "listening", "", ""     # a new exchange begins
         elif state == "waiting" and self.mode == "listening":
-            # The listener has finished with what it recorded. If there were
-            # words, the answer is on its way, or it was a command.
+            # The listener has finished with what it recorded, and nothing of
+            # it was given to her to answer: no words, a command, a word that
+            # was let pass. The dots go, and nothing is shown of it.
             self._settle()
 
     def _settle(self) -> None:
