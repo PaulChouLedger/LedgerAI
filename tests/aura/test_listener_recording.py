@@ -838,11 +838,11 @@ def test_a_microphone_that_cannot_be_read_is_reported_once_and_tried_again(liste
 def test_without_its_model_the_listener_stops_and_says_why(listener_module, monkeypatch, capsys):
     """Carrying on without the wake word would leave the app recording nothing, silently."""
     def no_model():
-        raise FileNotFoundError("models/hey_jarvis.onnx")
+        raise FileNotFoundError("assets/wake_word/hey_aura.onnx")
 
     assert run(listener_module, monkeypatch, frames=100, speech=frames_between(20, 60), wake_word=no_model) == []
     log = capsys.readouterr().out
-    assert "cannot listen" in log and "hey_jarvis.onnx" in log
+    assert "cannot listen" in log and "hey_aura.onnx" in log
     assert "[listener] Listening" not in log
 
 

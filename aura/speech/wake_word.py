@@ -7,11 +7,16 @@ Python 3.11 and the board has 3.10, so this file does what that package does
 with a model: 80 ms of audio in, a score out, and the model's memory carried
 from one step to the next.
 
-Nothing is fetched when the app runs. setup/install_board.sh puts the model
-file in models/; without it, loading fails and the listener stops.
+Nothing is fetched when the app runs. The model is in git, under
+assets/wake_word/, and is read there, as her voice is read from voices/: a
+deploy and the pucks' own update bring it with the code, and no stage of
+the install has to be run for a model made anew. Without the file, loading
+fails and the listener stops. setup/install_board.sh holds it to its
+checksum.
 
-To change the phrase, train a model with LiveKit's tool, then name the file
-here and in setup/install_board.sh (file, address, checksum).
+To change the phrase or the model, make one with LiveKit's tool
+(tools/wake_word/hey_aura.sh), put it in assets/wake_word/, and name the
+file here and the file and its checksum in setup/install_board.sh.
 """
 
 from __future__ import annotations
@@ -22,10 +27,15 @@ from pathlib import Path
 import numpy as np
 import onnxruntime
 
-from core.config import MODELS_DIR
+from core.config import ASSETS_DIR
 
-MODEL_FILE = "hey_jarvis.onnx"      # LiveKit's ready-made "Hey Jarvis"
-THRESHOLD = 0.5                     # score, 0 to 1, from which the phrase counts as heard; the model was tuned for 0.5
+MODEL_FILE = "hey_aura.onnx"        # "Hey Aura", made with LiveKit WakeWord 2.1.4 on 14 December (tools/wake_word/)
+MODEL_PATH = ASSETS_DIR / "wake_word" / MODEL_FILE
+# The score, 0 to 1, from which the phrase counts as heard. The model was made
+# for 0.5. By LiveKit's own test of it (500 sayings of the phrase, an hour of
+# other speech): 91 % heard and two false wakes in the hour at 0.5, 91 % and
+# none at 0.52. To be set with the user's voice at the puck.
+THRESHOLD = 0.5
 FRAME_SAMPLES = 1280                # the model takes 80 ms of 16 kHz audio at a time
 WARMUP_FRAMES = 25                  # a new model first hears 2 s of silence, as in LiveKit's package
 # The threads onnxruntime runs the model with. Left to itself it starts one
@@ -50,7 +60,7 @@ MEMORY_OUTPUT_SUFFIX = "_out"       # output "ctx_out" is the next step's input 
 
 
 class WakeWord:
-    def __init__(self, model_path: Path = MODELS_DIR / MODEL_FILE):
+    def __init__(self, model_path: Path = MODEL_PATH):
         options = onnxruntime.SessionOptions()
         options.intra_op_num_threads = THREADS
         self._session = onnxruntime.InferenceSession(str(model_path), sess_options=options,

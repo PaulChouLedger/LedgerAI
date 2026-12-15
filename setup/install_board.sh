@@ -104,11 +104,18 @@ LLM_CHOICE_NAME="llm_model"
 LLM_MODEL_PICK=""
 WHISPER_MODEL="distil-whisper/distil-large-v3.5-ct2"
 EMBEDDING_MODEL="BAAI/bge-small-en-v1.5"
-# The wake word model: LiveKit's ready-made "Hey Jarvis", from one release of
-# LiveKit WakeWord (Apache-2.0). The app runs it with onnxruntime.
-WAKE_WORD_MODEL_FILE="hey_jarvis.onnx"
-WAKE_WORD_MODEL_URL="https://github.com/livekit/livekit-wakeword/releases/download/v2.1.4/hey_jarvis.onnx"
-WAKE_WORD_MODEL_SHA256="8b554c50809888ac14f67fa21acc3bd85e58f5678ee4f2be5d0041f9a2e62843"
+# The wake word model: "Hey Aura", made with LiveKit WakeWord 2.1.4 (Apache-2.0;
+# tools/wake_word/hey_aura.sh says how). The app runs it with onnxruntime. It is
+# in git, in WAKE_WORD_MODEL_DIR, and the app reads it there, as it reads her
+# voice from voices/: a deploy and the pucks' own update bring it with the code,
+# so nothing is downloaded or copied for it. The install holds it to this
+# checksum; a model made anew goes into git with its checksum here, in one commit.
+# WAKE_WORD_MODEL_BEFORE is what a board installed before 14 December has in
+# models/: LiveKit's ready-made "Hey Jarvis", which nothing reads any more.
+WAKE_WORD_MODEL_FILE="hey_aura.onnx"
+WAKE_WORD_MODEL_DIR="assets/wake_word"
+WAKE_WORD_MODEL_SHA256="fb2451f2130408e3bdae4b6c4d0243df13026c79c1b659c3b366a0317ef354c5"
+WAKE_WORD_MODEL_BEFORE="hey_jarvis.onnx"
 # What a scanned PDF is read with: Tesseract is inside PyMuPDF and needs its
 # data for English, one file of tessdata_fast (Apache-2.0) at one tag. The
 # file's place under models/ is where aura/rag/documents.py looks for it.
@@ -1098,8 +1105,14 @@ SentenceTransformer(os.environ["EMBEDDING_MODEL"], device="cpu")'
 import torch
 torch.hub.load("snakers4/silero-vad", "silero_vad", onnx=False, trust_repo=True)'
 
-    note "Wake word model: $WAKE_WORD_MODEL_FILE"
-    fetch_verified "$WAKE_WORD_MODEL_URL" "$WAKE_WORD_MODEL_SHA256" "$MODELS_DIR/$WAKE_WORD_MODEL_FILE"
+    note "Wake word model: $WAKE_WORD_MODEL_DIR/$WAKE_WORD_MODEL_FILE (in git: it came with the code)"
+    [ -f "$AURA_REPO_DIR/$WAKE_WORD_MODEL_DIR/$WAKE_WORD_MODEL_FILE" ] \
+        || die "there is no $AURA_REPO_DIR/$WAKE_WORD_MODEL_DIR/$WAKE_WORD_MODEL_FILE; it is in git, so the code on this board is not whole: deploy it again"
+    sha256_matches "$AURA_REPO_DIR/$WAKE_WORD_MODEL_DIR/$WAKE_WORD_MODEL_FILE" "$WAKE_WORD_MODEL_SHA256" \
+        || die "$AURA_REPO_DIR/$WAKE_WORD_MODEL_DIR/$WAKE_WORD_MODEL_FILE does not have the expected checksum; the file and its checksum go into git together, so deploy the code again"
+    if [ -f "$MODELS_DIR/$WAKE_WORD_MODEL_BEFORE" ]; then
+        note "$MODELS_DIR/$WAKE_WORD_MODEL_BEFORE, the phrase before, is not used any more and may be deleted."
+    fi
 
     note "Text recognition data: $OCR_DATA_FILE"
     mkdir -p "$(dirname "$MODELS_DIR/$OCR_DATA_FILE")"
@@ -1236,7 +1249,7 @@ run_check() {
         fi
         "$VENV_PYTHON" "$AURA_REPO_DIR/setup/check_board_env.py" --models \
             --llm-file "$MODELS_DIR/$LLM_SELECTED_FILE" --llm-sha256 "$LLM_SELECTED_SHA256" \
-            --wake-word-file "$MODELS_DIR/$WAKE_WORD_MODEL_FILE" --wake-word-sha256 "$WAKE_WORD_MODEL_SHA256" \
+            --wake-word-file "$AURA_REPO_DIR/$WAKE_WORD_MODEL_DIR/$WAKE_WORD_MODEL_FILE" --wake-word-sha256 "$WAKE_WORD_MODEL_SHA256" \
             --ocr-data-file "$MODELS_DIR/$OCR_DATA_FILE" --ocr-data-sha256 "$OCR_DATA_SHA256" \
             --voice-program "$MODELS_DIR/$VOICE_DIR_NAME/$VOICE_PROGRAM_FILE" --voice-program-sha256 "${VOICE_PROGRAM_BUILD##*:}" \
             --voice-model "$MODELS_DIR/$VOICE_DIR_NAME/$VOICE_MODEL_FILE" --voice-model-sha256 "$VOICE_MODEL_SHA256" \

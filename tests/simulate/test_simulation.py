@@ -427,10 +427,10 @@ def test_the_app_runs_amixer_only_the_way_the_stand_in_knows():
 def test_a_question_is_the_wake_phrase_a_pause_and_the_question(sim, monkeypatch):
     user = sim.user
     spoken = []
-    monkeypatch.setattr(user, "speak", lambda text: spoken.append(text) or tone(1.0 if "Jarvis" in text else 2.0))
-    utterance = user.asking("hey jarvis", "What day is it?")
+    monkeypatch.setattr(user, "speak", lambda text: spoken.append(text) or tone(1.0 if "Aura" in text else 2.0))
+    utterance = user.asking("hey aura", "What day is it?")
 
-    assert spoken == ["Hey Jarvis.", "What day is it?"]
+    assert spoken == ["Hey Aura.", "What day is it?"]
     assert utterance.wake_ends_s == pytest.approx(user.QUIET_BEFORE_S + 1.0)
     assert utterance.question_starts_s == pytest.approx(utterance.wake_ends_s + user.PAUSE_AFTER_WAKE_S)
     assert utterance.ends_s == pytest.approx(utterance.question_starts_s + 2.0) == len(utterance.sound) / 16000
@@ -442,13 +442,13 @@ def test_words_said_as_written_get_no_wake_phrase_and_a_sound_may_follow(sim, mo
     user = sim.user
     spoken = []
     monkeypatch.setattr(user, "speak", lambda text: spoken.append(text) or tone(2.0))
-    utterance = user.saying("Hey Jarvis, what day is it?")
-    assert spoken == ["Hey Jarvis, what day is it?"]
+    utterance = user.saying("Hey Aura, what day is it?")
+    assert spoken == ["Hey Aura, what day is it?"]
     assert utterance.ends_s == pytest.approx(user.QUIET_BEFORE_S + 2.0) == len(utterance.sound) / 16000
     assert utterance.wake_ends_s is None and utterance.question_starts_s is None
 
     door = tone(0.5, level=0.6)
-    utterance = user.saying("Hey Jarvis.", then=door)
+    utterance = user.saying("Hey Aura.", then=door)
     assert utterance.ends_s == pytest.approx(user.QUIET_BEFORE_S + 2.0 + user.PAUSE_BEFORE_SOUND_S + 0.5)
     assert np.array_equal(utterance.sound[-len(door):], door), "the sound is heard as it is in its file"
     pause = utterance.sound[int((user.QUIET_BEFORE_S + 2.0) * 16000):-len(door)]
@@ -457,14 +457,14 @@ def test_words_said_as_written_get_no_wake_phrase_and_a_sound_may_follow(sim, mo
 
 def test_each_kind_of_entry_becomes_the_audio_it_describes(sim, monkeypatch, tmp_path):
     simulate, user = sim.simulate, sim.user
-    monkeypatch.setattr(user, "speak", lambda text: tone(1.0 if "Jarvis" in text else 2.0))
+    monkeypatch.setattr(user, "speak", lambda text: tone(1.0 if "Aura" in text else 2.0))
     write_wav(tmp_path / "door.wav", tone(0.5))
     write_wav(tmp_path / "kitchen.wav", np.concatenate([tone(1.0), np.zeros(16000, np.float32)]))
-    made = lambda question: simulate.heard_by_the_microphone(question, "hey jarvis", tmp_path)
+    made = lambda question: simulate.heard_by_the_microphone(question, "hey aura", tmp_path)
 
     assert made({"ask": "What day is it?"}).wake_ends_s == pytest.approx(user.QUIET_BEFORE_S + 1.0)
     assert made({"say": "What day is it?"}).ends_s == pytest.approx(user.QUIET_BEFORE_S + 2.0)
-    assert made({"say": "Hey Jarvis.", "then": "door.wav"}).ends_s == pytest.approx(
+    assert made({"say": "Hey Aura.", "then": "door.wav"}).ends_s == pytest.approx(
         user.QUIET_BEFORE_S + 1.0 + user.PAUSE_BEFORE_SOUND_S + 0.5)
     assert made({"wav": "kitchen.wav"}).ends_s == pytest.approx(1.0, abs=0.01)
 
@@ -1000,9 +1000,9 @@ def test_the_transcript_is_compared_with_what_was_said_without_case_and_punctuat
 
 
 def test_something_that_is_not_to_be_answered_passes_only_if_nothing_was_passed_on(sim):
-    noise = {"say": "Hey Jarvis.", "then": "sounds/door.wav", "unanswered": True}
+    noise = {"say": "Hey Aura.", "then": "sounds/door.wav", "unanswered": True}
     result = one_question(sim, question=noise, **NOT_HEARD)
-    assert result["asked"] == "Hey Jarvis. [then sounds/door.wav]"
+    assert result["asked"] == "Hey Aura. [then sounds/door.wav]"
     assert result["checks"] == [{"what": "nothing was passed on to be answered", "ok": True}]
     assert sim.simulate.failed([result]) == []
     assert "ok: nothing was passed on to be answered" in sim.simulate.describe(1, result)
@@ -1294,12 +1294,12 @@ def test_the_wake_phrase_alone_is_reported_by_what_the_app_did_and_said(sim):
     is what the entry asks for; what she did and said is in the report all the same."""
     woken = lambda events: [(1001.5, "sleep.wake", {}), (1002.1, "tts.sentence", {"text": "Hello. I'm here."})]
     result = one_question(sim, events=woken, transcriptions=lambda runs: [], searches=lambda found: [],
-                          question={"say": "Hey Jarvis.", "does": ["sleep.wake"], "says": ["I'm here"], "unanswered": True})
+                          question={"say": "Hey Aura.", "does": ["sleep.wake"], "says": ["I'm here"], "unanswered": True})
     assert result["transcript"] is None and result["commands"] == ["sleep.wake"]
     assert [check["ok"] for check in result["checks"]] == [True, True, True] and sim.simulate.failed([result]) == []
     text = sim.simulate.describe(2, result)
     assert re.search(r"^   command +sleep.wake$", text, re.M) and re.search(r'^   said +"Hello. I\'m here."$', text, re.M), text
-    asleep_still = one_question(sim, **NOT_HEARD, question={"say": "Hey Jarvis.", "does": ["sleep.wake"], "unanswered": True})
+    asleep_still = one_question(sim, **NOT_HEARD, question={"say": "Hey Aura.", "does": ["sleep.wake"], "unanswered": True})
     assert sim.simulate.failed([asleep_still]) == [1]
     assert not re.search(r"^   (command|said) ", sim.simulate.describe(2, asleep_still), re.M)
 
@@ -1311,14 +1311,14 @@ def test_an_entry_said_after_her_last_sound_begins_when_what_is_left_of_that_tim
     is the quiet before its first sound. A reply's first sound is where the question starts, so the report
     can say where the recording began."""
     simulate, user = sim.simulate, sim.user
-    monkeypatch.setattr(user, "speak", lambda text: tone(1.0 if "Jarvis" in text else 2.0))
-    reply = simulate.heard_by_the_microphone({"say": "And the recycling?", "after": 0.5}, "hey jarvis", tmp_path, 0.2)
+    monkeypatch.setattr(user, "speak", lambda text: tone(1.0 if "Aura" in text else 2.0))
+    reply = simulate.heard_by_the_microphone({"say": "And the recycling?", "after": 0.5}, "hey aura", tmp_path, 0.2)
     assert not reply.sound[:3200].any() and reply.sound[3200:3300].any()
     assert reply.question_starts_s == pytest.approx(0.2) and reply.ends_s == pytest.approx(2.2) and reply.wake_ends_s is None
-    from_habit = simulate.heard_by_the_microphone({"ask": "And the recycling?", "after": 2.0}, "hey jarvis", tmp_path, 0.0)
+    from_habit = simulate.heard_by_the_microphone({"ask": "And the recycling?", "after": 2.0}, "hey aura", tmp_path, 0.0)
     assert from_habit.sound[:100].any() and from_habit.wake_ends_s == pytest.approx(1.0)
     assert from_habit.question_starts_s == pytest.approx(1.0 + user.PAUSE_AFTER_WAKE_S)
-    as_ever = simulate.heard_by_the_microphone({"say": "And the recycling?"}, "hey jarvis", tmp_path)
+    as_ever = simulate.heard_by_the_microphone({"say": "And the recycling?"}, "hey aura", tmp_path)
     assert as_ever.question_starts_s is None and as_ever.ends_s == pytest.approx(user.QUIET_BEFORE_S + 2.0)
 
 
@@ -1421,7 +1421,7 @@ def test_the_commands_scenario_goes_through_a_sleep_and_a_shutdown_each_ended_bo
     did = [tuple(question["does"]) for question in questions if "does" in question]
     assert ("sleep.begin",) in did and ("sleep.wake",) in did, "woken by the wake phrase"
     [by_the_phrase] = [question for question in questions if question.get("does") == ["sleep.wake"]]
-    assert by_the_phrase["say"].lower().strip(".") == "hey jarvis" and by_the_phrase["unanswered"] is True, \
+    assert by_the_phrase["say"].lower().strip(".") == "hey aura" and by_the_phrase["unanswered"] is True, \
         "the phrase and nothing after it: there is no transcript, and she greets"
     assert ("sleep.begin", "sleep.wake") in did, "woken by a tap"
     woken = [question for question in questions if "sleep.wake" in question.get("does", [])]
@@ -1451,7 +1451,7 @@ REACHED_INTO = {
     "aura/core/state.py": ["_State.active_user_name"],
     "aura/speech/listener.py": ["_alsa_card"],
     "aura/speech/whisper_engine.py": ["DEVICE", "COMPUTE_TYPE", "WhisperEngine.transcribe", "WhisperEngine.load", "whisper_engine"],
-    "aura/speech/wake_word.py": ["WakeWord._score", "MODELS_DIR"],
+    "aura/speech/wake_word.py": ["WakeWord._score", "MODEL_PATH"],
     "aura/llm/engine.py": ["LLMEngine.load", "LLMEngine.load_search", "LLMEngine.find", "LLMEngine.said_in", "llm_engine"],
     "aura/rag/where.py": ["Sentence.place", "sentences", "span"],
     "aura/rag/index.py": ["Index.load", "index_file"],
@@ -1566,7 +1566,8 @@ def test_the_simulations_own_environment_is_not_committed_or_deployed():
 
 # --- setup.sh ---------------------------------------------------------------------
 
-MODEL_BYTES = {"LLM_MODEL": b"stand-in for the LLM file\n", "WAKE_WORD_MODEL": b"stand-in for the wake word model\n",
+WAKE_WORD_BYTES = b"stand-in for the wake word model\n"       # in git with the code: not downloaded
+MODEL_BYTES = {"LLM_MODEL": b"stand-in for the LLM file\n",
                "OCR_DATA": b"stand-in for Tesseract's data\n", "VOICE_MODEL": b"stand-in for the voice's model\n",
                "VOICE_TOKENIZER": b"stand-in for its tokenizer\n"}
 VOICE_PROGRAM_BYTES = b"#!/bin/sh\necho stand-in for the voice's program\n"
@@ -1627,6 +1628,11 @@ class Machine:
             script = re.sub(rf'^{name}_SHA256=".*"$', f'{name}_SHA256="{hashlib.sha256(content).hexdigest()}"',
                             script, flags=re.M)
             (self.files / Path(setting(f"{name}_URL")).name).write_bytes(content)
+        script = re.sub(r'^WAKE_WORD_MODEL_SHA256=".*"$', f'WAKE_WORD_MODEL_SHA256="{hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}"',
+                        script, flags=re.M)
+        self.wake_word = self.root / setting("WAKE_WORD_MODEL_DIR") / setting("WAKE_WORD_MODEL_FILE")
+        self.wake_word.parent.mkdir(parents=True)
+        self.wake_word.write_bytes(WAKE_WORD_BYTES)
         # The voice's program: an archive laid out like Kyutai's for each machine, the same stand-in program in each.
         for build in VOICE_BUILDS.values():
             folder = f"{setting('VOICE_PROGRAM_ARCHIVE')}-{setting(build).split(':')[0]}"
@@ -1690,6 +1696,23 @@ def test_setup_puts_the_boards_models_where_the_app_reads_them(machine):
     for name in ("WHISPER_MODEL", "EMBEDDING_MODEL"):
         assert setting(name) in downloads
     assert "silero" in downloads
+
+
+def test_the_wake_word_model_comes_with_the_code_and_is_held_to_the_boards_checksum(machine):
+    """It is in git, where the app reads it: nothing is fetched for it and nothing is put in models/."""
+    result = machine.run()
+    assert result.returncode == 0, result.stderr
+    assert not [call for call in machine.calls("curl") if ".onnx" in call]
+    assert not list((machine.root / "models").glob("*.onnx"))
+    assert machine.wake_word.read_bytes() == WAKE_WORD_BYTES
+
+    machine.wake_word.write_bytes(b"another model\n")
+    result = machine.run()
+    assert result.returncode != 0 and "checksum" in result.stderr and str(machine.wake_word) in result.stderr
+
+    machine.wake_word.unlink()
+    result = machine.run()
+    assert result.returncode != 0 and "there is no" in result.stderr and str(machine.wake_word) in result.stderr
 
 
 def test_setup_run_again_downloads_no_model_twice(machine):

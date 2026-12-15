@@ -230,12 +230,18 @@ def test_a_missing_model_file_is_an_error(wake_word, tmp_path):
         wake_word.WakeWord(tmp_path / "not-there.onnx")
 
 
-def test_the_model_is_read_from_the_models_folder_by_default(wake_word):
+def test_the_model_is_read_from_the_tree_where_git_has_it(wake_word):
+    """As her voice is: a deploy and the pucks' own update bring the tree and run no stage of the install, so
+    a model in models/, which neither touches, would be the old one for ever, or none."""
     import inspect
-    from core.config import MODELS_DIR
     default = inspect.signature(wake_word.WakeWord.__init__).parameters["model_path"].default
-    assert default == MODELS_DIR / wake_word.MODEL_FILE
-    assert MODELS_DIR == REPO / "models"
+    assert default == wake_word.MODEL_PATH == REPO / "assets" / "wake_word" / wake_word.MODEL_FILE
+    assert wake_word.MODEL_FILE == "hey_aura.onnx"
+    assert default.is_file() and default.stat().st_size > 1_000_000, "the model itself is in git"
+    for listed in (".gitignore", "ops/deploy.exclude"):
+        patterns = [line.strip() for line in (REPO / listed).read_text().splitlines() if line.strip() and not line.startswith("#")]
+        assert not [p for p in patterns if "onnx" in p or p.strip("/") in ("assets", "wake_word", "assets/wake_word")], \
+            f"{listed} keeps the model from git or from a puck"
 
 
 # --- the board's check ---------------------------------------------------------------
@@ -247,14 +253,26 @@ def board_check(monkeypatch):
     return check_board_env
 
 
-def test_the_boards_check_runs_the_model_through_the_apps_own_code(wake_word, board_check, capsys):
+def test_the_boards_check_runs_the_model_through_the_apps_own_code(wake_word, board_check, monkeypatch, capsys):
+    monkeypatch.setattr(wake_word, "MODEL_PATH", wake_word.TEST_MODEL)
     report = board_check.Report()
     board_check.check_wake_word_runs(report, str(wake_word.TEST_MODEL), REPO)
     assert report.missing == 0
     assert capsys.readouterr().out == "ok       wake word model runs\n"
 
 
+def test_the_boards_check_refuses_a_model_that_is_not_where_the_app_reads_it(wake_word, board_check, capsys):
+    """The install names the folder and the app names it again: a check of a file the app does not read
+    would say ok of a board that hears nothing."""
+    report = board_check.Report()
+    board_check.check_wake_word_runs(report, str(wake_word.TEST_MODEL), REPO)
+    assert report.missing == 1
+    assert capsys.readouterr().out == ("MISSING  wake word model runs: the app looks for the wake word model at "
+                                       f"{wake_word.MODEL_PATH}, not at {wake_word.TEST_MODEL}\n")
+
+
 def test_the_boards_check_fails_for_a_model_the_app_cannot_run(wake_word, board_check, monkeypatch, capsys):
+    monkeypatch.setattr(wake_word, "MODEL_PATH", wake_word.TEST_MODEL)
     # A file onnxruntime refuses.
     def refuse(path, sess_options, providers):
         raise RuntimeError("INVALID_PROTOBUF : Load model failed")

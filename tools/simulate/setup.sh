@@ -76,8 +76,12 @@ rm -f "$others"
 mkdir -p "$MODELS_DIR"
 echo "LLM: $(board_setting LLM_MODEL_FILE)"
 fetch_verified "$(board_setting LLM_MODEL_URL)" "$(board_setting LLM_MODEL_SHA256)" "$MODELS_DIR/$(board_setting LLM_MODEL_FILE)"
-echo "Wake word model: $(board_setting WAKE_WORD_MODEL_FILE)"
-fetch_verified "$(board_setting WAKE_WORD_MODEL_URL)" "$(board_setting WAKE_WORD_MODEL_SHA256)" "$MODELS_DIR/$(board_setting WAKE_WORD_MODEL_FILE)"
+# The wake word model is in git, where the app reads it: nothing is fetched. It is held to the board's checksum.
+wake_word="$REPO_ROOT/$(board_setting WAKE_WORD_MODEL_DIR)/$(board_setting WAKE_WORD_MODEL_FILE)"
+echo "Wake word model: $wake_word (in git)"
+[ -f "$wake_word" ] || { echo "setup: there is no $wake_word; it is in git, so this checkout is not whole" >&2; exit 1; }
+[ "$(sha256_of "$wake_word")" = "$(board_setting WAKE_WORD_MODEL_SHA256)" ] \
+    || { echo "setup: the checksum of $wake_word is not the one setup/install_board.sh names" >&2; exit 1; }
 echo "Text recognition data: $(board_setting OCR_DATA_FILE)"
 mkdir -p "$(dirname "$MODELS_DIR/$(board_setting OCR_DATA_FILE)")"
 fetch_verified "$(board_setting OCR_DATA_URL)" "$(board_setting OCR_DATA_SHA256)" "$MODELS_DIR/$(board_setting OCR_DATA_FILE)"

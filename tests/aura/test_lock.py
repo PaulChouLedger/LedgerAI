@@ -622,7 +622,7 @@ def test_she_says_it_once_each_time_the_page_comes_up_and_in_other_words(device)
 
 
 def test_she_does_not_speak_over_somebody_who_goes_on_after_the_wake_phrase(device):
-    """ "Hey Jarvis, good morning, it is me": the listener is shut while she speaks, so the sentence
+    """ "Hey Aura, good morning, it is me": the listener is shut while she speaks, so the sentence
     that opens her would be lost if she asked for it meanwhile."""
     a = asleep(device, voice=True).says("listener.wake")
     a.seconds_pass(1.4).says("listener.vad", active=True)       # as late as the user began a question on the Orin NX

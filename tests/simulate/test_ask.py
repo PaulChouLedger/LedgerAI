@@ -68,7 +68,7 @@ def test_in_a_row_the_questions_asked_alone_are_one_conversation_in_a_mixed_orde
 
 
 def test_what_cannot_be_asked_in_text_is_left_out(ask, tmp_path):
-    folder = scenario(tmp_path, [{"say": "Hey Jarvis.", "then": "door.wav", "unanswered": True},
+    folder = scenario(tmp_path, [{"say": "Hey Aura.", "then": "door.wav", "unanswered": True},
                                  {"wav": "question.wav"}, {"ask": "One?"}])
     assert ask.entries_of(folder, set()) == [("3", {"ask": "One?"}, True)]
 

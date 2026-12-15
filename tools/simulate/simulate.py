@@ -41,7 +41,7 @@ _8_called_off, _9_off).
 questions.json is a list. Each entry is one thing the microphone hears:
 
     "ask": "What day is it?"        the wake phrase, a pause, and these words
-    "say": "Hey Jarvis, what ..."   exactly these words: the phrase in one breath with the question, or no phrase
+    "say": "Hey Aura, what ..."     exactly these words: the phrase in one breath with the question, or no phrase
     "then": "sounds/chords.wav"     with "say": a sound that follows the words (a 16 kHz mono WAV file in the scenario)
     "wav": "kitchen.wav"            a recording of the wake phrase and the question (16 kHz, in the scenario folder)
     "after": 0.5                    with "say" or "ask": its first sound comes this many seconds after Aura's
@@ -309,8 +309,8 @@ def set_constants(settings: list[str]) -> dict:
 def wake_phrase() -> str:
     """The phrase the app's wake word model listens for, read from the model."""
     import onnxruntime
-    from speech.wake_word import MODEL_FILE, MODELS_DIR
-    model = onnxruntime.InferenceSession(str(MODELS_DIR / MODEL_FILE), providers=["CPUExecutionProvider"])
+    from speech.wake_word import MODEL_PATH
+    model = onnxruntime.InferenceSession(str(MODEL_PATH), providers=["CPUExecutionProvider"])
     return model.get_modelmeta().custom_metadata_map["wake_word"]
 
 

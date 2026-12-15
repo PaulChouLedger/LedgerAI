@@ -1,7 +1,7 @@
 [
   {"ask": "Go to sleep.",
    "does": ["sleep.begin"], "says": ["Going to sleep"]},
-  {"say": "Hey Jarvis.",
+  {"say": "Hey Aura.",
    "does": ["sleep.wake"], "says": ["I'm here"], "unanswered": true},
   {"say": "What day is the rubbish collected?", "after": 1.0,
    "hears": "What day is the rubbish collected?", "expect": ["Tuesday"]},

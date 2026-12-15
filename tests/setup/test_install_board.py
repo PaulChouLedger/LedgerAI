@@ -211,7 +211,6 @@ case "$url" in
   */tokenizer.json) cat "$FAKE_STATE/voice_tokenizer" > "$out" ;;
   *.tar.gz) cat "$FAKE_STATE/library_tarball" > "$out" ;;
   */host_control/jetson/*) cat "$FAKE_STATE/mic_tool/$(basename "$url")" > "$out" ;;
-  *.onnx) cat "$FAKE_STATE/wake_word_model" > "$out" ;;
   *.traineddata) cat "$FAKE_STATE/ocr_data" > "$out" ;;
   *) cat "$FAKE_STATE/download_content" > "$out" ;;
 esac
@@ -268,7 +267,6 @@ class Board:
         (self.state / "python_version").write_text("3.10\n")
         (self.state / "groups").write_text("audio\nvideo\nsystemd-journal\n")
         (self.state / "download_content").write_bytes(MODEL_BYTES)
-        (self.state / "wake_word_model").write_bytes(WAKE_WORD_BYTES)
         (self.state / "ocr_data").write_bytes(OCR_DATA_BYTES)
         self.voice_archive = voice_archive()
         (self.state / "voice_archive").write_bytes(self.voice_archive)
@@ -310,7 +308,10 @@ class Board:
         self.lib_dir = self.etc / "lib"
         self.library = self.lib_dir / self.library_name
         self.model = self.repo / "models" / setting("LLM_MODEL_FILE")
-        self.wake_word_model = self.repo / "models" / setting("WAKE_WORD_MODEL_FILE")
+        # The wake word's model is in git: it is on the board with the code, before any stage is run.
+        self.wake_word_model = self.repo / setting("WAKE_WORD_MODEL_DIR") / setting("WAKE_WORD_MODEL_FILE")
+        self.wake_word_model.parent.mkdir(parents=True)
+        self.wake_word_model.write_bytes(WAKE_WORD_BYTES)
         self.ocr_data = self.repo / "models" / setting("OCR_DATA_FILE")
         self.voice_dir = self.repo / "models" / setting("VOICE_DIR_NAME")
         self.voice_program = self.voice_dir / setting("VOICE_PROGRAM_FILE")
@@ -454,7 +455,7 @@ def test_full_install_on_a_new_board(board):
     assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == setting("LLM_MODEL_FILE")
     voice = setting("VOICE_DIR_NAME")
     assert sorted(str(path.relative_to(board.model.parent)) for path in board.model.parent.rglob("*") if path.is_file()) == \
-        sorted([board.model.name, board.wake_word_model.name, setting("OCR_DATA_FILE"), setting("LLM_CHOICE_NAME"),
+        sorted([board.model.name, setting("OCR_DATA_FILE"), setting("LLM_CHOICE_NAME"),
                 f"{voice}/{setting('VOICE_PROGRAM_FILE')}", f"{voice}/LICENSE", f"{voice}/{setting('VOICE_MODEL_FILE')}",
                 f"{voice}/{setting('VOICE_TOKENIZER_FILE')}"])
 
@@ -502,7 +503,9 @@ def test_each_model_the_app_loads_by_name_is_downloaded_under_that_name(board):
     for module in ("faster_whisper", "sentence_transformers", "silero-vad"):
         assert module in downloads
     assert setting("LLM_MODEL_URL") in downloads
-    assert setting("WAKE_WORD_MODEL_URL") in downloads
+    assert not [call for call in board.calls() if call.startswith("curl ") and ".onnx" in call], \
+        "the wake word's model is in git: nothing is downloaded for it"
+    assert not list((board.repo / "models").glob("*.onnx")), "and nothing of it is put in models/"
     assert setting("VOICE_MODEL_URL") in downloads and setting("VOICE_TOKENIZER_URL") in downloads
     platform = setting("VOICE_PROGRAM_BUILD").split(":")[0]
     assert f"{setting('VOICE_PROGRAM_RELEASE')}/{setting('VOICE_PROGRAM_ARCHIVE')}-{platform}.tar.gz" in downloads
@@ -738,20 +741,41 @@ def test_a_download_with_the_wrong_checksum_is_not_used(board):
     assert not board.units_dir.exists()
 
 
-def test_a_wake_word_model_with_the_wrong_checksum_is_not_used(board):
-    board.flag("wake_word_model", "an error page, not the model\n")
+def test_a_wake_word_model_with_the_wrong_checksum_fails_the_install(board):
+    """The file comes with the code. One that is not the file the checksum is of is a deploy that was cut
+    off, or a model put into git without its checksum."""
+    board.wake_word_model.write_bytes(b"half a model")
     result = board.run()
     assert result.returncode == 1
-    assert "does not have the expected checksum" in result.stdout
+    assert "does not have the expected checksum" in result.stdout and str(board.wake_word_model) in result.stdout
     assert "Stage models FAILED" in result.stdout
-    assert not board.wake_word_model.exists()
+    assert board.wake_word_model.read_bytes() == b"half a model", "the install does not touch a file that is git's"
     assert not board.units_dir.exists()
 
-    # With the right file on offer, repeating the stage puts it in place.
-    board.flag("wake_word_model", WAKE_WORD_BYTES.decode())
-    (board.wake_word_model.parent / (board.wake_word_model.name + ".part")).unlink()
+    # With the right file there, the stage can be repeated.
+    board.wake_word_model.write_bytes(WAKE_WORD_BYTES)
     assert board.run("--stage", "models").returncode == 0
-    assert board.wake_word_model.read_bytes() == WAKE_WORD_BYTES
+
+
+def test_a_board_without_the_wake_word_model_fails_the_install_and_the_check_says_missing(board):
+    board.wake_word_model.unlink()
+    result = board.run()
+    assert result.returncode == 1 and "Stage models FAILED" in result.stdout
+    assert f"there is no {board.wake_word_model}" in result.stdout and "deploy it again" in result.stdout
+    assert not board.units_dir.exists()
+
+
+def test_the_model_of_the_phrase_before_is_left_where_it_is_and_named(board):
+    """A board installed before 14 December has "Hey Jarvis" in models/. Nothing reads it; the install deletes
+    nothing there, and says that it may be."""
+    before = board.repo / "models" / setting("WAKE_WORD_MODEL_BEFORE")
+    before.parent.mkdir(parents=True, exist_ok=True)
+    before.write_bytes(b"the phrase before")
+    result = board.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{before}, the phrase before, is not used any more and may be deleted." in result.stdout
+    assert before.read_bytes() == b"the phrase before"
+    assert not (board.repo / "models" / setting("WAKE_WORD_MODEL_FILE")).exists(), "nothing of the new one is copied there"
 
 
 def test_text_recognition_data_with_the_wrong_checksum_is_not_used(board):
@@ -1963,9 +1987,14 @@ def test_model_names_are_the_ones_the_app_loads():
     assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_1_5B_SHA256"))
     assert constant("aura/speech/whisper_engine.py", r'^MODEL_NAME\s*=\s*"([^"]+)"') == {setting("WHISPER_MODEL")}
     assert constant("aura/speech/wake_word.py", r'^MODEL_FILE\s*=\s*"([^"]+)"') == {setting("WAKE_WORD_MODEL_FILE")}
-    assert re.fullmatch(r"https://github\.com/livekit/livekit-wakeword/releases/download/v[0-9.]+/"
-                        + re.escape(setting("WAKE_WORD_MODEL_FILE")), setting("WAKE_WORD_MODEL_URL"))
-    assert re.fullmatch(r"[0-9a-f]{64}", setting("WAKE_WORD_MODEL_SHA256"))
+    # The wake word's model is in git, where the app reads it, and the checksum is of that very file.
+    in_git = REPO / setting("WAKE_WORD_MODEL_DIR") / setting("WAKE_WORD_MODEL_FILE")
+    assert f'MODEL_PATH = ASSETS_DIR / "{Path(setting("WAKE_WORD_MODEL_DIR")).name}" / MODEL_FILE' in \
+        (REPO / "aura/speech/wake_word.py").read_text()
+    assert Path(setting("WAKE_WORD_MODEL_DIR")).parent.name == "assets"
+    assert hashlib.sha256(in_git.read_bytes()).hexdigest() == setting("WAKE_WORD_MODEL_SHA256"), \
+        "a model made anew goes into git with its checksum in setup/install_board.sh, in one commit"
+    assert "WAKE_WORD_MODEL_URL" not in SCRIPT.read_text(), "nothing is downloaded for it"
     # Tesseract's data: where the reader of documents looks for it, and from one tag of Tesseract's repository
     folder, language = setting("OCR_DATA_FILE").split("/")
     assert constant("aura/rag/documents.py", r'^TESSDATA_DIR = Path\(__file__\)\.resolve\(\)\.parents\[2\] / "models" / "([^"]+)"$') == {folder}

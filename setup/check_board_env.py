@@ -203,9 +203,12 @@ def check_wake_word_runs(report, path, repo_root):
     sys.path.insert(0, str(repo_root / "aura"))
     try:
         import numpy
-        from speech.wake_word import WakeWord
+        from speech import wake_word
+        if Path(path).resolve() != wake_word.MODEL_PATH.resolve():
+            report.fail(item, f"the app looks for the wake word model at {wake_word.MODEL_PATH}, not at {path}")
+            return
         with contextlib.redirect_stdout(io.StringIO()):
-            woke = WakeWord(path).heard(numpy.zeros(16000, numpy.float32))
+            woke = wake_word.WakeWord(path).heard(numpy.zeros(16000, numpy.float32))
     except Exception as error:
         report.fail(item, short(error))
         return

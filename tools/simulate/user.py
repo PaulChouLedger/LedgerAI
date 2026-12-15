@@ -20,9 +20,11 @@ import numpy as np
 
 from room import RATE
 
-# The stand-in "Hey Jarvis" model hears few of macOS's voices well. Of the
-# seventeen English ones tried, only Daniel scored above 0.6 at every level
-# (0.66 to 0.85); the default voice scored 0.1 to 0.4 and is never heard.
+# The wake word's model hears half of macOS's voices. Of the twenty-three
+# English ones tried with "Hey Aura" (tools/wake_word/trial.py), Daniel scored
+# highest at every level (0.95 to 0.96), eleven were under 0.5 at every level,
+# and Samantha scored 0.80 when quiet and 0.37 at full scale. With "Hey
+# Jarvis", the model before, Daniel was the only one above 0.6 at every level.
 VOICE = "Daniel"
 SPOKEN_PEAK = 0.25          # loudest sample of the voice at the microphone (full scale is 1), before the app's MIC_GAIN
 PAUSE_AFTER_WAKE_S = 0.3    # between the wake phrase and the question
