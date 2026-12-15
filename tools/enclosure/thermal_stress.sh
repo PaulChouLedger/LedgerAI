@@ -72,11 +72,12 @@ cleanup() {
   local p
   for p in "${STRESS_PIDS[@]:-}"; do
     kill "$p" 2>/dev/null || true
+    # children of stress (the per-CPU hogs) — kill the process group
+    kill -- "-$p" 2>/dev/null || true
     wait "$p" 2>/dev/null || true
   done
-  if command -v stress >/dev/null; then
-    pkill -P $$ -x stress 2>/dev/null || true
-  fi
+  # If the Mac SSH dropped, orphans can remain: kill every stress we started as this user.
+  pkill -x stress 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
@@ -95,6 +96,8 @@ if [ "$stress_mode" != none ]; then
     exit 1
   fi
   echo "stress: $stress_mode on $nproc CPUs" >&2
+  # New process group so cleanup can kill all hogs even if the parent SSH dies.
+  set -m
   if [ "$stress_mode" = cpu ]; then
     stress -c "$nproc" &
     STRESS_PIDS+=($!)
