@@ -113,9 +113,12 @@ _PASSAGES = "[llm_engine] Passages: "
 _PLACE = r"pages? \d+(?: to \d+)?(?:, paragraphs? \d+(?: to \d+)?)?|paragraphs? \d+(?: to \d+)?"
 _PASSAGE = re.compile(rf"(?P<name>.+?) (?:\((?P<place>{_PLACE})\) )?(?P<score>-?\d\.\d\d)"
                       r"(?P<mark> by its words| as its other paragraphs begin)?(?:, |$)")
-# ... and when it was given none: "none", or "none (the nearest, at 0.52, has none of its words)"
-_NO_PASSAGES = re.compile(r"none(?: \(the nearest, at -?\d\.\d\d, "
-                          r"(?:has none of its words|is not close, and this asks for nothing)\))?")
+# ... and when it was given none: "none", or "none (the nearest, at 0.52, has none of its words)". Why the
+# nearest was not given is in the engine's own words, whichever they are: they are written in the engine and
+# have nothing of the user's in them (tests/aura/test_report.py holds it to that), so the engine may say a new
+# reason without this file knowing it. A line that names a document cannot be taken for this one: it ends in a
+# score or in how the passage was found, and this ends in the bracket.
+_NO_PASSAGES = re.compile(r"none(?: \(the nearest, at -?\d\.\d\d, [^()]+\))?")
 _AS_THE_CONVERSATION = "; searched for as the conversation, which it says little without"
 
 

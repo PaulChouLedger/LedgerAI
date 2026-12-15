@@ -377,6 +377,33 @@ def test_a_passage_line_that_cannot_be_told_apart_is_not_written_out():
         "[llm_engine] Passages: (not written out: its documents' names could not be told from the rest)")
     # A document that is called as the line begins when nothing was found is a document all the same.
     assert "none.pdf" not in without_what_was_said("[llm_engine] Passages: none.pdf (page 1) 0.80")
+    for named in ("none (the nearest, at 0.52, x).pdf 0.80", "none (the nearest, at 0.52, x) 0.80",
+                  "none (the nearest, at 0.52, x) 0.80, none (the nearest, at 0.52, y) (page 2) 0.71 by its words",
+                  "none (the nearest, at 0.52, a (b) c)", "none (the nearest, at 0.52, )x)", "none (the nearest, x)",
+                  "none (the nearest, at home, x)"):
+        leaves = without_what_was_said("[llm_engine] Passages: " + named)
+        assert "nearest" not in leaves and leaves.startswith("[llm_engine] Passages: "), named
+    # ... and a reason the engine did not have when this was written is the engine's all the same.
+    new = "[llm_engine] Passages: none (the nearest, at 0.41, is not close, and this is asked of herself)"
+    assert without_what_was_said(new) == new
+    assert without_what_was_said(new + "; searched for as the conversation, which it says little without").startswith(new)
+
+
+def _whys_written_in(tree) -> list:
+    """What a function's `return`s give, when each gives words written there (or one of two such, or
+    nothing); it fails for one that gives anything made of something else."""
+    import ast
+    whys = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Return):
+            continue
+        gives = [node.value.body, node.value.orelse] if isinstance(node.value, ast.IfExp) else [node.value]
+        for given in gives:
+            assert isinstance(given, ast.Constant) and isinstance(given.value, str), \
+                "a reason that is not words written in the engine could carry the user's: see report.py, _NO_PASSAGES"
+            assert "(" not in given.value and ")" not in given.value, "a bracket in a reason: report.py takes none"
+            whys.append(given.value)
+    return [why for why in whys if why]
 
 
 def test_the_lines_that_name_a_document_are_the_ones_the_app_writes():
@@ -396,15 +423,23 @@ def test_the_lines_that_name_a_document_are_the_ones_the_app_writes():
     for words in ('" by its words"', '" as its other paragraphs begin"', '"none" + (f" (the nearest, at {own:.2f}, {nearest_only})"',
                   '"; searched for as the conversation, which it says little without"'):
         assert words in engine
-    # Every way the engine says why the nearest passage was not given is one this file takes for "none".
+    # Why the nearest passage was not given is sent as the engine says it, whatever the words: so they have to
+    # be words written in the engine, with nothing of the question or of a document in them, and no bracket.
+    # The engine may say a new reason without this test or report.py being changed.
+    import ast
     import re
     from device.report import _NO_PASSAGES
-    said = engine[engine.index("def _only_the_nearest"):engine.index("def _as_the_others_begin")]
-    whys = [why for why in re.findall(r'return "([^"]*)"', said) if why]
-    assert len(whys) == 2 and len(re.findall(r"\breturn\b", said)) == 3, "a new way to say it: add it to _NO_PASSAGES"
+    said = engine[engine.index("    def _only_the_nearest"):engine.index("    def _as_the_others_begin")]
+    whys = _whys_written_in(ast.parse("class Engine:\n" + said))
+    assert len(whys) >= 2 and "has none of its words" in whys
     for why in whys:
         line = f"[llm_engine] Passages: none (the nearest, at 0.52, {why})"
-        assert _NO_PASSAGES.fullmatch(f"none (the nearest, at 0.52, {why})") and without_what_was_said(line) == line
+        assert _NO_PASSAGES.fullmatch(f"none (the nearest, at 0.52, {why})") and without_what_was_said(line) == line, why
+    # ... and this is what the test would say of an engine that put the question into its reason.
+    for made_up in ('def f(text):\n    return f"is not close to {text}"', 'def f(text):\n    return "of " + text',
+                    'def f(text):\n    return "is not close (at all)"', 'def f(text):\n    return why(text)'):
+        with pytest.raises(AssertionError):
+            _whys_written_in(ast.parse(made_up))
     # Every way the engine says where a passage stands is one this file takes for a place.
     from device.report import _PLACE
     from rag import where
