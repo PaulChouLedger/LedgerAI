@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
 from screen import face as face_module      # noqa: E402
-from screen.face import (BOOT_MARKS, BOOT_USUALLY_S, FILES_GO_WITHIN_S, FILES_LOOK_EVERY_S, PAGE_STAYS_S, SOUND_STAYS_S, UNLOCKING_S,    # noqa: E402
+from screen.face import (BOOT_MARKS, BOOT_USUALLY_S, RESTART_ASKED_FOR_S, WITHOUT, FILES_GO_WITHIN_S, FILES_LOOK_EVERY_S, PAGE_STAYS_S, SOUND_STAYS_S, UNLOCKING_S,    # noqa: E402
                          WIFI_LOOKS_EVERY_S, Face, clock, day)
 
 QUESTION = "Who is the plumber?"
@@ -126,7 +126,8 @@ NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking
            "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck", "updateSays": "", "fetching": False,
            "documents": [], "report": "", "words": "",
            "handle": "", "begun": False, "update": "", "removing": "", "following": False,
-           "picking": False, "picked": [], "many": False, "filesSay": ""}
+           "picking": False, "picked": [], "many": False, "filesSay": "",
+           "late": False, "sure": False, "trouble": "", "troubleSays": ""}
 # Not locked, nothing asked for on the Security page, and not being set up.
 NO_LOCK = {"lock": False, "unlocks": "voice", "coded": False, "voiced": False, "securing": "", "proves": "voice",
            "prompt": "", "denied": False, "attempt": 0, "setup": False,
@@ -2952,3 +2953,100 @@ def test_a_face_that_starts_is_not_dark_for_good_and_neither_is_one_with_a_page_
     told = Told()
     assert not told.opens().face.dark
     assert told.on("sleep.begin").face.dark, "the page went as she fell asleep"
+
+
+# A start that is late, and one without a model (the user, 14 December: "build all three"). The boot waits
+# for both models, up to ten minutes, says "boot.late" after the minute a start should take, and says with
+# "boot.complete" what she started without (boot/orchestrator.py).
+
+def test_a_start_that_is_late_says_so_under_her_name_whatever_is_loaded_after(starting):
+    starting.loaded("voice").wait(1)
+    assert starting.ring[1] == "Getting ready to listen" and not starting.face.shows()["late"]
+    starting.on("boot.late", names=["whisper", "llm"])
+    assert starting.ring[1] == "Taking longer than usual" and starting.face.shows()["late"]
+    assert starting.wait(30).ring[1] == "Taking longer than usual", "the ring's own words do not come back"
+    assert starting.loaded("whisper").ring == (0.5, "Taking longer than usual"), "the ring goes on to what is loaded"
+    assert starting.wait(1).ring[1] == "Taking longer than usual"
+
+
+def test_a_start_that_was_late_is_like_any_other_once_she_has_started(starting):
+    starting.on("boot.late", names=["llm"]).face.start_again()
+    shown = starting.on("boot.complete").face.shows()
+    assert (shown["mode"], shown["status"], shown["late"], shown["sure"], shown["trouble"]) == ("rest", "", False, False, "")
+
+
+def test_a_late_start_is_started_again_by_two_taps_on_the_control_under_the_words(starting):
+    starting.on("boot.late", names=["llm"]).face.asks()
+    starting.face.start_again()
+    assert starting.face.shows()["sure"] and starting.face.asks() == [], "the first tap asks"
+    starting.wait(RESTART_ASKED_FOR_S - 0.5).face.start_again()
+    assert starting.face.asks() == [("restart.execute", {})], "the app hears that from its own start on (aura.py)"
+    assert not starting.face.shows()["sure"]
+    assert starting.on("restart.execute").shows == ("off", "", ""), "the board starts again: nothing comes after it"
+
+
+def test_a_restart_that_was_tapped_once_is_asked_about_for_five_seconds_and_no_longer(starting):
+    starting.on("boot.late", names=["llm"]).face.start_again()
+    assert not starting.wait(RESTART_ASKED_FOR_S + 0.1).face.shows()["sure"]
+    starting.face.start_again()
+    assert starting.face.shows()["sure"] and starting.face.asks() == [], "a tap after that is a first tap again"
+
+
+def test_there_is_no_restart_under_the_words_until_the_start_is_late_and_none_once_she_has_started(starting):
+    starting.loaded("voice").face.start_again()
+    assert not starting.face.shows()["sure"] and starting.face.asks() == []
+    told = Told()
+    told.face.start_again()
+    assert not told.face.shows()["sure"] and told.face.asks() == []
+
+
+def what_the_app_says(name):
+    """One of the lines she says after a start without a model (aura/boot/without.py), read from its source."""
+    import ast
+    for node in ast.parse((REPO / "aura" / "boot" / "without.py").read_text()).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == name:
+            return ast.literal_eval(node.value)
+    raise AssertionError(f"boot/without.py has no {name}")
+
+
+@pytest.mark.parametrize("without, line, hers", [
+    (["whisper"], "Cannot hear you", "CANNOT_HEAR"), (["llm"], "Cannot answer", "CANNOT_ANSWER"),
+    (["whisper", "llm"], "Cannot hear you", "CANNOT_HEAR"), (["llm", "whisper"], "Cannot hear you", "CANNOT_HEAR")])
+def test_a_start_without_a_model_is_said_on_the_face_in_the_words_she_said_it_in(starting, without, line, hers):
+    shown = starting.on("boot.complete", without=without).face.shows()
+    assert (shown["mode"], shown["trouble"]) == ("rest", line)
+    said = what_the_app_says(hers)
+    assert said.startswith(shown["troubleSays"]) and said[len(shown["troubleSays"]):].strip() == "Please restart me from my screen.", \
+        "the page says what she said, and its row is the restart she asked for"
+
+
+@pytest.mark.parametrize("said", [{}, {"without": []}, {"without": ()}, {"without": None}, {"without": ["voice"]}])
+def test_a_start_with_both_models_has_nothing_of_it(starting, said):
+    shown = starting.on("boot.complete", **said).face.shows()
+    assert (shown["trouble"], shown["troubleSays"]) == ("", "")
+    assert starting.opens("trouble").page == "", "and no page for it"
+
+
+def test_every_model_the_boot_may_start_without_has_its_words_on_the_face():
+    """The boot waits for these two and says which is missing (boot/orchestrator.py: `_services_up`)."""
+    source = (REPO / "aura" / "boot" / "orchestrator.py").read_text()
+    for name, line, says in WITHOUT:
+        assert f'"{name}"' in source and line and says.endswith(".")
+    assert [name for name, _, _ in WITHOUT] == ["whisper", "llm"], "without Whisper it is that she cannot hear, whatever else"
+
+
+def test_the_line_under_the_clock_opens_a_page_that_starts_her_again_as_the_power_page_does(starting):
+    starting.on("boot.complete", without=["whisper"]).face.asks()
+    assert starting.opens("trouble").page == "trouble"
+    starting.face.restart()
+    assert starting.face.asks() == [("restart.begin", {})], "the ten seconds on the face, which a tap calls off"
+    assert starting.on("shutdown.tick", secs_left=10, of=10, restart=True).page == "", "the page goes as the count begins"
+    assert starting.on("shutdown.called_off").face.shows()["trouble"] == "Cannot hear you", "called off, she still cannot"
+    starting.opens("trouble").face.back()
+    assert starting.page == "", "back goes to the face"
+
+
+def test_what_she_started_without_stays_on_the_face_through_a_conversation_and_a_sleep(starting):
+    starting.on("boot.complete", without=["llm"])
+    starting.question().on("llm.finished").wait(10)
+    assert starting.on("sleep.begin").on("sleep.wake").face.shows()["trouble"] == "Cannot answer"

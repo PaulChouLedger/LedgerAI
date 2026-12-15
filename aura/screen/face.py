@@ -247,7 +247,7 @@ STAYS_UNANSWERED_S = 3.0
 # How long a page stays open with nobody touching it.
 PAGE_STAYS_S = 30.0
 SOUND_STAYS_S = 5.0         # the sound page: it is moved, and left
-PAGES = ("settings", "general", "wifi", "security", "power", "files", "report", "sound", "reset")
+PAGES = ("settings", "general", "wifi", "security", "power", "files", "report", "sound", "reset", "trouble")
 # What each page goes back to; the others go back to the face.
 OPENED_FROM = {"general": "settings", "wifi": "settings", "security": "settings", "power": "settings", "report": "general",
                "reset": "power"}
@@ -295,6 +295,22 @@ BOOT_MARKS = (          # its name in "boot.service_up", how far round the ring 
 )
 BOOT_LAST_WORDS = "Almost ready"        # from the last mark until she has started
 BOOT_SHORT_OF_A_MARK = 0.02
+# Her start is late: the app says so ("boot.late") when a model is still being loaded after the minute a
+# start should take, and waits on for it, up to ten minutes (boot/orchestrator.py). The words under her
+# name say so from then on, whatever is loaded meanwhile, and under them is the one thing to be done about
+# it, a control that starts the board again. A tap makes it ask, and a second tap within this long does
+# it: there is no count as at any other restart (dialog/shutdown.py), which is made when she has started.
+BOOT_LATE_WORDS = "Taking longer than usual"
+RESTART_ASKED_FOR_S = 5.0
+# She started without something she needs: the app says what with "boot.complete" (`without`), and she
+# says so once, aloud (boot/without.py). The face says it for as long as she runs so: where the day
+# stands under the clock, what she cannot do; and on the page a tap on that opens, the sentence she said
+# and a row that starts her again. Without Whisper it is that she cannot hear, whatever else is missing.
+WITHOUT = (             # its name in `without`, the line under the clock, the sentence on the page
+    ("whisper", "Cannot hear you", "Something went wrong while I started, and I cannot hear what you say."),
+    ("llm", "Cannot answer", "Something went wrong while I started. I can hear you, but I cannot answer."),
+)
+TROUBLE = "trouble"     # that page
 
 # While she listens and thinks the face is drawn at every second refresh of
 # the display, 30 times a second where it is 60 otherwise: that is when
@@ -307,7 +323,7 @@ DRAWN_LESS_OFTEN = ("listening", "thinking")
 THEN_DRAWN_EVERY = 2
 
 # The events of the bus the face is told.
-EVENTS = ("boot.service_up", "boot.complete", "lock.state",
+EVENTS = ("boot.service_up", "boot.late", "boot.complete", "lock.state",
           "security.state", "security.asked",
           "listener.state", "listener.vad", "listener.wake", "listener.follow_up",
           "llm.started", "llm.finished",
@@ -356,6 +372,10 @@ class Face:
         self.muted = False
         self.progress = 0.0
         self.status = BOOT_MARKS[0][2]
+        self.late = False           # her start is late, the app says: the words say so, and a restart is offered
+        self.sure = False           # that restart was tapped once, and is asked about
+        self.trouble = ""           # she started without something: what she cannot do, in three words
+        self.trouble_says = ""      # and in a sentence
         self.seconds = 0
         self.page = ""
         self.volume = volume
@@ -422,6 +442,7 @@ class Face:
         self._page_closes_at = 0.0  # when the page that is open closes, unless it is touched before
         self._loaded: set = set()   # the names of what the app has said is loaded
         self._ran_on_at = now()     # when the ring was last moved on
+        self._sure_until = 0.0      # when the restart is no longer asked about
         self._working = False       # the LLM is working on a reply
         self._sounding = False      # the speaker has something to say that has not ended
         self._answers = False       # and it is her answer to what was asked: its sentences are shown
@@ -431,7 +452,8 @@ class Face:
         """The properties of Face.qml and their values."""
         return {"mode": self.mode, "following": self.following, "heard": self.heard, "answer": self.answer,
                 "level": self.level, "muted": self.muted,
-                "progress": round(self.progress, 4), "status": self.status,
+                "progress": round(self.progress, 4), "status": self.status, "late": self.late, "sure": self.sure,
+                "trouble": self.trouble, "troubleSays": self.trouble_says,
                 "seconds": self.seconds, "restarting": self.restarting,
                 "asked": self.asked, "proof": self.proof, "keys": self.keys, "hears": self.hears,
                 "keying": self.keying or (self.locked and self.proof == "passcode"),
@@ -485,6 +507,8 @@ class Face:
         the Wi-Fi is switched on, they are asked for again every so often."""
         if self.going and self._now() >= self._gone_by:
             self.kept, self.going = self.going, []      # still listed: they could not be removed
+        if self.sure and self._now() >= self._sure_until:
+            self.sure = False
         if self.mode == "boot":
             self._run_on()
         elif self.mode == "after" and self._now() >= self._rests_at:
@@ -510,6 +534,8 @@ class Face:
         The report page asks for a Telegram handle, and what is said is not a question.
         The settings and General also ask whether a pack is ready, and the
         Security page asks how things stand with the lock."""
+        if page == TROUBLE and not self.trouble:
+            return
         if page in PAGES and (self.mode not in NO_PAGES or (page == RESET and self.mode == "locked" and self.asked)):
             self._close()
             self.page = page
@@ -777,9 +803,22 @@ class Face:
             self.touched()
 
     def restart(self) -> None:
-        if self.page == "power":
+        if self.page in ("power", TROUBLE):
             self._asks.append(("restart.begin", {}))
             self.touched()
+
+    def start_again(self) -> None:
+        """While she starts, and is late: the control under the words was
+        tapped. The first tap asks, and the second, within five seconds,
+        has the board started again. The app does that when it hears
+        "restart.execute", from its own start on (aura.py)."""
+        if self.mode != "boot" or not self.late:
+            return
+        if self.sure:
+            self.sure = False
+            self._asks.append(("restart.execute", {}))
+        else:
+            self.sure, self._sure_until = True, self._now() + RESTART_ASKED_FOR_S
 
     def erase(self) -> None:
         """On the reset's page the control was held until it was full: the
@@ -1243,9 +1282,21 @@ class Face:
             self._run_on()
             self._loaded.add(said.get("name"))
             self.progress = max([self.progress] + [at for name, at, _ in BOOT_MARKS if name in self._loaded])
-            self.status = self._waits_for()[1]
+            self.status = BOOT_LATE_WORDS if self.late else self._waits_for()[1]
+        elif event == "boot.late":
+            self.late, self.status = True, BOOT_LATE_WORDS
+        elif event == "restart.execute":
+            # Asked for here, by the control under the words: the app starts the board again and ends.
+            self.late = self.sure = False
+            self.status = ""
+            self._rest()
+            self.mode, self.progress = "off", 0.0
         elif event == "boot.complete":
             self.status = ""
+            self.late = self.sure = False
+            without = said.get("without") or ()
+            self.trouble, self.trouble_says = next(((line, says) for name, line, says in WITHOUT if name in without),
+                                                   ("", ""))
             self._rest()
             self._offers = True
             self._asks.append(("wifi.look", {}))
@@ -1275,7 +1326,8 @@ class Face:
 
     def _run_on(self) -> None:
         now = self._now()
-        at, self.status = self._waits_for()
+        at, words = self._waits_for()
+        self.status = BOOT_LATE_WORDS if self.late else words
         further = self.progress + (now - self._ran_on_at) / BOOT_USUALLY_S
         self.progress = max(self.progress, min(at - BOOT_SHORT_OF_A_MARK, further))
         self._ran_on_at = now

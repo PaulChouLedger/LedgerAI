@@ -54,6 +54,10 @@ Item {
     property bool following: false           // the five seconds after an answer: she listens, and what is on the face stays
     property real progress: 1                // how far round the ring is while she starts or shuts down, 0 to 1
     property string status: ""               // while she starts: what she is doing, in a few words
+    property bool late: false                // her start is late: a control that starts the board again is under them
+    property bool sure: false                // it was tapped once, and asks to be tapped again
+    property string trouble: ""              // she started without something: what she cannot do, where the day stands
+    property string troubleSays: ""          // and in a sentence, on the page a tap on that opens
     // Locked (the app's lock says each, boot/lock.py):
     property bool asked: false               // the lock's page is up; it is not once nobody has been there for a minute
     property string proof: ""                // what the page asks for: "voice" or "passcode"
@@ -146,6 +150,8 @@ Item {
     signal nextTapped()                      // in the first setup: on, without this
     signal sleepTapped()                     // on the Power page
     signal restartTapped()
+    signal startAgainTapped()                // while she starts, and is late: the control under the words
+    signal troubleTapped()                   // at rest: the line that says what she started without
     signal resetTapped()                     // there, and on the lock's page: the page that erases everything
     signal eraseHeld()                       // on that page: its control was held to its end
     signal handleTapped(string handle)       // on the report page: the Telegram handle that was typed
@@ -347,6 +353,16 @@ Item {
                 anchors.horizontalCenter: parent.horizontalCenter; y: 660
                 text: face.status; size: Look.note; color: Look.dim
             }
+            // Late, the app says, and it waits on (up to ten minutes): the one thing there is to do about
+            // it. A tap makes it ask, and a second tap starts the board again.
+            GlassRow {
+                objectName: "startover"
+                visible: face.late
+                anchors.horizontalCenter: parent.horizontalCenter; y: 736
+                width: face.sure ? 540 : 340; height: 92
+                backdrop: backdrop; icon: "rotate-cw"; label: face.sure ? "Tap again to restart" : "Restart"; lit: face.sure
+                onTapped: face.startAgainTapped()
+            }
         }
         // Locked: the lock's page, which comes when everything is loaded and before the face does, and
         // again when she has slept. A lock, that she is locked, and what the app's lock says: what opens
@@ -460,8 +476,31 @@ Item {
                 text: face.clock; size: 310 - 186 * face.wake; weight: 200; font.letterSpacing: -12 + 8 * face.wake
             }
             Type {
+                objectName: "day"
+                visible: face.trouble === "" || face.wake > 0.5
                 anchors.horizontalCenter: parent.horizontalCenter; y: 584 - 344 * face.wake
                 text: face.day; size: Look.body - (Look.body - Look.note) * face.wake; color: Look.dim
+            }
+            // She started without something she needs: where the day stands at rest, what she cannot do,
+            // in the one warm light. A tap on it opens the page that says it whole and starts her again.
+            Item {
+                objectName: "trouble"
+                visible: face.trouble !== "" && face.wake <= 0.5
+                enabled: !face.booting && !face.leaving && !face.dark && !face.paged && !face.locking
+                anchors.horizontalCenter: parent.horizontalCenter; y: 560
+                width: said.width + 52; height: 92
+                opacity: there.pressed ? 0.5 : 1
+                Type {
+                    id: said
+                    objectName: "cannot"
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: face.trouble; size: Look.body; weight: Look.strong; color: Look.light
+                }
+                Icon {
+                    anchors.left: said.right; anchors.leftMargin: 12; anchors.verticalCenter: parent.verticalCenter
+                    name: "chevron-right"; size: 40; color: Look.light
+                }
+                TapHandler { id: there; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: face.troubleTapped() }
             }
         }
 
@@ -572,6 +611,14 @@ Item {
             onRestartTapped: face.restartTapped()
             onShutDownTapped: face.shutDownTapped()
             onResetTapped: face.resetTapped()
+            onBackTapped: face.backTapped()
+        }
+        TroublePage {
+            visible: opacity > 0.01; opacity: face.page === "trouble" ? face.paging : 0
+            enabled: opacity > 0.99
+            backdrop: backdrop
+            title: face.trouble; says: face.troubleSays
+            onRestartTapped: face.restartTapped()
             onBackTapped: face.backTapped()
         }
         ResetPage {

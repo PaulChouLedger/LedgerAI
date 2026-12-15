@@ -218,6 +218,8 @@ class Screen(QObject):
         self._root.nextTapped.connect(lambda: self._turn(self._face.go_on))
         self._root.sleepTapped.connect(lambda: self._turn(self._face.sleep))
         self._root.restartTapped.connect(lambda: self._turn(self._face.restart))
+        self._root.startAgainTapped.connect(lambda: self._turn(self._face.start_again))
+        self._root.troubleTapped.connect(lambda: self._turn(lambda: self._face.open("trouble")))
         self._root.resetTapped.connect(lambda: self._turn(lambda: self._face.open("reset")))
         self._root.eraseHeld.connect(lambda: self._turn(self._face.erase))
         self._root.reportTapped.connect(lambda: self._turn(lambda: self._face.open("report")))

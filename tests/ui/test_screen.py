@@ -204,7 +204,8 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck",
                                "documents": [], "report": "", "words": "", "handle": "", "begun": False, "update": "", "updateSays": "", "fetching": False,
                                "removing": "", "following": False, "clock": result["clock"][0], "day": result["clock"][1],
-                               "picking": False, "picked": [], "many": False, "filesSay": ""}
+                               "picking": False, "picked": [], "many": False, "filesSay": "",
+                               "late": False, "sure": False, "trouble": "", "troubleSays": ""}
 
 
 def test_while_the_app_starts_the_ring_goes_as_far_round_as_what_is_loaded(result):
