@@ -323,7 +323,7 @@ def test_the_reporter_hears_of_a_proven_pack_on_the_bus_and_is_listening_before_
 
 # --- What the log that is sent does not have -----------------------------------
 
-NAMES = ("Order 4412-9983 (final).pdf", "my, list 0.50, x.txt", "tax return 2025.pdf", "car_insurance.pdf",
+NAMES = ("Order 4412-9983 (final).pdf", "my, list 0.50, x.txt", "tax return 2025.pdf", "car_insurance.pdf", "what I spent, 2026.xlsx",
          "home.pdf", "notes, 2026 (old).txt", "a (page 2) b.md")
 THE_APPS_LOG = """\
 [upload] Order 4412-9983 (final).pdf (48213 bytes) → /home/aura/LedgerAI/data/input/Order 4412-9983 (final).pdf
@@ -337,6 +337,12 @@ car_insurance.pdf (page 1, paragraph 2) 0.61 by its words
 [llm_engine] Passages: notes, 2026 (old).txt 0.71, a (page 2) b.md (pages 5 to 6) 0.66 as its other paragraphs begin\
 ; searched for as the conversation, which it says little without
 [llm_engine] Passages: home.pdf (paragraph 4) 1.00
+[llm_engine] Passages: what I spent, 2026.xlsx (paragraphs 1 to 7) 0.62 as the whole of it, \
+what I spent, 2026.xlsx (paragraphs 8 to 12) 0.62 as the whole of it
+[llm_engine] Passages: what I spent, 2026.xlsx (paragraphs 1 to 7) 0.71, what I spent, 2026.xlsx (paragraphs 13 to 15) 0.58, \
+what I spent, 2026.xlsx (paragraphs 8 to 12) 0.44 as the rest of it, home.pdf (page 1) 0.52 by its words
+[llm_engine] The sum of 3 totals in them was worked out for her
+[llm_engine] She was told to start broad
 [llm_engine] Passages: none (the nearest, at 0.52, has none of its words)
 [llm_engine] Passages: none (the nearest, at 0.41, is not close, and this asks for nothing)
 [llm_engine] Passages: none; searched for as the conversation, which it says little without
@@ -353,6 +359,12 @@ document 1 (page 1, paragraph 2) 0.61 by its words
 [llm_engine] Passages: document 1 0.71, document 2 (pages 5 to 6) 0.66 as its other paragraphs begin\
 ; searched for as the conversation, which it says little without
 [llm_engine] Passages: document 1 (paragraph 4) 1.00
+[llm_engine] Passages: document 1 (paragraphs 1 to 7) 0.62 as the whole of it, \
+document 1 (paragraphs 8 to 12) 0.62 as the whole of it
+[llm_engine] Passages: document 1 (paragraphs 1 to 7) 0.71, document 1 (paragraphs 13 to 15) 0.58, \
+document 1 (paragraphs 8 to 12) 0.44 as the rest of it, document 2 (page 1) 0.52 by its words
+[llm_engine] The sum of 3 totals in them was worked out for her
+[llm_engine] She was told to start broad
 [llm_engine] Passages: none (the nearest, at 0.52, has none of its words)
 [llm_engine] Passages: none (the nearest, at 0.41, is not close, and this asks for nothing)
 [llm_engine] Passages: none; searched for as the conversation, which it says little without
@@ -375,6 +387,9 @@ def test_a_passage_line_that_cannot_be_told_apart_is_not_written_out():
         "[llm_engine] Passages: (not written out: its documents' names could not be told from the rest)")
     assert without_what_was_said("[llm_engine] Passages: policy.pdf 0.86, and then policy two") == (
         "[llm_engine] Passages: (not written out: its documents' names could not be told from the rest)")
+    # A name that has something like a mark in it is a name: only the engine's own words, as it writes them, are a mark.
+    assert without_what_was_said("[llm_engine] Passages: notes 0.50_by_its_words, b.txt 0.61") == (
+        "[llm_engine] Passages: document 1 0.61")
     # A document that is called as the line begins when nothing was found is a document all the same.
     assert "none.pdf" not in without_what_was_said("[llm_engine] Passages: none.pdf (page 1) 0.80")
     for named in ("none (the nearest, at 0.52, x).pdf 0.80", "none (the nearest, at 0.52, x) 0.80",
@@ -420,9 +435,25 @@ def test_the_lines_that_name_a_document_are_the_ones_the_app_writes():
     engine = (REPO / "aura" / "llm" / "engine.py").read_text()
     assert 'print("[llm_engine] Passages: " + (", ".join(' in engine
     assert "f\"{passage.file} {f'({where.span(passage)}) ' if passage.parts else ''}{passage.score:.2f}{mark}\"" in engine
-    for words in ('" by its words"', '" as its other paragraphs begin"', '"none" + (f" (the nearest, at {own:.2f}, {nearest_only})"',
+    for words in ('"none" + (f" (the nearest, at {own:.2f}, {nearest_only})"',
                   '"; searched for as the conversation, which it says little without"'):
         assert words in engine
+    # How a passage came to be given stands after its score, and each such mark is known here: with one that
+    # is not, a report has no line of the passages at all (15 December: " as the whole of it", " as the rest
+    # of it" were the engine's for half an hour before this file knew them).
+    import re
+    from device.report import _MARKS
+    find = engine[engine.index("    def find(self, question: str, earlier"):engine.index('print("[llm_engine] Passages: "')]
+    put_on = [line for line in find.splitlines() if re.search(r"\bmarks\b.*=", line)]
+    given = [re.findall(r'\["([^"]*)"\] \* len\(', line) for line in put_on]
+    assert put_on and all(len(words) == 1 for words in given), \
+        "the marks are put on in a way this test does not read: see report.py, _MARKS"
+    marks = {words[0] for words in given} - {""}
+    assert marks == set(_MARKS), "a mark report.py does not know (Aura connectivity's): a report would leave the line out"
+    for mark in marks:
+        assert mark.startswith(" ") and re.fullmatch(r"[a-z ]+", mark), "a mark is words written in the engine"
+        assert without_what_was_said(f"[llm_engine] Passages: my own.pdf (page 2) 0.70{mark}, b.txt 0.61") == (
+            f"[llm_engine] Passages: document 1 (page 2) 0.70{mark}, document 2 0.61")
     # Why the nearest passage was not given is sent as the engine says it, whatever the words: so they have to
     # be words written in the engine, with nothing of the question or of a document in them, and no bracket.
     # The engine may say a new reason without this test or report.py being changed.

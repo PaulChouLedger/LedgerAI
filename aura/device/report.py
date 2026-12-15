@@ -114,10 +114,15 @@ _UPLOAD_LINES = (
 )
 # The engine's line that says which passages a question was given (llm/engine.py):
 # "[llm_engine] Passages: policy.pdf (page 3, paragraphs 2 to 4) 0.86, notes.txt 0.61 by its words"
+# "[llm_engine] Passages: spent.xlsx (paragraphs 1 to 7) 0.62 as the whole of it"
 _PASSAGES = "[llm_engine] Passages: "
 _PLACE = r"pages? \d+(?: to \d+)?(?:, paragraphs? \d+(?: to \d+)?)?|paragraphs? \d+(?: to \d+)?"
+# How a passage came to be given, as the engine says it after the score. The words are the engine's own and
+# are sent as they are. A line with a mark that is not among these is not written out at all, so
+# tests/aura/test_report.py fails when the engine has one this does not know.
+_MARKS = (" by its words", " as its other paragraphs begin", " as the whole of it", " as the rest of it")
 _PASSAGE = re.compile(rf"(?P<name>.+?) (?:\((?P<place>{_PLACE})\) )?(?P<score>-?\d\.\d\d)"
-                      r"(?P<mark> by its words| as its other paragraphs begin)?(?:, |$)")
+                      rf"(?P<mark>{'|'.join(map(re.escape, _MARKS))})?(?:, |$)")
 # ... and when it was given none: "none", or "none (the nearest, at 0.52, has none of its words)". Why the
 # nearest was not given is in the engine's own words, whichever they are: they are written in the engine and
 # have nothing of the user's in them (tests/aura/test_report.py holds it to that), so the engine may say a new
