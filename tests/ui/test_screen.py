@@ -221,18 +221,22 @@ def test_while_the_app_starts_the_ring_goes_as_far_round_as_what_is_loaded(resul
 
 
 FIRST = r'''
-import json, sys
+import json, sys, time
 sys.path.insert(0, sys.argv[1])
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QGuiApplication
+import screen.face
 from screen.screen import Screen
 
 app = QGuiApplication([])
+began = time.monotonic()
 shown = Screen(side=540, setup=False)
 face = shown.view.rootObject()
 def as_it_is():
     return {name: face.property(name) for name in ("mode", "starting", "drawnRound", "progress", "wake", "paging")}
 result = {"as it is made": as_it_is()}
+result["the ring ran as far in a second"] = 1 / screen.face.BOOT_USUALLY_S
+result["loaded_in"] = time.monotonic() - began
 first = shown.view.grabWindow()
 
 def later():
@@ -261,9 +265,14 @@ def test_the_first_thing_on_the_screen_is_her_start_and_not_the_face(tmp_path):
     made, later = first["as it is made"], first["a second later"]
     assert made["mode"] == "boot"
     assert made["starting"] == 1, "her mark and name are there whole, and no clock under them"
-    assert made["drawnRound"] <= made["progress"] < 0.02, "and the ring begins where her start is, not whole"
+    # As far as the ring runs in the time the face took to load there, and no further: how long that is
+    # is the machine's (0.65 s on a busy Mac, where this allowed 0.48 s and failed).
+    as_far_as_it_ran = first["loaded_in"] * first["the ring ran as far in a second"]
+    assert made["drawnRound"] <= made["progress"] <= as_far_as_it_ran + 0.0001, \
+        "and the ring begins where her start is, not whole"
     assert (made["wake"], made["paging"]) == (0, 0)
-    assert later["starting"] == 1 and made["drawnRound"] <= later["drawnRound"] < 0.1, "from there it only goes on"
+    assert later["starting"] == 1 and made["drawnRound"] <= later["drawnRound"] <= 0.12 + 0.0001, \
+        "from there it only goes on, short of its first mark (0.14), which nothing has been loaded for"
     assert first["points"] > 30_000 and first["not the same"] < 40, "the first picture is the one that stays"
 
 
