@@ -829,7 +829,7 @@ def test_a_question_about_herself_is_not_given_what_is_not_close(rule, capsys, s
     engine = engine_with(rule, Model(), scored(0.58, 0.56))
     engine._search.of_its_words = {said: 1.0}
     assert engine.find(said, []) == []
-    assert "[llm_engine] Passages: none (the nearest, at 0.58, is not close, and this asks for nothing)\n" \
+    assert "[llm_engine] Passages: none (the nearest, at 0.58, is not close, and this is asked of herself)\n" \
         in capsys.readouterr().out
     engine._search.found = scored(0.62, 0.56)
     assert files(engine.find(said, [])) == ["1.txt", "2.txt"], "close, it is given as anything is"

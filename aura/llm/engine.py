@@ -595,11 +595,12 @@ class LLMEngine:
         said = said or text
         if not found or WEAK_UNDER is None or found[0].score >= WEAK_UNDER:
             return ""
-        # One wording in the log for both, "asks for nothing" (of the documents): the report by Telegram
-        # knows this line by its words (device/report.py, _NO_PASSAGES), and a third would not be known there.
-        if ((ASKS is not None and not ASKS.search(text))
-                or (TO_HER is not None and TO_HER.search(said) and not REQUEST.search(said))):
+        # Each reason is words written here, with no bracket in them: the report by Telegram knows the line
+        # by its shape, and a reason made of what was said would carry it out (device/report.py, _NO_PASSAGES).
+        if ASKS is not None and not ASKS.search(text):
             return "is not close, and this asks for nothing"
+        if TO_HER is not None and TO_HER.search(said) and not REQUEST.search(said):
+            return "is not close, and this is asked of herself"
         return "has none of its words" if self._search.has_of_its_words(text) < WEAK_WITH else ""
 
     def _as_the_others_begin(self, question: str, found: list[Found]) -> list[Found]:
