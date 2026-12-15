@@ -143,16 +143,18 @@ def test_each_step_gets_the_memory_the_last_step_left(wake_word):
 
 
 def test_it_wakes_at_the_threshold_and_not_below(wake_word, capsys):
-    assert wake_word.THRESHOLD == 0.5
+    assert wake_word.THRESHOLD == 0.6, "the user's stopgap of 14 December; the tuning run at the puck sets it"
     detector = wake_word.WakeWord(wake_word.TEST_MODEL)
-    assert 'Listening for "hey stand-in" (model.onnx, threshold 0.5)' in capsys.readouterr().out
+    assert 'Listening for "hey stand-in" (model.onnx, threshold 0.6)' in capsys.readouterr().out
 
-    just_below = np.nextafter(np.float32(0.5), np.float32(0))
-    assert feed(detector, audio_with_scores(0.0, 0.3, just_below, 0.2), piece=1280) == []
+    at_it = np.float32(0.6)                         # the least a float32 can be and not be under 0.6
+    assert at_it >= wake_word.THRESHOLD > np.nextafter(at_it, np.float32(0))
+    just_below = np.nextafter(at_it, np.float32(0))
+    assert feed(detector, audio_with_scores(0.0, 0.3, 0.5, 0.55, just_below, 0.2), piece=1280) == []
     assert "Heard" not in capsys.readouterr().out
 
-    assert feed(detector, audio_with_scores(0.0, 0.5, 0.0), piece=1280) == [1]
-    assert "Heard the wake phrase (score 0.50, level 0.50)" in capsys.readouterr().out
+    assert feed(detector, audio_with_scores(0.0, at_it, 0.0), piece=1280) == [1]
+    assert "Heard the wake phrase (score 0.60, level 0.60)" in capsys.readouterr().out
 
 
 def lines_logged(capsys):

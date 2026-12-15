@@ -34,8 +34,17 @@ MODEL_PATH = ASSETS_DIR / "wake_word" / MODEL_FILE
 # The score, 0 to 1, from which the phrase counts as heard. The model was made
 # for 0.5. By LiveKit's own test of it (500 sayings of the phrase, an hour of
 # other speech): 91 % heard and two false wakes in the hour at 0.5, 91 % and
-# none at 0.52. To be set with the user's voice at the puck.
-THRESHOLD = 0.5
+# none at 0.52.
+#
+# 0.6 is a stopgap, the user's word of 14 December, from one evening at the
+# Orin NX: a 3D printer and talk in the room woke her four times, at 0.50,
+# 0.51, 0.50 and 0.55 (near misses up to 0.49), and his own three sayings, at
+# the puck, scored 0.68, 0.78 and 0.79. That is seven numbers. What his voice
+# scores from across the room is not known, and 0.6 may cost him wakes there:
+# of LiveKit's 500 sayings it hears 436 where 0.5 hears 457. The tuning run
+# sets it (his voice at four distances, an hour of television, the printer
+# and talk in the room; the jetson-setup skill has the steps).
+THRESHOLD = 0.6
 FRAME_SAMPLES = 1280                # the model takes 80 ms of 16 kHz audio at a time
 WARMUP_FRAMES = 25                  # a new model first hears 2 s of silence, as in LiveKit's package
 # The threads onnxruntime runs the model with. Left to itself it starts one

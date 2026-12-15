@@ -7,7 +7,8 @@ The first phrase is the model's; the others are phrases close to it, which it sh
 
 Each phrase is said by each voice (`say`), put at three levels with half a second of quiet before
 and a second after, and given to the app's WakeWord 80 ms at a time from silence. The number is the
-highest score of the utterance; the app counts the phrase as heard from 0.5.
+highest score of the utterance; the app counts the phrase as heard from THRESHOLD
+(aura/speech/wake_word.py: 0.6 since 14 December, 0.5 when the trials kept were made).
 """
 import contextlib
 import io
