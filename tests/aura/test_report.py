@@ -338,6 +338,7 @@ car_insurance.pdf (page 1, paragraph 2) 0.61 by its words
 ; searched for as the conversation, which it says little without
 [llm_engine] Passages: home.pdf (paragraph 4) 1.00
 [llm_engine] Passages: none (the nearest, at 0.52, has none of its words)
+[llm_engine] Passages: none (the nearest, at 0.41, is not close, and this asks for nothing)
 [llm_engine] Passages: none; searched for as the conversation, which it says little without
 [llm_engine] Reply: the search 0.09 s, the prompt's 912 tokens read in 1.48 s, 17 tokens written in 1.59 s"""
 WHAT_LEAVES_OF_IT = """\
@@ -353,6 +354,7 @@ document 1 (page 1, paragraph 2) 0.61 by its words
 ; searched for as the conversation, which it says little without
 [llm_engine] Passages: document 1 (paragraph 4) 1.00
 [llm_engine] Passages: none (the nearest, at 0.52, has none of its words)
+[llm_engine] Passages: none (the nearest, at 0.41, is not close, and this asks for nothing)
 [llm_engine] Passages: none; searched for as the conversation, which it says little without
 [llm_engine] Reply: the search 0.09 s, the prompt's 912 tokens read in 1.48 s, 17 tokens written in 1.59 s"""
 
@@ -391,12 +393,19 @@ def test_the_lines_that_name_a_document_are_the_ones_the_app_writes():
     engine = (REPO / "aura" / "llm" / "engine.py").read_text()
     assert 'print("[llm_engine] Passages: " + (", ".join(' in engine
     assert "f\"{passage.file} {f'({where.span(passage)}) ' if passage.parts else ''}{passage.score:.2f}{mark}\"" in engine
-    for words in ('" by its words"', '" as its other paragraphs begin"', '"none" + (f" (the nearest, at {own:.2f}, has none of its words)"',
+    for words in ('" by its words"', '" as its other paragraphs begin"', '"none" + (f" (the nearest, at {own:.2f}, {nearest_only})"',
                   '"; searched for as the conversation, which it says little without"'):
         assert words in engine
-    # Every way the engine says where a passage stands is one this file takes for a place.
-    sys.path.insert(0, str(REPO / "aura"))
+    # Every way the engine says why the nearest passage was not given is one this file takes for "none".
     import re
+    from device.report import _NO_PASSAGES
+    said = engine[engine.index("def _only_the_nearest"):engine.index("def _as_the_others_begin")]
+    whys = [why for why in re.findall(r'return "([^"]*)"', said) if why]
+    assert len(whys) == 2 and len(re.findall(r"\breturn\b", said)) == 3, "a new way to say it: add it to _NO_PASSAGES"
+    for why in whys:
+        line = f"[llm_engine] Passages: none (the nearest, at 0.52, {why})"
+        assert _NO_PASSAGES.fullmatch(f"none (the nearest, at 0.52, {why})") and without_what_was_said(line) == line
+    # Every way the engine says where a passage stands is one this file takes for a place.
     from device.report import _PLACE
     from rag import where
 
@@ -514,3 +523,113 @@ def test_a_report_kept_before_this_was_so_is_sent_without_them_too(tmp_path):
     assert sent[1] == WHAT_LEAVES_OF_IT + "\n[speaker] Saying (what was said, 33 signs), begun 0.4 s after"
     assert without_what_was_said(sent[1]) == sent[1], "struck out once, it is not struck out again"
     assert list(tmp_path.glob("*.json")) == []
+
+
+# --- ... nor the name of a Wi-Fi network ---------------------------------------
+
+NETWORKS = ("Alder Home", "AlderGuest", "Bob's place", "Home: Error x")
+THE_WIFIS_LOG = """\
+[wifi] Could not join Alder Home: Error: Connection activation failed: (7) Secrets were required, but not provided.
+Hint: use 'journalctl -xe NM_CONNECTION=Alder Home + NM_DEVICE=wlan0' to get more details.
+[wifi] Joined Alder Home
+[wifi] Could not join AlderGuest: Error: No network with SSID 'AlderGuest' found.
+[wifi] Forgot Alder Home
+[wifi] Could not forget Bob's place: Error: not authorized to delete.
+[wifi] Could not join Bob's place: Error: No network with SSID 'Bob's place' found.
+[wifi] Could not join Home: Error x: Error: No network with SSID 'Home: Error x' found.
+[wifi] Joined Home: Error x
+[wifi] Could not join Alder Home: the Wi-Fi is not on it, and nmcli wrote: Device 'wlan0' activated with 'Alder Home'.
+[wifi] Could not join Alder Home: nmcli had not finished after 40 s
+[wifi] Could not forget Alder Home: the Wi-Fi is on no network
+[wifi] Could not join Alder Home: there is no nmcli here
+[wifi] Could not join Alder Home: [Errno 13] Permission denied: 'nmcli'
+[wifi] Could not join Alder Home: words nobody knows of Alder Home
+[wifi] Switched off
+[wifi] The networks could not be listed: Error: NetworkManager is not running.
+[wifi] She is locked: the Wi-Fi is not joined
+[name] aura-k7m2.local is 192.168.1.5 on this network"""
+WHAT_LEAVES_OF_THE_WIFIS = """\
+[wifi] Could not join network 1: Error: Connection activation failed: (7) Secrets were required, but not provided.
+Hint: use (a name) to get more details.
+[wifi] Joined network 1
+[wifi] Could not join network 2: Error: No network with SSID (a name) found.
+[wifi] Forgot network 1
+[wifi] Could not forget network 3: Error: not authorized to delete.
+[wifi] Could not join a network (why is not written out: the name could not be told from it)
+[wifi] Could not join network 4: Error: No network with SSID (a name) found.
+[wifi] Joined network 4
+[wifi] Could not join network 1: the Wi-Fi is not on it, and nmcli wrote: Device (a name).
+[wifi] Could not join network 1: nmcli had not finished after 40 s
+[wifi] Could not forget network 1: the Wi-Fi is on no network
+[wifi] Could not join network 1: there is no nmcli here
+[wifi] Could not join network 1: [Errno 13] Permission denied: (a name)
+[wifi] Could not join a network (why is not written out: the name could not be told from it)
+[wifi] Switched off
+[wifi] The networks could not be listed: Error: NetworkManager is not running.
+[wifi] She is locked: the Wi-Fi is not joined
+[name] aura-k7m2.local is 192.168.1.5 on this network"""
+
+
+def test_the_log_that_is_sent_has_no_name_of_a_network():
+    """The user, 14 December, 23:13: "network names should be ommited as well". A network's name is often a
+    family's or a street's. One that was refused and then joined is still seen to be the one."""
+    leaves = without_what_was_said(THE_WIFIS_LOG)
+    assert leaves == WHAT_LEAVES_OF_THE_WIFIS
+    for name in (*NETWORKS, "Alder", "Bob", "Guest", "Error x:"):
+        assert name not in leaves
+    assert without_what_was_said(leaves) == leaves, "a report that was kept is sent through here a second time"
+    # ... and its log may begin anywhere: what is left of one has the last 200 lines of what was struck out.
+    later = "[wifi] Joined network 2\n[wifi] Forgot network 1\n[wifi] Could not join network 3: Error: Timeout 30 sec expired."
+    assert without_what_was_said(later) == later
+
+
+def test_what_nmcli_wrote_in_more_lines_than_one_is_nmclis_to_the_next_line_of_the_app():
+    log = without_what_was_said("[wifi] Could not join Alder Home: Error: it failed.\n"
+                                "  the connection 'Alder Home' was not activated\n"
+                                "[speaker] Said 1.3 s, made in 0.41 s\n"
+                                "KeyError: 'Alder Home'\n")
+    assert log == ("[wifi] Could not join network 1: Error: it failed.\n"
+                   "  the connection (a name) was not activated\n"
+                   "[speaker] Said 1.3 s, made in 0.41 s\n"
+                   "KeyError: 'Alder Home'"), "what follows another part's line is not nmcli's"
+
+
+def test_the_lines_that_name_a_network_are_the_ones_the_app_writes():
+    """What is struck out is found by the lines' own shapes: a new line of the Wi-Fi's fails here, and is
+    looked at for whether it names a network, before it can take one to the chat."""
+    import re
+    from device.report import _WHY_BEGINS
+    wifi = (REPO / "aura" / "device" / "wifi.py").read_text()
+    lines = sorted(found.strip() for found in re.findall(r'f?"\[wifi\] [^"]*"', wifi))
+    assert lines == sorted([
+        'f"[wifi] She is locked: the Wi-Fi is not {asked}"',
+        'f"[wifi] The networks could not be listed: {wrote}"',
+        'f"[wifi] Joined {name}"',
+        'f"[wifi] Could not join {name}: "',
+        'f"[wifi] Forgot {name}"',
+        'f"[wifi] Could not forget {name}: {wrote}"',
+        'f"[wifi] Switched {\'on\' if on else \'off\'}"',
+        'f"[wifi] Could not be switched {\'on\' if on else \'off\'}: {wrote}"',
+    ]), "a line of the Wi-Fi's is new or has changed: see in report.py whether it names a network"
+    assert wifi.count("[wifi]") == len(lines)
+    assert 'print(f"[wifi] Could not join {name}: " + (wrote.replace(password, "(the password)") if password else wrote))' in wifi
+    # What stands in nmcli's place when it wrote nothing of its own is a way a why begins.
+    for own in ('return False, "there is no nmcli here"', 'return False, f"nmcli had not finished after {within_s:.0f} s"',
+                'wrote = f"the Wi-Fi is not on it, and nmcli wrote: {wrote}"', 'False, "the Wi-Fi is on no network")'):
+        assert own in wifi
+        words = re.search(r'"([^"{]*)', own).group(1)
+        assert any(words.startswith(begins) for begins in _WHY_BEGINS), words
+    # No other part of the app prints a line of the Wi-Fi's, or one with a network in it but these two,
+    # which name the device and not the network.
+    others = []
+    for path in sorted((REPO / "aura").rglob("*.py")):
+        if path.name == "wifi.py":
+            continue
+        source = path.read_text()
+        assert "[wifi]" not in source or path.name == "report.py", path
+        others += [line.strip() for line in source.splitlines()
+                   if "print(" in line and re.search(r"network|wi-?fi|ssid", line, re.I)]
+    assert others == [
+        'print(f"[name] This device has no name on the network: neither {SERIAL} nor {MACHINE_ID} can be read")',
+        'print(f"[name] {self.name} is {address} on this network")',
+    ], "a new line that speaks of a network: see whether it names one"

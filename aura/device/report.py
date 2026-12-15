@@ -36,6 +36,13 @@ says which passages a question was given. Until 14 December only the first
 was done: every sentence she spoke ("[speaker] Saying ..."), every
 transcript ("[whisper_engine] '...'") and every file name went to the chat
 with a report. The log on the device is as it was.
+
+**Nor is the name of a Wi-Fi network** (the user, 14 December, 23:13:
+"network names should be ommited as well"). The Wi-Fi's lines say "network
+1", "network 2" where they named one, numbered as they come, so that a
+network that was refused and then joined is seen to be the one. What nmcli
+wrote of a network that was not joined is kept, without what it quotes,
+which is where it names the network ("No network with SSID (a name) found").
 The token is never printed.
 """
 
@@ -106,7 +113,9 @@ _PASSAGES = "[llm_engine] Passages: "
 _PLACE = r"pages? \d+(?: to \d+)?(?:, paragraphs? \d+(?: to \d+)?)?|paragraphs? \d+(?: to \d+)?"
 _PASSAGE = re.compile(rf"(?P<name>.+?) (?:\((?P<place>{_PLACE})\) )?(?P<score>-?\d\.\d\d)"
                       r"(?P<mark> by its words| as its other paragraphs begin)?(?:, |$)")
-_NO_PASSAGES = re.compile(r"none(?: \(the nearest, at -?\d\.\d\d, has none of its words\))?")
+# ... and when it was given none: "none", or "none (the nearest, at 0.52, has none of its words)"
+_NO_PASSAGES = re.compile(r"none(?: \(the nearest, at -?\d\.\d\d, "
+                          r"(?:has none of its words|is not close, and this asks for nothing)\))?")
 _AS_THE_CONVERSATION = "; searched for as the conversation, which it says little without"
 
 
@@ -154,12 +163,76 @@ def _without_what_it_quotes(line: str) -> str:
     return f"{line[:first]}(what was said, {last - first - 1} signs){line[last + 1:]}"
 
 
+# The Wi-Fi's lines that name a network (device/wifi.py): "[wifi] Joined NAME", "[wifi] Forgot NAME", and
+# "[wifi] Could not join NAME: WHY", "[wifi] Could not forget NAME: WHY", where WHY is what nmcli wrote or
+# what wifi.py says in its place. A name can have anything in it, a colon and a quotation mark too.
+_WIFI = "[wifi] "
+_NAMED_ALONE = ("Joined ", "Forgot ")
+_NAMED_WITH_WHY = ("Could not join ", "Could not forget ")
+# How a WHY begins: nmcli's own words, and wifi.py's.
+_WHY_BEGINS = ("Error", "Warning", "the Wi-Fi is not on it, and nmcli wrote: ", "the Wi-Fi is on no network",
+               "there is no nmcli here", "nmcli had not finished after ", "[Errno ")
+_A_NETWORK = "a network"
+_STRUCK_NETWORK = re.compile(r"network \d+")
+_WHY_NOT_WRITTEN = "(why is not written out: the name could not be told from it)"
+_A_NAME = "(a name)"
+
+
+def _without_quotes(text: str) -> str:
+    """`text` with "(a name)" from its first quotation mark to its last: nmcli quotes the network it speaks of."""
+    marks = [at for at, sign in enumerate(text) if sign in _QUOTE_MARKS]
+    return text if len(marks) < 2 else text[:marks[0]] + _A_NAME + text[marks[-1] + 1:]
+
+
+def _network(name: str, numbers: dict) -> str:
+    """What stands for the network `name`: "network 1" for the first of a log, "network 2" for the next.
+    One that is struck out already stays as it is: a log is sent through here twice (a report that was kept)."""
+    if name == _A_NETWORK or _STRUCK_NETWORK.fullmatch(name):
+        return name
+    return f"network {numbers.setdefault(name, len(numbers) + 1)}"
+
+
+def _without_the_networks_name(line: str, numbers: dict) -> str:
+    """`line` without the name of a Wi-Fi network, when it is one of the Wi-Fi's lines that have one."""
+    before, mark, said = line.partition(_WIFI)
+    if not mark:
+        return line
+    for begins in _NAMED_ALONE:
+        if said.startswith(begins):
+            return before + mark + begins + _network(said[len(begins):], numbers)
+    for begins in _NAMED_WITH_WHY:
+        if not said.startswith(begins):
+            continue
+        rest = said[len(begins):]
+        # The name ends where the why begins: at the last place that reads so. What is between the first
+        # quotation mark and the last is nmcli quoting the name, or the name itself: the why does not begin there.
+        marks = [at for at, sign in enumerate(rest) if sign in _QUOTE_MARKS]
+        quoted = range(marks[0], marks[-1] + 1) if len(marks) > 1 else range(0)
+        ends = [at for at in range(len(rest)) if at not in quoted
+                and any(rest.startswith(": " + why, at) for why in _WHY_BEGINS)]
+        if not ends:
+            return f"{before}{mark}{begins}{_A_NETWORK} {_WHY_NOT_WRITTEN}"
+        return f"{before}{mark}{begins}{_network(rest[:ends[-1]], numbers)}: {_without_quotes(rest[ends[-1] + 2:])}"
+    return line
+
+
 def without_what_was_said(log: str) -> str:
     """`log` as it may leave the device: without the lines that are what
     anyone said, without what the other lines quote, without the names of
-    the user's documents, and only the last stretch of what remains."""
-    kept = [_without_what_it_quotes(_without_the_documents_names(line))
-            for line in log.splitlines() if not any(mark in line for mark in _NOT_IN_THE_LOG)]
+    the user's documents and of the Wi-Fi's networks, and only the last
+    stretch of what remains."""
+    kept, networks, nmcli_goes_on = [], {}, False
+    for line in log.splitlines():
+        if any(mark in line for mark in _NOT_IN_THE_LOG):
+            continue
+        if _WIFI in line:
+            nmcli_goes_on = True
+            line = _without_the_networks_name(line, networks)
+        elif nmcli_goes_on and not line.lstrip().startswith("["):
+            line = _without_quotes(line)        # what nmcli wrote had more than one line: the others are its too
+        else:
+            nmcli_goes_on = False
+        kept.append(_without_what_it_quotes(_without_the_documents_names(line)))
     return "\n".join(kept[-LOG_LINES:])
 
 
