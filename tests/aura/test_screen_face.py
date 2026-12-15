@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
 from screen import face as face_module      # noqa: E402
-from screen.face import (BOOT_MARKS, BOOT_USUALLY_S, FILES_LOOK_EVERY_S, PAGE_STAYS_S, SOUND_STAYS_S, UNLOCKING_S,    # noqa: E402
+from screen.face import (BOOT_MARKS, BOOT_USUALLY_S, FILES_GO_WITHIN_S, FILES_LOOK_EVERY_S, PAGE_STAYS_S, SOUND_STAYS_S, UNLOCKING_S,    # noqa: E402
                          WIFI_LOOKS_EVERY_S, Face, clock, day)
 
 QUESTION = "Who is the plumber?"
@@ -125,7 +125,8 @@ NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking
            "joining": "", "refused": "", "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
            "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck", "updateSays": "", "fetching": False,
            "documents": [], "report": "", "words": "",
-           "handle": "", "begun": False, "update": "", "removing": "", "following": False}
+           "handle": "", "begun": False, "update": "", "removing": "", "following": False,
+           "picking": False, "picked": [], "many": False, "filesSay": ""}
 # Not locked, nothing asked for on the Security page, and not being set up.
 NO_LOCK = {"lock": False, "unlocks": "voice", "coded": False, "voiced": False, "securing": "", "proves": "voice",
            "prompt": "", "denied": False, "attempt": 0, "setup": False,
@@ -1323,6 +1324,261 @@ def test_a_document_shown_alone_is_not_kept_when_the_page_closes(told):
     assert told.opens().face.shows()["removing"] == ""
     told.face.remove_document()
     assert "files.remove" not in str(told.face.asks())
+
+
+# ----------------------------------------------------------------- several documents, chosen and removed together
+# The user, 14 December, with 23 documents on the Orin NX, 20 of them receipts: "we need an easier way to delete
+# multiple files on both puck and dashboard. add a select multiple and detele feature". One at a time it was
+# three taps each.
+
+def chosen(told) -> dict:
+    shown = told.face.shows()
+    return {name: shown[name] for name in ("picking", "picked", "many", "removing", "filesSay")}
+
+
+def rows(told) -> list:
+    return [(document["name"], document["state"], document["says"]) for document in told.face.shows()["documents"]]
+
+
+def removes(*names) -> list:
+    return [("files.remove", {"name": name}) for name in names]
+
+
+NOTHING_CHOSEN = {"picking": False, "picked": [], "many": False, "removing": "", "filesSay": ""}
+THREE = ("car_insurance.pdf", "jury_summons.pdf", "empty.txt")
+
+
+def choosing(told, *names):
+    """The list, with these chosen: the first by its bin, the others by a tap on their rows."""
+    listing(told).face.pick_document(names[0])
+    for name in names[1:]:
+        told.face.choose_document(name)
+    assert told.face.asks() == [], "nothing is asked of the app by choosing"
+    return told
+
+
+def test_the_bin_at_the_end_of_a_row_chooses_that_document_and_the_others_are_then_chosen_by_a_tap(told):
+    assert chosen(listing(told)) == NOTHING_CHOSEN
+    told.face.pick_document("jury_summons.pdf")
+    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "picked": ["jury_summons.pdf"], "filesSay": "1 of 4 chosen"}
+    told.face.choose_document("car_insurance.pdf")
+    assert chosen(told)["picked"] == ["car_insurance.pdf", "jury_summons.pdf"], "in the list's order, whichever was tapped first"
+    assert chosen(told)["removing"] == "", "the tap that shows a document alone is the tap that chooses it now"
+    assert chosen(told)["filesSay"] == "2 of 4 chosen"
+    assert told.face.asks() == [] and len(names(told)) == 4
+
+
+def test_a_tap_on_a_chosen_document_lets_it_go_and_with_none_chosen_the_page_says_what_to_do(told):
+    choosing(told, "jury_summons.pdf", "empty.txt").face.choose_document("jury_summons.pdf")
+    assert chosen(told)["picked"] == ["empty.txt"]
+    told.face.choose_document("empty.txt")
+    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "filesSay": "Tap the ones to remove"}, "still choosing"
+
+
+def test_without_the_bin_a_tap_on_a_row_still_shows_that_document_alone(told):
+    """The lead's task: "how rows are chosen with a finger without losing the tap that opens one document"."""
+    listing(told).face.choose_document("car_insurance.pdf")
+    assert chosen(told) == {**NOTHING_CHOSEN, "removing": "car_insurance.pdf"}
+
+
+def test_all_are_chosen_at_one_tap_and_none_at_the_next(told):
+    choosing(told, "empty.txt").face.choose_all()
+    assert chosen(told)["picked"] == [name for name, _state, _says in rows(told)] and chosen(told)["filesSay"] == "4 of 4 chosen"
+    told.face.choose_all()
+    assert chosen(told)["picked"] == [] and chosen(told)["picking"]
+    told.face.choose_all()
+    assert len(chosen(told)["picked"]) == 4
+    assert told.face.asks() == []
+
+
+def test_all_is_no_control_of_the_list_as_it_is_otherwise(told):
+    listing(told).face.choose_all()
+    assert chosen(told) == NOTHING_CHOSEN
+
+
+def test_the_control_that_removes_the_chosen_asks_first_and_says_how_many(told):
+    """ "Nothing is removed by one tap, as now." """
+    choosing(told, *THREE).face.remove_chosen()
+    assert chosen(told) == {"picking": True, "picked": list(THREE), "many": True, "removing": "", "filesSay": "3 of 4 chosen"}
+    assert told.face.asks() == [] and len(names(told)) == 4
+
+
+def test_with_none_chosen_that_control_does_nothing(told):
+    choosing(told, "empty.txt").face.choose_document("empty.txt")
+    told.face.remove_chosen()
+    assert not chosen(told)["many"] and told.face.asks() == []
+    told.face.remove_document()
+    assert told.face.asks() == []
+
+
+def test_one_chosen_is_asked_about_as_a_document_shown_alone_is_with_its_name(told):
+    choosing(told, "holiday_photos.pdf").face.remove_chosen()
+    assert chosen(told) == {"picking": True, "picked": ["holiday_photos.pdf"], "many": False, "removing": "holiday_photos.pdf",
+                            "filesSay": "1 of 4 chosen"}
+    told.face.remove_document()
+    assert told.face.asks() == removes("holiday_photos.pdf")
+    assert chosen(told) == {**NOTHING_CHOSEN, "filesSay": "Removing 1 document"}
+
+
+def test_confirmed_the_app_is_asked_for_each_in_turn_and_the_list_says_that_they_are_going(told):
+    """Built on what the app takes today: one "files.remove" for each document."""
+    choosing(told, *THREE).face.remove_chosen()
+    told.face.remove_document()
+    assert told.face.asks() == removes(*THREE), "in the list's order"
+    assert chosen(told) == {**NOTHING_CHOSEN, "filesSay": "Removing 3 documents"}, "the list again, and no longer choosing"
+    assert rows(told) == [("car_insurance.pdf", "going", "Being removed"),
+                          ("holiday_photos.pdf", "refused", "Cannot be used: there is no text in it"),
+                          ("jury_summons.pdf", "going", "Being removed"), ("empty.txt", "going", "Being removed")]
+    told.face.remove_document()
+    assert told.face.asks() == [], "once"
+
+
+def test_they_leave_the_list_as_the_apps_answers_come_without_them_and_then_it_says_how_many_went(told):
+    choosing(told, *THREE).face.remove_chosen()
+    told.face.remove_document()
+    # An answer that was being worked out when they were asked for still has them all.
+    told.on("files.listed", **LISTED)
+    assert chosen(told)["filesSay"] == "Removing 3 documents" and len(rows(told)) == 4
+    told.on("files.listed", **{**LISTED, "documents": DOCUMENTS[1:]})
+    assert chosen(told)["filesSay"] == "Removing 3 documents", "as many as were asked for, until all are gone"
+    assert [name for name, state, _says in rows(told) if state == "going"] == ["jury_summons.pdf", "empty.txt"]
+    told.on("files.listed", **{**LISTED, "documents": DOCUMENTS[1:2]})
+    assert chosen(told)["filesSay"] == "3 documents removed"
+    assert rows(told) == [("holiday_photos.pdf", "refused", "Cannot be used: there is no text in it")]
+    assert told.wait(FILES_GO_WITHIN_S + 1).face.shows()["filesSay"] == "3 documents removed", "and it stays said"
+
+
+def test_one_that_is_still_listed_after_six_seconds_could_not_be_removed_and_the_page_says_which(told):
+    """The lead's task: "when one could not be removed (the others still go; it is said which)". The app says
+    why in its log and nothing to the screen: the screen knows it by the document still being there."""
+    choosing(told, *THREE).face.remove_chosen()
+    told.face.remove_document()
+    assert told.face.asks() == removes(*THREE)
+    told.on("files.listed", **{**LISTED, "documents": DOCUMENTS[1:3]})
+    assert told.wait(FILES_GO_WITHIN_S - 0.5).face.shows()["filesSay"] == "Removing 3 documents"
+    assert told.wait(0.5).face.shows()["filesSay"] == "2 removed, 1 could not be"
+    assert rows(told) == [("holiday_photos.pdf", "refused", "Cannot be used: there is no text in it"),
+                          ("jury_summons.pdf", "kept", "Could not be removed")]
+    assert "files.remove" not in str(told.face.asks()), "it is not asked for again by itself"
+
+
+def test_one_that_goes_late_after_all_is_counted_as_removed(told):
+    choosing(told, *THREE).face.remove_chosen()
+    told.face.remove_document()
+    told.on("files.listed", **{**LISTED, "documents": DOCUMENTS[1:3]}).wait(FILES_GO_WITHIN_S)
+    told.on("files.listed", **{**LISTED, "documents": DOCUMENTS[1:2]})
+    assert chosen(told)["filesSay"] == "3 documents removed" and len(rows(told)) == 1
+
+
+def test_a_document_that_could_not_be_removed_can_be_tapped_and_chosen_again(told):
+    choosing(told, *THREE).face.remove_chosen()
+    told.face.remove_document()
+    told.on("files.listed", **{**LISTED, "documents": DOCUMENTS[1:3]}).wait(FILES_GO_WITHIN_S).face.asks()
+    told.face.pick_document("jury_summons.pdf")
+    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "picked": ["jury_summons.pdf"], "filesSay": "1 of 2 chosen"}
+    assert rows(told)[1] == ("jury_summons.pdf", "reading", "Being read"), "what was said of the last time has been read"
+
+
+def test_a_document_that_is_going_is_neither_shown_alone_nor_chosen(told):
+    choosing(told, *THREE).face.remove_chosen()
+    told.face.remove_document()
+    told.face.asks()
+    told.face.choose_document("empty.txt")
+    told.face.pick_document("empty.txt")
+    assert chosen(told) == {**NOTHING_CHOSEN, "filesSay": "Removing 3 documents"}
+    # The one that stays can be, and "all" is then all that are not on their way out.
+    told.face.pick_document("holiday_photos.pdf")
+    told.face.choose_all()
+    told.face.choose_all()
+    assert chosen(told)["picked"] == ["holiday_photos.pdf"]
+    assert told.face.asks() == []
+
+
+def test_back_from_the_question_goes_to_the_list_with_the_same_ones_chosen_and_back_again_lets_them_go(told):
+    choosing(told, *THREE).face.remove_chosen()
+    told.face.back()
+    assert chosen(told) == {"picking": True, "picked": list(THREE), "many": False, "removing": "", "filesSay": "3 of 4 chosen"}
+    told.face.back()
+    assert chosen(told) == NOTHING_CHOSEN and told.page == "files" and len(names(told)) == 4, "the list as it is otherwise"
+    told.face.back()
+    assert told.page == ""
+    assert told.face.asks() == [], "and nothing was removed"
+
+
+def test_back_from_one_chosen_document_shown_alone_goes_to_the_list_with_it_still_chosen(told):
+    choosing(told, "empty.txt").face.remove_chosen()
+    told.face.back()
+    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "picked": ["empty.txt"], "filesSay": "1 of 4 chosen"}
+
+
+def test_while_the_page_asks_nothing_in_the_list_is_tapped(told):
+    choosing(told, *THREE).face.remove_chosen()
+    told.face.choose_document("holiday_photos.pdf")
+    told.face.choose_all()
+    told.face.pick_document("holiday_photos.pdf")
+    told.face.remove_chosen()
+    assert chosen(told)["picked"] == list(THREE) and chosen(told)["many"]
+
+
+def test_a_chosen_document_that_went_meanwhile_is_chosen_no_longer(told):
+    """Removed in a browser while it was chosen here: it is not asked for, and not counted."""
+    choosing(told, *THREE).on("files.listed", **{**LISTED, "documents": DOCUMENTS[1:]})
+    assert chosen(told)["picked"] == ["jury_summons.pdf", "empty.txt"] and chosen(told)["filesSay"] == "2 of 3 chosen"
+    told.face.remove_chosen()
+    told.on("files.listed", **{**LISTED, "documents": DOCUMENTS[1:3]})
+    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "picked": ["jury_summons.pdf"], "filesSay": "1 of 2 chosen"}, \
+        "one is not several: the list, with the one that is left"
+    told.face.remove_document()
+    assert told.face.asks() == [], "there is nothing on the screen to confirm"
+
+
+def test_while_documents_are_chosen_no_phone_is_let_in(told):
+    """The control that lets one in is not on the screen then: the one that removes the chosen is in its place."""
+    choosing(told, "empty.txt").face.connect()
+    assert files(told)["files"] == "documents" and told.face.asks() == []
+
+
+def test_choosing_keeps_the_page_open_as_any_touch_does_and_untouched_it_closes_with_nothing_removed(told):
+    choosing(told, "empty.txt")
+    told.wait(PAGE_STAYS_S - 1).face.choose_document("car_insurance.pdf")
+    assert told.wait(PAGE_STAYS_S - 1).page == "files"
+    assert told.wait(1).page == "" and chosen(told) == NOTHING_CHOSEN
+    assert "files.remove" not in str(told.face.asks())
+    assert chosen(listing(told)) == NOTHING_CHOSEN, "opened again it is the list, with none chosen"
+
+
+def test_what_is_chosen_is_not_kept_when_the_wake_phrase_takes_the_page(told):
+    choosing(told, *THREE).face.remove_chosen()
+    assert told.wake_phrase().page == "" and chosen(told) == NOTHING_CHOSEN
+    told.face.remove_document()
+    assert "files.remove" not in str(told.face.asks())
+
+
+def test_documents_that_were_asked_for_go_though_the_page_closes(told):
+    """The app has been asked; what the screen no longer does is say what came of it."""
+    choosing(told, *THREE).face.remove_chosen()
+    told.face.remove_document()
+    assert told.face.asks() == removes(*THREE)
+    assert told.wake_phrase().page == "" and chosen(told) == NOTHING_CHOSEN and len(rows(told)) == 4
+    told.wait(FILES_GO_WITHIN_S + 1)
+    assert [state for _name, state, _says in rows(told)] == ["ready", "refused", "reading", "ready"], "none is said to be kept"
+
+
+def test_locked_there_is_no_files_page_so_none_is_chosen_or_removed(told):
+    """The lead's task: "While she is locked, what holds for removing one holds for many". The page closes
+    when she is locked, and the app refuses "files.remove" then (aura/device/upload.py)."""
+    choosing(told, *THREE).face.remove_chosen()
+    told.on("lock.state", locked=True, by="voice", passcode=True, voice=True, text="", refused=False)
+    assert told.page == "" and chosen(told) == NOTHING_CHOSEN
+    for tap in (lambda: told.face.pick_document("empty.txt"), told.face.choose_all, told.face.remove_chosen, told.face.remove_document):
+        tap()
+    assert "files.remove" not in str(told.face.asks())
+
+
+def test_one_removed_by_a_tap_on_its_row_goes_as_it_did_and_the_page_says_nothing_over_the_list(told):
+    listing(told).face.choose_document("car_insurance.pdf")
+    told.face.remove_document()
+    assert told.face.asks() == [REMOVES] and len(rows(told)) == 3 and chosen(told) == NOTHING_CHOSEN
 
 
 def test_a_documents_name_goes_to_the_app_as_it_is(told):

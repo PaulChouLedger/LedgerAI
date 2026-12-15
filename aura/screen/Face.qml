@@ -104,6 +104,10 @@ Item {
     property int paired: 0
     property var documents: []
     property string removing: ""             // the document the files page shows alone, to be removed
+    property bool picking: false             // the documents are being chosen, to be removed together
+    property var picked: []                  // the names of the ones that are chosen
+    property bool many: false                // the files page asks whether the chosen ones are to be removed
+    property string filesSay: ""             // what it says over the list: how many are chosen, and what came of removing them
     property bool room: false                // a picture shows the code; on the device the page decides
     // For the report page (ReportPage.qml says what each is).
     property string report: ""
@@ -166,7 +170,10 @@ Item {
     signal userNamed(string name)            // the name that was typed
     signal forgetDevicesTapped()             // forget every phone and computer that was let in
     signal documentTapped(string name)       // a document in the files page's list
-    signal removeTapped()                    // remove the document that is shown alone
+    signal removeTapped()                    // remove the document that is shown alone, or the ones that were chosen
+    signal pickTapped(string name)           // the bin at the end of a document's row: choose it, and go on choosing
+    signal allTapped()                       // choose every document, or none
+    signal chosenTapped()                    // the control that removes the chosen ones: ask first
     signal touched()                         // a page was touched in a way that is no tap: it stays open
     signal turnedTo(real degrees)            // the face was turned and has come to rest there, 0 to 360
     signal tapped()                          // anywhere on the face; asleep it wakes her, and while she shuts
@@ -617,6 +624,10 @@ Item {
             reveal: face.room
             connected: face.connected; paired: face.paired; network: face.network; documents: face.documents
             removing: face.removing
+            picking: face.picking; picked: face.picked; many: face.many; says: face.filesSay
+            onPickTapped: (name) => face.pickTapped(name)
+            onAllTapped: face.allTapped()
+            onChosenTapped: face.chosenTapped()
             onConnectTapped: face.connectTapped()
             onPhoneTapped: face.phoneTapped()
             onComputerTapped: face.computerTapped()

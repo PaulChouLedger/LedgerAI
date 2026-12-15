@@ -125,6 +125,15 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 could be made of it) and what the page "says" of it
     removing    the name of the document the page shows alone, with the
                 control that removes it; or ""
+    picking     the documents are being chosen, to be removed together: a
+                tap on one chooses it, where otherwise it shows it alone
+    picked      the names of the ones that are chosen
+    many        the page asks whether the chosen ones are to be removed
+                ("Remove 12 documents?"); with one chosen it shows that
+                one alone instead, as ever
+    filesSay    what the page says over the list in place of what is let in:
+                how many are chosen, that so many are being removed, and
+                what came of it; or ""
 
 A page is opened and closed by the user (open, back). It also closes by
 itself: when the wake phrase is heard, since what is said then is shown on
@@ -227,6 +236,12 @@ WIFI_LOOKS_EVERY_S = 10.0
 # And the documents, while the files page is shown: one that has just been
 # sent is read within seconds.
 FILES_LOOK_EVERY_S = 2.0
+# Documents that were asked to be removed together are gone from the app's
+# next answers. One that is still listed this long after could not be
+# removed (the app says why in its log, and nothing to the screen): three
+# of its answers at the least, the first of which may have been worked out
+# before it was asked.
+FILES_GO_WITHIN_S = 6.0
 # A network's bars: three from this strength (of 100), two from that.
 THREE_BARS, TWO_BARS = 67, 34
 
@@ -338,6 +353,13 @@ class Face:
         self.paired = 0
         self.documents: list = []
         self.removing = ""          # the document the files page shows alone, to be removed
+        self.picking = False        # the documents are being chosen, to be removed together
+        self.picked: list = []      # the ones that are chosen, by name
+        self.many = False           # the page asks whether the chosen ones are to be removed
+        self.going: list = []       # asked to be removed, and still listed
+        self.kept: list = []        # and still listed when they should have gone: not removed
+        self._asked_for = 0         # how many were asked to be removed together, the last time
+        self._gone_by = 0.0         # when the ones that are still listed count as not removed
         self.report = ""            # where a report has got to, while its page is open
         self.begun = False          # while it listens for one: something has been said
         self._ended_itself = False  # what was said is with Whisper because the recording ended, not by "Done"
@@ -395,8 +417,10 @@ class Face:
                 "files": self.files, "way": self.way, "where": self.where, "qr": self.qr, "code": self.code,
                 "puck": self.puck, "naming": self.naming, "nameWhy": self.name_why,
                 "user": self.user, "whose": self.whose,
-                "connected": self.connected, "paired": self.paired, "documents": self.documents,
+                "connected": self.connected, "paired": self.paired, "documents": self._rows(),
                 "removing": self.removing,
+                "picking": self.picking, "picked": list(self.picked), "many": self.many,
+                "filesSay": self._says_of_the_documents(),
                 "report": self.report, "words": self.words, "handle": self.handle, "begun": self.begun,
                 "update": self.update[:8], "fetching": self.updating in UPDATE_BUSY,
                 "updateSays": self.update_says or ("Ready to install" if self.update else "")}
@@ -431,6 +455,8 @@ class Face:
         row says how far it is, and a pack of a hundred megabytes takes
         longer than a page stays). While the networks are shown, and
         the Wi-Fi is switched on, they are asked for again every so often."""
+        if self.going and self._now() >= self._gone_by:
+            self.kept, self.going = self.going, []      # still listed: they could not be removed
         if self.mode == "boot":
             self._run_on()
         elif self.mode == "after" and self._now() >= self._rests_at:
@@ -493,8 +519,10 @@ class Face:
         elif self.page == "wifi" and (self.choosing or self.about):
             self.choosing = self.about = self.refused = ""
             self._look()
-        elif self.page == "files" and self.removing:
-            self.removing = ""
+        elif self.page == "files" and (self.removing or self.many):
+            self.removing, self.many = "", False        # to the list; what was chosen there is still chosen
+        elif self.page == "files" and self.picking:
+            self.picking, self.picked = False, []       # nothing is removed
         elif self.page == "report" and self.report == "typing":
             if self.words:
                 self.report = "ready"
@@ -575,7 +603,7 @@ class Face:
     def connect(self) -> None:
         """The user tapped the control that lets another phone or computer
         in, where the documents are listed: a new QR code and new digits."""
-        if self.page == "files" and self.files == "documents" and not self.removing:
+        if self.page == "files" and self.files == "documents" and not self.removing and not self.picking:
             self._let_in()
             self.touched()
 
@@ -763,21 +791,101 @@ class Face:
 
     def choose_document(self, name: str) -> None:
         """The user tapped a document in the list: it is shown alone, with
-        the control that removes it. Nothing is removed by one tap."""
-        if (self.page == "files" and self.files == "documents" and not self.removing
-                and any(document["name"] == name for document in self.documents)):
+        the control that removes it. Nothing is removed by one tap. While
+        the documents are being chosen the tap chooses it, or lets it go."""
+        if not self._can_be_chosen(name):
+            return
+        if not self.picking:
             self.removing = name
+        elif name in self.picked:
+            self.picked = [chosen for chosen in self.picked if chosen != name]
+        else:
+            self.picked = self._as_listed(self.picked + [name])
+        self.touched()
+
+    def pick_document(self, name: str) -> None:
+        """The user tapped the bin at the end of a document's row: that one
+        is chosen, and from now on a tap on a row chooses it or lets it go,
+        until the chosen ones are removed or the way back is taken. What
+        the page said of the last ones that were removed is read by now."""
+        if self._can_be_chosen(name) and not self.picking:
+            self.picking, self.picked = True, [name]
+            self.kept, self._asked_for = [], 0
+            self.touched()
+
+    def choose_all(self) -> None:
+        """The user tapped the control that chooses every document, which
+        lets every one go when all are chosen."""
+        if self.page == "files" and self.picking and not self.removing and not self.many:
+            every = [document["name"] for document in self.documents if document["name"] not in self.going]
+            self.picked = [] if len(self.picked) == len(every) else every
+            self.touched()
+
+    def remove_chosen(self) -> None:
+        """The user tapped the control that removes the chosen documents:
+        the page asks first, saying how many. One alone is shown as a tap
+        on its row shows it, with its name."""
+        if self.page == "files" and self.picking and self.picked and not self.removing and not self.many:
+            if len(self.picked) == 1:
+                self.removing = self.picked[0]
+            else:
+                self.many = True
             self.touched()
 
     def remove_document(self) -> None:
         """The user tapped the control that removes the document that is
         shown alone: the app deletes it, Aura no longer answers from it, and
-        the documents are shown again, without it."""
-        if self.page == "files" and self.removing:
+        the documents are shown again, without it. Where several were
+        chosen it is the control under "Remove 12 documents?": the app is
+        asked for each in turn, as for one, and the list has them, each
+        saying that it is being removed, until the app's answers are
+        without them."""
+        if self.page != "files" or not (self.removing or self.many):
+            return
+        if self.picking:
+            for name in self.picked:
+                self._asks.append(("files.remove", {"name": name}))
+            self.going, self.kept, self._asked_for = list(self.picked), [], len(self.picked)
+            self._gone_by = self._now() + FILES_GO_WITHIN_S
+            self.picking, self.picked, self.many = False, [], False
+        else:
             self._asks.append(("files.remove", {"name": self.removing}))
             self.documents = [document for document in self.documents if document["name"] != self.removing]
-            self.removing = ""
-            self.touched()
+        self.removing = ""
+        self.touched()
+
+    def _can_be_chosen(self, name: str) -> bool:
+        """A document of the list, while the list is what the page shows,
+        and not one that is on its way out."""
+        return (self.page == "files" and self.files == "documents" and not self.removing and not self.many
+                and name not in self.going and any(document["name"] == name for document in self.documents))
+
+    def _as_listed(self, names: list) -> list:
+        return [document["name"] for document in self.documents if document["name"] in names]
+
+    def _rows(self) -> list:
+        """The documents as the page lists them: one that is being removed
+        says so in place of what became of it, and so does one that could
+        not be."""
+        if not (self.going or self.kept):
+            return self.documents
+        return [{**document, "state": "going", "says": "Being removed"} if document["name"] in self.going
+                else {**document, "state": "kept", "says": "Could not be removed"} if document["name"] in self.kept
+                else document for document in self.documents]
+
+    def _says_of_the_documents(self) -> str:
+        """What the page says over the list, where it otherwise says what
+        is let in: how many are chosen, that they are being removed, and
+        what came of it, which stays until the page is left or documents
+        are chosen again."""
+        if self.picking:
+            return f"{len(self.picked)} of {len(self.documents)} chosen" if self.picked else "Tap the ones to remove"
+        if self.going:
+            return f"Removing {_so_many(self._asked_for)}"
+        if not self._asked_for:
+            return ""
+        gone = self._asked_for - len(self.kept)
+        return f"{gone} removed, {len(self.kept)} could not be" if self.kept else f"{_so_many(gone)} removed"
 
     def _let_in(self) -> None:
         self.files, self.way, self.qr, self.code, self.connected = "connect", "", [], "", ""
@@ -867,6 +975,8 @@ class Face:
         self.page = self.choosing = self.about = self.refused = ""
         self.looking = False
         self.removing = ""
+        # Documents that were asked to be removed go all the same; the page is no longer there to say so.
+        self.picking, self.picked, self.many, self.going, self.kept, self._asked_for = False, [], False, [], [], 0
 
     def on(self, event: str, **said) -> None:
         if event == "tts.amplitude":
@@ -903,6 +1013,10 @@ class Face:
             self.documents = [as_the_page_says(document) for document in said["documents"]]
             if not any(document["name"] == self.removing for document in self.documents):
                 self.removing = ""      # it is gone already: removed in a browser
+            # The same for the ones that are chosen; and the ones asked to be removed are gone when they are not listed.
+            self.picked, self.going, self.kept = (self._as_listed(names) for names in (self.picked, self.going, self.kept))
+            if self.many and len(self.picked) < 2:
+                self.many = False       # there is no "several" left to ask about: the list, with what is still chosen
             if self.files == "connect":
                 had, code = bool(self.qr or self.code), said.get("code", "")
                 self.qr = list(said.get("qr", []))
@@ -1175,6 +1289,10 @@ def as_the_page_says(document: dict) -> dict:
     if "passages" in document:
         return {"name": document["name"], "state": "ready", "says": "Ready to be asked about"}
     return {"name": document["name"], "state": "reading", "says": "Being read"}
+
+
+def _so_many(documents: int) -> str:
+    return "1 document" if documents == 1 else f"{documents} documents"
 
 
 def clock(now: time.struct_time) -> str:

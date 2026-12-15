@@ -179,6 +179,12 @@ NETWORKS = json.dumps([{"name": "Alder Home", "bars": 3, "locked": True, "joined
 DOCUMENTS = json.dumps([{"name": "car_insurance.pdf", "state": "ready", "says": "Ready to be asked about"},
                         {"name": "jury_summons.pdf", "state": "reading", "says": "Being read"},
                         {"name": "holiday_photos.pdf", "state": "refused", "says": "Cannot be used: there is no text in it"}])
+GOING = json.dumps([{"name": "car_insurance.pdf", "state": "going", "says": "Being removed"},
+                    {"name": "jury_summons.pdf", "state": "reading", "says": "Being read"},
+                    {"name": "holiday_photos.pdf", "state": "going", "says": "Being removed"}])
+KEPT = json.dumps([{"name": "jury_summons.pdf", "state": "reading", "says": "Being read"},
+                   {"name": "holiday_photos.pdf", "state": "kept", "says": "Could not be removed"}])
+MANY_DOCUMENTS = json.dumps([{"name": f"receipt_{n:04}.pdf", "state": "ready", "says": "Ready to be asked about"} for n in range(888)])
 ON_A_NETWORK = {"page": "wifi", "networks": NETWORKS, "network": "Alder Home", "address": "192.168.1.20"}
 # Stands for a QR code: nine modules a side, with a mark in each corner but one.
 QR = json.dumps(["111000111", "101000101", "111000111", "000010000", "000111000", "000010000", "111000000", "101000100", "111000000"])
@@ -319,6 +325,27 @@ STATES = {
          "removing": "car_insurance.pdf"}, {"remove", "back"}),
     "a document nothing could be made of, alone": (
         {"page": "files", "files": "documents", "documents": DOCUMENTS, "removing": "holiday_photos.pdf"}, {"remove", "back"}),
+    # Several documents chosen and removed together: the list with a circle on each row, the question, and
+    # the list while they go and after one of them stayed.
+    "the documents to choose from, none chosen yet": (
+        {"page": "files", "files": "documents", "paired": 2, "documents": DOCUMENTS, "picking": "true",
+         "filesSay": "Tap the ones to remove"}, {"documents", "all", "discard", "back"}),
+    "the documents with two of three chosen": (
+        {"page": "files", "files": "documents", "paired": 2, "documents": DOCUMENTS, "picking": "true",
+         "picked": json.dumps(["car_insurance.pdf", "holiday_photos.pdf"]), "filesSay": "2 of 3 chosen"},
+        {"documents", "all", "discard", "back"}),
+    "asked whether to remove several documents": (
+        {"page": "files", "files": "documents", "paired": 2, "documents": DOCUMENTS, "picking": "true", "many": "true",
+         "picked": json.dumps(["car_insurance.pdf", "holiday_photos.pdf"])}, {"confirm", "back"}),
+    "asked whether to remove as many documents as a device may have": (
+        {"page": "files", "files": "documents", "documents": MANY_DOCUMENTS, "picking": "true", "many": "true",
+         "picked": json.dumps([f"receipt_{n:04}.pdf" for n in range(888)])}, {"confirm", "back"}),
+    "the documents while two of them are removed": (
+        {"page": "files", "files": "documents", "paired": 2, "documents": GOING, "filesSay": "Removing 2 documents"},
+        {"documents", "forget", "connect", "back"}),
+    "the documents after one could not be removed": (
+        {"page": "files", "files": "documents", "documents": KEPT, "filesSay": "1 removed, 1 could not be"},
+        {"documents", "connect", "back"}),
     # The page is told a document to show alone only while it lists them: otherwise it shows what it showed.
     "the files page told of a document while it lets a phone in": (
         {"page": "files", "files": "connect", "way": "phone", "where": "192.168.1.20", "qr": QR, "code": "418 205",

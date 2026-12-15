@@ -10,6 +10,13 @@
 // became of it: it can be asked about, it is still being read, or nothing could be made of it and why. From
 // there another can be let in, and every one that was let in forgotten. A tap on a document (`removing`)
 // shows it alone, with the control that removes it: nothing is removed by one tap.
+//
+// Several are removed together. Each row ends in a bin; a tap on it chooses that document, and from then on
+// (`picking`) a tap anywhere on a row chooses it or lets it go: the rows begin with a circle, filled for the
+// ones that are chosen, the line over the list says how many there are, and under the list one control
+// chooses all of them or none. The control with the bin, at the bottom, asks ("Remove 12 documents?",
+// `many`), and the control on that page removes them. The way back leaves everything where it is. While
+// they go, their rows say "Being removed"; one that could not be removed stays and says so.
 import QtQuick
 import LiquidGlass
 import AuraKit
@@ -28,6 +35,10 @@ Item {
     property string network: ""              // the Wi-Fi network the device is on
     property var documents: []               // each its name, its state ("ready", "reading" or "refused") and what is said of it
     property string removing: ""             // the document that is shown alone, with the control that removes it
+    property bool picking: false             // the documents are being chosen, to be removed together
+    property var picked: []                  // the names of the ones that are chosen
+    property bool many: false                // the page asks whether the chosen ones are to be removed
+    property string says: ""                 // over the list, in place of what is let in: how many are chosen, what came of it
     property bool reveal: false              // a picture shows the code; the slide decides on the device
     property bool room: false                // the room was confirmed here: the code may be shown
     readonly property bool open: room || reveal
@@ -39,10 +50,22 @@ Item {
     signal documentsTapped()                 // where a phone or a computer is let in: list the documents
     signal forgetTapped()                    // forget every phone and computer that was let in
     signal documentTapped(string name)       // a document in the list
-    signal removeTapped()                    // remove the document that is shown alone
+    signal removeTapped()                    // remove the document that is shown alone, or the ones that were chosen
+    signal pickTapped(string name)           // the bin at the end of a row: choose that document, and go on choosing
+    signal allTapped()                       // choose every document, or none
+    signal chosenTapped()                    // the control that removes the chosen ones: the page asks first
     signal touched()                         // the list was moved: the page is in use
     readonly property bool connecting: view === "connect"
     readonly property bool alone: !connecting && removing !== ""
+    readonly property bool asking: !connecting && !alone && many
+    // How many documents can be chosen: all but the ones that are on their way out.
+    readonly property int choosable: {
+        let count = 0
+        for (let i = 0; i < documents.length; i++)
+            if (documents[i].state !== "going")
+                count++
+        return count
+    }
     // What the page says of the document that is shown alone, and whether nothing could be made of it.
     readonly property var shown: {
         for (let i = 0; i < documents.length; i++)
@@ -225,7 +248,7 @@ Item {
     // where the circle is wide enough for two lines of it.
     Type {
         objectName: "title"
-        visible: !page.alone
+        visible: !page.alone && !page.asking
         readonly property bool asking: page.connecting && page.way === "" && page.where !== ""
         anchors.horizontalCenter: parent.horizontalCenter
         y: asking ? 168 : page.connecting ? 150 : 132
@@ -372,16 +395,17 @@ Item {
     // --- The documents.
     Item {
         anchors.fill: parent
-        visible: !page.connecting && !page.alone
+        visible: !page.connecting && !page.alone && !page.asking
         Type {
             objectName: "connected"
             anchors.horizontalCenter: parent.horizontalCenter; y: 204
-            text: page.connected === "phone" ? "A phone is connected"
+            text: page.says !== "" ? page.says
+                : page.connected === "phone" ? "A phone is connected"
                 : page.connected === "computer" ? "A computer is connected"
                 : page.paired === 0 ? "No phone or computer is connected"
                 : page.paired === 1 ? "1 phone or computer can send documents"
                 : page.paired + " phones and computers can send documents"
-            size: Look.note; color: page.connected !== "" ? Look.ink : Look.dim
+            size: Look.note; color: page.says !== "" || page.connected !== "" ? Look.ink : Look.dim
         }
         GlassSurface {
             objectName: "documents"
@@ -409,10 +433,23 @@ Item {
                     required property string state
                     required property string says
                     objectName: "document " + name
+                    readonly property bool chosen: page.picked.indexOf(name) >= 0
+                    readonly property bool going: state === "going"
                     width: list.width; height: 104    // three and most of the fourth are seen: there are more
-                    opacity: touch.pressed ? 0.5 : 1
+                    opacity: going ? 0.4 : touch.pressed || picking.pressed ? 0.5 : 1
+                    // While the documents are chosen, a circle where the document's mark is: filled for one that is.
+                    Rectangle {
+                        objectName: row.chosen ? "chosen" : "not chosen"
+                        visible: page.picking
+                        x: 40; anchors.verticalCenter: parent.verticalCenter
+                        width: Look.icon; height: Look.icon; radius: height / 2
+                        color: row.chosen ? Look.light : "transparent"
+                        border.width: row.chosen ? 0 : 2; border.color: Look.edge
+                        Icon { visible: row.chosen; anchors.centerIn: parent; name: "check"; size: 28; color: Look.dark }
+                    }
                     Icon {
                         objectName: "mark"
+                        visible: !page.picking
                         x: 40; anchors.verticalCenter: parent.verticalCenter
                         name: row.state === "refused" ? "file-x" : "file-text"; size: Look.icon
                         color: row.state === "refused" ? Look.warm : Look.ink
@@ -429,22 +466,41 @@ Item {
                         x: 112; y: 56
                         width: parent.width - x - 112; elide: Text.ElideRight
                         text: row.says; size: Look.note; textFormat: Text.PlainText
-                        color: row.state === "refused" ? Look.warm : Look.dim
-                    }
-                    // What a tap on the row leads to: the document alone, with the control that removes it.
-                    Icon {
-                        objectName: "bin"
-                        anchors.right: parent.right; anchors.rightMargin: 44; anchors.verticalCenter: parent.verticalCenter
-                        name: "trash"; size: 32; color: Look.faint
+                        color: row.state === "refused" || row.state === "kept" ? Look.warm : Look.dim
                     }
                     Rectangle {
                         visible: row.index > 0
                         x: 112; width: parent.width - x - 44; height: 1; color: Look.line
                     }
-                    TapHandler {
-                        id: touch
-                        gesturePolicy: TapHandler.ReleaseWithinBounds
-                        onTapped: page.documentTapped(row.name)
+                    // A tap on the row shows the document alone, with the control that removes it; while the
+                    // documents are chosen it chooses this one, or lets it go, and then the whole row takes it.
+                    Item {
+                        width: parent.width - (page.picking ? 0 : bin.width); height: parent.height
+                        TapHandler {
+                            id: touch
+                            enabled: !row.going
+                            gesturePolicy: TapHandler.ReleaseWithinBounds
+                            onTapped: page.documentTapped(row.name)
+                        }
+                    }
+                    // The bin at the row's end is a control of its own, as wide as the row is high: it chooses
+                    // this document, and the others can then be chosen with it.
+                    Item {
+                        id: bin
+                        objectName: "choose " + row.name
+                        visible: !page.picking && !row.going
+                        anchors.right: parent.right
+                        width: 112; height: parent.height
+                        Icon {
+                            objectName: "bin"
+                            anchors.right: parent.right; anchors.rightMargin: 44; anchors.verticalCenter: parent.verticalCenter
+                            name: "trash"; size: 32; color: Look.dim
+                        }
+                        TapHandler {
+                            id: picking
+                            gesturePolicy: TapHandler.ReleaseWithinBounds
+                            onTapped: page.pickTapped(row.name)
+                        }
                     }
                 }
             }
@@ -454,7 +510,7 @@ Item {
         GlassSurface {
             id: forget
             objectName: "forget"
-            visible: page.paired > 0
+            visible: page.paired > 0 && !page.picking
             x: 270; y: 716
             width: 540; height: 64; radius: Look.medium
             backdrop: page.backdrop; dark: true; backdropColor: "black"
@@ -469,11 +525,63 @@ Item {
                 onTapped: page.forgetTapped()
             }
         }
+        // While the documents are chosen: all of them at one tap, and none when all are.
+        GlassSurface {
+            objectName: "all"
+            visible: page.picking
+            x: 270; y: 716
+            width: 540; height: 64; radius: Look.medium
+            backdrop: page.backdrop; dark: true; backdropColor: "black"
+            Type {
+                anchors.centerIn: parent
+                opacity: allOfThem.pressed ? 0.5 : 1
+                text: page.picked.length > 0 && page.picked.length >= page.choosable ? "Choose none" : "Choose all"
+                size: Look.note; weight: Look.strong
+            }
+            TapHandler {
+                id: allOfThem
+                gesturePolicy: TapHandler.ReleaseWithinBounds
+                onTapped: page.allTapped()
+            }
+        }
         GlassButton {
             objectName: "connect"
+            visible: !page.picking
             x: 556; y: 844
             backdrop: page.backdrop; icon: "upload"; size: Look.control
             onTapped: page.connectTapped()
+        }
+        // Where another phone is let in otherwise: remove the ones that are chosen. Lit once there is one.
+        GlassButton {
+            objectName: "discard"
+            visible: page.picking
+            x: 556; y: 844
+            backdrop: page.backdrop; icon: "trash"; size: Look.control; lit: page.picked.length > 0
+            onTapped: page.chosenTapped()
+        }
+    }
+
+    // --- Several documents, and the control that removes them: the page asks, and says how many. The way
+    // back, alone under it, leaves them all where they are, and chosen.
+    Item {
+        anchors.fill: parent
+        visible: page.asking
+        Type {
+            objectName: "how many"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 196
+            text: "Remove " + page.picked.length + " documents?"; size: Look.title; weight: Look.strong
+        }
+        GlassRow {
+            objectName: "confirm"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 400
+            backdrop: page.backdrop; icon: "trash"; label: "Remove " + page.picked.length + " documents"
+            onTapped: page.removeTapped()
+        }
+        Type {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 552
+            width: 620; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+            text: "They are taken off the device, and Aura no longer answers from them"
+            size: Look.note; color: Look.dim
         }
     }
 
@@ -510,7 +618,7 @@ Item {
     }
     GlassButton {
         objectName: "back"
-        x: page.alone || (page.connecting && page.way !== "") ? (1080 - Look.control) / 2 : 420; y: 844
+        x: page.alone || page.asking || (page.connecting && page.way !== "") ? (1080 - Look.control) / 2 : 420; y: 844
         backdrop: page.backdrop; icon: "chevron-left"; size: Look.control
         onTapped: page.backTapped()
     }

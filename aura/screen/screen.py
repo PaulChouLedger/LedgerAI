@@ -243,6 +243,9 @@ class Screen(QObject):
         self._root.forgetDevicesTapped.connect(lambda: self._turn(self._face.forget_devices))
         self._root.documentTapped.connect(lambda name: self._turn(lambda: self._face.choose_document(name)))
         self._root.removeTapped.connect(lambda: self._turn(self._face.remove_document))
+        self._root.pickTapped.connect(lambda name: self._turn(lambda: self._face.pick_document(name)))
+        self._root.allTapped.connect(lambda: self._turn(self._face.choose_all))
+        self._root.chosenTapped.connect(lambda: self._turn(self._face.remove_chosen))
         self._root.touched.connect(self._finger)
         self._touched_at = 0.0
         self._root.turnedTo.connect(self._turned)
