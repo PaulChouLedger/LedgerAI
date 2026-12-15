@@ -42,10 +42,13 @@ def noted(self, event, **said):
     return on(self, event, **said)
 screen.face.Face.on = noted
 
+began = time.monotonic()
 shown = Screen(side=540, setup=False)
 face = shown.view.rootObject()
 seen, ring, words, toggled, result = [], [], [], [], {}
 result["at_first"] = [face.property(name) for name in ("mode", "progress", "status")]
+result["the ring ran as far in a second"] = 1 / screen.face.BOOT_USUALLY_S
+result["loaded_in"] = time.monotonic() - began
 face.progressChanged.connect(lambda: ring.append([face.property("mode"), face.property("progress")]))
 face.statusChanged.connect(lambda: words.append(face.property("status")))
 def note():
@@ -205,8 +208,14 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
 
 
 def test_while_the_app_starts_the_ring_goes_as_far_round_as_what_is_loaded(result):
+    """At first the ring is as far as it runs in the time the face took to load, and no further. How long
+    that is is the machine's (0.61 s on a Mac with a load of 24, where this allowed 0.48 s and failed), so
+    it is held against the time the load took there and not against a number."""
     mode, at, status = result["at_first"]
-    assert (mode, status) == ("boot", "Starting") and 0 <= at < 0.02, "the ring has run for as long as the face took to load"
+    as_far_as_it_ran = result["loaded_in"] * result["the ring ran as far in a second"]
+    assert (mode, status) == ("boot", "Starting") and 0 <= at <= as_far_as_it_ran + 0.0001, \
+        "the ring has run for as long as the face took to load"
+    assert at <= 0.12 + 0.0001, "and is short of its first mark (0.14), which nothing has been loaded for"
     assert result["ring"] == [["boot", 0.5], ["rest", 1.0]], "Whisper is loaded, and then she has started"
     assert result["words"] == ["Getting ready to answer", ""]
 
