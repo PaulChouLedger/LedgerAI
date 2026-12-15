@@ -79,6 +79,10 @@ def test_asked_twice_it_plays_one_silence(module, monkeypatch, tmp_path):
 def test_a_silence_that_ends_is_started_again_and_the_log_says_why_once(module, monkeypatch, tmp_path, capsys):
     """The loudspeaker unplugged, say: aplay ends, and goes on ending until it is back."""
     asked = aplay_that(monkeypatch, tmp_path, 'echo "aplay: main:831: audio open error: No such device" >&2; exit 1')
+    # On a Mac with a load of seven the stand-in, a shell that writes a line and ends, was once still
+    # running 0.15 s after its start, and the loudspeaker said the card was open. How long an aplay that
+    # cannot open the card takes to end is the board's, and not what is tested here.
+    monkeypatch.setattr(module, "OPEN_AFTER_S", 3.0)
     module.loudspeaker.keep_awake()
     # The start is written before aplay ends. Awake is "that process has not
     # ended", so the third start can be counted while it is still alive.
@@ -120,6 +124,7 @@ def test_a_card_that_is_somebody_elses_at_the_start_is_tried_again_soon(module, 
     """On the Orin NX PulseAudio kept the card for five seconds from the app's start; tried again
     every two seconds, the silence had it after four, and her first line waits for it."""
     monkeypatch.setattr(module, "AGAIN_AFTER_S", 30.0)
+    monkeypatch.setattr(module, "OPEN_AFTER_S", 0.75)       # the stand-in is a shell: see the test above
     free = tmp_path / "free"
     asked = aplay_that(monkeypatch, tmp_path, f'[ -e "{free}" ] && exec sleep 30\n'
                        'echo "aplay: main:831: audio open error: Device or resource busy" >&2; exit 1')
