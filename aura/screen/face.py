@@ -199,6 +199,15 @@ does not stop the reply, and what she says of it comes among the answer's
 sentences. The count, or the sleep, takes the conversation off the face,
 and what is left of that answer goes with it: said, and not shown.
 
+One sentence of an answer is told from the others: the phrase she says while
+the answer is worked out ("llm.filler", which has its words; "Let me
+summarize your expenses."). It is shown while she says it, as the answer's
+sentences are. When she has said it and the answer is still to come, her
+bubble has the dots again, until the answer's first sentence is heard: the
+user at a puck (15 December) saw the phrase stand in the bubble for the
+eleven seconds the answer took, "frozen", where he expected the dots. A
+sentence of the answer itself stays while the next is waited for.
+
 Locked, there is the lock's page and nothing else: no controls, no page of
 the settings, no setup, and nothing of what she hears or says. The app says
 when she is locked and when the page is up ("lock.state"); the face passes
@@ -372,7 +381,7 @@ THEN_DRAWN_EVERY = 2
 EVENTS = ("boot.service_up", "boot.late", "boot.complete", "lock.state",
           "security.state", "security.asked",
           "listener.state", "listener.vad", "listener.wake", "listener.follow_up",
-          "llm.started", "llm.finished",
+          "llm.started", "llm.filler", "llm.finished",
           "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled",
           "sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute", "restart.execute",
           "reset.tick", "reset.called_off", "reset.done",
@@ -502,6 +511,8 @@ class Face:
         self._working = False       # the LLM is working on a reply
         self._sounding = False      # the speaker has something to say that has not ended
         self._answers = False       # and it is her answer to what was asked: its sentences are shown
+        self._phrase = ""           # the letters of the phrase she is to say while that answer is worked out
+        self._phrased = False       # and that phrase is what her bubble has
         self._rests_at = 0.0        # when "after" ends
 
     def shows(self) -> dict:
@@ -1233,6 +1244,12 @@ class Face:
             self._working = event == "llm.started"
             # What is said from here on is her answer, until it has been said; with nothing to say, it is over.
             self._answers = self._working or (self._answers and self._sounding)
+            if self._working:
+                self._phrase, self._phrased = "", False
+        elif event == "llm.filler":
+            # The phrase that fills the wait, as it was given to the speaker: said before the answer's
+            # first sentence or not at all (llm/client.py), so it is the next sentence if it is any.
+            self._phrase = letters(str(said.get("text", "")))
         elif event in ("tts.started", "tts.finished"):
             self._sounding = event == "tts.started"
             # Speech that begins while no reply is being written is not an answer; and an answer whose
@@ -1462,9 +1479,15 @@ class Face:
             self.mode = "speaking"
             if self._answers:
                 self.answer = said.get("text", "")
+                self._phrased = self._phrase != "" and letters(self.answer) == self._phrase
+                self._phrase = ""
         elif event == "tts.finished":
             if self._answers:
                 self.mode = "thinking"      # more of the answer is to come
+                if self._phrased:
+                    # What she said was the phrase that fills the wait, and the wait goes on: the dots,
+                    # and not the phrase standing still as if it were all she had to say.
+                    self.answer, self._phrased = "", False
             elif self.mode in ("thinking", "speaking"):
                 self._settle()
 
@@ -1570,6 +1593,12 @@ def as_the_page_says(document: dict) -> dict:
     if "passages" in document:
         return {"name": document["name"], "state": "ready", "says": "Ready to be asked about"}
     return {"name": document["name"], "state": "reading", "says": "Being read"}
+
+
+def letters(text: str) -> str:
+    """The letters and digits of `text`, small: by them a sentence is the same as the speaker writes it
+    for the screen (without the marks that are not read out) and as it was given to the speaker."""
+    return "".join(character for character in text.casefold() if character.isalnum())
 
 
 def place(zone: str) -> str:

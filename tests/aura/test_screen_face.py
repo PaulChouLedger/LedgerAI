@@ -391,12 +391,78 @@ def test_an_answer_said_in_two_runs_of_speech_is_shown_in_both(told):
 
 
 def test_what_she_says_first_once_a_question_is_given_to_her_is_the_beginning_of_her_answer(told):
-    """A phrase that fills the wait, if one is built (the user, 14 December: "filler phrases are part of the
-    conversation as reponses to user so should be part of thread"): said after the question is given to
-    her, it is shown as any sentence of the answer is."""
+    """The phrase that fills the wait (the user, 14 December: "filler phrases are part of the conversation
+    as reponses to user so should be part of thread"): said after the question is given to her, it is
+    shown while she says it, as any sentence of the answer is."""
     told.question().says("Let me check the deductible on your home insurance.")
     assert told.shows == ("speaking", QUESTION, "Let me check the deductible on your home insurance.")
     assert told.says("It is 500 dollars.", first=False).shows == ("speaking", QUESTION, "It is 500 dollars.")
+
+
+PHRASE = "Let me summarize your expenses for this month."
+
+
+def test_the_phrase_that_fills_the_wait_gives_way_to_the_dots_when_she_has_said_it(told):
+    """The user at a puck, 15 December: he asked for his expenses to be summarized, she said "Let me
+    summarize your expenses for this month." and the answer came eleven seconds later (the 7B, reading
+    2200 tokens). The phrase stood in her bubble all that time; he expected the dots, and without them
+    it looked frozen, or finished. Heard, shown while it is heard, and then the dots."""
+    told.question().on("llm.filler", text=PHRASE)
+    assert told.shows == ("thinking", QUESTION, ""), "the dots, until its sound begins"
+    assert told.says(PHRASE).shows == ("speaking", QUESTION, PHRASE), "it is part of the conversation, and shown as it is said"
+    assert told.on("tts.finished").shows == ("thinking", QUESTION, ""), "said, and the answer is still worked out: the dots"
+    assert told.wait(11).shows == ("thinking", QUESTION, "")
+    assert told.on("tts.started").shows == ("thinking", QUESTION, ""), "the answer's first sentence is being made into sound"
+    assert told.says("You spent 412 dollars.", first=False).shows == ("speaking", QUESTION, "You spent 412 dollars.")
+    assert told.on("llm.finished").on("tts.finished").shows == ("after", QUESTION, "You spent 412 dollars.")
+
+
+def test_an_answer_that_is_there_when_the_phrase_has_been_said_follows_it_with_no_dots_between(told):
+    """The speaker has the answer's first sentence before the phrase's sound ends: it does not say that it
+    has finished between the two."""
+    told.question().on("llm.filler", text=PHRASE).says(PHRASE)
+    assert told.says("You spent 412 dollars.", first=False).shows == ("speaking", QUESTION, "You spent 412 dollars.")
+    assert told.on("tts.finished").shows == ("thinking", QUESTION, "You spent 412 dollars."), \
+        "a sentence of the answer stays while the next is waited for"
+
+
+def test_the_phrase_is_known_as_the_speaker_writes_it_for_the_screen(told):
+    """The speaker gives the screen a sentence without the marks that are not read out, and with one blank
+    between its words (`written` in speech/speaker.py)."""
+    told.question().on("llm.filler", text=" Let me  check the **lease**. ").says("Let me check the lease.")
+    assert told.shows == ("speaking", QUESTION, "Let me check the lease.")
+    assert told.on("tts.finished").shows == ("thinking", QUESTION, "")
+
+
+def test_a_phrase_that_was_never_said_does_not_take_a_sentence_of_the_answer_off_the_face(told):
+    """The speaker says nothing of a phrase it drops (one with no letter in it, or the same word over and
+    over). The first sentence is then the answer's, and stays."""
+    told.question().on("llm.filler", text="...").says("You spent 412 dollars.").on("tts.finished")
+    assert told.shows == ("thinking", QUESTION, "You spent 412 dollars.")
+    told.question().on("llm.filler", text=PHRASE).says("You spent 412 dollars.").on("tts.finished")
+    assert told.shows == ("thinking", QUESTION, "You spent 412 dollars.")
+    assert told.says(PHRASE).on("tts.finished").shows == ("thinking", QUESTION, PHRASE), \
+        "and the same words later in the answer are a sentence of it"
+
+
+def test_a_question_without_a_phrase_is_not_given_the_one_of_the_question_before(told):
+    told.question().on("llm.filler", text=PHRASE).on("llm.finished")       # written too late to be said, or called off
+    told.question("And last month?").says(PHRASE).on("tts.finished")
+    assert told.shows == ("thinking", "And last month?", PHRASE), "her answer's own words, as it happens"
+
+
+def test_a_phrase_that_is_all_she_says_stays_as_her_answer_does(told):
+    """The reply came to nothing after it (it was stopped, or the model wrote nothing that is said)."""
+    told.question().on("llm.filler", text=PHRASE).says(PHRASE).on("llm.finished").on("tts.finished")
+    assert told.shows == ("after", QUESTION, PHRASE)
+
+
+def test_the_phrase_is_said_under_a_page_and_the_dots_are_there_when_the_page_closes(told):
+    told.question().opens()
+    told.on("llm.filler", text=PHRASE).says(PHRASE).on("tts.finished")
+    assert told.page == "settings"
+    told.face.back()
+    assert told.shows == ("thinking", QUESTION, "")
 
 
 def test_after_a_reply_that_nothing_came_of_what_she_says_is_not_an_answer(told):
