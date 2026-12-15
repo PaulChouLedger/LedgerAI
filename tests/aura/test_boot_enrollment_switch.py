@@ -232,11 +232,14 @@ def test_a_tap_on_the_boot_screen_does_not_end_it_before_the_llm_has_loaded(boot
     assert off.completed(5.0)
 
 
-def test_an_llm_that_never_loads_holds_the_boot_only_for_the_timeout(boot, monkeypatch):
+def test_an_llm_that_never_loads_holds_the_boot_until_it_is_given_up(boot, monkeypatch):
+    """Not for the minute after which the boot used to say she had started (tests/aura/test_boot_waits.py)."""
     off = boot()
-    monkeypatch.setattr(off.module, "BOOT_SERVICE_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(off.module, "BOOT_SERVICE_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(off.module, "MODELS_GIVEN_UP_AFTER_S", 1.0)
     off.llm.may_load.clear()
-    assert off.run(wait=5.0)
+    assert not off.run(wait=0.6), "the boot waits on after the time a start should take"
+    assert off.completed(5.0)
     assert not off.llm.loaded
 
 

@@ -21,9 +21,13 @@ When Settings opens, the manifest is read. A tap downloads the pack beside
 the tree, checks its size and checksum, and swaps. .env, data/ and models/
 stay with whichever tree is running.
 
-**A pack stays once it is proven: it finished a start, and it fetched the
-update file and checked its signature itself.** A pack whose updater no
-longer works would otherwise be the last one the puck ever takes. Until
+**A pack stays once it is proven: it finished a start, it can do what a
+puck is for, and it fetched the update file and checked its signature
+itself.** A pack whose updater no longer works would otherwise be the last
+one the puck ever takes, and one that cannot hear, answer or speak would be
+kept for being able to look (`lacks`: on 14 December a start whose models
+were not loaded yet was counted as proven two seconds after it was said to
+be complete). Until
 then the tree before is put back by a script outside the tree
 (setup/update_guard.sh, which the install copies to root's
 /usr/local/lib/aura/ and the unit runs before every start, and a timer every
@@ -105,6 +109,26 @@ MANIFEST_MAX_BYTES = 64 * 1024
 SIGNATURE_MAX_BYTES = 1024
 PACK_MAX_BYTES = 1024 ** 3
 FETCH_TIMEOUT_S = 60
+
+
+def lacks() -> str:
+    """What this start cannot do that a puck is for, in words for the log,
+    or "" when it can hear, answer and speak: Whisper and the LLM are loaded
+    and the voice's program runs. A pack is not proven while it lacks one.
+
+    Not asked: the microphone and the loudspeaker, which are the room's and
+    not the pack's (a microphone that is unplugged would put a good pack
+    back), and the screen, without which the app does not start at all."""
+    from device.health import check_service
+    missing = [said for name, said in (("whisper", "Whisper is not loaded"), ("llm", "the LLM is not loaded"))
+               if not check_service(name)]
+    try:
+        from speech.voice import voice
+        if not voice.is_running():
+            missing.append("the voice's program does not run")
+    except Exception as error:
+        missing.append(f"the voice cannot be asked ({type(error).__name__})")
+    return ", ".join(missing)
 
 
 class Off(Exception):
@@ -326,7 +350,8 @@ class Updater:
                  fetch: Callable[[str, int], bytes] | None = None,
                  download: Callable[[str, Path, int, Callable[[int], None]], None] | None = None,
                  restart: Callable[[], None] | None = None, key: Path = PUBLIC_KEY,
-                 put_back: Path | None = None, wait: Callable[[float], object] | None = None) -> None:
+                 put_back: Path | None = None, wait: Callable[[float], object] | None = None,
+                 lacks: Callable[[], str] | None = None) -> None:
         self._root = root
         self._url_file = url_file
         self._fetch = fetch or _fetch
@@ -335,6 +360,8 @@ class Updater:
         self._key = key
         self._put_back = put_back or root / "data" / PUT_BACK.name      # where the guard writes: in the tree's data/
         self._wait = wait or threading.Event().wait
+        self._lacks = lacks                 # what this start cannot do; the module's `lacks` when none is given
+        self._said_lacks = ""
         self._busy = threading.Lock()       # held while a pack is put in place
         self._proving = threading.Lock()
         bus.on("update.look", self._on_look)
@@ -364,10 +391,21 @@ class Updater:
             self._look()
 
     def _proven(self, how: str) -> None:
-        """This tree came by a pack, finished its start and can look for the
-        next one: it stays. Said once."""
+        """This tree came by a pack, finished its start, can hear, answer and
+        speak, and can look for the next one: it stays. Said once.
+
+        While it lacks one of those it is not proven, and is asked again at
+        the next look (PROVE_AT_S, and whenever Settings opens); the guard
+        puts back a pack that is still not proven a quarter of an hour after
+        its start."""
         with self._proving:
             if not ((self._root / PENDING).exists() and (self._root / STARTED).exists()):
+                return
+            cannot = (self._lacks or lacks)()
+            if cannot:
+                if cannot != self._said_lacks:
+                    self._said_lacks = cannot
+                    print(f"[update] The pack is not proven: {how}, but {cannot}")
                 return
             _unmark(self._root, PENDING, TRIED, STARTED, GIVE_UP)
         commit = self._running()[0]

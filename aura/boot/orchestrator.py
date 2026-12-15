@@ -7,6 +7,22 @@ started (boot.complete), which is when aura.py starts the listener and
 everything else. It asks nobody anything, and the microphone is not opened
 during the boot.
 
+**She has not started until both models are loaded, however long that
+takes.** Until 14 December the boot waited a minute for them and then said
+she had started all the same: on the Orin NX, with the disk standing still
+twice while Whisper was read, the lock opened and she welcomed the user 20 s
+before she could hear and 30 s before she could answer, and what he said
+meanwhile was lost with nothing told to him. Now the boot's screen stays,
+with what it waits for on it, for as long as a model is being loaded. After
+that minute (BOOT_SERVICE_TIMEOUT_S) she says once that it is taking long.
+A model that could not be loaded at all, which its load says at once (a file
+that is not there), or one still not loaded after MODELS_GIVEN_UP_AFTER_S,
+ends the wait: she starts without it, boot.complete names it (`without`),
+her welcome is what is wrong in its place, and whenever she is then spoken
+to she says so (boot/without.py). The screen, the Wi-Fi, the update and the
+report are there for putting it right, and aura.py does not count such a
+start as a finished one, so a pack that brought it is put back.
+
 Whether she then waits to be opened by her owner's voice or a passcode is
 not the boot's: the lock (boot/lock.py) is a state of the app that has
 started, the same at the start as after she has slept.
@@ -28,7 +44,9 @@ its line so.
 
 Emits bus events: boot.phase (phase, progress, text: each step, as a
 screen may show it), boot.service_up (name: "voice", "whisper" or "llm",
-when each is loaded), boot.complete.
+when each is loaded), boot.late (names: what is still being loaded, when
+the start has taken longer than it should; once), boot.complete (without:
+the models she started without, when there are any).
 """
 
 from __future__ import annotations
@@ -54,6 +72,7 @@ from core.config import (
 )
 from core.state import state
 from boot.voice_capture import BootMic
+from boot.without import TAKING_LONG, said_of
 from device.health import check_service
 from core.memlog import memlog
 from speech.volume import CARD_AT
@@ -67,6 +86,15 @@ from speech.volume import CARD_AT
 KEPT_SOUNDS_DIR = DATA_DIR / "kept_sounds"
 # How long the making of the next start's line waits for the voice's program.
 NEXT_INTRO_PATIENCE_S = 120.0
+
+# How long a model that is still being loaded is waited for before she starts
+# without it. A load has taken 82 s on the Orin NX (14 December, two reads of
+# the disk left unanswered for thirty seconds each) and 62 s on an earlier
+# board, where it takes 4 to 6 s; this is past anything a load has taken, and
+# within the quarter of an hour the update's guard gives a pack.
+MODELS_GIVEN_UP_AFTER_S = 600.0
+# How often the wait looks again when nothing tells it that a load is over.
+LOOKS_EVERY_S = 0.5
 
 # The loudspeaker brings its loudness up over the first second after its
 # card is opened (speech/loudspeaker.py): 7 to 15 dB short between 0.2 and
@@ -142,10 +170,15 @@ class BootOrchestrator:
         # Progress tracking
         self._phase = Phase.INIT
         self._start_time = 0.0
-        # What the boot waits for, for BOOT_SERVICE_TIMEOUT_S at most: both
-        # models, so the app does not listen before it can answer.
+        # What the boot waits for: both models, so the app does not listen
+        # before it can hear and answer.
         self._services_up: dict[str, bool] = {"whisper": False}
         self._services_up["llm"] = False
+        self._says_up = threading.Lock()        # each is said to be loaded once
+        self._a_load_ended = threading.Event()  # a model's load is over, whatever came of it: the wait looks at once
+        self._loads_over = threading.Event()    # both are over: what is not loaded now will not be
+        # The models she started without ("whisper", "llm"); none, for a start as it should be.
+        self.without: list[str] = []
 
     # ------------------------------------------------------------------
     # Public API
@@ -478,35 +511,87 @@ class BootOrchestrator:
     # Service polling
     # ------------------------------------------------------------------
 
+    def _first_seen_up(self, name: str) -> bool:
+        """Note that a model is loaded. True the first time: it is said once,
+        by whichever of the load and the wait sees it first."""
+        with self._says_up:
+            if self._services_up[name]:
+                return False
+            self._services_up[name] = True
+        print(f"[boot] Service UP: {name}")
+        return True
+
     def _poll_services_once(self) -> bool:
         """Check all services once. Returns True if all are up."""
         for name in self._services_up:
-            if not self._services_up[name]:
-                if check_service(name):
-                    self._services_up[name] = True
-                    print(f"[boot] Service UP: {name}")
-                    bus.emit("boot.service_up", name=name)
+            if not self._services_up[name] and check_service(name) and self._first_seen_up(name):
+                bus.emit("boot.service_up", name=name)
         return all(self._services_up.values())
 
-    def _wait_for_services(self) -> bool:
-        """Wait until both models are loaded, BOOT_SERVICE_TIMEOUT_S at most."""
-        deadline = time.monotonic() + BOOT_SERVICE_TIMEOUT_S
+    def _wait_for_services(self) -> list[str]:
+        """Wait until both models are loaded, and for as long as one is
+        still being loaded. Returns the models she starts without: none,
+        unless one could not be loaded or was given up
+        (MODELS_GIVEN_UP_AFTER_S). Says once, after BOOT_SERVICE_TIMEOUT_S,
+        that it is taking long."""
         start = time.monotonic()
+        said_late = False
 
-        while time.monotonic() < deadline:
+        while True:
+            over = self._loads_over.is_set()        # asked before the look: what is loaded by then is seen by it
+            self._a_load_ended.clear()
             if self._poll_services_once():
                 self._set_phase(Phase.WAITING_SERVICES, 1.0, "All systems ready")
-                return True
+                return []
+            waited = time.monotonic() - start
+            missing = [name for name, up in self._services_up.items() if not up]
+            if over:
+                print(f"[boot] Not loaded: {' and '.join(missing)}; the lines above say why. She starts without, and says so")
+                return missing
+            if waited >= MODELS_GIVEN_UP_AFTER_S:
+                print(f"[boot] Still not loaded after {waited:.0f} s: {' and '.join(missing)}. She starts without, and says so")
+                return missing
+            if not said_late and waited >= BOOT_SERVICE_TIMEOUT_S:
+                said_late = True
+                print(f"[boot] Still being loaded after {waited:.0f} s: {' and '.join(missing)}. The boot waits on, and she says so")
+                bus.emit("boot.late", names=missing)
+                self._say_while_starting(TAKING_LONG)
 
             svc_prog = self._services_progress()
-            elapsed_frac = min(1.0, (time.monotonic() - start) / max(1.0, BOOT_SERVICE_TIMEOUT_S))
+            elapsed_frac = min(1.0, waited / max(1.0, BOOT_SERVICE_TIMEOUT_S))
             time_prog = 0.7 + 0.29 * elapsed_frac
             prog = max(svc_prog, time_prog)
             self._set_phase(Phase.WAITING_SERVICES, prog, "Loading AI models")
-            time.sleep(2.0)
+            self._a_load_ended.wait(LOOKS_EVERY_S)
 
-        print("[boot] Service timeout — proceeding anyway")
-        return False
+    def _say_while_starting(self, words: str) -> bool:
+        """Say a line while the boot's screen is up: the voice makes it, and
+        the music gives way to it. The wait for the models stands still for
+        as long as it takes to say, so that she is not still saying it when
+        her welcome begins. True if it was given to the loudspeaker."""
+        from speech.speaker import _local_tts_ready, _synth_to_file
+        if not _local_tts_ready.is_set():
+            print(f"[boot] The voice has not started, so this was not said: \"{words}\"")
+            return False
+        made = "/tmp/aura_boot_says.wav"
+        try:
+            with self._voice_makes:
+                _synth_to_file(words, "warm", made)
+        except Exception as error:
+            print(f"[boot] Not said, the voice did not make it ({type(error).__name__}: {error}): \"{words}\"")
+            return False
+        self._duck_music()
+        try:
+            self._alsa_set_vol(CARD_AT)
+            self._mic.play_prompt(made)
+            self._mic.wait_for_prompt(timeout=15.0)
+            print(f"[boot] Said while starting: \"{words}\"")
+            return True
+        except Exception as error:
+            print(f"[boot] Not said, it could not be played ({type(error).__name__}: {error}): \"{words}\"")
+            return False
+        finally:
+            self._unduck_music()
 
     # ------------------------------------------------------------------
     # The voice's start (beside the models')
@@ -554,22 +639,29 @@ class BootOrchestrator:
         # ---- Load in-process inference engines (sequential: Whisper first, then LLM) ----
         # Must be sequential: Whisper (~1GB) must claim GPU memory before the LLM
         # to avoid CUDA OOM from fragmentation on Jetson unified memory.
+        # A load that fails says so itself and is over at once; one that is
+        # late is still inside load(). The wait is told when each is over,
+        # and sees for itself what came of it (_poll_services_once).
         def _load_engines():
             try:
                 from speech.whisper_engine import whisper_engine
                 whisper_engine.load()
-                self._services_up["whisper"] = True
-                bus.emit("boot.service_up", name="whisper")
-                memlog.delta("whisper loaded (in-process)")
+                # Only when it is: the load returns without the model when it could not be loaded.
+                if whisper_engine.loaded and self._first_seen_up("whisper"):
+                    bus.emit("boot.service_up", name="whisper")
+                memlog.delta("whisper loaded (in-process)" if whisper_engine.loaded else "whisper NOT loaded (in-process)")
             except Exception as e:
                 print(f"[boot] Whisper in-process load failed: {e}")
+            self._a_load_ended.set()
 
             try:
                 from llm.engine import llm_engine
                 llm_engine.load()
-                memlog.delta("LLM loaded (in-process)")
+                memlog.delta("LLM loaded (in-process)" if llm_engine.loaded else "LLM NOT loaded (in-process)")
             except Exception as e:
                 print(f"[boot] LLM in-process load failed: {e}")
+            self._loads_over.set()
+            self._a_load_ended.set()
 
         threading.Thread(target=_load_engines, daemon=True, name="engine-load").start()
 
@@ -599,7 +691,7 @@ class BootOrchestrator:
         # ── Wait for services ──────────────────────────────────────
         self._set_phase(Phase.WAITING_SERVICES, self._progress_from_time(),
                         "Loading AI models")
-        self._wait_for_services()
+        self.without = self._wait_for_services()
 
         # ── Wait for TTS warmup ───────────────────────────────────
         if not tts_ready.is_set():
@@ -614,14 +706,21 @@ class BootOrchestrator:
         # A line of the list, made by the voice, with the user's name in
         # it when the app has one. The model is not asked, and no recording
         # stands in for it.
+        #
+        # A start without a model has no welcome: what she says first is
+        # what is wrong (boot/without.py).
         self._welcome_wav = None
         welcome_text = None
-        try:
-            from boot.conversation_engine import name_to_say, write_greeting
-            name = name_to_say(state.active_user_name)
-            welcome_text = write_greeting(name=name)
-        except Exception as e:
-            print(f"[boot] Greeting was not written: {e}")
+        name = ""
+        if self.without:
+            welcome_text = said_of(self.without)
+        else:
+            try:
+                from boot.conversation_engine import name_to_say, write_greeting
+                name = name_to_say(state.active_user_name)
+                welcome_text = write_greeting(name=name)
+            except Exception as e:
+                print(f"[boot] Greeting was not written: {e}")
         if welcome_text:
             welcome_wav = "/tmp/aura_welcome.wav"
             try:
@@ -647,6 +746,10 @@ class BootOrchestrator:
 
         self._set_phase(Phase.COMPLETE, 1.0, "Ready")
         memlog("boot complete (pre-emit)")
-        bus.emit("boot.complete")
-        print(f"[boot] Complete ({self._elapsed():.1f}s)")
+        if self.without:
+            bus.emit("boot.complete", without=list(self.without))
+            print(f"[boot] Complete ({self._elapsed():.1f}s), WITHOUT {' and '.join(self.without)}")
+        else:
+            bus.emit("boot.complete")
+            print(f"[boot] Complete ({self._elapsed():.1f}s)")
 

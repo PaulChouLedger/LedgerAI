@@ -11,6 +11,7 @@ files and systemctl stood in for and a real process in the app's place.
 
 import hashlib
 import http.server
+import importlib
 import io
 import json
 import os
@@ -110,6 +111,13 @@ class Published:
         dest.write_bytes(body)
         told(len(body) // 2)
         told(len(body))
+
+
+@pytest.fixture(autouse=True)
+def can_hear_answer_and_speak(monkeypatch):
+    """The start these tests are of has its models and its voice, unless a test says otherwise:
+    what `lacks` asks is the app's engines, which are not loaded here."""
+    monkeypatch.setattr(update, "lacks", lambda: "")
 
 
 @pytest.fixture
@@ -692,6 +700,95 @@ def test_a_pack_is_not_proven_by_a_look_that_could_not_check_the_update_file(puc
     puck.updater._look()
     assert "update.installed" not in puck.states()
     assert (puck.root / ".update_pending").is_file() and (puck.root / ".update_tried").is_file()
+
+
+def test_a_pack_that_cannot_hear_answer_or_speak_is_not_proven_by_being_able_to_look(puck, capsys):
+    """The Orin NX, 14 December: "[boot] Complete (66.8s)" with neither model loaded, and two seconds
+    later "[update] The pack 44d79392 stays: it started, and it fetched the update file and checked
+    its signature". A pack whose models never load would have stayed."""
+    unproven(puck)
+    cannot = ["Whisper is not loaded, the LLM is not loaded"]
+    updater = Updater(root=puck.root, url_file=puck.url, fetch=puck.published.fetch, key=puck.updater._key,
+                      lacks=lambda: cannot[0])
+    try:
+        updater._look()
+        updater._look()
+        assert "update.installed" not in puck.states() and puck.states().count("current") == 2, "it looked, twice"
+        assert marks(puck.root) == [".update_pending", ".update_started", ".update_tried"], "what the guard judges by is as it was"
+        said = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[update] The pack is not proven")]
+        assert said == ["[update] The pack is not proven: it fetched the update file and checked its signature, "
+                        "but Whisper is not loaded, the LLM is not loaded"], "said once for the same thing"
+        cannot[0] = "the LLM is not loaded"
+        updater._look()
+        assert "but the LLM is not loaded" in capsys.readouterr().out and "update.installed" not in puck.states()
+        # The models are loaded after all: the next look proves it.
+        cannot[0] = ""
+        updater._look()
+        assert puck.states().count("update.installed") == 1 and marks(puck.root) == []
+    finally:
+        updater.close()
+
+
+def test_a_pack_with_no_address_to_look_at_is_not_proven_while_it_cannot_hear_either(puck):
+    unproven(puck)
+    puck.url.write_text("off\n")
+    updater = Updater(root=puck.root, url_file=puck.url, fetch=puck.published.fetch, key=puck.updater._key,
+                      lacks=lambda: "the voice's program does not run")
+    try:
+        updater._look()
+    finally:
+        updater.close()
+    assert "update.installed" not in puck.states() and (puck.root / ".update_pending").is_file()
+
+
+def test_a_start_that_is_slow_to_be_able_is_asked_again_and_proven_when_it_is(puck):
+    """Nothing puts a good pack back for a start that took long: it is asked again one, two and
+    four minutes after the start, within the guard's quarter of an hour."""
+    unproven(puck)
+    waits, cannot = [], ["the voice's program does not run"]
+
+    def wait(seconds):
+        waits.append(seconds)
+        if len(waits) == 2:
+            cannot[0] = ""
+
+    updater = Updater(root=puck.root, url_file=puck.url, fetch=puck.published.fetch, key=puck.updater._key, wait=wait,
+                      lacks=lambda: cannot[0])
+    try:
+        updater._look()
+        updater._look_until_proven()
+    finally:
+        updater.close()
+    assert waits == [60, 60] and puck.states().count("update.installed") == 1
+    assert sum(waits) < 900
+
+
+@pytest.mark.parametrize("whisper, llm, voice, says", [
+    (True, True, True, ""),
+    (False, True, True, "Whisper is not loaded"),
+    (True, False, True, "the LLM is not loaded"),
+    (False, False, True, "Whisper is not loaded, the LLM is not loaded"),
+    (True, True, False, "the voice's program does not run"),
+    (True, True, None, "the voice cannot be asked (RuntimeError)"),
+    (False, False, False, "Whisper is not loaded, the LLM is not loaded, the voice's program does not run"),
+])
+def test_what_a_start_lacks_is_its_models_and_its_voice(monkeypatch, whisper, llm, voice, says):
+    """The module's own `lacks`, with the engines and the voice's program stood in for."""
+    monkeypatch.undo()                      # the fixture's stand-in for it
+    health = importlib.import_module("device.health")      # the one `lacks` asks, whichever a test before left there
+
+    def is_running():
+        if voice is None:
+            raise RuntimeError("no such program")
+        return voice
+
+    monkeypatch.setattr(health, "check_service", lambda name: {"whisper": whisper, "llm": llm}[name])
+    stand_in = type(sys)("speech.voice")
+    stand_in.voice = type("Voice", (), {"is_running": staticmethod(is_running)})()
+    monkeypatch.setitem(sys.modules, "speech.voice", stand_in)
+    if "speech" in sys.modules:
+        monkeypatch.setattr(sys.modules["speech"], "voice", stand_in, raising=False)
+    assert update.lacks() == says
 
 
 def test_a_pack_on_a_puck_that_has_no_address_any_more_is_proven_by_having_started(puck):

@@ -294,7 +294,8 @@ def test_the_models_are_loaded_while_she_says_it(start):
 def test_the_welcome_and_the_next_starts_line_are_not_made_at_the_same_time():
     """One voice: the welcome made during the boot waits for the line, should the two meet."""
     source = (REPO / "aura" / "boot" / "orchestrator.py").read_text()
-    assert source.count("with self._voice_makes:") == 3 and source.count("_synth_to_file(") == 3
+    # The intro, the next start's, the welcome, and the line that says a start is taking long.
+    assert source.count("with self._voice_makes:") == 4 and source.count("_synth_to_file(") == 4
 
 
 # --- Every line that is said passes the test of its kind ---------------------------------

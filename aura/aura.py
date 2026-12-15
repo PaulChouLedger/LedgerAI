@@ -110,8 +110,10 @@ def main() -> int:
     # 4. When boot completes: start the voice pipeline and what goes with it.
     _voice_started = threading.Event()
 
-    def _on_boot_complete(**_kw):
-        """Fires on the orchestrator thread."""
+    def _on_boot_complete(without=(), **_kw):
+        """Fires on the orchestrator thread. `without` names the models she
+        started without ("whisper", "llm"), which is none in a start as it
+        should be: the boot waits for both (boot/orchestrator.py)."""
         print("[aura] boot.complete received — starting normal mode")
         memlog.delta("boot.complete received")
 
@@ -127,7 +129,12 @@ def main() -> int:
         Volume()        # the loudspeaker at the level the settings keep
         from device.report import Reporter
         from device.update import Updater, mark_booted
-        mark_booted(config.WORKSPACE_ROOT)      # this start finished; a new pack stays once it has also looked for the next
+        if without:
+            # Not a start that finished: a pack that brought it is put back (setup/update_guard.sh),
+            # and what is there besides (the screen, the Wi-Fi, the update, the report) is for putting it right.
+            print(f"[aura] She started without {' and '.join(without)}: this start is not counted as a finished one")
+        else:
+            mark_booted(config.WORKSPACE_ROOT)      # this start finished; a new pack stays once it has also looked for the next
         Reporter().start()     # reports, sent on the bot the puck already has; and what became of a pack
         Updater().start()      # a pack, if a newer one is published; and the proof that this one can still look
 
@@ -136,6 +143,9 @@ def main() -> int:
         from dialog.shutdown import Shutdown
         conversation = Conversation(speaker, llm_client)
         Shutdown(speaker)
+        # Spoken to while she cannot hear or cannot answer, she says which (boot/without.py).
+        from boot.without import Without, said_of
+        Without(speaker)
 
         # Start voice threads
         speaker.start()
@@ -182,6 +192,9 @@ def main() -> int:
             if welcome_wav and os.path.isfile(welcome_wav):
                 print(f"[aura] Playing pre-synthesized welcome: {welcome_wav}")
                 speaker.enqueue_wav(welcome_wav)
+            elif without:
+                print("[aura] The boot did not make the line that says what is wrong: the voice makes it now")
+                speaker.enqueue(said_of(without))
             else:
                 # The boot did not make it: the voice makes one now, a line
                 # of the same lists, with the user's name when there is one.
@@ -191,8 +204,11 @@ def main() -> int:
                 speaker.enqueue(write_greeting(name=state.active_user_name))
             # The welcome is a greeting: for the listener's five seconds after
             # it she hears a question with no wake phrase. The line while she
-            # was still starting is already over, and is not this.
-            conversation.the_welcome()
+            # was still starting is already over, and is not this. What she
+            # says of a start without a model is no greeting, and is not
+            # replied to.
+            if not without:
+                conversation.the_welcome()
 
         # She starts locked when the user has the lock on: the welcome is
         # said when her owner's voice or the passcode has opened her, and
