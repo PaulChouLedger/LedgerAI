@@ -89,6 +89,7 @@ and optionally what must come of it:
                                     "sleep.begin" or "shutdown.begin"). Without --screen the simulation
                                     says on the bus what the screen says when it is tapped then
     "user": "Elena Marsh"           ask.py only: the name the app has for the user while this is asked
+    "on": "2026-04-20"              ask.py only: the day the app's clock says while this is asked
 
 An entry that is itself a list is a conversation of several questions. Here
 that makes no difference; ask.py, which asks in text, starts each one afresh.

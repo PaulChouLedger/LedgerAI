@@ -48,6 +48,7 @@ class Search:
         # The passages of that index, and after them those that say what the documents are (rag/about.py);
         # the vector of each; and the index's own by their words (rag/words.py).
         self._passages: list = []
+        self._own = 0                               # how many of them are the documents' own, which come first
         self._vectors = np.zeros((0, 0), np.float32)
         self._words = Words([])
         self._under: dict = {}                      # (file, heading) -> the index's passages that stand under it
@@ -70,6 +71,7 @@ class Search:
                 self._under.setdefault((passage["file"], passage["heading"]), []).append(passage)
             more = about.passages(index.passages)
             self._passages = index.passages + more
+            self._own = len(index.passages)
             self._vectors = np.vstack([index.vectors, self._embed(
                 [as_embedded(passage["file"], passage["heading"], passage["text"]) for passage in more])]) \
                 if more else index.vectors
@@ -140,6 +142,22 @@ class Search:
                 del self._scored[next(iter(self._scored))]
             self._scored[question] = self._vectors @ self._embed([question])[0]
         return self._scored[question]
+
+    def all_of(self, file: str, question: str, at_most: int) -> list[Found]:
+        """Every passage of the document `file`, in the document's order, each with how close it is
+        to `question`; nothing when it has more than `at_most`, or none. For a question that asks for
+        the whole of something that one short document has (llm/engine.py, WHOLE)."""
+        self._current()
+        numbers = [number for number, passage in enumerate(self._passages[:self._own]) if passage["file"] == file]
+        if not numbers or len(numbers) > at_most:
+            return []
+        scores = self._scores(question)
+        return [self._found(number, scores) for number in numbers]
+
+    def how_many_of(self, file: str) -> int:
+        """How many passages the document `file` is in."""
+        self._current()
+        return sum(1 for passage in self._passages[:self._own] if passage["file"] == file)
 
     def _found(self, number: int, scores: np.ndarray) -> Found:
         passage = self._passages[number]

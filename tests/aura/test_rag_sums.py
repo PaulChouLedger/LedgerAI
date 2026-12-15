@@ -1,0 +1,95 @@
+"""
+The sum of a workbook's totals is worked out by the code (aura/rag/sums.py).
+
+On the Orin NX on 14 December she was asked to summarize the user's expenses
+and said 9,744 dollars where the three sheets come to 13,814.72; with every
+sheet before it and told not to add up, the 4B said "$3,338.41" and
+"$3,938.41" for 1154.91, 852.15 and 2731. So the model is given the sum.
+Only what the rows themselves show to be a total is added.
+"""
+
+import importlib
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def sums(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    monkeypatch.delitem(sys.modules, "rag.sums", raising=False)
+    return importlib.import_module("rag.sums")
+
+
+def under(heading, text, paragraph=1):
+    return SimpleNamespace(heading=heading, text=text, parts=((0, None, paragraph, 0),))
+
+
+MARCH = ("Item: Clay; Qty: 10; Subtotal (excl. tax): 139; Tax: 11.47; Total: 150.47\n"
+         "Item: Glaze; Qty: 2; Subtotal (excl. tax): 71.80; Tax: 5.92; Total: 77.72\n"
+         "Item: GRAND TOTAL; Subtotal (excl. tax): 210.80; Tax: 17.39; Total: 228.19")
+APRIL = ("Item: Slab roller; Qty: 1; Total: 665.74\nItem: Wheel; Qty: 2; Total: 84.44\nItem: GRAND TOTAL; Total: 750.18")
+MAY = ("Invoice number: 207-4481093-6625714; Cost: 184\nInvoice number: 88140277; Cost: 412\nInvoice number: Studio rent; "
+       "Cost: 300\nCost: 896")
+
+
+def test_a_headings_total_is_its_last_row_when_that_is_the_sum_of_the_rows_above(sums):
+    found = [under("March", MARCH, 1), under("April", APRIL, 5), under("May-June", MAY, 9)]
+    assert sums.totals(found) == [("March", "228.19", 228.19), ("April", "750.18", 750.18), ("May-June", "896", 896.0)]
+
+
+def test_the_model_is_told_the_sum_of_them_and_what_was_added(sums):
+    found = [under("March", MARCH, 1), under("April", APRIL, 5), under("May-June", MAY, 9)]
+    assert sums.line(found) == ("[Worked out for you: the totals of March (228.19), April (750.18) and May-June (896) "
+                                "add up to 1874.37.]")
+
+
+def test_they_are_added_in_the_documents_order_however_they_were_found(sums):
+    found = [under("May-June", MAY, 9), under("March", MARCH, 1), under("April", APRIL, 5)]
+    assert [heading for heading, _written, _total in sums.totals(found)] == ["March", "April", "May-June"]
+
+
+def test_a_sheet_that_is_in_two_passages_is_one_table(sums):
+    first, second = MARCH.split("\n", 1)
+    found = [under("March", first, 1), under("March", second, 2), under("April", APRIL, 5)]
+    assert sums.totals(found) == [("March", "228.19", 228.19), ("April", "750.18", 750.18)]
+
+
+def test_nothing_is_a_total_by_its_name(sums):
+    """A last row called "GRAND TOTAL" that is not the sum of the rows above it is not added: a sheet of
+    which a part is missing, or a row that is something else."""
+    wrong = APRIL.replace("750.18", "900")
+    assert sums.totals([under("April", wrong)]) == []
+    assert sums.line([under("March", MARCH, 1), under("April", wrong, 5)]) == "", "one total: nothing to add"
+
+
+def test_whole_numbers_add_up_to_a_whole_number_and_thousands_are_read(sums):
+    one = "Invoice number: 1; Cost: 1,200\nInvoice number: 2; Cost: 300\nCost: 1,500"
+    two = "Invoice number: 3; Cost: $40\nInvoice number: 4; Cost: $60\nCost: $100"
+    assert sums.line([under("One", one, 1), under("Two", two, 5)]) == \
+        "[Worked out for you: the totals of One (1,500) and Two ($100) add up to 1600.]"
+
+
+def test_a_total_may_be_off_by_what_rounding_each_number_lost(sums):
+    rows = "\n".join(f"Item: {number}; Total: 0.33" for number in range(3))
+    assert sums.totals([under("Thirds", rows + "\nItem: all; Total: 1.00")]) == [("Thirds", "1.00", 1.0)]
+    assert sums.totals([under("Thirds", rows + "\nItem: all; Total: 1.05")]) == []
+
+
+@pytest.mark.parametrize("text", [
+    "The plumber is Dev Okafor, 555 0177.\nThe electrician is Mara Lind, 555 0142.",
+    "Date: 2026-03-01; Order: 207-4481093\nDate: 2026-03-02; Order: 207-9025517\nDate: 2026-03-03; Order: 414-9506610",
+    "Item: Clay; Total: 150.47\nItem: GRAND TOTAL; Total: 150.47",          # one row above: nothing was added
+    "",
+])
+def test_what_is_no_table_with_a_total_has_none(sums, text):
+    assert sums.totals([under("Notes", text), under("More", text, 4)]) == []
+    assert sums.line([under("Notes", text), under("More", text, 4)]) == ""
+
+
+def test_nothing_found_is_nothing(sums):
+    assert sums.totals([]) == [] and sums.line([]) == ""

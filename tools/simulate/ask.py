@@ -43,6 +43,11 @@ passport expire?" can be asked as two people; --user gives the name for the
 questions that have none. Without either the app has no name, as on a new
 device.
 
+A question's "on" is the day it is asked on ("2026-04-20"): the app's clock
+says that day while it is asked, at noon, so "this month" can be asked in a
+month the documents have and in one they have not, whenever the set is run.
+Without it the clock is this machine's.
+
 To try another value of one of the app's settings without editing its file,
 --set gives a constant of a module of the app a value for this run (the
 value is JSON), before the documents are indexed:
@@ -229,6 +234,16 @@ def kept_checks(question: dict, thing) -> list[dict]:
     return outcome
 
 
+def clock_for(question: dict):
+    """What the app reads the day and the time off while `question` is asked: the machine's clock, or
+    noon of the day the entry says ("on": "2026-04-20"), so that "this month" is the same month
+    whenever the set is run."""
+    if "on" not in question:
+        return time.localtime
+    day = time.strptime(f"{question['on']} 12:00", "%Y-%m-%d %H:%M")
+    return lambda: day
+
+
 def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered: bool, whole: bool,
         settings: list[str], user: str | None, index: Path | None = None, told: Path | None = None) -> dict:
     """Index the scenario's documents, or take the index at `index`, and ask the questions. What the user
@@ -241,6 +256,7 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
     from core.bus import bus
     from core.state import state
     from llm.client import LLMClient
+    import llm.engine as engine_module
     from llm.engine import llm_engine
     from llm.engine import LLMEngine
 
@@ -312,6 +328,7 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
         sentences.clear()
         phrases.clear()
         state.active_user_name = name = question.get("user", user)
+        engine_module._local = clock_for(question)
         asked_at = time.time()
         forget = asks_to_forget(question["ask"]) if answered else None
         if forget is not None:

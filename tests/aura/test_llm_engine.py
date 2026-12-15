@@ -86,6 +86,9 @@ class Search:
         # how much of what is searched for the documents have in one passage (`has_of_its_words`):
         # all of it, but for what is named here
         self.of_its_words = {}
+        # every passage of a document, in its order (`all_of`, `how_many_of`): file -> [Found]; a document
+        # it does not have here is a long one
+        self.documents, self.asked_for_all_of = {}, []
 
     def find(self, question, most, least_score):
         self.queries.append((question, most, least_score))
@@ -101,6 +104,14 @@ class Search:
 
     def has_of_its_words(self, question):
         return self.of_its_words.get(question, 1.0)
+
+    def all_of(self, file, question, at_most):
+        self.asked_for_all_of.append((file, question, at_most))
+        whole = list(self.documents.get(file, ()))
+        return whole if len(whole) <= at_most else []
+
+    def how_many_of(self, file):
+        return len(self.documents.get(file, ())) or 10 ** 6
 
 
 @pytest.fixture
@@ -558,7 +569,9 @@ def rule(engine_module, monkeypatch):
                         ("PASSAGE_MIN_SCORE", 0.5), ("PASSAGES_FOR_FOLLOW_UP", 2), ("FOLLOW_UP_WITHIN", 0.05),
                         ("PASSAGES_BY_WORDS", 4), ("BY_WORDS_WITHIN", 0.8), ("BY_WORDS_SCORE_SPAN", 0.15),
                         ("FOLLOW_UP_LEADS", 0.1), ("ONLY_WHAT_GOES_ON_GETS_THE_CONVERSATIONS", True), ("BEGINNINGS_FROM", 3), ("BEGINNINGS_OF", 12), ("BEGINNING_CHARS", 80),
-                        ("WEAK_UNDER", 0.62), ("WEAK_WITH", 0.25)):
+                        ("WEAK_UNDER", 0.62), ("WEAK_WITH", 0.25), ("HIS_OWN_IS_LOOKED_UP", True),
+                        ("NAMES_HIS_OWN", engine_module.NAMES_HIS_OWN), ("WHOLE_UP_TO", 8), ("MOST_OF_IT", 0.5),
+                        ("SUMS_ARE_WORKED_OUT", True), ("TIMES_ARE_NAMED", True)):
         monkeypatch.setattr(engine_module, name, value)
     return engine_module
 
@@ -1074,8 +1087,8 @@ def test_it_is_given_when_it_is_close_or_the_documents_have_the_questions_words(
     on its own, had of its words in one passage was 0.29, and what scored 0.62 or more was never small
     talk."""
     engine = engine_with(rule, Model(), scored(score, 0.55))
-    engine._search.of_its_words = {"What did I agree to do?": of_its_words}
-    assert files(engine.find("What did I agree to do?", [])) == given
+    engine._search.of_its_words = {"What was agreed about the fence?": of_its_words}
+    assert files(engine.find("What was agreed about the fence?", [])) == given
 
 
 def test_what_the_conversation_finds_is_weighed_the_same_way(rule):
@@ -1624,3 +1637,376 @@ def test_a_direct_reply_is_empty_without_the_model_or_when_it_fails(engine_modul
     instructions_read_again()
     assert "[llm_engine] The instructions were not read again: the model broke down" in capsys.readouterr().out
     assert not engine_module.gpu_lock.locked()
+
+
+# ── A fact of the user's own is looked up; the whole of a short document; sums; times ─────────────────
+
+@pytest.mark.parametrize("said, his_own", [
+    ("Summarize my expenses.", True),
+    ("Well, let's do this. Just summarize my expenses.", True),
+    ("Great. Now summarize my expenses for this month.", True),
+    ("What did I spend?", True),
+    ("How much have I spent so far?", True),
+    ("Give me an overview of my spending.", True),
+    ("What have I been buying?", True),
+    ("When does my passport expire?", True),
+    ("Who is our dentist?", True),
+    # how something is done, and what he should do
+    ("How do I get to the station?", False),
+    ("Should I sell my car?", False),
+    ("Can I take ibuprofen with my tablets?", False),
+    ("What should I do about my landlord?", False),
+    # nothing of his
+    ("Who is the plumber?", False),
+    ("What is the capital of France?", False),
+    # a remark
+    ("I've had a rough day.", False),
+    ("My back hurts.", False),
+    ("I spent too much this month.", False),
+    # asked of her: only a request that names something of his
+    ("How are you today?", False),
+    ("Would you tell me if I was about to make a mistake?", False),
+    ("Do you know what I mean?", False),
+    ("Can you summarize my expenses?", True),
+])
+def test_what_asks_for_a_fact_of_his_own(rule, said, his_own):
+    assert rule.asks_for_his_own(said) is his_own
+
+
+def test_a_fact_of_his_own_is_looked_up_whatever_its_words(rule):
+    """The Orin NX, 15 December: "Just summarize my expenses." with a workbook of what he had bought on
+    it, in which no cell says "expense": `Passages: none (the nearest, at 0.59, has none of its words)`
+    and "I did not find any specific expenses in your documents." The embedding model does not tell
+    such a question from one the documents have nothing of (0.58 to 0.64 either way), and its words are
+    not the documents'. What asks for a fact of his own is given the nearest all the same: where else
+    would it be."""
+    engine = engine_with(rule, Model(), scored(0.59, 0.57))
+    engine._search.of_its_words = {"Just summarize my expenses.": 0.0, "How do I get to the station?": 0.0,
+                                   "I spent too much.": 0.0}
+    assert files(engine.find("Just summarize my expenses.", [])) == ["1.txt", "2.txt"]
+    assert files(engine.find("How do I get to the station?", [])) == []
+    assert files(engine.find("I spent too much.", [])) == []
+
+
+def test_a_fact_of_his_own_that_is_too_far_from_everything_is_given_nothing(rule):
+    engine = engine_with(rule, Model(), [])       # nothing at PASSAGE_MIN_SCORE or over
+    assert engine.find("What's my favorite color?", []) == []
+
+
+def test_what_he_told_her_answers_a_fact_of_his_own_before_the_documents_do(rule):
+    rule.told.add("I am allergic to penicillin.", section="health")
+    engine = engine_with(rule, Model(), scored(0.55, 0.52))
+    engine._search.of_its_words = {"What am I allergic to?": 0.0, "What is my blood type?": 0.0}
+    assert engine.find("What am I allergic to?", []) == []
+    assert files(engine.find("What is my blood type?", [])) == ["1.txt", "2.txt"]
+
+
+def test_a_fact_of_his_own_can_be_weighed_as_any_question_is(rule, monkeypatch):
+    monkeypatch.setattr(rule, "HIS_OWN_IS_LOOKED_UP", False)
+    engine = engine_with(rule, Model(), scored(0.59, 0.57))
+    engine._search.of_its_words = {"Just summarize my expenses.": 0.0}
+    assert engine.find("Just summarize my expenses.", []) == []
+
+
+def sheet(name, text, paragraph, score=0.6, file="bought.xlsx"):
+    from rag.search import Found
+    return Found(file, name, text, score, parts=((0, None, paragraph, 0),))
+
+
+def a_workbook():
+    """Three sheets of what somebody bought, each ending in its total, and a passage of something else."""
+    march = sheet("March", "Item: Clay; Total: 100.50\nItem: Glaze; Total: 20\nItem: GRAND TOTAL; Total: 120.50", 1, 0.61)
+    april = sheet("April", "Item: Wheel; Total: 300\nItem: Wax; Total: 30.25\nItem: GRAND TOTAL; Total: 330.25", 4, 0.66)
+    may = sheet("May-June", "Invoice number: 207-448; Cost: 184\nInvoice number: 88140277; Cost: 412\nCost: 596", 7, 0.58)
+    return march, april, may, passage("The collective is run by three people.", file="paper.md", score=0.6)
+
+
+def test_what_asks_for_the_whole_of_something_is_given_the_whole_of_the_short_document_it_finds(rule):
+    """The Orin NX, 14 December: asked to summarize his expenses she was given the passages that scored
+    best, two sheets of three and three passages of a paper, and said 9,744 dollars where the sheets
+    come to 13,814.72."""
+    march, april, may, other = a_workbook()
+    engine = engine_with(rule, Model(), [april, other, march])
+    engine._search.documents = {"bought.xlsx": [march, april, may]}
+    found = engine.find("Summarize my expenses.", [])
+    assert found == [march, april, may], "in the document's order, and nothing of another document"
+    assert engine._search.asked_for_all_of[0] == ("bought.xlsx", "Summarize my expenses.", 8)
+
+
+@pytest.mark.parametrize("said", ["Give me an overview of my spending.", "What was the total?", "Break April down for me.",
+                                  "Break down April for me.", "How much is it altogether?", "Recap my orders."])
+def test_the_ways_the_whole_is_asked_for(rule, said):
+    assert rule.WHOLE.search(said)
+
+
+@pytest.mark.parametrize("said", ["Who do I call about my breakdown cover?", "What did I spend?", "How much was the sofa?",
+                                  "Who is the plumber?"])
+def test_what_does_not_ask_for_the_whole(rule, said):
+    assert not rule.WHOLE.search(said)
+
+
+def test_a_long_document_is_not_given_whole(rule):
+    march, april, may, other = a_workbook()
+    engine = engine_with(rule, Model(), [april, other])
+    engine._search.documents = {"bought.xlsx": [march, april, may] * 3}        # nine, over WHOLE_UP_TO
+    assert engine.find("Summarize my expenses.", []) == [april, other]
+
+
+def test_the_whole_can_be_switched_off(rule, monkeypatch):
+    monkeypatch.setattr(rule, "WHOLE_UP_TO", 0)
+    monkeypatch.setattr(rule, "MOST_OF_IT", 0)
+    march, april, may, other = a_workbook()
+    engine = engine_with(rule, Model(), [april, other, march])
+    engine._search.documents = {"bought.xlsx": [march, april, may]}
+    assert engine.find("Summarize my expenses.", []) == [april, other, march]
+
+
+def test_what_finds_most_of_a_short_document_whose_totals_add_up_is_given_the_rest_of_it(rule):
+    """ "What did I spend?" found three of his workbook's four pieces, and the total she gave was of two
+    sheets of three."""
+    march, april, may, other = a_workbook()
+    engine = engine_with(rule, Model(), [april, march, other])
+    engine._search.documents = {"bought.xlsx": [march, april, may]}
+    assert engine.find("What did I spend?", []) == [april, march, other, may]
+    # one passage of three is not most of it
+    engine = engine_with(rule, Model(), [april, other])
+    engine._search.documents = {"bought.xlsx": [march, april, may]}
+    assert engine.find("What did I spend?", []) == [april, other]
+    # ... and a document with nothing to add up is left as it was found
+    one, two, three = (passage(f"Part {number}.", file="notes.txt", score=0.7) for number in (1, 2, 3))
+    engine = engine_with(rule, Model(), [one, two])
+    engine._search.documents = {"notes.txt": [one, two, three]}
+    assert engine.find("What did I write down?", []) == [one, two]
+
+
+def last_of(messages):
+    return messages[-1]["content"]
+
+
+def test_the_sum_of_a_whole_documents_totals_is_worked_out_for_the_model(rule, capsys):
+    """Told to give each total as written and never to add up, the 4B added up: "$3,338.41" and
+    "$3,938.41" for 1154.91, 852.15 and 2731."""
+    march, april, may, other = a_workbook()
+    engine = engine_with(rule, Model(), [april, other, march])
+    engine._search.documents = {"bought.xlsx": [march, april, may]}
+    list(engine.reply("Summarize my expenses.", []))
+    [(messages, _settings)] = engine._llm.asked
+    said = last_of(messages)
+    line = "[Worked out for you: the totals of March (120.50), April (330.25) and May-June (596) add up to 1046.75.]"
+    assert line in said
+    assert said.index("Cost: 596") < said.index(line) < said.index("[My question is:"), "after the passages, before the question again"
+    log = capsys.readouterr().out
+    assert "[llm_engine] The sum of 3 totals in them was worked out for her" in log
+    assert "1046.75" not in log and "330.25" not in log, "what he spent is not in the log"
+
+
+def test_no_sum_is_given_of_a_part_of_a_document(rule):
+    march, april, may, _other = a_workbook()
+    engine = engine_with(rule, Model(), [april, march])
+    engine._search.documents = {"bought.xlsx": [march, april, may] * 3}        # too long to be given whole
+    list(engine.reply("What did I spend?", []))
+    [(messages, _settings)] = engine._llm.asked
+    assert "Worked out" not in last_of(messages)
+
+
+def test_no_sum_is_given_when_that_is_switched_off_or_nothing_was_found(rule, monkeypatch):
+    engine = engine_with(rule, Model(), [])
+    list(engine.reply("Summarize my expenses.", []))
+    assert "Worked out" not in last_of(engine._llm.asked[0][0])
+    monkeypatch.setattr(rule, "SUMS_ARE_WORKED_OUT", False)
+    march, april, may, other = a_workbook()
+    engine = engine_with(rule, Model(), [april, other, march])
+    engine._search.documents = {"bought.xlsx": [march, april, may]}
+    list(engine.reply("Summarize my expenses.", []))
+    assert "Worked out" not in last_of(engine._llm.asked[0][0])
+
+
+def on(rule, monkeypatch, year, month, day):
+    monkeypatch.setattr(rule, "_local", lambda: time.struct_time((year, month, day, 12, 0, 0, 0, 0, -1)))
+
+
+def test_a_time_said_from_today_is_named(rule, monkeypatch):
+    on(rule, monkeypatch, 2026, 12, 15)
+    named = rule.with_its_times_named
+    assert named("Summarize my expenses for this month.") == "Summarize my expenses for this month. (December 2026)"
+    assert named("What did I spend last month?") == "What did I spend last month? (November 2026)"
+    assert named("What is due next month?") == "What is due next month? (January 2027)"
+    assert named("Expenses from last year and this year.") == "Expenses from last year and this year. (2025, 2026)"
+    assert named("Who is the plumber?") == "Who is the plumber?"
+    monkeypatch.setattr(rule, "TIMES_ARE_NAMED", False)
+    assert named("Summarize my expenses for this month.") == "Summarize my expenses for this month."
+
+
+def test_a_time_said_from_today_is_searched_for_by_its_name_and_the_model_is_given_it(rule, monkeypatch):
+    """ "Summarize my expenses for this month." in December: the sheet "December-January" was the fourth
+    nearest, behind another month's. Neither the embedding model nor a word finds "December" for
+    "this month"."""
+    on(rule, monkeypatch, 2026, 12, 15)
+    asked, named = "Summarize my expenses for this month.", "Summarize my expenses for this month. (December 2026)"
+    engine = engine_with(rule, Model(), {asked: scored(0.66, 0.6), named: scored(0.7, 0.68)})
+    list(engine.reply(asked, []))
+    assert [question for question, *_ in engine._search.queries] == [asked, named]
+    said = last_of(engine._llm.asked[0][0])
+    assert said.startswith(asked + "\n") and "(December 2026)" not in said.split("\n")[0], "what he said, as he said it"
+    assert said.endswith("[My question is: " + named + "]")
+
+
+def test_whether_anything_is_given_is_decided_by_the_question_as_it_was_asked(rule, monkeypatch):
+    """ "What day is it today?": the day's name has the documents' words ("December"), the question has not."""
+    on(rule, monkeypatch, 2026, 12, 15)
+    asked = "What day is it today?"
+    engine = engine_with(rule, Model(), {asked: scored(0.55), asked + " (Tuesday 15 December 2026)": scored(0.7, 0.68)})
+    engine._search.of_its_words = {asked: 0.0}
+    assert engine.find(asked, []) == []
+    assert [question for question, *_ in engine._search.queries] == [asked]
+
+
+def test_this_month_does_not_point_back_at_the_conversation(rule, monkeypatch):
+    """The Orin NX, 15 December: "Great. Now summarize my expenses for this month." after a question
+    about a paper's founders was given the founders' passages first."""
+    on(rule, monkeypatch, 2026, 12, 15)
+    before = "Who are the co-founders?"
+    asked, named = "Great. Now summarize my expenses for this month.", "Great. Now summarize my expenses for this month. (December 2026)"
+    founders, bought = scored(0.75, 0.7), [passage("August.", file="bought.xlsx", score=0.63)]
+    engine = engine_with(rule, Model(), {asked: bought, named: bought, f"{before} {asked}": founders,
+                                         f"{before} {named}": founders})
+    assert files(engine.find(asked, [before])) == ["bought.xlsx"]
+    assert not rule.POINTS_BACK.search(rule.A_TIME.sub(" ", asked))
+    assert rule.POINTS_BACK.search(rule.A_TIME.sub(" ", "What does this cost a month?"))
+
+
+def test_what_names_something_of_his_own_gets_nothing_of_the_conversations(rule):
+    before = "Who are the co-founders?"
+    founders, bought = scored(0.75, 0.7), [passage("August.", file="bought.xlsx", score=0.63)]
+    engine = engine_with(rule, Model(), {"Summarize my expenses.": bought, f"{before} Summarize my expenses.": founders,
+                                         "What is the address?": bought, f"{before} What is the address?": founders})
+    assert files(engine.find("Summarize my expenses.", [before])) == ["bought.xlsx"]
+    # ... and what names nothing of his own still does: the household's "What is the address?" after the dentist
+    assert "1.txt" in files(engine.find("What is the address?", [before]))
+
+
+def test_the_model_is_told_when_no_passage_names_the_time_asked_about(rule, monkeypatch, capsys):
+    """Asked for this month's in December with sheets of March, April and May-June, the 4B answered "I
+    did not find it in your documents" four times of five with the instructions alone."""
+    on(rule, monkeypatch, 2026, 12, 15)
+    asked = "Summarize my expenses for this month."
+    march, april, _may, _other = a_workbook()
+    engine = engine_with(rule, Model(), [april, march])
+    list(engine.reply(asked, []))
+    note = rule.NOT_OF_THAT_TIME.format(time="December 2026")
+    said = last_of(engine._llm.asked[0][0])
+    assert note in said and said.index(note) < said.index("[My question is:")
+    assert "[llm_engine] She was told that the passages do not name the time that was asked about" in capsys.readouterr().out
+    # a passage that names the month: not told
+    december = sheet("December-January", "Invoice number: 1; Cost: 5", 9)
+    assert rule.not_of_that_time(asked, [april, december]) == ""
+    assert rule.not_of_that_time(asked, [passage("Paid on 3 Dec.", file="a.txt")]) == ""
+    # a year: its number, or its last two figures after a stroke
+    assert rule.not_of_that_time("What did I spend last year?", [april]) == rule.NOT_OF_THAT_TIME.format(time="2025")
+    assert rule.not_of_that_time("What did I spend last year?", [passage("Statement for 2025.", file="a.txt")]) == ""
+    assert rule.not_of_that_time("What did I spend last year?", [passage("Paid 03/11/25.", file="a.txt")]) == ""
+    assert rule.not_of_that_time("What did I spend last year?", [passage("Order 120251, 330.25.", file="a.txt")]) != ""
+    # no time asked about, a day, nothing found, or switched off: not told
+    assert rule.not_of_that_time("Summarize my expenses.", [april]) == ""
+    assert rule.not_of_that_time("What is on today?", [april]) == ""
+    assert rule.not_of_that_time(asked, []) == ""
+    monkeypatch.setattr(rule, "NOT_OF_THAT_TIME", None)
+    assert rule.not_of_that_time(asked, [april]) == ""
+
+
+def test_asked_for_a_summary_she_is_told_with_the_passages_to_start_broad(rule, capsys):
+    """The user, 15 December: "Always start broad; let the user ask for more detail on follow-ups." She
+    had read out invoice numbers digit by digit until the answer was cut off. And on 14 December: it
+    "ended awkardly with you did not find any other infomration in the documents, instead it should have
+    recapped with the total"."""
+    march, april, may, other = a_workbook()
+    engine = engine_with(rule, Model(), [april, other, march])
+    engine._search.documents = {"bought.xlsx": [march, april, may]}
+    list(engine.reply("Summarize my expenses.", []))
+    said = last_of(engine._llm.asked[0][0])
+    assert rule.START_BROAD in said
+    assert said.index("[Worked out for you:") < said.index(rule.START_BROAD) < said.index("[My question is:")
+    for words in ("start broad", "the total of each as it is written", "the sum that was worked out",
+                  "Leave out single items and reference numbers, such as invoice or order numbers",
+                  "Do not add numbers up yourself", "do not end with what the documents do not have"):
+        assert words in rule.START_BROAD
+    assert "[llm_engine] She was told to start broad" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("said, broad", [
+    ("Give me an overview of my spending.", True),
+    ("Recap my orders.", True),
+    ("Give me the invoice numbers.", False),        # what he asks for after it
+    ("What was the total?", False),
+    ("Break down April for me.", False),
+    ("What did I spend?", False),
+    ("Who is the plumber?", False),
+])
+def test_only_a_summary_is_told_so(rule, said, broad):
+    march, april, may, _other = a_workbook()
+    engine = engine_with(rule, Model(), [april, march, may])
+    engine._search.documents = {"bought.xlsx": [march, april, may]}
+    list(engine.reply(said, []))
+    assert (rule.START_BROAD in last_of(engine._llm.asked[0][0])) is broad
+
+
+def test_she_is_not_told_to_start_broad_with_nothing_found_nor_when_that_is_switched_off(rule, monkeypatch):
+    engine = engine_with(rule, Model(), [])
+    list(engine.reply("Summarize my expenses.", []))
+    assert "start broad" not in last_of(engine._llm.asked[0][0])
+    monkeypatch.setattr(rule, "START_BROAD", None)
+    march, april, may, _other = a_workbook()
+    engine = engine_with(rule, Model(), [april, march, may])
+    list(engine.reply("Summarize my expenses.", []))
+    assert "start broad" not in last_of(engine._llm.asked[0][0])
+
+
+def test_asked_for_a_time_the_passages_do_not_name_she_is_told_that_and_not_to_start_broad(rule, monkeypatch):
+    on(rule, monkeypatch, 2026, 12, 15)
+    march, april, may, _other = a_workbook()
+    engine = engine_with(rule, Model(), [april, march, may])
+    engine._search.documents = {"bought.xlsx": [march, april, may]}
+    list(engine.reply("Summarize my expenses for this month.", []))
+    said = last_of(engine._llm.asked[0][0])
+    assert rule.NOT_OF_THAT_TIME.format(time="December 2026") in said and rule.START_BROAD not in said
+
+
+def test_none_of_it_is_in_the_instructions(engine_module):
+    """Said in the instructions, it was read with everything that is said to her: of the 51 things of
+    `advisor` on a device with no documents, three plans and remarks more were answered "I did not find
+    it in your documents"."""
+    for words in ("start broad", "overview", "invoice", "Worked out", "this month"):
+        assert words not in engine_module.INSTRUCTIONS
+
+
+def test_a_month_that_is_named_without_its_year_is_the_one_he_means(rule, monkeypatch, capsys):
+    """His workbook has a sheet "December-January" and no year anywhere. Asked for this month's in
+    December 2026 with that sheet before it, the 4B said that December 2026 "is not included", that
+    there is "no specific breakdown" for it, and "I did not find it in your documents"; told that the part
+    named for December is the one he means, and asked again with the month alone, it gave that sheet's
+    total and how the sheet is named."""
+    on(rule, monkeypatch, 2026, 12, 15)
+    asked = "Summarize my expenses for this month."
+    march, april, _may, _other = a_workbook()
+    december = sheet("December-January", "Invoice number: 1; Cost: 5\nInvoice number: 2; Cost: 6\nCost: 11", 9)
+    engine = engine_with(rule, Model(), [april, december, march])
+    list(engine.reply(asked, []))
+    said = last_of(engine._llm.asked[0][0])
+    note = rule.THAT_MONTH_WITHOUT_ITS_YEAR.format(month="December")
+    assert note in said and "do not answer that you did not find it" in note
+    assert rule.NOT_OF_THAT_TIME.format(time="December 2026") not in said
+    assert said.endswith("[My question is: Summarize my expenses for this month. (December)]"), "the month alone"
+    assert "She was told that the passages name the month that was asked about, without its year" in capsys.readouterr().out
+    # a passage that names the year too: nothing is told, and the question is said again with the year
+    dated = sheet("December 2026", "Invoice number: 1; Cost: 5", 9)
+    assert rule.that_month_without_its_year(asked, [april, dated]) == ""
+    engine = engine_with(rule, Model(), [dated])
+    list(engine.reply(asked, []))
+    assert last_of(engine._llm.asked[0][0]).endswith("[My question is: Summarize my expenses for this month. (December 2026)]")
+    # a month that no passage names, a year, no time, nothing found, or switched off: nothing is told
+    assert rule.that_month_without_its_year(asked, [april, march]) == ""
+    assert rule.that_month_without_its_year("What did I spend last year?", [december]) == ""
+    assert rule.that_month_without_its_year("Summarize my expenses.", [december]) == ""
+    assert rule.that_month_without_its_year(asked, []) == ""
+    monkeypatch.setattr(rule, "THAT_MONTH_WITHOUT_ITS_YEAR", None)
+    assert rule.that_month_without_its_year(asked, [december]) == ""

@@ -573,6 +573,27 @@ def test_before_there_is_an_index_nothing_is_found(data, embedder):
     assert Search(data).find("plumber", most=3, least_score=0.0) == []
     assert Search(data).by_words("plumber", most=3, within=0.8) == []
     assert Search(data).has_of_its_words("plumber") == 0.0
+    assert Search(data).all_of("household_notes.txt", "plumber", 8) == []
+    assert Search(data).how_many_of("household_notes.txt") == 0
+
+
+def test_all_of_a_short_document_is_given_in_its_order_with_how_close_each_passage_is(data, embedder):
+    """For what asks for the whole of something (llm/engine.py, WHOLE): the passages that score best are
+    a part of it."""
+    put(data, "household_notes.txt", HOUSE)
+    put(data, "other.txt", "Garden\n\nThe burglar alarm of the shed has the code 1188.\n")
+    Ingest(data).sync(settled_only=False)
+    search = Search(data)
+    whole = search.all_of("household_notes.txt", "what is the code of the burglar alarm", 3)
+    assert [passage.heading for passage in whole] == ["Tradespeople", "Alarm", "Paint"]
+    assert whole[1].score > whole[0].score and whole[1].score > whole[2].score
+    assert whole[1] == search.find("what is the code of the burglar alarm", most=1, least_score=0.0)[0]
+    assert search.how_many_of("household_notes.txt") == 3 and search.how_many_of("other.txt") == 1
+    # a document with more passages than that is not given, nor one that is not there
+    assert search.all_of("household_notes.txt", "what is the code of the burglar alarm", 2) == []
+    assert search.all_of("nothing.txt", "alarm", 8) == [] and search.how_many_of("nothing.txt") == 0
+    # what says what the documents are (rag/about.py) is no passage of a document
+    assert all(passage.file == "household_notes.txt" for passage in whole)
 
 
 def test_the_search_says_how_much_of_a_question_the_documents_have_in_one_passage(data, embedder):

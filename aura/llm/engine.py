@@ -20,8 +20,8 @@ from core.config import DATA_DIR, MODELS_DIR
 from core.gpu import gpu_lock
 from core.state import state
 from llm.said import ends_the_conversation
-from llm.told import told
-from rag import about, where
+from llm.told import ADVICE, QUESTION, told
+from rag import about, sums, where
 from rag.search import Found, Search
 
 # The model a board gets unless another is chosen: Qwen3-4B-Instruct-2507
@@ -105,6 +105,12 @@ POINTS_BACK = re.compile(
     r"\b(he|him|his|she|her|hers|it|its|they|them|their|theirs|that|this|these|those)\b"
     r"|^\W*(and|or|but|so|also|what about|how about)\b|\b(else|other|others|another|same|instead)\b"
     r"|^\W*(why|when|where|who|which|what|how (much|many|long|often|far|old))\W*$", re.IGNORECASE)
+# "This month" and "this year" point at the calendar and not at what was said (A_TIME, taken out before
+# POINTS_BACK is looked for): on the Orin NX on 15 December "Great. Now summarize my expenses for this
+# month.", asked after a question about a paper, was searched for as the conversation for its "this",
+# and was given the paper's passages first and two of the workbook's four sheets after them.
+A_TIME = re.compile(r"\b(this|these) (month|year|week|weekend|morning|afternoon|evening|quarter|season|spring|summer|autumn"
+                    r"|fall|winter|time|days|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", re.IGNORECASE)
 # A question that does not go on so gets nothing of the conversation's when it finds nothing of its own,
 # or when what it finds first is what the search wrote about the documents as a whole (rag/about.py):
 # it is about something else. On the Orin NX on 14 December "What color is the sky?", asked after a
@@ -113,6 +119,13 @@ POINTS_BACK = re.compile(
 # seventeen seconds, of the man asked about before among the rest. False: they get the conversation's
 # two, as until then.
 ONLY_WHAT_GOES_ON_GETS_THE_CONVERSATIONS = True
+# ... and so does one that names something of the user's own ("my expenses", "our dentist") and does not
+# point back: it says what it is about. "Great. Now summarize my expenses for this month." was given, after
+# its own, the passage about the founders that the question before it had found. (Every question that
+# does not point back getting nothing of the conversation's was tried: three of the household's 23
+# follow-ups lost the passage with their answer, "What is the address?", "Do we need to bring
+# anything?", "Who is looking after the dog?", which name nothing of his.) None: as until 15 December.
+NAMES_HIS_OWN = re.compile(r"\b(my|our)\s+\w", re.IGNORECASE)
 
 # The embedding model finds a nearest passage for anything that is said, and the nearest to "Thank you."
 # scores 0.58, over PASSAGE_MIN_SCORE: on the Orin NX on 14 December, with one paper on it, "What's your
@@ -164,15 +177,69 @@ WEAK_WITH = 0.25
 # boiler was serviced in October." False: weighed as any remark.
 AN_ENDING_GETS_NOTHING = True
 TO_HER = re.compile(r"\b(you|you're|you've|you'd|you'll|yourself)\b", re.IGNORECASE)
-_TELLS = r"(tell|give|show|remind|read|find|list|name|check|look|search|say|summari[sz]e|explain|describe)"
+_TELLS = (r"(tell|give|show|remind|read|find|list|name|check|look|search|say|summari[sz]e|explain|describe|recap|total"
+          r"|compare|count|break down|sum up|add up|go (over|through)|walk me through|run me through)")
 REQUEST = re.compile(
-    r"^\W*((and|so|okay|ok|well|please|hey|aura)\b\W*)*("
+    r"(?:^|[.!?]\s)\W*((and|so|okay|ok|well|please|hey|aura|just|now|then|great|good|right|alright)\b\W*)*("
     r"(what |who |when |where |which |how much |how many )?(can|could|would|will|do|did) you (please |just |maybe )?"
     rf"({_TELLS}|know|have|see|remember)\b"
     rf"|{_TELLS}\b|i (want|need|would like|'d like) you to\b)", re.IGNORECASE)
 ASKS = re.compile(
     r"\?|\b(my|our|mine|ours)\b|^\W*(who|whom|whose|what|whats|when|where|which|why|how|is|are|am|was|were|do|does|did|have|has"
     r"|had|can|could|will|would|should|shall|may|tell|give|show|read|find|look|list|name|check|remind)\b", re.IGNORECASE)
+# And what asks for a fact of the user's own is looked up in the documents whatever its words (HIS_OWN:
+# it is a question or a request, and speaks of what is "my" or "our", or of what "I" or "we" did, have
+# or are; it does not ask how something is done or what he should do, and is not asked of herself).
+# The documents are the only source she has for such a fact, and they say it in their own words: a
+# workbook of what he bought, a sheet a period, each row "Item: ...; Total: ...", has no "expense" and
+# no "spend" in it. On the Orin NX on 15 December "Well, let's do this. Just summarize my expenses."
+# was given nothing (the nearest, the workbook, at 0.59), and she said that she found no expenses;
+# "Summarize my expenses." alone had found its four pieces the day before, at 0.63. The embedding
+# model does not tell the two apart from what has nothing to do with the documents ("How do I get to
+# the station?" 0.56, "When does my passport expire?" 0.58, with a workbook and a prospectus), so it
+# is by what is asked: his own, and then a question the documents do not answer is answered, after
+# they were read, that it was not found, as it was without them. Not when something he told her of
+# himself answers it (llm/told.py): that is given, and the question is one the documents have nothing
+# for. False: by its words, as until 15 December.
+HIS_OWN = re.compile(r"\b(my|our|mine|ours|i've|we've|i'm|we're)\b|\b(did|do|does|have|had|am|was|were|are) (i|we)\b"
+                     r"|\b(i|we) (did|have|had|was|were|am|are)\b", re.IGNORECASE)
+HOW_TO = re.compile(r"\bhow (do|does|can|could|should|would|to)\b|\b(can|could|should|shall|may|must) (i|we)\b"
+                    r"|\bwhat (do|can|could|should) (i|we) do\b", re.IGNORECASE)
+HIS_OWN_IS_LOOKED_UP = True
+
+
+def asks_for_his_own(said: str) -> bool:
+    """Whether `said` asks for a fact of the user's own ("What did I spend?", "Just summarize my
+    expenses."), as against how something is done, what he should do, a remark, or something asked of
+    herself."""
+    if TO_HER is not None and TO_HER.search(said):
+        # asked of her, it is his own only as a request that names it: "Can you summarize my expenses?",
+        # and not "Would you tell me if I was about to make a mistake?"
+        return bool(REQUEST.search(said) and re.search(r"\b(my|our)\s+\w", said, re.IGNORECASE)
+                    and not ADVICE.search(said))
+    return bool((QUESTION.search(said) or REQUEST.search(said)) and HIS_OWN.search(said)
+                and not ADVICE.search(said) and not HOW_TO.search(said))
+
+
+# What asks for the whole of something (WHOLE: a summary, an overview, a total, all of it) is given the
+# whole of the document its best passage is of, in the document's order and with nothing of another
+# document, when that document has WHOLE_UP_TO passages or fewer. The passages that score best are
+# not the whole: on the Orin NX on 14 December "Summarize all my expenses." was given two of a
+# workbook's four pieces beside three receipts, and the total she worked out was of those; and with
+# the pieces of another document after them she ends on what that one says ("Membership fees are not
+# included in these expenses", of a prospectus, on a made-up set). A longer document is given as any
+# question is: its best passages, and what is written about it as a whole (rag/about.py). 0: never.
+WHOLE = re.compile(r"\b(summar(y|ies|i[sz]e|i[sz]ing)|overview|recap|total|totals|altogether|in all|sum up|add up"
+                   r"|break (\w+ )?down|breakdown of|rundown|go (over|through)|walk me through|run me through)\b", re.IGNORECASE)
+WHOLE_UP_TO = 8
+# ... and what found MOST_OF_IT of such a document or more (and two passages at the least) is given
+# the rest of it, after what it found, when the document's totals add up to a sum. 0: not.
+MOST_OF_IT = 0.5
+# The sum of the totals in the passages of the document that the best one is of is worked out for the
+# model and given with them (rag/sums.py): only of totals the rows themselves show to be such, so
+# only when all of a table's rows are among the passages.
+SUMS_ARE_WORKED_OUT = True
+
 # A question that asks for all of something ("Name everyone on the team.") is also told how the other
 # paragraphs begin under a heading of which BEGINNINGS_FROM passages or more were found: the first
 # sentence of each paragraph that none of the passages has, BEGINNING_CHARS of it at the most, when the
@@ -361,10 +428,129 @@ def _with_a_capital(beginning: str) -> str:
     return beginning[:1].upper() + beginning[1:]
 
 
+def _local() -> time.struct_time:
+    """The board's clock. (tools/simulate/ask.py puts another day in its place for a question that says
+    on which day it is asked.)"""
+    return time.localtime()
+
+
+# A time that is said by where it lies from today is searched for by its name as well: "this month" as
+# "December 2026", "last year" as "2025". The documents name their times ("December-January", a sheet;
+# "Statement for 2025"), and neither the embedding model nor a word finds "December" for "this month".
+# The model is given the name too, where the question is said again to it (QUESTION_AGAIN).
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+           "November", "December")
+A_TIME_FROM_TODAY = re.compile(r"\b(?:(this|last|next) (month|year)|(today|yesterday|tomorrow))\b", re.IGNORECASE)
+TIMES_ARE_NAMED = True
+
+
+def _times_named(text: str) -> list[str]:
+    """The name of each time `text` says by where it lies from today: ["December 2026"], ["2025"],
+    ["Tuesday 15 December 2026"]."""
+    if not TIMES_ARE_NAMED:
+        return []
+    now, names = _local(), []
+    for which, what, day in A_TIME_FROM_TODAY.findall(text):
+        by = {"this": 0, "last": -1, "next": 1}.get(which.lower(), 0)
+        if what.lower() == "year":
+            name = str(now.tm_year + by)
+        elif what.lower() == "month":
+            months = now.tm_year * 12 + now.tm_mon - 1 + by
+            name = f"{_MONTHS[months % 12]} {months // 12}"
+        else:
+            then = time.localtime(time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 12, 0, 0, 0, 0, -1))
+                                  + 86400 * {"today": 0, "yesterday": -1, "tomorrow": 1}[day.lower()])
+            name = f"{time.strftime('%A', then)} {then.tm_mday} {_MONTHS[then.tm_mon - 1]} {then.tm_year}"
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def with_its_times_named(text: str) -> str:
+    """`text` as it is searched for: with the name of each time it says by where it lies from today,
+    in brackets after it. "Summarize my expenses for this month. (December 2026)" """
+    names = _times_named(text)
+    return f"{text} ({', '.join(names)})" if names else text
+
+
+# What the model is told with the passages when the user asked about a month or a year from today
+# ("this month", "last year") and not one passage names it: neither the month ("December", "Dec") nor,
+# for a year, its number ("2025", "3/11/25", "'25"). Asked for his expenses of this month in December, with a
+# workbook of March, April and May-June, the 4B answered "I did not find it in your documents" five
+# times of six with a bullet of the instructions telling it what to say then; with this said beside the
+# passages it says that it has nothing for December and which months it has. Nothing here is read from
+# a document but whether the time's own name stands in what was found. None: not told.
+# What the model is told with the passages when it is asked for a summary or an overview of them (OVERVIEW):
+# to start broad. The Orin NX, 15 December: asked about a workbook of what the user had bought she read out
+# invoice numbers digit by digit until the answer was cut off, and the day before she ended a summary with
+# "I did not find any other information in the documents". The user: "Always start broad; let the user ask
+# for more detail on follow-ups", and it "should have recapped with the total". It is said here and not in
+# the instructions, where it was first: as two bullets more of them it was read with everything said to
+# her, and of the 51 things of `advisor`, on a device with no documents, three plans and remarks more were
+# answered "I did not find it in your documents" (45 of 51, 47 before). None: not told.
+OVERVIEW = re.compile(r"\b(summar(y|ies|i[sz]e|i[sz]ing)|overview|recap|rundown|sum up|go (over|through)|walk me through"
+                      r"|run me through)\b", re.IGNORECASE)
+START_BROAD = ("[I am asking for an overview: start broad. Say which parts or times these passages have of what I asked "
+               "about, with the total of each as it is written, and the sum that was worked out when there is one. Leave "
+               "out single items and reference numbers, such as invoice or order numbers: I will ask for them if I want "
+               "them. Do not add numbers up yourself, and do not end with what the documents do not have.]")
+
+NOT_OF_THAT_TIME = ('[Not one of these passages names {time}. So do not answer "I did not find it": say that you have '
+                    'nothing for {time}, and say which times these passages are for.]')
+
+
+# ... and when the month is named and its year is not: a sheet "December-January", asked about in December
+# 2026. The 4B then said that December 2026 "is not included", that there is no "separate breakdown" for it,
+# and "I did not find it in your documents", with the sheet before it. None: not told.
+THAT_MONTH_WITHOUT_ITS_YEAR = ("[These passages have a part named for {month}, with no year, perhaps together with another "
+                               "month. That part is the one I mean by this month: do not answer that you did not find it "
+                               "or that it is not included. Give me what that part has, and say how it is named.]")
+
+
+def _names(have: str, month: str, year: str):
+    """Whether the text `have` names the month (its name, or its first three letters) or, with no month,
+    the year (its number, or its last two figures in a date)."""
+    if month:
+        return re.search(rf"\b({month}|{month[:3]})\b", have, re.IGNORECASE)
+    return re.search(rf"(?<!\d){year}(?!\d)|\d{{1,2}}[/.-]\d{{1,2}}[/.-]{year[2:]}(?!\d)|'{year[2:]}(?!\d)", have)
+
+
+def _months_and_years(said: str):
+    """(the time's name, its month or "", its year) for each month and year `said` asks about from today."""
+    for name in _times_named(said):
+        *month, year = name.split()
+        if len(month) <= 1:     # not a day: "Tuesday 15 December 2026"
+            yield name, (month[0] if month else ""), year
+
+
+def not_of_that_time(said: str, found: list[Found]) -> str:
+    """NOT_OF_THAT_TIME for the first month or year `said` asks about from today that nothing in
+    `found` names; "" when each is named, when no such time is asked about, or when nothing was found."""
+    if NOT_OF_THAT_TIME is None or not found:
+        return ""
+    have = " ".join(f"{passage.heading} {passage.text}" for passage in found)
+    for name, month, year in _months_and_years(said):
+        if not _names(have, month, year):
+            return NOT_OF_THAT_TIME.format(time=name)
+    return ""
+
+
+def that_month_without_its_year(said: str, found: list[Found]) -> str:
+    """THAT_MONTH_WITHOUT_ITS_YEAR for the first month `said` asks about from today that `found` names
+    while nothing in it names the year; "" otherwise."""
+    if THAT_MONTH_WITHOUT_ITS_YEAR is None or not found:
+        return ""
+    have = " ".join(f"{passage.heading} {passage.text}" for passage in found)
+    for name, month, year in _months_and_years(said):
+        if month and _names(have, month, year) and not _names(have, "", year):
+            return THAT_MONTH_WITHOUT_ITS_YEAR.format(month=month)
+    return ""
+
+
 def _now() -> str:
     """The date and time as the model is told them, in the words it should
     say them in: "Today is Thursday 10 December 2026. The time is 3:42 PM." """
-    now = time.localtime()
+    now = _local()
     return (f"Today is {time.strftime('%A', now)} {now.tm_mday} {time.strftime('%B %Y', now)}. "
             f"The time is {now.tm_hour % 12 or 12}:{now.tm_min:02d} {'AM' if now.tm_hour < 12 else 'PM'}.")
 
@@ -408,7 +594,7 @@ def _as_passages(found: list[Found]) -> str:
     return "\n\n".join(written)
 
 
-def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: str = "") -> list:
+def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: str = "", again: str = "") -> list:
     """The chat messages for one reply. `passages` is the text found in the
     user's documents, or "" when nothing was found; `of_himself` is what the
     user told her of himself that bears on a question about himself, or "".
@@ -447,7 +633,7 @@ def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: 
         now = f"{now} {USER.format(name=name)}"
     limits = "" if ends_the_conversation(prompt) else told.limits_text(prompt)
     given = "\n\n".join(part for part in (of_himself, passages) if part)
-    said = (f"{prompt}\n\n{given}\n\n{QUESTION_AGAIN.format(question=prompt)}" if given
+    said = (f"{prompt}\n\n{given}\n\n{QUESTION_AGAIN.format(question=again or with_its_times_named(prompt))}" if given
             else f"{AN_ENDING}\n\n{prompt}" if AN_ENDING and ends_the_conversation(prompt)
             else f"{NO_PASSAGES}\n\n{prompt}" if NO_PASSAGES and (NOTE_FOR is None or re.search(NOTE_FOR, prompt, re.IGNORECASE)
                                                              and not (TELLS and TELLS.match(prompt)))
@@ -567,18 +753,27 @@ class LLMEngine:
         has none of the documents' words or is a remark ("Thank you."), is
         the nearest there is and no more, and is not given (WEAK_UNDER).
         """
-        alone = self._nearest(question)
+        # Whether anything is given is said by the question as it was asked; which passages, by the
+        # question with its times named ("What day is it today?" is not a question about the documents
+        # for the "December" that today is).
+        said, question = question, with_its_times_named(question)
+        alone = self._nearest(said)
         own = alone[0].score if alone else None
         # what has none of the documents' words and is not close is the nearest there is, and no more
-        nearest_only = self._only_the_nearest(question, alone)
+        nearest_only = self._only_the_nearest(said, alone)
         if nearest_only:
             alone = []
-        with_them = " ".join([*earlier, question])
+        elif alone and question != said:
+            alone = self._nearest(question) or alone
+        with_them = " ".join([*earlier, said])
         together = self._nearest(with_them) if earlier else []
-        if self._only_the_nearest(with_them, together, question):
+        if self._only_the_nearest(with_them, together, said):
             together = []
+        elif together and question != said:
+            with_them = " ".join([*earlier, question])
+            together = self._nearest(with_them) or together
         # the conversation's passages first, for a question that points back and says little by itself
-        goes_on = bool(POINTS_BACK.search(question))
+        goes_on = bool(POINTS_BACK.search(A_TIME.sub(" ", question)))
         leads = (bool(together) and FOLLOW_UP_LEADS is not None and goes_on
                  and (not alone or together[0].score >= alone[0].score + FOLLOW_UP_LEADS))
         if leads:
@@ -588,10 +783,17 @@ class LLMEngine:
             after = together if together and (own is None or together[0].score >= own - FOLLOW_UP_WITHIN) else []
             # about something else: nothing of its own, or the documents as a whole, and it does not go on
             if ONLY_WHAT_GOES_ON_GETS_THE_CONVERSATIONS and not goes_on and (
-                    not alone or alone[0].heading in (about.LIST_HEADING, about.ABOUT_HEADING)):
+                    not alone or (NAMES_HIS_OWN is not None and NAMES_HIS_OWN.search(said))
+                    or alone[0].heading in (about.LIST_HEADING, about.ABOUT_HEADING)):
                 after = []
         marks = [""] * len(found)
-        if found and PASSAGES_BY_WORDS:
+        whole = self._the_whole(said, asked, found)
+        if whole:
+            found, marks, after = whole, [" as the whole of it"] * len(whole), []
+        elif found and PASSAGES_BY_WORDS:
+            rest = self._the_rest(asked, found)
+            found += rest
+            marks += [" as the rest of it"] * len(rest)
             # the best by the words that it does not have yet: as many more are asked for as it has
             have = {(passage.file, passage.text) for passage in found}
             by_words = [passage for passage in self._search.by_words(asked, PASSAGES_BY_WORDS + len(found), BY_WORDS_WITHIN)
@@ -638,10 +840,12 @@ class LLMEngine:
             return ""
         # Each reason is words written here, with no bracket in them: the report by Telegram knows the line
         # by its shape, and a reason made of what was said would carry it out (device/report.py, _NO_PASSAGES).
-        if ASKS is not None and not ASKS.search(text):
+        if ASKS is not None and not ASKS.search(text) and not REQUEST.search(said):
             return "is not close, and this asks for nothing"
         if TO_HER is not None and TO_HER.search(said) and not REQUEST.search(said):
             return "is not close, and this is asked of herself"
+        if HIS_OWN_IS_LOOKED_UP and asks_for_his_own(said) and not told.about(said):
+            return ""
         return "has none of its words" if self._search.has_of_its_words(text) < WEAK_WITH else ""
 
     def _as_the_others_begin(self, question: str, found: list[Found]) -> list[Found]:
@@ -676,6 +880,30 @@ class LLMEngine:
             if parts:
                 begun.append(Found(file=file, heading=heading, text=text[:-1], score=passages[0].score, parts=tuple(parts)))
         return begun
+
+    def _the_whole(self, said: str, asked: str, found: list[Found]) -> list[Found]:
+        """For what asks for the whole of something (WHOLE): every passage of the document that the
+        best passage of `found` is of, in its order, when that document is short; else nothing.
+        What is written about the documents (their list, rag/about.py) is not a document."""
+        if not WHOLE_UP_TO or not WHOLE.search(said):
+            return []
+        of_a_document = [passage for passage in found if passage.heading not in (about.LIST_HEADING, about.ABOUT_HEADING)]
+        return self._search.all_of(of_a_document[0].file, asked, WHOLE_UP_TO) if of_a_document else []
+
+    def _the_rest(self, asked: str, found: list[Found]) -> list[Found]:
+        """The passages that `found` lacks of the document its best passage is of, when that document
+        is short, MOST_OF_IT of it or more was found, and its tables have totals that add up
+        (rag/sums.py): the sum she is given is then of all of it. "What did I spend?" found three of a
+        workbook's four pieces, and the total she gave was of two sheets of three. (Given to every
+        question that found most of a short document, a quarter of the household's questions had a
+        tenth more to read, for nothing.)"""
+        of_a_document = [passage for passage in found if passage.heading not in (about.LIST_HEADING, about.ABOUT_HEADING)]
+        if not MOST_OF_IT or not of_a_document:
+            return []
+        whole = self._search.all_of(of_a_document[0].file, asked, WHOLE_UP_TO)
+        have = {(passage.file, passage.text) for passage in found}
+        rest = [passage for passage in whole if (passage.file, passage.text) not in have]
+        return rest if rest and len(whole) - len(rest) >= max(2, MOST_OF_IT * len(whole)) and sums.line(whole) else []
 
     def said_in(self, answer: str, found: list[Found], question: str = "") -> list:
         """The sentences of the passages in `found` that `answer`, given
@@ -755,7 +983,33 @@ class LLMEngine:
                   f"{self.of_his_limits} limit(s) are given")
         if given is not None:
             given(found or ([of_himself] if of_himself or limits else []))
-        messages = _build_messages(_as_passages(found), turn_history, prompt, of_himself)
+        # ... and the sum of the totals in them, worked out by the code (rag/sums.py), since the model adds
+        # up wrongly and adds up all the same: of the document the best passage is of, and only when all
+        # of that document is among them (of three sheets of four, the sum would be of those three)
+        of_documents = [passage for passage in found if passage.heading not in (about.LIST_HEADING, about.ABOUT_HEADING)]
+        of_the_first = [passage for passage in of_documents if passage.file == of_documents[0].file]
+        worked_out = ""
+        if SUMS_ARE_WORKED_OUT and of_the_first and len(of_the_first) == self._search.how_many_of(of_the_first[0].file):
+            worked_out = sums.line(of_the_first)
+        if worked_out:
+            print(f"[llm_engine] The sum of {len(sums.totals(of_the_first))} totals in them was worked out for her")
+        no_such_time = not_of_that_time(prompt, of_documents)
+        if no_such_time:
+            print("[llm_engine] She was told that the passages do not name the time that was asked about")
+        # ... and to start broad, when a summary of them is asked for and they have the time
+        broad = START_BROAD if START_BROAD is not None and of_documents and not no_such_time and OVERVIEW.search(prompt) else ""
+        if broad:
+            print("[llm_engine] She was told to start broad")
+        its_month = that_month_without_its_year(prompt, of_documents)
+        if its_month:
+            print("[llm_engine] She was told that the passages name the month that was asked about, without its year")
+        # ... and the question is then said again with the month alone: "(December)", not "(December 2026)"
+        again = with_its_times_named(prompt)
+        if its_month:
+            again = prompt + re.sub(r"\b([A-Z][a-z]+) \d{4}\b", r"\1", again[len(prompt):])
+        messages = _build_messages("\n\n".join(part for part in (_as_passages(found), worked_out, broad, no_such_time, its_month)
+                                               if part),
+                                   turn_history, prompt, of_himself, again)
         print(f"[llm_engine] Replying: {len(turn_history)//2} turn(s) of history")
 
         text, cut, begun = "", False, False         # begun: something of the reply has been given

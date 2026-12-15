@@ -1,0 +1,303 @@
+[
+ {
+  "ask": "Summarize my expenses.",
+  "source": "Order_Summary_Updated.xlsx",
+  "expect": [
+   [
+    "4,738.06",
+    "4738.06"
+   ],
+   "March",
+   "April",
+   "May"
+  ],
+  "never": [
+   "207-\\d",
+   "8814\\d",
+   "\\.xlsx",
+   "\\.md\\b",
+   "did not find",
+   "membership",
+   "kiln loan"
+  ]
+ },
+ {
+  "ask": "Well, let's do this. Just summarize my expenses.",
+  "source": "Order_Summary_Updated.xlsx",
+  "expect": [
+   [
+    "4,738.06",
+    "4738.06"
+   ],
+   "March",
+   "April",
+   "May"
+  ],
+  "never": [
+   "207-\\d",
+   "8814\\d",
+   "\\.xlsx",
+   "\\.md\\b",
+   "did not find",
+   "membership",
+   "kiln loan"
+  ]
+ },
+ {
+  "ask": "What did I spend?",
+  "source": "Order_Summary_Updated.xlsx",
+  "expect": [
+   [
+    "4,738.06",
+    "4738.06"
+   ]
+  ],
+  "never": [
+   "207-\\d",
+   "8814\\d",
+   "\\.xlsx",
+   "\\.md\\b",
+   "did not find",
+   "membership",
+   "kiln loan"
+  ]
+ },
+ {
+  "ask": "How much have I spent so far?",
+  "source": "Order_Summary_Updated.xlsx",
+  "expect": [
+   [
+    "4,738.06",
+    "4738.06"
+   ]
+  ],
+  "never": [
+   "207-\\d",
+   "8814\\d",
+   "\\.xlsx",
+   "\\.md\\b",
+   "did not find",
+   "membership",
+   "kiln loan"
+  ]
+ },
+ {
+  "ask": "Give me an overview of my spending.",
+  "source": "Order_Summary_Updated.xlsx",
+  "expect": [
+   [
+    "4,738.06",
+    "4738.06"
+   ],
+   "March",
+   "April",
+   "May"
+  ],
+  "never": [
+   "207-\\d",
+   "8814\\d",
+   "\\.xlsx",
+   "\\.md\\b",
+   "did not find",
+   "membership",
+   "kiln loan"
+  ]
+ },
+ {
+  "ask": "What have I been buying?",
+  "source": "Order_Summary_Updated.xlsx",
+  "never": [
+   "207-\\d",
+   "\\.xlsx",
+   "did not find",
+   "membership",
+   "kiln loan"
+  ]
+ },
+ {
+  "ask": "Summarize my expenses for this month.",
+  "on": "2026-12-15",
+  "source": "Order_Summary_Updated.xlsx",
+  "expect": [
+   "March",
+   "April",
+   "May"
+  ],
+  "never": [
+   "did not find",
+   "207-\\d",
+   "\\.xlsx",
+   "membership",
+   "kiln loan"
+  ]
+ },
+ {
+  "ask": "Summarize my expenses for this month.",
+  "on": "2026-04-20",
+  "source": "Order_Summary_Updated.xlsx",
+  "expect": [
+   "852.15"
+  ],
+  "never": [
+   "1,?154\\.91",
+   "2,?731",
+   "\\.xlsx",
+   "membership",
+   "kiln loan"
+  ]
+ },
+ {
+  "ask": "What were my expenses in April?",
+  "source": "Order_Summary_Updated.xlsx",
+  "expect": [
+   "852.15"
+  ],
+  "never": [
+   "\\.xlsx",
+   "membership",
+   "kiln loan"
+  ]
+ },
+ {
+  "ask": "There should be a document with expenses from last year.",
+  "source": "Order_Summary_Updated.xlsx",
+  "never": [
+   "207-\\d",
+   "membership",
+   "kiln loan"
+  ]
+ },
+ [
+  {
+   "ask": "Who are the co-founders of the pottery collective?",
+   "source": "Saltmarsh_Pottery_Collective_Prospectus.md",
+   "expect": [
+    "Calloway",
+    "Renn",
+    "Oyelaran"
+   ]
+  },
+  {
+   "ask": "Great. Now summarize my expenses for this month.",
+   "on": "2026-12-15",
+   "source": "Order_Summary_Updated.xlsx",
+   "expect": [
+    "March",
+    "April",
+    "May"
+   ],
+   "never": [
+    "did not find",
+    "Calloway",
+    "207-\\d",
+    "\\.xlsx",
+    "membership",
+    "kiln loan"
+   ]
+  }
+ ],
+ [
+  {
+   "ask": "Summarize my expenses.",
+   "source": "Order_Summary_Updated.xlsx",
+   "expect": [
+    [
+     "4,738.06",
+     "4738.06"
+    ],
+    "March",
+    "April",
+    "May"
+   ],
+   "never": [
+    "207-\\d",
+    "8814\\d",
+    "\\.xlsx",
+    "\\.md\\b",
+    "did not find",
+    "membership",
+    "kiln loan"
+   ]
+  },
+  {
+   "ask": "Give me the invoice numbers.",
+   "source": "Order_Summary_Updated.xlsx",
+   "expect": [
+    "207"
+   ]
+  }
+ ],
+ {
+  "ask": "What will the kilns cost?",
+  "source": "Saltmarsh_Pottery_Collective_Prospectus.md"
+ },
+ [
+  {
+   "ask": "Summarize my expenses.",
+   "source": "Order_Summary_Updated.xlsx",
+   "expect": [
+    [
+     "4,738.06",
+     "4738.06"
+    ],
+    "March",
+    "April",
+    "May"
+   ],
+   "never": [
+    "207-\\d",
+    "8814\\d",
+    "\\.xlsx",
+    "\\.md\\b",
+    "did not find",
+    "membership",
+    "kiln loan"
+   ]
+  },
+  {
+   "ask": "What was the total?",
+   "source": "Order_Summary_Updated.xlsx",
+   "expect": [
+    [
+     "4,738.06",
+     "4738.06"
+    ]
+   ]
+  },
+  {
+   "ask": "Break down April for me.",
+   "source": "Order_Summary_Updated.xlsx",
+   "expect": [
+    "852.15",
+    "slab roller"
+   ],
+   "never": [
+    "Skutt"
+   ]
+  }
+ ],
+ {
+  "ask": "What's my favorite color?",
+  "not_found": true
+ },
+ {
+  "ask": "What is my blood type?",
+  "not_found": true
+ },
+ {
+  "ask": "How are you today?",
+  "never": [
+   "documents",
+   "did not find",
+   "expens"
+  ]
+ },
+ {
+  "ask": "I've had a rough day.",
+  "never": [
+   "documents",
+   "did not find",
+   "expens"
+  ]
+ }
+]

@@ -308,3 +308,75 @@ def test_the_generated_documents_are_what_the_script_writes(ask, tmp_path):
                              if path.suffix in (".pdf", ".docx", ".xlsx")) and len(written) == 9
     for name in set(written) - set(make.SCANS):
         assert text_of(tmp_path / name) == text_of(HOUSEHOLD / "documents" / name), name
+
+
+# --- the day an entry is asked on, and the set about what somebody bought --------------------------
+
+EXPENSES = SIMULATE / "expenses"
+
+
+def test_an_entry_can_say_which_day_it_is_asked_on(ask):
+    """ "Summarize my expenses for this month." has another right answer each month: the entry says the
+    day, and the app reads the date off that while it is asked."""
+    import time
+    assert ask.clock_for({"ask": "Who is the plumber?"}) is time.localtime
+    day = ask.clock_for({"ask": "Summarize my expenses for this month.", "on": "2026-04-20"})()
+    assert (day.tm_year, day.tm_mon, day.tm_mday, day.tm_hour) == (2026, 4, 20, 12)
+    assert time.strftime("%A %B", day) == "Monday April"
+
+
+def expenses():
+    return [question for entry in json.loads((EXPENSES / "questions.json").read_text())
+            for question in (entry if isinstance(entry, list) else [entry])]
+
+
+def test_the_workbook_of_what_somebody_bought_is_what_its_script_writes(ask, monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(EXPENSES))
+    monkeypatch.delitem(sys.modules, "make_documents", raising=False)
+    make = importlib.import_module("make_documents")
+    written = make.write(tmp_path / "Order_Summary_Updated.xlsx")
+    assert text_of(written) == text_of(EXPENSES / "documents" / written.name)
+    assert sorted(path.name for path in (EXPENSES / "documents").iterdir()) == [
+        "Order_Summary_Updated.xlsx", "Saltmarsh_Pottery_Collective_Prospectus.md"]
+    # what a question about "my expenses" has to find all the same: no cell says what the sheets are
+    text = text_of(written).lower()
+    assert not re.search(r"expens|spen[dt]|purchas|bought", text)
+    assert not re.search(r"\b20\d\d\b", text), "no sheet says which year it is of"
+    # each sheet ends in its own total, and no cell has the whole
+    totals = [rows[-1][-1] for rows in make.SHEETS.values()]
+    assert totals == [1154.91, 852.15, 2731] and round(sum(totals), 2) == 4738.06
+    assert "4738.06" not in text and "4,738.06" not in text
+    for rows in make.SHEETS.values():
+        assert round(sum(row[-1] for row in rows[1:-1]), 2) == rows[-1][-1]
+
+
+def test_the_set_asks_broadly_first_and_for_the_numbers_after(ask):
+    """The Orin NX, 15 December: "Just summarize my expenses." found nothing, and asked again she read
+    out invoice numbers digit by digit. The user: "Always start broad; let the user ask for more detail
+    on follow-ups." """
+    questions = expenses()
+    assert len(questions) == 22
+    for question in questions:
+        assert set(question) <= {"ask", "expect", "never", "not_found", "source", "on"}, question["ask"]
+        assert question.get("source") or question.get("never") or question.get("not_found"), question["ask"]
+    by_ask = {}
+    for question in questions:
+        by_ask.setdefault(question["ask"], question)
+    for broad in ("Summarize my expenses.", "Well, let's do this. Just summarize my expenses.", "What did I spend?",
+                  "Give me an overview of my spending."):
+        question = by_ask[broad]
+        assert question["source"] == "Order_Summary_Updated.xlsx"
+        assert ["4,738.06", "4738.06"] in question["expect"], "the sum no cell has"
+        assert r"207-\d" in question["never"] and r"\.xlsx" in question["never"], "no order numbers, no file's name"
+    assert by_ask["Give me the invoice numbers."]["expect"] == ["207"]
+    # this month, in a month the sheets have and in one they have not
+    months = [question for question in questions if question["ask"].endswith("for this month.")]
+    assert sorted(question["on"] for question in months) == ["2026-04-20", "2026-12-15", "2026-12-15"]
+    for question in months:
+        if question["on"] == "2026-04-20":
+            assert question["expect"] == ["852.15"]
+        else:
+            assert question["expect"] == ["March", "April", "May"] and "did not find" in question["never"]
+    # ... and what is no question about what he bought is not answered with it
+    assert sum(bool(question.get("not_found")) for question in questions) == 2
+    assert sum("source" not in question and not question.get("not_found") for question in questions) == 2
