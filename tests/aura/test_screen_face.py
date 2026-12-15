@@ -1740,11 +1740,7 @@ def test_the_app_puts_every_event_the_face_is_told_on_the_bus():
     settings = (REPO / "aura" / "core" / "state.py").read_text()
     assert 'bus.emit(f"state.{key}", value=value, old=old)' in settings and '"active_user_name":' in settings
     emitted.add("state.active_user_name")
-    # The time zone's are not the app's yet: the page was built first, to words that were proposed for the
-    # part that sets the zone on the board (tools/ui/zone_stand_in.py says them in its place). Until that
-    # part is there the page has no row and the setup no step. When it is, they come off this line.
-    not_yet = {"zone.zones", "zone.changed", "zone.refused"}
-    assert set(face_module.EVENTS) - not_yet <= emitted
+    assert set(face_module.EVENTS) <= emitted
     states = set(re.findall(r'"listener\.state", state="([a-z]+)"', (REPO / "aura" / "speech" / "listener.py").read_text()))
     assert states == {"waiting", "listening", "transcribing"}
 

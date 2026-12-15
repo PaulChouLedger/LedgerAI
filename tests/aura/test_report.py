@@ -668,3 +668,61 @@ def test_the_lines_that_name_a_network_are_the_ones_the_app_writes():
         'print(f"[name] This device has no name on the network: neither {SERIAL} nor {MACHINE_ID} can be read")',
         'print(f"[name] {self.name} is {address} on this network")',
     ], "a new line that speaks of a network: see whether it names one"
+
+
+# --- ... nor the time zone the board is in --------------------------------------
+
+def test_the_log_that_is_sent_does_not_say_which_time_zone_the_board_is_in():
+    """Where a puck is, is its user's. How far the zone is from UTC stays: a wrong time is found by that."""
+    log = without_what_was_said(
+        "[zone] The board's time zone is Europe/Berlin now, UTC+1; it was America/Chicago\n"
+        "[zone] The board's time zone is America/Argentina/Buenos_Aires now, UTC-3; it was not known\n"
+        "[zone] The board's time zone is UTC now, UTC; it was Asia/Kolkata\n"
+        "[zone] The board's time zone was changed by something else, to America/St_Johns, UTC-3:30; it was Europe/Berlin\n"
+        "[zone] The time zone was not set to Europe/Berlin: Failed to set time zone: Access denied\n"
+        "[zone] The time zone was not set to Etc/GMT+6: Failed to set time zone: Invalid or not installed time zone 'Etc/GMT+6'\n"
+        "[zone] The time zone was not set to Asia/Kolkata: timedatectl said it was done, and the board is in Europe/Berlin\n"
+        "[zone] She is locked: the time zone stays as it is\n"
+        "[zone] Asked for a time zone that is not one of those there are to choose from\n"
+        "[boot] Complete (16.7s)")
+    assert log == (
+        "[zone] The board's time zone is (a zone) now, UTC+1; it was (a zone)\n"
+        "[zone] The board's time zone is (a zone) now, UTC-3; it was not known\n"
+        "[zone] The board's time zone is UTC now, UTC; it was (a zone)\n"
+        "[zone] The board's time zone was changed by something else, to (a zone), UTC-3:30; it was (a zone)\n"
+        "[zone] The time zone was not set to (a zone): Failed to set time zone: Access denied\n"
+        "[zone] The time zone was not set to (a zone): Failed to set time zone: Invalid or not installed time zone '(a zone)'\n"
+        "[zone] The time zone was not set to (a zone): timedatectl said it was done, and the board is in (a zone)\n"
+        "[zone] She is locked: the time zone stays as it is\n"
+        "[zone] Asked for a time zone that is not one of those there are to choose from\n"
+        "[boot] Complete (16.7s)")
+    assert without_what_was_said(log) == log
+
+
+def test_every_zone_there_is_to_choose_from_is_one_the_log_that_is_sent_does_not_name():
+    """By the names this machine has, which are the board's: none comes through, whatever signs it has."""
+    import zoneinfo
+    from device import zone
+    names = sorted({*zoneinfo.available_timezones(), *zone.names()} - {"UTC"})
+    assert len(names) > 300
+    for name in names:
+        if "/" not in name:
+            continue        # the names of before ("Cuba", "GMT"), which the page does not list and nothing sets
+        line = f"[zone] The board's time zone is {name} now, {zone.as_utc(zone.minutes(name))}; it was {name}"
+        sent = without_what_was_said(line)
+        assert name not in sent and sent.count("(a zone)") == 2, name
+    assert all("/" in name for name in zone.names() if name != "UTC"), "a zone to choose from that is one word: it would come through"
+
+
+def test_the_lines_that_name_a_zone_are_the_time_zones_own():
+    """What is struck out is found by the lines beginning "[zone]": no other part of the app may name the zone."""
+    import re
+    source = (REPO / "aura" / "device" / "zone.py").read_text()
+    lines = re.findall(r'print\(f?"([^"]*)', source)
+    assert len(lines) == 6 and all(line.startswith("[zone] ") for line in lines), lines
+    for path in sorted((REPO / "aura").rglob("*.py")):
+        if path.name in ("zone.py", "report.py"):
+            continue
+        for line in path.read_text().splitlines():
+            if "print(" in line:
+                assert "[zone]" not in line and not re.search(r"time ?zone|tzname|\bzone\b", line, re.I), (path.name, line.strip())

@@ -95,6 +95,11 @@ def main() -> int:
     from device.wifi import Wifi
     Wifi()
 
+    # ... and so is what its Time zone page asks: which zone the board is in,
+    # which there are, and the one that is tapped set (device/zone.py).
+    from device.zone import Zone
+    Zone()
+
     # The lock, from before the boot: the model that tells voices apart is
     # loaded while the others are (boot/lock.py).
     lock = None

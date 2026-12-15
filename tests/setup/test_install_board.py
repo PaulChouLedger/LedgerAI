@@ -185,9 +185,18 @@ fi
     "lsusb": """
 [ -e "$FAKE_STATE/microphone_plugged_in" ]
 """,
-    # polkit says yes once the rule file is there.
+    # polkit says yes to an action that an entry of the rule file names, as its local authority does.
     "pkcheck": """
-[ -e "$FAKE_POLKIT_FILE" ]
+action=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--action-id" ]; then action="$2"; fi
+  shift
+done
+set -f
+for named in $(grep '^Action=' "$FAKE_POLKIT_FILE" 2>/dev/null | cut -d= -f2- | tr ';' ' '); do
+  case "$action" in $named) exit 0 ;; esac
+done
+exit 1
 """,
     # Checks the rule for real when the machine has visudo.
     "visudo": """
@@ -1118,6 +1127,55 @@ def test_polkit_rule_lets_this_account_change_network_settings(board):
     assert setting("POLKIT_CHECK_ACTION").startswith(setting("POLKIT_ACTIONS").rstrip("*"))
     # The Wi-Fi page uses nmcli and nothing that needs more than NetworkManager.
     assert '"nmcli"' in (REPO / "aura" / "device" / "wifi.py").read_text()
+
+
+def test_polkit_rule_lets_this_account_set_the_time_zone_and_nothing_else_of_the_clock(board):
+    """The Time zone page (aura/device/zone.py) sets the board's zone with `timedatectl set-timezone`, as the
+    app's account. systemd's timedated asks polkit, which does not take a systemd unit for somebody at the
+    board. The user chooses the zone on the screen: a puck is flashed in one place and sent to another."""
+    assert board.run("--stage", "system").returncode == 0
+    rule = board.polkit.read_text()
+    entries = [entry.splitlines() for entry in rule.split("\n\n")]
+    assert [entry[-6] for entry in entries] == ["[LedgerAI Wi-Fi page]", "[LedgerAI Time zone page]"]
+    for entry in entries:
+        assert entry[-5] == f"Identity=unix-user:{getpass.getuser()}" and entry[-4].startswith("Action=")
+        # The app runs as a systemd unit, which polkit counts as neither active nor local.
+        assert entry[-2:] == ["ResultInactive=yes", "ResultActive=yes"] and entry[-3] == "ResultAny=yes"
+    assert [line for line in rule.splitlines() if line.startswith("Action=")] == [
+        "Action=org.freedesktop.NetworkManager.*", "Action=org.freedesktop.timedate1.set-timezone"]
+    # The zone, and not the clock, nor whether the network sets it: those are timedated's other actions.
+    assert setting("POLKIT_ZONE_ACTION") == "org.freedesktop.timedate1.set-timezone"
+    for action, allowed in (("org.freedesktop.timedate1.set-timezone", True), ("org.freedesktop.timedate1.set-time", False),
+                            ("org.freedesktop.timedate1.set-ntp", False), ("org.freedesktop.timedate1.set-local-rtc", False),
+                            ("org.freedesktop.NetworkManager.settings.modify.system", True),
+                            ("org.freedesktop.login1.reboot", False)):
+        asked = subprocess.run([str(board.bin / "pkcheck"), "--action-id", action, "--process", "1"],
+                               env={**os.environ, "FAKE_POLKIT_FILE": str(board.polkit)})
+        assert (asked.returncode == 0) is allowed, action
+    # What the page runs is that one command of timedatectl's, and the zones it lists are tzdata's.
+    zone = (REPO / "aura" / "device" / "zone.py").read_text()
+    assert 'self._run("set-timezone", name)' in zone and zone.count("self._run(") == 1
+    assert 'shutil.which("timedatectl")' in zone
+    assert "tzdata" in setting("APT_PACKAGES").split()
+
+    # (The one stage was run, so the check finds other things missing.)
+    assert "ok       setting the time zone (the Time zone page)" in board.run("--check").stdout
+
+
+def test_a_board_installed_before_the_time_zone_page_is_told_which_stage_gives_the_leave(board):
+    """Such a board has the rule's file with the Wi-Fi page's entry alone: the check asks polkit for the
+    action, and does not look whether the file is there."""
+    assert board.run().returncode == 0
+    rule = board.polkit.read_text()
+    board.polkit.write_text(rule.split("\n\n")[0] + "\n")
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert "ok       changing network settings (the Wi-Fi page)" in result.stdout
+    assert "MISSING  setting the time zone (the Time zone page); run --stage system" in result.stdout
+    assert board.run("--stage", "system").returncode == 0
+    assert board.polkit.read_text() == rule
+    result = board.run("--check")
+    assert result.returncode == 0 and "ok       setting the time zone (the Time zone page)" in result.stdout
 
 
 def test_account_is_added_only_to_groups_that_exist(board):

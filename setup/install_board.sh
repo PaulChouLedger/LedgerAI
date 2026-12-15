@@ -160,7 +160,7 @@ VOICE_TOKENIZER_SHA256="f498428e1eafee50492f7be13dc9bfafcfc12e508cd0eb1b01c92ecd
 APT_PACKAGES="
     python3-venv python3-pip python3-dev build-essential cmake pkg-config git curl
     libsndfile1 libasound2-dev alsa-utils pulseaudio-utils ffmpeg
-    bluez network-manager policykit-1 openssl avahi-daemon avahi-utils
+    bluez network-manager policykit-1 openssl avahi-daemon avahi-utils tzdata
     libusb-1.0-0 usbutils gpiod jetson-gpio-common
     unclutter xdotool x11-xserver-utils psmisc libglib2.0-bin openbox xloadimage libx11-6 libxfixes3
 "
@@ -257,6 +257,14 @@ APP_SYSTEMCTL_COMMANDS="poweroff reboot"
 POLKIT_FILE="/etc/polkit-1/localauthority/50-local.d/50-ledgerai-network.pkla"
 POLKIT_ACTIONS="org.freedesktop.NetworkManager.*"
 POLKIT_CHECK_ACTION="org.freedesktop.NetworkManager.settings.modify.system"
+# The Time zone page (aura/device/zone.py) sets the board's zone with
+# `timedatectl set-timezone`, which systemd's timedated refuses the app for
+# the same reason. This one action and no other of timedated's: not the
+# clock, and not whether the network sets it. It is a second entry of the
+# same file, so a board installed before 15 December has the file and not
+# the leave: --check asks polkit for the action itself, and --stage system
+# writes the file anew. The zones the page lists are tzdata's.
+POLKIT_ZONE_ACTION="org.freedesktop.timedate1.set-timezone"
 
 # The display manager's settings. The app's window needs a desktop session,
 # so the account has to be logged in at boot or the screen stays on the login
@@ -482,12 +490,21 @@ sudoers_rule() {
     echo "$(id -un) ALL=(root) NOPASSWD: $commands"
 }
 
-# The polkit rule that lets the app's Wi-Fi page change network settings.
+# The polkit rule that lets the app's Wi-Fi page change network settings,
+# and its Time zone page set the board's zone.
 polkit_rule() {
-    echo "# Written by setup/install_board.sh. Lets the app's Wi-Fi page scan and join networks."
+    echo "# Written by setup/install_board.sh. Lets the app's Wi-Fi page scan and join networks,"
+    echo "# and its Time zone page set the board's time zone."
     echo "[LedgerAI Wi-Fi page]"
     echo "Identity=unix-user:$(id -un)"
     echo "Action=$POLKIT_ACTIONS"
+    echo "ResultAny=yes"
+    echo "ResultInactive=yes"
+    echo "ResultActive=yes"
+    echo
+    echo "[LedgerAI Time zone page]"
+    echo "Identity=unix-user:$(id -un)"
+    echo "Action=$POLKIT_ZONE_ACTION"
     echo "ResultAny=yes"
     echo "ResultInactive=yes"
     echo "ResultActive=yes"
@@ -1024,7 +1041,7 @@ stage_system() {
     polkit_rule > "$rule"
     sudo install -D -m 644 -o root -g root "$rule" "$POLKIT_FILE"
     rm -f "$rule"
-    note "Installed $POLKIT_FILE (the Wi-Fi page may change network settings)"
+    note "Installed $POLKIT_FILE (the Wi-Fi page may change network settings, and the Time zone page the board's zone)"
 
     enable_automatic_login
     install_session
@@ -1506,6 +1523,12 @@ run_check() {
         echo "ok       changing network settings (the Wi-Fi page)"
     else
         echo "MISSING  changing network settings (the Wi-Fi page); run --stage system"
+        missing=1
+    fi
+    if pkcheck --action-id "$POLKIT_ZONE_ACTION" --process $$ >/dev/null 2>&1; then
+        echo "ok       setting the time zone (the Time zone page)"
+    else
+        echo "MISSING  setting the time zone (the Time zone page); run --stage system"
         missing=1
     fi
     if automatic_login_is_on; then

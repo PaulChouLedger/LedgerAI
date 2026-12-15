@@ -43,6 +43,11 @@ with a report. The log on the device is as it was.
 network that was refused and then joined is seen to be the one. What nmcli
 wrote of a network that was not joined is kept, without what it quotes,
 which is where it names the network ("No network with SSID (a name) found").
+
+**Nor the time zone the board is in**, which says where its user is: the
+lines of device/zone.py say "(a zone)" for the zone's name, and keep how
+far it is from UTC, which is what a wrong time is found by ("The board's
+time zone is (a zone) now, UTC+1; it was (a zone)").
 The token is never printed.
 """
 
@@ -219,11 +224,25 @@ def _without_the_networks_name(line: str, numbers: dict) -> str:
     return line
 
 
+# The lines of the time zone (device/zone.py) name the zone the board is in or was asked to be in, as tzdata
+# names it: "Europe/Berlin", "America/Argentina/Buenos_Aires". What timedatectl wrote of one that was not
+# set may name it too, in quotation marks or not. "UTC", and how far a zone is from it, name no place.
+_ZONE = "[zone] "
+_ZONES_NAME = re.compile(r"[\w+\-]+(?:/[\w+\-]+)+")
+_A_ZONE = "(a zone)"
+
+
+def _without_the_zones_name(line: str) -> str:
+    """`line` with "(a zone)" for each time zone it names, when it is one of the time zone's lines."""
+    before, mark, said = line.partition(_ZONE)
+    return before + mark + _ZONES_NAME.sub(_A_ZONE, said) if mark else line
+
+
 def without_what_was_said(log: str) -> str:
     """`log` as it may leave the device: without the lines that are what
     anyone said, without what the other lines quote, without the names of
-    the user's documents and of the Wi-Fi's networks, and only the last
-    stretch of what remains."""
+    the user's documents, of the Wi-Fi's networks and of the time zone
+    the board is in, and only the last stretch of what remains."""
     kept, networks, nmcli_goes_on = [], {}, False
     for line in log.splitlines():
         if any(mark in line for mark in _NOT_IN_THE_LOG):
@@ -231,6 +250,9 @@ def without_what_was_said(log: str) -> str:
         if _WIFI in line:
             nmcli_goes_on = True
             line = _without_the_networks_name(line, networks)
+        elif _ZONE in line:
+            nmcli_goes_on = False
+            line = _without_the_zones_name(line)
         elif nmcli_goes_on and not line.lstrip().startswith("["):
             line = _without_quotes(line)        # what nmcli wrote had more than one line: the others are its too
         else:
