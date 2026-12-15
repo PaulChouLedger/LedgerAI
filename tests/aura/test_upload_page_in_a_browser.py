@@ -151,7 +151,10 @@ SAYS = """(() => {
 # about the size given, a sentence to a paragraph (the ingest takes very long over one long paragraph).
 CHOOSE = """((files) => {
   const chosen = new DataTransfer();
-  for (const [name, size] of files) chosen.items.add(new File([name.endsWith('.docx') ? 'not a Word file' : 'The plumber is Dev Okafor.\\n\\n'.repeat(Math.ceil(size / 28))], name));
+  const page = size => '<!doctype html><html><head><title>Boiler</title><script>document.title = "ran"</' + 'script></head><body><h1>Boiler</h1>'
+    + '<p>The plumber is Dev Okafor.</p>'.repeat(Math.ceil(size / 33)) + '</body></html>';
+  for (const [name, size] of files) chosen.items.add(new File([name.endsWith('.docx') ? 'not a Word file'
+    : /\\.html?$/i.test(name) ? page(size) : 'The plumber is Dev Okafor.\\n\\n'.repeat(Math.ceil(size / 28))], name));
   const field = document.getElementById('file');
   field.files = chosen.files;
   field.dispatchEvent(new Event('change'));
@@ -295,6 +298,21 @@ def test_a_lot_has_a_bar_for_all_of_it_and_one_for_each_and_says_when_all_are_re
     assert (said["sent"], said["done"], said["notes"], said["again"]) == (100, 100, [], None)
     assert [row[1:] for row in said["each"]] == [["ready", "Ready to be asked about"]] * 3
     assert [row[:2] for row in said["files"]] == [[name, "Ready to be asked about"] for name in ("boiler.md", "insurance.txt", "notes.txt")]
+
+
+def test_a_web_page_is_chosen_sent_and_read(page, device):
+    """The user, 15 December: "html files still not able to be uploaded?". By either ending, however it is written."""
+    page.choose(["sofa order.html", 400], ["old page.HTM", 400], ["nothing in it.html", 0], ["archive.mhtml", 100])
+    page.until_says("Aura is reading them: 1 of 4 done")       # the archive was refused here, at once
+    assert sorted(path.name for path in device.input.iterdir()) == ["nothing in it.html", "old page.HTM", "sofa order.html"]
+    device.read()
+    page.until_says("2 of 4 documents are ready")
+    said = page.says()
+    assert said["each"] == [["sofa order.html", "ready", "Ready to be asked about"],
+                            ["old page.HTM", "ready", "Ready to be asked about"],
+                            ["nothing in it.html", "unusable", "Cannot be used: there is no text in it"],
+                            ["archive.mhtml", "refused", "Not sent: file type not accepted"]]
+    assert page.run("document.title") != "ran" and page.says()["at"] == "/", "the page that was sent is nowhere shown"
 
 
 def test_what_was_not_taken_is_said_with_the_reason_when_the_lot_is_over(page, device):

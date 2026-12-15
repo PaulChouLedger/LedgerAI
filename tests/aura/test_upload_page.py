@@ -537,7 +537,31 @@ def test_a_bad_file_name_is_refused_and_saves_nothing(server, tmp_path, name):
     assert files_under(tmp_path) == []
 
 
-@pytest.mark.parametrize("name", ["program.exe", "script.sh", "page.html", "archive.zip", "noextension", "notes.txt.py"])
+@pytest.mark.parametrize("name", ["order.html", "order.htm", "ORDER.HTML", "Saved%20page.Htm"])
+def test_a_web_page_is_taken_by_either_ending(server, data, name):
+    """The user, 14 December: "add ability to upload and inhest html files"; and on the 15th, the ingest
+    not yet reading them: "html files still not able to be uploaded?"."""
+    content = b"<!doctype html><html><head><script>fetch('/remove')</script></head><body><p>The sofa is due 3 March.</p></body></html>"
+    status, _headers, body = request(server, "POST", f"/upload?name={name}", body=content)
+    kept = name.replace("%20", " ")
+    assert status == 200 and json.loads(body) == {"ok": True, "file": kept, "bytes": len(content)}, body
+    assert (data / "input" / kept).read_bytes() == content, "as it was sent: what is read of it is the ingest's"
+
+
+@pytest.mark.parametrize("path", ["/order.html", "/input/order.html", "/data/input/order.html", "/documents/order.html",
+                                  "/order.html?download=1"])
+def test_a_web_page_that_was_sent_is_never_given_back(server, data, path):
+    """The device shows its own two pages and nothing else: a page somebody sent is read by the ingest,
+    and no browser is ever given it, where its script would run as the upload page's own."""
+    content = b"<html><body><script>document.title = 'ran'</script><p>The sofa is due 3 March.</p></body></html>"
+    assert request(server, "POST", "/upload?name=order.html", body=content)[0] == 200
+    status, headers, body = request(server, "GET", path)
+    assert status == 404 and headers["Content-Type"].startswith("application/json"), (status, headers)
+    assert b"sofa" not in body and b"script" not in body
+
+
+@pytest.mark.parametrize("name", ["program.exe", "script.sh", "page.mhtml", "page.xhtml", "page.html.exe", "page.php",
+                                  "page.webarchive", "html", "archive.zip", "noextension", "notes.txt.py"])
 def test_a_file_type_the_ingest_does_not_read_is_refused(server, tmp_path, name):
     status, _headers, body = request(server, "POST", f"/upload?name={name}", body=b"content")
     assert status == 400
@@ -1267,14 +1291,13 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
 
 def test_the_page_the_server_and_the_ingest_agree_on_file_types(upload):
     from rag import documents
-    # (the ingest reads .html and .htm since 15 December, and the page does not take them yet: Aura connectivity's)
-    assert upload.ALLOWED_SUFFIXES <= set(documents.FILE_TYPES)
+    assert set(documents.FILE_TYPES) == upload.ALLOWED_SUFFIXES
     page = upload.page_html()
     accept = re.search(r'accept="([^"]+)"', page).group(1)
     assert set(accept.split(",")) == upload.ALLOWED_SUFFIXES
-    assert "<p>docx, md, pdf, txt, xlsx</p>" in page
+    assert "<p>docx, html, md, pdf, txt, xlsx</p>" in page, "a web page's two endings are said once"
     assert f"const MAX_BYTES = {upload.MAX_UPLOAD_BYTES};" in page
-    assert "const TYPES = '.docx,.md,.pdf,.txt,.xlsx'.split(',');" in page
+    assert "const TYPES = '.docx,.htm,.html,.md,.pdf,.txt,.xlsx'.split(',');" in page
     assert "__" not in page
 
 

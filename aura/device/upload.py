@@ -190,7 +190,9 @@ CERT_DAYS = 3650                # how long a new certificate is valid
 
 # The file types the ingest reads (FILE_TYPES in rag/documents.py; a test keeps the two in step).
 # The page shows this list and the size limit below.
-ALLOWED_SUFFIXES = {".pdf", ".txt", ".md", ".docx", ".xlsx"}
+ALLOWED_SUFFIXES = {".pdf", ".txt", ".md", ".docx", ".xlsx", ".html", ".htm"}
+# A web page's other ending is taken as .html is, and the page's line of types says "html" for the two.
+SAID_AS_ANOTHER = {".htm"}
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 MAX_NAME_BYTES = 255            # the file system's limit
 MAX_USER_NAME_CHARS = 60
@@ -1430,7 +1432,7 @@ def cookie_given(header: str) -> str:
 def page_html() -> str:
     types = sorted(ALLOWED_SUFFIXES)
     return (_UPLOAD_HTML
-            .replace("__TYPES_SHOWN__", ", ".join(suffix[1:] for suffix in types))
+            .replace("__TYPES_SHOWN__", ", ".join(suffix[1:] for suffix in types if suffix not in SAID_AS_ANOTHER))
             .replace("__TYPES_ACCEPTED__", ",".join(types))
             .replace("__MAX_BYTES__", str(MAX_UPLOAD_BYTES))
             .replace("__MAX_USER_NAME_CHARS__", str(MAX_USER_NAME_CHARS))
