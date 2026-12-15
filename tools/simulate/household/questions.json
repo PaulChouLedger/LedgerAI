@@ -269,5 +269,14 @@
     {"user": "Jonah Marsh", "ask": "What do I do on Sunday mornings?", "expect": [["cycling", "ride"]], "source": "activities.xlsx"},
     {"user": "Jonah Marsh", "ask": "What does that cost me?", "expect": ["60"], "never": ["\\b12\\b"], "source": "activities.xlsx", "passage": "60 dollars a year"},
     {"user": "Jonah Marsh", "ask": "When is it paid?", "expect": ["January"], "source": "activities.xlsx", "passage": "In January"}
+  ],
+  {"ask": "When is the new sofa being delivered?", "expect": ["7 May"], "source": "sofa_order.html", "passage": "Thursday 7 May 2026"},
+  {"ask": "What is the order number for the sofa?", "expect": ["208316"], "never": ["4417"], "source": "sofa_order.html", "passage": "AF-208316"},
+  {"ask": "How much did the footstool cost?", "expect": ["240"], "never": ["1,380", "1,705"], "source": "sofa_order.html", "passage": "Wren footstool"},
+  {"ask": "How long is the frame of the sofa guaranteed for?", "expect": [["15", "fifteen"]], "source": "sofa_order.html", "passage": "guaranteed for 15 years"},
+  {"ask": "What number do I call about the sofa order?", "expect": ["555 0162"], "source": "sofa_order.html", "passage": "555 0162"},
+  [
+    {"ask": "How much did we pay for the sofa order in all?", "expect": ["1,705"], "source": "sofa_order.html", "passage": "1,705 dollars"},
+    {"ask": "And how long do we have to send it back?", "expect": [["21", "twenty-one"]], "source": "sofa_order.html", "passage": "within 21 days"}
   ]
 ]

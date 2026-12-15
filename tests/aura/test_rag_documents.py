@@ -21,6 +21,7 @@ PDF differs, and only such files show how well those are read.
 import datetime
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -175,7 +176,7 @@ def test_a_kind_of_file_that_is_not_read_is_refused(tmp_path):
         documents.passages(written(tmp_path, "old.xls", "x"))
     with pytest.raises(Unreadable, match="a file without an extension"):
         documents.passages(written(tmp_path, "README", "x"))
-    assert documents.FILE_TYPES == (".txt", ".md", ".pdf", ".docx", ".xlsx")
+    assert documents.FILE_TYPES == (".txt", ".md", ".pdf", ".docx", ".xlsx", ".html", ".htm")
 
 
 def test_the_kind_of_file_is_told_whatever_the_case_of_its_name(tmp_path):
@@ -970,6 +971,179 @@ def test_a_word_file_is_read_in_order_with_its_headings_and_tables(tmp_path):
     ]
 
 
+# --- HTML ----------------------------------------------------------------------
+
+PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Fairhaven Primary School &amp; nursery</title>
+<link rel="stylesheet" href="https://example.com/style.css"><style>p { color: #333 }</style>
+<script src="https://example.com/track.js"></script><script>document.write("<p>Written by a script.</p>");</script>
+</head><body>
+<nav><ul><li><a href="/">Home</a></li><li><a href="/terms">Term dates</a></li></ul></nav>
+<p>For the parents of Mira Marsh.</p>
+<h1>Term dates</h1>
+<table><tr><th>Term</th><th>First day</th><th>Last day</th></tr>
+<tr><td>Autumn</td><td>Wednesday 2 September 2026</td><td>Friday 18 December 2026</td></tr>
+<tr><td>Spring</td><td>Tuesday 5 January 2027</td><td></td></tr></table>
+<p>Dates may   change.<br>Ask the <a href="https://example.com/office">school office</a>.</p>
+<h2>The school <em>day</em></h2>
+<p>Lessons start at 8:50.</p><div style="color: red; display:none">Not shown.</div><p hidden>Nor this.</p>
+<ul><li>Gates open at 8:30.</li><li>Gates close at 9:00.</li></ul>
+<img src="https://example.com/gate.png" alt="The gate"><iframe src="https://example.com/map"></iframe>
+<footer><p>Fairhaven Primary School, 2026. All rights reserved.</p></footer>
+</body></html>
+"""
+
+
+def test_a_page_is_read_as_a_browser_shows_it_with_its_headings_lists_and_tables(tmp_path):
+    assert documents.passages(written(tmp_path, "school.html", PAGE)) == [
+        # what stands before the first heading stands under the page's title
+        Passage("Fairhaven Primary School & nursery", "For the parents of Mira Marsh."),
+        Passage("Term dates", "Term: Autumn; First day: Wednesday 2 September 2026; Last day: Friday 18 December 2026\n"
+                              "Term: Spring; First day: Tuesday 5 January 2027\n"
+                              "Dates may change.\nAsk the school office."),
+        Passage("The school day", "Lessons start at 8:50.\nGates open at 8:30.\nGates close at 9:00."),
+    ]
+    assert documents.passages(written(tmp_path, "SCHOOL.HTM", PAGE)) == documents.passages(tmp_path / "school.html")
+
+
+def test_a_paragraph_of_a_page_is_counted_as_a_reader_would_count_it(tmp_path):
+    """Through the file, as a text file's: a row of a table and an item of a list are one each, and
+    the headings, the menu and the foot are none."""
+    cut = documents.passages(written(tmp_path, "school.html", PAGE))
+    assert [[part[1:] for part in passage.parts] for passage in cut] == [
+        [(None, 1, 1)], [(None, 2, 1), (None, 3, 1), (None, 4, 1)], [(None, 5, 1), (None, 6, 1), (None, 7, 1)]]
+
+
+def test_where_an_answer_stands_in_a_page_is_said_as_in_a_text_file(tmp_path):
+    from rag import where
+    from rag.search import Found
+    dates, day = documents.passages(written(tmp_path, "school.html", PAGE))[1:]
+    assert where.span(Found("school.html", dates.heading, dates.text, 0.7, parts=dates.parts)) == "paragraphs 2 to 4"
+    places = [sentence.place() for sentence in where.sentences(Found("school.html", day.heading, day.text, 0.7, parts=day.parts))]
+    assert places == ["paragraph 5, sentence 1", "paragraph 6, sentence 1", "paragraph 7, sentence 1"]
+    said = where.sentences(Found("school.html", dates.heading, dates.text, 0.7, parts=dates.parts))[-1]
+    assert (said.place(), said.text) == ("paragraph 4, sentence 2", "Ask the school office.")
+
+
+def test_nothing_a_page_names_is_fetched_or_run(tmp_path, monkeypatch):
+    """The puck does not depend on a network, and a file must not make it reach out: a picture, a
+    style, a script, a frame or a link the page names is not followed."""
+    import socket
+    import subprocess
+    import urllib.request
+
+    def reached(*_a, **_kw):
+        raise AssertionError("the reader reached out")
+
+    for module, name in ((socket, "socket"), (socket, "create_connection"), (socket, "getaddrinfo"),
+                         (urllib.request, "urlopen"), (subprocess, "Popen")):
+        monkeypatch.setattr(module, name, reached)
+    cut = documents.passages(written(tmp_path, "school.html", PAGE))
+    said = " ".join(f"{passage.heading} {passage.text}" for passage in cut)
+    for not_read in ("example.com", "Written by a script", "color", "Home", "Not shown", "Nor this", "The gate",
+                     "All rights reserved"):
+        assert not_read not in said, not_read
+
+
+@pytest.mark.parametrize("page, read", [
+    # ends that are left out
+    ("<p>One.<p>Two.<ul><li>a<li>b</ul>", [("", "One.\nTwo.\na\nb")]),
+    ("<table><tr><th>Name<th>Trade<tr><td>Dev Okafor<td>Plumber<tr><td>Mara Voss<td>Electrician</table>",
+     [("", "Name: Dev Okafor; Trade: Plumber\nName: Mara Voss; Trade: Electrician")]),
+    # ... and ends that have no beginning
+    ("<div><p>One.</p></div></div></section><p>Two.</p>", [("", "One.\nTwo.")]),
+    # a table of two columns is names and what belongs to them, as a Word file's, unless its first row is said to name them
+    ("<table><tr><td>Policy number</td><td>NG-4471</td></tr><tr><td>Excess</td><td>250 dollars</td></tr></table>",
+     [("", "Policy number: NG-4471\nExcess: 250 dollars")]),
+    # a table that sets the page out is what stands in its cells: an e-mail's, an old page's
+    ("<table><tr><td><table><tr><td><h2>Your statement</h2><p>The balance is 1,204.50 dollars.</p><p>It is due on 3 April.</p>"
+     "</td></tr></table></td><td><table><tr><th>Date</th><th>Paid to</th></tr><tr><td>2 March</td><td>Water</td></tr></table>"
+     "</td></tr></table>",
+     [("Your statement", "The balance is 1,204.50 dollars.\nIt is due on 3 April.\nDate: 2 March; Paid to: Water")]),
+    ('<table role="presentation"><tr><td>Left.</td><td>Right.</td></tr><tr><td>Below.</td><td>Beside it.</td></tr></table>',
+     [("", "Left.\nRight.\nBelow.\nBeside it.")]),
+    # the steps of a numbered list have their numbers, as a browser shows them
+    ('<h3>To refill</h3><ol><li>Open the valve.<li>Watch the gauge.<ul><li>Up to 1.5 bar.</ul><li>Close the valve.</ol>'
+     '<ol start="7"><li>Seven.<li value="12">Twelve.<li>Thirteen.</ol>',
+     [("To refill", "1. Open the valve.\n2. Watch the gauge.\nUp to 1.5 bar.\n3. Close the valve.\n7. Seven.\n12. Twelve.\n13. Thirteen.")]),
+    # a heading is one heading whatever stands in it, and an empty one is none
+    ("<h2><div>The <span>boiler</span></div></h2><p>It is a Vaillant.</p><h3> </h3><p>Fitted in 2021.</p>",
+     [("The boiler", "It is a Vaillant.\nFitted in 2021.")]),
+    # what is written as it stands keeps its lines
+    ("<pre>Gas   88.00\nWater 41.20</pre>", [("", "Gas 88.00\nWater 41.20")]),
+    # what is hidden in the middle of a sentence leaves the sentence whole
+    ('<p>The code <span hidden>secret</span>is <script>x()</script>2749.</p>', [("", "The code is 2749.")]),
+    # a page that is one form from top to bottom is read; what is typed into and pressed is not
+    ('<form><p>The premium is 750 dollars.</p><input value="typed"><button>Send</button><select><option>One<option>Two</select>'
+     '<textarea>Typed.</textarea></form>', [("", "The premium is 750 dollars.")]),
+    # the names of characters, and a file with no element in it at all
+    ("<p>Caf&eacute; &amp; bar, 5&nbsp;&euro;, &#8220;quoted&#8221;</p>", [("", "Café & bar, 5 €, “quoted”")]),
+    ("The plumber is Dev Okafor.", [("", "The plumber is Dev Okafor.")]),
+    # a menu and a foot said by their part, a notice that is a dialog
+    ('<div role="navigation">Home</div><div role="dialog">We use cookies.</div><main><p>The text.</p></main>'
+     '<div role="contentinfo">Imprint</div><dialog open>Accept all</dialog>', [("", "The text.")]),
+    # a page that says which part is what it is about is read for that part: the rest is its menus, notices and margins
+    ('<div class="banner"><a href="#content">Skip to main content</a><p>We use cookies.</p></div><h1>Passports</h1>'
+     '<main id="content"><p>It costs 102 dollars to renew a passport.</p><aside><p>It takes three weeks.</p></aside></main>'
+     '<div class="related"><h2>Related</h2><p>Driving licences.</p></div>',
+     [("Passports", "It costs 102 dollars to renew a passport.\nIt takes three weeks.")]),
+    ('<div>Menu</div><div role="main">The text.<h2>More ¶</h2>And more.</div><div>Share this page</div>',
+     [("", "The text."), ("More", "And more.")]),
+    # a drawing's title is not the page's
+    ("<svg><title>A logo</title><text>Aura</text></svg><p>The text.</p>", [("", "The text.")]),
+])
+def test_pages_as_they_are_written(tmp_path, page, read):
+    assert documents.passages(written(tmp_path, "page.html", page)) == [Passage(heading, text) for heading, text in read]
+
+
+@pytest.mark.parametrize("data, read", [
+    # the character set the file says it has
+    ('<meta charset="iso-8859-1"><p>Caf\u00e9 M\u00fcller</p>'.encode("latin-1"), "Café Müller"),
+    ('<meta http-equiv="Content-Type" content="text/html; charset=windows-1252"><p>\u201cCaf\u00e9\u201d 5 \u20ac</p>'.encode("cp1252"),
+     "“Café” 5 €"),
+    ('<meta charset="utf-8"><p>Caf\u00e9 \u2013 5 \u20ac</p>'.encode("utf-8"), "Café – 5 €"),
+    # one that says none: UTF-8 when it is that, and else what Windows writes
+    ("<p>Caf\u00e9 \u2013 5 \u20ac</p>".encode("utf-8"), "Café – 5 €"),
+    ("<p>Caf\u00e9 \u2013 5 \u20ac</p>".encode("cp1252"), "Café – 5 €"),
+    # a byte order mark, and a file of two bytes a character
+    ("\ufeff<p>Caf\u00e9</p>".encode("utf-8"), "Café"),
+    ("\ufeff<p>Caf\u00e9</p>".encode("utf-16-le"), "Café"),
+    ("\ufeff<p>Caf\u00e9</p>".encode("utf-16-be"), "Café"),
+    # a character set nobody knows: as one that says none
+    ('<meta charset="klingon-1"><p>Caf\u00e9</p>'.encode("utf-8"), "Café"),
+])
+def test_a_page_is_read_in_the_character_set_it_has(tmp_path, data, read):
+    path = tmp_path / "page.html"
+    path.write_bytes(data)
+    assert documents.passages(path) == [Passage("", read)]
+
+
+@pytest.mark.parametrize("data, why", [
+    (b"", "there is no text in it"),
+    (b"<html><head><title>Empty</title><script>var a = 1;</script></head><body><nav>Home</nav>  <img src='a.png'></body></html>",
+     "there is no text in it"),
+    (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x01\x00", "it is damaged, or is not a .html file"),
+])
+def test_a_page_with_nothing_to_read_and_a_file_that_is_no_page_are_refused(tmp_path, data, why):
+    path = tmp_path / "page.html"
+    path.write_bytes(data)
+    with pytest.raises(Unreadable) as refused:
+        documents.passages(path)
+    assert str(refused.value) == why
+
+
+def test_a_long_page_is_read_in_a_moment(tmp_path):
+    """Python's parser, a megabyte of a page that a program wrote: paragraphs in a hundred nested divisions,
+    and a script of half a megabyte."""
+    page = ("<div>" * 100 + "".join(f"<p>Entry {number}: paid {number}.50 dollars to shop {number}.</p>" for number in range(8000))
+            + "</div>" * 100 + "<script>" + "var a = '<p>x</p>';" * 30000 + "</script>")
+    started = time.monotonic()
+    cut = documents.passages(written(tmp_path, "long.html", page))
+    assert time.monotonic() - started < 5.0
+    assert cut[0].text.startswith("Entry 0: paid 0.50 dollars to shop 0.\nEntry 1:") and "Entry 7999: paid" in cut[-1].text
+    assert not any("var a" in passage.text for passage in cut)
+
+
 # --- Excel ---------------------------------------------------------------------
 
 def test_each_sheet_of_a_workbook_is_a_section_and_each_row_names_its_columns(tmp_path):
@@ -1017,7 +1191,7 @@ def test_every_fact_the_household_questions_ask_for_survives_the_reading():
     from simulate import plain
     read = {path.name: [plain(f"{passage.heading} {passage.text}") for passage in documents.passages(path)]
             for path in household_documents()}
-    assert len(read) == 20 - len(SCANS) * (not TESSERACT) and all(read.values())
+    assert len(read) == 21 - len(SCANS) * (not TESSERACT) and all(read.values())
     entries = json.loads((HOUSEHOLD / "questions.json").read_text())
     asked = 0
     for question in (question for entry in entries for question in (entry if isinstance(entry, list) else [entry])):

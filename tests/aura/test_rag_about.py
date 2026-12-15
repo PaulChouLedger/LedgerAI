@@ -60,7 +60,8 @@ def test_a_long_document_gets_a_passage_about_itself_and_a_short_one_none():
 
 
 @pytest.mark.parametrize("name, kind", [("budget.xlsx", "an Excel workbook"), ("minutes.docx", "a Word document"),
-                                        ("notes.md", "a text file"), ("notes.txt", "a text file")])
+                                        ("notes.md", "a text file"), ("notes.txt", "a text file"),
+                                        ("order.html", "a web page"), ("statement.htm", "a web page")])
 def test_it_says_what_kind_of_file_the_document_is(name, kind):
     written = about.passages(of(name, about.LONG_FROM_PASSAGES))
     assert written[1]["text"].splitlines()[0] == f"{name} is one of my documents: {kind}."

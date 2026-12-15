@@ -49,7 +49,8 @@ LIST_FILE = "my documents"
 LIST_HEADING = "The list of my documents"
 ABOUT_HEADING = "About this document"
 
-_KINDS = {".pdf": "a PDF", ".docx": "a Word document", ".xlsx": "an Excel workbook"}
+_KINDS = {".pdf": "a PDF", ".docx": "a Word document", ".xlsx": "an Excel workbook", ".html": "a web page",
+          ".htm": "a web page"}
 
 # A line of a contents page, which the reader can take for a heading: "3. The Evolution of ... 8".
 _CONTENTS_LINE = re.compile(r"\.\.\. \d+$")

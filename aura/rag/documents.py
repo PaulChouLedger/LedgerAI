@@ -35,6 +35,15 @@ How each kind of file is read:
             "Heading" and "Title" styles are headings
     .xlsx   each sheet is a section named after the sheet; its first row
             names the columns
+    .html   the text a browser would show (.htm too), read with Python's own
+            parser: "h1" to "h6" are headings, and the page's title is the
+            heading of what stands before the first of them; a paragraph,
+            each item of a list and each row of a table is a paragraph of
+            its own. Not read: scripts, styles, what the page hides, its
+            menus ("nav") and its foot ("footer"), and on a page that says
+            which part is what it is about ("main") everything outside
+            that part. Nothing the page names is fetched: not a picture, a
+            style, a script or a link.
 
 A row of a table is written "Column: value; Column: value", so it can be
 read without the row that names the columns. In a PDF a table is one whose
@@ -49,10 +58,12 @@ Nothing here knows the app; the ingest (rag/ingest.py) runs it.
 from __future__ import annotations
 
 import bisect
+import codecs
 import datetime
 import re
 from collections import Counter
 from dataclasses import dataclass, field, replace as _replace
+from html.parser import HTMLParser
 from pathlib import Path
 
 # The longest a passage gets, in characters. Paragraphs under one heading are
@@ -639,7 +650,224 @@ def _cell(value) -> str:
     return str(value)
 
 
-_READERS = {".txt": _read_text, ".md": _read_text, ".pdf": _read_pdf, ".docx": _read_word, ".xlsx": _read_workbook}
+# ── HTML ─────────────────────────────────────────────────────────────────────
+
+# What a browser shows nothing of, and what is not the page's own text: its menus, its foot, what is
+# typed into or pressed. A form is read: some pages are one form from top to bottom.
+_HTML_NOT_READ = {"script", "style", "noscript", "template", "head", "nav", "footer", "button", "select", "textarea",
+                  "svg", "math", "canvas", "iframe", "object", "embed", "audio", "video", "map", "dialog"}
+_HTML_ROLES_NOT_READ = {"navigation", "contentinfo", "search", "dialog", "alertdialog", "menu", "menubar"}
+_HTML_HIDDEN = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.IGNORECASE)
+# Elements that have no end: nothing is in them.
+_HTML_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+# Where a paragraph ends and another begins.
+_HTML_BLOCKS = {"address", "article", "aside", "blockquote", "body", "caption", "center", "dd", "details", "dialog",
+                "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "header", "html", "li", "main",
+                "nav", "ol", "p", "pre", "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul"}
+_HTML_HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+_HTML_LISTS = {"ul", "ol", "menu"}
+# An element whose end is often left out ("<li>one<li>two", "<td>a<td>b"): what its beginning ends ...
+_HTML_ENDS = {"li": {"li"}, "dt": {"dt", "dd"}, "dd": {"dt", "dd"}, "tr": {"tr", "td", "th"}, "td": {"td", "th"},
+              "th": {"td", "th"}, "thead": {"tr", "td", "th"}, "tbody": {"tr", "td", "th", "thead", "tbody"},
+              "tfoot": {"tr", "td", "th", "thead", "tbody"}}
+# ... and what keeps it from ending something further out: an item of a list in an item ends no item of the outer list.
+_HTML_HOLDS = {"li": _HTML_LISTS, "dt": {"dl"}, "dd": {"dl"}, "tr": {"table"}, "td": {"table"}, "th": {"table"},
+               "thead": {"table"}, "tbody": {"table"}, "tfoot": {"table"}}
+# The character set a file says it has, in its first lines.
+_HTML_CHARSET = re.compile(rb"""<meta[^>]*?charset\s*=\s*["']?\s*([A-Za-z0-9_.:-]+)""", re.IGNORECASE)
+_HTML_BOMS = ((codecs.BOM_UTF8, "utf-8-sig"), (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"))
+
+
+class _Table:
+    """A table being read: its rows, each a list of cells, each the paragraphs in that cell."""
+
+    def __init__(self, heading: str, sets_out: bool):
+        self.heading, self.sets_out = heading, sets_out
+        self.rows: list[list[list[tuple[str, str]]]] = []
+        self.loose: list[tuple[str, str]] = []      # what stands in it outside a cell: its caption
+        self.first_row: set[str] = set()            # "th", "td": what the cells of its first row are
+
+    def blocks(self) -> list[tuple[str, str]]:
+        """The table as paragraphs. One that sets a page out (it says so, has a table in a cell, or has
+        one column or one row: an e-mail's and an old page's) is the paragraphs in its cells, in their
+        order. Any other is read as a Word file's: a row is "Column: value; Column: value", and two
+        columns are pairs unless the page says that the first row names them (its cells are "th")."""
+        if self.sets_out or len(self.rows) < 2 or max(len(row) for row in self.rows) < 2:
+            return self.loose + [block for row in self.rows for cell in row for block in cell]
+        rows = [[" ".join(text for _heading, text in cell) for cell in row] for row in self.rows]
+        return self.loose + [(self.heading, row) for row in _table(rows, pairs=self.first_row != {"th"})]
+
+
+class _Page(HTMLParser):
+    """The paragraphs of a page, each (heading, text), in `blocks`. Python's own parser gives the
+    beginnings and ends as they are written, so the ends that pages leave out are worked out here."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.blocks: list[tuple[str, str]] = []
+        self._about: list[bool] = []    # of each of them: whether it stands in what the page is about ("main")
+        self._title = ""                # the page's title: the heading of what stands before the first heading
+        self._heading = None            # the heading read last; None before the first
+        self._open: list[tuple[str, bool, bool]] = []   # the elements that are open; whether each is read, and is in "main"
+        self._text: list[str] = []      # the paragraph being read, or the title, or a heading
+        self._in_title = False
+        self._tables: list[_Table] = []
+        self._numbers: list = []        # of each list that is open: the number of its next item, or None
+
+    def _read(self) -> bool:
+        return not self._open or self._open[-1][1]
+
+    def _in(self, names) -> bool:
+        return any(element[0] in names for element in self._open)
+
+    def _under(self) -> str:
+        return self._title if self._heading is None else self._heading
+
+    def _put(self, block: tuple[str, str]) -> None:
+        """A paragraph has been read: it goes to the cell it stands in, or to the page."""
+        table = self._tables[-1] if self._tables else None
+        if table is None:
+            self.blocks.append(block)
+            self._about.append(bool(self._open) and self._open[-1][2])
+        elif table.rows and table.rows[-1]:
+            table.rows[-1][-1].append(block)
+        else:
+            table.loose.append(block)
+
+    def _end_paragraph(self) -> None:
+        if self._in(_HTML_HEADINGS):
+            return                      # "<h2><div>Contacts</div></h2>" is one heading
+        text, self._text = "".join(self._text), []
+        if text.strip():
+            self._put((self._under(), text))
+
+    def handle_starttag(self, tag, attrs):
+        about = {name: (value or "").strip().lower() for name, value in attrs}
+        if tag in _HTML_ENDS:
+            ends = None                 # the outermost of what this ends, inside what holds it
+            for at in range(len(self._open) - 1, -1, -1):
+                if self._open[at][0] in _HTML_HOLDS[tag]:
+                    break
+                if self._open[at][0] in _HTML_ENDS[tag]:
+                    ends = at
+            if ends is not None:
+                self._close(ends)
+        elif tag in _HTML_BLOCKS | _HTML_HEADINGS and self._in({"p"}):
+            self._close(max(at for at, element in enumerate(self._open) if element[0] == "p"))
+        read = (self._read() and tag not in _HTML_NOT_READ and "hidden" not in about
+                and about.get("aria-hidden") != "true" and about.get("role") not in _HTML_ROLES_NOT_READ
+                and not _HTML_HIDDEN.search(about.get("style", "")))
+        if tag == "title" and not self._in(_HTML_NOT_READ - {"head"}):      # (a drawing has titles of its own)
+            self._in_title, self._text = True, []
+        elif tag == "br" and read:
+            self._text.append("\n")
+        elif tag in _HTML_BLOCKS | _HTML_HEADINGS | {"hr"} and self._read():
+            self._end_paragraph()       # also where what follows is not read: it stands between two paragraphs
+        if tag in _HTML_VOID:
+            return
+        self._open.append((tag, read, tag == "main" or about.get("role") == "main" or (bool(self._open) and self._open[-1][2])))
+        if not read:
+            return
+        if tag == "table":
+            if self._tables:
+                self._tables[-1].sets_out = True
+            self._tables.append(_Table(self._under(), about.get("role") in ("presentation", "none")))
+        elif tag == "tr" and self._tables:
+            self._tables[-1].rows.append([])
+        elif tag in ("td", "th") and self._tables:
+            if not self._tables[-1].rows:
+                self._tables[-1].rows.append([])
+            self._tables[-1].rows[-1].append([])
+            if len(self._tables[-1].rows) == 1:
+                self._tables[-1].first_row.add(tag)
+        elif tag in _HTML_LISTS:
+            start = about.get("start", "")
+            self._numbers.append((int(start) if start.lstrip("-").isdigit() else 1) if tag == "ol" else None)
+        elif tag == "li" and self._numbers and self._numbers[-1] is not None:
+            # its number is what a browser shows, and what "the third step" is asked for by
+            value = about.get("value", "")
+            number = int(value) if value.lstrip("-").isdigit() else self._numbers[-1]
+            self._numbers[-1] = number + 1
+            self._text.append(f"{number}. ")
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in _HTML_VOID:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if tag == "title" and self._in_title:
+            self._title = self._title or " ".join("".join(self._text).split())
+            self._in_title, self._text = False, []
+        for at in range(len(self._open) - 1, -1, -1):
+            if self._open[at][0] == tag:
+                self._close(at)
+                return
+            if self._open[at][0] in ("table", "td", "th") and tag not in ("table", "td", "th", "tr", "thead", "tbody", "tfoot"):
+                return                  # an end without a beginning in this cell ends nothing outside the cell
+
+    def _close(self, at: int) -> None:
+        """The element at `at` of those that are open ends, and with it those in it."""
+        while len(self._open) > at:
+            tag, read, _main = self._open[-1]
+            if read and tag in _HTML_HEADINGS and sum(element[0] in _HTML_HEADINGS for element in self._open) == 1:
+                # (the mark a page puts after a heading for linking to it is not the heading's)
+                heading, self._text = " ".join("".join(self._text).split()).rstrip(" ¶#"), []
+                self._heading = heading or self._heading
+            elif read and tag in _HTML_BLOCKS:
+                self._end_paragraph()
+            self._open.pop()
+            if not read:
+                continue
+            if tag == "table" and self._tables:
+                for block in self._tables.pop().blocks():
+                    self._put(block)
+            elif tag in _HTML_LISTS and self._numbers:
+                self._numbers.pop()
+
+    def handle_data(self, data):
+        if self._in_title or self._read():
+            self._text.append(data if self._in({"pre"}) else re.sub(r"\s+", " ", data))
+
+    def close(self):
+        super().close()
+        self._close(0)
+        self._end_paragraph()
+        if any(self._about):            # the page says what it is about: its menus, notices and margins are not that
+            self.blocks = [block for block, about in zip(self.blocks, self._about) if about]
+
+
+def _html_text(data: bytes) -> str:
+    """The file's bytes as text: by its byte order mark, by the character set it names in its first lines,
+    as UTF-8 if it is that, and else as Windows-1252, which is what a file that says nothing mostly is."""
+    for mark, name in _HTML_BOMS:
+        if data.startswith(mark):
+            return data.decode(name, errors="replace")
+    said = _HTML_CHARSET.search(data[:4096])
+    if said:
+        try:
+            return data.decode(codecs.lookup(said.group(1).decode("ascii")).name, errors="replace")
+        except LookupError:
+            pass
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
+def _read_html(path: Path) -> list[tuple[str, str]]:
+    data = path.read_bytes()
+    text = _html_text(data)
+    if "\x00" in text:
+        raise ValueError("it has bytes no page has")        # a picture or a program under a page's name
+    page = _Page()
+    page.feed(text)
+    page.close()
+    return page.blocks
+
+
+_READERS = {".txt": _read_text, ".md": _read_text, ".pdf": _read_pdf, ".docx": _read_word, ".xlsx": _read_workbook,
+            ".html": _read_html, ".htm": _read_html}
 
 # The kinds of file that are read. The upload page takes the same ones; a
 # test keeps the two in step.

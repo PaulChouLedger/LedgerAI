@@ -171,6 +171,9 @@ def text_of(path: Path) -> str:
         workbook = openpyxl.load_workbook(path)
         return " ".join(workbook.sheetnames + [str(cell) for sheet in workbook
                                                for row in sheet.iter_rows(values_only=True) for cell in row if cell is not None])
+    if path.suffix == ".html":
+        import html
+        return html.unescape(re.sub(r"<[^>]+>", " ", path.read_text()))
     return path.read_text()
 
 
@@ -186,7 +189,7 @@ def sources(question: dict) -> list[str]:
 
 def test_the_household_questions_name_files_and_words_the_documents_have(ask):
     texts = {path.name: ask.simulate.plain(text_of(path)) for path in (HOUSEHOLD / "documents").iterdir()}
-    assert {path.suffix for path in (HOUSEHOLD / "documents").iterdir()} == {".txt", ".md", ".pdf", ".docx", ".xlsx"}
+    assert {path.suffix for path in (HOUSEHOLD / "documents").iterdir()} == {".txt", ".md", ".pdf", ".docx", ".xlsx", ".html"}
     questions = household()
     assert len(questions) >= 150
     for question in questions:
