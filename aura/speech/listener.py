@@ -162,8 +162,25 @@ MIN_SPEECH_S        = 0.1
 MIN_RMS_TO_RECORD   = 0.001                         # very low for cross-device audio
 # The log says so when the app's gain took this share of a recording, or
 # more, beyond full scale: the microphone is then handing over more than the
-# gain was set for (its own gain control, boot/tune_xvf3800.py).
+# gain was set for (its own gain control, boot/tune_xvf3800.py). With the
+# app's gain at 1, as it is, nothing is taken there and this is never said.
 BEYOND_FULL_SCALE_LOGGED = 0.05
+# And when the microphone itself handed this share of a recording over at
+# its own full scale, or more: its gain is then too high for that voice at
+# that distance (PP_AGCGAIN in boot/tune_xvf3800.py). A voice from a laptop
+# as loud as the laptop goes had 1.8 to 2.7 % of its loud part there, a
+# little less loud 0.2 to 1.5 %, and the wake word and Whisper heard both.
+AT_ITS_FULL_SCALE_LOGGED = 0.002
+# Whisper is given the speech band of every recording at one level, however
+# near the speaker was: an RMS of WHISPER_LEVEL. A faint one is raised no more
+# than WHISPER_RAISED_AT_MOST times what the microphone gave, and one fainter
+# than WHISPER_RAISED_FROM is left as it is. Both count from the microphone's
+# own sound, so Whisper hears the same whatever the app's gain: with the gain
+# at 3 they were 15 times, and 0.001, of the sound after it.
+WHISPER_LEVEL          = 0.1
+WHISPER_RAISED_AT_MOST = 45.0
+WHISPER_RAISED_FROM    = 0.001 / 3
+MICROPHONES_FULL_SCALE   = 32766.5 / 32768          # its largest sample, with room for the gain's rounding
 
 # Logged when the card threw away audio the app had not read yet (see
 # BUFFER_S in alsa_mic.py). The listener's thread waits for Whisper once the
@@ -380,14 +397,16 @@ def _channel(frames: np.ndarray) -> np.ndarray:
 
 
 def _loud(frames: np.ndarray) -> np.ndarray:
-    """The speech channel with the app's gain, which takes a loud voice
+    """The speech channel with the app's gain, which may take a loud voice
     beyond full scale: what Whisper is given a recording as (`transcribe`
-    brings it to one level, so nothing of it need be cut off)."""
+    brings it to one level, so nothing of it need be cut off). With the
+    gain at 1 it is the channel as the microphone gave it."""
     return _channel(frames) * MIC_GAIN
 
 
 def _voice(frames: np.ndarray) -> np.ndarray:
-    """The speech channel with the app's gain, cut off at full scale: what the wake word and the speech detector hear."""
+    """The speech channel with the app's gain, cut off at full scale: what the wake word, the speech detector
+    and the lock hear. With the gain at 1 nothing is cut off, and it is the same sound as `_loud`."""
     return np.clip(_loud(frames), -1.0, 1.0)
 
 
@@ -415,12 +434,15 @@ def transcribe(audio: np.ndarray, sr: int = SAMPLE_RATE) -> tuple[str, float, fl
     if beyond >= BEYOND_FULL_SCALE_LOGGED:
         print(f"[listener] The app's gain took {beyond:.0%} of the recording beyond full scale; Whisper is given it "
               f"whole (the microphone's own loudest sample was {float(np.abs(audio).max()) / MIC_GAIN:.2f} of 1)")
+    at_its_full_scale = float(np.mean(np.abs(audio) >= MICROPHONES_FULL_SCALE * MIC_GAIN))
+    if at_its_full_scale >= AT_ITS_FULL_SCALE_LOGGED:
+        print(f"[listener] The microphone itself handed {at_its_full_scale:.1%} of the recording over at its full scale")
 
     # Whisper gets the speech band at one level, however near the speaker was.
     filtered = sosfilt(_BANDPASS_SOS, audio).astype(np.float32)
     level = _rms(filtered)
-    if level > 0.001:
-        filtered = np.clip(filtered * min(0.1 / level, 15.0), -1.0, 1.0)
+    if level > WHISPER_RAISED_FROM * MIC_GAIN:
+        filtered = np.clip(filtered * min(WHISPER_LEVEL / level, WHISPER_RAISED_AT_MOST / MIC_GAIN), -1.0, 1.0)
     return whisper_engine.transcribe(filtered, sr)
 
 

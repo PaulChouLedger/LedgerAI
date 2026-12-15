@@ -85,7 +85,13 @@ ALSA_PLAYBACK_DEVICE = playback_device()
 # (speech/volume.py; how loud the user has set Aura is in the samples).
 ALSA_MIXER_DEVICE    = mixer_device()
 SAMPLE_RATE      = 16000
-MIC_GAIN         = 3.0    # digital gain on captured audio (XVF3800 AGC handles most amplification)
+# What the app multiplies the microphone's sound by: nothing, since 15 December. The microphone has a gain
+# of its own, which boot/tune_xvf3800.py holds (PP_AGCGAIN), and hands a voice near the puck over at up to
+# its full scale. At 3, as this was, a fifth to a third of a loud voice was beyond full scale and cut off
+# for the wake word, the speech detector and the lock: of 26 takes of the Mac's voices at the Orin NX in
+# its enclosure the listener heard the wake phrase in 14 at 3 and in all 26 at 1, and a quiet voice no
+# worse (the wake word's model scores a faint phrase the same at any gain). Only speech/listener.py uses it.
+MIC_GAIN         = 1.0
 
 # ---------------------------------------------------------------------------
 # TTS

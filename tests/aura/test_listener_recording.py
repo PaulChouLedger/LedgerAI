@@ -763,21 +763,64 @@ def test_whisper_gets_a_voice_at_one_level_however_loud_it_was(listener_module, 
         assert listener_module.transcribe(voice_like(level)) == ("Yes.", -0.4, 0.02)
     levels = [float(np.sqrt(np.mean(audio ** 2))) for audio in whisper.given]
     assert all(abs(level - 0.1) < 0.005 for level in levels), levels
-    # A very faint one is raised fifteen times and no more.
-    faint = voice_like(0.004)
+    # A very faint one is raised forty-five times what the microphone gave and no more: what it was
+    # raised when the app put a gain of 3 on it first and Whisper's level fifteen times after that.
+    faint = voice_like(0.0013)
     listener_module.transcribe(faint)
-    assert abs(np.abs(whisper.given[-1]).max() / np.abs(faint).max() - 15.0) < 0.01
+    assert np.abs(whisper.given[-1]).max() / np.abs(faint).max() == pytest.approx(45.0, rel=0.001)
+    monkeypatch.setattr(listener_module, "MIC_GAIN", 3.0)
+    listener_module.transcribe(faint * 3.0)
+    assert np.allclose(whisper.given[-1], whisper.given[-2], atol=1e-6), "with a gain, Whisper hears the same"
 
 
-def test_whisper_gets_a_loud_voice_whole_not_cut_off_at_full_scale(listener_module, monkeypatch, capsys):
-    """The app's gain takes a loud voice beyond full scale. Cut off there it is a square wave, and
-    Whisper hears other words in it; it is brought to one level for Whisper anyway."""
+def test_the_app_puts_no_gain_on_the_microphone_and_cuts_nothing_off(listener_module, monkeypatch, capsys):
+    """Since 15 December. With a gain of 3 a voice near the puck, which the microphone hands over at up to
+    its full scale, was cut off for the wake word, the speech detector and the lock: the Orin NX in its
+    enclosure heard the wake phrase in 14 of 26 takes of the Mac's voices so, and in 26 with none."""
     module = listener_module
+    assert module.MIC_GAIN == 1.0
+    monkeypatch.setattr(module, "whisper_engine", Whisper())
+    as_the_microphone_gave_it = (voice_like(0.9) * 32767).astype(np.int16)
+    frames = np.stack([as_the_microphone_gave_it, np.zeros_like(as_the_microphone_gave_it)], axis=1)
+    given = as_the_microphone_gave_it / 32768
+    assert np.allclose(module._voice(frames), given), "the wake word, the speech detector and the lock: as it came"
+    assert np.allclose(module._loud(frames), given), "Whisper: as it came"
+    module.transcribe(module._loud(frames))
+    said = capsys.readouterr().out
+    assert "beyond full scale" not in said and "at its full scale" not in said
+
+
+def test_the_log_says_when_the_microphone_itself_was_at_its_full_scale(listener_module, monkeypatch, capsys):
+    """Its own gain is then too high for that voice at that distance (boot/tune_xvf3800.py), which is to be
+    known from the log of a puck in somebody's room. A sample here and there at the top is not said."""
+    module = listener_module
+    monkeypatch.setattr(module, "whisper_engine", Whisper())
+
+    def recording(too_loud_by):
+        samples = np.clip(voice_like(0.9) * too_loud_by * 32767, -32768, 32767).astype(np.int16)
+        return np.stack([samples, samples], axis=1)
+
+    module.transcribe(module._loud(recording(1.0)))
+    assert "at its full scale" not in capsys.readouterr().out
+    module.transcribe(module._loud(recording(1.3)))
+    said = capsys.readouterr().out
+    [line] = [line for line in said.splitlines() if "at its full scale" in line]
+    share = float(line.split("handed ")[1].split("%")[0])
+    assert line.startswith("[listener] The microphone itself handed ") and 2 < share < 20, line
+    assert "beyond full scale" not in said, "that is the app's gain, and there is none"
+
+
+def test_with_a_gain_whisper_gets_a_loud_voice_whole_not_cut_off_at_full_scale(listener_module, monkeypatch, capsys):
+    """A gain over 1, as the app had until 15 December (3), takes a loud voice beyond full scale. Cut off
+    there it is a square wave, and Whisper hears other words in it; it is brought to one level for Whisper
+    anyway. Held for a board whose microphone is so quiet that the app is given a gain again."""
+    module = listener_module
+    monkeypatch.setattr(module, "MIC_GAIN", 3.0)
     whisper = Whisper()
     monkeypatch.setattr(module, "whisper_engine", whisper)
     as_the_microphone_gave_it = (voice_like(0.9) * 32767).astype(np.int16)
     frames = np.stack([as_the_microphone_gave_it, as_the_microphone_gave_it], axis=1)
-    assert np.abs(module._voice(frames)).max() == 1.0, "the wake word and the speech detector hear it cut off, as before"
+    assert np.abs(module._voice(frames)).max() == 1.0, "the wake word and the speech detector hear it cut off"
     assert np.abs(module._loud(frames)).max() == pytest.approx(0.9 * module.MIC_GAIN, rel=0.01)
 
     module.transcribe(module._loud(frames))
@@ -794,6 +837,7 @@ def test_whisper_gets_a_loud_voice_whole_not_cut_off_at_full_scale(listener_modu
 
 def test_the_listener_gives_whisper_the_recording_whole_and_the_household_the_one_cut_off(listener_module, monkeypatch):
     module = listener_module
+    monkeypatch.setattr(module, "MIC_GAIN", 3.0)        # with a gain, there is something to cut off
     given, captured = [], []
     monkeypatch.setattr(module, "transcribe", lambda audio, sr=16000: (given.append(audio), ("Yes.", -0.4, 0.02))[1])
     monkeypatch.setattr(module, "state", types.SimpleNamespace(playing=False))
@@ -1576,6 +1620,8 @@ class Owner:
     """Stands in for the lock: whether she has learned a voice, and what it says of each reply in turn
     (True: his; False: another's; None: too little speech to tell)."""
 
+    gain = 1.0          # the app's, with which the frames' numbers are read back
+
     def __init__(self, learned=True, says=(True,)):
         self.learned, self.says, self.asked = learned, list(says), []
 
@@ -1584,7 +1630,7 @@ class Owner:
 
     def a_reply_is_hers(self, audio, sr):
         assert sr == 16000
-        self.asked.append(frame_numbers(audio, 3.0))
+        self.asked.append(frame_numbers(audio, self.gain))
         said = self.says.pop(0)
         if isinstance(said, Exception):
             raise said
@@ -1598,7 +1644,7 @@ def the_reply(module):
 
 def test_a_reply_in_her_owners_voice_is_answered_as_before(listener_module, monkeypatch):
     module, owner, emitted, begun = listener_module, Owner(says=[True]), [], []
-    assert module.MIC_GAIN == 3.0, "the stand-in reads the frames' numbers back with it"
+    assert module.MIC_GAIN == Owner.gain, "the stand-in reads the frames' numbers back with it"
     [recording] = run(module, monkeypatch, frames=400, speech=the_reply(module), she_says=[ANSWER], her_owner=owner,
                       whisper_says=[("And the electrician?", -0.2, 0.0)], emitted=emitted, events=FOLLOW_UP, begun=begun)
     assert the_reply(module) <= set(recording)
