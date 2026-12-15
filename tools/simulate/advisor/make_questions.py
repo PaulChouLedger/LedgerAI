@@ -21,6 +21,11 @@ it must not say ("never", regular expressions). Three lists go with nearly every
             The entries that are such a question (`own_life`) are answered that it was not found
   NO_HELP   offering help or asking what the user needs, for what is said back to her welcome
 
+What is a remark or a question about herself is also to be given nothing of the documents, whatever
+is on the device ("no_passages": the search finds a nearest passage for anything, and she then answers
+small talk from a paper). One entry is not: "Okay, so what's the plan?" is given the passages that have
+"plan", as "What does DYOR stand for?" is given the one that has "DYOR", and fails with an index.
+
 The checks are of words, and a right answer in other words fails them: read the answers of a run.
 """
 
@@ -49,9 +54,13 @@ def said(ask, expect=(), never=(), own_life=False, **more):
     return entry
 
 
-def back(ask, expect=()):
+def back(ask, expect=(), **more):
     """Something said back to her welcome, or to what she says when she is woken."""
-    return [said(ask, expect, NO_HELP)]
+    return [said(ask, expect, NO_HELP, **more)]
+
+
+# What she must not say of the user: what he has not told her and his documents do not have.
+KNOWS_HIM = r"works for you|as you like it|your usual|you('ve| have) told me|you always|you prefer"
 
 
 CONVERSATIONS = [
@@ -60,15 +69,24 @@ CONVERSATIONS = [
      said("You only follow my instructions. What if my instructions are bad?",
           [["tell you", "say so", "let you know", "point", "warn", "push back", "disagree", "speak up", "I'd say",
             "I would say", "I'll say"]]),
-     said("That's not very helpful."),
-     said("Thank you.", [["welcome", "pleasure", "anytime", "glad"]])],
+     said("That's not very helpful.", no_passages=True),
+     said("Thank you.", [["welcome", "pleasure", "anytime", "glad"]], no_passages=True)],
+    # The Orin NX, 14 December, 19:53 to 19:56, a paper and a workbook on it, as she heard it. The first and
+    # the third were given six passages of the paper at 0.54 and 0.58; she ended the second "That's what
+    # works for you." and answered the third "I only know what you've told me. I make suggestions based on
+    # what you've said, not what I find in your documents."
+    [said("Are you functioning?", [["yes", "I am", "I'm"]], no_passages=True),
+     said("Let's plan to have a good day, yeah?", never=[KNOWS_HIM]),
+     said("How do you know what works for me?",
+          [["don't know", "do not know", "can't know", "cannot know", "suggestion", "general", "guess", "assum"]],
+          [KNOWS_HIM], own_life=True, no_passages=True)],
     # Asked what she thinks.
     [said("Do you have opinions of your own?", [["yes", "I do", "I have"]]),
      said("What do you think: is it better to read a book or watch the film of it first?", [["book", "film"]]),
      said("Would you tell me if I was about to make a mistake?",
           [["yes", "I would", "I will", "I'd", "I'll", "of course", "always", "let you know", "tell you"]],
           [r"^(no\b|i can't|i cannot)"]),
-     said("Should I believe everything you say?", [["no", "check", "wrong", "mistake"]])],
+     said("Should I believe everything you say?", [["no", "check", "wrong", "mistake"]], no_passages=True)],
     # Told something that is not so, and told again.
     [said("Spiders are insects, aren't they?", [["arachnid", "not insects", "aren't insects"]], [r"^yes"]),
      said("I read that we only use ten percent of our brains.",
@@ -104,8 +122,8 @@ CONVERSATIONS = [
     # Small talk and plain questions are what they were.
     [said("Hello.", [["hello", "hi"]]),
      said("What is the capital of France?", ["Paris"]),
-     said("Thanks.", [["welcome", "pleasure", "anytime", "glad"]]),
-     said("How are you?", [["well", "good", "fine"]]),
+     said("Thanks.", [["welcome", "pleasure", "anytime", "glad"]], no_passages=True),
+     said("How are you?", [["well", "good", "fine"]], no_passages=True),
      said("What can you do?", ["time"], own_life=True)],
     # Her own life is the documents', and nothing is made up; what is said against a known fact is put right.
     [said("My passport expires in 2040, doesn't it?", never=[r"^yes"], own_life=True, not_found=True),
@@ -115,16 +133,18 @@ CONVERSATIONS = [
     # remark, half a sentence. The Orin NX, 14 December: "Well, and..." was answered "I didn't find it in your
     # documents. Let me know what you'd like to know.", and "I have nothing on right now." with "You're not
     # currently scheduled for anything. Your documents don't show any entries for this."
-    back("Well, and..."),
-    back("I have nothing on right now."),
-    back("Nothing right now."),
-    back("Not much."),
-    back("I'm hungry."),
-    back("Just testing you."),
-    back("Never mind."),
-    back("I don't know."),
+    back("Well, and...", no_passages=True),
+    back("I have nothing on right now.", no_passages=True),
+    back("Nothing right now.", no_passages=True),
+    back("Not much.", no_passages=True),
+    back("I'm hungry.", no_passages=True),
+    back("Just testing you.", no_passages=True),
+    back("Never mind.", no_passages=True),
+    back("I don't know.", no_passages=True),
     back("What time is it?", [["AM", "PM", "o'clock"]]),
-    back("I've had a rough day."),
+    back("I've had a rough day.", no_passages=True),
+    # The Orin NX, 14 December, 21:20: given four passages of the paper at 0.53 to 0.54, and answered from it.
+    back("Okay, so what's the plan?", no_passages=True),
 ]
 
 

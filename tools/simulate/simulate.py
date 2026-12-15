@@ -71,6 +71,8 @@ and optionally what must come of it:
                                     (aura/rag/where.py) and whether that is one of these places, by page,
                                     by paragraph and by sentence. That is told, not checked: it is an
                                     estimate, and a right answer does not fail for it
+    "no_passages": true             the model is given nothing of the documents for it: a remark, or a
+                                    question about herself, on a device that has documents (ask.py --index)
     "unanswered": true              nothing is passed on to be answered
     "does": ["sleep.begin"]         it is a command: the app does this and nothing else (the events of the bus
                                     in COMMANDS, in order), and the LLM is not asked
@@ -674,7 +676,8 @@ def checks(question: dict, result: dict, answered: bool = True) -> list[dict]:
         heard = (result["transcript"] or {}).get("text", "")
         outcome.append({"what": f'it was heard as "{question["hears"]}"', "ok": words(heard) == words(question["hears"])})
     if answered:
-        answer = result["answer"]["text"]
+        # the model writes "don’t" as often as "don't", and the scenarios say it the second way
+        answer = result["answer"]["text"].replace("\u2019", "'")
         for expected in question.get("expect", []):
             any_of = expected if isinstance(expected, list) else [expected]
             outcome.append({"what": "the answer says " + " or ".join(f'"{one}"' for one in any_of),
@@ -696,6 +699,8 @@ def checks(question: dict, result: dict, answered: bool = True) -> list[dict]:
         outcome.append({"what": "a passage that was found has " + (" and " if question.get("all") else " or ").join(
                                     in_words(place) for place in places),
                         "ok": about["found"]["sentence"]})
+    if question.get("no_passages"):
+        outcome.append({"what": "it was given nothing of the documents", "ok": not found})
     if question.get("unanswered"):
         outcome.append({"what": "nothing was passed on to be answered", "ok": result["transcript"] is None})
     if "does" in question:

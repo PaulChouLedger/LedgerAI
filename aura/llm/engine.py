@@ -143,6 +143,24 @@ WEAK_WITH = 0.25
 # plumber.", "Summarize the whitepaper for me."), and they score 0.66 to 0.74. What is said after
 # something else and points back ("And the electrician's.") is searched for as the conversation, which
 # asks. ASKS None: a remark is taken as a question is, as it was.
+#
+# So does a question about herself (TO_HER: it says "you", and is no request to tell, find or show
+# something, REQUEST). On the Orin NX on 14 December, with a paper and a workbook on it, "Are you
+# functioning?" was given six passages at 0.54 and "How do you know what works for me?" at 0.58, the
+# first for "function" and the second for "work", each in one passage; she answered the second "I
+# make suggestions based on what you've said, not what I find in your documents". Of the 109 things
+# of the sets that are no question about the documents 32 say "you", and of the 310 that are, one
+# ("What can you tell me about the documents that I have?", a request, 0.74). "Can you tell me who
+# the plumber is?", "Do you have my passport number?" and "Tell me what you have on the boiler." are
+# requests and weighed as questions are; "What do you think of the plumber?" under WEAK_UNDER is given
+# nothing. TO_HER None: as it was.
+TO_HER = re.compile(r"\b(you|you're|you've|you'd|you'll|yourself)\b", re.IGNORECASE)
+_TELLS = r"(tell|give|show|remind|read|find|list|name|check|look|search|say|summari[sz]e|explain|describe)"
+REQUEST = re.compile(
+    r"^\W*((and|so|okay|ok|well|please|hey|aura)\b\W*)*("
+    r"(what |who |when |where |which |how much |how many )?(can|could|would|will|do|did) you (please |just |maybe )?"
+    rf"({_TELLS}|know|have|see|remember)\b"
+    rf"|{_TELLS}\b|i (want|need|would like|'d like) you to\b)", re.IGNORECASE)
 ASKS = re.compile(
     r"\?|\b(my|our|mine|ours)\b|^\W*(who|whom|whose|what|whats|when|where|which|why|how|is|are|am|was|were|do|does|did|have|has"
     r"|had|can|could|will|would|should|shall|may|tell|give|show|read|find|look|list|name|check|remind)\b", re.IGNORECASE)
@@ -521,7 +539,7 @@ class LLMEngine:
             alone = []
         with_them = " ".join([*earlier, question])
         together = self._nearest(with_them) if earlier else []
-        if self._only_the_nearest(with_them, together):
+        if self._only_the_nearest(with_them, together, question):
             together = []
         # the conversation's passages first, for a question that points back and says little by itself
         goes_on = bool(POINTS_BACK.search(question))
@@ -568,13 +586,19 @@ class LLMEngine:
         return [passage for place, passage in enumerate(found)
                 if place < PASSAGES_ALWAYS or passage.score >= found[0].score - PASSAGE_SCORE_SPAN]
 
-    def _only_the_nearest(self, text: str, found: list[Found]) -> str:
+    def _only_the_nearest(self, text: str, found: list[Found], said: str = "") -> str:
         """Why `found`, the passages closest to `text`, are that and no more, in the log's words, or
         "" when they are more: none scores WEAK_UNDER, and `text` is a remark (it does not ask for
-        something: ASKS) or no passage of the documents has WEAK_WITH of its words."""
+        something: ASKS), or what was said is asked of herself (TO_HER; `said`, when `text` is that
+        together with what was said before it), or no passage of the documents has WEAK_WITH of
+        the words of `text`."""
+        said = said or text
         if not found or WEAK_UNDER is None or found[0].score >= WEAK_UNDER:
             return ""
-        if ASKS is not None and not ASKS.search(text):
+        # One wording in the log for both, "asks for nothing" (of the documents): the report by Telegram
+        # knows this line by its words (device/report.py, _NO_PASSAGES), and a third would not be known there.
+        if ((ASKS is not None and not ASKS.search(text))
+                or (TO_HER is not None and TO_HER.search(said) and not REQUEST.search(said))):
             return "is not close, and this asks for nothing"
         return "has none of its words" if self._search.has_of_its_words(text) < WEAK_WITH else ""
 

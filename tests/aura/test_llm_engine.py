@@ -818,6 +818,53 @@ def test_what_asks_for_something_is_given_what_has_its_words(rule, said):
     assert engine.find(said, []) == []
 
 
+@pytest.mark.parametrize("said", ["Are you functioning?", "How do you know what works for me?",
+                                  "Should I believe everything you say?", "What do you think of the plumber?",
+                                  "How are you today?", "Why did you say that to me?"])
+def test_a_question_about_herself_is_not_given_what_is_not_close(rule, capsys, said):
+    """The Orin NX, 14 December, a paper and a workbook on it: "Are you functioning?" was given six passages
+    at 0.54 and "How do you know what works for me?" at 0.58, each for one word of its own in one passage,
+    and she answered the second "I make suggestions based on what you've said, not what I find in your
+    documents"."""
+    engine = engine_with(rule, Model(), scored(0.58, 0.56))
+    engine._search.of_its_words = {said: 1.0}
+    assert engine.find(said, []) == []
+    assert "[llm_engine] Passages: none (the nearest, at 0.58, is not close, and this asks for nothing)\n" \
+        in capsys.readouterr().out
+    engine._search.found = scored(0.62, 0.56)
+    assert files(engine.find(said, [])) == ["1.txt", "2.txt"], "close, it is given as anything is"
+
+
+@pytest.mark.parametrize("said", [
+    "Can you tell me who the plumber is?", "Could you please find the number of the plumber?",
+    "Do you know when my passport expires?", "Do you have my passport number?", "What can you tell me about the boiler?",
+    "Okay, can you check when the car insurance ends?", "Would you read me the list of the documents?",
+    "What do you have on the boiler?", "Will you look up the gardener?", "Tell me what you have on the boiler.",
+    "Show me what you found about my car insurance.", "I need you to check when the passport expires?",
+    "Please read me what you have on the alarm?"])
+def test_a_request_says_you_and_is_weighed_as_a_question_is(rule, said):
+    engine = engine_with(rule, Model(), scored(0.58, 0.56))
+    engine._search.of_its_words = {said: 0.3}
+    assert files(engine.find(said, [])) == ["1.txt", "2.txt"]
+
+
+def test_a_question_about_herself_that_goes_on_is_weighed_by_what_the_conversation_finds(rule):
+    """ "Do you think that is enough?" after a question the documents answer."""
+    engine = engine_with(rule, Model(), {"Do you think that is enough?": scored(0.55, 0.52),
+                                         "How much is the deductible? Do you think that is enough?": numbered(7, 8)})
+    assert engine.find("Do you think that is enough?", ["How much is the deductible?"]) == [], \
+        "what the conversation finds is not close either"
+    engine._search.found["How much is the deductible? Do you think that is enough?"] = [
+        passage("Passage 7.", file="7.txt", score=0.71), passage("Passage 8.", file="8.txt", score=0.66)]
+    assert files(engine.find("Do you think that is enough?", ["How much is the deductible?"])) == ["7.txt", "8.txt"]
+
+
+def test_a_question_about_herself_can_be_taken_as_any_question_is(rule, monkeypatch):
+    monkeypatch.setattr(rule, "TO_HER", None)
+    engine = engine_with(rule, Model(), scored(0.58, 0.56))
+    assert files(engine.find("Are you functioning?", [])) == ["1.txt", "2.txt"]
+
+
 def test_a_remark_can_be_taken_as_a_question_is(rule, monkeypatch):
     monkeypatch.setattr(rule, "ASKS", None)
     engine = engine_with(rule, Model(), scored(0.61, 0.58))
