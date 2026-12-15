@@ -1743,9 +1743,30 @@ def test_nothing_of_the_lock_prints_what_was_typed_or_who_it_is():
 #
 # The user, 15 December: friends talking in the room were recorded in the five seconds after her
 # answer and answered for minutes. The listener asks the lock whose a reply is (speech/listener.py).
+# It is switched off since that afternoon (`REPLIES_HELD_TO_HER_OWNER`), until the microphone is
+# tuned: the tests of what it does switch it on.
 
-def test_a_reply_with_no_wake_phrase_is_hers_only_in_the_voice_she_learned(device, capsys):
+def test_the_replys_gate_is_off_and_a_reply_is_then_answered_whoever_says_it(device):
+    """Measured at the puck on 15 December, the score did not say whose voice a reply was, and the
+    user's word was to tune the microphone first. Off, the listener is told that replies are not told
+    apart, as on a device that has learned no voice, and it then asks nothing of the lock and gives
+    Whisper the reply as before the gate (tests/aura/test_listener_recording.py: "a device that has
+    learned no voice takes anybody's reply")."""
+    source = (REPO / "aura" / "boot" / "lock.py").read_text()
+    assert "\nREPLIES_HELD_TO_HER_OWNER = False\n" in source, "on only by the user's word"
+    for how in (dict(on=True, voice=True, code=CODE), dict(on=False, voice=True, code=CODE),
+                dict(on=True, unlocks="passcode", voice=True, code=CODE), dict(on=True, code=CODE), dict()):
+        a = device(**how)
+        assert a.module.REPLIES_HELD_TO_HER_OWNER is False
+        assert a.lock.tells_replies_apart() is False, how
+    listener = (REPO / "aura" / "speech" / "listener.py").read_text()
+    asks = listener[listener.index("def _replies_are_told_apart"):listener.index("def _a_reply(")]
+    assert "owner.tells_replies_apart()" in asks, "the listener holds a reply to a voice only when the lock says so"
+
+
+def test_a_reply_with_no_wake_phrase_is_hers_only_in_the_voice_she_learned(device, capsys, monkeypatch):
     a = device(on=True, voice=True, code=CODE).types(CODE)
+    monkeypatch.setattr(a.module, "REPLIES_HELD_TO_HER_OWNER", True)
     assert not a.lock.locked and a.lock.tells_replies_apart()
     assert a.module.REPLY_NEEDS == a.module.EMBEDDING_MATCH_THRESHOLD, "what opens her, until a reply's own is measured"
     events, compared, said = len(a.events), a.voices.compared, list(a.speaker.said)
@@ -1788,8 +1809,10 @@ def test_a_reply_that_cannot_be_compared_is_not_hers(device, capsys):
     (dict(on=True, code=CODE), False),                          # a passcode alone: there is nothing to tell a reply by
     (dict(), False),                                            # a new device
 ])
-def test_replies_are_told_apart_whenever_she_has_learned_a_voice(device, how, told_apart):
-    assert device(**how).lock.tells_replies_apart() is told_apart
+def test_replies_are_told_apart_whenever_she_has_learned_a_voice(device, how, told_apart, monkeypatch):
+    a = device(**how)
+    monkeypatch.setattr(a.module, "REPLIES_HELD_TO_HER_OWNER", True)
+    assert a.lock.tells_replies_apart() is told_apart
 
 
 def test_the_listener_is_given_the_lock_to_ask():

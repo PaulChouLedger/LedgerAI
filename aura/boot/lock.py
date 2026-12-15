@@ -173,6 +173,15 @@ LOOKS_EVERY_S = 1.0
 # answered (`a_reply_is_hers`). What opens her, until a reply's own has been
 # measured: every reply's score is in the log for that.
 REPLY_NEEDS = EMBEDDING_MATCH_THRESHOLD
+# Whether a reply with no wake phrase is held to her owner's voice at all.
+# Off since 15 December: measured at the puck that day, the score followed how
+# much was said and how near, not whose voice it was (at 0.75 one of his three
+# short sentences said near passed, none of five from across the room, and
+# four of six long ones in the Mac's voices), and the user's word was to tune
+# the microphone before the voice is held to anything. Off, a reply is
+# answered whoever says it, as before the gate. On by his word, when the
+# microphone is tuned and he has seen the numbers.
+REPLIES_HELD_TO_HER_OWNER = False
 
 # "Say that again", as the whole of what was said. Not inside something told
 # her: "I went there again" is a sample of the voice like any other.
@@ -615,8 +624,10 @@ class Lock:
         """She has learned a voice, so what is said to her with no wake
         phrase is answered only in it (`a_reply_is_hers`). Whether the lock
         is switched on, and what the user chose to open her with, make no
-        difference to that: it is the voice she knows him by."""
-        return self.voiced
+        difference to that: it is the voice she knows him by. Never while
+        `REPLIES_HELD_TO_HER_OWNER` is off: then the listener does not ask,
+        and a reply is answered whoever says it."""
+        return REPLIES_HELD_TO_HER_OWNER and self.voiced
 
     def a_reply_is_hers(self, audio: np.ndarray, sr: int = SAMPLE_RATE) -> Optional[bool]:
         """Whether what was said after she spoke, with no wake phrase, was
