@@ -11,11 +11,18 @@ is complete the voice pipeline is started and she says her welcome.
 
 from __future__ import annotations
 
+import faulthandler
 import os
 import signal
 import sys
 import threading
 import warnings
+
+# A process that is ended by a fault in a library (a segmentation fault, an abort) says nothing of itself:
+# on 14 December the app ended so on the Orin NX, and its log had not a word of it. With this the log has
+# what every thread was doing in Python at that moment, the one that fell first. Before anything else is
+# imported, so that a fall while the libraries load is in it too. The process ends as it would have.
+faulthandler.enable()
 
 # Suppress noisy deprecation warnings from dependencies
 warnings.filterwarnings("ignore", message=".*pkg_resources is deprecated.*")

@@ -262,6 +262,17 @@ What the Orin NX did on 11 December, in MAXN with the 7B model and the puck's mi
 
 The board counts as up when both systemd units in `JETSON_UNITS` are active (the tuning unit is not one of them). That shows the processes are running, not that the models loaded; the log lines `[whisper_engine] Model loaded` and `[llm_engine] Model loaded` show that.
 
+**An app that is ended by a fault in a library leaves in the log what every thread was doing**, since 14 December (`faulthandler.enable()` at the top of `aura/aura.py`, before anything but Python's own is imported; `tests/aura/test_a_fall_is_in_the_log.py`). That evening the app on the Orin NX ended with a segmentation fault and its log had not a word of it ("The panel's touch may leave the USB" under "The screen"). Now Python writes, as the process ends, the thread that fell and then the others, each with the lines of Python it was in; the process still ends by the signal, so the unit starts it again and systemd's own line is as it was. **It says where in Python, not where in the library**: "the main thread, in `app.exec()`" is Qt's event loop, and which function of Qt it was takes a core, which the board does not keep (that would be the install's to set up). **Not seen on a board.**
+
+```bash
+ops/logs.sh unit aura4.service 400 | grep -A 25 'Fatal Python error'
+# Fatal Python error: Segmentation fault                    (the form of it; not from a board)
+# Thread 0x0000ffff7a5ff120 (most recent call first):
+#   File ".../aura/speech/listener.py", line ... in _loop
+# Current thread 0x0000ffff9c2e7010 (most recent call first):
+#   File ".../aura/aura.py", line ... in main
+```
+
 The board runs the code that `ops/deploy.sh` last copied to it, and that is whatever is in the folder the script is run from, finished or not. **While more than one person or agent works in the checkout, deploy a commit from a worktree of it**: on 11 December a deploy from the checkout put a boot script on the Orin NX that ran a script somebody else had not written yet, and the app could not start until the committed one was put back.
 
 ```bash
