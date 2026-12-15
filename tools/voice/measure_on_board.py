@@ -57,6 +57,7 @@ PERIOD = 512                        # samples a read, as the listener reads: 32 
 BEGINS_AT, BEGINS_FRAMES = 0.45, 3  # the listener's: three frames the speech detector calls speech begin a recording
 SILENT_UNDER, ENDS_AFTER_S = 0.10, 1.0      # and a second under this ends it
 KEPT_BEFORE_S = 1.5                 # of sound before a try's first speech: the wake phrase's own length
+THE_LISTENERS_BEFORE_S = 0.48       # of which the listener's recording has this much (its PRE_ROLL_FRAMES, 15)
 LONGEST_S = 15.0
 FIRSTS_S = (0.5, 0.75, 1.0, 1.5, 2.0, 3.0)
 AROUND_THE_PHRASE_S = (1.3, 0.2)    # before and after the step at which the wake word's score is highest
@@ -95,16 +96,18 @@ def like(embedding, profile) -> float:
     return float(np.dot(embedding, profile) / (np.linalg.norm(embedding) * np.linalg.norm(profile) + 1e-8))
 
 
-def scored(voice: np.ndarray, speech_of, embed, profile, wake_scores=()) -> tuple[dict, dict]:
+def scored(voice: np.ndarray, speech_of, embed, profile, wake_scores=(), begins: int = 0) -> tuple[dict, dict]:
     """What one try scores. `voice` is its sound as the lock is given it (mono float32 at 16 kHz, the app's
     gain on it); `speech_of(voice)` is the speech the lock's model finds in it and `embed(speech)` its
     embedding; `profile` is the voice she learned; `wake_scores` is the wake word's score at each of its
-    steps over the try. Returns the line for the file, and the embeddings the phrase is scored by later
-    (kept in memory only)."""
-    speech = speech_of(voice)
+    steps over the try; `begins` is the sample at which the listener's recording of it would begin (the
+    try has more of the room before it than that, for the wake phrase). Returns the line for the file,
+    and the embeddings the phrase is scored by later (kept in memory only)."""
+    recording = voice[begins:]
+    speech = speech_of(recording)
     row = {
-        "sound_s": round(len(voice) / RATE, 2),
-        "level": round(float(np.abs(voice).max()), 2) if len(voice) else 0.0,
+        "sound_s": round(len(recording) / RATE, 2),
+        "level": round(float(np.abs(recording).max()), 2) if len(recording) else 0.0,
         "speech_s": round(len(speech) / RATE, 2),
         "score": None,
     }
@@ -211,7 +214,8 @@ def _microphone():
 
 
 def _a_try(stream, detector, torch, gain: float):
-    """Wait for somebody to speak and record until a second of silence: the sound as the lock is given it."""
+    """Wait for somebody to speak and record until a second of silence: the sound as the lock is given it,
+    and the sample at which the listener's recording of it would begin."""
     before = collections.deque(maxlen=int(KEPT_BEFORE_S * RATE / PERIOD))
     in_a_row, recording, silent = 0, None, 0
     while True:
@@ -223,13 +227,14 @@ def _a_try(stream, detector, torch, gain: float):
             in_a_row = in_a_row + 1 if speech >= BEGINS_AT else 0
             if in_a_row >= BEGINS_FRAMES:
                 recording, silent = list(before), 0
+                begins = max(0, len(recording) * PERIOD - int(THE_LISTENERS_BEFORE_S * RATE))
                 print("  ...", end="", flush=True)
         else:
             recording.append(voice)
             silent = 0 if speech >= SILENT_UNDER else silent + 1
             if silent * PERIOD / RATE >= ENDS_AFTER_S or len(recording) * PERIOD / RATE >= LONGEST_S:
                 detector.reset_states()
-                return np.concatenate(recording)
+                return np.concatenate(recording), begins
 
 
 def _wake_scores(wake, voice: np.ndarray) -> list:
@@ -283,10 +288,10 @@ def main() -> int:
     try:
         while True:
             print("Listening.", end="", flush=True)
-            voice = _a_try(stream, detector, torch, MIC_GAIN)
+            voice, begins = _a_try(stream, detector, torch, MIC_GAIN)
             began = time.monotonic()
             row, embeddings = scored(voice, lambda sound: enrollment._speech(sound, RATE), enrollment._embed, profile,
-                                     _wake_scores(wake, voice))
+                                     _wake_scores(wake, voice), begins)
             row["n"], row["t"] = len(rows) + 1, datetime.now().strftime("%H:%M:%S")
             firsts = "  ".join(f"{seconds:g}s {row[f'first_{seconds:g}s']:.2f}" for seconds in FIRSTS_S
                                if row[f"first_{seconds:g}s"] is not None)

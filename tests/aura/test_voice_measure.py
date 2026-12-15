@@ -55,6 +55,15 @@ def test_a_try_is_scored_whole_and_by_its_first_seconds_of_speech(tool):
     assert kept["whole"] is not None
 
 
+def test_a_try_is_scored_from_where_the_listeners_recording_would_begin(tool):
+    """The tool keeps a second and a half of the room before a try, for the wake phrase; the listener's
+    recording has half a second, and that is what the lock is given."""
+    before = np.full(RATE, 0.2, np.float32)                 # another sound, a second before the try
+    row, _ = tool.scored(np.concatenate([before, said(2.2)]), speech_of, embed, PROFILE, begins=RATE)
+    alone, _ = tool.scored(said(2.2), speech_of, embed, PROFILE)
+    assert row == alone
+
+
 def test_next_to_nothing_has_no_score(tool):
     row, kept = tool.scored(said(0.1), speech_of, embed, PROFILE)
     assert row["score"] is None and kept["whole"] is None and row["speech_s"] == 0.1
