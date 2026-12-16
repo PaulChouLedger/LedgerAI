@@ -41,11 +41,11 @@ three times, the rest of the phrases are also scored against those three (in mem
 voice is told better by the phrase when the phrase is what was learned.
 
 The wake word is given a try's own last second, twice, before the try: that is the room, which a
-listener that has been listening has heard. Until 16 December it was given the try from silence, with
+listener that has been listening has heard. Until 15 December, 23:52, it was given the try from silence, with
 what the try had of the room before its first word: a second and a half when he had waited, next to
 nothing when he said the phrase again at once (the tool does not read the microphone while it works a
-try out), and from silence the model scores a phrase it has heard next to nothing before far lower. On
-15 December his phrase, said four times two seconds apart, scored 0.95, 0.69, 0.51 and 0.47 so, and
+try out), and from silence the model scores a phrase it has heard next to nothing before far lower. At
+23:01 that night his phrase, said four times two seconds apart, scored 0.95, 0.69, 0.51 and 0.47 so, and
 0.73 said once after a pause; the Mac's six voices score the same saying 0.94 in the middle with a second and
 a half of the room before it and 0.73 with a tenth of a second, and with the try's own room given first
 0.93 and 0.95.
