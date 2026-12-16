@@ -402,7 +402,9 @@ def main() -> int:
 
     enrollment = VoiceEnrollment()
     if enrollment.is_first_boot() or not enrollment._embeddings:
-        print("This board has learned no voice: there is nothing to compare with.", file=sys.stderr)
+        print("This board has learned no voice, or learned it with another model than the lock has now and the app "
+              "has not been started since (it makes the new numbers; this tool writes nothing of a voice): "
+              "there is nothing to compare with.", file=sys.stderr)
         return 1
     profile = next(iter(enrollment._embeddings.values()))
     enrollment.warm_up()

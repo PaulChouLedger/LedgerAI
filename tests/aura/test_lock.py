@@ -4,11 +4,12 @@
 The lock, the passcode and her lines are run for real, on the real bus. Stood in for: the
 speaker (a line is noted, not made into sound), the listener (a test says what it recorded,
 "lock.heard"), the screen (a test says what was tapped and typed, "security...") and the model
-that tells voices apart: resemblyzer is not on a development machine, so a recording here is
-one number, which says whose voice it is. The clock goes on when a test says so.
+that tells voices apart: neither it nor what takes the speech out of a recording is on a
+development machine, so a recording here is one number, which says whose voice it is. The clock
+goes on when a test says so.
 
-Limit: no voice was told from another here. Whether resemblyzer can, with this microphone and
-at which score, is not known: EMBEDDING_MATCH_THRESHOLD is the user's 0.75, and is still to be measured.
+Limit: no voice was told from another here. That was done with the sound kept at the Orin NX
+(tools/voice/score_kept.py), which is where EMBEDDING_MATCH_THRESHOLD is from.
 """
 
 import ast
@@ -330,7 +331,7 @@ def test_her_owners_voice_opens_her(device, capsys):
     assert a.last("lock.opened") == {"by": "voice", "first": True, "score": 0.91, "greeting": ""}, \
         "the start's lock: the boot's welcome follows, and the lock gives no greeting"
     assert a.kinds() == ["unlock_ask"], "what she says next is the welcome, which is not the lock's"
-    assert "[lock] Opened by her voice (score 0.91, 0.75 needed)" in capsys.readouterr().out
+    assert "[lock] Opened by her voice (score 0.91, 0.50 needed)" in capsys.readouterr().out
 
 
 def test_another_voice_does_not_open_her_and_is_not_learned(device, capsys):
@@ -338,7 +339,7 @@ def test_another_voice_does_not_open_her_and_is_not_learned(device, capsys):
     assert a.lock.locked and a.listens() and a.voices.enrolled == []
     assert a.page() == (True, True, "voice", "Voice not recognized") and a.last("lock.state")["refused"] is True
     assert a.kinds() == ["unlock_ask", "not_known"]
-    assert "[lock] Not the voice she learned (score 0.31, 0.75 needed): she stays locked" in capsys.readouterr().out
+    assert "[lock] Not the voice she learned (score 0.31, 0.50 needed): she stays locked" in capsys.readouterr().out
     a.hears()
     assert not a.lock.locked, "the user after it does"
 
@@ -1670,6 +1671,7 @@ def voices(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "VOICE_PROFILES_DIR", tmp_path / "voice_profiles")
     monkeypatch.setattr(module.VoiceEnrollment, "_speech", lambda self, audio, rate: audio)
     monkeypatch.setattr(module.VoiceEnrollment, "_embed", lambda self, speech: speech[:2] / np.linalg.norm(speech[:2]))
+    monkeypatch.setattr(module.VoiceEnrollment, "_get_model", lambda self: None)       # onnxruntime is the board's
     return module
 
 
@@ -1684,7 +1686,8 @@ def test_she_learns_one_voice_and_no_second(voices, tmp_path, capsys):
     assert not again.is_first_boot() and again.get_name(user) == "Elena Marsh"
     with pytest.raises(voices.OneUserOnly):
         again.enroll("Jonah Marsh", voice(90))
-    assert len(list((tmp_path / "voice_profiles").glob("*_embedding.npy"))) == 1
+    assert len(list((tmp_path / "voice_profiles").glob("*_voice.npy"))) == 1
+    assert not list((tmp_path / "voice_profiles").glob("*_embedding.npy")), "that was the model before's"
     said = capsys.readouterr().out
     assert "[enrollment] Learned a voice from 1 recordings" in said and "Elena" not in said and "Jonah" not in said
 
@@ -1694,7 +1697,7 @@ def test_a_voice_learned_anew_takes_the_place_of_the_one_before(voices, tmp_path
     old = kept.enroll("Elena Marsh", voice(0), more=[voice(10)])
     new = kept.enroll("Elena Marsh", voice(90), more=[voice(80), voice(100)], anew=True)
     folder = tmp_path / "voice_profiles"
-    assert [file.name for file in folder.glob("*_embedding.npy")] == [f"{new}_embedding.npy"]
+    assert [file.name for file in folder.glob("*_voice.npy")] == [f"{new}_voice.npy"]
     assert [file.name for file in folder.glob("*_samples")] == [f"{new}_samples"], "the old recordings are gone too"
     assert kept.compare(voice(0)).user_id is None and kept.compare(voice(90)).user_id == new
     again = voices.VoiceEnrollment()
@@ -1725,13 +1728,15 @@ def test_a_voice_is_hers_at_the_score_the_config_says_and_over(voices, monkeypat
     assert kept.identify(voice(60)) == (None, pytest.approx(0.5, abs=0.001))
 
 
-def test_the_score_a_voice_must_reach_is_the_users_and_is_still_to_be_measured():
-    """0.75, his word of 14 December, 08:27, where it was 0.45. His own voice scored 0.80 on the board
-    that morning, once; whether voices can be told apart there, and at which score, a script on the
-    Mac is to say."""
+def test_the_score_a_voice_must_reach_is_cam_plus_pluss_and_waits_for_a_second_live_voice():
+    """0.50, from the sound kept at the Orin NX on 15 December: his whole sentences 0.51 and over, the
+    highest of the Mac's voices 0.45. Until 16 December it was 0.75, his word, for resemblyzer's numbers,
+    which are another scale. No second person's voice, live, has been held against his."""
     config = (REPO / "aura" / "core" / "config.py").read_text()
     line = next(line for line in config.splitlines() if line.startswith("EMBEDDING_MATCH_THRESHOLD"))
-    assert re.match(r"EMBEDDING_MATCH_THRESHOLD = 0\.75\b", line) and "PENDING" in line
+    assert re.match(r"EMBEDDING_MATCH_THRESHOLD = 0\.50\b", line) and "PENDING" in line
+    about = config[:config.index(line)].rsplit("\n\n", 1)[-1]
+    assert "CAM++" in about and "0.45" in about and "0.51" in about
 
 
 def test_less_than_a_second_of_speech_is_not_compared(voices):
@@ -1757,15 +1762,145 @@ def test_the_voice_is_the_middle_of_the_recordings_it_was_learned_from(voices, t
 
 def test_torch_is_loaded_before_resemblyzer():
     """On the Orin NX `import resemblyzer` alone ends with "libtorch_cpu.so: undefined symbol: sbgemm_": it
-    imports scipy first, whose BLAS library torch cannot use. With torch imported first both load."""
+    imports scipy first, whose BLAS library torch cannot use. With torch imported first both load.
+    resemblyzer is what takes the speech out of a recording; its model is not loaded any more."""
     source = (REPO / "aura" / "boot" / "enrollment.py").read_text()
     tree = ast.parse(source)
     imports = [(node.lineno, ast.unparse(node)) for node in ast.walk(tree)
                if isinstance(node, (ast.Import, ast.ImportFrom)) and ("torch" in ast.unparse(node) or "resemblyzer" in ast.unparse(node))]
-    assert [text for _, text in sorted(imports)] == [
-        "import torch", "from resemblyzer import VoiceEncoder", "from resemblyzer import preprocess_wav"]
+    assert [text for _, text in sorted(imports)] == ["import torch", "from resemblyzer import preprocess_wav"]
     speech = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "_speech")
-    assert ast.unparse(speech.body[1]) == "self._get_encoder()", "which is where torch is imported"
+    assert [ast.unparse(line) for line in speech.body[1:3]] == ["import torch", "from resemblyzer import preprocess_wav"]
+    assert "VoiceEncoder" not in source
+
+
+# --- The model that tells voices apart is CAM++, and a voice learned before it is made anew ---
+
+def learned_with_the_model_before(folder, user="a1b2c3d4e5f6", recordings=(0, 40, 80), rate=None):
+    """data/voice_profiles/ as a board has it that learned its voice before 16 December."""
+    folder.mkdir(parents=True, exist_ok=True)
+    np.save(str(folder / f"{user}_embedding.npy"), np.full(256, 1 / 16, np.float32))
+    (folder / f"{user}_samples").mkdir()
+    for number, degrees in enumerate(recordings):
+        np.save(str(folder / f"{user}_samples" / f"enroll_1765800000_{number}.npy"), voice(degrees))
+    about = {"name": "Elena Marsh", "created": "2026-12-15T22:20:00", "embedding_file": f"{user}_embedding.npy"}
+    (folder / "profiles.json").write_text(json.dumps({user: {**about, **({"rate": rate} if rate else {})}}))
+    return user
+
+
+def test_a_voice_learned_with_the_model_before_is_made_anew_from_its_recordings(voices, tmp_path, capsys):
+    """Her owner does not say his three things again: the board kept them."""
+    folder = tmp_path / "voice_profiles"
+    user = learned_with_the_model_before(folder)
+    before = (folder / f"{user}_embedding.npy").read_bytes()
+    kept = voices.VoiceEnrollment()
+    assert not kept.is_first_boot() and not list(folder.glob("*_voice.npy")), "nothing is made until it is wanted"
+    heard = kept.compare(voice(40))
+    assert heard.user_id == user and heard.score == pytest.approx(1.0, abs=0.001), "the middle of the three"
+    assert kept.compare(voice(130)).user_id is None
+    index = json.loads((folder / "profiles.json").read_text())[user]
+    assert index["voice"] == {"model": "cam++", "file": f"{user}_voice.npy"} and index["name"] == "Elena Marsh"
+    assert index["embedding_file"] == f"{user}_embedding.npy" and (folder / f"{user}_embedding.npy").read_bytes() == before, \
+        "the model before's numbers are as they were: a pack that is put back still has its voice"
+    assert len(list((folder / f"{user}_samples").glob("*.npy"))) == 3
+    said = capsys.readouterr().out
+    assert said.count("[enrollment] The voice was learned with another model: its numbers were made anew from 3 of the 3 "
+                      "recordings it was learned from") == 1
+    assert user not in said and "Elena" not in said
+
+    again = voices.VoiceEnrollment()                # the next start: they are there, and nothing is made
+    assert again.compare(voice(40)).user_id == user and "made anew" not in capsys.readouterr().out
+
+
+def test_the_voice_is_made_anew_when_the_model_is_loaded_before_anything_is_said(voices, tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "voice_profiles"
+    user = learned_with_the_model_before(folder)
+
+    class AModel:
+        def numbers(self, speech):
+            return np.ones(4)
+    kept = voices.VoiceEnrollment()
+    monkeypatch.setattr(kept, "_get_model", lambda: AModel())
+    assert kept.warm_up() >= 0
+    assert (folder / f"{user}_voice.npy").exists() and "made anew from 3 of the 3" in capsys.readouterr().out
+
+
+def test_a_voice_whose_recordings_are_gone_is_not_compared_and_can_be_learned_anew(voices, tmp_path, capsys):
+    folder = tmp_path / "voice_profiles"
+    user = learned_with_the_model_before(folder, recordings=())
+    kept = voices.VoiceEnrollment()
+    with pytest.raises(voices.NothingToCompareWith):
+        kept.compare(voice(0))
+    assert kept.compare(voice(0, seconds=0.5)) == voices.Heard(None, None, 0.5), "too little to tell is still that"
+    said = capsys.readouterr().out
+    assert said.count("[enrollment] The voice was learned with another model, and the recordings it was learned from are "
+                      "not there: no voice opens her until it is learned anew") == 1, "said once, not at every voice"
+    assert not kept.is_first_boot(), "she has an owner, whose passcode opens her"
+    with pytest.raises(voices.NothingToCompareWith):
+        voices.VoiceEnrollment().compare(voice(0))
+    new = kept.enroll("", voice(0), anew=True)
+    assert kept.compare(voice(0)).user_id == new and not list(folder.glob(f"{user}*"))
+
+
+def test_recordings_that_give_no_numbers_leave_her_without_a_voice_to_compare(voices, tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "voice_profiles"
+    learned_with_the_model_before(folder)
+    monkeypatch.setattr(voices.VoiceEnrollment, "_embed", lambda self, speech: (_ for _ in ()).throw(ValueError("too little")))
+    with pytest.raises(voices.NothingToCompareWith):
+        voices.VoiceEnrollment().compare(voice(0))
+    assert "none of the 3 recordings it was learned from gave numbers" in capsys.readouterr().out
+    assert not list(folder.glob("*_voice.npy"))
+
+
+def test_a_model_that_does_not_load_is_asked_for_again_and_makes_nothing(voices, tmp_path, monkeypatch, capsys):
+    """The model's file is not on the board: whoever asked says so, each time, and the recordings wait."""
+    folder = tmp_path / "voice_profiles"
+    user = learned_with_the_model_before(folder)
+    kept = voices.VoiceEnrollment()
+    with monkeypatch.context() as missing:
+        missing.setattr(kept, "_get_model", lambda: (_ for _ in ()).throw(FileNotFoundError("no model file")))
+        for _ in range(2):
+            with pytest.raises(FileNotFoundError):
+                kept.compare(voice(40))
+        with pytest.raises(FileNotFoundError):
+            kept.warm_up()
+    assert capsys.readouterr().out == "" and not list(folder.glob("*_voice.npy"))
+    monkeypatch.setattr(kept, "_get_model", lambda: None)
+    assert kept.compare(voice(40)).user_id == user, "with the file there, at the next voice"
+
+
+def test_the_recordings_are_read_at_the_rate_they_were_learned_at(voices, tmp_path, monkeypatch):
+    folder = tmp_path / "voice_profiles"
+    learned_with_the_model_before(folder, rate=48000)
+    rates = []
+    monkeypatch.setattr(voices.VoiceEnrollment, "_speech", lambda self, audio, rate: (rates.append(rate), audio)[1])
+    voices.VoiceEnrollment().compare(voice(0), 16000)
+    assert rates == [16000, 48000, 48000, 48000]
+    kept = voices.VoiceEnrollment()
+    user = kept.enroll("", voice(0), 16000, anew=True)
+    assert json.loads((folder / "profiles.json").read_text())[user]["rate"] == 16000
+
+
+def test_a_voice_learned_now_says_which_models_numbers_it_has(voices, tmp_path):
+    kept = voices.VoiceEnrollment()
+    user = kept.enroll("", voice(0), more=[voice(10)])
+    index = json.loads((tmp_path / "voice_profiles" / "profiles.json").read_text())[user]
+    assert index["voice"] == {"model": voices.MODEL_NAME, "file": f"{user}_voice.npy"} and "embedding_file" not in index
+    other = dict(index, voice={"model": "another", "file": f"{user}_voice.npy"})
+    (tmp_path / "voice_profiles" / "profiles.json").write_text(json.dumps({user: other}))
+    again = voices.VoiceEnrollment()
+    assert again._embeddings == {} and again._to_make == {user}, "numbers of another model's are not compared with this one's"
+    assert again.compare(voice(5)).user_id == user, "they are made anew from the recordings"
+
+
+def test_the_numbers_are_the_models_and_too_little_speech_gives_none():
+    """`_embed` is the one place the model is asked, and the tests here stand in for it: read."""
+    source = (REPO / "aura" / "boot" / "enrollment.py").read_text()
+    embed = source[source.index("    def _embed("):source.index("    def warm_up(")]
+    assert "self._get_model().numbers(speech)" in embed and "raise ValueError" in embed
+    get = source[source.index("    def _get_model("):source.index("    def _speech(")]
+    assert "from boot.voice_model import MODEL_PATH, Model" in get and "Model(MODEL_PATH)" in get
+    assert "embed_utterance" not in source
 
 
 def test_a_voice_that_opens_her_does_not_move_what_the_next_is_compared_with():
@@ -1829,9 +1964,9 @@ def test_a_reply_with_no_wake_phrase_is_hers_only_in_the_voice_she_learned(devic
 
     assert a.lock.a_reply_is_hers(recording(3.0), RATE) is True
     assert re.search(r"\[lock\] A reply with no wake phrase: the voice she learned "
-                     r"\(score 0\.91, 0\.75 needed; 3\.0 s of speech, compared in \d+\.\d\d s\)", capsys.readouterr().out)
+                     r"\(score 0\.91, 0\.50 needed; 3\.0 s of speech, compared in \d+\.\d\d s\)", capsys.readouterr().out)
     assert a.lock.a_reply_is_hers(recording(3.0, hers=False), RATE) is False
-    assert "[lock] A reply with no wake phrase: not the voice she learned (score 0.31, 0.75 needed; " in capsys.readouterr().out
+    assert "[lock] A reply with no wake phrase: not the voice she learned (score 0.31, 0.50 needed; " in capsys.readouterr().out
     assert a.lock.a_reply_is_hers(recording(0.6), RATE) is None
     assert "[lock] A reply with no wake phrase: 0.6 s of speech, too little to tell whose voice it is" in capsys.readouterr().out
     assert a.voices.compared == compared + 3

@@ -38,6 +38,7 @@ JETSON_INDEX_HOST = "https://pypi.jetson-ai-lab.io/"
 TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 MODEL_BYTES = b"stand-in for the LLM model file\n"
 FILLER_BYTES = b"stand-in for the small model that writes the phrase\n"
+LOCK_VOICE_BYTES = b"stand-in for the model that tells one voice from another\n"
 WAKE_WORD_BYTES = b"stand-in for the wake word model file\n"
 OCR_DATA_BYTES = b"stand-in for Tesseract's data file\n"
 LIBRARY_BYTES = b"stand-in for libctranslate2.so\n"
@@ -242,6 +243,7 @@ case "$url" in
   */host_control/jetson/*) cat "$FAKE_STATE/mic_tool/$(basename "$url")" > "$out" ;;
   *.traineddata) cat "$FAKE_STATE/ocr_data" > "$out" ;;
   */Qwen2.5-0.5B-*) cat "$FAKE_STATE/filler_model" > "$out" ;;
+  */wespeaker_*.onnx) cat "$FAKE_STATE/lock_voice_model" > "$out" ;;
   *) cat "$FAKE_STATE/download_content" > "$out" ;;
 esac
 """,
@@ -299,6 +301,7 @@ class Board:
         (self.state / "download_content").write_bytes(MODEL_BYTES)
         (self.state / "ocr_data").write_bytes(OCR_DATA_BYTES)
         (self.state / "filler_model").write_bytes(FILLER_BYTES)
+        (self.state / "lock_voice_model").write_bytes(LOCK_VOICE_BYTES)
         self.voice_archive = voice_archive()
         (self.state / "voice_archive").write_bytes(self.voice_archive)
         (self.state / "voice_model").write_bytes(VOICE_MODEL_BYTES)
@@ -355,6 +358,7 @@ class Board:
         self.wake_word_model.write_bytes(WAKE_WORD_BYTES)
         self.ocr_data = self.repo / "models" / setting("OCR_DATA_FILE")
         self.filler_model = self.repo / "models" / setting("FILLER_MODEL_FILE")
+        self.lock_voice_model = self.repo / "models" / setting("LOCK_VOICE_MODEL_FILE")
         self.voice_dir = self.repo / "models" / setting("VOICE_DIR_NAME")
         self.voice_program = self.voice_dir / setting("VOICE_PROGRAM_FILE")
         self.voice_model = self.voice_dir / setting("VOICE_MODEL_FILE")
@@ -404,6 +408,7 @@ class Board:
             LLM_MODEL_7B_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
             LLM_MODEL_1_5B_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
             FILLER_MODEL_SHA256="{hashlib.sha256(FILLER_BYTES).hexdigest()}"
+            LOCK_VOICE_MODEL_SHA256="{hashlib.sha256(LOCK_VOICE_BYTES).hexdigest()}"
             WAKE_WORD_MODEL_SHA256="{hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}"
             OCR_DATA_SHA256="{hashlib.sha256(OCR_DATA_BYTES).hexdigest()}"
             VOICE_PROGRAM_BUILD="{self.voice_build()}"
@@ -504,10 +509,12 @@ def test_full_install_on_a_new_board(board):
     assert board.wake_word_model.read_bytes() == WAKE_WORD_BYTES
     assert board.ocr_data.read_bytes() == OCR_DATA_BYTES
     assert board.filler_model.read_bytes() == FILLER_BYTES
+    assert board.lock_voice_model.read_bytes() == LOCK_VOICE_BYTES
     assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == setting("LLM_MODEL_FILE")
     voice = setting("VOICE_DIR_NAME")
     assert sorted(str(path.relative_to(board.model.parent)) for path in board.model.parent.rglob("*") if path.is_file()) == \
-        sorted([board.model.name, board.filler_model.name, setting("OCR_DATA_FILE"), setting("LLM_CHOICE_NAME"),
+        sorted([board.model.name, board.filler_model.name, board.lock_voice_model.name, setting("OCR_DATA_FILE"),
+                setting("LLM_CHOICE_NAME"),
                 f"{voice}/{setting('VOICE_PROGRAM_FILE')}", f"{voice}/LICENSE", f"{voice}/{setting('VOICE_MODEL_FILE')}",
                 f"{voice}/{setting('VOICE_TOKENIZER_FILE')}"])
 
@@ -557,9 +564,11 @@ def test_each_model_the_app_loads_by_name_is_downloaded_under_that_name(board):
         assert module in downloads
     assert setting("LLM_MODEL_URL") in downloads
     assert setting("FILLER_MODEL_URL") in downloads
-    assert not [call for call in board.calls() if call.startswith("curl ") and ".onnx" in call], \
-        "the wake word's model is in git: nothing is downloaded for it"
-    assert not list((board.repo / "models").glob("*.onnx")), "and nothing of it is put in models/"
+    assert setting("LOCK_VOICE_MODEL_URL") in downloads
+    assert [call.split()[-1] for call in board.calls() if call.startswith("curl ") and ".onnx" in call] == \
+        [setting("LOCK_VOICE_MODEL_URL")], "the wake word's model is in git: nothing is downloaded for it"
+    assert [path.name for path in (board.repo / "models").glob("*.onnx")] == [setting("LOCK_VOICE_MODEL_FILE")], \
+        "and nothing of it is put in models/"
     assert setting("VOICE_MODEL_URL") in downloads and setting("VOICE_TOKENIZER_URL") in downloads
     platform = setting("VOICE_PROGRAM_BUILD").split(":")[0]
     assert f"{setting('VOICE_PROGRAM_RELEASE')}/{setting('VOICE_PROGRAM_ARCHIVE')}-{platform}.tar.gz" in downloads
@@ -574,6 +583,7 @@ def test_the_model_can_be_chosen_for_the_board(board):
     assert not board.model.exists()
     assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == small.name
     assert board.filler_model.read_bytes() == FILLER_BYTES, "the small model that writes the phrases, whichever LLM"
+    assert board.lock_voice_model.read_bytes() == LOCK_VOICE_BYTES, "and the lock's"
     calls = "\n".join(board.calls())
     assert setting("LLM_MODEL_1_5B_URL") in calls
     assert setting("LLM_MODEL_URL") not in calls
@@ -1288,6 +1298,8 @@ def test_check_is_told_which_model_files_to_verify(board):
     for call in checks:
         assert f"--llm-file {board.model} --llm-sha256 {hashlib.sha256(MODEL_BYTES).hexdigest()}" in call
         assert f"--filler-file {board.filler_model} --filler-sha256 {hashlib.sha256(FILLER_BYTES).hexdigest()}" in call
+        assert (f"--lock-voice-file {board.lock_voice_model} "
+                f"--lock-voice-sha256 {hashlib.sha256(LOCK_VOICE_BYTES).hexdigest()}") in call
         assert (f"--wake-word-file {board.wake_word_model} "
                 f"--wake-word-sha256 {hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}") in call
         assert f"--ocr-data-file {board.ocr_data} --ocr-data-sha256 {hashlib.sha256(OCR_DATA_BYTES).hexdigest()}" in call
@@ -2272,10 +2284,12 @@ def test_every_module_checked_for_is_installed_by_the_script():
     assert "onnxruntime" not in requirements
 
 
-# --- The lock's voice: the package that tells voices apart ------------------------------------
+# --- The lock's voice: what tells voices apart ------------------------------------------------
 # The user, 14 December, 15:37: "voice recognition is no longer optional, it is a core feature". Until
 # then the install took resemblyzer "if possible": a board on which that one pip step failed was
 # installed whole by every line of --check, and its lock could neither learn a voice nor compare one.
+# Since 16 December the model is WeSpeaker's CAM++, one file in models/, run with onnxruntime;
+# resemblyzer is still what takes the speech out of a recording before the model is given it.
 
 def board_requirements() -> dict:
     """What setup/requirements-board.txt names, and the version it is held to ("" when left to pip)."""
@@ -2296,7 +2310,7 @@ def test_nothing_is_installed_if_possible():
     assert not [line for line in installs if "||" in line], "a pip step that fails, fails the stage"
 
 
-def test_the_package_that_tells_voices_apart_is_at_the_version_the_lock_was_tried_with():
+def test_the_package_that_finds_the_speech_is_at_the_version_the_lock_was_tried_with():
     """And so is what it brings that is compiled: numba and llvmlite are made for one NumPy and one Python,
     and a newer librosa is free to ask for another of each. The Orin NX has had these since 11 December."""
     named = board_requirements()
@@ -2327,9 +2341,11 @@ def test_torch_is_imported_before_the_package_that_tells_voices_apart():
     assert order.index("torch") < order.index("resemblyzer")
 
 
-def the_check(monkeypatch, tmp_path, encoder):
-    """setup/check_board_env.py with stand-ins for resemblyzer and torch, and the app's own enrollment
-    reading a folder of the test's. Returns what its check of the lock's model printed."""
+def the_check(monkeypatch, tmp_path, model=None, file="there", trims=None):
+    """setup/check_board_env.py with stand-ins for resemblyzer, torch and onnxruntime, and the app's own
+    enrollment, on a board that learned its voice with the model before. Returns how many items are
+    missing and what the two checks of the lock printed (the second is run when `model` is given: what
+    stands in for onnxruntime's session; `file` is "there", "not there" or "elsewhere")."""
     import contextlib
     import importlib
     import importlib.util
@@ -2338,50 +2354,153 @@ def the_check(monkeypatch, tmp_path, encoder):
     spec = importlib.util.spec_from_file_location("check_board_env_under_test", CHECK_ENV)
     check = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(check)
-    for name in ("boot", "boot.enrollment", "core", "core.config"):
+    names = ("boot", "boot.enrollment", "boot.voice_model", "core", "core.config")
+    for name in names:
         monkeypatch.delitem(sys.modules, name, raising=False)
     monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))
     package = types.ModuleType("resemblyzer")
-    package.VoiceEncoder = encoder
-    package.preprocess_wav = lambda audio, source_sr=None: numpy.asarray(audio)
+    package.preprocess_wav = trims or (lambda audio, source_sr=None: numpy.asarray(audio))
     monkeypatch.setitem(sys.modules, "resemblyzer", package)
+    runtime = types.ModuleType("onnxruntime")
+    runtime.SessionOptions = lambda: types.SimpleNamespace()
+    runtime.InferenceSession = model
+    monkeypatch.setitem(sys.modules, "onnxruntime", runtime)
     monkeypatch.syspath_prepend(str(REPO / "aura"))
     config = importlib.import_module("core.config")
-    monkeypatch.setattr(config, "VOICE_PROFILES_DIR", tmp_path / "voice_profiles")
+    profiles = tmp_path / "voice_profiles"
+    monkeypatch.setattr(config, "VOICE_PROFILES_DIR", profiles)
+    monkeypatch.setattr(config, "MODELS_DIR", tmp_path / "models")
+    # The board's own voice, learned with the model before: the check is not to touch it.
+    (profiles / "u1_samples").mkdir(parents=True)
+    numpy.save(str(profiles / "u1_samples" / "enroll_1_0.npy"), numpy.ones(32000, numpy.float32))
+    (profiles / "profiles.json").write_text('{"u1": {"name": "", "embedding_file": "u1_embedding.npy"}}')
+    before = sorted((str(path.relative_to(profiles)), path.stat().st_mtime_ns) for path in profiles.rglob("*"))
+    for folder in ("models", "elsewhere"):
+        (tmp_path / folder).mkdir()
+    name = setting("LOCK_VOICE_MODEL_FILE")
+    if file != "not there":
+        (tmp_path / ("models" if file == "there" else "elsewhere") / name).write_bytes(LOCK_VOICE_BYTES)
     out = io.StringIO()
     report = check.Report()
     with contextlib.redirect_stdout(out):
-        check.check_voices_are_told_apart(report, REPO)
-    for name in ("boot", "boot.enrollment", "core", "core.config"):
+        check.check_speech_is_found(report, REPO)
+        if model is not None:
+            check.check_voices_are_told_apart(report, str(tmp_path / ("elsewhere" if file == "elsewhere" else "models") / name), REPO)
+    for name in names:
         sys.modules.pop(name, None)
-    assert not (tmp_path / "voice_profiles").exists(), "the check writes nothing of a voice"
+    assert sorted((str(path.relative_to(profiles)), path.stat().st_mtime_ns) for path in profiles.rglob("*")) == before, \
+        "the check changes nothing: a voice learned with the model before is not made anew by it"
     return report.missing, out.getvalue()
 
 
-def test_the_check_has_the_locks_own_code_make_its_numbers_of_a_sound(monkeypatch, tmp_path):
+def a_model(given):
+    import types
     import numpy
+
+    class Session:
+        def __init__(self, path, sess_options=None, providers=None):
+            given.append((Path(path).name, sess_options.intra_op_num_threads, providers))
+
+        def get_modelmeta(self):
+            return types.SimpleNamespace(custom_metadata_map={"feature_normalize_type": "global-mean"})
+
+        def get_inputs(self):
+            return [types.SimpleNamespace(name="feats")]
+
+        def run(self, outputs, feeds):
+            given.append(feeds["feats"].shape)
+            return [numpy.ones((1, 512), numpy.float32)]
+    return Session
+
+
+def test_the_check_has_the_locks_own_code_find_the_speech_in_a_sound(monkeypatch, tmp_path):
+    """Without the models, as at the end of the stage `python`: the trimming, which is where numba compiles."""
     given = []
 
-    class Encoder:
-        def __init__(self, device, verbose=True):
-            given.append((device, verbose))
+    def trims(audio, source_sr=None):
+        given.append((len(audio), source_sr))
+        return audio
+    missing, out = the_check(monkeypatch, tmp_path, trims=trims)
+    assert missing == 0 and re.fullmatch(r"ok       the lock finds the speech in a sound  \(a second of sound in \d+\.\d s\)\n", out)
+    assert given == [(16000, 16000)]
 
-        def embed_utterance(self, speech):
-            given.append(len(speech))
-            return numpy.ones(256, numpy.float32)
 
-    missing, out = the_check(monkeypatch, tmp_path, Encoder)
-    assert missing == 0 and out.startswith("ok       the lock tells voices apart  (a second of sound in ")
-    assert given == [("cpu", False), 16000], "the model on the CPU, as the app loads it, and a second of sound"
+def test_a_package_that_does_not_find_the_speech_is_missing(monkeypatch, tmp_path):
+    def trims(audio, source_sr=None):
+        raise OSError("cannot load library 'libsndfile.so'")
+    missing, out = the_check(monkeypatch, tmp_path, trims=trims)
+    assert missing == 1
+    assert out == "MISSING  the lock finds the speech in a sound: OSError: cannot load library 'libsndfile.so'  [pip: resemblyzer]\n"
+
+
+def test_the_check_has_the_locks_own_code_make_its_numbers_of_a_sound(monkeypatch, tmp_path):
+    given = []
+    missing, out = the_check(monkeypatch, tmp_path, model=a_model(given))
+    assert missing == 0, out
+    assert out.splitlines()[1].startswith("ok       the lock tells voices apart  (a second of sound in ")
+    assert given == [(setting("LOCK_VOICE_MODEL_FILE"), 2, ["CPUExecutionProvider"]), (1, 100, 80)], \
+        "the model on the CPU with two threads, as the app loads it, and a second of sound as 100 frames of 80 bands"
 
 
 def test_a_model_that_does_not_load_is_missing(monkeypatch, tmp_path):
-    def encoder(device, verbose=True):
-        raise FileNotFoundError("pretrained.pt")
+    def model(path, sess_options=None, providers=None):
+        raise RuntimeError("Protobuf parsing failed")
 
-    missing, out = the_check(monkeypatch, tmp_path, encoder)
+    missing, out = the_check(monkeypatch, tmp_path, model=model)
     assert missing == 1
-    assert out == "MISSING  the lock tells voices apart: FileNotFoundError: pretrained.pt  [pip: resemblyzer]\n"
+    assert out.splitlines()[1] == "MISSING  the lock tells voices apart: RuntimeError: Protobuf parsing failed"
+
+
+def test_a_model_that_is_not_where_the_app_looks_is_missing(monkeypatch, tmp_path):
+    missing, out = the_check(monkeypatch, tmp_path, model=a_model([]), file="elsewhere")
+    assert missing == 1
+    assert out.splitlines()[1] == (f"MISSING  the lock tells voices apart: the app looks for the model at "
+                                   f"{tmp_path / 'models' / setting('LOCK_VOICE_MODEL_FILE')}, not at "
+                                   f"{tmp_path / 'elsewhere' / setting('LOCK_VOICE_MODEL_FILE')}")
+
+
+def test_a_model_whose_file_is_not_there_is_said_once(monkeypatch, tmp_path):
+    """The file's own line says it is missing; the run of it says nothing more."""
+    missing, out = the_check(monkeypatch, tmp_path, model=a_model([]), file="not there")
+    assert missing == 0 and "tells voices apart" not in out
+
+
+def test_the_locks_model_with_the_wrong_checksum_is_not_used(board):
+    board.flag("lock_voice_model", "an error page, not the model\n")
+    result = board.run()
+    assert result.returncode == 1
+    assert "does not have the expected checksum" in result.stdout and "Stage models FAILED" in result.stdout
+    assert not board.lock_voice_model.exists()
+
+
+def test_a_board_installed_before_the_locks_model_gets_it_when_the_stage_is_run_again(board):
+    """The Orin NX, before the pack that brings the lock's new model: --stage models, which asks for no
+    password, and nothing else is fetched again."""
+    assert board.run().returncode == 0
+    board.lock_voice_model.unlink()
+    (board.state / "calls.log").unlink()
+    result = board.run("--stage", "models")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert board.lock_voice_model.read_bytes() == LOCK_VOICE_BYTES
+    assert [call.split()[-1] for call in board.calls() if call.startswith("curl ")] == [setting("LOCK_VOICE_MODEL_URL")]
+    assert not [call for call in board.calls() if call.startswith("sudo ")]
+
+
+def test_the_locks_model_is_the_file_the_app_reads_and_is_held_to_one_checksum():
+    app = (REPO / "aura/boot/voice_model.py").read_text()
+    assert re.findall(r'^MODEL_FILE\s*=\s*"([^"]+)"', app, re.M) == [setting("LOCK_VOICE_MODEL_FILE")]
+    assert "MODEL_PATH = MODELS_DIR / MODEL_FILE" in app
+    assert setting("LOCK_VOICE_MODEL_URL").endswith("/" + setting("LOCK_VOICE_MODEL_FILE"))
+    assert setting("LOCK_VOICE_MODEL_URL").startswith("https://github.com/k2-fsa/sherpa-onnx/releases/download/")
+    assert re.fullmatch(r"[0-9a-f]{64}", setting("LOCK_VOICE_MODEL_SHA256"))
+    # The tool that went through the kept sound with it names the same file and the same checksum.
+    sys.path.insert(0, str(REPO / "tools" / "voice"))
+    try:
+        import models
+    finally:
+        sys.path.pop(0)
+    assert models.FILES["cam++"] == (setting("LOCK_VOICE_MODEL_FILE"), setting("LOCK_VOICE_MODEL_SHA256"))
+    assert models.RELEASE + models.FILES["cam++"][0] == setting("LOCK_VOICE_MODEL_URL")
 
 
 # --- The small model: the phrase said while an answer is worked out ----------------------------
@@ -2477,11 +2596,18 @@ def test_a_small_model_where_the_app_does_not_look_for_it_is_missing(monkeypatch
     assert missing == 1 and "the app looks for the small model at " in out
 
 
-def test_the_check_of_the_locks_model_is_made_without_asking_for_the_models():
-    """It is inside the package, so the stage that installs the package is the one that shows it runs."""
+def test_the_locks_trimming_is_checked_without_the_models_and_its_model_with_them():
+    """What finds the speech is inside its package, so the stage that installs the package is the one that
+    shows it runs (and has numba compile). The model is a file of the stage `models`, checked with them."""
     check = CHECK_ENV.read_text()
     main = check[check.index("def main("):]
-    assert main.index("check_voices_are_told_apart(report, repo_root)") < main.index("if args.models:")
+    with_models = main.index("if args.models:")
+    assert main.index("check_speech_is_found(report, repo_root)") < with_models
+    assert with_models < main.index('check_model_file(report, "lock\'s", args.lock_voice_file, args.lock_voice_sha256)') \
+        < main.index("check_voices_are_told_apart(report, args.lock_voice_file, repo_root)")
+    told_apart = check[check.index("def check_voices_are_told_apart("):check.index("def check_numpy_1(")]
+    assert "VoiceEnrollment(nobodys).warm_up()" in told_apart and "VoiceEnrollment()" not in check, \
+        "a folder of its own: the check reads and writes nothing of a voice the board has learned"
 
 
 def test_model_names_are_the_ones_the_app_loads():
@@ -2551,7 +2677,7 @@ def test_environment_check_names_what_is_missing_and_fails(tmp_path):
     # -S -I: no site-packages, so every third-party import is missing whatever this machine has installed.
     result = subprocess.run(
         [sys.executable, "-S", "-I", str(CHECK_ENV), "--models", "--llm-file", str(tmp_path / "none.gguf"),
-         "--filler-file", str(tmp_path / "none-small.gguf"),
+         "--filler-file", str(tmp_path / "none-small.gguf"), "--lock-voice-file", str(tmp_path / "none-voices.onnx"),
          "--wake-word-file", str(tmp_path / "none.onnx"), "--ocr-data-file", str(tmp_path / "none.traineddata"),
          "--voice-program", str(tmp_path / "pocket-tts"), "--voice-model", str(tmp_path / "model.safetensors"),
          "--voice-tokenizer", str(tmp_path / "tokenizer.json"),
@@ -2563,7 +2689,9 @@ def test_environment_check_names_what_is_missing_and_fails(tmp_path):
     assert "MISSING  import llama_cpp:" in out and "[jetson: llama-cpp-python]" in out
     assert "MISSING  import PySide6.QtQuick:" in out and "[pip: PySide6-Essentials]" in out
     assert "MISSING  import resemblyzer:" in out and "[pip: resemblyzer]" in out, "the lock's voice is not optional"
-    assert "warn " not in out and "the lock tells voices apart" not in out, "what is not there is said once"
+    assert "warn " not in out and "the lock tells voices apart" not in out and "the lock finds the speech" not in out, \
+        "what is not there is said once"
+    assert "MISSING  lock's model file none-voices.onnx: not found" in out
     assert "MISSING  LLM can use the GPU" in out
     assert "MISSING  Whisper can use the GPU" in out
     assert "MISSING  LLM model file none.gguf: not found" in out

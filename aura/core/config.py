@@ -268,14 +268,19 @@ BOOT_CAPTURE_SILENCE_S  = 1.5      # silence before ending capture
 BOOT_CAPTURE_TIMEOUT_S  = 8.0      # give up waiting for speech
 
 # How like the voice she learned a voice must be to open her
-# (boot/enrollment.py): the cosine between the two, as resemblyzer gives it.
-# 0.75 is the user's word of 14 December, 08:27; it was 0.45. PENDING: it is
-# not measured. His own voice scored 0.80 on the Orin NX that morning, once,
-# and other people's 0.58 to 0.77 against one person's profile on recordings
-# with no room in them, so at 0.75 somebody else may still open her and he
-# may be refused on another day. A script on the Mac is to say whether
-# voices can be told apart with this microphone, and at which score.
-EMBEDDING_MATCH_THRESHOLD = 0.75    # PENDING: not measured
+# (boot/enrollment.py): the cosine between the two, as CAM++ gives it
+# (boot/voice_model.py). Until 16 December it was resemblyzer's, at the
+# user's 0.75 of 14 December, and that model let a third of other voices'
+# sentences in at it.
+# 0.50 is from the sound kept at the Orin NX on 15 December (44 tries; the
+# voice learned from three of his long sentences near the puck, each three
+# there are; each try's middle score over them): his whole sentences 0.52 to
+# 0.85 near and 0.51 to 0.71 from across the room, and the highest of six
+# sentences in the Mac's voices, from a loudspeaker, 0.45. It sits in a
+# narrow place and on the passcode's side of it: a voice that is refused
+# costs him six digits, a voice let in is the fault. PENDING: no second
+# person's voice, live, has been held against his, and that is what sets it.
+EMBEDDING_MATCH_THRESHOLD = 0.50    # PENDING: a second live voice
 
 # ---------------------------------------------------------------------------
 # Switches

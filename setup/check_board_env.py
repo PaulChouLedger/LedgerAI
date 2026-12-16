@@ -6,7 +6,7 @@ this for you (`setup/install_board.sh --check`); by hand it is:
 
     ~/aura-env/bin/python setup/check_board_env.py
     ~/aura-env/bin/python setup/check_board_env.py --models \\
-        --llm-file <path> --filler-file <path> --wake-word-file <path> --ocr-data-file <path>
+        --llm-file <path> --filler-file <path> --lock-voice-file <path> --wake-word-file <path> --ocr-data-file <path>
         --voice-program <path> --voice-model <path> --voice-tokenizer <path>
         --whisper-model <name> --embedding-model <name>
 
@@ -49,8 +49,9 @@ REQUIRED_IMPORTS = {
     "pymupdf": "pip: PyMuPDF",
     "docx": "pip: python-docx",
     "openpyxl": "pip: openpyxl",
-    # The lock: whose voice it is. After torch, and it has to stay there: on the board resemblyzer
-    # imported first loads a BLAS library with scipy that torch cannot use, and torch then fails
+    # The lock: what takes the speech out of a recording before the model that tells voices apart is given
+    # it (that model runs on onnxruntime, above). After torch, and it has to stay there: on the board
+    # resemblyzer imported first loads a BLAS library with scipy that torch cannot use, and torch then fails
     # ("libtorch_cpu.so: undefined symbol: sbgemm_"). The app imports torch first too (boot/enrollment.py).
     "resemblyzer": "pip: resemblyzer",
 }
@@ -84,20 +85,52 @@ def check_imports(report):
             report.fail(f"import {name}", f"{short(error)}  [{source}]")
 
 
-def check_voices_are_told_apart(report, repo_root):
-    """Has the lock's own code make its numbers of a second of noise, as the app does before the first
-    voice: the package, the model inside it and torch, loaded in the app's order. On a new board this is
-    also where numba compiles what librosa needs (half a minute, once), so the lock does not wait for it."""
-    item = "the lock tells voices apart"
+def check_speech_is_found(report, repo_root):
+    """Has the lock's own code take the speech out of a second of noise, as it does with every recording
+    before the model is given it: resemblyzer's trimming and torch, loaded in the app's order. On a new
+    board this is also where numba compiles what librosa needs (half a minute, once), so the lock does
+    not wait for it. The lock's code is given a folder of its own: nothing of a voice she has learned is
+    read or written."""
+    item = "the lock finds the speech in a sound"
     if "resemblyzer" not in sys.modules:
         return  # already reported by check_imports
     sys.path.insert(0, str(repo_root / "aura"))
     try:
+        import numpy
         from boot.enrollment import VoiceEnrollment
-        with contextlib.redirect_stdout(io.StringIO()):     # nothing of a voice she has learned is printed here
-            seconds = VoiceEnrollment().warm_up()
+        noise = (0.05 * numpy.random.default_rng(0).standard_normal(16000)).astype(numpy.float32)
+        began = time.monotonic()
+        with tempfile.TemporaryDirectory() as nobodys, contextlib.redirect_stdout(io.StringIO()):
+            VoiceEnrollment(nobodys).speech_seconds(noise)
+        seconds = time.monotonic() - began
     except Exception as error:
         report.fail(item, f"{short(error)}  [pip: resemblyzer]")
+        return
+    finally:
+        sys.path.pop(0)
+    report.ok(item, f"a second of sound in {seconds:.1f} s")
+
+
+def check_voices_are_told_apart(report, path, repo_root):
+    """Has the lock's own code load the model that tells voices apart and make its numbers of a second of
+    noise, as the app does before the first voice. With a folder of its own, so a voice the board learned
+    with another model is not made anew here: the check changes nothing."""
+    item = "the lock tells voices apart"
+    if not os.path.isfile(path):
+        return  # already reported by check_model_file
+    if "resemblyzer" not in sys.modules or "onnxruntime" not in sys.modules:
+        return  # already reported by check_imports
+    sys.path.insert(0, str(repo_root / "aura"))
+    try:
+        from boot import voice_model
+        from boot.enrollment import VoiceEnrollment
+        if Path(path).resolve() != voice_model.MODEL_PATH.resolve():
+            report.fail(item, f"the app looks for the model at {voice_model.MODEL_PATH}, not at {path}")
+            return
+        with tempfile.TemporaryDirectory() as nobodys, contextlib.redirect_stdout(io.StringIO()):
+            seconds = VoiceEnrollment(nobodys).warm_up()
+    except Exception as error:
+        report.fail(item, short(error))
         return
     finally:
         sys.path.pop(0)
@@ -179,7 +212,7 @@ def sha256_of(path):
 
 
 def check_model_file(report, kind, path, expected_sha256):
-    """kind is "LLM", "small", "wake word", "text recognition" or "voice"."""
+    """kind is "LLM", "small", "lock's", "wake word", "text recognition" or "voice"."""
     check_file(report, f"{kind} model file {Path(path).name}", path, expected_sha256)
 
 
@@ -373,6 +406,8 @@ def main(argv=None):
     parser.add_argument("--llm-sha256", default="", help="expected SHA-256 of the LLM model file")
     parser.add_argument("--filler-file", help="path of the small model's file, which writes the phrase said while an answer is worked out")
     parser.add_argument("--filler-sha256", default="", help="expected SHA-256 of the small model's file")
+    parser.add_argument("--lock-voice-file", help="path of the file of the model that tells voices apart, for the lock")
+    parser.add_argument("--lock-voice-sha256", default="", help="expected SHA-256 of that file")
     parser.add_argument("--wake-word-file", help="path of the wake word model file")
     parser.add_argument("--wake-word-sha256", default="", help="expected SHA-256 of the wake word model file")
     parser.add_argument("--ocr-data-file", help="path of Tesseract's data file, which scanned PDFs are read with")
@@ -396,16 +431,19 @@ def main(argv=None):
     check_llm_gpu(report)
     check_whisper_gpu(report)
     repo_root = Path(__file__).resolve().parents[1]
-    check_voices_are_told_apart(report, repo_root)
+    check_speech_is_found(report, repo_root)
 
     if args.models:
-        if not (args.llm_file and args.filler_file and args.wake_word_file and args.ocr_data_file and args.whisper_model
-                and args.embedding_model and args.voice_program and args.voice_model and args.voice_tokenizer):
-            parser.error("--models needs --llm-file, --filler-file, --wake-word-file, --ocr-data-file, --voice-program, "
-                         "--voice-model, --voice-tokenizer, --whisper-model and --embedding-model")
+        if not (args.llm_file and args.filler_file and args.lock_voice_file and args.wake_word_file and args.ocr_data_file
+                and args.whisper_model and args.embedding_model and args.voice_program and args.voice_model
+                and args.voice_tokenizer):
+            parser.error("--models needs --llm-file, --filler-file, --lock-voice-file, --wake-word-file, --ocr-data-file, "
+                         "--voice-program, --voice-model, --voice-tokenizer, --whisper-model and --embedding-model")
         check_model_file(report, "LLM", args.llm_file, args.llm_sha256)
         check_model_file(report, "small", args.filler_file, args.filler_sha256)
         check_a_phrase_is_written(report, args.filler_file, repo_root)
+        check_model_file(report, "lock's", args.lock_voice_file, args.lock_voice_sha256)
+        check_voices_are_told_apart(report, args.lock_voice_file, repo_root)
         check_model_file(report, "wake word", args.wake_word_file, args.wake_word_sha256)
         check_wake_word_runs(report, args.wake_word_file, repo_root)
         check_model_file(report, "text recognition", args.ocr_data_file, args.ocr_data_sha256)

@@ -3,8 +3,9 @@
 
 tools/voice/measure_on_board.py --keep DIR keeps each try as the microphone gave it. This reads such a
 folder, with nobody at the puck and without the microphone, and says for each of the app's gains and each
-model how his voice stands against every other voice heard there: the lock's own model (resemblyzer, by
-the lock's own code) and, when their files are there, WeSpeaker's CAM++ and ResNet34 (tools/voice/models.py).
+model how his voice stands against every other voice heard there: the lock's own model (WeSpeaker's CAM++
+since 16 December, by the lock's own code), resemblyzer, which was the lock's until then, and, when its
+file is there, WeSpeaker's ResNet34 (tools/voice/models.py).
 
 A voice is learned here as the lock learns one, from three long sentences said near the puck, and every
 other try is held against it: his own, near and across the room, and everybody else's. It is learned
@@ -15,12 +16,16 @@ On the board, from the tree, while the app runs or not (it takes no microphone; 
 
   ~/aura-env/bin/python tools/voice/score_kept.py ~/voice_kept --models ~/voice_models
 
-The two models' files are fetched once, by hand, into the folder --models names (they are not in the
-install: neither is chosen yet); without them the lock's model alone is gone through:
+The lock's model is in models/, where the install puts it. Another model's file is fetched once, by
+hand, into the folder --models names:
 
   mkdir -p ~/voice_models && cd ~/voice_models
-  curl -LO https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_CAM++.onnx
   curl -LO https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx
+
+On a board that does not have the lock's in models/ yet (the install's stage `models` has not been run
+since 16 December), that one is taken from --models too:
+
+  curl -LO https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_CAM++.onnx
 
 Which try is whose it reads from the file's name: `..._07_hl1_mic2.wav` is try 7, her owner (h), a long
 sentence (l), near (1), the microphone's own gain at 2, as --keep names them. A folder that has tries
@@ -59,6 +64,7 @@ import csv
 import itertools
 import re
 import sys
+import tempfile
 import time
 import wave
 from pathlib import Path
@@ -74,6 +80,7 @@ RATE = 16000
 LEARNS_FROM = 3                 # recordings, as the lock learns a voice from three answers
 LEARNS_FROM_S = 2.0             # of speech in each, at the least
 PROFILES_AT_MOST = 20
+RESEMBLYZER_PASSED_AT = 0.75    # what the lock held resemblyzer's numbers to, until 16 December
 ENOUGH_S = 0.2
 WHO = {"h": "her owner", "o": "another person", "m": "a loudspeaker"}
 WHAT = {"w": "the wake phrase alone", "n": "a name or one word", "s": "a short sentence", "l": "a long sentence"}
@@ -408,27 +415,39 @@ def main() -> int:
 
     import torch  # noqa: F401  before resemblyzer: imported after it on the board, torch fails
     from boot.enrollment import VoiceEnrollment
+    from boot.voice_model import MODEL_NAME, MODEL_PATH
+    from core.config import EMBEDDING_MATCH_THRESHOLD
+    from resemblyzer import VoiceEncoder
     import models
 
-    lock = VoiceEnrollment()
-    lock.warm_up()
+    with tempfile.TemporaryDirectory() as nobodys:       # the lock's code, and nothing of the voice the board learned
+        lock = VoiceEnrollment(nobodys)
 
     def speech_of(voice):
         return lock._speech(voice, RATE)
 
-    embedders = {"resemblyzer (the lock's)": (speech_of, lambda speech: _of_length_one(lock._embed(speech)))}
+    embedders, passes_at = {}, {}
+    if MODEL_PATH.is_file():
+        the_locks = f"wespeaker {MODEL_NAME} (the lock's)"
+        embedders[the_locks] = (speech_of, lambda speech: _of_length_one(lock._embed(speech)))
+        passes_at[the_locks] = EMBEDDING_MATCH_THRESHOLD
+    before = VoiceEncoder("cpu", verbose=False)
+    embedders["resemblyzer (the lock's until 16 December)"] = (
+        speech_of, lambda speech: _of_length_one(before.embed_utterance(speech)))
+    passes_at["resemblyzer (the lock's until 16 December)"] = RESEMBLYZER_PASSED_AT
     there = models.found(options.models) if options.models else {}
     for name, path in there.items():
+        if name == MODEL_NAME and MODEL_PATH.is_file():
+            continue
         embedders[f"wespeaker {name}"] = (speech_of, models.Model(path).numbers)
-    missing = sorted(set(models.FILES) - set(there))
+    missing = sorted(set(models.FILES) - set(there) - ({MODEL_NAME} if MODEL_PATH.is_file() else set()))
     print(f"{len(tries)} tries: " + ", ".join(f"{sum(1 for a_try in tries if a_try['voice'] == voice)} of {voice}"
                                               for voice in sorted({a_try['voice'] for a_try in tries}))
-          + (f". Not gone through, their files not being in --models: {', '.join(missing)}." if missing else "."), flush=True)
+          + (f". Not gone through, their files not being in models/ or --models: {', '.join(missing)}." if missing else "."),
+          flush=True)
 
-    from core.config import EMBEDDING_MATCH_THRESHOLD
     rows = gone_through(tries, embedders, options.gains, options.learn_gain, learn_where, options.his,
-                        say=lambda line: print(line, flush=True),
-                        passes_at={"resemblyzer (the lock's)": EMBEDDING_MATCH_THRESHOLD}, firsts=options.firsts)
+                        say=lambda line: print(line, flush=True), passes_at=passes_at, firsts=options.firsts)
     if options.out:
         options.out.parent.mkdir(parents=True, exist_ok=True)
         with open(options.out, "w", newline="") as file:

@@ -107,6 +107,15 @@ LLM_CHOICE_NAME="llm_model"
 FILLER_MODEL_FILE="Qwen2.5-0.5B-Instruct-Q4_K_M.gguf"
 FILLER_MODEL_URL="https://huggingface.co/bartowski/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf"
 FILLER_MODEL_SHA256="6eb923e7d26e9cea28811e1a8e852009b21242fb157b26149d3b188f3a8c8653"
+# The model that tells one voice from another, for the lock (aura/boot/voice_model.py):
+# WeSpeaker's CAM++, trained on VoxCeleb, as one ONNX file of 29 MB, which the app
+# runs with onnxruntime on the CPU. Creative Commons Attribution 4.0 (WeSpeaker's
+# docs/pretrained.md). From sherpa-onnx's release of such models, whose name is
+# spelled so. The app reads it in models/ under this name; without it no voice
+# opens her and the passcode does.
+LOCK_VOICE_MODEL_FILE="wespeaker_en_voxceleb_CAM++.onnx"
+LOCK_VOICE_MODEL_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_CAM++.onnx"
+LOCK_VOICE_MODEL_SHA256="00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833"
 # Set by --model. Empty until the user chooses or a saved choice is read.
 LLM_MODEL_PICK=""
 WHISPER_MODEL="distil-whisper/distil-large-v3.5-ct2"
@@ -1231,6 +1240,9 @@ stage_models() {
     note "The small model, for the phrase said while an answer is worked out: $FILLER_MODEL_FILE"
     fetch_verified "$FILLER_MODEL_URL" "$FILLER_MODEL_SHA256" "$MODELS_DIR/$FILLER_MODEL_FILE"
 
+    note "The model that tells voices apart, for the lock: $LOCK_VOICE_MODEL_FILE"
+    fetch_verified "$LOCK_VOICE_MODEL_URL" "$LOCK_VOICE_MODEL_SHA256" "$MODELS_DIR/$LOCK_VOICE_MODEL_FILE"
+
     # The app starts with HF_HUB_OFFLINE=1, so everything it loads by name
     # has to be in the local cache before the first start.
     note "Whisper model: $WHISPER_MODEL"
@@ -1405,6 +1417,7 @@ run_check() {
         "$VENV_PYTHON" "$AURA_REPO_DIR/setup/check_board_env.py" --models \
             --llm-file "$MODELS_DIR/$LLM_SELECTED_FILE" --llm-sha256 "$LLM_SELECTED_SHA256" \
             --filler-file "$MODELS_DIR/$FILLER_MODEL_FILE" --filler-sha256 "$FILLER_MODEL_SHA256" \
+            --lock-voice-file "$MODELS_DIR/$LOCK_VOICE_MODEL_FILE" --lock-voice-sha256 "$LOCK_VOICE_MODEL_SHA256" \
             --wake-word-file "$AURA_REPO_DIR/$WAKE_WORD_MODEL_DIR/$WAKE_WORD_MODEL_FILE" --wake-word-sha256 "$WAKE_WORD_MODEL_SHA256" \
             --ocr-data-file "$MODELS_DIR/$OCR_DATA_FILE" --ocr-data-sha256 "$OCR_DATA_SHA256" \
             --voice-program "$MODELS_DIR/$VOICE_DIR_NAME/$VOICE_PROGRAM_FILE" --voice-program-sha256 "${VOICE_PROGRAM_BUILD##*:}" \
