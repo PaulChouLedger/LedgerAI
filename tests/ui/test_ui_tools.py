@@ -749,6 +749,21 @@ def test_the_settings_take_the_place_of_the_clock_and_the_ring_stays(tmp_path):
 
 
 @needs_the_environment
+def test_on_the_security_page_the_ring_says_that_she_listens_for_a_voice_as_it_does_on_the_face(tmp_path):
+    """Drawn: thick and as bright as while she listens on the face, where the page waits for the owner's voice
+    (a sentence in it, and what she asks while she learns it); as at rest where it asks for digits and where
+    it shows its rows. (While she speaks there the ring is her voice's, as anywhere: tests/ui/test_screen.py
+    has that she does not listen then.)"""
+    on_the_face = min(measured(tmp_path, mode="listening")["ring"])
+    rows = min(measured(tmp_path, page="security")["ring"])
+    assert on_the_face > THE_RING_IS_DRAWN > rows
+    for shows in ({"securing": "prove", "proves": "voice"}, {"securing": "voice", "prompt": "Learning your voice"}):
+        assert min(measured(tmp_path, page="security", **shows)["ring"]) >= on_the_face - 10, shows
+    for shows in ({"securing": "prove", "proves": "passcode"}, {"securing": "new"}, {"securing": "again"}):
+        assert min(measured(tmp_path, page="security", **shows)["ring"]) <= rows + 10, shows
+
+
+@needs_the_environment
 def test_the_wifi_page_shows_what_it_is_told(tmp_path):
     """The networks, the words over them, and what has been typed: each changes the picture where it is."""
     def picture(name, **shows):

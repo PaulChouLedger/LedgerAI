@@ -2044,6 +2044,7 @@ def take(steps):
             "head": words("head"), "called": words("called"), "title": words("proof title"),
             "page up": face.property("asked"),          # the lock's page; "asked" below is what a page asks for
             "hearing": round(face.property("hearing"), 2),          # the ring says that she listens
+            "ring": round(the("ring").property("opacity"), 2) if named("ring") else None,       # and how bright it is
             "dark": round(face.property("darkness"), 2), "open": round(face.property("opened"), 2),
             "locked says": words("locked says"), "lock says": words("lock prompt"), "touched": len(touches),
             "filled": round(the("hold").property("filled"), 2) if named("hold") else None,
@@ -2133,8 +2134,13 @@ def security(tmp_path_factory):
         ["tap", "passcode"], ["the app says", "security.asked", {"step": "new", "by": "passcode"}], ["a new passcode"],
         ["type", "41"], ["tap", "back"], ["left half typed"],
         ["tap", "passcode"], ["the app says", "security.asked", {"step": "new", "by": "passcode"}], ["asked for it again"],
+        ["the app says", "security.asked", {"step": "prove", "by": "voice"}], ["wait", 300], ["a sentence asked for"],
         ["the app says", "security.asked", {"step": "voice", "text": "Learning your voice, 1 of 3"}], ["the voice"],
-        ["tap", "back"], ["tap", "back"], ["back on the settings"],
+        ["the app says", "tts.started"], ["wait", 300], ["while she asks him something"],
+        ["the app says", "tts.finished"], ["wait", 300], ["when she has asked"],
+        ["the app says", "listener.state", {"state": "listening"}], ["wait", 300], ["while he says it"],
+        ["the app says", "listener.state", {"state": "waiting"}], ["wait", 300], ["when he has said it"],
+        ["tap", "back"], ["wait", 300], ["the rows again"], ["tap", "back"], ["back on the settings"],
         ["tap", "power"], ["wait", 400], ["tap", "reset"], ["wait", 600], ["the reset's page from Power"],
         ["tap", "back"], ["wait", 400], ["back on Power"],
         ["tap", "reset"], ["wait", 600], ["press", "hold"], ["wait", 3300], ["release"], ["held on a device that is open"],
@@ -2292,6 +2298,29 @@ def test_while_her_voice_is_learned_the_page_says_what_the_app_says_and_has_no_k
     voice = security["the voice"]
     assert (voice["securing"], voice["prompt"], voice["digits"]) == ("voice", "Learning your voice, 1 of 3", [])
     assert voice["glass"] == ["back"]
+
+
+def test_the_ring_says_that_she_listens_while_the_security_page_waits_for_a_voice(security):
+    """The user at the panel, 15 December: listening did not always have the pulsating ring. On the
+    Security page the lock has the listener record with no wake phrase (boot/lock.py: a sentence in the
+    owner's voice before a change, and what she asks while she learns it), and the listener says nothing
+    until a recording begins: for the ten seconds he took over one of her three questions the ring was at
+    rest. Now it is as it is on the face while she listens, whenever she is not speaking herself."""
+    sentence, learned = security["a sentence asked for"], security["the voice"]
+    assert (sentence["securing"], sentence["title"], sentence["mode"]) == ("prove", "Say a sentence", "rest")
+    assert (sentence["hearing"], sentence["ring"]) == (1, 1), "thick, pulsing, and as bright as on the face"
+    assert (learned["mode"], learned["hearing"], learned["ring"]) == ("rest", 1, 1)
+    asks, asked = security["while she asks him something"], security["when she has asked"]
+    assert (asks["mode"], asks["hearing"]) == ("speaking", 0), "the ring is her voice's while she speaks: she does not listen then"
+    assert (asked["mode"], asked["hearing"], asked["ring"]) == ("rest", 1, 1)
+    says, said = security["while he says it"], security["when he has said it"]
+    assert (says["mode"], says["hearing"]) == ("listening", 1) and (said["mode"], said["hearing"]) == ("rest", 1)
+    assert said["page"] == "security" and said["securing"] == "voice", "what the listener says closes nothing here"
+
+
+def test_the_ring_is_at_rest_while_the_security_page_asks_for_digits_or_shows_its_rows(security):
+    for name in ("as the app says things stand", "asked for the passcode", "a new passcode", "the rows again"):
+        assert (security[name]["page"], security[name]["hearing"], security[name]["ring"]) == ("security", 0, 0.55), name
 
 
 @pytest.fixture(scope="module")

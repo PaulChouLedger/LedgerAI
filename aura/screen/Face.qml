@@ -307,7 +307,13 @@ Item {
     // How much of each the ring shows.
     // While a report that was said is made into words she listens no more, and works: the ring says so.
     readonly property bool noting: page === "report" && report === "noting"
-    property real hearing: !noting && (mode === "listening" || following || (mode === "locked" && asked && hears && !keying)) ? 1 : 0
+    // On the Security page she listens for the owner's voice while a sentence in it is asked for and while she
+    // learns it, whenever she is not speaking herself: it is the app's lock that has the listener record then
+    // (boot/lock.py), with no wake phrase, and the listener says nothing of it until a recording begins.
+    readonly property bool awaited: page === "security" && (securing === "voice" || (securing === "prove" && proves === "voice"))
+                                    && mode !== "speaking" && !muted
+    property real hearing: !noting && (mode === "listening" || following || awaited
+                                       || (mode === "locked" && asked && hears && !keying)) ? 1 : 0
     property real working: mode === "thinking" || noting ? 1 : 0
     property real saying: mode === "speaking" ? 1 : 0
     property real voice: level
@@ -359,7 +365,9 @@ Item {
                 visible: opacity > 0; opacity: 0.16 * Math.max(face.starting, face.going) * face.came
                 thickness: 3; glow: 0
             }
-            // The ring: thin at rest; thick and pulsing while she listens; steady while she thinks; as thick as
+            // The ring: thin at rest; thick and pulsing while she listens, as bright with a page up as on the
+            // face (the user at the panel, 15 December: the ring did not always pulse when she listened; on the
+            // Security page it was at rest while she waited for his voice); steady while she thinks; as thick as
             // her voice is loud while she speaks. As drawn its outer edge is 474 from the middle and, at its
             // thickest, 28, its inner edge 448 (Halo says why it is not what these numbers say).
             // While she starts it is as far round as she has come, and while she shuts down as far as there is
@@ -374,7 +382,8 @@ Item {
                                         + face.locks * (8 * face.voice + 8 * face.opened) + 5 * face.gripped)
                 glow: 0.35 + face.hearing * (0.4 + 0.25 * face.pulse) + face.working * 0.3 + face.saying * (0.3 + 0.35 * face.voice)
                       + (face.starting + face.going) * 0.35 + 0.45 * face.locks * face.opened + 0.3 * face.gripped
-                opacity: (0.55 + 0.45 * Math.max(face.wake, face.saying, face.starting, face.going, face.locks, face.gripped)) * (1 - face.silenced) * face.came
+                opacity: (0.55 + 0.45 * Math.max(face.wake, face.hearing, face.saying, face.starting, face.going, face.locks, face.gripped))
+                         * (1 - face.silenced) * face.came
             }
             // Muted: the ring is one dull red, and still.
             Halo {
