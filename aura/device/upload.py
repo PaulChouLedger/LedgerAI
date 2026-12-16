@@ -405,8 +405,10 @@ __HEAD__
   @media (hover: hover) and (pointer: fine) { .drop .drops { display: block; } }
   .ok { color: var(--ink); }
   /* What was chosen to be sent, under the place it was chosen at: one bar for the lot, which says when
-     all of it is done, and one for each file. A bar is as long as what has been sent; the lot's has a
-     second, full, for what Aura has read as well. Nothing moves but as far as that has come. */
+     all of it is done, and one for each file. A bar is as long as the file is on its way to being asked
+     about: sent is the first part of that way and read the rest, so a bar is full only when Aura has read
+     it (the script's `far`). The lot's is as long as its files are, taken together. Nothing moves but as
+     far as that has come. */
   .batch {
     margin-top: 16px; padding: 18px 20px 6px; overflow-wrap: anywhere;
     background: var(--panel); border: 1px solid var(--rule); border-radius: var(--round);
@@ -414,7 +416,6 @@ __HEAD__
   .batch b { display: block; font-size: 16px; font-weight: 500; line-height: 1.4; white-space: pre-wrap; }
   .bar { position: relative; height: 6px; margin-top: 10px; overflow: hidden; background: var(--rule); border-radius: 3px; }
   .bar i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--ember); }
-  .bar .sent { opacity: 0.4; }
   .batch .notes { margin-top: 12px; font-size: 14px; line-height: 1.4; color: var(--warm); }
   .batch .notes:empty { display: none; }
   .batch .notes p { color: var(--muted); }
@@ -425,7 +426,6 @@ __HEAD__
   .each b { font-size: 14px; }
   .each span { display: block; margin-top: 2px; font-size: 14px; line-height: 1.4; color: var(--muted); }
   .each .bar { height: 4px; margin-top: 8px; }
-  .each .reading .bar i { opacity: 0.4; }
   .each .ready span { color: var(--ink); }
   .each .unusable span, .each .refused span, .each .lost span { color: var(--warm); }
   .each .unusable .bar, .each .refused .bar, .each .lost .bar, .each .waiting .bar { visibility: hidden; }
@@ -528,7 +528,7 @@ __HEAD__
 </div>
 <div class="batch" id="batch" hidden>
   <b id="all"></b>
-  <div class="bar"><i class="sent" id="all-sent"></i><i id="all-done"></i></div>
+  <div class="bar"><i id="all-far"></i></div>
   <div class="notes" id="notes"></div>
   <button type="button" class="again" id="again" hidden></button>
   <div class="each" id="each"></div>
@@ -589,7 +589,8 @@ file.addEventListener('change', () => {
 // The lot that was chosen to be sent, each file with how far it is:
 //   waiting     its turn has not come
 //   sending     `part` of it (0 to 1) has gone to the puck
-//   reading     the puck has all of it and is reading it: received is not the end
+//   reading     the puck has all of it and is reading it: received is not the end. `read` (0 to 1) is how
+//               far the puck says it has read, when it says (`told`); it says nothing yet, and then 0
 //   ready       the puck can be asked about it
 //   unusable    the puck could make nothing of it, and `why`
 //   refused     it was not taken, here or by the puck, and `why`
@@ -602,11 +603,26 @@ const each = document.getElementById('each');
 const sendAgain = document.getElementById('again');
 const GOING = ['waiting', 'sending', 'reading'];
 
+// How far a file is on its way to being asked about, 0 to 1, which is how long its bar is. Having sent it
+// is the first three tenths of the way and no more (the user at a puck, 15 December: "progress bars get
+// fully filled before fully read"; a bar was full when the file had arrived, and Aura was still reading
+// it). The rest is the reading: as far as the puck says it has read, when it says, and until then the bar
+// stands where the sending left it. It is full when the puck can be asked about the file, or when nothing
+// more will come of it, and at no other time: one the puck says it has read to its end, and does not yet
+// list as ready, stops just short. Nothing is made up between what the puck says.
+const SENT_IS = 0.3, READ_IS_SHORT_OF_READY = 0.97;
+function far(d) {
+  return d.state === 'waiting' || d.state === 'lost' ? 0
+       : d.state === 'sending' ? SENT_IS * d.part
+       : d.state === 'reading' ? Math.min(READ_IS_SHORT_OF_READY, SENT_IS + (1 - SENT_IS) * d.read)
+       : 1;
+}
+
 function choose(files) {
   if (!files.length) return;
   if (!batch.some(d => GOING.includes(d.state))) { batch = []; each.replaceChildren(); }
   for (const f of files) {
-    const d = { name: f.name, file: f, state: 'waiting', part: 0, why: '' };
+    const d = { name: f.name, file: f, state: 'waiting', part: 0, read: 0, told: false, why: '' };
     // The puck checks type and size again; checking here gives the reason at once.
     if (!TYPES.some(t => f.name.toLowerCase().endsWith(t))) { d.state = 'refused'; d.why = 'file type not accepted'; }
     else if (f.size > MAX_BYTES) { d.state = 'refused'; d.why = 'larger than ' + (MAX_BYTES / 1048576) + ' MB'; }
@@ -652,7 +668,8 @@ async function pump() {
     } else if (answer.why !== null) {
       d.state = 'refused'; d.why = answer.why;
     } else {
-      d.state = 'reading'; d.since = asked;     // what the puck says of it is taken from an answer asked for after this
+      d.state = 'reading'; d.read = 0; d.told = false;
+      d.since = asked;                          // what the puck says of it is taken from an answer asked for after this
     }
     showBatch();
     showDocuments();
@@ -669,7 +686,7 @@ sendAgain.addEventListener('click', () => {
 function wordsOf(d) {
   return d.state === 'waiting' ? 'Waiting'
        : d.state === 'sending' ? 'Sending, ' + Math.round(100 * d.part) + '%'
-       : d.state === 'reading' ? 'Being read'
+       : d.state === 'reading' ? 'Being read' + (d.told ? ', ' + Math.round(100 * d.read) + '%' : '')
        : d.state === 'ready' ? 'Ready to be asked about'
        : d.state === 'unusable' ? 'Cannot be used: ' + d.why
        : 'Not sent: ' + d.why;
@@ -683,9 +700,7 @@ function showBatch() {
   const count = state => batch.filter(d => d.state === state).length;
   const ready = count('ready'), lost = count('lost'), waiting = count('waiting'), sending = count('sending');
   const done = ready + count('unusable') + count('refused');
-  const sent = batch.reduce((sum, d) => sum + (d.state === 'waiting' || d.state === 'lost' ? 0 : d.state === 'sending' ? d.part : 1), 0);
-  document.getElementById('all-sent').style.width = (100 * sent / n) + '%';
-  document.getElementById('all-done').style.width = (100 * done / n) + '%';
+  document.getElementById('all-far').style.width = (100 * batch.reduce((sum, d) => sum + far(d), 0) / n) + '%';
   const over = !waiting && !sending && !count('reading');
   document.getElementById('all').textContent =
       waiting || sending ? 'Sending ' + (1 + batch.findIndex(d => d.state === (sending ? 'sending' : 'waiting'))) + ' of ' + n
@@ -721,7 +736,7 @@ function showBatch() {
     }
     d.row.className = d.state;
     d.row.children[1].textContent = wordsOf(d);
-    d.row.children[2].firstChild.style.width = (d.state === 'waiting' ? 0 : d.state === 'sending' ? 100 * d.part : 100) + '%';
+    d.row.children[2].firstChild.style.width = (100 * far(d)) + '%';
   }
   // The names of what has not gone yet are kept in this browser while the lot is going, and no longer:
   // a page that is closed in the middle says, when it is opened again, which were not sent.
@@ -742,7 +757,7 @@ try {
   const unsent = JSON.parse(localStorage.getItem(UNSENT) || '[]');
   localStorage.removeItem(UNSENT);
   if (Array.isArray(unsent) && unsent.length) {
-    batch = unsent.map(name => ({ name: String(name), file: null, state: 'lost', part: 0, why: 'the page was closed' }));
+    batch = unsent.map(name => ({ name: String(name), file: null, state: 'lost', part: 0, read: 0, told: false, why: 'the page was closed' }));
     showBatch();
   }
 } catch(e) {}
@@ -754,6 +769,9 @@ try {
 let asked = 0, again = null;
 let listed = [];        // the documents as the puck last gave them,
 let drawn = null;       // and as the rows were last made from them
+// What the rows are made from: how far one has been read is not in a row, and is left out, so that the
+// rows are not made anew under a finger each time the puck has read a little more.
+const rowsOf = documents => JSON.stringify(documents.map(d => { const { progress, ...rest } = d; return rest; }));
 let asking = null;      // the name of the one whose row asks "Remove?",
 let going = null;       // and of the one the puck is being asked to remove
 let failed = {};        // name -> why it could not be removed, until the puck is asked again
@@ -787,9 +805,13 @@ async function showDocuments() {
     if (!has) { d.state = 'refused'; d.why = 'it was removed'; }
     else if ('error' in has) { d.state = 'unusable'; d.why = has.error; }
     else if ('passages' in has) d.state = 'ready';
+    else if (typeof has.progress === 'number' && has.progress >= 0) {
+      // How far the puck has read it. Never back: an answer that says less than the one before is not shown.
+      d.read = Math.max(d.read, Math.min(1, has.progress)); d.told = true;
+    }
   }
   showBatch();
-  if (said || JSON.stringify(listed) !== drawn) draw();
+  if (said || rowsOf(listed) !== drawn) draw();
   if (found.some(d => !('error' in d) && !('passages' in d))) again = setTimeout(showDocuments, __LISTING_EVERY_MS__);
 }
 
@@ -800,7 +822,7 @@ function draw() {
   if (!listed.some(d => d.name === asking)) asking = null;       // it is gone: there is nothing to ask about
   picked = new Set(listed.map(d => d.name).filter(name => picked.has(name)));
   sure = sure && picked.size > 0;
-  drawn = JSON.stringify(listed);
+  drawn = rowsOf(listed);
   const button = (words, kind, tapped) => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = kind; b.textContent = words;

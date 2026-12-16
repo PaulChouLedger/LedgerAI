@@ -925,7 +925,7 @@ def test_the_page_has_a_control_on_each_document_that_asks_before_it_removes(upl
     assert "asking = null; going = name;\n  draw();" in script and "says.textContent = 'Being removed';" in script
     assert "says.textContent = 'Not removed: ' + failed[d.name];" in script
     # The rows are made anew when something changed, and not every two seconds under a finger.
-    assert "if (said || JSON.stringify(listed) !== drawn) draw();" in script
+    assert "if (said || rowsOf(listed) !== drawn) draw();" in script
     # A name is shown as it is, and never as markup.
     assert "innerHTML" not in script
 
@@ -959,7 +959,7 @@ def test_each_file_is_sent_with_a_request_that_tells_how_much_of_it_has_gone(upl
     assert "x.upload.addEventListener('progress', e => { if (e.lengthComputable && e.total) sent(e.loaded / e.total); });" in script
     assert script.count("/upload") == 1 and "x.send(f);" in script
     lot = page.split('<div class="batch" id="batch" hidden>')[1].split("</section>")[0]
-    for held in ('<b id="all"></b>', '<div class="bar"><i class="sent" id="all-sent"></i><i id="all-done"></i></div>',
+    for held in ('<b id="all"></b>', '<div class="bar"><i id="all-far"></i></div>',
                  '<div class="notes" id="notes"></div>', '<div class="each" id="each"></div>'):
         assert held in lot, held
     assert 'id="batch"' not in page.split('id="drop"')[1].split("</div>\n<div")[0], "not in the place that opens the chooser at a tap"
@@ -968,6 +968,17 @@ def test_each_file_is_sent_with_a_request_that_tells_how_much_of_it_has_gone(upl
                  "'Sending ' + (1 + batch.findIndex(d => d.state === (sending ? 'sending' : 'waiting'))) + ' of ' + n"):
         assert said in script, said
     assert "if (d.state !== 'reading' || mine <= d.since) continue;" in script, "from an answer asked for after the puck had it"
+    # A bar is as long as the file is on its way to being asked about, and full only then (the user, 15
+    # December: "progress bars get fully filled before fully read, it should be progressive as ingestion
+    # progress is made and filled once ingestion is complete"). tests/aura/test_upload_page_in_a_browser.py runs it.
+    assert "const SENT_IS = 0.3, READ_IS_SHORT_OF_READY = 0.97;" in script
+    assert "d.state === 'reading' ? Math.min(READ_IS_SHORT_OF_READY, SENT_IS + (1 - SENT_IS) * d.read)" in script
+    assert "d.row.children[2].firstChild.style.width = (100 * far(d)) + '%';" in script
+    assert "document.getElementById('all-far').style.width = (100 * batch.reduce((sum, d) => sum + far(d), 0) / n) + '%';" in script
+    assert "d.read = Math.max(d.read, Math.min(1, has.progress)); d.told = true;" in script, "what the puck says, and never back"
+    assert "all-sent" not in page and ".reading .bar" not in page, "nothing is full, or dimmed, for having arrived"
+    assert script.count("JSON.stringify(listed)") == 0 and script.count("rowsOf(listed)") == 2, \
+        "the rows are not made anew for how far one has been read"
     # What is kept in the browser of a lot is the names of what has not gone, and it is taken away again.
     assert script.count("localStorage.setItem(") == 1 and "localStorage.setItem(UNSENT, JSON.stringify(unsent));" in script
     assert script.count("localStorage.removeItem(UNSENT);") == 3

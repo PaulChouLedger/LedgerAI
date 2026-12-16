@@ -134,7 +134,8 @@ SAYS = """(() => {
   return {
     at: location.pathname,
     lot: document.getElementById('batch').hidden ? null : document.getElementById('all').textContent,
-    sent: width('all-sent'), done: width('all-done'),
+    far: width('all-far'),
+    bars: rows('each').map(row => Math.round(parseFloat(row.children[2].firstChild.style.width || '0'))),
     notes: rows('notes').map(line => line.textContent),
     again: document.getElementById('again').hidden ? null : document.getElementById('again').textContent,
     each: rows('each').map(row => [row.children[0].textContent, row.className, row.children[1].textContent]),
@@ -160,15 +161,18 @@ CHOOSE = """((files) => {
   field.dispatchEvent(new Event('change'));
 })(%s)"""
 
-# Everything the lot's line said, and the furthest each file's own bar was seen short of its end.
+# Everything the lot's line said; whether each file's own bar was seen part of the way while it was sent; and the
+# furthest any bar, a file's or the lot's, was seen before its file, or the lot, was ready.
 WATCH = """(() => {
-  window.seen = { lot: [], part: {} };
+  window.seen = { lot: [], part: {}, before: {}, lotBefore: 0 };
   const look = () => {
     const lot = document.getElementById('all').textContent;
     if (lot && seen.lot[seen.lot.length - 1] !== lot) seen.lot.push(lot);
+    if (!/ready$/.test(lot)) seen.lotBefore = Math.max(seen.lotBefore, parseFloat(document.getElementById('all-far').style.width || '0'));
     for (const row of document.getElementById('each').children) {
-      const width = parseFloat(row.children[2].firstChild.style.width || '0');
-      if (row.className === 'sending' && width > 0 && width < 100) seen.part[row.children[0].textContent] = true;
+      const width = parseFloat(row.children[2].firstChild.style.width || '0'), name = row.children[0].textContent;
+      if (row.className === 'sending' && width > 0 && width < 30) seen.part[name] = true;
+      if (row.className === 'sending' || row.className === 'reading') seen.before[name] = Math.max(seen.before[name] || 0, width);
     }
   };
   new MutationObserver(look).observe(document.getElementById('batch'), { subtree: true, childList: true, attributes: true, characterData: true });
@@ -285,7 +289,8 @@ def test_a_lot_has_a_bar_for_all_of_it_and_one_for_each_and_says_when_all_are_re
     page.choose(["insurance.txt", 300_000], ["boiler.md", 300_000], ["notes.txt", 200])
     received = page.until_says("Aura is reading them: 0 of 3 done")
     said = page.says()
-    assert received and (said["sent"], said["done"]) == (100, 0), "all of it has been sent, and none of it is done"
+    assert received and (said["far"], said["bars"]) == (30, [30, 30, 30]), \
+        "all of it has been sent, which is three tenths of the way: none of it is done, and no bar says so"
     assert said["each"] == [[name, "reading", "Being read"] for name in ("insurance.txt", "boiler.md", "notes.txt")]
     seen = page.run("seen")
     assert seen["lot"][:4] == ["Sending 1 of 3", "Sending 2 of 3", "Sending 3 of 3", "Aura is reading them: 0 of 3 done"]
@@ -295,8 +300,12 @@ def test_a_lot_has_a_bar_for_all_of_it_and_one_for_each_and_says_when_all_are_re
     device.read()
     page.until_says("All 3 documents are ready")
     said = page.says()
-    assert (said["sent"], said["done"], said["notes"], said["again"]) == (100, 100, [], None)
+    assert (said["far"], said["bars"], said["notes"], said["again"]) == (100, [100, 100, 100], [], None)
     assert [row[1:] for row in said["each"]] == [["ready", "Ready to be asked about"]] * 3
+    # The user, 15 December: "document upload progress bars get fully filled before fully read". No bar was
+    # further than the sending takes it until the puck had read its file.
+    seen = page.run("seen")
+    assert seen["before"] == {"insurance.txt": 30, "boiler.md": 30, "notes.txt": 30} and seen["lotBefore"] == 30
     assert [row[:2] for row in said["files"]] == [[name, "Ready to be asked about"] for name in ("boiler.md", "insurance.txt", "notes.txt")]
 
 
@@ -326,7 +335,7 @@ def test_what_was_not_taken_is_said_with_the_reason_when_the_lot_is_over(page, d
     assert said["each"] == [["holiday.jpg", "refused", "Not sent: file type not accepted"],
                             ["notes.txt", "ready", "Ready to be asked about"],
                             ["broken.docx", "unusable", "Cannot be used: it is damaged, or is not a .docx file"]]
-    assert (said["sent"], said["done"], said["again"]) == (100, 100, None), "over: nothing of it is still to come"
+    assert (said["far"], said["bars"], said["again"]) == (100, [100, 100, 100], None), "over: nothing of it is still to come"
     assert sorted(path.name for path in device.input.iterdir()) == ["broken.docx", "notes.txt"]
     # One file alone is spoken of as one.
     page.choose(["more.txt", 100])
@@ -334,6 +343,52 @@ def test_what_was_not_taken_is_said_with_the_reason_when_the_lot_is_over(page, d
     device.read()
     page.until_says("The document is ready")
     assert [row[0] for row in page.says()["each"]] == ["more.txt"], "a lot chosen after one is over is a new lot"
+
+
+@pytest.fixture
+def lists_often(upload, monkeypatch):
+    """A page that asks what became of the documents five times a second, where it asks every two seconds."""
+    monkeypatch.setattr(upload, "LISTING_EVERY_MS", 200)
+
+
+def test_while_aura_reads_a_file_its_bar_goes_as_far_as_the_puck_says_and_is_full_only_when_it_is_ready(lists_often, page, device):
+    """The user, 15 December: "it should be progressive as ingestion progress is made and filled once ingestion is
+    complete". The puck's listing says nothing yet of how far a file is read (`progress`, 0 to 1, is asked of
+    the ingest); here a stand-in puts it into what the real listing says."""
+    how_far, as_it_is = {}, device.server.listing
+    device.server.listing = lambda: [{**document, "progress": how_far[document["name"]]}
+                                     if document["name"] in how_far and not {"passages", "error"} & set(document) else document
+                                     for document in as_it_is()]
+    row = lambda at: f"document.getElementById('each').children[{at}].children[1].textContent"
+    page.run(WATCH)
+    page.choose(["long.txt", 2_000], ["short.txt", 100])
+    page.until_says("Aura is reading them: 0 of 2 done")
+    said = page.says()
+    assert (said["far"], said["bars"]) == (30, [30, 30]), "where the sending left them, while the puck says nothing"
+    assert [line[2] for line in said["each"]] == ["Being read", "Being read"]
+    page.run("document.getElementById('documents').children[0].dataset.made = 'before'")
+    # Half of it read: half of the rest of the way.
+    how_far["long.txt"] = 0.5
+    page.until(row(0) + " === 'Being read, 50%'", "the row says how far")
+    said = page.says()
+    assert (said["bars"], said["far"]) == ([65, 30], 48) and said["lot"] == "Aura is reading them: 0 of 2 done"
+    # An answer that says less than the one before takes nothing back.
+    how_far.update({"long.txt": 0.2, "short.txt": 0.1})
+    page.until(row(1) + " === 'Being read, 10%'", "the other row says how far")
+    said = page.says()
+    assert said["bars"] == [65, 37] and said["each"][0][2] == "Being read, 50%"
+    # Read to its end by what the puck says, and not yet listed as ready: short of full.
+    how_far["long.txt"] = 1.0
+    page.until(row(0) + " === 'Being read, 100%'", "read to its end, and not ready")
+    assert page.says()["bars"] == [97, 37]
+    assert page.run("document.getElementById('documents').children[0].dataset.made") == "before", \
+        "the rows under Files are not made anew for it: one made anew under a finger loses the tap"
+    assert [line[1] for line in page.says()["files"]] == ["Being read", "Being read"]
+    device.read()
+    page.until_says("All 2 documents are ready")
+    said, seen = page.says(), page.run("seen")
+    assert (said["far"], said["bars"]) == (100, [100, 100])
+    assert seen["before"] == {"long.txt": 97, "short.txt": 37} and seen["lotBefore"] < 100
 
 
 def test_files_chosen_while_a_lot_is_going_join_it(page, device):
@@ -353,7 +408,7 @@ def test_when_aura_is_not_reached_the_rest_is_kept_and_sent_again_at_a_tap(page,
     said = page.says()
     assert said["each"] == [["one.txt", "lost", "Not sent: the connection to Aura was lost"],
                             ["two.txt", "lost", "Not sent: the connection to Aura was lost"]]
-    assert said["again"] == "Send 2 again" and (said["sent"], said["done"]) == (0, 0)
+    assert said["again"] == "Send 2 again" and (said["far"], said["bars"]) == (0, [0, 0])
     assert list(device.input.iterdir()) == []
     page.network()
     page.tap("#again")
