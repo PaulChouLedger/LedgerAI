@@ -128,14 +128,21 @@ class Passage:
     parts: tuple = field(default=(), compare=False)
 
 
-def passages(path: Path) -> list[Passage]:
+def passages(path: Path, page_read=None) -> list[Passage]:
     """The passages of the file at `path`. Raises Unreadable if nothing can
-    be made of it."""
+    be made of it.
+
+    `page_read(read, pages, scan)` is called after each page of a file that
+    is read a page at a time (a PDF): how many pages are read, of how many,
+    and whether this one was a picture whose text Tesseract read, which
+    takes seconds where another page takes a fraction of one. It is for
+    whoever says how far the reading is (rag/ingest.py), and what it raises
+    is not the file's fault."""
     read = _READERS.get(path.suffix.lower())
     if read is None:
         raise Unreadable(f"{path.suffix or 'a file without an extension'} is not a kind of file that is read")
     try:
-        blocks = read(path)
+        blocks = read(path, page_read) if page_read is not None and read in _READ_BY_THE_PAGE else read(path)
     except Unreadable:
         raise
     except Exception as error:      # a damaged file: each library has its own errors
@@ -379,7 +386,7 @@ class _Block:
 _PDF_LIST_MARK = "●•○◦▪■"
 
 
-def _read_pdf(path: Path) -> list[tuple[str, str, int]]:
+def _read_pdf(path: Path, page_read=None) -> list[tuple[str, str, int]]:
     import pymupdf
     pymupdf.no_recommend_layout()       # or it prints an advertisement for another package
 
@@ -441,6 +448,11 @@ def _read_pdf(path: Path) -> list[tuple[str, str, int]]:
                                  text, page.number + 1, scan,
                                  len(block["lines"]) == 1 and box.x1 < left + (right - left) * HEADING_WIDTH)
                           for text in texts]
+            if page_read is not None:
+                try:
+                    page_read(page.number + 1, pages, scan)
+                except Exception:       # how far it is could not be said: the page is read all the same
+                    pass
     if pictures:
         print(f"[documents] {path.name}: {pictures} of {pages} pages are pictures; their text was read with Tesseract")
     found = _with_the_hyphens_told(found)
@@ -871,4 +883,14 @@ _READERS = {".txt": _read_text, ".md": _read_text, ".pdf": _read_pdf, ".docx": _
 
 # The kinds of file that are read. The upload page takes the same ones; a
 # test keeps the two in step.
+# The readers that say when each page is read (passages(), `page_read`).
+_READ_BY_THE_PAGE = {_read_pdf}
+
+
+def by_the_page(path: Path) -> bool:
+    """Whether the file at `path` is of a kind that is read a page at a time,
+    so that passages() can say when each page is read."""
+    return _READERS.get(Path(path).suffix.lower()) in _READ_BY_THE_PAGE
+
+
 FILE_TYPES = tuple(_READERS)

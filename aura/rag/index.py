@@ -48,6 +48,28 @@ def index_file(data_dir: Path) -> Path:
     return Path(data_dir) / "embeddings" / "index.npz"
 
 
+def reading_file(data_dir: Path) -> Path:
+    """Where the ingest notes how far it is with the file it is reading
+    (rag/ingest.py, "How far a file is"): the ingest is a process of its
+    own, and whoever lists the documents is in the app's."""
+    return Path(data_dir) / "embeddings" / "reading.json"
+
+
+def being_read(data_dir: Path) -> dict:
+    """The ingest's note of the file it is reading: {"name", "size",
+    "mtime_ns", "progress"}, or {} when it is reading none, the note cannot
+    be read or it says nothing that can be used."""
+    try:
+        note = json.loads(reading_file(data_dir).read_text(encoding="utf-8"))
+        progress = note["progress"]
+        if (isinstance(note["name"], str) and isinstance(progress, (int, float)) and not isinstance(progress, bool)
+                and 0 <= progress <= 1):
+            return note
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {}
+
+
 def input_dir(data_dir: Path) -> Path:
     """Where the user's files arrive (the upload page puts them here)."""
     return Path(data_dir) / "input"
@@ -80,13 +102,20 @@ def listing(data_dir: Path) -> list[dict]:
         {"name": "notes.txt", "passages": 12}       it can be asked about
         {"name": "locked.pdf", "error": "..."}      nothing could be made of it, and why
         {"name": "policy.pdf"}                      the ingest has not read it yet, as it is now
+        {"name": "policy.pdf", "progress": 0.4}     the ingest is reading it, and how far it is: from 0
+                                                    to under 1, never smaller than it was for the file as
+                                                    it is now (rag/ingest.py, "How far a file is")
     """
     index = Index.load(index_file(data_dir))
     passages = Counter(passage["file"] for passage in index.passages)
+    reading = being_read(data_dir)
     found = []
     for name, about in sorted(input_files(data_dir).items()):
         if not index.holds(name, about):
-            found.append({"name": name})
+            # The note is of the file as it was when its reading began: one that has changed since
+            # is another file, not begun.
+            now = reading.get("name") == name and all(reading.get(key) == about[key] for key in about)
+            found.append({"name": name, "progress": reading["progress"]} if now else {"name": name})
         elif "error" in index.files[name]:
             found.append({"name": name, "error": index.files[name]["error"]})
         else:

@@ -31,8 +31,8 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
 from rag import index as index_module, ingest as ingest_module, search as search_module, where   # noqa: E402
-from rag.index import Index, index_file, listing                                                   # noqa: E402
-from rag.ingest import Ingest                                                             # noqa: E402
+from rag.index import Index, index_file, listing, reading_file                                    # noqa: E402
+from rag.ingest import HowFar, Ingest                                                     # noqa: E402
 from rag.search import Found, Search                                                      # noqa: E402
 
 
@@ -398,6 +398,168 @@ def test_the_listing_says_what_became_of_each_file(data, embedder):
     assert listing(data)[0] == {"name": "alarm.txt"}
     (data / "input" / "notes.txt").unlink()
     assert [file["name"] for file in listing(data)] == ["alarm.txt", "scan.pdf"]
+
+
+# --- how far a file is while it is read --------------------------------------------
+
+LONG = "\n\n".join(f"Room {number}\n\nThe radiator in room {number} was bled in March and holds its heat." for number in range(1, 41))
+
+
+@pytest.fixture
+def at_each_lot(embedder, monkeypatch):
+    """What the listing says each time the embedding model is given passages, and how many it was given."""
+    seen = []
+    monkeypatch.setattr(ingest_module, "NOTED_EVERY_S", 0.0)
+
+    class Watched(embedder):
+        def __call__(self, texts: list) -> np.ndarray:
+            seen.append((len(texts), listing(self.data)))
+            return super().__call__(texts)
+
+    monkeypatch.setattr(ingest_module, "Embedder", Watched)
+    return Watched, seen
+
+
+def test_the_listing_says_how_far_a_file_is_while_it_is_read(data, at_each_lot):
+    """The user at the upload page, 15 December: the bars "should be progressive as ingestion progress is
+    made and filled once ingestion is complete"."""
+    watched, seen = at_each_lot
+    watched.data = data
+    put(data, "heating.txt", LONG)
+    put(data, "alarm.txt", ALARM)
+    ingest = Ingest(data)
+    ingest.sync(settled_only=False)
+    of_heating = [found for _given, found in seen if found[0] == {"name": "alarm.txt", "passages": 1}]
+    passages = len(indexed(data)["heating.txt"])
+    assert passages == 40 and [given for given, _found in seen] == [1] + [ingest_module.EMBEDDED_AT_ONCE] * 5
+    assert all(found[1].keys() == {"name", "progress"} for found in of_heating)
+    assert [found[1]["progress"] for found in of_heating] == [0.0, 0.2, 0.4, 0.6, 0.8], "as much as is embedded"
+    assert seen[0][1] == [{"name": "alarm.txt", "progress": 0.0}, {"name": "heating.txt"}], "a file not begun says nothing"
+    assert listing(data) == [{"name": "alarm.txt", "passages": 1}, {"name": "heating.txt", "passages": 40}]
+    assert not reading_file(data).exists(), "the note is gone when the file is in the index"
+    assert [path.name for path in index_file(data).parent.iterdir()] == ["index.npz"]
+
+
+def test_a_pdf_says_how_far_it_is_from_its_first_page_on(data, at_each_lot, monkeypatch):
+    """Its pages are read before anything is embedded: by then the listing has more than nought."""
+    pymupdf = pytest.importorskip("pymupdf")
+    watched, seen = at_each_lot
+    watched.data = data
+    with pymupdf.open() as document:
+        for number in range(1, 4):
+            document.new_page(width=300, height=200).insert_text((30, 40), f"The meter in flat {number} was read in May.", fontsize=10)
+        document.save(data / "input" / "meters.pdf")
+    pages = []
+    page = HowFar.page
+    monkeypatch.setattr(HowFar, "page", lambda self, *about: (pages.append(about), page(self, *about))[1])
+    Ingest(data).sync(settled_only=False)
+    assert pages == [(1, 3, False), (2, 3, False), (3, 3, False)]
+    [(_given, [entry])] = seen
+    assert entry == {"name": "meters.pdf", "progress": round(1.5 / (1.5 + 12), 3)}, "three pages read, and four passages a page expected"
+    assert listing(data) == [{"name": "meters.pdf", "passages": 1}]
+
+
+def test_the_passages_embedded_a_lot_at_a_time_are_in_the_index_as_they_stand_in_the_file(data, embedder):
+    put(data, "heating.txt", LONG)
+    Ingest(data).sync(settled_only=False)
+    held = Index.load(index_file(data))
+    assert [passage["text"] for passage in held.passages] == [
+        f"The radiator in room {number} was bled in March and holds its heat." for number in range(1, 41)]
+    assert np.allclose(held.vectors, words_vector(embedder.texts[-40:])), "each with its own vector"
+
+
+def how_far(tmp_path, monkeypatch, every=0.0) -> tuple:
+    monkeypatch.setattr(ingest_module, "NOTED_EVERY_S", every)
+    file = tmp_path / "embeddings" / "reading.json"
+    return HowFar(file, "policy.pdf", {"size": 7, "mtime_ns": 9}), lambda: json.loads(file.read_text())["progress"]
+
+
+def test_the_note_names_the_file_as_it_was_when_its_reading_began(tmp_path, monkeypatch):
+    how_far(tmp_path, monkeypatch)
+    assert json.loads((tmp_path / "embeddings" / "reading.json").read_text()) == {
+        "name": "policy.pdf", "size": 7, "mtime_ns": 9, "progress": 0.0}
+
+
+def test_a_page_that_is_a_picture_is_more_of_the_work_than_one_that_is_not(tmp_path, monkeypatch):
+    """Ten pages, and four passages a page are expected of them. Read as text, the pages are a small
+    part of the work and the passages nearly all of it; as pictures, the other way about."""
+    text, noted = how_far(tmp_path, monkeypatch)
+    for page in range(1, 11):
+        text.page(page, 10, False)
+    after_the_pages = noted()
+    assert after_the_pages == round(10 * ingest_module.A_PAGE_AS_PASSAGES / (10 * ingest_module.A_PAGE_AS_PASSAGES + 40), 3) < 0.2
+    text.embedded(20, 40)
+    assert after_the_pages < noted() < 0.99
+    scan, noted = how_far(tmp_path, monkeypatch)
+    for page in range(1, 11):
+        scan.page(page, 10, True)
+        assert noted() == round(page * 15 / (10 * 15 + 40), 3)
+    assert noted() > 0.75
+
+
+def test_how_far_it_is_never_goes_back_and_is_never_whole(tmp_path, monkeypatch):
+    """Four pages that are pictures, of which four passages each were expected, and there are three
+    times as many: the figure stands until the passages have caught up with it."""
+    one, noted = how_far(tmp_path, monkeypatch)
+    said = []
+    for page in range(1, 5):
+        one.page(page, 4, True)
+        said.append(noted())
+    for done in range(8, 49, 8):
+        one.embedded(done, 48)
+        said.append(noted())
+    assert said == sorted(said) and said[3] == said[4] == said[6] < said[7] < said[8], "it stood still, and went on"
+    assert said[-1] == ingest_module.NOT_YET == 0.99, "whole is when the index has it"
+
+
+def test_the_note_is_written_no_more_often_than_it_is_read(tmp_path, monkeypatch):
+    one, noted = how_far(tmp_path, monkeypatch, every=3600)
+    for page in range(1, 101):
+        one.page(page, 100, False)
+    assert noted() == 0.0
+    monkeypatch.setattr(ingest_module, "NOTED_EVERY_S", 0.0)
+    one.page(100, 100, False)
+    assert noted() > 0.0
+
+
+def test_a_note_that_cannot_be_written_does_not_stop_the_reading(data, embedder):
+    (data / "embeddings").mkdir()
+    reading_file(data).mkdir()                          # a folder where the note goes
+    put(data, "alarm.txt", ALARM)
+    Ingest(data).sync(settled_only=False)
+    assert listing(data) == [{"name": "alarm.txt", "passages": 1}]
+
+
+@pytest.mark.parametrize("note", [
+    '{"name": "other.txt", "size": SIZE, "mtime_ns": TIME, "progress": 0.5}',       # of another file
+    '{"name": "alarm.txt", "size": 1, "mtime_ns": TIME, "progress": 0.5}',          # of the file before it changed
+    '{"name": "alarm.txt", "size": SIZE, "mtime_ns": TIME}', '{"name": "alarm.txt", "size": SIZE, "mtime_ns": TIME, "progress": "half"}',
+    '{"name": "alarm.txt", "size": SIZE, "mtime_ns": TIME, "progress": -0.1}', '{"name": "alarm.txt", "size": SIZE, "mtime_ns": TIME, "progress": 1.5}',
+    '{"name": "alarm.txt", "size": SIZE, "mtime_ns": TIME, "progress": true}', '{"name": "alarm.txt", "progress": 0.5}',
+    '{"name": "alarm.t', '[]', ''])
+def test_a_note_that_is_not_of_the_file_as_it_is_or_says_nothing_usable_is_not_passed_on(data, note):
+    path = put(data, "alarm.txt", ALARM)
+    reading_file(data).parent.mkdir()
+    about = path.stat()
+    good = '{"name": "alarm.txt", "size": SIZE, "mtime_ns": TIME, "progress": 0.5}'
+    for text, expected in ((good, [{"name": "alarm.txt", "progress": 0.5}]), (note, [{"name": "alarm.txt"}])):
+        reading_file(data).write_text(text.replace("SIZE", str(about.st_size)).replace("TIME", str(about.st_mtime_ns)))
+        assert listing(data) == expected
+
+
+def test_a_note_left_by_an_ingest_that_was_ended_is_taken_away_when_the_next_starts(data, embedder):
+    path = put(data, "alarm.txt", ALARM)
+    reading_file(data).parent.mkdir()
+    reading_file(data).write_text(json.dumps({"name": "alarm.txt", "size": path.stat().st_size,
+                                              "mtime_ns": path.stat().st_mtime_ns, "progress": 0.5}))
+    Ingest(data)
+    assert listing(data) == [{"name": "alarm.txt"}] and not reading_file(data).exists()
+
+
+def test_the_note_is_gone_when_nothing_could_be_made_of_the_file(data, embedder):
+    put(data, "scan.pdf", "not a PDF")
+    Ingest(data).sync(settled_only=False)
+    assert listing(data)[0].keys() == {"name", "error"} and not reading_file(data).exists()
 
 
 class Service:

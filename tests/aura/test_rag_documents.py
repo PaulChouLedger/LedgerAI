@@ -693,6 +693,35 @@ def test_a_pdf_whose_pages_are_pictures_is_read_with_the_text_recognition(tmp_pa
     assert capsys.readouterr().out == "[documents] policy.pdf: 1 of 1 pages are pictures; their text was read with Tesseract\n"
 
 
+def test_whoever_asks_is_told_as_each_page_of_a_pdf_is_read_and_which_were_pictures(tmp_path, recognised):
+    """For the ingest, which says how far a file is while it is read (rag/ingest.py)."""
+    paragraphs = "".join(f"<p>Paragraph {number} of the policy says what is covered and what is not.</p>" for number in range(1, 13))
+    path = as_pictures(pdf(tmp_path / "policy.pdf", "<h1>Cover</h1>" + paragraphs), pages=(1,))
+    pages = pages_of(path)
+    assert pages >= 3
+    told = []
+    found = documents.passages(path, page_read=lambda read, of, scan: told.append((read, of, scan)))
+    assert told == [(number, pages, number == 2) for number in range(1, pages + 1)]
+    assert found == documents.passages(path), "what is read is the same, told or not"
+
+
+def test_a_page_that_could_not_be_told_is_read_all_the_same(tmp_path):
+    def fails(*_page):
+        raise OSError("No space left on device")
+    path = pdf(tmp_path / "policy.pdf", POLICY)
+    assert documents.passages(path, page_read=fails) == documents.passages(path)
+
+
+@pytest.mark.parametrize("name, text", [("notes.txt", "Alarm\n\nThe code is 2749.\n"), ("notes.md", "# Alarm\n\nThe code is 2749.\n"),
+                                        ("page.html", "<h1>Alarm</h1><p>The code is 2749.</p>")])
+def test_a_file_without_pages_is_read_whoever_asks_to_be_told_of_pages(tmp_path, name, text):
+    told = []
+    path = written(tmp_path, name, text)
+    found = documents.passages(path, page_read=lambda *page: told.append(page))
+    assert [passage.text for passage in found] == ["The code is 2749."] and told == []
+    assert not documents.by_the_page(path) and documents.by_the_page(tmp_path / "Policy.PDF")
+
+
 def test_only_the_pages_that_are_pictures_are_recognised(tmp_path, recognised, capsys):
     paragraphs = [f"Paragraph {number} of the policy says what is covered and what is not, in a few plain words." for number in range(1, 13)]
     path = pdf(tmp_path / "policy.pdf", "<h1>Cover</h1>" + "".join(f"<p>{text}</p>" for text in paragraphs),
