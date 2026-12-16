@@ -82,6 +82,25 @@ passcode twice ("new", "again"), or the voice, which she learns from a few
 things she asks to be told ("voice"). On a device that has neither, nothing
 is asked for first.
 
+**A voice is learned anew only after the passcode, and she says so** (the
+user at the Orin NX, 15 December, 22:21: when the voice is changed she is
+to say that she has to be unlocked without the voice, by the passcode,
+before she learns a new one, and then listen for the voice). Until then the
+page asked for what opens her, which on a device that asks for the voice is
+the voice she knows: he said three things to it (scores 0.72 and 0.63, not
+hers, then 0.80), and the voice that was to be replaced, because it is not
+known well, was what let the new one in. Now "security.voice" on a device
+that has a voice and a passcode asks for the passcode ("security.asked" with
+the step "prove" and `by="passcode"`, which is the keypad), she says a line
+of the kind "code_for_voice", the listener is not told to listen for the
+lock, and her three asks follow the passcode. A voice shown a moment ago
+(PROVED_FOR_S) does not stand in for it; a passcode typed a moment ago
+does. A device that has a voice and no passcode (one set up before the
+passcode came first) has nothing else to show: there the voice is asked for
+as before, and then a new passcode, and then she learns. A first voice, on
+a device that has a passcode and no voice, was asked the passcode already
+and is as it was: the page asks, and she says nothing.
+
     listens: "sleep.begin"                      she goes to sleep: locked
              "listener.wake"                    the wake phrase: the lock's page comes up, and she says at once
                                                 what opens her. With the page up already, it stays up
@@ -260,6 +279,7 @@ class Lock:
         self._then: Optional[tuple] = None      # what is to be done when what opens her has been shown
         self._proves = "passcode"               # what "prove" asks for
         self._proved_until = 0.0
+        self._proved_by = ""                    # what was shown then: "voice" or "passcode"
         self._new = ""                          # the new passcode as it was typed first; gone once it is typed again
         self._voice_follows = False             # the passcode being set was asked for because a voice is to be learned
         self._learning: Optional[threading.Event] = None    # set to end the learning of a voice that is going on
@@ -695,7 +715,7 @@ class Lock:
                               refused=True)
             else:
                 print(f"[lock] The Security page: the voice she learned (score {heard.score:.2f})")
-                self._proved()
+                self._proved("voice")
 
     def _wrong(self) -> str:
         """What the page says of a passcode that did not open her."""
@@ -720,7 +740,7 @@ class Lock:
         elif step == "prove":
             opens = self._passcode.opens(code)
             if opens:
-                self._proved()
+                self._proved("passcode")
             elif opens is None and self.coded:
                 self._ask_for("prove", text=f"Try again in {self._passcode.wait_s():.0f} seconds", refused=True)
             elif opens is False:
@@ -797,25 +817,32 @@ class Lock:
     def _want(self, then: tuple) -> None:
         """Something on the Security page was tapped. What opens her is
         asked for first, unless she has nothing to be opened with or it was
-        shown a moment ago."""
+        shown a moment ago. **For a voice that is to take the place of the
+        one she knows it is the passcode, and she says so**: the voice that
+        is to be replaced does not let the new one in."""
         with self._mutex:
             if self._locked:
                 return
             events = self._listen(False) + self._end_the_step(said=False)
             self._then = then
-            shown = time.monotonic() < self._proved_until
+            anew = then[0] == "voice" and self.voiced and self.coded
+            shown = time.monotonic() < self._proved_until and (not anew or self._proved_by == "passcode")
             needs = (self.voiced or self.coded) and not shown
             # What her page asks for is what is asked for here; the passcode when she has no voice.
-            self._proves = "voice" if self._voice_opens_now else "passcode"
+            self._proves = "voice" if self._voice_opens_now and not anew else "passcode"
         self._tell(events)
+        if needs and anew:
+            print("[lock] The Security page: a voice is to be learned anew, and the passcode is asked for first")
+            self._say("code_for_voice")
         if needs:
             self._ask_for("prove")
         else:
             self._carry_out()
 
-    def _proved(self) -> None:
+    def _proved(self, by: str) -> None:
         with self._mutex:
             self._proved_until = time.monotonic() + PROVED_FOR_S
+            self._proved_by = by
             if self._kept.passcode_only:        # kept from before she was open: whoever shows what opens her ends it
                 self._kept.passcode_only = False
                 self._keep()

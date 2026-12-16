@@ -233,6 +233,17 @@ ENROLLED: list[str] = [
     "Thank you. I know your voice now.",
 ]
 
+# She knows a voice and is to learn another in its place (the Security page):
+# the passcode is typed first, and the voice she knows is not asked for
+# (boot/lock.py). The user at the Orin NX, 15 December: she should say that
+# she has to be unlocked without the voice before she learns a new one.
+CODE_FOR_VOICE: list[str] = [
+    "Before I learn a new voice, enter your passcode on the screen.",
+    "I need your passcode before I learn a new voice. Enter it on the screen.",
+    "To change the voice I know, enter your passcode on the screen first.",
+    "Your passcode comes first, on the screen. Then I'll learn the new voice.",
+]
+
 # The recordings held too little speech to learn a voice from, however often she asked.
 NOT_ENOUGH: list[str] = [
     "I did not hear enough to learn your voice. Try again when it is quiet.",
@@ -340,6 +351,14 @@ def asks_for_the_passcode(text: str) -> bool:
     return plain(text) and _has(text, "passcode") and _has(text, "screen")
 
 
+def asks_for_the_passcode_before_a_voice(text: str) -> bool:
+    """The passcode, typed, and that it comes before the voice she is to
+    learn. Nothing in it says that she is locked, which she is not, or asks
+    anybody to speak yet."""
+    return (asks_for_the_passcode(text) and _has(text, "voice") and _has(text, "before", "first")
+            and not _has(text, "locked", "say ", "sentence", "don't know", "not the voice"))
+
+
 def says_it_is_not_her(text: str) -> bool:
     return plain(text) and _has(text, "voice", "it's you")
 
@@ -370,6 +389,8 @@ LINES: dict[str, tuple[list[str], Callable[[str], bool], str]] = {
     "voice_next":   (VOICE_NEXT, asks_for_more, "Thank you. Now tell me a little more."),
     "enrolled":     (ENROLLED, says_the_voice_is_learned, "Thank you. I know your voice now."),
     "not_enough":   (NOT_ENOUGH, says_the_voice_is_learned, "I need more of your voice. Try again in a moment."),
+    "code_for_voice": (CODE_FOR_VOICE, asks_for_the_passcode_before_a_voice,
+                       "Enter your passcode on the screen before I learn a new voice."),
     "unlock_ask":   (UNLOCK_ASKS, asks_to_unlock, "Say a sentence so I know it's you."),
     "unlock_code":  (UNLOCK_CODE, asks_for_the_passcode, "Enter your passcode on the screen."),
     "woken_ask":    (WOKEN_ASKS, asks_to_unlock, "Say a sentence so I know it's you."),

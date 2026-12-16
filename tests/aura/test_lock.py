@@ -1398,15 +1398,61 @@ def test_learning_is_called_off_from_the_page(device):
     assert a.voices.enrolled == [] and a.kinds() == ["voice_first"]
 
 
-def test_learning_a_voice_anew_takes_the_old_one_first(device):
+# The user at the Orin NX, 15 December, 22:21: when the voice is changed she should say that she has to be
+# unlocked without the voice, by the passcode, before she learns a new one, and then listen for the voice.
+# Until then the voice she knew was asked for (he said three things to it: 0.72, 0.63, 0.80), and let the
+# new one in.
+
+def test_learning_a_voice_anew_takes_the_passcode_first_and_she_says_so(device, capsys):
     a = device(on=True, voice=True, code=CODE).hears()
+    said_before, compared = len(a.speaker.said), a.voices.compared
     a.says("security.voice")
-    assert a.asked() == ("prove", "voice", "", False)
-    a.hears(hers=False)
-    assert a.asked()[3] is True and a.lock._learning is None
+    assert a.asked() == ("prove", "passcode", "", False), "the keypad, on a device whose page asks for the voice"
+    assert a.kinds()[said_before:] == ["code_for_voice"] and not a.listens()
+    assert "[lock] The Security page: a voice is to be learned anew, and the passcode is asked for first" in capsys.readouterr().out
     a.hears()
+    time.sleep(0.05)
+    assert a.asked()[0] == "prove" and a.lock._learning is None and a.voices.compared == compared, \
+        "the voice she knows is not what lets the new one in, and is not compared"
+    a.types(ANOTHER)
+    assert a.asked() == ("prove", "passcode", "Wrong passcode", True) and a.lock._learning is None
+    a.types(CODE)
     learns(a, [3.0, 3.0, 3.0])
     assert a.voices.enrolled == [("", [3.0, 3.0, 3.0], True)], "in place of the one before: one voice, one person"
+    assert a.kinds()[said_before:] == ["code_for_voice", "voice_first", "voice_next", "voice_next", "enrolled"]
+    assert "the voice she learned" not in capsys.readouterr().out
+
+
+def test_a_voice_shown_a_moment_ago_does_not_stand_in_for_the_passcode_and_a_passcode_typed_then_does(device):
+    a = device(on=True, voice=True, code=CODE).hears()
+    a.says("security.lock", on=False)
+    assert a.asked()[:2] == ("prove", "voice"), "anything else of the lock is as it was: what her page asks for"
+    a.hears()
+    assert a.asked()[0] == "" and not a.lock.enabled
+    said_before = len(a.speaker.said)
+    a.seconds_pass(5).says("security.voice")
+    assert a.asked()[:2] == ("prove", "passcode") and a.kinds()[said_before:] == ["code_for_voice"]
+    a.types(CODE)
+    assert a.until(lambda: a.asked()[0] == "voice")
+    a.says("security.cancel").seconds_pass(5).says("security.voice")
+    assert a.until(lambda: a.asked()[0] == "voice" and len(a.speaker.said) == said_before + 3), "the passcode was typed a moment ago"
+    assert a.kinds()[said_before:] == ["code_for_voice", "voice_first", "voice_first"]
+    a.says("security.cancel").seconds_pass(a.module.PROVED_FOR_S).says("security.voice")
+    assert a.asked()[:2] == ("prove", "passcode") and a.kinds()[-1] == "code_for_voice", "two minutes after it was"
+
+
+def test_what_her_page_asks_for_does_not_change_what_a_new_voice_asks_for(device):
+    a = device(on=True, unlocks="passcode", voice=True, code=CODE).types(CODE)
+    a.seconds_pass(a.module.PROVED_FOR_S).says("security.voice")
+    assert a.asked()[:2] == ("prove", "passcode") and a.kinds()[-1] == "code_for_voice"
+
+
+def test_the_first_voice_of_a_device_with_a_passcode_is_asked_for_as_it_was(device):
+    """The page asks for the passcode, as for anything of the lock, and she says nothing of it."""
+    a = device(on=True, code=CODE).types(CODE)
+    said_before = len(a.speaker.said)
+    a.says("security.voice")
+    assert a.asked() == ("prove", "passcode", "", False) and a.kinds()[said_before:] == []
 
 
 def test_choosing_the_voice_without_one_learns_it(device):
@@ -1489,7 +1535,9 @@ def test_a_device_with_a_voice_and_no_passcode_goes_on_as_it_was_and_the_log_say
         a.hears(hers=False)
     assert a.lock.locked and a.listens() and a.page()[2] == "voice", "the voice is not shut out: nothing else opens her"
     assert a.hears().last("lock.opened")["by"] == "voice"
-    a.says("security.voice").hears()
+    a.says("security.voice")
+    assert a.asked()[:2] == ("prove", "voice") and "code_for_voice" not in a.kinds(), "she has no passcode to ask for"
+    a.hears()
     assert a.asked() == ("new", "passcode", a.module.PASSCODE_FIRST, False), "learned anew, the passcode comes first too"
     a.says("security.cancel")
     assert a.voices.enrolled == [] and a.lock.voiced, "and the voice she has is left as it is"
@@ -1569,6 +1617,13 @@ def test_each_kind_of_line_says_the_thing_it_is_for(lines):
     assert lines.asks_for_the_passcode("Enter your passcode on the screen.")
     assert not lines.asks_for_the_passcode("Tell me your passcode."), "it is typed, never said"
     assert not lines.asks_for_the_passcode("Say a sentence so I know it's you.")
+    assert lines.asks_for_the_passcode_before_a_voice("Before I learn a new voice, enter your passcode on the screen.")
+    for not_it in ("Enter your passcode on the screen.", "I'm locked. Enter your passcode on the screen before your voice.",
+                   "Say a sentence first. Then enter your passcode on the screen for a new voice.",
+                   "I don't know that voice. Enter your passcode on the screen first."):
+        assert not lines.asks_for_the_passcode_before_a_voice(not_it), not_it
+    assert not set(lines.CODE_FOR_VOICE) & {text for kind, (pool, _, _) in lines.LINES.items()
+                                            if kind != "code_for_voice" for text in pool}
     assert lines.says_it_is_not_her("I don't know that voice.") and not lines.says_it_is_not_her("Welcome back.")
 
 
