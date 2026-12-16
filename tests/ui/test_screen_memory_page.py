@@ -11,8 +11,12 @@ of the bus is the stand-in for the part of the app that says what she keeps (too
 with twelve made-up things: it answers from a thread of its own, most of a second after it is asked.
 Skipped where the environment is not there.
 
-Limit: a mouse, not a finger; the app's own part is not there yet, and nothing of llm/told.py is run by
-any of it. tests/aura/test_screen_memory.py has every rule of the page without Qt.
+The last tests run the same page with the app's own part in the stand-in's place (aura/llm/kept.py, with
+the store, llm/told.py, on a folder of the run's own, and the run's own settings file). That part wants
+numpy, which the screen's environment has not: they run with the simulation's (tools/simulate/setup.sh,
+.venv-sim, which has both as the board's has) and are skipped where that is not there.
+
+Limit: a mouse, not a finger. tests/aura/test_screen_memory.py has every rule of the page without Qt.
 """
 import json
 import os
@@ -24,6 +28,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 PYTHON = REPO / ".venv-ui" / "bin" / "python"
+WITH_THE_APP = REPO / ".venv-sim" / "bin" / "python"        # an environment with Qt and what the app's part wants
 sys.path.insert(0, str(REPO / "tools" / "ui"))
 
 from told_stand_in import MADE_UP               # noqa: E402
@@ -56,7 +61,17 @@ class Light:                                    # in the place of the panel's li
     def close(self): pass
 
 about = json.loads(sys.argv[5])
-stand_in = Told(bus, slow=0.8, **about) if about is not None else None
+stand_in = store = None
+if about is not None and about.get("app"):      # the app's own part, and its store filled with the stand-in's things
+    import llm.told as told_of
+    from llm.kept import Kept
+    from told_stand_in import MADE_UP
+    store = told_of.Told(Path(sys.argv[3]) / "told")
+    for section, said, when, limit in MADE_UP:
+        store.add(said, section=section, limit=limit, when=when)
+    Kept(bus, store)
+elif about is not None:
+    stand_in = Told(bus, slow=0.8, **about)
 shown = Screen(side=540, backlight=Light())
 face = shown.view.rootObject()
 heard, result, pressed = [], {}, []
@@ -103,6 +118,18 @@ def rows():
                                    round(row.property("opacity"), 1)]))
     return [row for top, row in sorted(seen)]
 
+def in_the_files():
+    """What the store's folder has: his words in the sections' files, and how many it notes as forgotten."""
+    folder, said, noted = Path(sys.argv[3]) / "told", [], 0
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else ():
+        there = json.loads(path.read_text())
+        if path.name == "forgotten.json":
+            noted = len(there)
+        else:
+            said += [thing["said"] for thing in (there if isinstance(there, list) else there.get("things", []))]
+    return {"said": said, "noted as forgotten": noted,
+            "setting": json.loads(core.config.SETTINGS_FILE.read_text()).get("keeps_what_she_is_told")}
+
 def look(name):
     settings = {row: [the(row).property("y"), the(row).property("height"), words("detail", the(row))]
                 for row in ("general", "wifi", "security", "memory", "power") if named(row) and face.property("page") == "settings"}
@@ -116,6 +143,7 @@ def look(name):
         "filled": round(the("hold").property("filled"), 2) if named("hold") else None,
         "glass": sorted(item.objectName() for item in on_the_face() if item.property("shaderStatus") is not None),
         "asked": [list(one) for one in stand_in.asked] if stand_in else [],
+        "files": in_the_files() if store else None,
         "heard": list(heard)}
     heard.clear()
 
@@ -168,11 +196,12 @@ NUTS, PORK, TABLETS = 9, 10, 11
 SAID = {number: said for number, (_section, said, _when, _limit) in enumerate(MADE_UP, 1)}
 
 
-def run(folder: Path, steps, stand_in=None) -> dict:
+def run(folder: Path, steps, stand_in=None, python=PYTHON) -> dict:
     """The screen of a device that was set up, with the stand-in on the bus (`stand_in` is what it is made
-    with; False for none, as with an app that has no such part), taken through `steps`."""
+    with; False for none, as with an app that has no such part; {"app": True} for the app's own part in
+    its place), taken through `steps`."""
     (folder / "app_settings.json").write_text(json.dumps({"setup_done": True}))
-    ran = subprocess.run([str(PYTHON), "-B", "-c", RUN, str(REPO / "aura"), json.dumps(steps), str(folder), str(REPO / "tools" / "ui"),
+    ran = subprocess.run([str(python), "-B", "-c", RUN, str(REPO / "aura"), json.dumps(steps), str(folder), str(REPO / "tools" / "ui"),
                           json.dumps(None if stand_in is False else stand_in or {})],
                          capture_output=True, text=True, timeout=180, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
     assert ran.returncode == 0, ran.stdout + ran.stderr
@@ -347,3 +376,63 @@ def test_a_thing_the_app_does_not_forget_is_said_so_in_the_ink_of_what_went_wron
     assert waiting["standing"] == "Forgetting 1 thing" and [row[2] for row in waiting["rows"]] == [1.0, 0.4, 1.0]
     assert (not_forgotten["standing"], not_forgotten["ink"]) == ("Not forgotten", WARM)
     assert [row[2] for row in not_forgotten["rows"]] == [1.0, 1.0, 1.0] and not_forgotten["told"] == 12
+
+
+# --- With the app's own part in the stand-in's place -------------------------------------
+
+@pytest.fixture(scope="module")
+def with_the_app(tmp_path_factory) -> dict:
+    """The page, and aura/llm/kept.py on the bus with the store on a folder of this run's own: the twelve
+    made-up things kept under the same numbers. It answers as soon as it has read its files."""
+    if not WITH_THE_APP.exists():
+        pytest.skip("the app's part wants numpy beside Qt: tools/simulate/setup.sh has not been run here")
+    return run(tmp_path_factory.mktemp("app"), stand_in={"app": True}, python=WITH_THE_APP, steps=STARTED + [
+        ["tap", "settings"], ["wait", 700], ["look", "settings"],
+        ["tap", "memory"], ["wait", 800], ["look", "the sections"],
+        ["bring", "health"], ["wait", 300], ["tap", ROW + "health"], ["wait", 500], ["look", "health"],
+        ["tap", ROW + str(PORK)], ["wait", 400], ["look", "a thing alone"], ["tap", "forget"], ["wait", 900], ["look", "forgotten"],
+        ["tap", "back"], ["wait", 400],
+        ["tap", "keep"], ["wait", 900], ["look", "switched off"],
+        ["tap", "keep"], ["wait", 900], ["look", "switched on"],
+        ["tap", "all"], ["wait", 500], ["look", "asked about everything"],
+        ["press", "hold"], ["wait", 3300], ["release"], ["wait", 1000], ["look", "nothing kept"],
+        ["tap", "back"], ["wait", 800], ["look", "the settings after"],
+    ])
+
+
+def test_with_the_apps_part_the_settings_have_the_row_and_the_page_lists_what_the_store_has(with_the_app):
+    settings, sections, health = with_the_app["settings"], with_the_app["the sections"], with_the_app["health"]
+    assert settings["settings"]["memory"][2] == "12 things" and len(settings["files"]["said"]) == 12
+    assert sections["rows"][:3] == [["About me", "3 things", 1.0], ["People and animals", "4 things", 1.0],
+                                    ["Home and things", "1 thing", 1.0]]
+    assert (sections["listed"], sections["switch"]) == (5, True)
+    assert health["rows"] == [[SAID[TABLETS], "15 December 2026", 1.0], [SAID[PORK], "15 December 2026  ·  A limit", 1.0],
+                              [SAID[NUTS], "14 December 2026  ·  A limit", 1.0]]
+
+
+def test_with_the_apps_part_a_thing_forgotten_at_the_page_is_gone_from_the_stores_file(with_the_app):
+    alone, forgotten = with_the_app["a thing alone"], with_the_app["forgotten"]
+    assert (alone["whole"], alone["told on"]) == (SAID[PORK], "Told on 15 December 2026  ·  A limit")
+    assert SAID[PORK] in alone["files"]["said"] and alone["files"]["noted as forgotten"] == 0
+    assert forgotten["heard"] == [["told.forget", PORK]]
+    assert [row[0] for row in forgotten["rows"]] == [SAID[TABLETS], SAID[NUTS]] and {row[2] for row in forgotten["rows"]} == {1.0}
+    assert (forgotten["told"], forgotten["standing"], forgotten["ink"]) == (11, "2 things", DIM)
+    assert SAID[PORK] not in forgotten["files"]["said"] and len(forgotten["files"]["said"]) == 11
+    assert forgotten["files"]["noted as forgotten"] == 1, "so that it is not kept again"
+
+
+def test_with_the_apps_part_the_switch_is_the_setting_in_the_settings_file(with_the_app):
+    off, on = with_the_app["switched off"], with_the_app["switched on"]
+    assert (off["keeping"], off["switch"], off["standing"]) == (False, False, "Nothing new is kept, and this is still used")
+    assert off["files"]["setting"] is False and len(off["files"]["said"]) == 11, "what is kept stays"
+    assert (on["keeping"], on["switch"], on["files"]["setting"]) == (True, True, True)
+
+
+def test_with_the_apps_part_everything_held_to_its_end_empties_the_stores_folder(with_the_app):
+    asked, nothing, after = with_the_app["asked about everything"], with_the_app["nothing kept"], with_the_app["the settings after"]
+    assert asked["what is lost"] == "All 11 things you have told Aura about yourself." and len(asked["files"]["said"]) == 11
+    assert nothing["heard"] == [["told.forget_all"]]
+    assert (nothing["page"], nothing["told"], nothing["rows"], nothing["glass"]) == ("memory", 0, [], ["back", "keep"])
+    assert nothing["files"]["said"] == [] and nothing["files"]["noted as forgotten"] == 0, "the note of what he had her forget is his words too"
+    assert nothing["files"]["setting"] is True, "the setting is as it was"
+    assert after["settings"]["memory"][2] == "Nothing yet"
