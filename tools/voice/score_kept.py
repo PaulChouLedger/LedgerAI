@@ -29,6 +29,26 @@ learned at the one and heard at the other is a third thing, and nothing a board 
 `v70_Daniel.wav` or `mac_100_Karen.wav` is a made voice at one of the Mac's volumes; each such voice is
 taken for her owner in turn.
 
+By how much speech there is, for a number that depends on it (--firsts 1 1.5 2 3): every try is cut to
+its first second of speech, its first second and a half and so on, whatever was said, and held against
+the voice learned from whole long sentences. So one long sentence of another voice says what a short
+one of it would have scored, which a table by what was said cannot: a phrase of his scores under a long
+sentence of somebody else's.
+
+  ~/aura-env/bin/python tools/voice/score_kept.py ~/voice_kept --models ~/voice_models --mic 2 --gains 1 --firsts 1 1.5 2 3
+
+The wake word on each saying of the phrase alone (--wake; the models are then not gone through). The
+measuring tool gave the wake word a try from silence, with what the try had of the room before the
+phrase: a second and a half when he had waited, next to nothing when he said the phrase again at once,
+and from silence the model scores a phrase it has heard next to nothing before far lower (the Mac's six
+voices, the same saying: 0.94 in the middle with a second and a half of the room before it, 0.73 with a
+tenth of a second; another 0.87 and 0.27). A listener that has been listening has heard the room. So
+each saying is scored twice: as kept, and with the try's own last second, which is the room, given to
+the model twice before it; and each of the two with the model's steps of 80 ms falling on the saying in
+eight ways, because that alone moves a score.
+
+  ~/aura-env/bin/python tools/voice/score_kept.py ~/voice_kept --wake
+
 What it writes: the table, and with --out FILE a line a try for each gain and model, with numbers only.
 No sound, and nothing of a voice's own numbers: those are in memory while it runs and nowhere after.
 """
@@ -55,12 +75,17 @@ LEARNS_FROM = 3                 # recordings, as the lock learns a voice from th
 LEARNS_FROM_S = 2.0             # of speech in each, at the least
 PROFILES_AT_MOST = 20
 ENOUGH_S = 0.2
+WHO = {"h": "her owner", "o": "another person", "m": "a loudspeaker"}
 WHAT = {"w": "the wake phrase alone", "n": "a name or one word", "s": "a short sentence", "l": "a long sentence"}
 RANGE = {"1": "near", "2": "across the room", "3": "far"}
 KEPT_NAME = re.compile(r"_(\d+)_([hom])([wnsl])([123])(?:_mic([0-9.]+?))?\.wav$")
 MADE_NAME = re.compile(r"^(?:v|mac_)(\d+)_([A-Za-z]+)\.wav$")
 FIELDS = ["file", "voice", "what", "where", "mic_gain", "app_gain", "model", "speech_s",
           "mic_peak", "mic_rail_pct", "app_cut_pct", "as_his", "as_anothers"]
+WAKE_ROOM_S = 0.96              # of a try's end, which is the room: the measuring tool ends a try after a second of it
+WAKE_ROOM_TIMES = 2             # given to the wake word this often before the try
+WAKE_WAYS = 8                   # the model's steps fall on a saying in this many ways, evenly apart
+LEVEL_FRAME = 512               # 32 ms, by which a try's first sound is found
 
 
 def named(path) -> dict | None:
@@ -174,12 +199,94 @@ def table(own: list, others: list, passes_at=None) -> list:
     return lines
 
 
+def by_how_much(seconds: float, own: list, others: list) -> list:
+    """The lines for the first `seconds` of each try's speech, whatever was said: his scores at each
+    range, the others', and how many of his are over every other voice's. `own` and `others` are (try,
+    its scores) pairs, of the tries that have that much speech."""
+    lines = [f"      the first {seconds:g} s of speech"]
+    his_at = {}
+    for a_try, scores in own:
+        his_at.setdefault(a_try["where"], []).append(scores)
+    theirs = [score for _, scores in others for score in scores]
+    needed = max(theirs) + 0.01 if theirs else None
+    kept = all(a_try["kept"] for a_try, _ in own)
+    for where in sorted(his_at, key=lambda where: (len(where), where)):
+        pooled = [score for scores in his_at[where] for score in scores]
+        text = f"        his, {(RANGE[where] if kept else 'at ' + where):16} n {len(his_at[where]):3}: {_spread(pooled)}"
+        if needed is not None:
+            text += f"   over every other ({needed:.2f}): {100 * np.mean(np.array(pooled) >= needed):3.0f} %"
+        lines.append(text)
+    if theirs:
+        lines.append(f"        {'others':21} n {len(others):3}: {_spread(theirs)}")
+    if not his_at and not theirs:
+        lines.append("        no try has that much speech")
+    return lines
+
+
+def before_the_speech(voice: np.ndarray) -> float:
+    """How many seconds of sound a try has before somebody speaks in it, by its level: up to the first
+    32 ms that are a quarter as loud as its loudest."""
+    frames = voice[:len(voice) // LEVEL_FRAME * LEVEL_FRAME].reshape(-1, LEVEL_FRAME)
+    if not len(frames):
+        return 0.0
+    loud = np.sqrt((frames.astype(np.float64) ** 2).mean(axis=1))
+    if loud.max() <= 0:
+        return 0.0
+    return round(float(np.argmax(loud >= loud.max() / 4)) * LEVEL_FRAME / RATE, 2)
+
+
+def the_wake_word(tries: list, scores_of, step: int, hears_at: float, gain: float = 1.0, say=print) -> list:
+    """Each saying of the phrase alone, put to the wake word as kept and with the room before it.
+
+    `scores_of(sound)` is the wake word's score at each of its steps over a sound, from its memory after
+    silence, `step` samples a step; `hears_at` is the score it hears the phrase at. As kept: the try as
+    the measuring tool gave it to the model. With the room: the try's own last WAKE_ROOM_S, which the
+    tool had waited through with nobody speaking, given to the model WAKE_ROOM_TIMES first, and only the
+    steps that have something of the try counted. Each with the steps falling on the saying in WAKE_WAYS
+    ways. Says a line a saying and how many of each voice are heard, and returns the lines' numbers."""
+    rows = []
+    sayings = [a_try for a_try in tries if a_try["what"] == "w"]
+    say(f"\nThe wake word on {len(sayings)} sayings of the phrase alone, at the app's gain {gain:g} (it hears the phrase "
+        f"at {hears_at:g}).\n  As kept: from silence, with what the try has of the room before the phrase, as the "
+        f"measuring tool gave it.\n  With the room: the try's own last {WAKE_ROOM_S:g} s given to the model "
+        f"{WAKE_ROOM_TIMES} times first, as a listener that has been listening has heard it.\n  Each with the model's "
+        f"steps falling on the saying in {WAKE_WAYS} ways: lowest / middle / highest.")
+    for a_try in sayings:
+        voice = as_the_lock_is_given(a_try["sound"], gain)
+        room = np.tile(voice[-int(WAKE_ROOM_S * RATE):], WAKE_ROOM_TIMES)
+        kept, with_room = [], []
+        for shift in range(0, step, max(1, step // WAKE_WAYS)):
+            kept.append(max(scores_of(np.concatenate([np.zeros(shift, np.float32), voice])), default=0.0))
+            first = room[shift:]
+            with_room.append(max(scores_of(np.concatenate([first, voice]))[len(first) // step:], default=0.0))
+        row = {"file": a_try["file"], "voice": a_try["voice"], "where": a_try["where"], "mic_gain": a_try["mic_gain"],
+               "before_s": before_the_speech(voice), "as_the_tool": round(float(kept[0]), 3),
+               "kept": [round(float(score), 3) for score in sorted(kept)],
+               "with_room": [round(float(score), 3) for score in sorted(with_room)]}
+        rows.append(row)
+        say(f"    {a_try['file']:38} {row['before_s']:4.2f} s before the phrase   as kept {_spread(kept)}"
+            f" (the tool's {row['as_the_tool']:.2f})   with the room {_spread(with_room)}")
+    middle = lambda scores: scores[len(scores) // 2]
+    for voice, where, mic in sorted({(row["voice"], row["where"], row["mic_gain"]) for row in rows},
+                                    key=lambda key: (key[0], key[1], key[2] or 0)):
+        these = [row for row in rows if (row["voice"], row["where"], row["mic_gain"]) == (voice, where, mic)]
+        say(f"  {WHO.get(voice, voice)}, {RANGE.get(where, 'at ' + where)}"
+            + (f", the microphone's gain {mic:g}" if mic is not None else "")
+            + f": {len(these)} sayings; heard (the middle of the {WAKE_WAYS} at {hears_at:g} or over): as kept "
+            f"{sum(1 for row in these if middle(row['kept']) >= hears_at)}, with the room "
+            f"{sum(1 for row in these if middle(row['with_room']) >= hears_at)}; heard every way: as kept "
+            f"{sum(1 for row in these if row['kept'][0] >= hears_at)}, with the room "
+            f"{sum(1 for row in these if row['with_room'][0] >= hears_at)}")
+    return rows
+
+
 def gone_through(tries: list, embedders: dict, gains, learn_gain=None, learn_where=None, his=None, say=print,
-                 passes_at=None) -> list:
+                 passes_at=None, firsts=()) -> list:
     """The whole of it: each try's numbers by each model at each gain, the tables said, and the lines for
     the file returned. `tries[i]` has "sound" (the channel as the microphone gave it) beside its tags;
     `embedders` is name -> (speech_of(voice), numbers_of(speech)), speech_of being the lock's; `passes_at`
-    is name -> the number that model lets a voice in at, for those that have one."""
+    is name -> the number that model lets a voice in at, for those that have one; `firsts` is the lengths
+    of speech, in seconds, each try is also cut to and held against the voice learned from whole ones."""
     passes_at = passes_at or {}
     voices = [his] if his else (["h"] if any(a_try["voice"] == "h" for a_try in tries)
                                 else sorted({a_try["voice"] for a_try in tries}))
@@ -225,6 +332,19 @@ def gone_through(tries: list, embedders: dict, gains, learn_gain=None, learn_whe
                 say(f"    (each of {learned_voices} voices as her owner in turn, together)")
             for line in table(all_own, all_others, passes_at.get(name)):
                 say(line)
+            if firsts and learned_voices:
+                say("    by how much speech, whatever was said (the voice learned from whole long sentences, as above)")
+                spoken = [speech_of(as_the_lock_is_given(a_try["sound"], gain)) for a_try in tries]
+                for seconds in firsts:
+                    cut = [numbers_of(speech[:int(seconds * RATE)]) if len(speech) >= seconds * RATE else None
+                           for speech in spoken]
+                    own_cut, others_cut = [], []
+                    for voice in voices:
+                        own, others, _ = held_against(cut, tries, voice, learn_where, [found for found, _ in learned])
+                        own_cut += [(tries[i], scores) for i, scores in own.items()]
+                        others_cut += [(tries[i], scores) for i, scores in others.items()]
+                    for line in by_how_much(seconds, own_cut, others_cut):
+                        say(line)
             for i, a_try in enumerate(tries):
                 rows.append({"file": a_try["file"], "voice": a_try["voice"], "what": a_try["what"], "where": a_try["where"],
                              "mic_gain": a_try["mic_gain"], "app_gain": gain, "model": name, "speech_s": a_try["speech_s"],
@@ -248,6 +368,11 @@ def main() -> int:
     parser.add_argument("--mic", metavar="N", type=float, help="only the tries kept with the microphone's own gain at this")
     parser.add_argument("--channel", type=int, default=0, help="the microphone's channel (0 is the app's)")
     parser.add_argument("--out", metavar="FILE", type=Path, help="a line a try for each gain and model, numbers only")
+    parser.add_argument("--firsts", metavar="S", nargs="+", type=float, default=[],
+                        help="also by how much speech: each try cut to its first S seconds of speech (1 1.5 2 3)")
+    parser.add_argument("--wake", action="store_true",
+                        help="the wake word on each saying of the phrase alone, as kept and with the room before it; "
+                        "the models are not gone through")
     options = parser.parse_args()
 
     tries = []
@@ -268,6 +393,18 @@ def main() -> int:
               flush=True)
     learn_where = (set(options.learn_where.split(",")) if options.learn_where
                    else {"1"} if all(a_try["kept"] for a_try in tries) else None)
+
+    if options.wake:
+        from speech.wake_word import FRAME_SAMPLES, THRESHOLD, WakeWord
+        wake = WakeWord()
+
+        def scores_of(sound):
+            wake._memory = wake._memory_after_silence
+            return [wake._score(sound[start:start + FRAME_SAMPLES])
+                    for start in range(0, len(sound) - FRAME_SAMPLES + 1, FRAME_SAMPLES)]
+
+        the_wake_word(tries, scores_of, FRAME_SAMPLES, THRESHOLD, options.gains[0], say=lambda line: print(line, flush=True))
+        return 0
 
     import torch  # noqa: F401  before resemblyzer: imported after it on the board, torch fails
     from boot.enrollment import VoiceEnrollment
@@ -291,7 +428,7 @@ def main() -> int:
     from core.config import EMBEDDING_MATCH_THRESHOLD
     rows = gone_through(tries, embedders, options.gains, options.learn_gain, learn_where, options.his,
                         say=lambda line: print(line, flush=True),
-                        passes_at={"resemblyzer (the lock's)": EMBEDDING_MATCH_THRESHOLD})
+                        passes_at={"resemblyzer (the lock's)": EMBEDDING_MATCH_THRESHOLD}, firsts=options.firsts)
     if options.out:
         options.out.parent.mkdir(parents=True, exist_ok=True)
         with open(options.out, "w", newline="") as file:

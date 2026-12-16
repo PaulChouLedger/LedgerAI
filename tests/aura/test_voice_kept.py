@@ -322,3 +322,129 @@ def test_the_tool_writes_nothing_of_a_voice_and_touches_nothing_of_the_boards(to
     assert source.count("open(options.out, \"w\"") == 1 and "writer.writerows(rows)" in source
     assert source.index("import torch") < source.index("from boot.enrollment import"), \
         "torch before resemblyzer: imported after it on the board, torch fails"
+
+
+def numbers_by_length(speech):
+    """Stands in for a model that knows a voice the better the more of it there is: a voice is its level,
+    and a second of it is 0.3 off, two seconds 0.15."""
+    return of(float(np.abs(speech).mean()) + 0.3 / max(len(speech) / RATE, 1.0))
+
+
+def test_each_try_is_also_held_against_the_voice_by_its_first_seconds_of_speech(tool):
+    """Whatever was said: so a long sentence of another voice says what a short one of it would score."""
+    tries = [dict(a_try, file=f"t_{i:02d}.wav", mic_gain=2.0, sound=sound) for i, (a_try, sound) in enumerate(zip(
+        tries_of(("h", "l", "1", 0), ("h", "l", "1", 0), ("h", "l", "1", 0), ("h", "l", "1", 0), ("h", "l", "2", 0),
+                 ("m", "l", "2", 0), ("m", "w", "2", 0), ("h", "s", "1", 0)),
+        [said(0.40), said(0.40), said(0.40), said(0.40), said(0.30), said(0.10), said(0.10, 0.6), said(0.40, 1.5)]))]
+    heard = []
+    rows = tool.gone_through(tries, {"one": (speech_of, numbers_by_length)}, [1.0], learn_where={"1"}, say=heard.append,
+                             firsts=[1.0, 2.0, 5.0])
+    assert len(rows) == 8 and all(list(row) == tool.FIELDS for row in rows), "the file is as it was: the whole tries"
+    text = "\n".join(heard)
+    assert "by how much speech, whatever was said (the voice learned from whole long sentences, as above)" in text
+    one, two, five = (text[text.index(f"the first {seconds} s of speech"):].split("the first")[1] for seconds in ("1", "2", "5"))
+    # The voice was learned from three whole sentences (0.4 + 0.1); a second of his is at 0.4 + 0.3.
+    his = f"{np.cos(0.2):.2f}"
+    assert f"his, near             n   5: {his} / {his} / {his}" in one, "his four long ones and the short one, which has a second"
+    assert "his, across the room  n   1" in one and f"{np.cos(0.1):.2f}" in one
+    assert f"others                n   1: {np.cos(0.1):.2f}" in one, "the phrase of 0.6 s has not a second of speech"
+    assert "over every other" in one
+    assert f"his, near             n   4: {np.cos(0.05):.2f}" in two, "the short one has not two seconds"
+    assert f"others                n   1: {np.cos(0.25):.2f}" in two
+    assert "no try has that much speech" in five
+    quiet = []
+    tool.gone_through(tries, {"one": (speech_of, numbers_by_length)}, [1.0], say=quiet.append)
+    assert "by how much speech" not in "\n".join(quiet), "only when it is asked for"
+
+
+def test_a_try_a_voice_was_learned_from_is_not_held_against_it_by_its_first_seconds_either(tool):
+    tries = tries_of(*[("h", "l", "1", 3.0)] * 4)
+    whole, cut = [of(0.0)] * 4, [of(0.5)] * 4
+    own, _, profiles = tool.held_against(cut, tries, "h", None, learned_from=whole)
+    assert profiles == 4 and all(len(scores) == 1 for scores in own.values()), "each only against the three it is not among"
+
+
+def test_how_much_of_the_room_a_try_has_before_its_speech(tool):
+    room = lambda seconds: np.full(int(seconds * RATE), 0.001, np.float32)
+    spoken = np.full(int(0.8 * RATE), 0.3, np.float32)
+    assert tool.before_the_speech(np.concatenate([room(1.5), spoken, room(1.0)])) == pytest.approx(1.5, abs=0.05)
+    assert tool.before_the_speech(np.concatenate([room(0.1), spoken, room(1.0)])) == pytest.approx(0.1, abs=0.05)
+    assert tool.before_the_speech(np.concatenate([spoken, room(1.0)])) == 0.0
+    assert tool.before_the_speech(np.zeros(RATE, np.float32)) == 0.0 and tool.before_the_speech(np.zeros(0, np.float32)) == 0.0
+
+
+STEP = 1280
+
+
+def wake_scores_of(sound):
+    """Stands in for the wake word, from silence: it scores the phrase (a level of 0.3) 0.9 when it has
+    heard ten steps of the room before it and 0.4 when it has not, and anything else next to nothing."""
+    scores, room = [], 0
+    for start in range(0, len(sound) - STEP + 1, STEP):
+        loudest = float(np.abs(sound[start:start + STEP]).max())
+        if loudest > 0.2:
+            scores.append(0.9 if room >= 10 else 0.4)
+        else:
+            scores.append(0.01)
+            room += 1 if loudest > 0 else 0
+    return scores
+
+
+def a_saying(before_s):
+    level = lambda seconds, size: np.full(int(seconds * RATE), int(size * 32768), "<i2")
+    return np.concatenate([level(before_s, 0.001), level(0.8, 0.3), level(1.0, 0.001)])
+
+
+def test_the_wake_word_is_put_to_each_saying_as_kept_and_with_its_own_room_before_it(tool):
+    """Said again at once, a phrase has next to nothing of the room before it in its try, and the wake word
+    scores it low from silence: with the try's own last second given first it scores as a listener's would."""
+    tries = [dict(a_try, file=f"t_{i:02d}.wav", mic_gain=2.0, sound=sound) for i, (a_try, sound) in enumerate(zip(
+        tries_of(("h", "w", "1", 0), ("h", "w", "1", 0), ("m", "w", "2", 0), ("h", "l", "1", 0)),
+        [a_saying(1.5), a_saying(0.1), a_saying(0.1), a_saying(1.5)]))]
+    heard = []
+    rows = tool.the_wake_word(tries, wake_scores_of, STEP, 0.54, say=heard.append)
+    assert [row["file"] for row in rows] == ["t_00.wav", "t_01.wav", "t_02.wav"], "the sayings of the phrase alone"
+    waited, at_once, _ = rows
+    assert waited["before_s"] == pytest.approx(1.5, abs=0.05) and at_once["before_s"] == pytest.approx(0.1, abs=0.05)
+    assert waited["kept"] == [0.9] * 8 and waited["with_room"] == [0.9] * 8 and waited["as_the_tool"] == 0.9
+    assert at_once["kept"] == [0.4] * 8 and at_once["as_the_tool"] == 0.4, "as the measuring tool scored it"
+    assert at_once["with_room"] == [0.9] * 8, "two times its own last 0.96 s is 24 steps of the room"
+    text = "\n".join(heard)
+    assert "The wake word on 3 sayings of the phrase alone, at the app's gain 1 (it hears the phrase at 0.54)" in text
+    assert "t_01.wav" in text and "as kept 0.40 / 0.40 / 0.40 (the tool's 0.40)   with the room 0.90 / 0.90 / 0.90" in text
+    assert "her owner, near, the microphone's gain 2: 2 sayings; heard (the middle of the 8 at 0.54 or over): " \
+           "as kept 1, with the room 2; heard every way: as kept 1, with the room 2" in text
+    assert "a loudspeaker, across the room, the microphone's gain 2: 1 sayings" in text
+    for row in rows:
+        for name, value in row.items():
+            assert isinstance(value, (int, float, str)) or all(isinstance(score, float) for score in value), name
+
+
+def test_what_the_wake_word_makes_of_the_room_given_first_is_not_the_sayings_score(tool):
+    """Only the steps that have something of the try count: a model that scores whatever it is given
+    first highest scores the try's first step as kept, and the room's first step with the room."""
+    def first_is_highest(sound):
+        scores = wake_scores_of(sound)
+        return [0.99] + scores[1:] if scores else scores
+    tries = [dict(a_try, file="t.wav", mic_gain=None, sound=a_saying(1.5)) for a_try in tries_of(("h", "w", "1", 0))]
+    row, = tool.the_wake_word(tries, first_is_highest, STEP, 0.54, say=lambda line: None)
+    assert row["kept"] == [0.99] * 8 and row["with_room"] == [0.9] * 8
+
+
+def test_the_wake_word_is_scored_with_the_models_steps_falling_on_a_saying_in_eight_ways(tool):
+    given = []
+    def lengths(sound):
+        given.append(len(sound))
+        return wake_scores_of(sound)
+    tries = [dict(a_try, file="t.wav", mic_gain=None, sound=a_saying(0.5)) for a_try in tries_of(("h", "w", "1", 0))]
+    tool.the_wake_word(tries, lengths, STEP, 0.54, say=lambda line: None)
+    whole = len(a_saying(0.5))
+    assert given[0::2] == [whole + shift for shift in range(0, STEP, 160)], "as kept: silence put before it, 10 ms more each time"
+    assert given[1::2] == [whole + 2 * 15360 - shift for shift in range(0, STEP, 160)], "with the room: 10 ms less of it each time"
+
+
+def test_the_wake_words_run_goes_through_no_model_and_is_the_apps_wake_word(tool):
+    source = (REPO / "tools" / "voice" / "score_kept.py").read_text()
+    wake = source[source.index("    if options.wake:"):source.index("    import torch")]
+    assert "from speech.wake_word import FRAME_SAMPLES, THRESHOLD, WakeWord" in wake and "return 0" in wake
+    assert "wake._memory = wake._memory_after_silence" in wake, "each sound from silence, as the measuring tool scored a try"

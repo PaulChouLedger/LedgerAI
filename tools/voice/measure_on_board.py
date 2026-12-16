@@ -40,6 +40,16 @@ a half around the phrase, which is what a wake could be judged by. When her owne
 three times, the rest of the phrases are also scored against those three (in memory only): whether a
 voice is told better by the phrase when the phrase is what was learned.
 
+The wake word is given a try's own last second, twice, before the try: that is the room, which a
+listener that has been listening has heard. Until 16 December it was given the try from silence, with
+what the try had of the room before its first word: a second and a half when he had waited, next to
+nothing when he said the phrase again at once (the tool does not read the microphone while it works a
+try out), and from silence the model scores a phrase it has heard next to nothing before far lower. On
+15 December his phrase, said four times two seconds apart, scored 0.95, 0.69, 0.51 and 0.47 so, and
+0.73 said once after a pause; the Mac's six voices score the same saying 0.94 in the middle with a second and
+a half of the room before it and 0.73 with a tenth of a second, and with the try's own room given first
+0.93 and 0.95.
+
 The two files are written anew after every try, so a run that is ended in any way has left what it had.
 Runs made one after another (he, then the Mac's voices) are put in one table afterwards, on any machine:
 
@@ -80,6 +90,7 @@ THE_LISTENERS_BEFORE_S = 0.48       # of which the listener's recording has this
 LONGEST_S = 15.0
 FIRSTS_S = (0.5, 0.75, 1.0, 1.5, 2.0, 3.0)
 AROUND_THE_PHRASE_S = (1.3, 0.2)    # before and after the step at which the wake word's score is highest
+THE_ROOM_STEPS, THE_ROOM_TIMES = 12, 2      # a try's last 0.96 s, given to the wake word twice before the try
 LEARNS_THE_PHRASE_FROM = 3          # of her owner's sayings of it
 OUT_DIR = REPO / "scratch" / "sound" / "voice_measure"
 XVF_HOST = "/opt/xvf_host/xvf_host"  # Seeed's tool for the microphone's settings (setup/install_board.sh puts it there)
@@ -335,9 +346,17 @@ def _a_try(stream, detector, torch, gain: float, gives_up_after_s: float | None 
 
 
 def _wake_scores(wake, voice: np.ndarray) -> list:
-    """The wake word's score at each of its steps over a try, from silence."""
+    """The wake word's score at each of its steps over a try. The model is first given the room, as a
+    listener that has been listening has heard it: the try's own last 0.96 s, twice (a try ends when
+    nobody has spoken for a second). A try that ended because it was as long as a try may be has no such
+    end, and is scored from silence."""
     from speech.wake_word import FRAME_SAMPLES
     wake._memory = wake._memory_after_silence
+    if len(voice) < LONGEST_S * RATE:
+        room = voice[-THE_ROOM_STEPS * FRAME_SAMPLES:]
+        for _ in range(THE_ROOM_TIMES):
+            for start in range(0, len(room) - FRAME_SAMPLES + 1, FRAME_SAMPLES):
+                wake._score(room[start:start + FRAME_SAMPLES])
     return [float(wake._score(voice[start:start + FRAME_SAMPLES]))
             for start in range(0, len(voice) - FRAME_SAMPLES + 1, FRAME_SAMPLES)]
 

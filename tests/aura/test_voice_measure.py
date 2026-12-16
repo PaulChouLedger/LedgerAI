@@ -4,6 +4,8 @@ microphone, the speech detector and the model itself are the board's.
 """
 import csv
 import importlib.util
+import types
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -220,3 +222,45 @@ def test_the_tool_reads_the_voice_she_learned_and_never_writes_it():
     for the_listeners in ("VAD_START_THRESH    = 0.45", "VAD_CONFIRM_FRAMES  = 3", "VAD_SILENCE_THRESH  = 0.10",
                           "SILENCE_TIMEOUT     = 1.0"):
         assert the_listeners in listener, f"the tool records as the listener does: {the_listeners}"
+
+
+class AWake:
+    """Stands in for the app's wake word: its score is how loud the step is, and it notes what it was given."""
+
+    def __init__(self):
+        self._memory, self._memory_after_silence, self.given = "of what came before", "after silence", []
+
+    def _score(self, frame):
+        self.given.append((self._memory, float(np.abs(frame).max())))
+        self._memory = "of this run"
+        return float(np.abs(frame).max())
+
+
+@pytest.fixture
+def wake_word(monkeypatch):
+    import speech
+    module = types.ModuleType("speech.wake_word")
+    module.FRAME_SAMPLES = 1280
+    monkeypatch.setitem(sys.modules, "speech.wake_word", module)
+    monkeypatch.setattr(speech, "wake_word", module, raising=False)
+
+
+def test_the_wake_word_is_given_a_trys_own_room_before_the_try(tool, wake_word):
+    """A phrase said again at once has next to nothing of the room before it in its try, and from silence
+    the wake word scores such a phrase far lower than a listener's does, which has heard the room."""
+    room = lambda seconds: np.full(int(seconds * RATE), 0.001, np.float32)
+    voice = np.concatenate([room(0.1), np.full(int(0.8 * RATE), 0.3, np.float32), room(1.0)])
+    wake = AWake()
+    scores = tool._wake_scores(wake, voice)
+    assert len(scores) == len(voice) // 1280 and max(scores) == pytest.approx(0.3), "a score a step of the try, and no more"
+    assert len(wake.given) == 24 + len(scores), "the try's last 0.96 s, twice, and then the try"
+    assert wake.given[0][0] == "after silence", "from silence, and then the room"
+    assert all(loudest == pytest.approx(0.001) for _, loudest in wake.given[:24]), "the room, and nothing of the phrase"
+    assert [loudest for _, loudest in wake.given[24:]] == pytest.approx(scores)
+
+
+def test_a_try_that_ended_for_its_length_has_no_room_at_its_end(tool, wake_word):
+    wake = AWake()
+    voice = np.full(int(tool.LONGEST_S * RATE), 0.3, np.float32)
+    scores = tool._wake_scores(wake, voice)
+    assert len(wake.given) == len(scores) == len(voice) // 1280 and wake.given[0][0] == "after silence"
