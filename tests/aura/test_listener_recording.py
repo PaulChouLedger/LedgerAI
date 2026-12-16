@@ -255,8 +255,8 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
         listener._whisper.submit = submit
     if whole is not None:
         transcript = listener._transcript
-        listener._transcript = lambda frames, *more: (
-            whole.append([int(frame[0, module.MIC_CHANNEL]) for frame in frames]), transcript(frames, *more))[1]
+        listener._transcript = lambda frames, *more, **how: (
+            whole.append([int(frame[0, module.MIC_CHANNEL]) for frame in frames]), transcript(frames, *more, **how))[1]
 
     def note(name):
         return lambda **values: emitted.append((name, next((values[key] for key in ("text", "state", "active", "open")
@@ -770,6 +770,25 @@ def test_a_transcript_whisper_is_unsure_of_is_not_passed_on(listener_module):
     assert module.why_not_answered("What time is it?", module.WHISPER_MIN_LOG_PROB - 0.01, 0.0)
     assert module.why_not_answered("What time is it?", -0.2, module.WHISPER_MAX_NO_SPEECH + 0.01)
     assert module.why_not_answered("What time is it?", module.WHISPER_MIN_LOG_PROB, module.WHISPER_MAX_NO_SPEECH) is None
+
+
+def test_more_is_asked_of_the_transcript_of_a_reply_with_no_wake_phrase(listener_module):
+    """The Orin NX, 15 December: the three transcripts Whisper was least sure of that day, at -0.87, -0.79
+    and -0.75, were replies with no wake phrase, and none was what anybody had said to her; the next was at
+    -0.55. Only her having just spoken says that a reply is meant for her."""
+    module = listener_module
+    assert module.WHISPER_MIN_LOG_PROB < module.REPLY_MIN_LOG_PROB == -0.7
+    for unsure in (-0.87, -0.79, -0.75):
+        why = module.why_not_answered("Vegas, Pickups.", unsure, 0.05, a_reply=True)
+        assert why == f"Whisper was not sure enough of a reply with no wake phrase: log_prob={unsure:.2f}, under -0.7"
+        assert module.why_not_answered("What time is it?", unsure, 0.05) is None, "after the wake phrase it is answered as ever"
+    for sure in (-0.7, -0.55, -0.2):
+        assert module.why_not_answered("And the electrician?", sure, 0.02, a_reply=True) is None
+
+
+def test_a_reply_can_be_held_to_the_same_as_what_follows_the_wake_phrase_as_it_was(listener_module, monkeypatch):
+    monkeypatch.setattr(listener_module, "REPLY_MIN_LOG_PROB", None)
+    assert listener_module.why_not_answered("Vegas, Pickups.", -0.87, 0.05, a_reply=True) is None
 
 
 def voice_like(level, seconds=1.0):
@@ -1672,6 +1691,38 @@ class Owner:
 def the_reply(module):
     open_at = first_heard_after_her(module)
     return frames_between(open_at + 20, open_at + 70)
+
+
+def test_a_reply_whisper_is_unsure_of_is_not_answered_and_the_reply_may_still_come(listener_module, monkeypatch, capsys):
+    """As a noise in the five seconds: it is not passed on, and what he says after it still is. After the
+    wake phrase the same transcript is answered."""
+    module = listener_module
+    open_at = first_heard_after_her(module)
+    noise, reply = frames_between(open_at + 10, open_at + 25), frames_between(open_at + 80, open_at + 130)
+    emitted = []
+    recordings = run(module, monkeypatch, frames=500, speech=noise | reply, she_says=[ANSWER],
+                     whisper_says=[("Vegas, Pickups.", -0.87, 0.05), ("The tall one.", -0.3, 0.02)], emitted=emitted,
+                     events=FOLLOW_UP)
+    assert len(recordings) == 2
+    assert [event for event in emitted if event[0] in ("listener.follow_up", "transcript.ready")] == [
+        ("listener.follow_up", True), ("listener.follow_up", False), ("transcript.ready", "The tall one.")]
+    assert "[listener] Rejected (Whisper was not sure enough of a reply with no wake phrase: log_prob=-0.87, under -0.7)" \
+        in capsys.readouterr().out
+    # ... and after the wake phrase
+    emitted = []
+    run(module, monkeypatch, frames=200, speech=frames_between(40, 80), wake_at=[20],
+        whisper_says=[("Vegas, Pickups.", -0.87, 0.05)], emitted=emitted)
+    assert ("transcript.ready", "Vegas, Pickups.") in emitted
+
+
+@pytest.mark.parametrize("says", [True, None])
+def test_a_reply_in_her_owners_voice_that_whisper_is_unsure_of_is_not_answered_either(listener_module, monkeypatch, says):
+    """With a voice learned (the lock is asked first) and with none: the bar is of the transcript."""
+    module, emitted = listener_module, []
+    run(module, monkeypatch, frames=400, speech=the_reply(module), she_says=[ANSWER],
+        her_owner=Owner(says=[True]) if says else None, whisper_says=[("Can you make oil free key?", -0.75, 0.02)],
+        emitted=emitted, events=FOLLOW_UP)
+    assert not [event for event in emitted if event[0] == "transcript.ready"]
 
 
 def test_a_reply_in_her_owners_voice_is_answered_as_before(listener_module, monkeypatch):

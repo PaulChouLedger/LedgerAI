@@ -399,6 +399,56 @@ def test_a_sentence_that_speaks_of_somebody_is_kept_with_what_he_said_of_them(ll
     assert one.over() == [] and len(llm.store.things()) == 2
 
 
+def test_what_says_nothing_of_him_or_to_her_is_not_kept_though_the_model_picks_it(llm, capsys):
+    """The Orin NX, 15 December: two words Whisper wrote of a quiet recording, which nobody had said, were
+    picked, filed as where the user lives and listed on the screen under "About me"."""
+    files = {"Vegas, Pickups.": "The user's location is Vegas, Pickups.\nsection: me\nlimit: no\n"
+                                "asked: Where am I currently? Where do I live now?\nlasting: yes"}
+    model = Model("2", files)
+    one = keeper(llm, model)
+    one.heard("Who is that across the kitchen?")
+    one.heard("Vegas, Pickups.")
+    assert one.over() == [] and llm.store.things() == []
+    assert len(model.asked) == 1, "it is not filed: the model is asked which, and no more"
+    log = capsys.readouterr().out
+    assert "[keeps] 1 thing(s) the model picked say nothing of the user or to her by their words, and are not kept" in log
+    assert "Vegas" not in log
+
+
+@pytest.mark.parametrize("said", ["Las Vegas.", "The blue one.", "Elena does.", "Speak slowly, please.", "Dev Okafor, the plumber.",
+                                  "The spare key is under the flowerpot."])
+def test_words_that_say_nothing_of_anybody_by_themselves_are_not_kept(llm, said):
+    """The last three are what the rule costs."""
+    one = keeper(llm, Model("1", {said: f"The user said {said}\nsection: other\nlimit: no\nasked: What?\nlasting: yes"}))
+    one.heard(said)
+    assert one.over() == []
+
+
+@pytest.mark.parametrize("said", ["I'm vegetarian.", "My plumber is called Dev Okafor.", "We live in Porto.", "Our dog is Biscuit.",
+                                  "Don't wake me before noon.", "Keep your answers short.", "Call me Mara.", "That car is mine."])
+def test_what_speaks_of_him_or_to_her_is_kept_as_it_was(llm, said):
+    files = {said: f"The user said so.\nsection: other\nlimit: no\nasked: What?\nlasting: yes"}
+    one = keeper(llm, Model("1", files))
+    one.heard(said)
+    assert [thing.said for thing in one.over()] == [said]
+
+
+def test_a_sentence_kept_with_the_one_before_it_speaks_of_him_through_that_one(llm):
+    files = {"My plumber is called Dev Okafor. His number is 555 0177.":
+             "The user's plumber is called Dev Okafor. His number is 555 0177.\nsection: people\nlimit: no\nasked: Who?\nlasting: yes"}
+    one = keeper(llm, Model("1, 2", files))
+    one.heard("My plumber is called Dev Okafor.")
+    one.heard("His number is 555 0177.")
+    assert [thing.said for thing in one.over()] == ["My plumber is called Dev Okafor. His number is 555 0177."]
+
+
+def test_whatever_the_model_picks_can_be_filed_as_it_was(llm, monkeypatch):
+    monkeypatch.setattr(llm.keeps, "SPEAKS_OF_HIM_OR_TO_HER", None)
+    one = keeper(llm, Model("1", {"Vegas, Pickups.": "The user's location is Vegas, Pickups.\nsection: me\nlimit: no\nasked: Where?\nlasting: yes"}))
+    one.heard("Vegas, Pickups.")
+    assert len(one.over()) == 1
+
+
 def test_nothing_picked_nothing_kept_and_the_model_is_asked_once(llm):
     model = Model("none")
     one = keeper(llm, model)

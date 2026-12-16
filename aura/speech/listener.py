@@ -237,6 +237,20 @@ ECHO_HOLDOFF_S        = 0.3
 # (`[whisper_engine] '...' (..., conf=, nsp=)`) with the real microphone.
 WHISPER_MIN_LOG_PROB     = -1.0
 WHISPER_MAX_NO_SPEECH    = 0.70
+# More is asked of a reply with no wake phrase: only her having just spoken
+# says that it is meant for her. The Orin NX, 15 December, the real
+# microphone: of 43 transcripts that day the three Whisper was least sure of
+# were all such replies, at -0.87, -0.79 and -0.75, and none of them was
+# what anybody had said to her: the first was two words written of a
+# recording that began at rms 0.008, which she answered and then kept as a
+# thing about the user (llm/keeps.py), the others were the room's talk,
+# garbled. The next was at -0.55, and from there up they read as what
+# somebody said; the twelve said after the wake phrase were at -0.30 and
+# better. In the simulation the replies that are answered are at -0.24 and
+# better. One day of one board: to be looked at again with more. A reply
+# under it is not answered, and the time for a reply runs on. None: a reply
+# is held to WHISPER_MIN_LOG_PROB alone, as until 15 December.
+REPLY_MIN_LOG_PROB       = -0.7
 
 # Bandpass filter for speech (80-7500 Hz) — removes fan rumble + high-freq hiss
 _BANDPASS_SOS = butter(4, [80.0, 7500.0], btype="bandpass", fs=SAMPLE_RATE, output="sos")
@@ -473,10 +487,14 @@ def transcribe(audio: np.ndarray, sr: int = SAMPLE_RATE) -> tuple[str, float, fl
     return whisper_engine.transcribe(filtered, sr)
 
 
-def why_not_answered(text: str, avg_log_prob: float, no_speech_prob: float) -> Optional[str]:
-    """Why a transcript is not passed on to be answered; None if it is."""
+def why_not_answered(text: str, avg_log_prob: float, no_speech_prob: float, a_reply: bool = False) -> Optional[str]:
+    """Why a transcript is not passed on to be answered; None if it is.
+    `a_reply`: it was said with no wake phrase, after she spoke."""
     if avg_log_prob < WHISPER_MIN_LOG_PROB or no_speech_prob > WHISPER_MAX_NO_SPEECH:
         return f"low confidence (log_prob={avg_log_prob:.2f}, nsp={no_speech_prob:.2f})"
+    if a_reply and REPLY_MIN_LOG_PROB is not None and avg_log_prob < REPLY_MIN_LOG_PROB:
+        return (f"Whisper was not sure enough of a reply with no wake phrase: log_prob={avg_log_prob:.2f}, "
+                f"under {REPLY_MIN_LOG_PROB}")
     words = re.sub(r"[^\w\s']", " ", text.lower()).split()
     if not words:
         return "no words"
@@ -952,7 +970,7 @@ class Listener:
                 if whose == ANOTHERS:
                     window_ends = 0.0
             else:
-                text = self._transcript(frames, spoke_s, begun)
+                text = self._transcript(frames, spoke_s, begun, a_reply=follow_up)
             vad.reset_states()
             if text and self._muted:
                 # Muted while Whisper ran
@@ -1001,13 +1019,13 @@ class Listener:
         that is not for Whisper anyway (too short, too faint, her own voice
         in it) is not asked about: `_transcript` says why it is not answered."""
         if not frames or self._not_for_whisper(frames, spoke_s):
-            return self._transcript(frames, spoke_s, begun), None
+            return self._transcript(frames, spoke_s, begun, a_reply=True), None
         bus.emit("listener.state", state="transcribing")
         recording = np.concatenate(frames)
         written = begun.result() if begun else self._written_if_his(_loud(recording), _voice(recording))
         if isinstance(written, str):
             return None, written
-        return self._transcript(frames, spoke_s, written=written), None
+        return self._transcript(frames, spoke_s, written=written, a_reply=True), None
 
     def _written_if_his(self, loud: np.ndarray, voice: np.ndarray):
         """Whisper's transcript of a reply (`loud`, as Whisper is given it),
@@ -1213,11 +1231,13 @@ class Listener:
         return self._whisper.submit(transcribe, _loud(recording))
 
     def _transcript(self, frames: list, spoke_s: float, begun: Optional[concurrent.futures.Future] = None,
-                    written: Optional[tuple] = None) -> Optional[str]:
+                    written: Optional[tuple] = None, a_reply: bool = False) -> Optional[str]:
         """What was said in a recording, if it is to be answered. If not, the
         log says why. `begun` is Whisper's work on the recording, where it was
         begun before the recording was over; `written` is its transcript,
-        where that has been waited for already (`_a_reply`)."""
+        where that has been waited for already (`_a_reply`). `a_reply`: it
+        was said with no wake phrase, and more is asked of its transcript
+        (REPLY_MIN_LOG_PROB)."""
         if not frames:
             return None
         why_not = self._not_for_whisper(frames, spoke_s)
@@ -1237,7 +1257,7 @@ class Listener:
         audio = _voice(recording)
         if not text:
             return None
-        why_not = why_not_answered(text, avg_log_prob, no_speech_prob)
+        why_not = why_not_answered(text, avg_log_prob, no_speech_prob, a_reply)
         if why_not:
             print(f"[listener] Rejected ({why_not}): '{text}'")
             _diag_rejected(text, why_not)

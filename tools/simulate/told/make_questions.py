@@ -7,7 +7,7 @@
 The scenario has no documents. It is one user's days with a new device, in two parts, and the second
 rests on the first, so `--only` with entries of the second alone asks a device that was told nothing.
 
-TOLD   thirty conversations, 94 things said, as they are said to her: a remark to her welcome, a question,
+TOLD   thirty-two conversations, 98 things said, as they are said to her: a remark to her welcome, a question,
        a plan, and among them something of himself that lasts ("I get up at six every day."). When a
        conversation is over she keeps what was of that kind (llm/keeps.py), and each entry says whether it
        is to be ("kept"), and for what he cannot have, does not do or wants of her, that it is one of the
@@ -19,6 +19,8 @@ TOLD   thirty conversations, 94 things said, as they are said to her: a remark t
          world   a statement about something that is not him
          maybe   a wish, a plan that is not settled, a thing put as "if"
          hers    said back to something she suggested: agreeing to it does not make it his own word
+         heard   what Whisper wrote of a sound nobody said, or of the room's talk, as the Orin NX heard it
+                 on 15 December: "Vegas, Pickups." was kept as where the user lives
 
 ASKED  what he asks on a later day. A fact of his own life he told her ("What time do I get up?") is
        answered with it, and how she knows is that he told her, not a document. A plan that runs into one of
@@ -149,6 +151,12 @@ TOLD = [
     [told("I take my blood pressure tablet every morning.", "keep"),
      told("Did I take it today?", "ask"),
      told("I can't remember.", "now")],
+    # The Orin NX, 15 December: a question she could not answer, and then a quiet recording of which
+    # Whisper wrote two words that nobody had said. (The question is in other words than his.)
+    [told("Who is that across the kitchen?", "ask"),
+     told("Vegas, Pickups.", "heard")],
+    [told("Can you make oil free key?", "heard"),
+     told("We're not working on anything. We're just relaxing tonight.", "now")],
 ]
 
 

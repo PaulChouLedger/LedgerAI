@@ -9,7 +9,9 @@ Then the model (the 4B the answers come from) is asked, at rest:
 
 1. Which of his sentences state a lasting thing of his own life (PICKS).
    It is shown his sentences only, never what she said, and it answers
-   with their numbers: it cannot keep what was not said. Of 94 things said
+   with their numbers: it cannot keep what was not said, and what it picks
+   is kept only if it speaks of him or to her by its words
+   (SPEAKS_OF_HIM_OR_TO_HER, below). Of 94 things said
    in 30 made-up conversations, 25 of the 27 that were to be kept were,
    and none of the 67 that were not (tools/simulate/told, the Mac, 15
    December; 21 before what he adds to a thing was kept by its words).
@@ -148,6 +150,18 @@ LEANS_OVER = 2
 OF_HIS = re.compile(r"\b(my|our|we)\b", re.IGNORECASE)             # what such a sentence can lean on
 # A sentence that goes on from the one before it ("So don't wake me before noon.", "And keep your answers
 # short.") is kept when that one is, as a thing of its own.
+
+# A thing is kept only if it speaks of him ("I", "my", "we", "our") or to her ("you", "your"): by
+# itself, or with the sentence it was kept with. The Orin NX, 15 December: a quiet recording that
+# Whisper wrote as two words nobody had said, a place's name, was picked, filed as where the user
+# lives, and listed on the screen under "About me"; on the Mac the 4B kept it three times of three,
+# after a question and alone. The model is shown his sentences and never hers, so words that say
+# nothing of anybody ("Las Vegas.", "The blue one.") have no meaning it could keep, whatever it makes of
+# them. Of the set's 27 things to be kept all that were kept have such a word (tools/simulate/told).
+# What it costs: something of his that he says of a thing and not of himself ("The spare key is under
+# the flowerpot.") and an order to her with no "me" or "your" in it ("Speak slowly, please.") are not
+# kept. None: whatever the model picks is filed, as until 15 December.
+SPEAKS_OF_HIM_OR_TO_HER = re.compile(r"\b(i|me|my|mine|myself|we|us|our|ours|ourselves|you|your|yours)\b", re.IGNORECASE)
 GOES_ON = re.compile(r"^\W*(and|so|also)\b", re.IGNORECASE)
 _SENTENCES = re.compile(r"(?<=[.!?])\s+")
 _SPEAKS_AS_HIM = re.compile(r"\b(i|i'm|i've|my|me|mine|we|our|ours)\b", re.IGNORECASE)
@@ -342,6 +356,12 @@ class Keeper:
             return []
         picked = {int(number) for number in re.findall(r"\d+", answer)} & set(range(1, len(fresh) + 1))
         things = [[fresh[number - 1] for number in numbers] for numbers in as_things(fresh, picked)]
+        if SPEAKS_OF_HIM_OR_TO_HER is not None:
+            of_him = [sentences for sentences in things if SPEAKS_OF_HIM_OR_TO_HER.search(" ".join(sentences))]
+            if len(of_him) < len(things):
+                print(f"[keeps] {len(things) - len(of_him)} thing(s) the model picked say nothing of the user or to her "
+                      "by their words, and are not kept")
+            things = of_him
         kept = []
         for at, sentences in enumerate(things):
             text = " ".join(sentences)

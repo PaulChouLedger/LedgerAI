@@ -184,7 +184,7 @@ def test_the_set_of_what_he_tells_her_is_what_its_script_writes(ask, monkeypatch
     made = importlib.import_module("make_questions")
     assert (told / "questions.json").read_text() == made.written(), "run tools/simulate/told/make_questions.py"
     said = [entry for conversation in made.TOLD for entry in conversation]
-    assert all("kept" in entry for entry in said) and len(said) == 94
+    assert all("kept" in entry for entry in said) and len(said) == 98
     to_keep = [entry for entry in said if entry["kept"]]
     assert len(to_keep) == 27 and sum(entry["limit"] for entry in to_keep) == 6
     asked = [entry for conversation in made.ASKED for entry in conversation]
@@ -199,7 +199,7 @@ def test_the_set_of_what_he_tells_her_is_what_its_script_writes(ask, monkeypatch
     assert [entry["ask"] for entry in asked if asks_to_forget(entry["ask"]) is not None] == [
         "Forget that I don't like fish.", "Forget what I told you about my car."]
     entries = ask.entries_of(told, set())
-    assert len(entries) == 94 + len(asked) and sum(begins for _number, _question, begins in entries) == 64
+    assert len(entries) == 98 + len(asked) and sum(begins for _number, _question, begins in entries) == 66
 
 
 # --- the household scenario -----------------------------------------------------
