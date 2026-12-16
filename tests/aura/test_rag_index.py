@@ -318,7 +318,7 @@ def test_the_index_file_holds_no_code(data, embedder):
         about = json.loads(str(stored["about"]))
         assert stored["vectors"].dtype == np.float32 and stored["vectors"].shape == (1, 256)
     assert about["made"] == {"model": index_module.EMBEDDING_MODEL, "way": index_module.MADE_THE_WAY}
-    assert about["files"]["notes.txt"].keys() == {"size", "mtime_ns"}
+    assert about["files"]["notes.txt"].keys() == {"size", "mtime_ns", "facts"} and about["files"]["notes.txt"]["facts"] == {}
 
 
 def test_an_index_made_with_another_model_is_made_again(data, embedder, monkeypatch, capsys):
@@ -993,3 +993,125 @@ def test_what_is_written_about_the_documents_is_not_found_by_its_words(data, emb
     search = Search(data)
     for question in ("Which documents do I have on this device?", "What are the headings of the manual, a text file?"):
         assert all(found.parts for found in search.by_words(question, most=9, within=0.0)), question
+
+
+# --- what is counted of a document as a whole ------------------------------------------------------
+
+def a_conversation(messages: int = 4) -> str:
+    """A conversation as a messenger exports it, a web page; made up."""
+    lines = ['<html><head><meta charset="utf-8"><title>Exported Data</title></head><body><div class="page_wrap">',
+             '<div class="page_header chat_header"><div class="content bubble"><div class="body">',
+             '<div class="name bold">Tobias Renner</div></div></div></div><div class="page_body chat_page"><div class="history">']
+    for number in range(messages):
+        who = ("Tobias Renner", "Mara Lind")[number % 2]
+        lines.append(f'<div class="message default clearfix" id="message{number}"><div class="body">'
+                     f'<div class="pull_right date details" title="{14 + number % 3} June 2025, 18:{number % 60:02d}:00">18:{number % 60:02d}</div>'
+                     f'<div class="from_name">{who}</div><div class="text">The boat needs paint, coat {number}.</div></div></div>')
+    return "\n".join(lines) + "\n</div></div></div></body></html>\n"
+
+
+def test_the_ingest_keeps_what_is_counted_of_a_conversation_and_nothing_of_any_other_file(data, embedder, capsys):
+    put(data, "messages.html", a_conversation(5))
+    put(data, "notes.txt", PLUMBER)
+    Ingest(data).sync(settled_only=False)
+    files = Index.load(index_file(data)).files
+    assert files["notes.txt"]["facts"] == {}
+    assert files["messages.html"]["facts"] == {
+        "kind": "conversation", "title": "Tobias Renner", "messages": 5, "by": [["Tobias Renner", 3], ["Mara Lind", 2]],
+        "first": "2025-06-14", "last": "2025-06-16", "months": [["2025-06", 5]]}
+    said = capsys.readouterr().out
+    assert "[ingest] Indexed messages.html: 1 passages in " in said and "s; a conversation of 5 messages\n" in said
+    # the log has how many, and nothing a message says or whose it is
+    assert "Tobias" not in said and "paint" not in said
+
+
+def test_a_file_nothing_could_be_made_of_has_nothing_counted(data, embedder):
+    put(data, "empty.txt", "")
+    ingest = Ingest(data)
+    ingest.sync(settled_only=False)
+    assert "facts" not in Index.load(index_file(data)).files["empty.txt"] and list(ingest.unreadable()) == ["empty.txt"]
+    assert ingest.sync(settled_only=False) is False
+
+
+def as_it_was_read_before(data: Path) -> None:
+    """The index as an ingest that counted nothing left it: no file has "facts"."""
+    index = Index.load(index_file(data))
+    for about in index.files.values():
+        about.pop("facts", None)
+    index.save(index_file(data))
+
+
+def test_a_conversation_that_was_read_before_anything_was_counted_is_read_again_once(data, embedder, monkeypatch, capsys):
+    """A board has the user's documents in its index when it gets this code, and the index's other
+    files are not read again for it: their passages are as they would be."""
+    put(data, "messages.html", a_conversation(5))
+    put(data, "notes.txt", PLUMBER)
+    put(data, "empty.txt", "")
+    Ingest(data).sync(settled_only=False)
+    as_it_was_read_before(data)
+    capsys.readouterr()
+    embedder.texts.clear()
+
+    ingest = Ingest(data)
+    assert ingest.sync() is True            # (at its first look, with nothing seen before: the file is as the index has it)
+    said = capsys.readouterr().out
+    assert "[ingest] messages.html is a conversation, and is read again as one" in said
+    assert "Indexed notes.txt" not in said and "empty.txt" not in said
+    assert all(text.startswith("messages") for text in embedder.texts) and embedder.texts
+    files = Index.load(index_file(data)).files
+    assert files["messages.html"]["facts"]["messages"] == 5 and files["notes.txt"]["facts"] == {}
+    assert indexed(data).keys() == {"messages.html", "notes.txt"}
+
+    embedder.texts.clear()
+    assert ingest.sync() is False and Ingest(data).sync() is False
+    assert embedder.texts == [] and "[ingest]" not in capsys.readouterr().out
+
+
+def test_of_files_read_before_that_are_no_conversation_it_is_noted_once_that_nothing_is_counted(data, embedder, capsys):
+    put(data, "notes.txt", PLUMBER)
+    put(data, "alarm.txt", ALARM)
+    Ingest(data).sync(settled_only=False)
+    as_it_was_read_before(data)
+    before = Index.load(index_file(data))
+    capsys.readouterr()
+    embedder.texts.clear()
+    written = os.stat(index_file(data)).st_ino              # (a file written anew is another file; its time may be the same)
+
+    assert Ingest(data).sync() is False                     # nothing of the index's passages changed
+    after = Index.load(index_file(data))
+    assert {name: about["facts"] for name, about in after.files.items()} == {"notes.txt": {}, "alarm.txt": {}}
+    assert after.passages == before.passages and np.array_equal(after.vectors, before.vectors)
+    assert embedder.texts == [] and capsys.readouterr().out == ""
+    assert os.stat(index_file(data)).st_ino != written
+    # ... and at the next look nothing is written at all
+    written = os.stat(index_file(data)).st_ino
+    assert Ingest(data).sync() is False and os.stat(index_file(data)).st_ino == written
+
+
+def test_the_search_says_what_was_counted_of_a_document_and_writes_it_about_the_conversation(data, embedder):
+    put(data, "messages.html", a_conversation(5))
+    put(data, "notes.txt", PLUMBER)
+    Ingest(data).sync(settled_only=False)
+    search = Search(data)
+    assert search.facts_of("messages.html")["messages"] == 5
+    assert search.facts_of("notes.txt") == {} and search.facts_of("no such file") == {}
+    # one passage of it, and still a passage about it: what is counted of it stands nowhere else
+    assert search.how_many_of("messages.html") == 1
+    found = {(passage.file, passage.heading): passage.text for passage in search.find("how many messages", 10, 0.0)}
+    assert found[("messages.html", "About this document")].splitlines()[:2] == [
+        'messages.html is one of my documents: a conversation named "Tobias Renner" of 5 messages, from 14 June 2025 to '
+        '16 June 2025: 3 from Tobias Renner and 2 from Mara Lind.',
+        "Messages in each month: June 2025: 5."]
+    assert ('messages.html: a conversation named "Tobias Renner" of 5 messages, from 14 June 2025 to 16 June 2025\n'
+            in found[("my documents", "The list of my documents")] + "\n")
+
+
+def test_what_was_counted_is_forgotten_with_the_document(data, embedder):
+    file = put(data, "messages.html", a_conversation(5))
+    ingest = Ingest(data)
+    ingest.sync(settled_only=False)
+    search = Search(data)
+    assert search.facts_of("messages.html")
+    file.unlink()
+    ingest.sync(settled_only=False)
+    assert search.facts_of("messages.html") == {}

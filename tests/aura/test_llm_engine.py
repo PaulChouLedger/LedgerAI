@@ -89,6 +89,11 @@ class Search:
         # every passage of a document, in its order (`all_of`, `how_many_of`): file -> [Found]; a document
         # it does not have here is a long one
         self.documents, self.asked_for_all_of = {}, []
+        # what the ingest counted of a document as a whole (`facts_of`): file -> {...}
+        self.counted = {}
+
+    def facts_of(self, file):
+        return self.counted.get(file, {})
 
     def find(self, question, most, least_score):
         self.queries.append((question, most, least_score))
@@ -2010,3 +2015,78 @@ def test_a_month_that_is_named_without_its_year_is_the_one_he_means(rule, monkey
     assert rule.that_month_without_its_year(asked, []) == ""
     monkeypatch.setattr(rule, "THAT_MONTH_WITHOUT_ITS_YEAR", None)
     assert rule.that_month_without_its_year(asked, [december]) == ""
+
+
+# ── What was counted of a document as a whole ────────────────────────────────
+
+COUNTED = {"kind": "conversation", "title": "Tobias Renner", "messages": 1430, "by": [["Tobias Renner", 720], ["Mara Lind", 710]],
+           "first": "2025-06-14", "last": "2026-09-26", "months": [["2025-06", 72], ["2026-09", 61]]}
+THE_COUNT = ('[Counted for you: messages.html is a conversation named "Tobias Renner" of 1,430 messages, from 14 June 2025 to '
+             '26 September 2026: 720 from Tobias Renner and 710 from Mara Lind.')
+
+
+def of_the_conversation(count=3):
+    return [passage(f"4 March, 18:0{number}, Tobias Renner: Message {number}.", file="messages.html", heading="March 2026",
+                    score=0.7 - number / 100) for number in range(count)]
+
+
+def test_what_was_counted_of_a_conversation_comes_with_its_passages(rule, capsys):
+    """The Orin NX, 15 December: given seven pieces of a conversation of about 1,400 messages and asked
+    to summarise it, she said that there were twenty-eight messages."""
+    engine = engine_with(rule, Model(), of_the_conversation())
+    engine._search.counted = {"messages.html": COUNTED}
+    list(engine.reply("Summarize my conversation with Tobias.", []))
+    said = last_of(engine._llm.asked[0][0])
+    assert THE_COUNT + " What is above is only a small part of it: count nothing in it yourself.]" in said
+    assert said.index("Message 2.") < said.index("[Counted for you:") < said.index("[My question is:")
+    out = capsys.readouterr().out
+    assert "[llm_engine] What was counted of 1 conversation(s) is given with them" in out
+    # the log has that it was given, and nothing of what was counted: neither the names nor the numbers
+    assert "Tobias Renner" not in out and "1,430" not in out and "720" not in out
+
+
+def test_it_comes_with_any_question_that_is_given_a_passage_of_the_conversation(rule):
+    engine = engine_with(rule, Model(), [passage("The plumber is Dev Okafor.", file="notes.txt", score=0.7), *of_the_conversation(1)])
+    engine._search.counted = {"messages.html": COUNTED}
+    list(engine.reply("What is the mooring fee?", []))
+    assert THE_COUNT in last_of(engine._llm.asked[0][0])
+
+
+def test_given_all_of_a_short_conversation_she_is_not_told_that_it_is_a_part(rule):
+    found = of_the_conversation(2)
+    engine = engine_with(rule, Model(), found)
+    engine._search.counted = {"messages.html": {**COUNTED, "messages": 2, "by": [["Tobias Renner", 2]]}}
+    engine._search.documents = {"messages.html": found}
+    list(engine.reply("What did Tobias write?", []))
+    said = last_of(engine._llm.asked[0][0])
+    assert "[Counted for you: messages.html is a conversation" in said and "small part" not in said
+
+
+def test_what_is_written_about_the_conversation_brings_what_was_counted_too(rule):
+    """It says the count itself; the line says that again and no other number."""
+    about_it = passage("messages.html is one of my documents: a conversation.", file="messages.html", heading="About this document")
+    engine = engine_with(rule, Model(), [about_it])
+    engine._search.counted = {"messages.html": COUNTED}
+    list(engine.reply("How many messages are in my conversation with Tobias?", []))
+    assert THE_COUNT in last_of(engine._llm.asked[0][0])
+
+
+def test_nothing_is_said_of_a_document_nothing_was_counted_of_nor_when_that_is_switched_off(rule, monkeypatch, capsys):
+    engine = engine_with(rule, Model(), [passage("The plumber is Dev Okafor.", file="notes.txt", score=0.7)])
+    list(engine.reply("Who is the plumber?", []))
+    assert "Counted for you" not in last_of(engine._llm.asked[0][0])
+    monkeypatch.setattr(rule, "COUNTED", None)
+    engine = engine_with(rule, Model(), of_the_conversation())
+    engine._search.counted = {"messages.html": COUNTED}
+    list(engine.reply("Summarize my conversation with Tobias.", []))
+    assert "Counted for you" not in last_of(engine._llm.asked[0][0])
+    assert "What was counted" not in capsys.readouterr().out
+
+
+def test_of_many_conversations_the_first_two_that_were_found_are_said(rule):
+    found = [passage(f"Message {number}.", file=f"chat_{number}.html", heading="March 2026", score=0.7 - number / 100) for number in range(4)]
+    engine = engine_with(rule, Model(), found)
+    engine._search.counted = {f"chat_{number}.html": COUNTED for number in range(4)}
+    list(engine.reply("What did we write about the boat?", []))
+    said = last_of(engine._llm.asked[0][0])
+    assert said.count("[Counted for you:") == rule.COUNTED_OF == 2 and "chat_0.html is a" in said and "chat_1.html is a" in said

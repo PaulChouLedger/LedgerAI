@@ -21,7 +21,7 @@ from core.gpu import gpu_lock
 from core.state import state
 from llm.said import ends_the_conversation
 from llm.told import ADVICE, QUESTION, told
-from rag import about, sums, where
+from rag import about, chats, sums, where
 from rag.search import Found, Search
 
 # The model a board gets unless another is chosen: Qwen3-4B-Instruct-2507
@@ -239,6 +239,16 @@ MOST_OF_IT = 0.5
 # model and given with them (rag/sums.py): only of totals the rows themselves show to be such, so
 # only when all of a table's rows are among the passages.
 SUMS_ARE_WORKED_OUT = True
+
+# What the ingest counted of a document as a whole is given with its passages (rag/chats.py): of a
+# conversation exported from a messenger, how many messages it has, who wrote how many, and from when
+# to when; and, when the passages are not all of it, that they are a part (ONLY_A_PART). The Orin NX,
+# 15 December: asked to summarise a conversation of about 1,400 messages she was given seven pieces
+# of it, and said that there were twenty-eight messages: nothing said how many there are, and she
+# counted what she saw. Of the first COUNTED_OF such documents among what was found. COUNTED None: not.
+COUNTED = "[Counted for you: {file} is {what}.{part}]"
+ONLY_A_PART = " What is above is only a small part of it: count nothing in it yourself."
+COUNTED_OF = 2
 
 # A question that asks for all of something ("Name everyone on the team.") is also told how the other
 # paragraphs begin under a heading of which BEGINNINGS_FROM passages or more were found: the first
@@ -905,6 +915,23 @@ class LLMEngine:
         rest = [passage for passage in whole if (passage.file, passage.text) not in have]
         return rest if rest and len(whole) - len(rest) >= max(2, MOST_OF_IT * len(whole)) and sums.line(whole) else []
 
+    def _counted(self, found: list[Found]) -> str:
+        """What the ingest counted of the documents that the passages in `found` are of (COUNTED), a
+        line a document; "" when nothing is counted of any of them."""
+        if COUNTED is None:
+            return ""
+        lines, files = [], []
+        for passage in found:
+            if passage.file in files or passage.heading == about.LIST_HEADING:
+                continue
+            files.append(passage.file)
+            what = chats.described(self._search.facts_of(passage.file))
+            if what and len(lines) < COUNTED_OF:
+                given = sum(1 for other in found if other.file == passage.file and other.heading != about.ABOUT_HEADING)
+                lines.append(COUNTED.format(file=passage.file, what=what,
+                                            part=ONLY_A_PART if given < self._search.how_many_of(passage.file) else ""))
+        return "\n".join(lines)
+
     def said_in(self, answer: str, found: list[Found], question: str = "") -> list:
         """The sentences of the passages in `found` that `answer`, given
         to `question`, most likely rests on, likeliest first, each with
@@ -993,6 +1020,9 @@ class LLMEngine:
             worked_out = sums.line(of_the_first)
         if worked_out:
             print(f"[llm_engine] The sum of {len(sums.totals(of_the_first))} totals in them was worked out for her")
+        counted = self._counted(found)
+        if counted:
+            print(f"[llm_engine] What was counted of {counted.count(chr(10)) + 1} conversation(s) is given with them")
         no_such_time = not_of_that_time(prompt, of_documents)
         if no_such_time:
             print("[llm_engine] She was told that the passages do not name the time that was asked about")
@@ -1007,8 +1037,8 @@ class LLMEngine:
         again = with_its_times_named(prompt)
         if its_month:
             again = prompt + re.sub(r"\b([A-Z][a-z]+) \d{4}\b", r"\1", again[len(prompt):])
-        messages = _build_messages("\n\n".join(part for part in (_as_passages(found), worked_out, broad, no_such_time, its_month)
-                                               if part),
+        messages = _build_messages("\n\n".join(part for part in (_as_passages(found), worked_out, counted, broad, no_such_time,
+                                                                 its_month) if part),
                                    turn_history, prompt, of_himself, again)
         print(f"[llm_engine] Replying: {len(turn_history)//2} turn(s) of history")
 

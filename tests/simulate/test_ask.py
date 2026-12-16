@@ -380,3 +380,63 @@ def test_the_set_asks_broadly_first_and_for_the_numbers_after(ask):
     # ... and what is no question about what he bought is not answered with it
     assert sum(bool(question.get("not_found")) for question in questions) == 2
     assert sum("source" not in question and not question.get("not_found") for question in questions) == 2
+
+
+# --- the set about a long conversation -------------------------------------------------------------
+
+CHAT = SIMULATE / "chat"
+
+
+def test_the_conversation_is_what_its_script_writes_and_is_counted_as_its_script_counts_it(monkeypatch, tmp_path):
+    """A conversation of sixteen months as a messenger exports it. Every name and word in it is made
+    up; its build is that of the export the Orin NX was sent on 15 December."""
+    monkeypatch.syspath_prepend(str(CHAT))
+    monkeypatch.delitem(sys.modules, "make_documents", raising=False)
+    make = importlib.import_module("make_documents")
+    written = make.write(tmp_path / "messages.html")
+    assert written.read_text(encoding="utf-8") == (CHAT / "documents" / "messages.html").read_text(encoding="utf-8"), \
+        "run tools/simulate/chat/make_documents.py"
+    assert sorted(path.name for path in (CHAT / "documents").iterdir()) == ["messages.html"]
+    counted = make.counted()
+    assert counted["messages"] > 1000 and sum(counted["by"].values()) == counted["messages"] == sum(counted["months"].values())
+    assert len(counted["months"]) == 16 and len(set(counted["by"].values())) == 2, "one of the two wrote more"
+    # ... which is what the app's reader counts of the file, and it reads every message with its day and its sender
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    documents = importlib.import_module("rag.documents")
+    facts = documents.facts(written)
+    assert (facts["kind"], facts["title"], facts["messages"]) == ("conversation", make.FRIEND, counted["messages"])
+    assert dict(map(tuple, facts["by"])) == counted["by"] and dict(map(tuple, facts["months"])) == counted["months"]
+    assert (facts["first"], facts["last"]) == (counted["first"], counted["last"])
+    passages = documents.passages(written)
+    lines = [line for passage in passages for line in passage.text.splitlines()]
+    assert len(lines) == counted["messages"]
+    assert all(re.match(r"\d{1,2} [A-Z][a-z]+, \d\d:\d\d, (Mara Lind|Tobias Renner): \S", line) for line in lines)
+    assert all(re.fullmatch(r"[A-Z][a-z]+ 202[56]", passage.heading) for passage in passages)
+    # a question is given a small part of it: no count of its messages stands in it
+    assert not any(re.search(rf"(?<!\d){re.escape(way)}(?!\d)", line) for line in lines
+                   for count in (counted["messages"], *counted["by"].values()) for way in (str(count), f"{count:,}"))
+
+
+def test_the_set_about_the_conversation_is_what_its_script_writes(monkeypatch):
+    monkeypatch.syspath_prepend(str(CHAT))
+    monkeypatch.delitem(sys.modules, "make_questions", raising=False)
+    made = importlib.import_module("make_questions")
+    assert (CHAT / "questions.json").read_text() == made.written(), "run tools/simulate/chat/make_questions.py"
+    asked = [entry for conversation in made.CONVERSATIONS for entry in conversation]
+    assert len(asked) == 27 and len(made.CONVERSATIONS) == 25
+    text = (CHAT / "documents" / "messages.html").read_text(encoding="utf-8")
+    for entry in asked:
+        assert set(entry) & {"expect", "never", "not_found"}, entry["ask"]
+        if "passage" in entry:
+            assert entry["passage"] in text, entry["passage"]
+    # no answer may say a count of messages that is not one of those there are: the whole, a person's, a month's
+    figures, in_words = (re.compile(pattern, re.IGNORECASE) for pattern in made.COUNTS_NOTHING_ELSE)
+    counted = made.COUNTED
+    for wrong in ("There are 28 messages in it.", "about 30 messages", "It has 137 messages.", "1,400 messages", "7 short messages"):
+        assert figures.search(wrong), wrong
+    for right in (f"{counted['messages']:,} messages", f"{counted['messages']} messages", f"{counted['by'][made.ME]} messages",
+                  f"{counted['months']['2026-05']} messages", "the messages from 2025",
+                  "each paying 3,200. The messages show an agreement."):
+        assert not figures.search(right), right
+    assert in_words.search("twenty-eight messages") and in_words.search("a few dozen messages") and not in_words.search("the messages")
+    assert sum(1 for entry in asked if all(pattern in entry["never"] for pattern in made.COUNTS_NOTHING_ELSE)) == 25

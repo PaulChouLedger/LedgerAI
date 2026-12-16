@@ -53,6 +53,7 @@ class Search:
         self._words = Words([])
         self._under: dict = {}                      # (file, heading) -> the index's passages that stand under it
         self._scored: dict = {}                     # the last questions, and the embedding model's scores for each
+        self._facts: dict = {}                      # file -> what the ingest counted of it as a whole, where it did
 
     def _current(self) -> list:
         """The passages there are to find, with the index as it is on disk now."""
@@ -69,7 +70,8 @@ class Search:
             self._under = {}
             for passage in index.passages:
                 self._under.setdefault((passage["file"], passage["heading"]), []).append(passage)
-            more = about.passages(index.passages)
+            more = about.passages(index.passages, index.files)
+            self._facts = {name: of_it["facts"] for name, of_it in index.files.items() if of_it.get("facts")}
             self._passages = index.passages + more
             self._own = len(index.passages)
             self._vectors = np.vstack([index.vectors, self._embed(
@@ -78,6 +80,12 @@ class Search:
             print(f"[search] The index has {len(index.passages)} passages "
                   f"of {len({passage['file'] for passage in index.passages})} documents")
         return self._passages
+
+    def facts_of(self, file: str) -> dict:
+        """What the ingest counted of `file` as a whole (rag/documents.facts): of a conversation, how
+        many messages it has, whose, and from when to when. {} of a document nothing is counted of."""
+        self._current()
+        return self._facts.get(file, {})
 
     def find(self, question: str, most: int, least_score: float) -> list[Found]:
         """The `most` passages closest to `question`, closest first, leaving

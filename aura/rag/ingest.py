@@ -174,7 +174,7 @@ class Ingest:
         index changed."""
         now = input_files(self._data_dir)
         seen, self._seen = self._seen, now
-        changed = False
+        changed = noted = False
 
         for name in [name for name in self._index.files if name not in now]:
             self._index.without(name)
@@ -183,9 +183,20 @@ class Ingest:
             print(f"[ingest] Forgot {name}")
 
         for name, about in sorted(now.items()):
+            path = self._input / name
             if self._index.holds(name, about):
-                continue                                    # read as it is
-            if settled_only and seen.get(name) != about:
+                # Read as it is. One that was read before anything was counted of a document
+                # (documents.facts) is asked now what it is: a conversation is read again, message by
+                # message, and of any other file it is noted that nothing is counted, once.
+                known = self._index.files[name]
+                if "facts" in known or "error" in known:
+                    continue
+                if not documents.facts(path):
+                    known["facts"] = {}
+                    noted = True
+                    continue
+                print(f"[ingest] {name} is a conversation, and is read again as one")
+            elif settled_only and seen.get(name) != about:
                 continue                                    # new or still changing: next time
             began = time.monotonic()
             self._index.without(name)
@@ -194,7 +205,6 @@ class Ingest:
             try:
                 try:
                     # Only a file that has pages is asked to say them: the others are read in a moment.
-                    path = self._input / name
                     found = (documents.passages(path, page_read=how_far.page) if documents.by_the_page(path)
                              else documents.passages(path))
                 except documents.Unreadable as reason:
@@ -214,13 +224,19 @@ class Ingest:
                     self.model_used_at = time.monotonic()
                     self._index.add(name, [{"heading": passage.heading, "text": passage.text, "parts": [list(part) for part in passage.parts]}
                                             for passage in found], vectors)
-                    print(f"[ingest] Indexed {name}: {len(found)} passages in {time.monotonic() - began:.1f} s")
+                    # What the code counts of it as a whole, which no passage says and the model is not
+                    # to work out: of a conversation, how many messages, whose, from when to when.
+                    counted = self._index.files[name]["facts"] = documents.facts(path)
+                    print(f"[ingest] Indexed {name}: {len(found)} passages in {time.monotonic() - began:.1f} s"
+                          + (f"; a conversation of {counted['messages']} messages" if counted.get("messages") else ""))
                 self._index.save(self._file)
             finally:
                 # After the index has it: there is no moment in which the file is neither read nor being read.
                 how_far.over()
             changed = True
 
+        if noted:
+            self._index.save(self._file)
         if changed:
             print(f"[ingest] The index has {len(self._index.passages)} passages "
                   f"of {len({passage['file'] for passage in self._index.passages})} documents")

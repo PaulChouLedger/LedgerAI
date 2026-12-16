@@ -1,7 +1,7 @@
 """
 rag.about -- What a document is as a whole, and which documents there are.
 
-    about.passages(index.passages)      a passage of each long document, and one that lists them all
+    about.passages(index.passages, index.files)     a passage of each long document, and one that lists them all
 
 A passage is a few sentences of one place in a document, and the search
 finds those closest to a question. A question about a document as a whole
@@ -23,6 +23,15 @@ here from what the index has, and finds them as it finds the others:
 - one that lists the documents by name, each with how many pages it has and
   the heading it begins with.
 
+**What the code counted of a document when it was read is said in both**
+(`facts` of the index's `files`; rag/chats.py). A conversation exported from
+a messenger has a passage about itself however short it is, which says how
+many messages it has, who wrote how many, from when to when and how many in
+each month, and the list says the first three of those. Asked on the Orin NX
+on 15 December to summarise such a conversation, of about 1,400 messages,
+she was given seven pieces of it and said there were twenty-eight: nothing
+she was given said how many there are, and she counted what she saw.
+
 They are not in the index file: the search writes them when it reads the
 index, so an index that is there already has them, and they are never out
 of step with it.
@@ -32,6 +41,8 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+
+from rag import chats
 
 # A document gets a passage about itself from this many passages on: twice what a question is given
 # by meaning (PASSAGES in llm/engine.py), which is about four pages.
@@ -56,17 +67,19 @@ _KINDS = {".pdf": "a PDF", ".docx": "a Word document", ".xlsx": "an Excel workbo
 _CONTENTS_LINE = re.compile(r"\.\.\. \d+$")
 
 
-def passages(of_the_documents: list[dict]) -> list[dict]:
+def passages(of_the_documents: list[dict], files: dict = None) -> list[dict]:
     """The passages to add to `of_the_documents` (the index's, each a {"file",
     "heading", "text", "parts"}): the list first, then one of each long
-    document. None when there is no document."""
+    document and of each conversation. `files` is the index's: what it keeps
+    of each file by name, "facts" among it. None when there is no document."""
     by_file: dict[str, list[dict]] = {}
     for passage in of_the_documents:
         by_file.setdefault(passage["file"], []).append(passage)
     if not by_file:
         return []
-    return [_list(by_file)] + [_about(file, its) for file, its in sorted(by_file.items())
-                               if len(its) >= LONG_FROM_PASSAGES]
+    counted = {file: (files or {}).get(file, {}).get("facts") or {} for file in by_file}
+    return [_list(by_file, counted)] + [_about(file, its, counted[file]) for file, its in sorted(by_file.items())
+                                        if len(its) >= LONG_FROM_PASSAGES or chats.is_one(counted[file])]
 
 
 def _pages(its: list[dict]) -> int:
@@ -74,7 +87,7 @@ def _pages(its: list[dict]) -> int:
     return max((part[1] or 0 for passage in its for part in passage.get("parts", ())), default=0)
 
 
-def _list(by_file: dict[str, list[dict]]) -> dict:
+def _list(by_file: dict[str, list[dict]], counted: dict) -> dict:
     """The documents by name, each with how many pages it has and what it begins with: its first
     heading, or its first words. "What can you tell me about the documents that I have?" is closer to
     this than to anything written of one document, so it has to say something of each."""
@@ -84,6 +97,9 @@ def _list(by_file: dict[str, list[dict]]) -> dict:
         begins = its[0]["heading"] or " ".join(its[0]["text"].split())
         if len(begins) > TITLE_CHARS:
             begins = begins[:TITLE_CHARS].rsplit(" ", 1)[0] + " ..."
+        if chats.is_one(counted.get(file)):
+            # (who wrote how many is in the passage about it: the list is of every document)
+            begins = chats.described(counted[file], whose=False)
         name = (f"{file} ({pages} pages)" if pages > 1 else file) + f": {begins}"
         if names and size + len(name) > LIST_CHARS:
             break
@@ -95,10 +111,16 @@ def _list(by_file: dict[str, list[dict]]) -> dict:
     return {"file": LIST_FILE, "heading": LIST_HEADING, "text": text, "parts": []}
 
 
-def _about(file: str, its: list[dict]) -> dict:
+def _about(file: str, its: list[dict], counted: dict = None) -> dict:
     pages = _pages(its)
     kind = _KINDS.get(Path(file).suffix.lower(), "a text file")
-    said = [f"{file} is one of my documents: {kind}" + (f" of {pages} pages." if pages > 1 else ".")]
+    conversation = chats.is_one(counted)
+    if conversation:
+        said = [f"{file} is one of my documents: {chats.described(counted)}."]
+        if chats.by_month(counted):
+            said.append(f"Messages in each month: {chats.by_month(counted)}.")
+    else:
+        said = [f"{file} is one of my documents: {kind}" + (f" of {pages} pages." if pages > 1 else ".")]
 
     begins, under = "", None
     for passage in its:
@@ -116,6 +138,8 @@ def _about(file: str, its: list[dict]) -> dict:
     headings: list[str] = []
     for passage in its:
         heading = passage["heading"]
+        if conversation:
+            break               # (they are its months, which are said above with their counts)
         if heading and heading not in headings and not _CONTENTS_LINE.search(heading):
             headings.append(heading)
     shown, size = [], 0

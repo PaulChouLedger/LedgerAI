@@ -150,7 +150,8 @@ def as_embedded(file: str, heading: str, text: str) -> str:
 @dataclass
 class Index:
     # name of each file in the input folder -> {"size", "mtime_ns"} as it was
-    # when read, and "error" if nothing could be made of it
+    # when read, and "error" if nothing could be made of it, or "facts": what
+    # the code counted of it as a whole (documents.facts; {} of most)
     files: dict = field(default_factory=dict)
     # {"file", "heading", "text", "parts"} of each passage, in the order of
     # `vectors`; "parts" is where its text stands in the document

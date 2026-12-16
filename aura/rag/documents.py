@@ -44,6 +44,11 @@ How each kind of file is read:
             which part is what it is about ("main") everything outside
             that part. Nothing the page names is fetched: not a picture, a
             style, a script or a link.
+    a conversation as a messenger exports it, a web page or a text file
+            (rag/chats.py says how each is told): message by message, each a
+            paragraph that says its day, its time and who wrote it, under
+            the month it was written in. What is counted of it as a whole
+            (how many messages, whose, from when to when) is facts().
 
 A row of a table is written "Column: value; Column: value", so it can be
 read without the row that names the columns. In a PDF a table is one whose
@@ -65,6 +70,8 @@ from collections import Counter
 from dataclasses import dataclass, field, replace as _replace
 from html.parser import HTMLParser
 from pathlib import Path
+
+from rag import chats
 
 # The longest a passage gets, in characters. Paragraphs under one heading are
 # kept together up to this; a longer section is cut between paragraphs.
@@ -332,9 +339,13 @@ _TABLE_RULE = re.compile(r"[\s|:-]+")
 
 def _read_text(path: Path) -> list[tuple[str, str]]:
     markdown = path.suffix.lower() == ".md"
+    whole = path.read_text(encoding="utf-8-sig", errors="replace")
+    conversation = None if markdown else chats.of_a_text(whole)
+    if conversation:
+        return chats.blocks(conversation[0])
     blocks: list[tuple[str, str]] = []
     heading = ""
-    for paragraph in re.split(r"\n\s*\n", path.read_text(encoding="utf-8-sig", errors="replace")):
+    for paragraph in re.split(r"\n\s*\n", whole):
         lines = [line.rstrip() for line in paragraph.splitlines() if line.strip()]
         if not markdown and len(lines) == 1 and _is_heading(lines[0].strip()) and not _LIST_ITEM.match(lines[0]):
             heading = lines[0].strip()
@@ -872,6 +883,9 @@ def _read_html(path: Path) -> list[tuple[str, str]]:
     text = _html_text(data)
     if "\x00" in text:
         raise ValueError("it has bytes no page has")        # a picture or a program under a page's name
+    conversation = chats.of_a_page(text)
+    if conversation:
+        return chats.blocks(conversation[0])
     page = _Page()
     page.feed(text)
     page.close()
@@ -881,8 +895,6 @@ def _read_html(path: Path) -> list[tuple[str, str]]:
 _READERS = {".txt": _read_text, ".md": _read_text, ".pdf": _read_pdf, ".docx": _read_word, ".xlsx": _read_workbook,
             ".html": _read_html, ".htm": _read_html}
 
-# The kinds of file that are read. The upload page takes the same ones; a
-# test keeps the two in step.
 # The readers that say when each page is read (passages(), `page_read`).
 _READ_BY_THE_PAGE = {_read_pdf}
 
@@ -893,4 +905,23 @@ def by_the_page(path: Path) -> bool:
     return _READERS.get(Path(path).suffix.lower()) in _READ_BY_THE_PAGE
 
 
+def facts(path: Path) -> dict:
+    """What the code counts of the file at `path` as a whole, for a question about the whole of it:
+    of a conversation, how many messages, who wrote how many and from when to when (rag/chats.py).
+    {} for any other file, and for one that cannot be read."""
+    kind = Path(path).suffix.lower()
+    try:
+        if kind in (".html", ".htm"):
+            conversation = chats.of_a_page(_html_text(Path(path).read_bytes()))
+        elif kind == ".txt":
+            conversation = chats.of_a_text(Path(path).read_text(encoding="utf-8-sig", errors="replace"))
+        else:
+            return {}
+    except OSError:
+        return {}
+    return chats.facts(*conversation) if conversation else {}
+
+
+# The kinds of file that are read. The upload page takes the same ones; a
+# test keeps the two in step.
 FILE_TYPES = tuple(_READERS)
