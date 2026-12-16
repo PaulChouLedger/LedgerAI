@@ -1036,14 +1036,14 @@ def test_what_was_kept_shuts_no_voice_out_once_she_has_no_passcode(device):
 def test_showing_her_voice_at_the_security_page_is_not_this(device):
     """Open, asked to show what opens her before a change: any number of voices, and nothing is shut."""
     a = device(on=True, voice=True, code=CODE).hears()
-    a.says("security.passcode")
+    a.says("security.lock", on=False)
     assert a.asked()[:2] == ("prove", "voice")
     for _ in range(5):
         a.hears(hers=False)
     assert a.asked() == ("prove", "voice", "Voice not recognized", True)
     assert not (a.folder / "lock.json").exists() or "passcode_only" not in kept_in(a)
     a.hears()
-    assert a.asked()[0] == "new"
+    assert a.asked()[0] == "" and not a.lock.enabled
 
 
 def test_the_line_says_why_and_names_the_passcode_and_asks_for_no_other_try(lines):
@@ -1440,6 +1440,66 @@ def test_a_voice_shown_a_moment_ago_does_not_stand_in_for_the_passcode_and_a_pas
     assert a.kinds()[said_before:] == ["code_for_voice", "voice_first", "voice_first"]
     a.says("security.cancel").seconds_pass(a.module.PROVED_FOR_S).says("security.voice")
     assert a.asked()[:2] == ("prove", "passcode") and a.kinds()[-1] == "code_for_voice", "two minutes after it was"
+
+
+# --- A new passcode asks for the one she has ---------------------------------------------------
+# The user, 16 December, 03:09, asked whether it should: "yes of course". Until then it asked for what her
+# page asks for: a voice that passed for her owner's gave her a new passcode, and with that passcode a new voice.
+
+def test_a_new_passcode_takes_the_one_she_has_though_her_page_asks_for_the_voice(device, capsys):
+    a = device(on=True, voice=True, code=CODE).hears()
+    said_before, compared = len(a.speaker.said), a.voices.compared
+    capsys.readouterr()
+    a.says("security.passcode")
+    assert a.asked() == ("prove", "passcode", a.module.OLD_FIRST, False), "the keypad, and what it is for"
+    assert not a.listens() and a.kinds()[said_before:] == [], "the keypad asks; she says nothing"
+    assert "[lock] The Security page: a new passcode is wanted, and the one she has is asked for first" in capsys.readouterr().out
+    a.hears()
+    time.sleep(0.05)
+    assert a.asked()[0] == "prove" and a.voices.compared == compared, "her owner's voice is not what gives her another"
+    a.types(ANOTHER)
+    assert a.asked() == ("prove", "passcode", "Wrong passcode", True) and a.passcode.opens(CODE) is True
+    a.types(CODE)
+    assert a.asked() == ("new", "passcode", "", False)
+    a.types(ANOTHER).types(ANOTHER)
+    assert a.asked()[0] == "" and a.passcode.opens(ANOTHER) is True and a.passcode.opens(CODE) is False
+    said = capsys.readouterr().out
+    assert "[lock] She has a new passcode" in said and CODE not in said and ANOTHER not in said
+
+
+def test_a_voice_shown_a_moment_ago_does_not_stand_in_for_the_old_passcode_and_one_typed_then_does(device):
+    a = device(on=True, voice=True, code=CODE).hears()
+    a.says("security.lock", on=False).hears()
+    assert a.asked()[0] == "" and not a.lock.enabled, "anything else of the lock is as it was: what her page asks for"
+    a.seconds_pass(5).says("security.passcode")
+    assert a.asked()[:3] == ("prove", "passcode", a.module.OLD_FIRST)
+    a.types(CODE)
+    assert a.asked()[0] == "new"
+    a.says("security.cancel").seconds_pass(5).says("security.passcode")
+    assert a.asked()[0] == "new", "the one she has was typed a moment ago"
+    a.says("security.cancel").seconds_pass(a.module.PROVED_FOR_S).says("security.passcode")
+    assert a.asked()[:3] == ("prove", "passcode", a.module.OLD_FIRST), "two minutes after it was"
+
+
+@pytest.mark.parametrize("has", [dict(code=CODE), dict(unlocks="passcode", voice=True, code=CODE)])
+def test_where_her_page_asks_for_the_passcode_a_new_one_says_which_is_wanted(device, has):
+    a = device(on=True, **has).types(CODE)
+    a.says("security.passcode")
+    assert a.asked() == ("prove", "passcode", a.module.OLD_FIRST, False)
+    a.says("security.cancel").says("security.lock", on=False)
+    assert a.asked() == ("prove", "passcode", "", False), "for anything else the page's own words"
+
+
+def test_a_device_with_no_passcode_is_asked_for_none_before_its_first(device):
+    """With a voice alone there is nothing else to show: the voice, as before. With neither, nothing."""
+    a = device(on=True, voice=True).hears()
+    a.says("security.passcode")
+    assert a.asked() == ("prove", "voice", "", False) and a.listens()
+    a.hears()
+    assert a.asked() == ("new", "passcode", "", False)
+    new = device(on=False)
+    new.says("security.passcode")
+    assert new.asked() == ("new", "passcode", "", False)
 
 
 def test_what_her_page_asks_for_does_not_change_what_a_new_voice_asks_for(device):

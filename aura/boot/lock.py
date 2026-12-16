@@ -101,6 +101,20 @@ as before, and then a new passcode, and then she learns. A first voice, on
 a device that has a passcode and no voice, was asked the passcode already
 and is as it was: the page asks, and she says nothing.
 
+**A new passcode asks for the one she has** (the user, 16 December, 03:09,
+asked whether it should: "yes of course"). Until then "security.passcode"
+asked for what her page asks for, as every other change of the lock does:
+on a device that asks for the voice, a voice that passed for her owner's
+gave her a new passcode, and with that passcode a new voice. Now it asks
+for the passcode ("security.asked" with the step "prove", `by="passcode"`
+and the text OLD_FIRST), whatever her page asks for; she says nothing, the
+keypad is what asks. A voice shown a moment ago does not stand in for it; a
+passcode typed there a moment ago does, as for the voice. A device that has
+a voice and no passcode has nothing else to show, and is asked for the
+voice as before; one that has neither is asked for nothing.
+What it costs: a passcode that is forgotten can no longer be replaced by
+the voice, and the way back is the reset (boot/reset.py).
+
     listens: "sleep.begin"                      she goes to sleep: locked
              "listener.wake"                    the wake phrase: the lock's page comes up, and she says at once
                                                 what opens her. With the page up already, it stays up
@@ -179,6 +193,7 @@ VOICES_AT_MOST = 3          # voices that are not hers, since she was last opene
 STEP_FOR_S = 60.0           # what the Security page was asked for is waited for this long
 PROVED_FOR_S = 120.0        # after what opens her was shown there, it is not asked for again this long
 PASSCODE_FIRST = "First a passcode, then your voice"    # what the page is told when a voice is asked for with none set
+OLD_FIRST = "The one you have now, to change it"        # and when the passcode she has is asked for before a new one
 SAMPLES = 3                 # things she asks to be told, to learn a voice from
 ASKS_AT_MOST = 6            # and no more than this, when they held too little speech
 ENOUGH_SPEECH_S = 6.0       # of them together
@@ -819,23 +834,28 @@ class Lock:
         asked for first, unless she has nothing to be opened with or it was
         shown a moment ago. **For a voice that is to take the place of the
         one she knows it is the passcode, and she says so**: the voice that
-        is to be replaced does not let the new one in."""
+        is to be replaced does not let the new one in. **For a passcode that
+        is to take the place of the one she has it is that passcode too**:
+        a voice that passes for her owner's does not give her another."""
         with self._mutex:
             if self._locked:
                 return
             events = self._listen(False) + self._end_the_step(said=False)
             self._then = then
             anew = then[0] == "voice" and self.voiced and self.coded
-            shown = time.monotonic() < self._proved_until and (not anew or self._proved_by == "passcode")
+            replaced = then[0] == "passcode" and self.coded
+            shown = time.monotonic() < self._proved_until and (not (anew or replaced) or self._proved_by == "passcode")
             needs = (self.voiced or self.coded) and not shown
             # What her page asks for is what is asked for here; the passcode when she has no voice.
-            self._proves = "voice" if self._voice_opens_now and not anew else "passcode"
+            self._proves = "voice" if self._voice_opens_now and not (anew or replaced) else "passcode"
         self._tell(events)
         if needs and anew:
             print("[lock] The Security page: a voice is to be learned anew, and the passcode is asked for first")
             self._say("code_for_voice")
+        if needs and replaced:
+            print("[lock] The Security page: a new passcode is wanted, and the one she has is asked for first")
         if needs:
-            self._ask_for("prove")
+            self._ask_for("prove", text=OLD_FIRST if replaced else "")
         else:
             self._carry_out()
 
