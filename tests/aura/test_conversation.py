@@ -912,6 +912,107 @@ def test_the_rooms_talk_is_answered_once_and_she_does_not_go_on_listening(app):
     assert app.listens_on[1:] == [at], "and a question is listened after as ever"
 
 
+# ── ... and to an answer she herself ended with a question ───────────────────
+
+def she_answers(app, *sentences):
+    """The model's answer to whatever is said next: these sentences, the last of which the client notes."""
+    def writes(text):
+        for sentence in sentences:
+            app.speaker.enqueue(sentence)
+        app.llm.last_sentence = sentences[-1]
+    app.speaker_speaks().llm.writes = writes
+    return app
+
+
+def test_what_she_ended_with_a_question_is_listened_after_though_nothing_was_asked_of_her(app, capsys):
+    """The Orin NX, 15 December, 22:21: she had asked him to describe somebody, what came was heard as two
+    words that asked for nothing, she asked him something again, and did not listen."""
+    she_answers(app, "I don't have information about specific people.",
+                "Can you ask something else related to your home or the documents I have?")
+    app.hears("Vegas, Pickups.")
+    app.answer_is_written()
+    assert app.listens_on == [app.she_has_said_it()]
+    log = capsys.readouterr().out
+    assert ("[conversation] What was said asked for nothing, and she ended her answer with a question: "
+            "she listens for a reply to it") in log
+    assert "Vegas" not in log and "documents" not in log, "the log has neither what was said nor what she said"
+
+
+HER_QUESTIONS = ["Can you describe the person or provide more context?", "Which one do you mean?", "What do you fancy?",
+                 'Did you mean "the lease"?', "Do you mean the one in the hall? ", "Shall I go on?"]
+NOT_HER_QUESTIONS = ["Okay.", "Good to know.", "You're welcome.", "I don't know who you're referring to.",
+                     "What you fancy is yours to say.", "", "?!", "Is that so!"]
+# What kept her listening on the morning of 15 December, and what the user chose opens nothing.
+OFFERS = ["How can I assist you now?", "How can I help?", "Do you need help drying it or replacing it?",
+          "Is there anything else?", "Is there anything else you need?", "What can I do for you?", "Can I be of assistance?"]
+
+
+@pytest.mark.parametrize("hers", HER_QUESTIONS)
+def test_a_question_of_hers_is_her_last_sentence_ending_in_a_question_mark(app, hers):
+    assert app.module.she_asks(hers)
+    she_answers(app, "I see.", hers).hears("It's nothing.")
+    app.answer_is_written()
+    assert app.listens_on == [app.she_has_said_it()]
+
+
+@pytest.mark.parametrize("hers", NOT_HER_QUESTIONS + OFFERS)
+def test_what_is_no_question_of_hers_or_offers_help_is_not_listened_after(app, hers, capsys):
+    assert not app.module.she_asks(hers)
+    she_answers(app, "Is that so?", hers or "Okay.").hears("got some water on it.")
+    app.answer_is_written()
+    app.she_has_said_it()
+    assert app.listens_on == [], "a question earlier in her answer is not what she ended with"
+    assert "[conversation] What was said asked for nothing: she answers, and does not listen for a reply" in capsys.readouterr().out
+
+
+def test_a_room_that_talks_and_a_model_that_asks_back_is_listened_to_twice_and_no_more(app, capsys):
+    """On a device that has learned no voice, the morning's latch again: each remark answered with a
+    question, each question opening five seconds more."""
+    she_answers(app, "Which pen do you mean?")
+    for said in THE_ROOMS[:3]:
+        app.hears(said)
+        app.answer_is_written()
+        app.she_has_said_it()
+    assert len(app.listens_on) == app.module.HER_QUESTIONS_IN_A_ROW == 2
+    assert "she has ended 2 answers in a row with a question already: she answers, and does not listen" in capsys.readouterr().out
+    app.hears(THE_ROOMS[3])             # with the wake phrase: it begins anew
+    app.answer_is_written()
+    app.she_has_said_it()
+    assert len(app.listens_on) == 3
+
+
+def test_what_asks_her_for_something_between_begins_the_count_anew(app):
+    she_answers(app, "Which one do you mean?")
+    for said in ("It's nothing.", "The blue one.", "Who is the plumber?", "No, the other one.", "That's it, the blue one."):
+        app.hears(said)
+        app.answer_is_written()
+        app.she_has_said_it()
+    assert len(app.listens_on) == 5, "two of hers, his question, and two of hers again"
+
+
+def test_her_question_to_the_user_ending_the_conversation_is_not_listened_after(app):
+    she_answers(app, "Okay.", "Are you sure?").hears("No, thank you. That's all.")
+    app.answer_is_written()
+    app.she_has_said_it()
+    assert app.listens_on == []
+
+
+def test_an_answer_that_was_stopped_is_not_listened_after_though_it_ended_with_a_question(app):
+    she_answers(app, "Which one do you mean?").hears("It's nothing.")
+    app.answer_is_written()
+    app.hears("Stop.")
+    app.she_has_said_it()
+    assert app.listens_on == []
+
+
+def test_her_own_question_can_be_left_out_of_it_as_it_was(app, monkeypatch):
+    monkeypatch.setattr(app.module, "LISTENS_AFTER_HER_QUESTION", False)
+    she_answers(app, "Which one do you mean?").hears("It's nothing.")
+    app.answer_is_written()
+    app.she_has_said_it()
+    assert app.listens_on == []
+
+
 def test_every_answer_can_be_listened_after_as_it_was(app, monkeypatch):
     monkeypatch.setattr(app.module, "LISTENS_ONLY_AFTER_WHAT_WAS_ASKED", False)
     app.speaker_speaks().hears("got some water on it.")

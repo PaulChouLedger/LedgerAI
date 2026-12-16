@@ -19,7 +19,8 @@ lines, not an answer that was stopped, and nothing while she is muted or
 asleep. **And not her answer to the user ending the conversation** ("No,
 thank you. That's all.": `ends_the_conversation` in llm/said.py): she
 answers it, and what comes next needs the wake phrase. **Nor her answer to a
-remark** (LISTENS_ONLY_AFTER_WHAT_WAS_ASKED, below).
+remark** (LISTENS_ONLY_AFTER_WHAT_WAS_ASKED, below), **unless she ended that
+answer with a question of her own** (LISTENS_AFTER_HER_QUESTION, below).
 
 Locked (boot/lock.py), she answers nobody, and the wake phrase and a tap
 do not wake her: they bring the lock's page up, and she is woken when she
@@ -113,6 +114,34 @@ AWAKE = "I'm here. Go ahead."
 LISTENS_ONLY_AFTER_WHAT_WAS_ASKED = True
 
 
+# ... and to an answer she herself ended with a question, whatever it was an
+# answer to: she has asked him something, and he answers her. The Orin NX,
+# 15 December, 22:21: asked who somebody was she said "Can you describe the
+# person or provide more context?" and listened; what came was heard as two
+# words that asked for nothing, she said "Can you ask something else related
+# to your home or the documents I have?", and did not listen. The user: the
+# conversation "ended with a question but the listener did not stay live".
+# By her words alone: her last sentence ends in a question mark.
+#
+# Not when that question offers help (AN_OFFER_OF_HELP): "How can I assist
+# you now?" in answer to the room's talk is what kept her listening that
+# morning, and the user chose that such a line opens nothing. And not more
+# than HER_QUESTIONS_IN_A_ROW times one after the other with nothing asked
+# of her between: on a device that has learned no voice, a room that talks
+# and a model that asks back would go on as that morning did. False: only
+# what was said to her counts, as until 15 December, 22:23.
+LISTENS_AFTER_HER_QUESTION = True
+HER_QUESTIONS_IN_A_ROW = 2
+AN_OFFER_OF_HELP = re.compile(r"\b(help|assist(ance)?)\b|\banything else\b|\bwhat (else )?can i do\b", re.IGNORECASE)
+
+
+def she_asks(sentence: str) -> bool:
+    """Whether she ended with a question that asks the user for something:
+    her last sentence ends in a question mark and offers no help."""
+    sentence = str(sentence or "").strip().rstrip("\"'”’)*").rstrip()
+    return bool(LISTENS_AFTER_HER_QUESTION and sentence.endswith("?") and not AN_OFFER_OF_HELP.search(sentence))
+
+
 _PARTS = re.compile(r"[,;:.!…]+|\s+(?:and|but|so)\s+", re.IGNORECASE)
 
 
@@ -141,6 +170,7 @@ class Conversation:
         # what the user would reply to.
         self._turn = 0
         self._then_listens = False      # what she says in this turn is all asked for, and may be replied to
+        self._hers_in_a_row = 0         # answers listened after only because she ended them with a question, one after the other
         self._sounded = False           # she has begun to say something in this turn
         self._spoke_at = 0.0            # when her last sound ended
         # The listener stops the mic stream when muted, but a frame captured
@@ -319,15 +349,29 @@ class Conversation:
     def _answer(self, text: str, turn: int, ended: bool = False) -> None:
         """Have the LLM answer, and when the answer is all written, listen on
         once it has been said: when what is answered here asked for
-        something or was answered from the user's documents, and not when
-        the user `ended` the conversation with it. On a thread of its own."""
+        something or was answered from the user's documents, or when she
+        ended the answer with a question of her own; and not when the user
+        `ended` the conversation with it. On a thread of its own."""
         answered = self._llm_client.stream_chat(text)
         asked = ended or asks_for_something(text) or bool(getattr(self._llm_client, "gave_passages", False))
+        hers = not ended and she_asks(getattr(self._llm_client, "last_sentence", ""))
         with self._lock:
             if turn != self._turn:
                 return          # stopped, or the next question has come
-            if not asked and self._sounded and answered is not False:
-                print("[conversation] What was said asked for nothing: she answers, and does not listen for a reply")
+            if asked:
+                self._hers_in_a_row = 0
+            elif self._sounded and answered is not False:
+                if hers and self._hers_in_a_row < HER_QUESTIONS_IN_A_ROW:
+                    self._hers_in_a_row += 1
+                    asked = True
+                    print("[conversation] What was said asked for nothing, and she ended her answer with a question: "
+                          "she listens for a reply to it")
+                elif hers:
+                    self._hers_in_a_row = 0
+                    print(f"[conversation] What was said asked for nothing, and she has ended {HER_QUESTIONS_IN_A_ROW} "
+                          "answers in a row with a question already: she answers, and does not listen for a reply")
+                else:
+                    print("[conversation] What was said asked for nothing: she answers, and does not listen for a reply")
             # Every sentence was given to the speaker as it was written, so
             # an answer of which nothing has begun to sound has none. The
             # phrase said while an answer is worked out ("Let me check the

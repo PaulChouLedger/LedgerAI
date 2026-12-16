@@ -131,6 +131,21 @@ def test_a_reply_reaches_the_speaker_one_sentence_at_a_time(llm):
                           ("llm.finished", {})]
 
 
+def test_the_last_sentence_given_to_the_speaker_is_noted_for_the_conversation(llm):
+    """When she ended with a question of her own, the conversation listens for the reply to it
+    (dialog/conversation.py); a reply that had no sentence has none."""
+    assert llm.client.last_sentence == ""
+    llm.replies("Who is that?", ["I don't know who you mean.", "Can you describe the person?"])
+    llm.replies("Hello.", ["Hello."])
+    llm.replies("Hm.", [])
+    llm.client.stream_chat("Who is that?")
+    assert llm.client.last_sentence == "Can you describe the person?"
+    llm.client.stream_chat("Hello.")
+    assert llm.client.last_sentence == "Hello."
+    llm.client.stream_chat("Hm.")
+    assert llm.client.last_sentence == ""
+
+
 def test_the_log_says_how_long_the_first_thing_for_the_speaker_is_and_whether_it_is_a_whole_sentence(llm, capsys):
     """The wait for an answer is read from this line: when it was written, and how much the model had to write first."""
     llm.replies("Who is the plumber?", ["The plumber is Dev Okafor of Mill Lane,", "whose number is on the fridge.", "He comes on Tuesday."])

@@ -69,6 +69,10 @@ class LLMClient:
         # the user's documents: the conversation listens for a reply to an
         # answer that came from them, whatever the words it was asked in.
         self.gave_passages = False
+        # The last sentence of that reply as it was given to the speaker:
+        # when she ended with a question of her own, the conversation
+        # listens for the reply to it.
+        self.last_sentence = ""
         # While muted no reply is started, and the one being generated is
         # cancelled: the speaker would drop its sentences anyway.
         self._muted = False
@@ -147,6 +151,7 @@ class LLMClient:
         """Emit the sentences of the reply until `cancelled` is set, and keep
         the turn. Whether there was a sentence."""
         self.gave_passages = False
+        self.last_sentence = ""
         if not llm_engine.loaded:
             print("[llm_client] LLM is not loaded; no reply")
             bus.emit("llm.error", error="LLM is not loaded")
@@ -195,6 +200,7 @@ class LLMClient:
                     part = ", as far as its first comma" if sentence.endswith((",", ";", ":")) else ""
                     print(f"[llm_client] first sentence to TTS{part} ({len(sentence)} chars)")
                 said.append(sentence)
+                self.last_sentence = sentence
                 bus.emit("llm.sentence", text=sentence)
         except Exception as e:
             if cancelled.is_set():
