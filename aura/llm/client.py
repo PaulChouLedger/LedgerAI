@@ -38,6 +38,7 @@ from typing import Optional
 from core.bus import bus
 from llm.engine import llm_engine
 from llm.filler import filler
+from llm import kept
 from llm.keeps import Keeper
 
 # The turns the model is shown of the conversation so far. Each is a question
@@ -83,6 +84,10 @@ class LLMClient:
                              after=lambda: llm_engine.instructions_again())
         for event in ("sleep.begin", "shutdown.begin", "restart.begin"):
             bus.on(event, self._conversation_over)
+        # What is kept is said on the bus for the screen's Memory page, which
+        # can have her forget a thing or all of them and switch the keeping
+        # off (llm/kept.py).
+        kept.start(self.keeper)
 
     def _conversation_over(self, **_kw) -> None:
         threading.Thread(target=self.keeper.over, daemon=True, name="keeps-now").start()

@@ -110,7 +110,8 @@ class Device:
         (data / "voicelines" / "manifest.json").write_text("{}")
         (data / "app_settings.json").write_text(json.dumps({
             "active_user_name": NAME, "active_user_id": "u1", "boot_enrollment_done": True, "setup_done": True,
-            "volume": 40, "puck_name": "kitchen", "face_turned": 90, "wake_word_enabled": False}))
+            "volume": 40, "puck_name": "kitchen", "face_turned": 90, "wake_word_enabled": False,
+            "keeps_what_she_is_told": False}))      # he had switched the keeping of what he tells her off
         assert sorted(entry.name for entry in data.iterdir()) == sorted(ERASED + LEFT)
 
         states = importlib.import_module("core.state")
@@ -217,6 +218,7 @@ def test_the_users_name_and_that_she_was_set_up_go_and_the_devices_settings_stay
     a = device()
     a.module.erase(a.data, a.settings)
     assert a.kept_settings() == {"boot_enrollment_done": False, "setup_done": False,
+                                 "keeps_what_she_is_told": True,        # on, as on a new device (llm/told.py)
                                  "volume": 40, "puck_name": "kitchen", "face_turned": 90, "wake_word_enabled": False}
     assert a.settings.active_user_name is None and a.settings.active_user_id is None
     assert a.settings.setup_done is False, "so the screen shows the setup of a new device at her next start"
@@ -302,7 +304,7 @@ def test_the_log_says_how_much_and_no_name(device, capsys):
     a = device()
     a.module.erase(a.data, a.settings)
     said = capsys.readouterr().out
-    assert "[reset] Erased: 22 things in data/ (4 documents among them, and what opens her last) and 4 settings" in said
+    assert "[reset] Erased: 22 things in data/ (4 documents among them, and what opens her last) and 5 settings" in said
     for theirs in (NAME, "Elena", "boiler", "passport", "kitchen", CODE):
         assert theirs not in said
 
@@ -344,7 +346,8 @@ def test_every_file_the_app_keeps_in_data_is_one_the_reset_was_told_about(device
     assert set(LEFT) | {"app_settings.json.new"} == set(a.module.KEPT)
     fields = set(sys.modules["core.state"]._State._FIELDS)
     assert set(a.module.KEPT_SETTINGS) <= fields, "a setting that is kept is one there is"
-    assert fields - set(a.module.KEPT_SETTINGS) == {"active_user_id", "active_user_name", "boot_enrollment_done", "setup_done"}, \
+    assert fields - set(a.module.KEPT_SETTINGS) == {"active_user_id", "active_user_name", "boot_enrollment_done", "setup_done",
+                                                    "keeps_what_she_is_told"}, \
         "a new setting goes back to a new device's at a reset unless it is in KEPT_SETTINGS: say here which it is"
 
 

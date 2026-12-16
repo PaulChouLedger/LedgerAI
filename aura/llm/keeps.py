@@ -286,6 +286,13 @@ class Keeper:
             self._said = [text for text in self._said if text not in gone]
         return gone
 
+    def forget_all(self) -> int:
+        """He had her forget everything (the screen's Memory page): what he said in the conversation
+        that is going on is not kept when it ends either. How many sentences that was."""
+        with self._lock:
+            gone, self._said = len(self._said), []
+        return gone
+
     def _watch(self) -> None:
         while not self._stop.wait(LOOKS_EVERY_S):
             with self._lock:

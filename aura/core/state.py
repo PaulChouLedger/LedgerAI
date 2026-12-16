@@ -38,6 +38,7 @@ class _State:
         "puck_name":                       None,       # the name in the address a computer types, "kitchen" of kitchen.local
         "face_turned":                     None,       # how far round the user turned the face, in degrees; None → 0
         "setup_done":                      False,      # the user has gone through the screen's first setup (the name, then Security)
+        "keeps_what_she_is_told":          True,       # she keeps what the user tells her of himself (llm/told.py); the screen's Memory page switches it
     }
 
     def __init__(self) -> None:

@@ -7,6 +7,10 @@ llm.told -- What the user has told her of himself, kept on the device.
     data/told/forgotten.json    what the user had her forget, so that she
                                 does not keep the same sentence again
 
+    told.listed()               every section with its things, as the screen's
+                                Memory page is told them (llm/kept.py)
+    told.forget(7)              one thing is forgotten; told.forget_all(), all
+
 The user, 15 December: she keeps what he tells her of himself by herself,
 from the first day (llm/keeps.py picks his sentences when a conversation has
 ended); there is no cap on how much; and in place of a cap it is "broken
@@ -50,7 +54,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from core.config import DATA_DIR
 from core.state import state
@@ -73,9 +77,11 @@ SECTIONS = (
 OTHER = SECTIONS[-1][0]
 FORGOTTEN = "forgotten.json"
 
-# The setting that switches the keeping on and off (core/state.py; a page of
-# the screen may set it). On, on a new device and after a reset: the user's
-# word. Off, nothing more is kept; what is kept is still used.
+# The setting that switches the keeping on and off: a field of core/state.py,
+# so it is kept from one start to the next and a reset puts it back, and the
+# screen's Memory page switches it (llm/kept.py). On, on a new device and
+# after a reset: the user's word. Off, nothing more is kept; what is kept is
+# still used.
 SETTING = "keeps_what_she_is_told"
 ON_A_NEW_DEVICE = True
 
@@ -189,6 +195,16 @@ class Told:
         self._lock = threading.RLock()
         self._things: Optional[list] = None         # read at the first use, so that a test's folder is the one read
         self._forgotten: set = set()
+        # Called, with nothing, whenever what is kept has changed: a thing kept, one forgotten, all of them,
+        # the files erased. llm/kept.py then tells the screen what is kept now.
+        self.on_change: Optional[Callable[[], None]] = None
+
+    def _changed(self) -> None:
+        if self.on_change is not None:
+            try:
+                self.on_change()
+            except Exception as error:      # whoever listens is not to undo a keeping
+                print(f"[told] Nobody could be told that what is kept has changed: {type(error).__name__}")
 
     @property
     def folder(self) -> Path:
@@ -251,6 +267,7 @@ class Told:
         """Read the files anew at the next use (they were erased, or put there)."""
         with self._lock:
             self._things = None
+        self._changed()
 
     # ----- Keeping and forgetting -----
 
@@ -273,7 +290,8 @@ class Told:
                           when=when or time.strftime("%Y-%m-%d"), also=[str(word) for word in also])
             things.append(thing)
             self._write_section(section)
-            return thing
+        self._changed()
+        return thing
 
     def forget(self, thing_id: int) -> Optional[Thing]:
         """Take the thing with this number out, and note that it is not to be kept again."""
@@ -286,8 +304,30 @@ class Told:
                     self._write_section(thing.section)
                     self._write(FORGOTTEN, sorted(self._forgotten))
                     print(f"[told] One thing forgotten at the user's word (section {thing.section}). {self._counted()}")
-                    return thing
-            return None
+                    break
+            else:
+                return None
+        self._changed()
+        return thing
+
+    def forget_all(self) -> int:
+        """Everything is forgotten, at the user's word (the screen's Memory page): every section's file,
+        and the note of what he had her forget before, which is his words too. How many things went.
+        What he tells her after it is kept as on a new device, the same sentence too."""
+        with self._lock:
+            things = self._read()
+            gone = len(things)
+            things.clear()
+            self._forgotten.clear()
+            for name in (*(f"{key}.json" for key, _n, _h in SECTIONS), FORGOTTEN):
+                for path in (self.folder / name, self.folder / (name + ".new")):
+                    try:
+                        path.unlink()
+                    except FileNotFoundError:
+                        pass
+            print(f"[told] Everything forgotten at the user's word: {gone} thing(s). Nothing is kept")
+        self._changed()
+        return gone
 
     def forgets(self, what: str) -> tuple:
         """Told to forget `what` ("I get up at six", "my plumber"): the thing nearest to those words is
@@ -307,6 +347,17 @@ class Told:
     def things(self, section: Optional[str] = None) -> list:
         with self._lock:
             return [thing for thing in self._read() if section is None or thing.section == section]
+
+    def listed(self) -> list:
+        """Every section in its order, those with nothing in them too, as the screen is told them:
+        {key, name, things}, a thing {id, said, when, limit}: its number, his own words, the day
+        ("2026-12-15") and whether it is a limit; the oldest first."""
+        with self._lock:
+            things = self._read()
+            return [{"key": key, "name": name,
+                     "things": [{"id": thing.id, "said": thing.said, "when": thing.when, "limit": thing.limit}
+                                for thing in things if thing.section == key]}
+                    for key, name, _holds in SECTIONS]
 
     def limits(self, text: str) -> list:
         """The limits that what he says touches: those of which it has a word of what they rule out
@@ -394,6 +445,11 @@ class Told:
 def is_on() -> bool:
     """Whether she keeps what she is told (the setting; on, on a new device)."""
     return bool(state.get(SETTING, ON_A_NEW_DEVICE))
+
+
+def keep(on: bool) -> None:
+    """She is to keep what she is told from now on, or no longer (the screen's switch; llm/kept.py)."""
+    state.set(SETTING, bool(on))
 
 
 # Module-level singleton
