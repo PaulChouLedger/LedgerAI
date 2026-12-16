@@ -414,6 +414,33 @@ def _rms(samples: np.ndarray) -> float:
     return float(np.sqrt(np.mean(samples ** 2)))
 
 
+def _what_it_held(heard: list) -> str:
+    """What a recording held, for the log: for how long the speech detector
+    heard a voice in it (at VAD_START_THRESH, where a recording begins), how
+    sure it was at the most, and how loud the sound was where it heard one
+    and where it heard none. `heard` is what the detector said of each frame
+    since the recording began, and the frame's level.
+
+    The line that says how a recording began tells of one frame. On the Orin
+    NX, 15 December, a reply with no wake phrase began at vad 0.56 and rms
+    0.008, lasted 2.4 s, and Whisper wrote two words of it that nobody had
+    said, at a confidence of -0.87: whether there was a voice in it for a
+    quarter of a second or for two seconds, the log could not say, and the
+    recording is not kept. The start alone does not tell: of that day's 23
+    replies three others began under 0.7 as well, and two of those were
+    answered."""
+    said = np.array(heard, dtype=np.float64).reshape(-1, 2)
+    voiced = said[:, 0] >= VAD_START_THRESH
+    frame_s = FRAME_SIZE / SAMPLE_RATE
+
+    def level(of: np.ndarray) -> float:
+        return float(np.sqrt(np.mean(said[of, 1] ** 2))) if of.any() else 0.0
+
+    return (f"In it the speech detector heard a voice for {voiced.sum() * frame_s:.1f} s of {len(said) * frame_s:.1f} s "
+            f"(vad {said[:, 0].max():.2f} at the most), at rms {level(voiced):.4f} "
+            f"(the loudest frame {said[:, 1].max():.4f}); the rest was at rms {level(~voiced):.4f}")
+
+
 def transcribe(audio: np.ndarray, sr: int = SAMPLE_RATE) -> tuple[str, float, float]:
     """What Whisper makes of a recording: (text, avg_log_prob, no_speech_prob).
     A recording that does not sound like speech is not given to Whisper.
@@ -1076,6 +1103,7 @@ class Listener:
         # now. False: there is nothing in them to give it. None: not looked at.
         begun = None
         aura_stopped = False
+        heard: list = []            # of each frame read here: what the speech detector said of it, and its level
         while not self._stop.is_set():
             if self._muted:
                 print("[listener] Mute during recording — discarding buffer")
@@ -1107,7 +1135,9 @@ class Listener:
                     begun.cancel()
                 return frames[-WAKE_LEAD_FRAMES:], 0.0, None, True
 
-            speech = float(vad(torch.from_numpy(_voice(data)), SAMPLE_RATE).detach())
+            mono = _voice(data)
+            speech = float(vad(torch.from_numpy(mono), SAMPLE_RATE).detach())
+            heard.append((speech, _rms(mono)))
             if time.monotonic() - started >= MAX_RECORD_S:
                 print(f"[listener] Recording hit {MAX_RECORD_S}s cap — stopping")
                 break
@@ -1130,6 +1160,8 @@ class Listener:
         ended = time.monotonic()
         spoke_s = (silent_since or ended) - started
         print(f"[listener] Recording ended: {ended - started:.1f}s, {len(frames)} frames")
+        if heard and frames:
+            print(f"[listener] {_what_it_held(heard)}")
         if begun and not frames:
             begun.cancel()
         return frames, spoke_s, (begun if begun and frames else None), False

@@ -15,6 +15,7 @@ the other channel would record frame 0 over and over.
 """
 
 import importlib
+import re
 import sys
 import threading
 import types
@@ -586,6 +587,37 @@ def test_the_length_of_a_sound_is_counted_without_the_silence_that_ends_its_reco
         monkeypatch.setattr(module, "SILENCE_TIMEOUT", timeout)
         assert run(module, monkeypatch, frames=300, wake_at={20}, speech=click) == []
         assert "Rejected (too short): 0.06s of sound" in capsys.readouterr().out
+
+
+def test_the_log_says_for_how_long_a_voice_was_heard_in_a_recording_and_how_loud(listener_module, monkeypatch, capsys):
+    """How a recording began is one frame's score and level. What it held is what tells a reply from a
+    noise afterwards, at the log of a puck in somebody's room: nothing of the sound is kept."""
+    module = listener_module
+
+    def held(**how):
+        capsys.readouterr()
+        run(module, monkeypatch, frames=400, wake_at={20}, **how)
+        [line] = [line for line in capsys.readouterr().out.splitlines() if "the speech detector heard a voice" in line]
+        found = re.fullmatch(r"\[listener\] In it the speech detector heard a voice for ([\d.]+) s of ([\d.]+) s "
+                             r"\(vad ([\d.]+) at the most\), at rms ([\d.]+) \(the loudest frame ([\d.]+)\); "
+                             r"the rest was at rms ([\d.]+)", line)
+        assert found, line
+        return [float(number) for number in found.groups()]
+
+    voice_s, of_s, most, level, loudest, rest = held(speech=frames_between(100, 160))
+    assert 1.8 <= voice_s <= 1.95 and 2.8 <= of_s <= 3.0, "sixty frames of a voice, and the second of silence that ended it"
+    assert most == 0.9 and level == pytest.approx(LOUD / 32768, rel=0.02) == loudest and rest < 0.001
+    # Three frames of a sound begin a recording as sixty do, and then the line says how little it was;
+    # with a faint sound round it, how loud that was.
+    voice_s, of_s, most, level, loudest, rest = held(speech=frames_between(100, 105), faint=frames_between(106, 125),
+                                                     detector_lingers=20)
+    assert voice_s <= 0.9 and of_s >= 1.6 and most == 0.9
+    assert level < loudest == pytest.approx(LOUD / 32768, rel=0.02), "the frames the detector still called speech were faint"
+    assert rest < 0.001
+    # A recording that came to nothing (the microphone was muted) has no such line.
+    capsys.readouterr()
+    run(module, monkeypatch, frames=400, wake_at={20}, speech=frames_between(100, 160), muted=frames_between(130, 400))
+    assert "the speech detector heard a voice" not in capsys.readouterr().out
 
 
 def test_a_recording_is_cut_off_at_fifteen_seconds(listener_module, monkeypatch):
