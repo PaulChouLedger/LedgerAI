@@ -823,7 +823,9 @@ def describe(number: int, result: dict) -> str:
         line("phrase", f'"{phrase["text"]}", written in {seconds(phrase["took_s"])}, NOT said ({phrase["not_said"]}); '
              "nothing is said in its place")
     elif phrase:
-        line("phrase", f'"{phrase["text"]}", written {seconds(phrase["written_s"])} after the question ended, '
+        line("phrase", f'"{phrase["text"]}"' + (f' (in place of "{phrase["in_place_of"]}", which is not said: {phrase["why"]})'
+                                                if phrase.get("in_place_of") else "")
+             + f', written {seconds(phrase["written_s"])} after the question ended, '
              + ("not heard" if phrase["first_sound_s"] is None else
                 f'heard from {seconds(phrase["first_sound_s"])} to {seconds(phrase["ended_s"])}; the answer\'s first '
                 f'sentence was written at {seconds(answer["first_sentence_s"])} and heard from '
@@ -1032,10 +1034,14 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
             result["answer"].update(rests_on(result["answer"]["text"], searched[0][2], result["transcript"]["text"]))
         result["where"] = where_it_was(question, result)
         # A phrase the small model wrote for this question and that was not said: what it was and why not.
+        # When the plain phrase was said in its place, that is the phrase, and it says which it stands for.
         wrote = filler.wrote
-        if result["phrase"] is None and result["transcript"] and wrote.get("question") == result["transcript"]["text"]:
-            result["phrase"] = {"text": wrote["phrase"], "took_s": round(wrote["took_s"], 2),
-                                "not_said": wrote["why"] or "the answer was there first"}
+        if result["transcript"] and wrote.get("question") == result["transcript"]["text"]:
+            if result["phrase"] is None:
+                result["phrase"] = {"text": wrote["phrase"], "took_s": round(wrote["took_s"], 2),
+                                    "not_said": wrote["why"] or "the answer was there first"}
+            elif wrote["why"]:
+                result["phrase"].update(in_place_of=wrote["phrase"], why=wrote["why"])
         filler.wrote = {}
         result["app_log_from_s"] = round(said_at - log.began, 1)
         if screen:

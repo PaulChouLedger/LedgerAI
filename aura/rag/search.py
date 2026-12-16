@@ -81,6 +81,15 @@ class Search:
                   f"of {len({passage['file'] for passage in index.passages})} documents")
         return self._passages
 
+    def ready(self) -> int:
+        """Read the index as it is now and run the embedding model once, and say how many passages
+        there are to find. The first search after a start did both while the user waited: 0.8 to
+        1.6 s on the Orin NX where every search after it took 0.01 to 0.15 s (15 and 16 December,
+        an index of 136 and of 389 passages)."""
+        passages = self._current()
+        self._embed(["Hello."])
+        return len(passages)
+
     def facts_of(self, file: str) -> dict:
         """What the ingest counted of `file` as a whole (rag/documents.facts): of a conversation, how
         many messages it has, whose, and from when to when. {} of a document nothing is counted of."""

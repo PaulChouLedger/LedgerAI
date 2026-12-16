@@ -119,7 +119,8 @@ def describe(result: dict, whole: bool) -> str:
     wrong = [check for check in result["checks"] if not check["ok"]]
     if not wrong and not whole:
         phrase = result.get("phrase")
-        said = (f'({phrase["text"]}) ' if phrase and phrase["said"] else "") + f'"{answer["text"]}"' if answer else ", ".join(
+        heard = phrase and (phrase["text"] if phrase["said"] else phrase.get("in_its_place"))
+        said = (f'({heard}) ' if heard else "") + f'"{answer["text"]}"' if answer else ", ".join(
             f"{passage['score']:.2f} {passage['file']}" for passage in result["passages"]["found"]) or "nothing found"
         return f'{result["number"]:>6}  ok      {asked}  ->  {said}'
 
@@ -146,9 +147,11 @@ def describe(result: dict, whole: bool) -> str:
 
 
 def the_phrase(phrase: dict) -> str:
-    """The phrase the small model wrote for a question while its answer was worked out, in words."""
+    """The phrase the small model wrote for a question while its answer was worked out, in words, and
+    the plain one that was said in its place when it might not be said."""
     return (f'the phrase: "{phrase["text"]}", written in {phrase["written_s"]:.2f} s' + (
-        "" if phrase["said"] else f', NOT said ({phrase["why"] or "the answer was there first"})'))
+        "" if phrase["said"] else f', NOT said ({phrase["why"] or "the answer was there first"})'
+        + (f'; in its place: "{phrase["in_its_place"]}"' if phrase.get("in_its_place") else "")))
 
 
 def summary(results: list[dict], answered: bool) -> list[str]:
@@ -195,15 +198,19 @@ def summary(results: list[dict], answered: bool) -> list[str]:
 
 def phrases_said(results: list[dict]) -> list[str]:
     """For how many of the questions that were given passages a phrase was said while the answer was worked
-    out, how long the small model took to write it, and why the others were not said."""
+    out, how long the small model took to write it, why the others were not said, and for how many of
+    those the plain phrase was said in their place."""
     given = [result for result in results if result["passages"] and result["passages"]["found"]]
     wrote = [result["phrase"] for result in given if result.get("phrase")]
     if not wrote:
         return []
     said = [phrase for phrase in wrote if phrase["said"]]
+    plain = [phrase for phrase in wrote if phrase.get("in_its_place")]
     took = [phrase["written_s"] for phrase in wrote]
-    lines = [f"Phrases: of the {len(given)} questions that were given passages, a phrase was said for {len(said)} "
-             f"while the answer was worked out. Written in {statistics.median(took):.2f} s (the longest {max(took):.2f} s)."]
+    lines = [f"Phrases: of the {len(given)} questions that were given passages, a phrase was said for "
+             f"{len(said) + len(plain)} while the answer was worked out"
+             + (f", the small model's own for {len(said)}" if plain else "")
+             + f". Written in {statistics.median(took):.2f} s (the longest {max(took):.2f} s)."]
     why: dict = {}
     for phrase in wrote:
         if not phrase["said"]:
@@ -213,7 +220,7 @@ def phrases_said(results: list[dict]) -> list[str]:
         lines.append("         Not said: " + ", ".join(
             [f"{count} {reason}" for reason, count in sorted(why.items(), key=lambda one: -one[1])]
             + ([f"{len(given) - len(wrote)} not written when the answer was over"] if len(wrote) < len(given) else []))
-            + ". Nothing is said in their place.")
+            + (f". The plain phrase was said in place of {len(plain)}." if plain else ". Nothing is said in their place."))
     return lines
 
 
@@ -372,7 +379,9 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
             wrote = filler.wrote
             if searches and searches[0][2] and wrote.get("question") == question["ask"]:
                 result["phrase"] = {"text": wrote["phrase"], "written_s": round(wrote["took_s"], 2),
-                                    "said": bool(phrases), "why": wrote["why"]}
+                                    "said": bool(phrases) and not wrote["why"], "why": wrote["why"],
+                                    # the plain phrase she said in place of one that may not be said
+                                    "in_its_place": phrases[0] if phrases and wrote["why"] else ""}
                 filler.wrote = {}
         result["where"] = simulate.where_it_was(question, result)
         result["search_checks"] = simulate.checks(question, result, answered=False)

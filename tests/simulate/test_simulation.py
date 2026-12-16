@@ -626,6 +626,13 @@ def test_a_question_with_no_phrase_is_reported_as_it_was(sim):
     assert not [line for line in sim.simulate.where_the_wait_went([result]) if "phrase" in line]
 
 
+def test_a_plain_phrase_said_in_place_of_the_small_models_says_which_it_stands_for(sim):
+    result = with_a_phrase(sim)
+    result["phrase"].update(text="Let me look into that.", in_place_of="Let me check the bins.", why="words of its own: bins")
+    assert ('   phrase      "Let me look into that." (in place of "Let me check the bins.", which is not said: '
+            "words of its own: bins), written 1.90 s after the question ended, ") in sim.simulate.describe(1, result)
+
+
 def test_a_phrase_that_was_written_and_not_said_is_in_the_report_with_the_reason(sim):
     result = one_question(sim, reply=REPLY)
     result["phrase"] = {"text": "Let me check the bins.", "took_s": 0.71, "not_said": "words of its own: bins"}
@@ -649,6 +656,8 @@ def test_the_questions_asked_in_text_say_what_the_small_model_wrote_and_whether_
     assert ask.the_phrase(not_said) == ('the phrase: "Let me check the pipes.", written in 0.40 s, '
                                             "NOT said (words of its own: pipes)")
     assert ask.the_phrase(late).endswith("NOT said (the answer was there first)")
+    plain = {**not_said, "in_its_place": "Let me look into that."}
+    assert ask.the_phrase(plain).endswith('NOT said (words of its own: pipes); in its place: "Let me look into that."')
     results = [asked_in_text(said), asked_in_text(said), asked_in_text(not_said), asked_in_text(late), asked_in_text(),
                asked_in_text(found=False)]
     assert ask.phrases_said(results) == [
@@ -657,6 +666,12 @@ def test_the_questions_asked_in_text_say_what_the_small_model_wrote_and_whether_
         "         Not said: 1 words of its own, 1 the answer was there first, 1 not written when the answer was over. "
         "Nothing is said in their place."]
     assert ask.phrases_said([asked_in_text(found=False), asked_in_text()]) == [], "a run without the small model"
+    assert ask.phrases_said([asked_in_text(said), asked_in_text(plain), asked_in_text(plain), asked_in_text(late)]) == [
+        "Phrases: of the 4 questions that were given passages, a phrase was said for 3 while the answer was worked out, "
+        "the small model's own for 1. Written in 0.41 s (the longest 2.50 s).",
+        "         Not said: 2 words of its own, 1 the answer was there first. The plain phrase was said in place of 2."]
+    one = {**asked_in_text(plain), "number": "1", "user": ""}
+    assert ask.describe(one, whole=False).endswith('->  (Let me look into that.) "Dev Okafor."')
 
 
 # --- Where an answer comes from ---------------------------------------------------

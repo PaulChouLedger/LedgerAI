@@ -155,6 +155,14 @@ def small(monkeypatch, tmp_path):
     ("What did I buy in August?", "Let me check what you bought in August."),
     ("Which kennels does Biscuit go to?", "Let me check which kennels Biscuit goes to."),
     ("How much electricity did we use in the whole of 2025?", "Let me check how much electricity you used in 2025."),
+    # The words for what a question asks for name no fact: the small model wrote each of these, and until
+    # 16 December none was said.
+    ("When was the car last serviced?", "Let me check the car's last service date."),
+    ("What day is the rubbish collected?", "Let me check the date for the rubbish collected."),
+    ("How long does the chilli simmer for?", "Let me check the chilli simmer time."),
+    ("How much is it a night?", "Let me check the price for a night."),
+    ("How much did we pay for the sofa order in all?", "Let me check the total for the sofa order."),
+    ("What have I been buying?", "Let me check what you've been buying."),
 ])
 def test_a_phrase_of_the_questions_own_words_may_be_said(small, question, phrase):
     assert small.module.fit(question, phrase) == ""
@@ -162,11 +170,13 @@ def test_a_phrase_of_the_questions_own_words_may_be_said(small, question, phrase
 
 @pytest.mark.parametrize("question, phrase, why", [
     # A word the user did not say could be a fact, or a guess at one: the model has seen no document.
-    ("When does the lease end?", "Let me check the renewal date.", "words of its own: renewal date"),
-    ("Who is the plumber?", "Let me check Dev Okafor's number.", "words of its own: dev okafor's number"),
+    ("When does the lease end?", "Let me check the renewal date.", "words of its own: renewal"),
+    ("Who is the plumber?", "Let me check Dev Okafor's number.", "words of its own: dev okafor's"),
     ("How much is the rent?", "Let me check the rent of 950 dollars.", "words of its own: 950 dollars"),
     ("How much is the road bike insured for?", "Let me check the road bike insurance.", "words of its own: insurance"),
-    ("What day is the rubbish collected?", "Let me check the date for the rubbish collected.", "words of its own: date"),
+    ("When was the boat launched?", "Let me check the launch in June.", "words of its own: june"),
+    # A name made into "she": a guess at who it is. The Orin NX's of 16 December, in made-up words.
+    ("What did Tobias say about the boat?", "Let me check what she's said about the boat.", "words of its own: she's"),
     ("Who is the plumber?", "The plumber is Dev Okafor.", "not the shape"),
     ("Who is the plumber?", "Let me check the plumber. He is Dev Okafor.", "not the shape"),
     ("Who is the plumber?", "Let me check the plumber", "not the shape"),
@@ -182,6 +192,47 @@ def test_a_phrase_of_the_questions_own_words_may_be_said(small, question, phrase
 ])
 def test_any_other_phrase_is_not_said(small, question, phrase, why):
     assert small.module.fit(question, phrase) == why
+
+
+@pytest.mark.parametrize("wrote, said", [
+    ("Let me check who supplies our water.", "Let me check who supplies your water."),
+    ("Let me check where we are staying in Edinburgh.", "Let me check where you are staying in Edinburgh."),
+    ("Let me check what Tobias and I write about.", "Let me check what Tobias and you write about."),
+    ("Let me check what I was charged in May.", "Let me check what you were charged in May."),
+    ("Let me check what I'm owed.", "Let me check what you're owed."),
+    ("Let me check when I am due at the court.", "Let me check when you are due at the court."),
+    ("Let me check the 9 am train.", "Let me check the 9 am train."),
+    ("Let me check my passport.", "Let me check your passport."),
+    ("Let me check the lease.", "Let me check the lease."),                 # "Let me" is hers
+    ("You are Elena Marsh.", "You are Elena Marsh."),
+    ("", ""),
+])
+def test_a_phrase_that_speaks_as_the_user_is_made_to_speak_to_him(small, wrote, said):
+    """The small model writes the question's "we" and "our" back as they were: 11 of 258 phrases for the
+    sets' questions (16 December), none of which was said."""
+    assert small.module.said_to_the_user(wrote) == said
+
+
+def test_the_plain_phrases_name_nothing_and_have_the_shape_of_a_phrase(small):
+    """They are said without the test: every word of them is a small one, so there is no fact in them, and
+    nothing an assistant says."""
+    module = small.module
+    assert len(module.PLAIN) >= 2, "two questions in a row should not hear the same"
+    for phrase in module.PLAIN:
+        assert module.fit("What is it?", phrase) == "names nothing", phrase
+        assert len(phrase.split()) <= 6, phrase
+
+
+def test_the_plain_phrases_are_given_one_after_another(small):
+    filler = small.filler()
+    plain = small.module.PLAIN
+    assert [filler.plain() for _ in range(len(plain) + 1)] == [*plain, plain[0]]
+
+
+@pytest.mark.parametrize("name, value", [("ENABLED", False), ("PLAIN", ())])
+def test_no_plain_phrase_when_the_phrases_are_switched_off_or_there_is_none(small, monkeypatch, name, value):
+    monkeypatch.setattr(small.module, name, value)
+    assert small.filler().plain() == ""
 
 
 def test_the_examples_the_small_model_is_given_pass_the_test_themselves(small):
@@ -249,6 +300,12 @@ def test_a_question_asked_while_the_model_is_loaded_waits_for_it(small):
     filler = small.filler()
     assert filler.start()
     assert small.phrase_for(filler, "What is the lease?")[0] == "Let me check the lease."
+
+
+def test_what_the_process_wrote_as_the_user_is_tested_and_given_on_as_said_to_him(small):
+    filler = small.filler()
+    assert small.phrase_for(filler, "Who supplies our water?")[:2] == ("Let me check Who supplies your water.", "")
+    assert filler.wrote["phrase"] == "Let me check Who supplies your water."
 
 
 def test_a_phrase_that_fails_the_test_comes_with_why(small):

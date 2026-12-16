@@ -11,9 +11,12 @@ be cancelled.
 A question that is given passages of the documents waits for the model to
 read them. For such a question, and for no other, a phrase is said meanwhile
 ("Let me check the lease."), which the small model writes from the question
-(llm/filler.py). It is said before the answer's first sentence or not at
-all, the speaker says the answer after it, and it is no part of the turn the
-model is shown later: it is not the model's own.
+(llm/filler.py). When what it wrote may not be said, or there is no small
+model to ask, a plain one is said in its place ("Let me look into that."):
+the user's rule of 16 December is that she says something whenever the
+documents are read for what was said. It is said before the answer's first
+sentence or not at all, the speaker says the answer after it, and it is no
+part of the turn the model is shown later: it is not the model's own.
 
 What the user said waits with the keeper (llm/keeps.py) until the
 conversation has ended, and what he told her of himself is kept then.
@@ -176,13 +179,22 @@ class LLMClient:
             gets a phrase: the model reads them now, which is the wait."""
             if found:
                 self.gave_passages = True
-                filler.ask(text, the_phrase)
+                if not filler.ask(text, the_phrase):
+                    the_plain_phrase("there is no small model to write one")
+
+        def the_plain_phrase(why: str) -> None:
+            """Under `order`, or before anything else can be said."""
+            phrase = "" if cancelled.is_set() or too_late.is_set() else filler.plain()
+            if phrase:
+                print(f"[llm_client] While the answer is worked out: \"{phrase}\" ({why})")
+                bus.emit("llm.filler", text=phrase)
 
         def the_phrase(phrase: str, why: str, took_s: float) -> None:
             with order:
                 if why:
-                    print(f"[llm_client] No phrase while the answer is worked out: \"{phrase}\" is not said "
-                          f"({why}); written in {took_s:.2f} s")
+                    print(f"[llm_client] The small model's phrase is not said: \"{phrase}\" ({why}); "
+                          f"written in {took_s:.2f} s")
+                    the_plain_phrase("in its place")
                 elif cancelled.is_set() or too_late.is_set():
                     print(f"[llm_client] No phrase while the answer is worked out: it was written in {took_s:.2f} s, "
                           "and the answer was there first or was called off")

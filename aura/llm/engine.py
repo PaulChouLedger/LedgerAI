@@ -721,6 +721,8 @@ class LLMEngine:
         if self._search is None:
             t0 = time.monotonic()
             self._search = Search(DATA_DIR)
+            # ... and the index is read now, so that the first question does not wait for it
+            self._search.ready()
             print(f"[llm_engine] Document search loaded in {time.monotonic()-t0:.1f}s")
 
     def find(self, question: str, earlier: list[str]) -> list[Found]:

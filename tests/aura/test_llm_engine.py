@@ -1469,13 +1469,17 @@ def llama(engine_module, monkeypatch):
                 raise OSError("the embedding model is not on this machine")
             llama.searches.append(data_dir)
 
+        def ready(self):
+            llama.read_the_index += 1
+            return 0
+
     def llama_synchronize(context):
         [(_how, model)] = loaded
         assert context is model._ctx.ctx
         model.gpu.append("waited")
 
     llama = types.SimpleNamespace(Llama=Llama, llama_synchronize=llama_synchronize, loaded=loaded, fails=False,
-                                  searches=[], search_fails=False)
+                                  searches=[], search_fails=False, read_the_index=0)
     monkeypatch.setitem(sys.modules, "llama_cpp", llama)
     monkeypatch.setattr(engine_module, "Search", SearchLoaded)
     return llama
@@ -1575,6 +1579,17 @@ def test_the_document_search_is_loaded_with_the_model_on_the_apps_data_folder(en
     engine.load()
     engine.load_search()
     assert llama.searches == [engine_module.DATA_DIR], "it is loaded once"
+
+
+def test_the_index_is_read_as_the_search_is_loaded_and_not_at_the_first_question(engine_module, llama):
+    """On the Orin NX the first search after each start took 0.8 to 1.6 s, where the others took 0.01 to
+    0.15 s (15 and 16 December): the index was read, and the embedding model first run, when the first
+    thing was said."""
+    engine = engine_module.LLMEngine()
+    engine.load_search()
+    assert llama.read_the_index == 1
+    engine.load_search()
+    assert llama.read_the_index == 1
 
 
 def test_without_the_document_search_the_engine_does_not_load(engine_module, llama, capsys):

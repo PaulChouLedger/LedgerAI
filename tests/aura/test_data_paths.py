@@ -11,6 +11,7 @@ import ast
 import re
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -37,7 +38,8 @@ def test_the_app_searches_the_index_the_ingest_writes(monkeypatch):
     from rag.index import index_file, input_dir
 
     opened = []
-    monkeypatch.setattr(engine, "Search", lambda data_dir: opened.append(data_dir))
+    search = types.SimpleNamespace(ready=lambda: 0)         # the index is read as the search is loaded
+    monkeypatch.setattr(engine, "Search", lambda data_dir: opened.append(data_dir) or search)
     engine.LLMEngine().load_search()
     assert opened == [REPO / "data"]
     assert index_file(opened[0]) == REPO / "data" / "embeddings" / "index.npz"

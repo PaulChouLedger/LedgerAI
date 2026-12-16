@@ -934,6 +934,23 @@ def test_the_index_is_read_again_only_when_it_has_changed(data, embedder, monkey
         "[search] The index has 3 passages of 1 documents", "[search] The index has 4 passages of 2 documents"]
 
 
+def test_made_ready_the_search_has_read_the_index_and_run_the_model_before_anything_is_asked(data, embedder, monkeypatch):
+    """The app does so as it loads the search (llm/engine.py): on the Orin NX the first search after a start
+    took 0.8 to 1.6 s, the others 0.01 to 0.15 s."""
+    reads = []
+    load = Index.load.__func__
+    monkeypatch.setattr(Index, "load", classmethod(lambda cls, path: reads.append(path) or load(cls, path)))
+    put(data, "household_notes.txt", HOUSE)
+    Ingest(data).sync(settled_only=False)
+    reads.clear()
+
+    search = Search(data)
+    assert search.ready() == len(search._passages) > 0 and len(reads) == 1
+    assert [passage.heading for passage in search.find("plumber", most=1, least_score=0.1)] == ["Tradespeople"]
+    assert len(reads) == 1, "the first question does not read it again"
+    assert Search(data / "nothing here yet").ready() == 0
+
+
 def test_an_index_made_with_another_model_is_not_searched(data, embedder, monkeypatch, capsys):
     put(data, "household_notes.txt", HOUSE)
     Ingest(data).sync(settled_only=False)

@@ -7,8 +7,11 @@ first. Meanwhile a small model (Qwen2.5-0.5B, on the CPU) writes one sentence
 from the question's own words, which the speaker says before the answer. It
 sees the question and nothing else, so it has no fact to say; and a phrase
 is said only when it passes a test (`fit`): one that has a word which is
-neither the question's own nor a small one is not said, and nothing is said
-in its place.
+neither the question's own nor a small one is not said. In its place she
+says a phrase that is written here and names nothing (PLAIN, "Let me look
+into that."), so that no question whose answer is read for waits in silence:
+on the Orin NX on 16 December a reply to her answer waited nine seconds
+with nothing said, its phrase having "she's" for a name.
 
 The small model is in a process of its own, as the voice's program is: this
 file, run as a program (`python -m llm.filler --model FILE --threads N`),
@@ -96,16 +99,26 @@ EXAMPLES = [
 # and on the Orin NX "summarize my expenses." was written "Let me summarize
 # your expenses." and not said.
 BEGINS = "Let me"
-# Words a phrase may have that the question does not: those of looking, and
-# the small words of any sentence.
+# Words a phrase may have that the question does not: those of looking,
+# the small words of any sentence, and those for what a question asks for.
 SMALL = set("""let me check look at for into up find go through see pull read what who when where which how much many
-    the a an your you that this these those of in on to about and or is are was were it its their there here
+    the a an your you you've you're that this these those of in on to about and or is are was were it its their there here
     out whether if said says say has have had do does did with from by as be been one ones all any some
     information details documents document records list""".split())
+# ... and the words for what a question asks for: "When was the car last serviced?" is written "the car's last
+# service date", and "How much is it a night?" "the price for a night". They name the kind of thing that is
+# looked for and no fact. Of 258 questions of the sets that are asked of documents, 14 phrases were refused
+# for one of these and nothing else (16 December). They are not small words: a phrase that has one names
+# something ("Let me check the cost.").
+ASKED_FOR = set("date time price cost total amount number name".split())
 MINE_TO_YOURS = {"my": "your", "our": "your", "mine": "yours", "ours": "yours", "i": "you", "we": "you", "me": "you",
                  "us": "you", "myself": "yourself", "i'm": "you're", "i've": "you've", "am": "are"}
 ASSISTANT = r"\b(help|assist|happy|glad|sure|certainly|of course|please|sorry|great|question)\b"
 MOST_WORDS = 12
+# What she says when the small model's phrase may not be said, and when there is no small model to ask: one
+# after another, so that two questions in a row do not hear the same. Every word of them is a small one
+# (tests/aura/test_llm_filler.py). (): nothing is said then, as until 16 December.
+PLAIN = ("Let me look into that.", "Let me check on that.", "Let me have a look.")
 ENDINGS = ("ies", "es", "s", "ed", "ing", "al", "e")    # a word of the question's in another form is the question's
 # The forms no ending makes: asked "How much did I spend in September?" the small model writes "how much you
 # spent". English's, and nothing of anybody's documents.
@@ -148,13 +161,27 @@ def _stem(word: str) -> str:
             return word
 
 
+def said_to_the_user(phrase: str) -> str:
+    """`phrase` with what speaks as the user made into what speaks to him. Asked "Who supplies our water?" the
+    small model writes "Let me check who supplies our water.", which is the user's sentence and not hers:
+    "our" is made "your" and "we" "you", as the test below takes the question's own (MINE_TO_YOURS). The
+    words are the question's, so nothing is added by it."""
+    begins, rest = phrase[:len(BEGINS)], phrase[len(BEGINS):]
+    # "am" only after "I": "the 9 am train" stays as it is
+    rest = re.sub(r"[A-Za-z]+(?:'[a-z]+)?",
+                  lambda word: word.group() if word.group().lower() == "am"
+                  else MINE_TO_YOURS.get(word.group().lower(), word.group()), rest)
+    return begins + re.sub(r"\byou (am|was)\b", lambda verb: "you are" if verb.group(1) == "am" else "you were", rest)
+
+
 def fit(question: str, phrase: str) -> str:
     """"" when `phrase` may be said for `question`, and else why not. It
     names what was asked about and nothing else: one sentence that begins
     "Let me", MOST_WORDS words at the most, nothing an assistant says, and
-    no word that is neither the question's own nor a small one. So no fact
-    can be in it that the user did not say, and what she says she will do
-    is to look, or what the user asked for in the user's word for it."""
+    no word that is neither the question's own nor a small one, nor one
+    for what a question asks for (ASKED_FOR). So no fact can be in it that
+    the user did not say, and what she says she will do is to look, or
+    what the user asked for in the user's word for it."""
     phrase = phrase.strip()
     if not re.fullmatch(re.escape(BEGINS) + r" [^.?!\n]+\.", phrase):
         return "not the shape"
@@ -167,7 +194,7 @@ def fit(question: str, phrase: str) -> str:
         return "speaks as the user"
     asked = ({_stem(MINE_TO_YOURS.get(word, word)) for word in _words(question)}
              | {_stem(word) for word in _words(question)})
-    new = [word for word in said if word not in SMALL and _stem(word) not in asked]
+    new = [word for word in said if word not in SMALL and word not in ASKED_FOR and _stem(word) not in asked]
     if new:
         return "words of its own: " + " ".join(new)
     if not [word for word in said[2:] if word not in SMALL]:
@@ -202,6 +229,17 @@ class Filler:
         # "question", "phrase", "why" it is not said ("" when it is), and
         # "took_s" from when it was asked for.
         self.wrote: dict = {}
+        self._plain = 0                             # how many plain phrases have been said
+
+    def plain(self) -> str:
+        """What is said in place of a phrase of the small model's that may
+        not be said, or when there is no small model to ask: the next of
+        PLAIN. "" when no phrase is ever said (ENABLED) or there is none."""
+        if not ENABLED or not PLAIN:
+            return ""
+        with self._lock:
+            self._plain += 1
+            return PLAIN[(self._plain - 1) % len(PLAIN)]
 
     def is_running(self) -> bool:
         program = self._program
@@ -320,7 +358,7 @@ class Filler:
                 if asked is None:
                     continue
                 question, then, when = asked
-                phrase = str(said.get("text", "")).strip()
+                phrase = said_to_the_user(str(said.get("text", "")).strip())
                 why = f"the small model failed: {said['error']}" if said.get("error") else fit(question, phrase)
                 took = time.monotonic() - when
                 self.wrote = {"question": question, "phrase": phrase, "why": why, "took_s": took}

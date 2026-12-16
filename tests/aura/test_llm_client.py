@@ -41,14 +41,20 @@ class Filler:
 
     def __init__(self):
         self.started, self.asked = 0, []                    # asked: (the question, what to call with the phrase)
+        self.there = True                                   # False: there is no small model to ask
+        self.plain_one = "Let me look into that."           # "": no phrase is ever said
 
     def start(self):
         self.started += 1
         return True
 
     def ask(self, question, then):
-        self.asked.append((question, then))
-        return True
+        if self.there:
+            self.asked.append((question, then))
+        return self.there
+
+    def plain(self):
+        return self.plain_one
 
     def writes(self, phrase, why="", took_s=0.7):
         """The phrase for the question asked last is written."""
@@ -482,18 +488,76 @@ def test_the_small_model_is_started_with_the_client_and_not_at_the_first_questio
     assert llm.filler.started == 1 and llm.filler.asked == []
 
 
-def test_a_phrase_that_fails_its_test_is_not_said_and_nothing_is_said_in_its_place(llm, capsys):
+def test_a_phrase_that_fails_its_test_is_not_said_and_a_plain_one_is_said_in_its_place(llm, capsys):
+    """The user, 16 December: "if RAG is engaged in anyway, filler phrase should be used". On the Orin NX a
+    reply to her answer waited nine seconds in silence: the small model had written "she's" for a name."""
     tokens, reading, go_on = a_reply_that_reads_first(["In May."])
     llm.replies("When does the lease end?", tokens)
     llm.engine.passages["When does the lease end?"] = PASSAGES
     asking = llm.ask_in_the_background("When does the lease end?")
     assert reading.wait(5)
-    llm.filler.writes("Let me check the renewal date.", why="words of its own: renewal date", took_s=0.81)
+    llm.filler.writes("Let me check the renewal fee.", why="words of its own: renewal fee", took_s=0.81)
     go_on.set()
     asking.join(5)
+    assert llm.events == [("llm.started", {"text": "When does the lease end?"}),
+                          ("llm.filler", {"text": "Let me look into that."}),
+                          ("llm.sentence", {"text": "In May."}),
+                          ("llm.finished", {})]
+    said = capsys.readouterr().out
+    assert ('[llm_client] The small model\'s phrase is not said: "Let me check the renewal fee." '
+            "(words of its own: renewal fee); written in 0.81 s") in said
+    assert '[llm_client] While the answer is worked out: "Let me look into that." (in its place)' in said
+
+
+def test_with_no_small_model_to_ask_the_plain_phrase_is_said_at_once(llm, capsys):
+    """Its file is not there, or its process has ended too often: the documents are read all the same."""
+    llm.filler.there = False
+    llm.replies("Who signed the lease?", ["Mara Voss signed it."])
+    llm.engine.passages["Who signed the lease?"] = PASSAGES
+    llm.client.stream_chat("Who signed the lease?")
+    assert llm.names() == ["llm.started", "llm.filler", "llm.sentence", "llm.finished"]
+    assert ('[llm_client] While the answer is worked out: "Let me look into that." '
+            "(there is no small model to write one)") in capsys.readouterr().out
+
+
+def test_with_the_phrases_switched_off_nothing_is_said_in_place_of_one(llm):
+    """`ENABLED` and `PLAIN` in llm/filler.py: the filler has no plain phrase to give then."""
+    llm.filler.there, llm.filler.plain_one = False, ""
+    llm.replies("Who signed the lease?", ["Mara Voss signed it."])
+    llm.engine.passages["Who signed the lease?"] = PASSAGES
+    llm.client.stream_chat("Who signed the lease?")
     assert llm.names() == ["llm.started", "llm.sentence", "llm.finished"]
-    assert ('[llm_client] No phrase while the answer is worked out: "Let me check the renewal date." is not said '
-            "(words of its own: renewal date); written in 0.81 s") in capsys.readouterr().out
+
+
+def test_a_plain_phrase_is_not_said_after_the_answers_first_sentence_or_for_a_reply_called_off(llm):
+    """As the small model's own is not: it would be said in the middle of the answer, or after "Stop."."""
+    tokens, reached, go_on = a_reply_that_waits("Mara Voss signed it.", "In March.")
+    llm.replies("Who signed the lease?", tokens)
+    llm.engine.passages["Who signed the lease?"] = PASSAGES
+    asking = llm.ask_in_the_background("Who signed the lease?")
+    assert reached.wait(5)
+    llm.filler.writes("Let me check the landlord.", why="words of its own: landlord", took_s=2.5)
+    go_on.set()
+    asking.join(5)
+    assert "llm.filler" not in llm.names()
+
+    tokens, reading, go_on = a_reply_that_reads_first(["Dev Okafor."])
+    llm.replies("Who is the plumber?", tokens)
+    llm.engine.passages["Who is the plumber?"] = PASSAGES
+    asking = llm.ask_in_the_background("Who is the plumber?")
+    assert reading.wait(5)
+    assert llm.client.abort()
+    llm.filler.writes("Let me check the heating.", why="words of its own: heating")
+    go_on.set()
+    asking.join(5)
+    assert "llm.filler" not in llm.names()
+
+
+def test_a_reply_that_is_given_no_passages_has_no_plain_phrase_either(llm):
+    llm.filler.there = False
+    llm.replies("What is the capital of France?", ["Paris."])
+    llm.client.stream_chat("What is the capital of France?")
+    assert llm.names() == ["llm.started", "llm.sentence", "llm.finished"]
 
 
 def test_a_phrase_that_comes_after_the_answers_first_sentence_is_not_said(llm, capsys):
