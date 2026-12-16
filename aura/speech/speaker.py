@@ -668,13 +668,73 @@ def _how_it_ends(pieces: Iterable[np.ndarray], ends: list) -> Iterator[np.ndarra
             close()
 
 
+# A text of several sentences is given to the voice a sentence at a time.
+# Given two at once ("Good. Now tell me what you would do with a week off.",
+# as the lock and the boot say their lines), the voice makes the pause between
+# them itself, and now and then never comes out of it: after the first
+# sentence it makes a noise that swells, where the second should be, until the
+# program stops it at the longest it lets a text of that length be ("Maximum
+# generation length reached without EOS"). On the Orin NX, 15 December, that
+# was her welcome at 12:28 and her second ask while she learned a voice at
+# 22:19 ("Said 6.7 s" for a line of under four): he heard "Good.", and then
+# the noise. On the Mac, as the app runs the voice, 6 of 1732 takes of such
+# lines went so (her ten asks, 1 of 600; the lines of the lock, the boot and
+# her welcome that have more than one sentence, 4 of 1032; the line the board
+# broke on, 1 of 100), and with the model's end taken sooner too (1 of 100
+# at -3.0), so it is not that threshold; none of 720 takes of the same asks
+# given a sentence at a time, as none of 412 of an answer's sentences had the
+# day before: an answer comes a sentence at a time already (llm/engine.py).
+# Made as below, none of the same 1776 takes went so. The pause the voice
+# makes itself between two sentences is also 0.7 s in the middle and 2.4 s
+# at the most (23 of 599 over a second and a half); given one after the
+# other they are 0.7 s apart in the middle and 0.9 s at the most, which is
+# what lies between an answer's.
+#
+# A sentence ends at . ! or ? (and what closes a quotation after it) where a
+# space and a capital letter follow, as the text is when the voice gets it:
+# its titles and "e.g." are words by then, and its numbers too (`spoken`).
+# What is left of the full stops that end nothing is below, and a single
+# letter ("J. K. Rowling"): cut there, the voice would only make a pause.
+_SENTENCE_END = re.compile(r"[.!?]+[\"')\]]*\s+(?=[\"'(\[]?[A-Z])")
+_ENDS_NO_SENTENCE = {"sr", "jr", "st", "mt", "no", "vs", "etc", "inc", "ltd", "co", "approx", "est", "ave", "rd"}
+
+
+def _sentences(text: str) -> list[str]:
+    """`text` as the sentences the voice is given one after the other."""
+    found, begins = [], 0
+    for end in _SENTENCE_END.finditer(text):
+        sentence = text[begins:end.end()].strip()
+        last = re.sub(r"[^\w.]", "", sentence.split()[-1]).rstrip(".").lower() if sentence.split() else ""
+        if text[end.start()] == "." and (last in _ENDS_NO_SENTENCE or len(last) == 1 or "." in last):
+            continue
+        if any(character.isalnum() for character in sentence):
+            found.append(sentence)
+            begins = end.end()
+    rest = text[begins:].strip()
+    if any(character.isalnum() for character in rest) or not found:
+        found.append(rest)
+    elif rest:
+        found[-1] += " " + rest
+    return found
+
+
 def _speech(text: str) -> Iterator[np.ndarray]:
     """The sound of `text` as it is played, float32 at SAMPLE_RATE, piece by
     piece as the voice makes it: from the voice's first sound, made for the
     loudspeaker, and ending with END_SILENCE_S of silence. What lies between
     two sentences is the quiet the voice ends a sentence with (0.2 to 0.6 s),
     turned down, and that silence; after the first part of a sentence
-    (`text` ends in a comma), PART_QUIET_S of that quiet and that silence."""
+    (`text` ends in a comma), PART_QUIET_S of that quiet and that silence.
+
+    A `text` of several sentences is given to the voice a sentence at a time
+    (above), and is one sound all the same: each sentence is asked for when
+    the one before it has been made, which is well before it has been played."""
+    for sentence in _sentences(text):
+        yield from _speech_of(sentence)
+
+
+def _speech_of(text: str) -> Iterator[np.ndarray]:
+    """The sound of one sentence, or of the first part of one."""
     ends: list = []
     from_the_voice = _from_its_first_sound(_how_it_ends(voice.sound_of(text), ends))
     if text.endswith(_PART_ENDS):

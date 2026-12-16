@@ -217,6 +217,77 @@ def test_a_sentence_of_the_reply_on_the_bus_is_said(app):
     assert app.made == ["The plumber is Dev Okafor."] and len(app.sounds()) == 1
 
 
+# --- A text of several sentences -----------------------------------------------
+# Given two sentences at once the voice now and then never comes out of the pause between them: a noise
+# that swells where the second should be, until its program stops it (the Orin NX, 15 December: her
+# welcome, and her second ask while she learned a voice). Given a sentence at a time it did not, in 720.
+
+TWO = "Good. Now tell me what you would do with a week off."
+
+
+def test_a_text_of_several_sentences_is_given_to_the_voice_a_sentence_at_a_time_and_is_one_sound(app):
+    app.speaker.enqueue(TWO)
+    app.wait()
+    assert app.made == ["Good.", "Now tell me what you would do with a week off."]
+    [sound] = app.sounds()
+    assert sound["seconds"] == pytest.approx(sum(seconds_of(sentence, app.module) for sentence in app.made), abs=0.005), \
+        "each as a sentence said on its own is, with the silence it ends with"
+    assert app.names() == ["tts.started", "tts.finished"], "she speaks once"
+    assert [said for _, said in app.sentences] == [TWO], "and the screen is told the text whole, once"
+
+
+def test_each_of_its_sentences_is_as_loud_as_one_said_alone(app):
+    app.speaker.enqueue(TWO)
+    app.speaker.enqueue("Good.")
+    app.wait()
+    both, alone = app.sounds()
+    first = both["samples"][:alone["samples"].size]
+    assert np.sqrt(np.mean(first ** 2)) == pytest.approx(np.sqrt(np.mean(alone["samples"] ** 2)), rel=0.02)
+
+
+@pytest.mark.parametrize("text, sentences", [
+    ("The plumber is Dev Okafor.", ["The plumber is Dev Okafor."]),
+    ("Hey, I'm Aura. Give me a moment to set things up, and then we can get to work.",
+     ["Hey, I'm Aura.", "Give me a moment to set things up, and then we can get to work."]),
+    ("Hi, Elena. I'm here. What's up?", ["Hi, Elena.", "I'm here.", "What's up?"]),
+    ("Shutting down in ten seconds. Tap the screen to cancel.", ["Shutting down in ten seconds.", "Tap the screen to cancel."]),
+    ("Wait... What? No!", ["Wait...", "What?", "No!"]),
+    ('She said "Stop." Then she left.', ['She said "Stop."', "Then she left."]),
+    # ... and where a full stop ends nothing, the voice is given no pause to make
+    ("Your dentist is Dr. Patel. Her office is on St. Mary's Road.",
+     ["Your dentist is Doctor Patel.", "Her office is on St. Mary's Road."]),
+    ("It is by J. K. Rowling. She wrote it long ago.", ["It is by J. K. Rowling.", "She wrote it long ago."]),
+    ("It is in the U.S. Army shop.", ["It is in the U.S. Army shop."]),
+    ("It costs 7.25 dollars. no more.", ["It costs seven point two five dollars. no more."]),
+    ("Let me check the lease,", ["Let me check the lease,"]),
+    ("Okay.", ["Okay."]),
+])
+def test_where_a_text_is_cut_into_sentences(app, text, sentences):
+    assert app.module._sentences(app.module.spoken(text)) == sentences
+    assert " ".join(app.module._sentences(app.module.spoken(text))) == app.module.spoken(text), "nothing of it is lost"
+
+
+def test_stopped_in_its_first_sentence_the_second_is_not_made(app):
+    app.pace = 1.0                              # the voice makes a sentence as fast as it is said
+    app.speaker.enqueue(LONG + " And this one is never made.")
+    app.wait_for_sound()
+    time.sleep(0.3)
+    app.speaker.interrupt()
+    time.sleep(0.6)
+    assert app.made == [LONG] and app.given_up == [LONG] and not app.speaker.is_playing()
+
+
+def test_a_second_sentence_the_voice_cannot_make_is_in_the_log_and_the_first_is_said(app, capsys):
+    app.fails_on = "This one the voice cannot make."
+    app.speaker.enqueue("The first of them is said. This one the voice cannot make.")
+    app.speaker.enqueue("And she goes on.")
+    app.wait()
+    assert "[speaker] The voice broke off after 0.7 s of 'The first of them is said. This one the voice cannot make.'" \
+        in capsys.readouterr().out
+    assert [sound["seconds"] for sound in app.sounds()] == [seconds_of("The first of them is said.", app.module),
+                                                            seconds_of("And she goes on.", app.module)]
+
+
 @pytest.mark.times_a_sound
 def test_the_next_sentence_is_made_while_the_one_before_is_played(app):
     """Made only when the one before had ended, each sentence would begin
@@ -775,7 +846,8 @@ def test_the_log_does_not_have_the_users_name_in_what_she_says(app, capsys):
     assert "[speaker] Cannot say '<name>, that cannot be said.'" in out
     assert '[speaker] Saying "Elena Marshall is somebody else."' in out, "the name, and not a word that begins with it"
     assert "Elena Marsh." not in out and "Elena Marsh," not in out
-    assert app.made[0] == shown[0] == "Hello, Elena Marsh. What's on your mind?", "said and shown as it is"
+    assert shown[0] == "Hello, Elena Marsh. What's on your mind?", "shown as it is"
+    assert app.made[:2] == ["Hello, Elena Marsh.", "What's on your mind?"], "and said as it is, a sentence at a time"
     app.state.active_user_name = None
     app.speaker.enqueue("Hello. I'm listening.")
     app.wait()
