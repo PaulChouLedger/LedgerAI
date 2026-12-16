@@ -55,6 +55,7 @@ class Voices:
 
     def __init__(self, learned: bool):
         self.learned, self.enrolled, self.compared = learned, [], 0
+        self.enough = []            # how little speech each comparison was told to take; None: as what opens her
 
     def is_first_boot(self):
         return not self.learned
@@ -65,10 +66,11 @@ class Voices:
     def speech_seconds(self, audio, rate=RATE):
         return len(audio) / rate
 
-    def compare(self, audio, rate=RATE):
+    def compare(self, audio, rate=RATE, enough_s=None):
         self.compared += 1
+        self.enough.append(enough_s)
         seconds = len(audio) / rate
-        if seconds < 1.0:
+        if seconds < (1.0 if enough_s is None else enough_s):
             return types.SimpleNamespace(user_id=None, score=None, speech_s=seconds)
         hers = float(audio[0]) == np.float32(0.1)
         return types.SimpleNamespace(user_id="u1" if hers else None, score=0.91 if hers else 0.31, speech_s=seconds)
@@ -1989,80 +1991,113 @@ def test_nothing_of_the_lock_prints_what_was_typed_or_who_it_is():
             assert "active_user_name" not in printed, file
 
 
-# --- A reply with no wake phrase is answered only in her voice --------------------------------
+# --- Her owner's voice, where she is open: the wake phrase, what follows it, and a reply --------
 #
 # The user, 15 December: friends talking in the room were recorded in the five seconds after her
-# answer and answered for minutes. The listener asks the lock whose a reply is (speech/listener.py).
-# It is switched off since that afternoon (`REPLIES_HELD_TO_HER_OWNER`), until the microphone is
-# tuned: the tests of what it does switch it on.
+# answer and answered for minutes, and a television's "hey mark" brought the lock's page up. The
+# listener asks the lock whose each of the three is (speech/listener.py). Each has a switch, and all
+# three are off until he has seen the numbers: the tests of what a switch does switch it on.
 
-def test_the_replys_gate_is_off_and_a_reply_is_then_answered_whoever_says_it(device):
-    """Measured at the puck on 15 December, the score did not say whose voice a reply was, and the
-    user's word was to tune the microphone first. Off, the listener is told that replies are not told
-    apart, as on a device that has learned no voice, and it then asks nothing of the lock and gives
-    Whisper the reply as before the gate (tests/aura/test_listener_recording.py: "a device that has
-    learned no voice takes anybody's reply")."""
+SWITCHES = {"wake": "WAKES_HELD_TO_HER_OWNER", "question": "QUESTIONS_HELD_TO_HER_OWNER", "reply": "REPLIES_HELD_TO_HER_OWNER"}
+
+
+def test_nothing_is_held_to_her_owners_voice_yet_and_the_lock_is_asked_all_the_same(device):
+    """Off, whoever says the phrase wakes her and whoever asks is answered, as before. The listener is
+    still told that she tells voices apart, and asks beside what it does, so the log has every score."""
     source = (REPO / "aura" / "boot" / "lock.py").read_text()
-    assert "\nREPLIES_HELD_TO_HER_OWNER = False\n" in source, "on only by the user's word"
-    for how in (dict(on=True, voice=True, code=CODE), dict(on=False, voice=True, code=CODE),
-                dict(on=True, unlocks="passcode", voice=True, code=CODE), dict(on=True, code=CODE), dict()):
+    for switch in SWITCHES.values():
+        assert f"\n{switch} = False\n" in source, "on only by the user's word"
+    for how, voiced in ((dict(on=True, voice=True, code=CODE), True), (dict(on=False, voice=True, code=CODE), True),
+                        (dict(on=True, unlocks="passcode", voice=True, code=CODE), True),
+                        (dict(on=True, code=CODE), False), (dict(), False)):
         a = device(**how)
-        assert a.module.REPLIES_HELD_TO_HER_OWNER is False
-        assert a.lock.tells_replies_apart() is False, how
+        assert a.lock.tells_voices_apart() is voiced, how
+        assert [a.lock.holds(what) for what in SWITCHES] == [False, False, False], how
     listener = (REPO / "aura" / "speech" / "listener.py").read_text()
-    asks = listener[listener.index("def _replies_are_told_apart"):listener.index("def _a_reply(")]
-    assert "owner.tells_replies_apart()" in asks, "the listener holds a reply to a voice only when the lock says so"
+    asks = listener[listener.index("    def _held("):listener.index("    def _is_his(")]
+    assert "owner.holds(what)" in asks, "the listener holds a thing said to a voice only when the lock says so"
 
 
-def test_a_reply_with_no_wake_phrase_is_hers_only_in_the_voice_she_learned(device, capsys, monkeypatch):
+@pytest.mark.parametrize("what", list(SWITCHES))
+@pytest.mark.parametrize("how, voiced", [
+    (dict(on=True, voice=True, code=CODE), True),
+    (dict(on=False, voice=True, code=CODE), True),              # the lock switched off: it is still the voice she knows him by
+    (dict(on=True, unlocks="passcode", voice=True, code=CODE), True),
+    (dict(on=True, code=CODE), False),                          # a passcode alone: there is nothing to tell a voice by
+    (dict(), False),                                            # a new device
+])
+def test_switched_on_each_is_held_to_her_owners_voice_whenever_she_has_learned_one(device, how, voiced, what, monkeypatch):
+    a = device(**how)
+    monkeypatch.setattr(a.module, SWITCHES[what], True)
+    assert [a.lock.holds(each) for each in SWITCHES] == [voiced and each == what for each in SWITCHES]
+
+
+def test_the_less_speech_there_is_to_tell_by_the_less_like_his_voice_it_has_to_be(device):
+    """A little speech scores lower in anybody's voice. The numbers are those of 15 December's kept
+    tries, to begin with: each over the highest another voice had with that much speech."""
+    needed = device().module.needed
+    assert [needed(seconds) for seconds in (0.4, 0.7, 0.99, 1.0, 1.5, 1.99, 2.0, 6.0)] == [
+        0.30, 0.30, 0.30, 0.40, 0.40, 0.40, 0.45, 0.45]
+    for seconds, others_highest in ((0.7, 0.25), (1.0, 0.35), (1.5, 0.38), (3.0, 0.45)):
+        assert needed(seconds) >= others_highest
+    source = (REPO / "aura" / "boot" / "lock.py").read_text()
+    assert "NEEDS = ((2.0, 0.45), (1.0, 0.40), (TELLS_FROM_S, 0.30))" in source and "\nTELLS_FROM_S = 0.4\n" in source
+
+
+@pytest.mark.parametrize("what, says", [("wake", "The wake phrase"), ("question", "What followed the wake phrase"),
+                                        ("reply", "A reply with no wake phrase")])
+@pytest.mark.parametrize("held", [True, False])
+def test_a_thing_said_to_her_open_is_hers_only_in_the_voice_she_learned(device, capsys, monkeypatch, what, says, held):
     a = device(on=True, voice=True, code=CODE).types(CODE)
-    monkeypatch.setattr(a.module, "REPLIES_HELD_TO_HER_OWNER", True)
-    assert not a.lock.locked and a.lock.tells_replies_apart()
-    assert a.module.REPLY_NEEDS == a.module.EMBEDDING_MATCH_THRESHOLD, "what opens her, until a reply's own is measured"
+    monkeypatch.setattr(a.module, SWITCHES[what], held)
     events, compared, said = len(a.events), a.voices.compared, list(a.speaker.said)
+    end = "" if held else "; nothing is held to it"
     capsys.readouterr()
 
-    assert a.lock.a_reply_is_hers(recording(3.0), RATE) is True
-    assert re.search(r"\[lock\] A reply with no wake phrase: the voice she learned "
-                     r"\(score 0\.91, 0\.50 needed; 3\.0 s of speech, compared in \d+\.\d\d s\)", capsys.readouterr().out)
-    assert a.lock.a_reply_is_hers(recording(3.0, hers=False), RATE) is False
-    assert "[lock] A reply with no wake phrase: not the voice she learned (score 0.31, 0.50 needed; " in capsys.readouterr().out
-    assert a.lock.a_reply_is_hers(recording(0.6), RATE) is None
-    assert "[lock] A reply with no wake phrase: 0.6 s of speech, too little to tell whose voice it is" in capsys.readouterr().out
-    assert a.voices.compared == compared + 3
+    assert a.lock.is_hers(what, recording(3.0), RATE) is True
+    assert re.search(rf"\[lock\] {says}: the voice she learned "
+                     rf"\(score 0\.91, 0\.45 needed; 3\.0 s of speech, compared in \d+\.\d\d s\){end}\n", capsys.readouterr().out)
+    assert a.lock.is_hers(what, recording(3.0, hers=False), RATE) is False
+    assert f"[lock] {says}: not the voice she learned (score 0.31, 0.45 needed; 3.0 s of speech, " in capsys.readouterr().out
+    assert a.lock.is_hers(what, recording(0.7, hers=False), RATE) is True, "with so little speech less is asked"
+    assert f"[lock] {says}: the voice she learned (score 0.31, 0.30 needed; 0.7 s of speech, " in capsys.readouterr().out
+    assert a.lock.is_hers(what, recording(0.3), RATE) is None
+    assert f"[lock] {says}: 0.3 s of speech, too little to tell whose voice it is\n" in capsys.readouterr().out
+    assert a.voices.compared == compared + 4 and a.voices.enough == [a.module.TELLS_FROM_S] * 4
     assert len(a.events) == events and a.speaker.said == said, "nothing is said on the bus or aloud: nobody tried to open her"
 
 
-def test_replies_in_other_voices_do_not_count_as_tries_to_open_her(device):
+def test_what_opens_her_still_takes_a_second_of_speech_and_its_own_number(device):
+    """Less is asked of the phrase, which opens nothing. The lock's page is as it was."""
+    a = device(on=True, voice=True, code=CODE)
+    a.hears(0.7)
+    assert a.lock.locked and a.voices.enough == [None], "0.7 s of his voice does not open her"
+    a.hears(3.0)
+    assert not a.lock.locked
+
+
+def test_things_said_in_other_voices_do_not_count_as_tries_to_open_her(device):
     a = device(on=True, voice=True, code=CODE).types(CODE)
     for _ in range(a.module.VOICES_AT_MOST + 2):
-        assert a.lock.a_reply_is_hers(recording(3.0, hers=False), RATE) is False
+        for what in SWITCHES:
+            assert a.lock.is_hers(what, recording(3.0, hers=False), RATE) is False
     a.says("sleep.begin")
     assert a.lock.locked and a.kept.passcode_only is not True
     a.says("listener.wake").hears()
     assert not a.lock.locked, "her voice still opens her"
 
 
-def test_a_reply_that_cannot_be_compared_is_not_hers(device, capsys):
+def test_what_cannot_be_compared_is_not_a_reply_of_his_and_costs_the_phrase_nothing(device, capsys):
+    """The model's file gone: a reply is not answered (he says the phrase), and the phrase and what
+    follows it are heard as they were. A fault costs the gate, and not her hearing."""
     a = device(on=True, voice=True, code=CODE).types(CODE)
-    a.voices.compare = lambda audio, rate: (_ for _ in ()).throw(ImportError("No module named 'resemblyzer'"))
-    assert a.lock.a_reply_is_hers(recording(3.0), RATE) is False
+    a.voices.compare = lambda audio, rate, enough_s=None: (_ for _ in ()).throw(ImportError("No module named 'resemblyzer'"))
+    assert a.lock.is_hers("reply", recording(3.0), RATE) is False
     log = capsys.readouterr().out
     assert "[lock] The voice could not be compared: ImportError" in log
     assert "[lock] A reply with no wake phrase: whose voice it is could not be told" in log
-
-
-@pytest.mark.parametrize("how, told_apart", [
-    (dict(on=True, voice=True, code=CODE), True),
-    (dict(on=False, voice=True, code=CODE), True),              # the lock switched off: it is still the voice she knows him by
-    (dict(on=True, unlocks="passcode", voice=True, code=CODE), True),
-    (dict(on=True, code=CODE), False),                          # a passcode alone: there is nothing to tell a reply by
-    (dict(), False),                                            # a new device
-])
-def test_replies_are_told_apart_whenever_she_has_learned_a_voice(device, how, told_apart, monkeypatch):
-    a = device(**how)
-    monkeypatch.setattr(a.module, "REPLIES_HELD_TO_HER_OWNER", True)
-    assert a.lock.tells_replies_apart() is told_apart
+    assert a.lock.is_hers("wake", recording(0.7), RATE) is None and a.lock.is_hers("question", recording(3.0), RATE) is None
+    assert "[lock] The wake phrase: whose voice it is could not be told" in capsys.readouterr().out
 
 
 def test_the_listener_is_given_the_lock_to_ask():

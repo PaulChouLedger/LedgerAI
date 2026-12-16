@@ -203,19 +203,47 @@ RECORDED_WITHIN_S = 25.0    # and the answer has been recorded within this of it
 AGAIN_AT_MOST = 2           # times she says one ask again when asked to; asked once more, she goes on to the next
 NAME_CHARS = 60             # of the user's name, at most
 LOOKS_EVERY_S = 1.0
-# How like the voice she learned a reply with no wake phrase has to be to be
-# answered (`a_reply_is_hers`). What opens her, until a reply's own has been
-# measured: every reply's score is in the log for that.
-REPLY_NEEDS = EMBEDDING_MATCH_THRESHOLD
-# Whether a reply with no wake phrase is held to her owner's voice at all.
-# Off since 15 December: measured at the puck that day, the score followed how
-# much was said and how near, not whose voice it was (at 0.75 one of his three
-# short sentences said near passed, none of five from across the room, and
-# four of six long ones in the Mac's voices), and the user's word was to tune
-# the microphone before the voice is held to anything. Off, a reply is
-# answered whoever says it, as before the gate. On by his word, when the
-# microphone is tuned and he has seen the numbers.
+# --- Her owner's voice, where she is open ---------------------------------
+# Three things said to her open are compared with the voice she learned
+# (`is_hers`), each asked by the listener (speech/listener.py):
+#   "wake"      the wake phrase itself, as it was heard
+#   "question"  what followed the wake phrase, with the phrase before it
+#   "reply"     what is said after she spoke, with no wake phrase
+# Each has a switch. On, what is not in his voice comes to nothing: the phrase
+# wakes nobody, the question or the reply is not written down and not
+# answered. Off, it is compared all the same, beside, and nothing waits for
+# it: so the log has the score of everything said to her, his and the
+# room's, and the numbers below can be set from a day of them.
+#
+# All three are off. The reply's since 15 December: measured at the puck
+# that day with the model of then, the score followed how much was said and
+# how near, not whose voice it was, and the user's word was to tune the
+# microphone before the voice is held to anything. The other two were not
+# built then. On by his word, when he has seen the numbers.
+WAKES_HELD_TO_HER_OWNER = False
+QUESTIONS_HELD_TO_HER_OWNER = False
 REPLIES_HELD_TO_HER_OWNER = False
+SAID = {"wake": "The wake phrase", "question": "What followed the wake phrase", "reply": "A reply with no wake phrase"}
+# With less speech than this nothing is said of whose voice it was: the
+# phrase alone is 0.5 to 0.8 s of speech as the model is given it.
+TELLS_FROM_S = 0.4
+# How like the voice she learned it has to be, by how much speech there was
+# to tell by: (from this many seconds, this score), the longest first. A
+# little speech scores lower in anybody's voice, his own too, so the less
+# there is the less is asked. PENDING: from the 44 tries kept at the Orin NX
+# on 15 December (17 long sentences of his, two short ones, the phrase five
+# times) and six of the Mac's voices from a loudspeaker. The others' highest
+# was 0.25 for the phrase, 0.35 and 0.38 for a second and a second and a half
+# of speech, 0.45 for a whole sentence; his own lowest 0.35, 0.19, 0.28 and
+# 0.51. No second live voice is in them. What opens her is not one of these:
+# that is EMBEDDING_MATCH_THRESHOLD, of a whole sentence, and errs the other
+# way (a voice refused there costs him six digits).
+NEEDS = ((2.0, 0.45), (1.0, 0.40), (TELLS_FROM_S, 0.30))
+
+
+def needed(speech_s: float) -> float:
+    """How like the voice she learned a thing said with this much speech has to be."""
+    return next((score for seconds, score in NEEDS if speech_s >= seconds), NEEDS[-1][1])
 
 # "Say that again", as the whole of what was said. Not inside something told
 # her: "I went there again" is a sample of the voice like any other.
@@ -647,50 +675,69 @@ class Lock:
     # A voice, and a passcode
     # ------------------------------------------------------------------
 
-    def _whose(self, audio: np.ndarray, sr: int):
-        """What the recording is found to be (enrollment.Heard), or None when it could not be compared."""
+    def _whose(self, audio: np.ndarray, sr: int, enough_s: Optional[float] = None):
+        """What the recording is found to be (enrollment.Heard), or None when
+        it could not be compared. `enough_s`: how little speech is compared,
+        where it is not what opens her."""
         try:
+            if enough_s is not None:
+                return self._enrollment.compare(audio, sr, enough_s)
             return self._enrollment.compare(audio, sr)
         except Exception as error:
             print(f"[lock] The voice could not be compared: {type(error).__name__}: {error}")
             return None
 
-    def tells_replies_apart(self) -> bool:
-        """She has learned a voice, so what is said to her with no wake
-        phrase is answered only in it (`a_reply_is_hers`). Whether the lock
-        is switched on, and what the user chose to open her with, make no
-        difference to that: it is the voice she knows him by. Never while
-        `REPLIES_HELD_TO_HER_OWNER` is off: then the listener does not ask,
-        and a reply is answered whoever says it."""
-        return REPLIES_HELD_TO_HER_OWNER and self.voiced
+    def tells_voices_apart(self) -> bool:
+        """She has learned a voice, so what is said to her open can be
+        compared with it (`is_hers`). Whether the lock is switched on, and
+        what the user chose to open her with, make no difference to that: it
+        is the voice she knows him by."""
+        return self.voiced
 
-    def a_reply_is_hers(self, audio: np.ndarray, sr: int = SAMPLE_RATE) -> Optional[bool]:
-        """Whether what was said after she spoke, with no wake phrase, was
-        said in the voice she learned. The listener asks before the recording
-        is written down (speech/listener.py), on its own thread.
+    def holds(self, what: str) -> bool:
+        """Whether a thing said to her open ("wake", "question", "reply")
+        comes to nothing unless it is said in the voice she learned. Never
+        while its switch is off: then the listener asks beside what it does,
+        for the log, and whoever says it is heard as before."""
+        switch = {"wake": WAKES_HELD_TO_HER_OWNER, "question": QUESTIONS_HELD_TO_HER_OWNER,
+                  "reply": REPLIES_HELD_TO_HER_OWNER}[what]
+        return bool(switch) and self.voiced
+
+    def is_hers(self, what: str, audio: np.ndarray, sr: int = SAMPLE_RATE) -> Optional[bool]:
+        """Whether a thing said to her open was said in the voice she
+        learned: the wake phrase ("wake"), what followed it ("question") or
+        what was said after she spoke, with no wake phrase ("reply"). The
+        listener asks (speech/listener.py), on a thread of Whisper's or its
+        own, and the log has the score whether anything is held to it or not.
 
         The user, 15 December: friends talking in the room were recorded in
         the five seconds after her answer and answered, each answer opening
-        the next five, for minutes. So such a reply is his or it is not
-        answered: the same model and the same score as open her. True if it
-        is his; False if it is not, or could not be compared; None if it
-        holds too little speech to tell by (enrollment.ENOUGH_TO_TELL_S),
-        which is not answered either. He says the wake phrase then, which is
-        anybody's. Nobody tried to open her, so the count of voices that are
-        not hers is not touched, and nothing is said."""
+        the next five, for minutes; and a television's "hey mark" brought
+        the lock's page up and had her speak. So, where its switch is on, a
+        thing said is his or it comes to nothing.
+
+        True if it is his; False if it is not; None if it holds too little
+        speech to tell by (TELLS_FROM_S). What could not be compared at all
+        (the model's file gone, a voice whose numbers could not be made) is
+        False for a reply, which he can say again after the wake phrase, and
+        None for the phrase and what follows it: a fault costs the gate, and
+        not her hearing. What the listener makes of None is its own to say.
+        Nobody tried to open her, so the count of voices that are not hers
+        is not touched, and nothing is said."""
         began = time.monotonic()
-        heard = self._whose(audio, sr)
+        says, held = SAID[what], self.holds(what)
+        heard = self._whose(audio, sr, TELLS_FROM_S)
         if heard is None:
-            print("[lock] A reply with no wake phrase: whose voice it is could not be told")
-            return False
+            print(f"[lock] {says}: whose voice it is could not be told")
+            return False if what == "reply" else None
         if heard.score is None:
-            print(f"[lock] A reply with no wake phrase: {heard.speech_s:.1f} s of speech, "
-                  "too little to tell whose voice it is")
+            print(f"[lock] {says}: {heard.speech_s:.1f} s of speech, too little to tell whose voice it is")
             return None
-        hers = heard.score >= REPLY_NEEDS
-        print(f"[lock] A reply with no wake phrase: {'the voice she learned' if hers else 'not the voice she learned'} "
-              f"(score {heard.score:.2f}, {REPLY_NEEDS:.2f} needed; {heard.speech_s:.1f} s of speech, "
-              f"compared in {time.monotonic() - began:.2f} s)")
+        needs = needed(heard.speech_s)
+        hers = heard.score >= needs
+        print(f"[lock] {says}: {'the voice she learned' if hers else 'not the voice she learned'} "
+              f"(score {heard.score:.2f}, {needs:.2f} needed; {heard.speech_s:.1f} s of speech, "
+              f"compared in {time.monotonic() - began:.2f} s)" + ("" if held else "; nothing is held to it"))
         return hers
 
     def _on_heard(self, audio=None, sr: int = SAMPLE_RATE, text: str = "", **_kw) -> None:

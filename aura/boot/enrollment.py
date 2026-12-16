@@ -202,11 +202,14 @@ class VoiceEnrollment:
         """The numbers of a recording's voice (float32 mono, any rate)."""
         return self._embed(self._speech(audio, sr))
 
-    def compare(self, audio: np.ndarray, sr: int = 16000) -> Heard:
-        """Whether a recording is the voice she learned, and how like it."""
+    def compare(self, audio: np.ndarray, sr: int = 16000, enough_s: float = ENOUGH_TO_TELL_S) -> Heard:
+        """Whether a recording is the voice she learned, and how like it.
+        `enough_s`: with less speech than this it is not compared. What opens
+        her is held to ENOUGH_TO_TELL_S; the wake phrase is shorter than that,
+        and whoever asks of it says how little is enough (boot/lock.py)."""
         speech = self._speech(audio, sr)
         speech_s = len(speech) / 16000
-        if speech_s < ENOUGH_TO_TELL_S or not self._profiles:
+        if speech_s < enough_s or not self._profiles:
             return Heard(None, None, speech_s)
         self._made_anew()
         if not self._embeddings:

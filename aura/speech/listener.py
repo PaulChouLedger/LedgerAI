@@ -14,7 +14,8 @@ Bus events:
             "audio.captured"    audio, sr    the recording behind that transcript
             "listener.state"    state        "waiting" | "listening" | "transcribing"
             "listener.wake"                  the wake phrase was heard, whatever follows it. While she is
-                                             locked that is all the phrase does: nothing is recorded after it
+                                             locked that is all the phrase does: nothing is recorded after it.
+                                             Where the lock holds the phrase to her owner's voice, only in it
             "listener.follow_up" open        she has spoken and what is said now needs no wake phrase (True),
                                              until something is said or FOLLOW_UP_S are over (False)
             "listener.vad"      active       a recording began / ended
@@ -90,8 +91,25 @@ WAKE_WINDOW_S       = 8.0
 # as it does after a noise: his reply may still come. The wake phrase is
 # anybody's, as it was. A device that has learned no voice takes anybody's
 # reply, as before: there is nothing to tell one by.
+#
+# Since 16 December the lock is asked of two more things, the same way: the
+# wake phrase itself ("wake": the last PHRASE_FRAMES heard when the wake word
+# reports it), and what follows the phrase ("question": the recording, with
+# the phrase before it, so that a short question has more of the voice to
+# tell by). Each of the three has a switch at the lock (`holds`). Held, a
+# phrase in another voice wakes nobody and opens nothing, and a question in
+# another voice is not written down and not answered. Not held, the lock is
+# asked all the same, on a thread of its own, and nothing waits for what it
+# says: the log then has the score of everything said to her. A phrase or a
+# question with too little speech to tell by, or one the lock could not
+# compare at all, goes on as if it were his: the wake word heard the phrase.
 FOLLOW_UP_S         = 5.0
-ANOTHERS, TOO_LITTLE = "another's voice", "too little speech to tell whose voice"     # why a reply was not given to Whisper
+ANOTHERS, TOO_LITTLE = "another's voice", "too little speech to tell whose voice"     # why a recording was not given to Whisper
+# The wake phrase as the lock is given it: this much of what was heard up to
+# the wake word's report. The phrase lasts 0.6 to 1.0 s and is reported up
+# to a quarter second after its end.
+PHRASE_FRAMES       = 44                            # ~1.4 s
+A_THING_SAID = {"wake": "the wake phrase", "question": "what followed the wake phrase", "reply": "a reply"}
 # A report from the settings is the same, without the wake phrase, and no
 # longer than this. What is said is not answered: it is sent on, with the log.
 REPORT_S            = 20.0
@@ -528,10 +546,11 @@ class Listener:
     """Daemon-thread listener: mic → wake word → VAD → Whisper → bus events."""
 
     def __init__(self, her_owner=None) -> None:
-        """`her_owner` says whose voice a reply with no wake phrase is (the
-        lock, boot/lock.py: `tells_replies_apart()`, and
-        `a_reply_is_hers(audio, sr)`, which is True, False, or None for too
-        little speech to tell). Without one, anybody's is taken."""
+        """`her_owner` says whose voice the wake phrase, what follows it and
+        a reply with no wake phrase are (the lock, boot/lock.py:
+        `tells_voices_apart()`, `holds(what)` and `is_hers(what, audio, sr)`,
+        which is True, False, or None for too little speech to tell).
+        Without one, anybody's is taken."""
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._her_owner = her_owner
@@ -545,6 +564,11 @@ class Listener:
         # Whisper's thread: one, so what it is given is transcribed in turn,
         # and the microphone is read on while it works.
         self._whisper = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="listener-whisper")
+        # And one on which the lock is asked whose voice a thing was where
+        # nothing is held to the answer: beside, for the log.
+        self._beside = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="listener-voice")
+        self._lately = collections.deque(maxlen=PHRASE_FRAMES)     # the last frames heard that were not her own voice
+        self._phrase: list = []                # those the wake phrase was last heard in
 
         self._report = 0                    # a report is being taken: which arm, or 0
         self._report_until = 0.0            # it is listened for until then
@@ -743,6 +767,7 @@ class Listener:
             if self._muted:
                 # Muted: what the microphone hears is read and thrown away.
                 recent.clear()
+                self._lately.clear()
                 if follow_up:
                     follow_up = listening = False
                     window_ends = 0.0
@@ -752,6 +777,7 @@ class Listener:
                 continue
 
             if self._aura_is_heard():
+                self._lately.clear()
                 if self._playing or state.playing:
                     recent.clear()
                 else:
@@ -773,6 +799,7 @@ class Listener:
                 self._while_aura_speaks(data, vad)
                 continue
 
+            self._lately.append(data)
             mono = _voice(data)
 
             # A report needs no wake phrase. The window is the one set when
@@ -833,6 +860,12 @@ class Listener:
                     bus.emit("listener.state", state="listening")
                     print("[listener] Conversation mode — wake word bypassed")
                 elif not after_a_wake and wake_word.heard(mono):
+                    if not self._the_wake_is_his():
+                        # Held to her owner's voice, and said in another:
+                        # nothing comes of it, locked or open.
+                        recent.clear()
+                        vad.reset_states()
+                        continue
                     if self._locked:
                         # Locked, the phrase is a sign of somebody and no
                         # more: the lock's page comes up and she asks for
@@ -870,9 +903,10 @@ class Listener:
                     while len(recent) > WAKE_LEAD_FRAMES:
                         recent.popleft()
                     continue
-            elif follow_up and not after_a_wake and wake_word.heard(mono):
+            elif follow_up and not after_a_wake and wake_word.heard(mono) and self._the_wake_is_his():
                 # The wake phrase, said where none was needed: from here on
-                # it is as after the phrase anywhere.
+                # it is as after the phrase anywhere. (In another voice, where
+                # it is held to his, it is a sound like any other in that time.)
                 follow_up = False
                 self._follow_up_until = 0.0
                 window_ends = time.monotonic() + WAKE_WINDOW_S
@@ -935,13 +969,26 @@ class Listener:
                      if follow_up else ""))
             report_token = self._report
             for_the_lock = self._locked or self._for_the_lock
-            # A reply with no wake phrase, on a device that knows its owner's
-            # voice: Whisper is given it only when the lock has said it is his.
-            her_owners_only = follow_up and not for_the_lock and self._replies_are_told_apart()
+            # What it is to the lock: a reply with no wake phrase, or what
+            # follows the wake phrase (a listen that nothing else opened: not
+            # the report's page, not a question of hers, not the wake word
+            # switched off). On a device that knows its owner's voice and
+            # holds that to it, Whisper is given it only when the lock has
+            # said it is his.
+            what = None if for_the_lock else "reply" if follow_up else "question" if (
+                wake_enabled and not report_window and time.monotonic() >= state.conversation_mode_until) else None
+            held = what if what and self._held(what) else None
+            lead = list(self._phrase) if what == "question" else []
             frames, spoke_s, begun, woken = self._record(stream, vad, list(recent), wake_word if follow_up else None,
-                                                         for_whisper=not for_the_lock, her_owners_only=her_owners_only)
+                                                         for_whisper=not for_the_lock, held=held, lead=lead)
             recent.clear()
             bus.emit("listener.vad", active=False)
+            if woken and not self._the_wake_is_his():
+                # The wake phrase in another voice, where it is held to his:
+                # what was being recorded is dropped with it, and the time in
+                # which no phrase is needed runs on.
+                vad.reset_states()
+                continue
             if woken:
                 # What was being recorded was the wake phrase, said where none
                 # was needed. It is dropped, and from here on it is as after
@@ -962,14 +1009,16 @@ class Listener:
                 # Not transcribed, and not answered: whose voice it is, is all that is asked of it.
                 self._to_the_lock(frames, spoke_s)
                 text = None
-            elif her_owners_only:
+            elif held:
                 # In another voice it is not transcribed and not answered, and
                 # the room is not listened to on: what is said next takes the
                 # wake phrase. After too little to tell, the time runs on.
-                text, whose = self._a_reply(frames, spoke_s, begun)
+                text, whose = self._if_his(held, frames, spoke_s, begun, lead)
                 if whose == ANOTHERS:
                     window_ends = 0.0
             else:
+                if what:
+                    self._noted(what, frames, spoke_s, lead)
                 text = self._transcript(frames, spoke_s, begun, a_reply=follow_up)
             vad.reset_states()
             if text and self._muted:
@@ -1003,47 +1052,102 @@ class Listener:
             bus.emit("listener.state", state="listening" if still_asked else "waiting")
             listening = still_asked or not wake_enabled
 
-    def _replies_are_told_apart(self) -> bool:
-        """She has learned her owner's voice, so a reply with no wake phrase
-        is answered only in it."""
+    def _held(self, what: str) -> bool:
+        """She has learned her owner's voice, and a thing said ("wake",
+        "question", "reply") comes to nothing unless it is said in it."""
         owner = self._her_owner
-        return owner is not None and bool(owner.tells_replies_apart())
+        return owner is not None and bool(owner.holds(what))
 
-    def _a_reply(self, frames: list, spoke_s: float, begun: Optional[concurrent.futures.Future] = None
-                 ) -> tuple[Optional[str], Optional[str]]:
-        """What was said in a recording made with no wake phrase, after she
-        spoke, on a device that knows its owner's voice: the words, if they
+    def _is_his(self, what: str, voice: np.ndarray) -> Optional[bool]:
+        """What the lock says of a thing said, which it writes in the log:
+        True, False, or None for too little speech to tell. If the lock
+        cannot be asked, a reply is not his (he can say it again after the
+        wake phrase) and the phrase and what follows it are not told."""
+        try:
+            return self._her_owner.is_hers(what, voice, SAMPLE_RATE)
+        except Exception as error:
+            print(f"[listener] Whose voice {A_THING_SAID[what]} was could not be asked: {type(error).__name__}: {error}")
+            return False if what == "reply" else None
+
+    @staticmethod
+    def _for_the_lock_to_hear(frames: list, lead: list = ()) -> np.ndarray:
+        """A recording as the lock is given it: the speech channel, with the
+        frames of the wake phrase before it (`lead`) that are not its own."""
+        own = {id(frame) for frame in frames}
+        return _voice(np.concatenate([frame for frame in lead if id(frame) not in own] + list(frames)))
+
+    def _noted(self, what: str, frames: list, spoke_s: float, lead: list = ()) -> None:
+        """A recording that is held to nobody's voice, on a device that
+        knows its owner's: the lock is asked whose it was all the same, on
+        its own thread, and nothing waits for the answer. One that is not for
+        Whisper (too short, too faint, her own voice in it) is not asked about."""
+        owner = self._her_owner
+        if owner is None or not frames or not owner.tells_voices_apart() or self._not_for_whisper(frames, spoke_s):
+            return
+        self._beside.submit(self._is_his, what, self._for_the_lock_to_hear(frames, lead))
+
+    def _the_wake_is_his(self) -> bool:
+        """The wake word has just reported the phrase: whether anything
+        comes of it. On a device that knows its owner's voice the lock is
+        asked whose the last PHRASE_FRAMES were. Held to his voice, it is
+        asked here and now (a tenth of a second on a board, in which the card
+        keeps what the microphone hears), and a phrase in another voice comes
+        to nothing; too little speech to tell, or a lock that cannot say, and
+        it goes on. Not held, the lock is asked beside, for the log."""
+        self._phrase = list(self._lately)
+        owner = self._her_owner
+        if owner is None or not self._phrase or not owner.tells_voices_apart():
+            return True
+        voice = _voice(np.concatenate(self._phrase))
+        if not self._held("wake"):
+            self._beside.submit(self._is_his, "wake", voice)
+            return True
+        if self._is_his("wake", voice) is False:
+            print("[listener] The wake phrase was not said in her owner's voice: nothing comes of it")
+            self._phrase = []
+            return False
+        return True
+
+    def _if_his(self, what: str, frames: list, spoke_s: float, begun: Optional[concurrent.futures.Future] = None,
+                lead: list = ()) -> tuple[Optional[str], Optional[str]]:
+        """What was said in a recording that is held to her owner's voice (a
+        reply with no wake phrase after she spoke, or what followed the wake
+        phrase), on a device that knows its owner's voice: the words, if they
         are to be answered, and why it was not given to Whisper (ANOTHERS,
         TOO_LITTLE), or None if it was. `begun` is the work on the recording
         that was begun before it was over (`_written_if_his`). A recording
         that is not for Whisper anyway (too short, too faint, her own voice
         in it) is not asked about: `_transcript` says why it is not answered."""
         if not frames or self._not_for_whisper(frames, spoke_s):
-            return self._transcript(frames, spoke_s, begun, a_reply=True), None
+            return self._transcript(frames, spoke_s, begun, a_reply=what == "reply"), None
         bus.emit("listener.state", state="transcribing")
         recording = np.concatenate(frames)
-        written = begun.result() if begun else self._written_if_his(_loud(recording), _voice(recording))
+        written = begun.result() if begun else self._written_if_his(
+            _loud(recording), self._for_the_lock_to_hear(frames, lead), what)
         if isinstance(written, str):
             return None, written
-        return self._transcript(frames, spoke_s, written=written, a_reply=True), None
+        return self._transcript(frames, spoke_s, written=written, a_reply=what == "reply"), None
 
-    def _written_if_his(self, loud: np.ndarray, voice: np.ndarray):
-        """Whisper's transcript of a reply (`loud`, as Whisper is given it),
-        if the lock says it is in her owner's voice (`voice`, as the lock is
-        given it); if not, why Whisper was not given it: ANOTHERS (or it could
-        not be compared), or TOO_LITTLE speech to tell. The lock says in the
-        log what it found. This is run on Whisper's thread."""
-        try:
-            hers = self._her_owner.a_reply_is_hers(voice, SAMPLE_RATE)
-        except Exception as error:
-            print(f"[listener] Whose voice a reply was could not be asked: {type(error).__name__}: {error}")
-            hers = False
-        if hers:
+    def _written_if_his(self, loud: np.ndarray, voice: np.ndarray, what: str = "reply"):
+        """Whisper's transcript of a recording (`loud`, as Whisper is given
+        it), if the lock says it is in her owner's voice (`voice`, as the lock
+        is given it); if not, why Whisper was not given it: ANOTHERS (or, of a
+        reply, it could not be compared), or TOO_LITTLE speech to tell whose
+        a reply was. What followed the wake phrase is written down when there
+        is too little to tell by, or the lock cannot say: the phrase was
+        heard. The lock says in the log what it found. This is run on
+        Whisper's thread."""
+        hers = self._is_his(what, voice)
+        if hers or (hers is None and what != "reply"):
             return transcribe(loud)
         if hers is None:
             print("[listener] The reply is not transcribed and not answered; one that holds more speech still may be")
             return TOO_LITTLE
-        print("[listener] The reply is not transcribed and not answered, and from here the wake phrase is needed")
+        if what == "reply":
+            print("[listener] The reply is not transcribed and not answered, and from here the wake phrase is needed")
+        else:
+            print("[listener] What followed the wake phrase was not said in her owner's voice: "
+                  "it is not transcribed and not answered")
         return ANOTHERS
 
     def _the_wake_goes_on(self, data: np.ndarray) -> bool:
@@ -1099,16 +1203,17 @@ class Listener:
                   f"ratio={ratio:.2f}, cnt={self._bargein_frames})")
 
     def _record(self, stream, vad, frames: list, wake_word: Optional[WakeWord] = None, for_whisper: bool = True,
-                her_owners_only: bool = False) -> tuple[list, float, Optional[concurrent.futures.Future], bool]:
+                held: Optional[str] = None, lead: list = ()) -> tuple[list, float, Optional[concurrent.futures.Future], bool]:
         """Add what the microphone hears to `frames` until the speaker has
         been silent for SILENCE_TIMEOUT. Returns the frames (none if the
         microphone was muted meanwhile), how long the sound lasted, in
         seconds (from now to the start of the silence that ended it),
         Whisper's work on the recording, if it was begun in that silence, and
         False. A recording that is not `for_whisper` (it is the lock's) is
-        not begun on by Whisper, and one that is `her_owners_only` (a reply,
-        where she knows her owner's voice) only once the lock has said it is
-        his.
+        not begun on by Whisper, and one that is `held` to her owner's voice
+        (as a "reply" or a "question", where she knows it) only once the
+        lock has said it is his, of the recording with `lead` before it (the
+        wake phrase's frames).
 
         With a `wake_word` (a recording begun with no wake phrase, after she
         spoke) the recording ends when the wake phrase is heard in it: people
@@ -1143,6 +1248,7 @@ class Listener:
             if lost_audio:
                 print(LOST_AUDIO)
             frames.append(data)
+            self._lately.append(data)
 
             if self._the_wake_goes_on(data):
                 pass                    # the phrase was just heard: this is what follows it
@@ -1173,7 +1279,7 @@ class Listener:
             elif time.monotonic() - silent_since >= SILENCE_TIMEOUT:
                 break
             elif for_whisper and begun is None and time.monotonic() - silent_since >= WHISPER_BEGINS_AFTER_S:
-                begun = self._begin_whisper(frames, silent_since - started, her_owners_only)
+                begun = self._begin_whisper(frames, silent_since - started, held, lead)
 
         ended = time.monotonic()
         spoke_s = (silent_since or ended) - started
@@ -1217,17 +1323,19 @@ class Listener:
             print("[listener] The recording goes to the lock, and is not transcribed")
         bus.emit("lock.heard", audio=_voice(recording), sr=SAMPLE_RATE, text=text)
 
-    def _begin_whisper(self, frames: list, spoke_s: float, her_owners_only: bool = False):
+    def _begin_whisper(self, frames: list, spoke_s: float, held: Optional[str] = None, lead: list = ()):
         """Have Whisper begin on the frames recorded so far, on its own
         thread, while this one goes on reading the microphone. False if they
         are not for Whisper (`_transcript` says why when the recording is
-        over). `her_owners_only`: the lock is asked first whose voice it is,
-        on that thread, and Whisper is given it only if it is his."""
+        over). `held` (as a "reply" or a "question"): the lock is asked first
+        whose voice it is, on that thread, with `lead` before the recording,
+        and Whisper is given it only if it is his."""
         if self._not_for_whisper(frames, spoke_s):
             return False
         recording = np.concatenate(frames)
-        if her_owners_only:
-            return self._whisper.submit(functools.partial(self._written_if_his, voice=_voice(recording)), _loud(recording))
+        if held:
+            return self._whisper.submit(functools.partial(
+                self._written_if_his, voice=self._for_the_lock_to_hear(frames, lead), what=held), _loud(recording))
         return self._whisper.submit(transcribe, _loud(recording))
 
     def _transcript(self, frames: list, spoke_s: float, begun: Optional[concurrent.futures.Future] = None,
