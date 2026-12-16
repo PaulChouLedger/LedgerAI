@@ -120,6 +120,13 @@ def can_hear_answer_and_speak(monkeypatch):
     monkeypatch.setattr(update, "lacks", lambda: "")
 
 
+@pytest.fixture(autouse=True)
+def no_systemd_is_asked(monkeypatch):
+    """What runs beside the app is asked of systemd at every start of an Updater: here nothing runs
+    beside it, unless a test says otherwise, and the machine's own systemd is never asked."""
+    monkeypatch.setattr(update, "_asked_of_systemd", lambda unit: (0, ""))
+
+
 @pytest.fixture
 def puck(tmp_path, ours):
     """A tree that runs OLD, put there at 1000, with an address to look at, and what the bus heard."""
@@ -1143,6 +1150,207 @@ def test_a_pack_larger_than_its_signed_size_is_not_put_in_place(puck, trusted, t
     assert puck.heard[-2:] == [("failed", {"why": "the pack is larger than the update file says"}),
                                ("update.failed", "")]
     assert runs(puck.root) == "old" and not (puck.root.parent / "LedgerAI.pack").exists()
+
+
+# --- what runs beside the app, in a unit of its own --------------------------------
+
+INGEST = "aura-ingest.service"
+
+
+def beside(root: Path, runs_from: Path | None, pid: int = 4242, again: str = "always", end=None) -> tuple[list, list]:
+    """What the app does at its start with the ingest, systemd and the kernel stood in for: the unit
+    runs as `pid` from the folder `runs_from` (None: the kernel does not say). Returns the units it
+    ended and the signals it sent."""
+    proc = root.parent / "proc"
+    (proc / str(pid)).mkdir(parents=True, exist_ok=True)
+    link = proc / str(pid) / "cwd"
+    if link.is_symlink():
+        link.unlink()
+    if runs_from is not None:
+        link.symlink_to(runs_from)
+    sent = []
+    ended = update.start_again_what_runs_another_tree(
+        root, asked=lambda unit: (pid, again), proc=proc, end=end or (lambda pid, sign: sent.append((pid, sign))))
+    return ended, sent
+
+
+def test_an_ingest_that_runs_from_the_tree_before_is_ended_and_one_that_runs_from_this_tree_is_left(tmp_path, capsys):
+    """The Orin NX, 15 December: the pack that brought the reading of web pages was put in place at
+    22:16 and the app started from it; the ingest had run since 10:58. The page took a web page at
+    22:30, and the ingest wrote "Cannot use ...: .html is not a kind of file that is read"."""
+    root = a_new_tree_beside_the_previous(tmp_path)
+    assert beside(root, runs_from=root) == ([], []), "started from the tree in place: it has this tree's code"
+    assert capsys.readouterr().out == ""
+    assert beside(root, runs_from=tmp_path / "LedgerAI.previous") == ([INGEST], [(4242, signal.SIGTERM)])
+    assert capsys.readouterr().out == (f"[update] {INGEST} ran from another tree than the one in place, and was ended: "
+                                       "its unit starts it again from this one\n")
+    # ... and so is one that runs from a pack that was put back, on the start of the tree that is back.
+    (tmp_path / "LedgerAI.failed").mkdir()
+    assert beside(root, runs_from=tmp_path / "LedgerAI.failed") == ([INGEST], [(4242, signal.SIGTERM)])
+    assert update.RUN_BESIDE == (INGEST,)
+
+
+@pytest.mark.parametrize("pid", [0, 1])
+def test_an_ingest_that_is_not_running_is_left_to_its_unit(tmp_path, capsys, pid):
+    """Stopped by hand, or between two starts: whenever it starts, it starts from the tree in place.
+    And 1 is systemd itself, whatever anything says."""
+    root = a_new_tree_beside_the_previous(tmp_path)
+    assert beside(root, runs_from=tmp_path / "LedgerAI.previous", pid=pid) == ([], [])
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("again", ["no", "on-failure", ""])
+def test_an_ingest_that_its_unit_would_not_start_again_is_not_ended(tmp_path, capsys, again):
+    """Old code that reads the documents is better than none: a unit that was installed otherwise is left."""
+    root = a_new_tree_beside_the_previous(tmp_path)
+    assert beside(root, runs_from=tmp_path / "LedgerAI.previous", again=again) == ([], [])
+    assert capsys.readouterr().out == (f"[update] {INGEST} runs from another tree than the one in place, and is left: "
+                                       f"its unit would not start it again (Restart={again or 'unknown'})\n")
+
+
+def test_an_ingest_whose_folder_the_kernel_does_not_say_is_left(tmp_path, capsys):
+    root = a_new_tree_beside_the_previous(tmp_path)
+    assert beside(root, runs_from=None) == ([], [])
+    assert capsys.readouterr().out == (f"[update] Which tree {INGEST} runs from could not be told (FileNotFoundError): "
+                                       "it is left as it is\n")
+
+
+def test_an_ingest_that_ended_by_itself_meanwhile_or_cannot_be_ended_fails_nothing(tmp_path, capsys):
+    root = a_new_tree_beside_the_previous(tmp_path)
+
+    def gone(pid, sign):
+        raise ProcessLookupError(pid)
+
+    def not_allowed(pid, sign):
+        raise PermissionError(pid)
+
+    assert beside(root, runs_from=tmp_path / "LedgerAI.previous", end=gone) == ([], [])
+    assert capsys.readouterr().out == "", "its unit starts it from this tree: nothing to say"
+    assert beside(root, runs_from=tmp_path / "LedgerAI.previous", end=not_allowed) == ([], [])
+    assert capsys.readouterr().out == (f"[update] {INGEST} runs from another tree than the one in place, "
+                                       "and could not be ended (PermissionError)\n")
+
+
+@pytest.mark.skipif(not Path("/proc/self/cwd").exists(), reason="the kernel says no process's folder here (not Linux)")
+def test_a_process_started_before_a_pack_is_found_by_the_kernels_word_and_ended(tmp_path):
+    """With the real install(), the real guard and real processes: a pack is put in place by renaming
+    folders, and a process keeps the folder it was started in, whatever that is called by then."""
+    def ingest(folder: Path) -> subprocess.Popen:
+        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], cwd=folder)
+
+    def at_the_apps_start(process: subprocess.Popen) -> list:
+        return update.start_again_what_runs_another_tree(root, asked=lambda unit: (process.pid, "always"))
+
+    root = tmp_path / "LedgerAI"
+    (root / "aura").mkdir(parents=True)
+    (root / "aura" / "marker.txt").write_text("old")
+    pack, checksum = _pack(tmp_path, "pack.tar", "new")
+    running = []
+    try:
+        running.append(ingest(root))
+        assert at_the_apps_start(running[0]) == [] and running[0].poll() is None, "no pack: it is left"
+        update.install(pack, root, checksum)
+        assert runs(root) == "new"
+        assert at_the_apps_start(running[0]) == [INGEST]
+        assert running[0].wait(timeout=10) == -signal.SIGTERM, "ended as systemd ends it"
+        # Its unit starts it from the pack's tree. The pack does not finish its start and is put back ...
+        running.append(ingest(root))
+        assert at_the_apps_start(running[1]) == [] and running[1].poll() is None
+        start(root)
+        assert "is put back" in start(root) and runs(root) == "old"
+        # ... and the ingest of the pack is not left to read the documents of the tree that is back.
+        assert at_the_apps_start(running[1]) == [INGEST]
+        assert running[1].wait(timeout=10) == -signal.SIGTERM
+        # A tree that was removed since is another tree all the same.
+        running.append(ingest(root))
+        root.rename(tmp_path / "gone")
+        shutil.rmtree(tmp_path / "gone")
+        root.mkdir()
+        assert at_the_apps_start(running[2]) == [INGEST]
+        assert running[2].wait(timeout=10) == -signal.SIGTERM
+    finally:
+        for process in running:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+
+
+def test_what_systemd_says_of_a_unit_is_read(monkeypatch):
+    monkeypatch.undo()          # the real one, with systemctl stood in for
+    asked = []
+
+    def systemctl(command, **how):
+        asked.append((command, how))
+        return subprocess.CompletedProcess(command, 0, stdout=says, stderr="")
+
+    monkeypatch.setattr(update.subprocess, "run", systemctl)
+    says = "MainPID=79618\nRestart=always\n"
+    assert update._asked_of_systemd(INGEST) == (79618, "always")
+    assert asked[0][0] == ["systemctl", "show", "-p", "MainPID", "-p", "Restart", INGEST], "asking needs no leave"
+    assert asked[0][1]["timeout"] == update.SYSTEMD_ANSWERS_S
+    says = "Restart=on-failure\nMainPID=0\n"
+    assert update._asked_of_systemd(INGEST) == (0, "on-failure")
+    for says in ("", "MainPID=\n", "Failed to connect to bus: No such file or directory\n", "MainPID=-1\nRestart=always\n"):
+        assert update._asked_of_systemd(INGEST)[0] == 0, says
+
+    def no_systemctl(command, **how):
+        raise FileNotFoundError(command[0])
+
+    def systemd_does_not_answer(command, **how):
+        raise subprocess.TimeoutExpired(command, how["timeout"])
+
+    for cannot in (no_systemctl, systemd_does_not_answer):
+        monkeypatch.setattr(update.subprocess, "run", cannot)
+        assert update._asked_of_systemd(INGEST) == (0, ""), "a machine without systemd: nothing runs beside the app"
+
+
+def test_every_start_of_the_app_has_the_ingest_run_from_its_tree(puck, capsys):
+    """At the start, and not when a pack is put in place: the app that puts a pack in place is the
+    one before, so only the pack's own start can do what the pack brings; and a start is also what
+    follows a pack that was put back."""
+    looked = threading.Event()
+    seen = []
+
+    def beside_the_app(root):
+        seen.append((root, threading.current_thread() is threading.main_thread()))
+        looked.set()
+
+    updater = Updater(root=puck.root, url_file=puck.url, fetch=puck.published.fetch, key=puck.updater._key, beside=beside_the_app)
+    updater._on_look = puck.updater._on_look = lambda **_kw: None      # the look for a pack is other tests'
+    try:
+        assert seen == [], "not before the start"
+        updater.start()
+        assert looked.wait(5) and seen == [(puck.root, False)], "systemd is asked, which may take: not on the thread that starts her"
+    finally:
+        updater.close()
+    # Without one given it is the module's own, which asks systemd (here: nothing runs beside the app).
+    asked = []
+    looked.clear()
+    import device.update as module
+    real = module._asked_of_systemd
+    module._asked_of_systemd = lambda unit: (asked.append(unit), looked.set(), (0, ""))[2]
+    try:
+        puck.updater.start()
+        assert looked.wait(5) and asked == [INGEST]
+    finally:
+        module._asked_of_systemd = real
+    assert "aura-ingest" not in capsys.readouterr().out
+
+
+def test_the_ingests_unit_is_one_the_app_can_end_and_systemd_starts_again():
+    """What ending it rests on: it runs as the app's account (no leave is needed to end one's own
+    process), systemd starts it again whenever it ends, and its folder is the tree, which is how it
+    is told from which tree it was started. And it ends in order when it is told to."""
+    unit = (REPO / "setup" / "units" / "aura-ingest.service.in").read_text()
+    app = (REPO / "setup" / "units" / "aura4.service.in").read_text()
+    for line in ("\nUser=@AURA_USER@\n", "\nRestart=always\n", "\nWorkingDirectory=@AURA_REPO_DIR@\n"):
+        assert line in unit, line.strip()
+    assert "\nUser=@AURA_USER@\n" in app
+    assert "aura-ingest.service" in (REPO / "ops" / "jetson.conf").read_text(), "the unit's name, as the board has it"
+    ingest = (REPO / "aura" / "rag" / "ingest.py").read_text()
+    assert "signal.signal(signal.SIGTERM, on_signal)" in ingest
+    source = (REPO / "aura" / "device" / "update.py").read_text()
+    assert "sudo" not in source.replace("no sudo rule", "") and "systemctl restart" not in source.replace("`systemctl restart`", "")
 
 
 # --- what must stay true in the source ------------------------------------------

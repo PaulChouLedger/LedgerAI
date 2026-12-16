@@ -36,6 +36,19 @@ a quarter of an hour passes without the proof. The files the two speak
 through are described there; **their names and what is in them are not to
 change, because a puck that is out keeps the script it was installed with.**
 
+**The ingest is started again too** (aura-ingest.service, which reads the
+documents in a process of its own). A pack ends only the app, so the ingest
+went on with the code it had loaded: on 15 December the pack that brought
+the reading of web pages was in place, the upload page took one, and the
+ingest, running since the morning, said it was no kind of file that is read.
+At every start the app looks whether the ingest runs from the folder the
+tree is in. A pack is put in place by renaming folders, so one that was
+started before it has the tree before as its folder, or the one that was put
+back; it is ended as systemd ends it, and its unit starts it again
+(Restart=always) from the tree that is in place. It is the new tree's own
+start that does this, so the pack that brings a change is the one it holds
+for, and a tree that was put back has its ingest put back with it.
+
 **A pack that was put back is not taken again**, by a look or a tap: the
 script writes its checksum to data/update_put_back, and the group is told
 (device/report.py). One reason is forgiven three times: that it could not
@@ -104,6 +117,9 @@ PUT_BACK_WHY = "it did not start here and was put back"
 PROVE_AT_S = (60, 120, 240, 480, 780)
 # What a pack does not carry, and what has to move with the tree that runs.
 KEPT = (".env", "data", "models")
+# What runs from the tree beside the app, in a unit of its own that a pack does not end.
+RUN_BESIDE = ("aura-ingest.service",)
+SYSTEMD_ANSWERS_S = 10
 
 MANIFEST_MAX_BYTES = 64 * 1024
 SIGNATURE_MAX_BYTES = 1024
@@ -342,16 +358,69 @@ def not_again(sha256: str, put_back: list[PutBack]) -> PutBack | None:
     return lines[-1]
 
 
+def _asked_of_systemd(unit: str) -> tuple[int, str]:
+    """The process `unit` runs as and whether systemd starts it again when
+    it ends ("always"), as systemd says; (0, "") when it is not running or
+    systemd cannot be asked."""
+    try:
+        said = subprocess.run(["systemctl", "show", "-p", "MainPID", "-p", "Restart", unit],
+                              capture_output=True, text=True, timeout=SYSTEMD_ANSWERS_S).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0, ""
+    says = dict(line.split("=", 1) for line in said.splitlines() if "=" in line)
+    pid = says.get("MainPID", "")
+    return (int(pid) if pid.isdigit() else 0), says.get("Restart", "")
+
+
+def start_again_what_runs_another_tree(root: Path, units: tuple[str, ...] = RUN_BESIDE,
+                                       asked: Callable[[str], tuple[int, str]] | None = None,
+                                       proc: Path = Path("/proc"),
+                                       end: Callable[[int, int], None] | None = None) -> list[str]:
+    """End each of `units` that was started from another folder than `root`
+    is now: the tree before a pack, or a pack that was put back. Its unit
+    starts it again from the tree in place. Returns the units that were
+    ended. One that runs from `root`, or is not running, is left; so is one
+    systemd would not start again, and one whose folder cannot be told."""
+    ended = []
+    for unit in units:
+        pid, again = (asked or _asked_of_systemd)(unit)
+        if pid <= 1:
+            continue
+        try:
+            its, ours = os.stat(proc / str(pid) / "cwd"), os.stat(root)
+        except OSError as error:
+            print(f"[update] Which tree {unit} runs from could not be told ({type(error).__name__}): it is left as it is")
+            continue
+        if (its.st_dev, its.st_ino) == (ours.st_dev, ours.st_ino):
+            continue
+        if again != "always":
+            print(f"[update] {unit} runs from another tree than the one in place, and is left: "
+                  f"its unit would not start it again (Restart={again or 'unknown'})")
+            continue
+        try:
+            (end or os.kill)(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            continue        # it ended by itself meanwhile, and its unit starts it from this tree
+        except OSError as error:
+            print(f"[update] {unit} runs from another tree than the one in place, and could not be ended ({type(error).__name__})")
+            continue
+        print(f"[update] {unit} ran from another tree than the one in place, and was ended: its unit starts it again from this one")
+        ended.append(unit)
+    return ended
+
+
 class Updater:
     """Looks for a pack when Settings opens, puts it in place when the user
-    taps, and after a start from a pack proves that it can still look."""
+    taps, and after a start from a pack proves that it can still look. At
+    its start it also has what runs beside the app run from this tree."""
 
     def __init__(self, root: Path = WORKSPACE_ROOT, url_file: Path = URL_FILE,
                  fetch: Callable[[str, int], bytes] | None = None,
                  download: Callable[[str, Path, int, Callable[[int], None]], None] | None = None,
                  restart: Callable[[], None] | None = None, key: Path = PUBLIC_KEY,
                  put_back: Path | None = None, wait: Callable[[float], object] | None = None,
-                 lacks: Callable[[], str] | None = None) -> None:
+                 lacks: Callable[[], str] | None = None,
+                 beside: Callable[[Path], object] | None = None) -> None:
         self._root = root
         self._url_file = url_file
         self._fetch = fetch or _fetch
@@ -361,6 +430,7 @@ class Updater:
         self._put_back = put_back or root / "data" / PUT_BACK.name      # where the guard writes: in the tree's data/
         self._wait = wait or threading.Event().wait
         self._lacks = lacks                 # what this start cannot do; the module's `lacks` when none is given
+        self._beside = beside or start_again_what_runs_another_tree
         self._said_lacks = ""
         self._busy = threading.Lock()       # held while a pack is put in place
         self._proving = threading.Lock()
@@ -374,7 +444,9 @@ class Updater:
     def start(self) -> None:
         """Look once. After a start from a pack that is not proven yet, look
         again until the update file has been read: the guard gives it a
-        quarter of an hour."""
+        quarter of an hour. And what runs beside the app from another tree
+        is started again; on a thread, since systemd is asked."""
+        threading.Thread(target=self._beside, args=(self._root,), daemon=True, name="update-beside").start()
         self._on_look()
         if (self._root / PENDING).exists():
             threading.Thread(target=self._look_until_proven, daemon=True, name="update-prove").start()
