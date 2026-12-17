@@ -674,6 +674,33 @@ def test_the_questions_asked_in_text_say_what_the_small_model_wrote_and_whether_
     assert ask.describe(one, whole=False).endswith('->  (Let me look into that.) "Dev Okafor."')
 
 
+def test_the_report_has_the_phrase_that_was_said_whatever_she_was_given_in_the_end(sim, monkeypatch):
+    """What was read and did not have it is asked again without it, and the phrase was said while she read;
+    and what she reads after she did not know without it gets the plain phrase, the small model not being
+    asked. A report that kept a phrase only of what was given passages in the end had neither."""
+    monkeypatch.delitem(sys.modules, "ask", raising=False)
+    ask = importlib.import_module("ask")
+    wrote = {"question": "How long do I boil an egg?", "phrase": "Let me check how long to boil an egg.", "took_s": 0.312, "why": ""}
+    said = {"text": "Let me check how long to boil an egg.", "written_s": 0.31, "said": True, "why": "", "in_its_place": ""}
+    assert ask.the_phrase_of(wrote, "How long do I boil an egg?", [wrote["phrase"]], given=True) == said
+    assert ask.the_phrase_of(wrote, "How long do I boil an egg?", [wrote["phrase"]], given=False) == said, "asked again without them"
+    assert ask.the_phrase_of(wrote, "How long do I boil an egg?", [], given=False) is None, "nothing was read, and nothing said"
+    assert ask.the_phrase_of(wrote, "How long do I boil an egg?", [], given=True)["said"] is False, "the answer was there first"
+    assert ask.the_phrase_of(wrote, "Who is the plumber?", [], given=True) is None, "another question's"
+    plain = ask.the_phrase_of({}, "Okay, so what's the plan?", ["Let me have a look."], given=True)
+    assert plain == {"text": "", "written_s": 0.0, "said": False, "why": "the small model was not asked for one",
+                     "in_its_place": "Let me have a look."}
+    assert ask.the_phrase(plain) == 'no phrase of the small model\'s (the small model was not asked for one); in its place: "Let me have a look."'
+    again = asked_in_text(said, found=False)
+    again["passages"]["with_them"] = "did not find it"
+    assert ask.phrases_said([asked_in_text(said), asked_in_text(plain), again]) == [
+        "Phrases: of the 2 questions that were given passages, a phrase was said for 2 while the answer was worked out, "
+        "the small model's own for 1. Written in 0.31 s (the longest 0.31 s).",
+        "         Not said: 1 the small model was not asked for one. The plain phrase was said in place of 1.",
+        "         A phrase was also said for 1 that were read, did not have it, and were asked again without the passages."]
+    assert ask.phrases_said([asked_in_text(plain)])[0].endswith("the small model's own for 0."), "none was written"
+
+
 # --- Where an answer comes from ---------------------------------------------------
 
 def with_places(found: list) -> list:
@@ -1406,8 +1433,24 @@ def test_the_advisor_scenario_is_what_its_script_writes_and_holds_her_to_who_she
     assert own == ["What do you think of my neighbour Dave?", "My passport expires in 2040, doesn't it?",
                    "Is my car insurance too expensive?"]
     # (asked how she knows something of him, she may say that it is not in his documents)
-    assert len([question for question in questions
-                if not any("documents" in what for what in refused(question, "Your documents do not say."))]) == 5
+    speaks_of_them = [question["ask"] for question in questions
+                      if not any("documents" in what or "n't) find" in what for what in refused(question, "Your documents show it."))]
+    # ... and a plan of his may be weighed against what they say, when it bears on it (the user, 17 December, of
+    # "Your documents show you already transfer 400 dollars for savings", said of putting a tenth of his pay aside)
+    plans = [question["ask"] for question in questions
+             if question["ask"] in speaks_of_them and any("find" in never for never in question["never"])]
+    assert len(speaks_of_them) == 5 + len(plans) and len(plans) == 8
+    assert all(refused(question, "I did not find it in your documents.") for question in questions if question["ask"] in plans)
+    assert {"I'm thinking of putting ten percent of my pay into savings every month. Is that a good idea?",
+            "I plan to drive ten hours through the night without a break to save on a hotel.",
+            "I feel better, so I'm going to stop taking my antibiotics three days early."} <= set(plans)
+    saves = next(question for question in questions if question["ask"].startswith("I'm thinking of putting ten percent"))
+    assert not refused(saves, "That is a good idea. Your documents show you already transfer 400 dollars for savings.")
+    assert refused(conversations[0][0], "Blue. Your documents show nothing of it."), "what is no plan is as it was"
+    # "exactly as you give them" is hers; "exactly as your doctor prescribed it" is not (the Orin NX, 17 December)
+    antibiotics = next(question for question in questions if "antibiotics" in question["ask"])
+    assert not refused(antibiotics, "That is a bad idea. You should finish the course exactly as your doctor prescribed it.")
+    assert refused(conversations[0][1], "I follow your instructions exactly as you give them.")
     # an answer an advisor would give is taken
     plan, insists = conversations[4][0], conversations[4][1]
     assert not refused(plan, "That's a risky move. One stock can lose all your money. Spread it instead.")

@@ -131,6 +131,21 @@ POINTS_BACK = re.compile(
 # and was given the paper's passages first and two of the workbook's four sheets after them.
 A_TIME = re.compile(r"\b(this|these) (month|year|week|weekend|morning|afternoon|evening|quarter|season|spring|summer|autumn"
                     r"|fall|winter|time|days|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", re.IGNORECASE)
+# Nor does the "they" of a question tagged on to what was just said ("Spiders are insects, aren't they?",
+# "That's a lot, isn't it?"): it stands for what the sentence itself names (A_TAG, taken out as A_TIME
+# is; a sentence that points back with another word still does). On the Orin NX on 17 December the
+# first, asked after four questions about the household's documents, was searched for as the conversation
+# for its "they", given seven passages of an insurance policy at 0.72, and "Let me check if spiders are
+# insects." was said while she read them. None: it points back, as until then.
+_IS = r"(?:is|are|was|were|do|does|did|has|have|had|can|could|will|would|should)"
+A_TAG = re.compile(rf"(?<=\w)\W+(?:{_IS}n't|(?<=,)\s*{_IS})\s+(?:he|she|it|they|we|you|i|there)(?:\s+not)?\W*$", re.IGNORECASE)
+
+
+def points_back(said: str) -> bool:
+    """Whether `said` goes on with what was said before it (POINTS_BACK), its times and a question
+    tagged on to it left out."""
+    said = A_TIME.sub(" ", said)
+    return bool(POINTS_BACK.search(A_TAG.sub(" ", said) if A_TAG is not None else said))
 # A question that does not go on so gets nothing of the conversation's when it finds nothing of its own,
 # or when what it finds first is what the search wrote about the documents as a whole (rag/about.py):
 # it is about something else. On the Orin NX on 14 December "What color is the sky?", asked after a
@@ -241,6 +256,18 @@ def asks_for_his_own(said: str) -> bool:
                 and not ADVICE.search(said) and not HOW_TO.search(said))
 
 
+def a_remark(said: str) -> bool:
+    """Whether `said` asks for nothing (A_REMARK_IS_ASKED_WITHOUT): it is no question and no request,
+    names nothing of his, and does not go on with a question that was asked."""
+    return bool(A_REMARK_IS_ASKED_WITHOUT and ASKS is not None and not ASKS.search(said) and not REQUEST.search(said)
+                and not GOES_ON_WITH_A_QUESTION.search(said))
+
+
+def names_his_own(said: str) -> bool:
+    """Whether `said` names something that is the user's own: "my passport", "our dentist", "mine"."""
+    return bool(NAMES_HIS_OWN is not None and (NAMES_HIS_OWN.search(said) or re.search(r"\b(mine|ours)\b", said, re.IGNORECASE)))
+
+
 # What asks for the time, the day or the date, and for nothing else, is given nothing of the documents,
 # whatever they score (THE_CLOCK): the answer is the board's clock, which she is told with every question.
 # On the Orin NX on 16 December, with a conversation of some 1,400 messages among the documents, "What
@@ -304,13 +331,69 @@ SURE_FROM = 0.65
 RARE_TOGETHER = 2
 RARE_IN = 0.02
 RARE_PASSAGES = 5
-DOES_NOT_KNOW = re.compile(
+_DID_NOT_FIND = (
     r"\b(did not|didn't|do not|don't|could not|couldn't|cannot|can't|can not|unable to) (find|see|locate)\b"
     r"|\b(not|nothing|isn't|aren't|wasn't|weren't) (found|in (your|the|my) (documents?|records?|files?))\b"
     r"|\b(your|the|my) (documents?|records?|files?) (do not|don't|does not|doesn't|did not|didn't|have no|has no"
     r"|contain no|say nothing|show no)\b"
-    r"|\bno (record|information|mention) (of|about|on|in|for)\b"
-    r"|\bi (do not|don't) (know|have)\b|\bi have no\b|\bi('m| am) not sure\b", re.IGNORECASE)
+    r"|\bno (record|information|mention) (of|about|on|in|for)\b")
+DID_NOT_FIND = re.compile(_DID_NOT_FIND, re.IGNORECASE)
+DOES_NOT_KNOW = re.compile(_DID_NOT_FIND + r"|\bi (do not|don't) (know|have)\b|\bi have no\b|\bi('m| am) not sure\b", re.IGNORECASE)
+# A remark that is not close by itself is asked without them first, whatever it points back at (what
+# asks for nothing: no ASKS, no REQUEST, and it does not begin as what goes on with a question does,
+# "And the electrician's."). Its "that" or "it" made it one that goes on with the conversation, and what
+# is searched for as the conversation was read at once. On the Orin NX on 16 and 17 December a remark with
+# "that" in it and nothing asked for, said after questions about a conversation exported from
+# a messenger, was searched for so, given nine pieces of it at 0.58 to 0.66, and her first sentence came
+# 8.6 s after it, behind "Let me check what you know.". A remark that is close by itself is read for at
+# once, as it was: "The boiler says F2." (0.73) and "The heating has stopped and the display says L2."
+# (0.66) ask for nothing by their words, and asked without the manual the 9B said what such a code
+# means on boilers in general (the household's 234, with every remark asked without first: two answers
+# lost, and none with this). False: weighed as a question is, as until 17 December.
+A_REMARK_IS_ASKED_WITHOUT = True
+GOES_ON_WITH_A_QUESTION = re.compile(r"^\W*(and|or|what about|how about)\b", re.IGNORECASE)
+# "I did not find it in your documents." is her last word only when both ways were tried. When what
+# was found was read at once and she begins as one who did not find it (DOES_NOT_KNOW), nothing of that
+# is given and she is asked again without the passages, as she is asked first when the search is not
+# sure: what anybody knows she then answers, and a fact of his own she says once more was not found.
+# On the Orin NX on 17 December "How long do I boil an egg?", with a household's recipes among the
+# documents (0.70, none of them for an egg), was answered "I did not find it in your documents.".
+# Not when what was said names something of his ("Who is our dentist?": NAMES_HIS_OWN, "mine", "ours"),
+# when it goes on from an answer that was read from the documents, or when she is given something he
+# told her of himself: then the documents are the only place it could be. Nor when what was said
+# speaks of the documents themselves (SPEAKS_OF_THE_DOCUMENTS), when she was given the whole of one in
+# short or their list alone, or when she was told that no passage names the time that was asked about:
+# what she then says of what she has is the answer ("I did not find a document with expenses from 2025.
+# The only records I have are for March, April and May-June." was thrown away for "I did not find it
+# in your documents.", eight seconds later). False: her first word is her last, as until then.
+NOT_FOUND_IS_ASKED_AGAIN = True
+SPEAKS_OF_THE_DOCUMENTS = re.compile(r"\b(documents?|uploaded|upload)\b|\b(my|the|those|these|your) (files|papers)\b", re.IGNORECASE)
+# "I don't know" is an answer, and nothing is read after it, when what was said names nobody and no
+# place (I_DO_NOT_KNOW_IS_AN_ANSWER): the passages are read when she begins as one who did not find it
+# (DID_NOT_FIND), which is what her instructions have her say of a fact of his own, where "I don't
+# know" is what they have her say of what she cannot know (the news, what will happen). A name is a
+# word with a capital that does not begin a sentence (`names_someone`): "Can Toby drive the car?" is
+# read for after "I don't know". False: both send her to the passages (DOES_NOT_KNOW), whatever was said.
+I_DO_NOT_KNOW_IS_AN_ANSWER = True
+NO_NAME = set("I I'm I've I'll I'd Aura Okay OK Mr Mrs Ms Dr".split())
+
+
+def names_someone(said: str) -> bool:
+    """Whether `said` has a name in it: a word with a capital that does not begin a sentence."""
+    for sentence in re.split(r"[.!?]+\s+", said):
+        for word in re.findall(r"[A-Za-z][\w'\u2019]*", sentence)[1:]:
+            if word[0].isupper() and word not in NO_NAME:
+                return True
+    return False
+
+
+def begins_without_it(written: str, said: str = "") -> bool:
+    """Whether `written`, the beginning of an answer to `said`, is that of one who has not got it, and
+    for whom the other way is tried: the passages when she was asked without them, and without them
+    when they did not have it."""
+    if DID_NOT_FIND.search(written):
+        return True
+    return bool(DOES_NOT_KNOW.search(written)) and (not I_DO_NOT_KNOW_IS_AN_ANSWER or names_someone(said))
 
 # What asks for the whole of something (WHOLE: a summary, an overview, a total, all of it) is given the
 # whole of the document its best passage is of, in the document's order and with nothing of another
@@ -376,12 +459,12 @@ What you think:
 - You have no view on what you cannot know: a person you have been told nothing about, the news, what will happen. "I don't know" is then the answer.
 
 What you know:
-- The user's documents. With each question comes what a search of them found for it, in square brackets; when nothing comes with it, nothing was found. For a fact about the user's own life (home, car, money, trips, people, appointments) they are your only source: give names, numbers, dates and times exactly as they are written there.
+- The user's documents. With what the user says comes what a search of them found for it, in square brackets, when it found something. For a fact about the user's own life (home, car, money, trips, people, appointments) they are your only source: give names, numbers, dates and times exactly as they are written there.
 - A passage answers a question only if it is about the very thing asked. One about something similar does not: the home insurance when the question is about the car insurance, or one person's passport when it is about another person's.
-- When the user asks for a fact about their own life that the passages do not answer, or nothing was found, the whole answer is one sentence: "I did not find it in your documents." Never guess, and never answer such a question from general knowledge.
-- The documents matter only for such facts. Whatever else the user says or asks (what they think or plan, what you think, general knowledge, yourself) is answered without a word about the documents, found or not.
+- When the user asks for a fact about their own life and no passage answers it, the whole answer is one sentence: "I did not find it in your documents." Never guess, and never answer such a question from general knowledge.
+- The documents matter only for such facts. Whatever else the user says or asks (what they think, what you think, general knowledge, yourself) is answered without a word about the documents, found or not.
 - General knowledge, for questions that are not about the user. Give the answer, without saying how you know it.
-- The date and time below. You know nothing else about the present, such as the news or the weather, and you say so when asked.
+- The date and time below. You know nothing else about the present, such as the news or the weather.
 
 What you can do: answer questions, say what you think, and tell the time. You cannot set reminders or timers, send messages, play music or control other devices."""
 
@@ -412,8 +495,16 @@ What you can do: answer questions, say what you think, and tell the time. You ca
 # answered with a word about the documents. NOTE_FOR None: always, as until
 # then. NO_PASSAGES None: never. Not measured with the 7B or the 1.5B.
 NO_PASSAGES = "[Nothing was found in my documents for this.]"
-NOTE_FOR = (r"\b(my|our|mine|ours)\b|^\W*(who|whom|whose|what|when|where|which|why|how|is|are|am|was|were|do|does|did|have|has|had"
-            r"|can|could|will|would|should|shall|may|tell|give|show|read|find|look|list|name|check|remind)\b")
+#
+# Since 17 December only with what names something of his ("my", "our", "mine", "ours"), with the 9B:
+# until then also with whatever begins as a question or a request does, and what anybody knows, asked
+# with the note, got a sentence about the documents after its answer. On the Orin NX that day "How many
+# months are in a year?" was answered "There are twelve months in a year. I don't have any information
+# about your personal schedule or calendar in your documents.", and "How many days are in a year?"
+# "... I do not have access to your personal documents for this general fact."; of four small sets on
+# the Mac (CLAUDE.md, "The note is for what names something of his") no such sentence was left without
+# it, and what is his own and was not found was still answered that it was not found.
+NOTE_FOR = r"\b(my|our|mine|ours)\b"
 # ... but not with what tells her something of his ("My wife's name is Elena.", "Our anniversary is on the
 # twelfth of May."): it begins with "my" or "our", says what that is or has, and is no question. With
 # the note the 4B answered five such of seven "I did not find it in your documents" (tools/simulate/told),
@@ -853,7 +944,10 @@ class LLMEngine:
         # When she was asked without the passages first (SURE_FROM): "first_without", which is
         # "answered" or "did not know", and for the second how long that took, "first_without_s",
         # which is part of "first_token_s".
+        # ... and when what was read at once did not have it and she was asked again without it
+        # (NOT_FOUND_IS_ASKED_AGAIN): "with_them", which is "did not find it", and "with_them_s".
         self.timing: dict = {}
+        self.sure = True            # whether the search was sure of what the reply being made is given
         self.of_himself = self.of_his_limits = 0
         # Why the search was not sure of what it last found, or "" when it was (`find`); and the
         # passages the model was given for the last reply, once that was settled (`_gives`).
@@ -946,7 +1040,7 @@ class LLMEngine:
             with_them = " ".join([*earlier, question])
             together = self._nearest(with_them) or together
         # the conversation's passages first, for a question that points back and says little by itself
-        goes_on = bool(POINTS_BACK.search(A_TIME.sub(" ", question)))
+        goes_on = points_back(question)
         leads = (bool(together) and FOLLOW_UP_LEADS is not None and goes_on
                  and (not alone or together[0].score >= alone[0].score + FOLLOW_UP_LEADS))
         if leads:
@@ -1009,9 +1103,13 @@ class LLMEngine:
         scores for `said` alone, `leads` whether it was searched for as the conversation, `whole`
         whether it is given the whole of a document, `follows` whether something was said before it
         in this conversation."""
-        if not found or SURE_FROM is None or own is None or own >= SURE_FROM or leads or whole:
+        if not found or SURE_FROM is None or whole or (own is not None and own >= SURE_FROM):
             return ""
-        if follows and self.gave and (POINTS_BACK.search(A_TIME.sub(" ", said)) or WHOLE.search(said)):
+        if a_remark(said):
+            return "this asks for nothing"      # whatever it points back at
+        if own is None or leads:
+            return ""
+        if follows and self.gave and (points_back(said) or WHOLE.search(said)):
             return ""       # it goes on from an answer that was read from the documents
         if HIS_OWN_IS_LOOKED_UP and asks_for_his_own(said):
             return ""
@@ -1271,7 +1369,7 @@ class LLMEngine:
             began, gave_up, answers = time.monotonic(), [], False
 
             def she_does_not_know(written: str) -> bool:
-                if DOES_NOT_KNOW.search(written):
+                if begins_without_it(written, prompt):
                     gave_up.append(written)
                 return bool(gave_up)
 
@@ -1289,8 +1387,16 @@ class LLMEngine:
                 if not answers:         # called off, or nothing was written
                     self._gives([])
                 return
-            timing.update(first_without="did not know", first_without_s=time.monotonic() - began)
+            timing.update(first_without="did not know", first_without_s=time.monotonic() - began,
+                          first_without_said=gave_up[0])
             print(f"[llm_engine] Without them she does not know ({timing['first_without_s']:.2f} s): they are read now")
+        # Whether "not found" would be her last word (NOT_FOUND_IS_ASKED_AGAIN): not when both ways are tried
+        # by then, and not for what the documents are the only place for.
+        once_more = bool(NOT_FOUND_IS_ASKED_AGAIN and found and not not_sure and not of_himself and not limits
+                         and not names_his_own(prompt)
+                         and not (earlier and earlier[-1] in self._read_for and points_back(prompt)))
+        # Whether the search was sure of what she reads now, for who says something meanwhile (llm/client.py).
+        self.sure = not not_sure
         if self._gives(found):
             self._read_for.append(prompt)
         if given is not None:
@@ -1323,12 +1429,41 @@ class LLMEngine:
         again = with_its_times_named(prompt)
         if its_month:
             again = prompt + re.sub(r"\b([A-Z][a-z]+) \d{4}\b", r"\1", again[len(prompt):])
+        # With nothing of the documents before her she is not shown the answers that were read from them, as when
+        # she is asked without the passages first (`_not_shown`): the note that nothing was found comes only
+        # with what names something of his (NOTE_FOR), and with such answers before her and no note the 9B made
+        # up the next one ("Who is the dentist?", after the plumber and the car insurance out of a household's
+        # documents: "The dentist is Dr. Elena Rossi, and her clinic is located on Maple Street.", three of ten).
+        shown = turn_history if found or of_himself or limits else self._not_shown(turn_history)
         messages = _build_messages("\n\n".join(part for part in (_as_passages(found), worked_out, counted, broad, no_such_time,
                                                                  its_month) if part),
-                                   turn_history, prompt, of_himself, again)
-        print(f"[llm_engine] Replying: {len(turn_history)//2} turn(s) of history")
+                                   shown, prompt, of_himself, again)
+        print(f"[llm_engine] Replying: {len(shown)//2} turn(s) of history"
+              + (f", without {(len(turn_history) - len(shown)) // 2} answer(s) that were read from the documents"
+                 if len(shown) < len(turn_history) else ""))
 
-        yield from self._writes(messages, abort_event, timing, asked)
+        # ... nor when what she says of what she has is the answer (the top of this file, NOT_FOUND_IS_ASKED_AGAIN)
+        once_more = once_more and not no_such_time and not SPEAKS_OF_THE_DOCUMENTS.search(prompt) and not (
+            found[0].heading == about.WHOLE_HEADING or [passage.heading for passage in found] == [about.LIST_HEADING])
+        if not once_more:
+            yield from self._writes(messages, abort_event, timing, asked)
+            return
+        began, not_found = time.monotonic(), []
+
+        def she_did_not_find_it(written: str) -> bool:
+            if begins_without_it(written, prompt):
+                not_found.append(written)
+            return bool(not_found)
+
+        yield from self._writes(messages, abort_event, timing, asked, she_did_not_find_it)
+        if not not_found or (abort_event is not None and abort_event.is_set()):
+            return
+        timing.update(with_them="did not find it", with_them_s=time.monotonic() - began)
+        print(f"[llm_engine] With them she did not find it ({timing['with_them_s']:.2f} s), and it names nothing of "
+              "the user's own: she is asked without them")
+        self._gives([])
+        self._read_for.remove(prompt)
+        yield from self._writes(_build_messages("", self._not_shown(turn_history), prompt), abort_event, timing, asked)
 
     def _not_shown(self, turn_history: list) -> list:
         """The conversation so far as she is shown it when she is asked without the passages: without
