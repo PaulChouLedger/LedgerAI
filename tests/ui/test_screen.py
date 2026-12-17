@@ -208,6 +208,7 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "picking": False, "picked": [], "many": False, "filesSay": "",
                                "late": False, "sure": False, "trouble": "", "troubleSays": "",
                                "seek": "", "sought": "", "found": 0, "foundSays": "",
+                               "reading": False, "readSays": "", "readyIn": "", "readFar": 0.0, "readLater": "", "readEnding": False,
                                "zone": "", "zoneIs": "", "zoneOffset": "", "region": "", "regionIs": "", "places": [],
                                "zoning": "", "zoneWhy": "", "offered": False,
                                "remembers": False, "keeping": True, "told": 0, "folder": "", "folderIs": "", "things": [],

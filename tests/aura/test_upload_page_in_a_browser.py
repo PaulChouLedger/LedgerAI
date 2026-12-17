@@ -406,6 +406,95 @@ def test_while_aura_reads_a_file_its_bar_goes_as_far_as_the_puck_says_and_is_ful
     assert seen["apart"] == [], "whenever a row gave a figure, it was its bar's"
 
 
+def read_through_as(device) -> dict:
+    """What the puck's listing says of a document Aura reads through, put into what the real listing says: for
+    each name here, how far it is and in how many seconds she will have read it (`read_through`, `ready_in_s`:
+    rag/index.py, from the reader's note). The reader itself wants the model."""
+    through, as_it_is = {}, device.server.listing
+    device.server.listing = lambda: [{**document, "read_through": through[document["name"]][0], "ready_in_s": through[document["name"]][1]}
+                                     if document["name"] in through and "passages" in document else document
+                                     for document in as_it_is()]
+    return through
+
+
+READS = "document.getElementById('reads').hidden ? null : document.getElementById('reads').textContent"
+FILE_SAYS = "document.getElementById('documents').children[%d].children[1].textContent"
+
+
+def test_a_document_aura_reads_through_says_so_and_that_she_answers_nothing_until_she_has(lists_often, page, device):
+    """The user, 16 and 17 December: "Aura should be suspended while ingestion takes place and user should be
+    warned aura cannot be used during that time with approximate time needed". She begins some seconds after
+    the puck has read the file, and until then the puck lists it as ready: the page asks on, and takes it back."""
+    through = read_through_as(device)
+    page.run(WATCH)
+    page.choose(["long.txt", 2_000], ["short.txt", 100])
+    page.until_says("Aura is reading them: 0 of 2 done")
+    device.read()
+    page.until_says("All 2 documents are ready")
+    assert page.run(READS) is None
+    # She begins to read the long one through: 324 s were worked out for the conversation the Orin NX read.
+    through["long.txt"] = (0.0, 324)
+    page.until_says("Aura is reading it through: ready in about 5 minutes")
+    said = page.says()
+    assert said["each"] == [["long.txt", "through", "Being read through, ready in about 5 minutes"],
+                            ["short.txt", "ready", "Ready to be asked about"]]
+    assert said["bars"] == [97, 100] and said["far"] < 100, "not full: she cannot be asked about it yet"
+    assert said["files"] == [["long.txt", "Being read through, 0%, ready in about 5 minutes", "bin"],
+                             ["short.txt", "Ready to be asked about", "bin"]]
+    assert page.run(READS) == "Aura is reading a document through and answers nothing meanwhile. She is ready in about 5 minutes."
+    # After a part: how far, and when, as the puck then says.
+    through["long.txt"] = (0.391, 221)
+    page.until(FILE_SAYS % 0 + " === 'Being read through, 39%, ready in about 4 minutes'", "how far it is, under Files")
+    page.until_says("Aura is reading it through: ready in about 4 minutes")
+    # A second one waits for the first: it says so, and when it will have been read; the page says when she is ready.
+    through["short.txt"] = (0.0, 400)
+    page.until(FILE_SAYS % 1 + " === 'Waiting to be read through, ready in about 7 minutes'", "the one that waits, under Files")
+    page.until_says("Aura is reading them through: ready in about 7 minutes")
+    assert page.run(READS) == "Aura is reading 2 documents through and answers nothing meanwhile. She is ready in about 7 minutes."
+    assert [line[2] for line in page.says()["each"]] == ["Being read through, ready in about 4 minutes",
+                                                         "Waiting to be read through, ready in about 7 minutes"]
+    # Told to stop, she reads the rest asleep, and the puck says no seconds of it: she answers, and nothing waits.
+    through["long.txt"], through["short.txt"] = (0.6, None), (0.0, None)
+    page.until_says("All 2 documents are ready")
+    said = page.says()
+    assert [line[1] for line in said["files"]] == ["Ready to be asked about", "Ready to be asked about"]
+    assert (said["far"], said["bars"], page.run(READS)) == (100, [100, 100], None)
+    # And read through to the end: the puck lists it as it lists any other.
+    through["long.txt"] = (0.9, 20)
+    page.until(FILE_SAYS % 0 + " === 'Being read through, 90%, ready in under a minute'", "read on, after another had her begin again")
+    through.clear()
+    page.until_says("All 2 documents are ready")
+    assert page.run(READS) is None and page.run("seen")["apart"] == [], "no figure stood over a bar that said another"
+
+
+def test_a_row_that_asks_whether_to_remove_keeps_its_question_while_another_is_read_through(lists_often, page, device):
+    put_on_the_device(device, "long.txt", "short.txt")
+    through = read_through_as(device)
+    through["long.txt"] = (0.1, 300)
+    page.open()
+    page.until(FILE_SAYS % 0 + " === 'Being read through, 10%, ready in about 5 minutes'", "the one she reads through")
+    page.tap("#documents div:nth-child(2) .remove")
+    page.until(FILE_SAYS % 1 + " === 'Remove?'", "the question")
+    through["long.txt"] = (0.5, 150)
+    page.until(FILE_SAYS % 0 + " === 'Being read through, 50%, ready in about 3 minutes'", "read on")
+    assert page.run(FILE_SAYS % 1) == "Remove?"
+
+
+def test_the_page_asks_on_for_a_while_after_all_is_ready_and_then_no_more(lists_often, page, device, upload, monkeypatch):
+    """Aura begins to read a long document through some seconds after the puck has read it. Asked for ever, the
+    puck would read its index every two seconds for every page that is left open."""
+    asked, as_it_is = [], device.server.listing
+    device.server.listing = lambda: (asked.append(time.monotonic()), as_it_is())[1]
+    monkeypatch.setattr(upload, "ASKS_ON_MS", 1500)
+    put_on_the_device(device, "note.txt")
+    page.open()
+    page.until(FILE_SAYS % 0 + " === 'Ready to be asked about'", "the document")
+    began = time.monotonic()
+    time.sleep(3.5)
+    after = [at - began for at in asked if at > began]
+    assert len(after) >= 3 and max(after) < 2.5, after
+
+
 def test_files_chosen_while_a_lot_is_going_join_it(page, device):
     page.network(upload_bytes_a_second=300_000)
     page.choose(["one.txt", 300_000])

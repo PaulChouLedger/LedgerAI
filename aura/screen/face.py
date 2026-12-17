@@ -181,7 +181,8 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 "computer" or ""
     paired      how many phones and computers are let in, in all
     documents   the documents on the device: each its "name", its "state"
-                ("ready" to be asked about, "reading", or "refused": nothing
+                ("ready" to be asked about, "reading", "through": she reads
+                it through, or it waits for that, or "refused": nothing
                 could be made of it) and what the page "says" of it
     removing    the name of the document the page shows alone, with the
                 control that removes it; or ""
@@ -194,7 +195,18 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 one alone instead, as ever
     filesSay    what the page says over the list in place of what is let in:
                 how many are chosen, that so many are being removed, and
-                what came of it; or ""
+                what came of it; while she reads documents through, about
+                when she is ready; or ""
+    reading     she is reading long documents through and answers nothing
+                until she has (llm/reads.py): at rest the face says so in the
+                clock's place, with the ring as far round as she has read
+    readSays    what she is reading ("Reading your document")
+    readyIn     and about when she is ready, as she says it herself ("Ready
+                in about 4 minutes")
+    readFar     how far she is, 0 to 1
+    readLater   what the control under them says: "Read it later", or "Read
+                them later"; tapped, she is told to stop
+    readEnding  it was tapped, and the app has not yet said that she stopped
 
 A page is opened and closed by the user (open, back). It also closes by
 itself: when the wake phrase is heard, since what is said then is shown on
@@ -385,6 +397,11 @@ TOLD_WITHIN_S = 6.0
 # And how long the lock has to say how it stands after the switch on General was tapped.
 OWNER_WITHIN_S = 6.0
 NOT_FORGOTTEN = "Not forgotten"
+# She is told to stop reading documents through ("reading.stop") and says when she has ("reading.end"): at
+# the model's next token, but a prompt that is being read cannot be given up, and on the Orin NX the
+# longest took ten seconds (17 December). When she has said nothing after this long, the control is there
+# to be tapped again.
+READING_STOPS_WITHIN_S = 20.0
 NOT_CHANGED = "Not changed"
 # The time zone's page. The regions it lists, as the zones' names have them and as they are written; a
 # zone of none of these is not listed (the names of before, "US/Central", and "Etc/GMT+6", which is six
@@ -481,7 +498,8 @@ EVENTS = ("boot.service_up", "boot.late", "boot.complete", "lock.state",
           "volume.changed", "wifi.networks", "wifi.joined", "wifi.refused", "files.listed",
           "report.heard", "report.missed", "report.sent", "report.saved",
           "update.ready", "update.failed", "update.status", "state.active_user_name",
-          "zone.zones", "zone.changed", "zone.refused", "told.listed")
+          "zone.zones", "zone.changed", "zone.refused", "told.listed",
+          "reading.begin", "reading.progress", "reading.end")
 
 # The user's name: as many characters at the most (the lock keeps as many, boot/lock.py).
 USER_NAME_CHARS = 60
@@ -611,6 +629,13 @@ class Face:
         self._forgotten_by = 0.0    # when they count as not forgotten
         self._kept_before = None    # the setting as the app last said it, while a finger has moved the switch and the app has not answered
         self._keep_by = 0.0         # when the switch goes back to that
+        self.reading = False        # she reads documents through, and answers nothing meanwhile
+        self.read_ending = False    # she was told to stop, at the face, and has not said that she has
+        self._read_documents = 0    # how many she reads through
+        self._read_far = 0.0        # how far she is, 0 to 1
+        self._read_left = 0.0       # the seconds it will still take, as the app last said,
+        self._read_said_at = 0.0    # and when it said so
+        self._read_ends_by = 0.0    # when the control that stops her can be tapped again
         self.setup = False          # the pages of the first setup are on the face
         self._first_asked = False   # in it: the passcode has been asked for, once, since the Security page came
         self._to_set_up = setup     # she has not been set up yet
@@ -661,6 +686,11 @@ class Face:
                 "removing": self.removing,
                 "picking": self.picking, "picked": list(self.picked), "many": self.many,
                 "filesSay": self._says_of_the_documents(),
+                "reading": self.reading, "readSays": reading(self._read_documents) if self.reading else "",
+                "readyIn": "Ready " + in_about(self._read_left - (self._now() - self._read_said_at)) if self.reading else "",
+                "readFar": round(self._read_far, 3) if self.reading else 0.0,
+                "readLater": ("Read it later" if self._read_documents == 1 else "Read them later") if self.reading else "",
+                "readEnding": self.read_ending,
                 "report": self.report, "words": self.words, "handle": self.handle, "begun": self.begun,
                 "update": self.update[:8], "fetching": self.updating in UPDATE_BUSY,
                 "updateSays": self.update_says or ("Ready to install" if self.update else "")}
@@ -715,6 +745,8 @@ class Face:
             if self.keeping != self._kept_before:                    # and so is the setting: the switch goes back
                 self.keeping, self.told_why = self._kept_before, NOT_CHANGED
             self._kept_before = None
+        if self.read_ending and self._now() >= self._read_ends_by:
+            self.read_ending = False                                 # she said nothing: it can be tapped again
         if self._owner_before is not None and self._now() >= self._owner_by:
             if self.owner_only != self._owner_before:                # the lock said nothing: the switch goes back
                 self.owner_only, self.owner_why = self._owner_before, NOT_CHANGED
@@ -1110,6 +1142,15 @@ class Face:
             self._owner_by = self._now() + OWNER_WITHIN_S
             self._asks.append(("security.owner_only", {"on": self.owner_only}))
 
+    def read_later(self) -> None:
+        """The user tapped the control under what the face says of her reading
+        documents through: she is told to stop. She answers again at once,
+        and reads the rest when she is next asleep (llm/reads.py); the face
+        says that she reads until the app says that she has stopped."""
+        if self.reading and not self.read_ending and self.mode == "rest" and not self.page:
+            self.read_ending, self._read_ends_by = True, self._now() + READING_STOPS_WITHIN_S
+            self._asks.append(("reading.stop", {}))
+
     def open_zone(self) -> None:
         """The user tapped the time zone's row on General."""
         if self.page == "general" and not self.naming and not self.setup:
@@ -1503,13 +1544,14 @@ class Face:
         """What the page says over the list, where it otherwise says what
         is let in: how many are chosen, that they are being removed, and
         what came of it, which stays until the page is left or documents
-        are chosen again."""
+        are chosen again. With none of those to say, while she reads
+        documents through: about when she is ready, as the face says it."""
         if self.picking:
             return f"{len(self.picked)} of {len(self.documents)} selected" if self.picked else "Tap the ones to remove"
         if self.going:
             return f"Removing {_so_many(self._asked_for)}"
         if not self._asked_for:
-            return ""
+            return "Aura is ready " + in_about(self._read_left - (self._now() - self._read_said_at)) if self.reading else ""
         gone = self._asked_for - len(self.kept)
         return f"{gone} removed, {len(self.kept)} could not be" if self.kept else f"{_so_many(gone)} removed"
 
@@ -1637,6 +1679,21 @@ class Face:
             # what she says of the count comes among its sentences. The conversation is off the face from
             # here, and what is left of the answer with it: said, and not shown.
             self._answers = False
+        elif event in ("reading.begin", "reading.progress"):
+            # A reading that is `quiet` is the rest of one he had her stop, read while she is asleep: she
+            # is not held up by it, nothing is said of it, and the face shows nothing of it either.
+            self.reading = not said.get("quiet")
+            if not self.reading:
+                self.read_ending = False
+            self._read_documents = max(1, int(said.get("documents") or 1))
+            # How far: the parts she has read, of the parts there are and one more for each document,
+            # which is what she writes of the whole when its parts are read. So the ring is not whole
+            # while she is still at that, which is a quarter of a minute on the board.
+            parts = int(said.get("parts") or 0)
+            self._read_far = max(0.0, min(1.0, int(said.get("done") or 0) / (parts + self._read_documents))) if parts > 0 else 0.0
+            self._read_left, self._read_said_at = float(said.get("left_s") or 0.0), self._now()
+        elif event == "reading.end":
+            self.reading = self.read_ending = False
         elif event == "mute.toggled":
             self.muted = bool(said.get("muted"))
         elif event == "volume.changed":
@@ -1658,7 +1715,8 @@ class Face:
             # ("kitchen.local"); otherwise the announced name, or the numbers.
             self.where = self._typed(said.get("link", ""), said.get("name", ""))
             self.paired = int(said.get("paired", 0))
-            self.documents = [as_the_page_says(document) for document in said["documents"]]
+            first = read_first(said["documents"])
+            self.documents = [as_the_page_says(document, first == document.get("name")) for document in said["documents"]]
             if not any(document["name"] == self.removing for document in self.documents):
                 self.removing = ""      # it is gone already: removed in a browser
             # The same for the ones that are chosen; and the ones asked to be removed are gone when they are not listed.
@@ -1964,18 +2022,62 @@ def in_order(networks) -> list:
     return sorted(networks, key=lambda n: (not n["joined"], -n["bars"], n["name"].lower()))
 
 
-def as_the_page_says(document: dict) -> dict:
+def as_the_page_says(document: dict, first: bool = True) -> dict:
     """A document as the app lists it (rag/index.py: with its "passages" when
     it has been read, with an "error" when nothing could be made of it, with
     its "progress" while the ingest reads it, and with none of them while it
     waits for its turn: the ingest reads one at a time), as a row of the
     files page. Until 16 December a file that waited said "Being read" too,
-    here and on the upload page; the user, asked, had it say that it waits."""
+    here and on the upload page; the user, asked, had it say that it waits.
+
+    One that has been read and is now read through by her, or waits for
+    that ("read_through", "ready_in_s": llm/reads.py), says so in place of
+    "Ready to be asked about", with how far it is: she answers nothing
+    until she has read them. `first`: it is the one she is at, and not one
+    that waits for another. "Being read" is the ingest's reading, so this
+    is "read through". About when she is ready is said once, over the list
+    (`_says_of_the_documents`), as the face says it: a row has no room for
+    it (the upload page's has, and says it of each)."""
     if "error" in document:
         return {"name": document["name"], "state": "refused", "says": "Cannot be used: " + document["error"]}
+    if read_through(document):
+        return {"name": document["name"], "state": "through",
+                "says": f"Being read through, {int(100 * min(1.0, max(0.0, document['read_through'])))}%" if first
+                        else "Waiting to be read through"}
     if "passages" in document:
         return {"name": document["name"], "state": "ready", "says": "Ready to be asked about"}
     return {"name": document["name"], "state": "reading", "says": "Being read" if "progress" in document else "Waiting to be read"}
+
+
+def read_through(document: dict) -> bool:
+    """Whether a document the app lists is being read through by her, or
+    waits for it, while she answers nothing. Not one she reads asleep, after
+    she was told to stop ("ready_in_s" is None then): she answers, nobody
+    waits for it, and its row says what it said."""
+    return ("passages" in document and isinstance(document.get("read_through"), (int, float))
+            and isinstance(document.get("ready_in_s"), (int, float)))
+
+
+def read_first(documents) -> str:
+    """The name of the one of them she is reading through now: the one that
+    is done soonest (she reads one after another); "" if she reads none."""
+    return min(((document["ready_in_s"], document["name"]) for document in documents if read_through(document)),
+               default=(0, ""))[1]
+
+
+def reading(documents: int) -> str:
+    """What the face says she is reading through, as she says it herself."""
+    return "Reading your document" if documents == 1 else "Reading your documents"
+
+
+def in_about(left_s: float) -> str:
+    """How long it will still take, as she says it (`in_about` in
+    llm/reads.py, which the screen may not import; tests/aura holds the two
+    to each other)."""
+    if left_s < 50:
+        return "in under a minute"
+    minutes = max(1, int(left_s / 60 + 0.5))
+    return "in about a minute" if minutes == 1 else f"in about {minutes} minutes"
 
 
 def letters(text: str) -> str:

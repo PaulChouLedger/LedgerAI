@@ -74,6 +74,9 @@ the window is painted black, so the picture is not seen as the window goes.
                                            its end; the app counts ten seconds before it does (boot/reset.py)
              "reset.abort"                 the face was tapped while she counted them
              "sleep.ask"                   "Sleep" was tapped there
+             "reading.stop"                the control under what the face says of her reading documents through
+                                           was tapped: she is to stop, and read them when she is next asleep
+                                           (llm/reads.py)
              "security.look"               the Security page opened, or General: how do things stand with the lock
              "security.owner_only" on=bool General's switch was tapped: what is said to her open is to be held to her
                                            owner's voice, or no longer
@@ -298,6 +301,7 @@ class Screen(QObject):
         self._root.userNamed.connect(lambda name: self._turn(lambda: self._face.use_user_name(name)))
         self._root.zoneTapped.connect(lambda: self._turn(self._face.open_zone))
         self._root.ownerOnlyTapped.connect(lambda: self._turn(self._face.answer_her_owner_only))
+        self._root.readLaterTapped.connect(lambda: self._turn(self._face.read_later))
         self._root.placeTapped.connect(lambda name: self._turn(lambda: self._face.choose_place(name)))
         self._root.seekTapped.connect(lambda: self._turn(self._face.seek_place))
         self._root.placeTyped.connect(lambda text: self._turn(lambda: self._face.type_place(text)))

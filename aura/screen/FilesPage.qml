@@ -35,7 +35,7 @@ Item {
     property string connected: ""            // what was let in since the page was opened: "phone", "computer" or ""
     property int paired: 0                   // how many phones and computers are let in, in all
     property string network: ""              // the Wi-Fi network the device is on
-    property var documents: []               // each its name, its state ("ready", "reading" or "refused") and what is said of it
+    property var documents: []               // each its name, its state ("ready", "reading", "through" or "refused") and what is said of it
     property string removing: ""             // the document that is shown alone, with the control that removes it
     property bool picking: false             // the documents are being chosen, to be removed together
     property var picked: []                  // the names of the ones that are chosen

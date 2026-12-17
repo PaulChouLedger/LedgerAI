@@ -158,6 +158,14 @@ Item {
     property bool many: false                // the files page asks whether the chosen ones are to be removed
     property string filesSay: ""             // what it says over the list: how many are chosen, and what came of removing them
     property bool room: false                // a picture shows the code; on the device the page decides
+    // She reads long documents through and answers nothing until she has (llm/reads.py): what the face says
+    // of it at rest, in the clock's place.
+    property bool reading: false
+    property string readSays: ""             // "Reading your document"
+    property string readyIn: ""              // "Ready in about 4 minutes"
+    property real readFar: 0                 // how far she is, 0 to 1: the ring is as far round
+    property string readLater: ""            // what the control that has her stop says: "Read it later"
+    property bool readEnding: false          // it was tapped, and she has not stopped yet
     // For the report page (ReportPage.qml says what each is).
     property string report: ""
     property string words: ""
@@ -221,6 +229,7 @@ Item {
     signal userNamed(string name)            // the name that was typed
     signal zoneTapped()                      // on General: the time zone
     signal ownerOnlyTapped()                 // on General: the switch that holds her to her owner's voice
+    signal readLaterTapped()                 // at rest, while she reads documents through: stop, and read them later
     signal placeTapped(string name)          // on its page: a region, or a place, in the list
     signal seekTapped()                      // the control that looks for a place by its name
     signal placeTyped(string text)           // what has been typed of the name
@@ -280,6 +289,8 @@ Item {
     readonly property bool talking: mode !== "rest" && !booting && !leaving && !dark && !paged && !locking
     readonly property bool userShown: talking && (mode === "listening" || heard !== "")
     readonly property bool auraShown: talking && (mode === "thinking" || answer !== "")
+    // She reads documents through, and the face is at rest: it says so where the clock is large otherwise.
+    readonly property bool readShown: reading && mode === "rest" && !paged
     // 1 while she starts, 0 once she has: her name is there for its first half, the clock for its second.
     property real starting: booting ? 1 : 0
     // 1 while she shuts down: the seconds in the clock's place.
@@ -313,9 +324,19 @@ Item {
     property real paging: paged ? 1 : 0
     // How much of the ring is drawn: as much as she has come while she starts, as much as there is time left
     // while she shuts down, and all of it otherwise.
-    property real drawnRound: booting || leaving ? progress : 1
+    // While she reads documents through it is as far round as she has read, whatever is on the face: a
+    // conversation, a page. A little of it is there from the beginning.
+    readonly property bool readRound: reading && !booting && !leaving && !locking
+    property real drawnRound: booting || leaving ? progress : readRound ? Math.max(0.03, readFar) : 1
     // 0 at rest, 1 in a conversation: where the clock is, and how much colour is in the dial.
     property real wake: userShown || auraShown ? 1 : 0
+    // 1 while the face says that she reads documents through.
+    property real reads: readShown ? 1 : 0
+    // 1 while the clock is small and at the top: in a conversation, and while the face says that she reads.
+    // One movement for both, so that the clock stays where it is when she is spoken to while she reads.
+    property real small: userShown || auraShown || readShown ? 1 : 0
+    // 1 while the ring is not whole because she reads: where the rest of it will be is drawn faintly.
+    property real track: readRound ? 1 : 0
     // How much of each the ring shows.
     // While a report that was said is made into words she listens no more, and works: the ring says so.
     readonly property bool noting: page === "report" && report === "noting"
@@ -337,8 +358,13 @@ Item {
     Behavior on paging { enabled: face.moving; NumberAnimation { duration: 300; easing.type: Easing.BezierSpline; easing.bezierCurve: Look.settles } }
     // At a quarter of the ring a second: it follows her smoothly, and catches up in a second with what came early.
     // While she shuts down, a tenth of the ring a second: it goes as the seconds go.
-    Behavior on drawnRound { enabled: face.moving; SmoothedAnimation { velocity: face.leaving ? 0.1 : 0.25 } }
+    // (While she reads through it is quick: the whole ring of the face at rest is back at its beginning in a
+    // second, where it would be four seconds on its way.)
+    Behavior on drawnRound { enabled: face.moving; SmoothedAnimation { velocity: face.leaving ? 0.1 : face.reading ? 1 : 0.25 } }
     Behavior on wake { enabled: face.moving; NumberAnimation { duration: 450; easing.type: Easing.BezierSpline; easing.bezierCurve: Look.settles } }
+    Behavior on reads { enabled: face.moving; NumberAnimation { duration: 450; easing.type: Easing.BezierSpline; easing.bezierCurve: Look.settles } }
+    Behavior on small { enabled: face.moving; NumberAnimation { duration: 450; easing.type: Easing.BezierSpline; easing.bezierCurve: Look.settles } }
+    Behavior on track { enabled: face.moving; NumberAnimation { duration: 450 } }
     Behavior on hearing { enabled: face.moving; NumberAnimation { duration: 300 } }
     Behavior on working { enabled: face.moving; NumberAnimation { duration: 300 } }
     Behavior on saying { enabled: face.moving; NumberAnimation { duration: 300 } }
@@ -371,10 +397,11 @@ Item {
             // Flat black, and nothing drawn over it that moves. The clouds (`ColourField`) were the
             // dial's ground until 13 December; the glass still bends this, and it is the same black.
             Rectangle { anchors.fill: parent; color: "black" }
-            // Where the ring will be, while she starts, and where it was, while she shuts down.
+            // Where the ring will be, while she starts and while she reads documents through, and where it
+            // was, while she shuts down.
             Halo {
                 anchors.centerIn: parent; size: 1134
-                visible: opacity > 0; opacity: 0.16 * Math.max(face.starting, face.going) * face.came
+                visible: opacity > 0; opacity: 0.16 * Math.max(face.starting, face.going, face.track) * face.came
                 thickness: 3; glow: 0
             }
             // The ring: thin at rest; thick and pulsing while she listens, as bright with a page up as on the
@@ -386,7 +413,9 @@ Item {
             // time left; then it moves with her voice if she says something. While she starts it also breathes,
             // thicker and brighter and back once in two seconds, from her first second to her last: it goes
             // round only as each model is loaded, and one that takes minutes left a still arc over still
-            // words, which is a page that has stopped (the user's word, 16 December). In a finger's grip it
+            // words, which is a page that has stopped (the user's word, 16 December). While the face says
+            // that she reads documents through it is as far round as she has read, and breathes too, a
+            // little: it goes on only as each part is read, a quarter of a minute. In a finger's grip it
             // is a little thicker and brighter, whatever she is doing: it has been taken hold of.
             Halo {
                 objectName: "ring"
@@ -394,12 +423,14 @@ Item {
                 sweep: 360 * face.drawnRound
                 thickness: Math.min(28, 5 + 2 * face.wake + face.hearing * (11 + 10 * face.pulse) + face.working * (5 + 3 * face.pulse)
                                         + face.saying * (5 + 16 * face.voice) + (face.starting + face.going) * (5 + 8 * face.voice)
-                                        + 5 * face.starting * face.pulse
+                                        + 5 * face.starting * face.pulse + face.reads * (3 + 4 * face.pulse)
                                         + face.locks * (8 * face.voice + 8 * face.opened) + 5 * face.gripped)
                 glow: 0.35 + face.hearing * (0.4 + 0.25 * face.pulse) + face.working * 0.3 + face.saying * (0.3 + 0.35 * face.voice)
                       + (face.starting + face.going) * 0.35 + 0.25 * face.starting * face.pulse
+                      + face.reads * (0.2 + 0.2 * face.pulse)
                       + 0.45 * face.locks * face.opened + 0.3 * face.gripped
-                opacity: (0.55 + 0.45 * Math.max(face.wake, face.hearing, face.saying, face.starting, face.going, face.locks, face.gripped))
+                opacity: (0.55 + 0.45 * Math.max(face.wake, face.hearing, face.saying, face.starting, face.going, face.locks, face.gripped,
+                                                 face.reads))
                          * (1 - face.silenced) * face.came
             }
             // Muted: the ring is one dull red, and still.
@@ -550,25 +581,58 @@ Item {
                 text: "Tap to cancel"; size: Look.body; weight: Look.strong
             }
         }
-        // The time: large in the middle at rest, small at the top in a conversation.
+        // The time: large in the middle at rest, small at the top in a conversation and while the face says
+        // that she reads documents through.
         Item {
             anchors.fill: parent
             visible: opacity > 0.01; opacity: (1 - Math.min(1, 2 * face.starting)) * (1 - face.going) * (1 - face.paging) * (1 - face.shut)
             Type {
-                anchors.horizontalCenter: parent.horizontalCenter; y: 236 - 144 * face.wake
-                text: face.clock; size: 310 - 186 * face.wake; weight: 200; font.letterSpacing: -12 + 8 * face.wake
+                anchors.horizontalCenter: parent.horizontalCenter; y: 236 - 144 * face.small
+                text: face.clock; size: 310 - 186 * face.small; weight: 200; font.letterSpacing: -12 + 8 * face.small
             }
             Type {
                 objectName: "day"
-                visible: face.trouble === "" || face.wake > 0.5
-                anchors.horizontalCenter: parent.horizontalCenter; y: 584 - 344 * face.wake
-                text: face.day; size: Look.body - (Look.body - Look.note) * face.wake; color: Look.dim
+                visible: face.trouble === "" || face.small > 0.5
+                anchors.horizontalCenter: parent.horizontalCenter; y: 584 - 344 * face.small
+                text: face.day; size: Look.body - (Look.body - Look.note) * face.small; color: Look.dim
+            }
+            // She reads long documents through, and answers nothing until she has (the user, 16 and 17
+            // December: "Aura should be suspended while ingestion takes place and user should be warned aura
+            // cannot be used during that time with approximate time needed"). At rest the face says so where
+            // the time is large otherwise: what she reads, about when she is ready, as she says it aloud, and
+            // a control that has her stop and read them when she is next asleep. How far she is, the ring
+            // says. Spoken to, the conversation is here in its place, and this again when it has gone.
+            Item {
+                objectName: "reading"
+                anchors.fill: parent
+                visible: opacity > 0.01; opacity: face.reads
+                enabled: face.readShown && !face.dark
+                Type {
+                    objectName: "reads"
+                    anchors.horizontalCenter: parent.horizontalCenter; y: 352 + 40 * (1 - face.reads)
+                    text: face.readSays; size: Look.body; color: Look.dim
+                }
+                Type {
+                    objectName: "ready in"
+                    anchors.horizontalCenter: parent.horizontalCenter; y: 408 + 40 * (1 - face.reads)
+                    text: face.readyIn; size: Look.title; weight: Look.strong
+                }
+                GlassRow {
+                    objectName: "later"
+                    visible: face.reads > 0.01
+                    anchors.horizontalCenter: parent.horizontalCenter; y: 540 + 40 * (1 - face.reads)
+                    width: 440; height: 100
+                    enabled: !face.readEnding
+                    opacity: face.readEnding ? 0.6 : 1
+                    backdrop: backdrop; icon: "moon"; label: face.readEnding ? "Stopping" : face.readLater
+                    onTapped: face.readLaterTapped()
+                }
             }
             // She started without something she needs: where the day stands at rest, what she cannot do,
             // in the one warm light. A tap on it opens the page that says it whole and starts her again.
             Item {
                 objectName: "trouble"
-                visible: face.trouble !== "" && face.wake <= 0.5
+                visible: face.trouble !== "" && face.small <= 0.5
                 enabled: !face.booting && !face.leaving && !face.dark && !face.paged && !face.locking
                 anchors.horizontalCenter: parent.horizontalCenter; y: 560
                 width: said.width + 52; height: 92

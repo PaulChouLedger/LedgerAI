@@ -224,6 +224,10 @@ TEMP_PREFIX = ".upload-"        # unfinished uploads, in data/ next to input/
 # How often the page asks what became of the documents while one of them is
 # still being read, in milliseconds. The ingest looks every two seconds.
 LISTING_EVERY_MS = 2000
+# ... and goes on asking this long after what it lists last changed, though nothing is on its way: Aura
+# begins to read a long document through some seconds after the ingest has read it (QUIET_BEFORE_S in
+# llm/reads.py, and longer while somebody speaks to her), and until then it is listed as ready.
+ASKS_ON_MS = 30000
 # How often the page asks whether it is still let in, in milliseconds.
 STAY_ASKED_EVERY_MS = 30000
 
@@ -433,6 +437,11 @@ __HEAD__
   h2 { font-size: 18px; line-height: 1.3; }
   .head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 14px; }
   .head:has(+ .documents:empty) { display: none; }
+  /* Over them, while Aura reads long ones through: that she answers nothing meanwhile, and about when she does. */
+  .reads {
+    margin-bottom: 14px; padding: 14px 20px; font-size: 14px; line-height: 1.4;
+    color: var(--ink); background: var(--ember-glow); border: 1px solid var(--ember); border-radius: var(--round);
+  }
   /* Beside "Files": what chooses several of them, and removes those. It asks first, here. */
   .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 48px; font-size: 14px; color: var(--muted); }
   /* On a phone what it says has a line to itself, over what is tapped. */
@@ -454,6 +463,7 @@ __HEAD__
   .documents b { display: block; font-size: 16px; font-weight: 500; line-height: 1.4; white-space: pre-wrap; }
   .documents span { display: block; margin-top: 2px; font-size: 14px; line-height: 1.4; color: var(--muted); }
   .documents .reading::before { opacity: 0.5; }
+  .documents .through span { color: var(--ink); }
   .documents .refused::before {
     background: var(--warm);
     -webkit-mask-image: var(--file-refused); mask-image: var(--file-refused);
@@ -535,6 +545,7 @@ __HEAD__
 </div>
 </section>
 <section class="have">
+<p class="reads" id="reads" hidden></p>
 <div class="head"><h2>Files</h2><div class="tools" id="tools"></div></div>
 <div class="documents" id="documents"></div>
 </section>
@@ -610,12 +621,35 @@ const GOING = ['waiting', 'sending', 'reading'];
 // stands where the sending left it. It is full when the puck can be asked about the file, or when nothing
 // more will come of it, and at no other time: one the puck says it has read to its end, and does not yet
 // list as ready, stops just short. Nothing is made up between what the puck says.
+// A long document that the puck has read, Aura then reads through, and answers nothing until she has
+// ('through', below): its bar stops just short too, and its words have no figure beside "ready in about
+// 4 minutes", so that no figure stands over a bar that says another.
 const SENT_IS = 0.3, READ_IS_SHORT_OF_READY = 0.97;
 function far(d) {
   return d.state === 'waiting' || d.state === 'lost' ? 0
        : d.state === 'sending' ? SENT_IS * d.part
        : d.state === 'reading' ? Math.min(READ_IS_SHORT_OF_READY, SENT_IS + (1 - SENT_IS) * d.read)
+       : d.state === 'through' ? READ_IS_SHORT_OF_READY
        : 1;
+}
+
+// A document the puck has read that Aura is now reading through, or that waits for that (the puck says
+// how far it is, 0 to 1, and in how many seconds she will have read it): she answers nothing until she
+// has. One she reads while she is asleep, after she was told to stop, has no seconds: she answers, nobody
+// waits for it, and it is ready to be asked about.
+const through = d => 'passages' in d && typeof d.read_through === 'number' && typeof d.ready_in_s === 'number';
+// How long that will still take, as she says it aloud and as the puck's face has it.
+function inAbout(seconds) {
+  if (seconds < 50) return 'in under a minute';
+  const minutes = Math.max(1, Math.floor(seconds / 60 + 0.5));
+  return minutes === 1 ? 'in about a minute' : 'in about ' + minutes + ' minutes';
+}
+// She reads one after another: the one that is done soonest is the one she is at, and the others wait.
+const firstThrough = documents => documents.filter(through).reduce((first, d) => first && first.ready_in_s <= d.ready_in_s ? first : d, null);
+// What the row of such a document says under "Files": "Being read" is the puck's reading, so this is "read through".
+function throughSays(d, first) {
+  return (d === first ? 'Being read through, ' + Math.floor(100 * Math.min(1, Math.max(0, d.read_through))) + '%' : 'Waiting to be read through')
+       + ', ready ' + inAbout(d.ready_in_s);
 }
 
 function choose(files) {
@@ -694,6 +728,7 @@ function wordsOf(d) {
   return d.state === 'waiting' ? 'Waiting'
        : d.state === 'sending' ? 'Sending' + figure
        : d.state === 'reading' ? (d.told ? 'Being read' + figure : 'Waiting to be read')
+       : d.state === 'through' ? (d.first ? 'Being read through' : 'Waiting to be read through') + ', ready ' + inAbout(d.readyIn)
        : d.state === 'ready' ? 'Ready to be asked about'
        : d.state === 'unusable' ? 'Cannot be used: ' + d.why
        : 'Not sent: ' + d.why;
@@ -708,10 +743,13 @@ function showBatch() {
   const ready = count('ready'), lost = count('lost'), waiting = count('waiting'), sending = count('sending');
   const done = ready + count('unusable') + count('refused');
   document.getElementById('all-far').style.width = (100 * batch.reduce((sum, d) => sum + far(d), 0) / n) + '%';
-  const over = !waiting && !sending && !count('reading');
+  const read = count('through');
+  const over = !waiting && !sending && !count('reading') && !read;
   document.getElementById('all').textContent =
       waiting || sending ? 'Sending ' + (1 + batch.findIndex(d => d.state === (sending ? 'sending' : 'waiting'))) + ' of ' + n
-    : !over ? (n === 1 ? 'Aura is reading it' : 'Aura is reading them: ' + done + ' of ' + n + ' done')
+    : count('reading') ? (n === 1 ? 'Aura is reading it' : 'Aura is reading them: ' + done + ' of ' + n + ' done')
+    : read ? 'Aura is reading ' + (read === 1 ? 'it' : 'them') + ' through: ready '
+             + inAbout(Math.max(...batch.filter(d => d.state === 'through').map(d => d.readyIn)))
     : ready === n ? (n === 1 ? 'The document is ready' : 'All ' + n + ' documents are ready')
     : lost === n ? (n === 1 ? 'The document was not sent' : 'None of the ' + n + ' documents was sent')
     : ready ? ready + ' of ' + n + ' documents ' + (ready === 1 ? 'is' : 'are') + ' ready'
@@ -778,7 +816,15 @@ let listed = [];        // the documents as the puck last gave them,
 let drawn = null;       // and as the rows were last made from them
 // What the rows are made from: how far one has been read is not in a row, only that the puck has begun
 // it, so that the rows are not made anew under a finger each time the puck has read a little more.
-const rowsOf = documents => JSON.stringify(documents.map(d => { const { progress, ...rest } = d; return 'progress' in d ? { ...rest, begun: true } : rest; }));
+// Of one that Aura reads through, what its row says: it is made anew when its words change, a figure or a minute.
+const rowsOf = documents => {
+  const first = firstThrough(documents);
+  return JSON.stringify(documents.map(d => {
+    const { progress, read_through, ready_in_s, ...rest } = d;
+    return 'progress' in d ? { ...rest, begun: true } : through(d) ? { ...rest, through: throughSays(d, first) } : rest;
+  }));
+};
+let asksOnUntil = 0;    // until when the puck is asked on though nothing is on its way: a reading through begins some seconds after
 let asking = null;      // the name of the one whose row asks "Remove?",
 let going = null;       // and of the one the puck is being asked to remove
 let failed = {};        // name -> why it could not be removed, until the puck is asked again
@@ -801,16 +847,27 @@ async function showDocuments() {
     again = setTimeout(showDocuments, __LISTING_EVERY_MS__);
     return;
   }
+  // An answer that is no list (this browser's stay is over, and the puck says so in its place): nothing
+  // is shown of it and it is not asked for again. The page's own look at its stay takes it to the code.
+  if (!Array.isArray(found)) return;
   // Drawn anew only when something changed: a row that is drawn again under a finger loses the tap.
   const said = Object.keys(failed).length > 0;
   listed = found;
   failed = {};
   // What became of the files of the lot that the puck has: from an answer asked for after it had them.
+  const first = firstThrough(found);
   for (const d of batch) {
-    if (d.state !== 'reading' || mine <= d.since) continue;
+    if (!['reading', 'through', 'ready'].includes(d.state) || mine <= d.since) continue;
     const has = found.find(l => l.name === d.name);
+    if (d.state !== 'reading') {
+      // One the puck has read: Aura reads it through, which begins some seconds after, or she has.
+      if (has && through(has)) { d.state = 'through'; d.first = has === first; d.readyIn = has.ready_in_s; }
+      else if (has && 'passages' in has) d.state = 'ready';
+      continue;
+    }
     if (!has) { d.state = 'refused'; d.why = 'it was removed'; }
     else if ('error' in has) { d.state = 'unusable'; d.why = has.error; }
+    else if (through(has)) { d.state = 'through'; d.first = has === first; d.readyIn = has.ready_in_s; }
     else if ('passages' in has) d.state = 'ready';
     else if (typeof has.progress === 'number' && has.progress >= 0) {
       // How far the puck has read it. Never back: an answer that says less than the one before is not shown.
@@ -818,8 +875,19 @@ async function showDocuments() {
     }
   }
   showBatch();
-  if (said || rowsOf(listed) !== drawn) draw();
-  if (found.some(d => !('error' in d) && !('passages' in d))) again = setTimeout(showDocuments, __LISTING_EVERY_MS__);
+  // Over the list, while she reads any through: that she answers nothing meanwhile, and about when she does.
+  const reads = found.filter(through), says = document.getElementById('reads');
+  says.hidden = !reads.length;
+  says.textContent = !reads.length ? '' : 'Aura is reading ' + (reads.length === 1 ? 'a document' : reads.length + ' documents')
+      + ' through and answers nothing meanwhile. She is ready ' + inAbout(Math.max(...reads.map(d => d.ready_in_s))) + '.';
+  const anew = rowsOf(listed) !== drawn;
+  if (anew) asksOnUntil = Date.now() + __ASKS_ON_MS__;
+  if (said || anew) draw();
+  // Asked again while a file is still to be read, or is read through; and for a while after anything
+  // changed: Aura begins to read a long document through some seconds after the puck has read it (when
+  // nobody has spoken to her for eight), and until then the puck lists it as ready.
+  if (found.some(d => (!('error' in d) && !('passages' in d)) || through(d)) || Date.now() < asksOnUntil)
+    again = setTimeout(showDocuments, __LISTING_EVERY_MS__);
 }
 
 // The rows, from what the puck last gave. Each has a control that removes
@@ -857,10 +925,12 @@ function draw() {
                remove, button('Done', '', () => { picking = false; picked.clear(); draw(); }));
   }
   document.getElementById('tools').replaceChildren(...tools);
+  const reading = firstThrough(listed);     // the one Aura is reading through now, if she reads any
   list.replaceChildren(...listed.map(d => {
     const line = document.createElement('div'), name = document.createElement('b'), says = document.createElement('span');
     name.textContent = d.name;
     if ('error' in d) { says.textContent = 'Cannot be used: ' + d.error; line.className = 'refused'; }
+    else if (through(d)) { says.textContent = throughSays(d, reading); line.className = 'through'; }
     else if ('passages' in d) { says.textContent = 'Ready to be asked about'; line.className = 'ready'; }
     else { says.textContent = 'progress' in d ? 'Being read' : 'Waiting to be read'; line.className = 'reading'; }
     line.append(name, says);
@@ -1466,6 +1536,7 @@ def page_html() -> str:
             .replace("__MAX_BYTES__", str(MAX_UPLOAD_BYTES))
             .replace("__MAX_USER_NAME_CHARS__", str(MAX_USER_NAME_CHARS))
             .replace("__LISTING_EVERY_MS__", str(LISTING_EVERY_MS))
+            .replace("__ASKS_ON_MS__", str(ASKS_ON_MS))
             .replace("__STAY_ASKED_EVERY_MS__", str(STAY_ASKED_EVERY_MS)))
 
 

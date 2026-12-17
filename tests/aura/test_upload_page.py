@@ -925,7 +925,10 @@ def test_the_page_has_a_control_on_each_document_that_asks_before_it_removes(upl
     assert "asking = null; going = name;\n  draw();" in script and "says.textContent = 'Being removed';" in script
     assert "says.textContent = 'Not removed: ' + failed[d.name];" in script
     # The rows are made anew when something changed, and not every two seconds under a finger.
-    assert "if (said || rowsOf(listed) !== drawn) draw();" in script
+    assert "const anew = rowsOf(listed) !== drawn;" in script and "if (said || anew) draw();" in script
+    # An answer that is no list of documents (the stay is over) is not shown, and nothing is thrown over it:
+    # the page asks on for a while after its list changed, so it gets such an answer.
+    assert "if (!Array.isArray(found)) return;" in script
     # A name is shown as it is, and never as markup.
     assert "innerHTML" not in script
 
@@ -967,7 +970,8 @@ def test_each_file_is_sent_with_a_request_that_tells_how_much_of_it_has_gone(upl
     for said in ("'All ' + n + ' documents are ready'", "'Aura is reading them: ' + done + ' of ' + n + ' done'",
                  "'Sending ' + (1 + batch.findIndex(d => d.state === (sending ? 'sending' : 'waiting'))) + ' of ' + n"):
         assert said in script, said
-    assert "if (d.state !== 'reading' || mine <= d.since) continue;" in script, "from an answer asked for after the puck had it"
+    assert "if (!['reading', 'through', 'ready'].includes(d.state) || mine <= d.since) continue;" in script, \
+        "from an answer asked for after the puck had it"
     # A bar is as long as the file is on its way to being asked about, and full only then (the user, 15
     # December: "progress bars get fully filled before fully read, it should be progressive as ingestion
     # progress is made and filled once ingestion is complete"). tests/aura/test_upload_page_in_a_browser.py runs it.

@@ -130,6 +130,7 @@ NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking
            "late": False, "sure": False, "trouble": "", "troubleSays": "",
            # The time zone, of which the app has said nothing (test_screen_zone.py has the rest).
            "seek": "", "sought": "", "found": 0, "foundSays": "",
+           "reading": False, "readSays": "", "readyIn": "", "readFar": 0.0, "readLater": "", "readEnding": False,
            "zone": "", "zoneIs": "", "zoneOffset": "", "region": "", "regionIs": "", "places": [], "zoning": "",
            "zoneWhy": "", "offered": False,
            # What she keeps of what he told her of himself, of which the app has said nothing (test_screen_memory.py has the rest).

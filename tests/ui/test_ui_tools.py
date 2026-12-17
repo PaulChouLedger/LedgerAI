@@ -185,6 +185,12 @@ GOING = json.dumps([{"name": "car_insurance.pdf", "state": "going", "says": "Bei
 KEPT = json.dumps([{"name": "jury_summons.pdf", "state": "reading", "says": "Being read"},
                    {"name": "holiday_photos.pdf", "state": "kept", "says": "Could not be removed"}])
 MANY_DOCUMENTS = json.dumps([{"name": f"receipt_{n:04}.pdf", "state": "ready", "says": "Ready to be asked about"} for n in range(888)])
+# She reads a document through and answers nothing meanwhile (aura/llm/reads.py): what the face is told then.
+READS = {"reading": "true", "readSays": "Reading your document", "readyIn": "Ready in about 4 minutes",
+         "readLater": "Read it later", "readFar": 0.39}
+READ_THROUGH = json.dumps([{"name": "boat_messages.html", "state": "through", "says": "Being read through, 39%"},
+                           {"name": "lease_2026.pdf", "state": "through", "says": "Waiting to be read through"},
+                           {"name": "car_insurance.pdf", "state": "ready", "says": "Ready to be asked about"}])
 ON_A_NETWORK = {"page": "wifi", "networks": NETWORKS, "network": "Alder Home", "address": "192.168.1.20"}
 # The time zone, as face.py says it once the app has said which there are: the zone the board is in, the
 # regions, and a region's places. The page is a list and the control that goes back.
@@ -470,6 +476,21 @@ STATES = {
     "a page the face does not have": ({"page": "weather"}, set()),
     # What the app would not ask for is drawn as rest all the same: no bubble without a conversation.
     "at rest with words left over": ({"mode": "rest", "heard": QUESTION, "answer": ANSWER}, CONTROLS),
+    # She reads documents through: at rest the face says so, with a control of its own that has her read
+    # them later; spoken to, muted's own look, and a page over it are as ever, with the ring part round.
+    "at rest, reading a document through": (READS, CONTROLS | {"later"}),
+    "at rest, as she begins to read several documents through": (
+        {**READS, "readSays": "Reading your documents", "readyIn": "Ready in about 12 minutes", "readLater": "Read them later",
+         "readFar": 0}, CONTROLS | {"later"}),
+    "at rest, nearly read through": ({**READS, "readyIn": "Ready in under a minute", "readFar": 0.96}, CONTROLS | {"later"}),
+    "at rest, told to read it later": ({**READS, "readEnding": "true"}, CONTROLS | {"later"}),
+    "muted while she reads a document through": ({**READS, "muted": "true"}, CONTROLS | {"later"}),
+    "spoken to while she reads a document through": ({**READS, "mode": "listening"}, CONTROLS | {"heard"}),
+    "the settings while she reads a document through": ({**READS, "page": "settings"}, SETTINGS),
+    "the documents while one is read through and one waits": (
+        {**READS, "page": "files", "files": "documents", "documents": READ_THROUGH, "filesSay": "Aura is ready in about 4 minutes"},
+        {"documents", "select", "connect", "back"}),
+    "starting, told that she reads through": ({**READS, "mode": "boot", "progress": 0.3}, set()),
 }
 
 
@@ -529,7 +550,7 @@ print(sum(elsewhere(x, y) for x in range(0, 1080, 3) for y in range(0, 1080, 3))
 '''
 TURNS_WITH_THE_FACE = {name: STATES[name] for name in (
     "at rest", "speaking", "muted", "starting", "shutting down", "the settings", "a password that was refused",
-    "the files page told of a document while it lets a phone in")}
+    "the files page told of a document while it lets a phone in", "at rest, reading a document through")}
 
 
 @needs_the_environment
@@ -595,6 +616,49 @@ def test_the_states_of_the_face_look_different(tmp_path):
     for first, one in enumerate(pictures):
         for other in pictures[first + 1:]:
             assert differ(one, other) > 400, (one.name, other.name)
+
+
+RING = r'''
+import math, sys
+from PySide6.QtGui import QImage
+image = QImage(sys.argv[1])
+def light(degrees):
+    """The lightest of the ring so far round from the top, clockwise."""
+    def at(radius):
+        colour = image.pixelColor(int(540 + radius * math.sin(math.radians(degrees))), int(540 - radius * math.cos(math.radians(degrees))))
+        return colour.red() + colour.green() + colour.blue()
+    return max(at(radius) for radius in range(440, 500))
+print(" ".join(str(light(float(degrees))) for degrees in sys.argv[2:]))
+'''
+
+
+@needs_the_environment
+def test_while_she_reads_through_the_ring_is_lit_as_far_round_as_she_has_read(tmp_path):
+    """The user, 17 December: he is to be told that she cannot be used and about how long. How far she is, the
+    ring says: lit from the top as far round as she has read, over a faint track of the whole."""
+    def ring(name, **more):
+        drawn(tmp_path, **{**STATES[name][0], **more})
+        result = subprocess.run([str(PYTHON), "-c", RING, str(tmp_path / "face.png"), "45", "90", "180", "270", "330"],
+                                capture_output=True, text=True, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+        assert result.returncode == 0, result.stderr
+        return [int(light) for light in result.stdout.split()]
+
+    lit, faint = 250, 120
+    assert all(light < faint for light in ring("at rest, as she begins to read several documents through"))
+    part_way = ring("at rest, reading a document through")              # 39 % of the way: 140 degrees
+    assert min(part_way[:2]) > lit and max(part_way[2:]) < faint
+    assert min(ring("at rest, nearly read through")) > lit              # 96 %: 346 degrees
+    # Spoken to and with a page open the ring is still so far round, and no further.
+    for name in ("spoken to while she reads a document through", "the settings while she reads a document through"):
+        there = ring(name)
+        assert min(there[:2]) > lit and max(there[2:]) < faint, name
+    drawn(tmp_path, **STATES["at rest"][0])
+    at_rest = kept(tmp_path, "at rest")
+    for name in ("at rest, reading a document through", "at rest, told to read it later"):
+        drawn(tmp_path, **STATES[name][0])
+        assert differ(kept(tmp_path, name), at_rest) > 400, name
+    assert differ(tmp_path / "at rest, told to read it later.png", tmp_path / "at rest, reading a document through.png") > 150, \
+        "the control says that she stops, and is dim"
 
 
 MEASURE = r'''
