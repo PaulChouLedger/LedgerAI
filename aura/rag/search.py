@@ -109,6 +109,26 @@ class Search:
         self._current()
         return self._maps.get(file, {})
 
+    def in_short(self, file: str, chars: int, said: str = "", score: float = 0.0) -> Optional[Found]:
+        """The whole of the document `file` in short, from its map (`about.in_short`), as something
+        found: what it is about and the notes on each of its parts, in its order, in `chars`
+        characters or about that. None of a document that has no map that is written. It is not
+        found by `find`: whoever asks for the whole of a document asks for this."""
+        its_map = self.map_of(file)
+        if not its_map:
+            return None
+        return Found(file=file, heading=about.WHOLE_HEADING, text=about.in_short(its_map, chars, said), score=score)
+
+    def their_list(self, question: str) -> Optional[Found]:
+        """The list of the documents (rag/about.py) as something found, with how close it is to
+        `question`; None on a device that has no document. For what asks of all of them: whether
+        `find` has the list among its nearest depends on what else there is on the device."""
+        passages = self._current()
+        for number in range(self._own, len(passages)):
+            if passages[number]["heading"] == about.LIST_HEADING:
+                return self._found(number, self._scores(question))
+        return None
+
     def find(self, question: str, most: int, least_score: float) -> list[Found]:
         """The `most` passages closest to `question`, closest first, leaving
         out those that score under `least_score`."""

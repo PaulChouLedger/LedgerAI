@@ -472,3 +472,65 @@ def test_the_set_about_the_conversation_is_what_its_script_writes(monkeypatch):
         assert not figures.search(right), right
     assert in_words.search("twenty-eight messages") and in_words.search("a few dozen messages") and not in_words.search("the messages")
     assert sum(1 for entry in asked if all(pattern in entry["never"] for pattern in made.COUNTS_NOTHING_ELSE)) == 26
+
+
+# --- the set about documents whose parts are about different things --------------------------------
+
+WHOLE = SIMULATE / "whole"
+
+
+def test_the_documents_asked_about_as_a_whole_are_what_their_script_writes(monkeypatch, tmp_path):
+    """A conversation about six things one after another, a committee's minutes of twelve meetings and
+    the `expenses` set's workbook. Every name and word in them is made up."""
+    monkeypatch.syspath_prepend(str(WHOLE))
+    monkeypatch.delitem(sys.modules, "make_documents", raising=False)
+    make = importlib.import_module("make_documents")
+    written = make.write(tmp_path)
+    assert sorted(path.name for path in written) == sorted(path.name for path in (WHOLE / "documents").iterdir()) == \
+        ["Order_Summary_Updated.xlsx", "messages.html", "minutes_2025.md"]
+    for path in written:
+        assert path.read_bytes() == (WHOLE / "documents" / path.name).read_bytes(), "run tools/simulate/whole/make_documents.py"
+    assert (WHOLE / "documents" / "Order_Summary_Updated.xlsx").read_bytes() == \
+        (SIMULATE / "expenses" / "documents" / "Order_Summary_Updated.xlsx").read_bytes()
+    counted = make.counted()
+    assert counted["messages"] > 800 and sum(counted["by"].values()) == counted["messages"] == sum(counted["months"].values())
+    # each matter has its months, one after another, and the fourteen months are all of them
+    months = [month for matter in make.MATTERS for month in matter["months"]]
+    assert len(make.MATTERS) == 6 and [f"{year}-{month:02d}" for year, month in months] == sorted(counted["months"])
+    # ... which is what the app's reader counts of the file; each says what is his or hers to say
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    documents = importlib.import_module("rag.documents")
+    conversation = tmp_path / "messages.html"
+    facts = documents.facts(conversation)
+    assert (facts["kind"], facts["title"], facts["messages"]) == ("conversation", make.FRIEND, counted["messages"])
+    lines = [line for passage in documents.passages(conversation) for line in passage.text.splitlines()]
+    assert len(lines) == counted["messages"]
+    assert all(re.match(r"\d{1,2} [A-Z][a-z]+, \d\d:\d\d, (Elin Varga|Jonas Pike): \S", line) for line in lines)
+    assert {line.split(", ")[2].split(":")[0] for line in lines if "I keep rewriting my notice" in line} == {"Jonas Pike"}
+    assert {line.split(", ")[2].split(":")[0] for line in lines if "Biscuit ate" in line} == {"Elin Varga"}
+    # the minutes are long enough to be read through for a map, and the workbook is not
+    maps = importlib.import_module("rag.maps")
+    assert len(documents.passages(tmp_path / "minutes_2025.md")) >= maps.FROM_PASSAGES
+    assert len(documents.passages(tmp_path / "Order_Summary_Updated.xlsx")) < maps.FROM_PASSAGES
+    assert len(make.MEETINGS) == 12 and len({matter for *_rest, matter, _said in make.MEETINGS}) == 12
+
+
+def test_the_set_about_documents_as_a_whole_is_what_its_script_writes(monkeypatch):
+    monkeypatch.syspath_prepend(str(WHOLE))
+    monkeypatch.delitem(sys.modules, "make_questions", raising=False)
+    made = importlib.import_module("make_questions")
+    assert (WHOLE / "questions.json").read_text() == made.written(), "run tools/simulate/whole/make_questions.py"
+    asked = [entry for conversation in made.CONVERSATIONS for entry in conversation]
+    assert len(asked) == 30 and len(made.CONVERSATIONS) == 28
+    texts = {path.name: path.read_text(encoding="utf-8") for path in (WHOLE / "documents").iterdir() if path.suffix != ".xlsx"}
+    for entry in asked:
+        assert set(entry) & {"expect", "never", "not_found"}, entry["ask"]
+        if "passage" in entry:
+            assert entry["passage"] in texts[entry["source"]], entry["passage"]
+    # what asks for the whole of the conversation must name something of its beginning, its middle and its end
+    of_the_conversation = [entry for entry in asked if entry.get("expect") == [list(one) for one in made.OF_ALL_OF_IT]]
+    assert len(of_the_conversation) == 7 and len(made.OF_ALL_OF_IT) == 3
+    # (an answer may name a matter in words of its own: one of them at the least is the document's)
+    assert all(any(re.search(word, texts["messages.html"], re.IGNORECASE) for word in matter) for matter in made.MATTERS)
+    assert all(any(re.search(word, texts["minutes_2025.md"], re.IGNORECASE) for word in part) for part in made.OF_ALL_THE_YEAR)
+    assert sum(bool(entry.get("no_passages")) for entry in asked) == 3 and sum(bool(entry.get("not_found")) for entry in asked) == 1

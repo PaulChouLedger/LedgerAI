@@ -1161,6 +1161,7 @@ def test_the_search_says_what_a_document_is_about_once_its_map_is_written_and_no
         return next(passage["text"] for passage in search._current()
                     if (passage["file"], passage["heading"]) == ("handbook.txt", "About this document"))
     assert search.map_of("handbook.txt") == {} and "What it is about" not in about_it()
+    assert search.in_short("handbook.txt", 6000) is None
     assert "with a map" not in capsys.readouterr().out
 
     index = Index.load(index_file(data))
@@ -1168,6 +1169,7 @@ def test_the_search_says_what_a_document_is_about_once_its_map_is_written_and_no
     made["parts"][0]["about"] = "The first rules."
     maps.save(data, made)
     assert search.map_of("handbook.txt") == {}, "half made, it is not used"
+    assert search.in_short("handbook.txt", 6000) is None
     made["whole"], made["section"] = "The rules of a sailing club, fourteen of them.", "papers"
     maps.save(data, made)
     assert search.map_of("handbook.txt")["section"] == "papers" and search.map_of("notes.txt") == {}
@@ -1175,7 +1177,22 @@ def test_the_search_says_what_a_document_is_about_once_its_map_is_written_and_no
     assert "[search] The index has 15 passages of 2 documents, 1 of them with a map" in capsys.readouterr().out
     # ... and it is found by what the document is about, in words the document does not have.
     assert any(found.heading == "About this document" for found in search.find("sailing club", 3, 0.0))
+    # The whole of it in short is what the map has, as something found; it is asked for, and not found.
+    in_short = search.in_short("handbook.txt", 6000, "Summarize the handbook.", 0.7)
+    assert (in_short.file, in_short.heading, in_short.score, in_short.parts) == \
+        ("handbook.txt", "what it says from its beginning to its end, part by part", 0.7, ())
+    assert in_short.text.splitlines()[:2] == ["What it is about: The rules of a sailing club, fourteen of them.",
+                                              f"{made['parts'][0]['called']}: The first rules."]
+    assert search.in_short("notes.txt", 6000) is None
+    # The list of the documents is to be had whatever is asked, with how close it is to that.
+    their_list = search.their_list("What is rule 9 of the handbook?")
+    assert (their_list.file, their_list.heading) == ("my documents", "The list of my documents")
+    assert their_list.text.splitlines()[0] == "I have 2 documents on this device."
+    assert their_list.score == pytest.approx(next(found.score for found in search.find("What is rule 9 of the handbook?", 50, -1.0)
+                                                  if found.heading == their_list.heading))
+    assert not any(found.heading == in_short.heading for found in search.find("Summarize the handbook.", 50, 0.0))
 
     handbook.write_text(handbook.read_text() + "Chapter 15\n\nRule 15 is new.\n")
     ingest.sync(settled_only=False)
     assert search.map_of("handbook.txt") == {} and "What it is about" not in about_it()
+    assert search.in_short("handbook.txt", 6000) is None

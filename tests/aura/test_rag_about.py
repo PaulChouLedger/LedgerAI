@@ -120,3 +120,115 @@ def test_a_document_nothing_is_counted_of_is_written_about_as_it_was(files):
     its = of("messages.html", about.LONG_FROM_PASSAGES)
     assert about.passages(its, files) == about.passages(its)
     assert about.passages(its, files)[1]["text"].startswith("messages.html is one of my documents: a web page.")
+
+
+# --- the whole of a document in short, from its map ------------------------------------------------
+
+def a_map(parts: int = 3, notes: str = "This part records a conversation between Mara Lind and Tobias Renner about the berth. "
+                                      "The mooring fee is 310 a quarter. Power is on a meter.") -> dict:
+    months = ["June 2025", "July 2025", "August 2025", "September 2025", "October 2025", "March 2026", "June 2026"]
+    return {"whole": "Two people write to each other about a boat they bought.\nThey repair and sail her.",
+            "parts": [{"called": months[number % len(months)] + (f", part {number}" if number >= len(months) else ""),
+                       "first": number, "last": number, "about": notes} for number in range(parts)]}
+
+
+def test_the_whole_of_a_document_in_short_is_what_it_is_about_and_then_the_notes_on_each_part_in_its_order():
+    """The Orin NX, 17 December: a conversation of 1,412 messages in 35 parts, read through a minute before,
+    was summarised from seven pieces of it. "answer provided incomplete, looks like it oncly focused on
+    the first few chats of the conversation"."""
+    notes = a_map()["parts"][0]["about"]
+    assert about.in_short(a_map(), 6000).splitlines() == [
+        "What it is about: Two people write to each other about a boat they bought. They repair and sail her.",
+        f"June 2025: {notes}", f"July 2025: {notes}", f"August 2025: {notes}"]
+
+
+def test_a_part_nothing_is_written_of_is_left_out_and_a_map_with_nothing_of_the_whole_begins_with_its_parts():
+    its_map = a_map(2)
+    its_map["whole"], its_map["parts"][0]["about"] = None, None
+    assert about.in_short(its_map, 6000) == "July 2025: " + its_map["parts"][1]["about"]
+
+
+def test_notes_that_do_not_fit_are_shortened_alike_and_every_part_is_still_there():
+    """35 parts' notes were 14,163 characters on the board, and the window is of 4,096 tokens. What is
+    lost last of every part is what it is mostly about, which its notes say first."""
+    in_short = about.in_short(a_map(30), 2400)
+    lines = in_short.splitlines()
+    assert len(in_short) <= 2400 and len(lines) == 31
+    # the opening that every part's notes have ("This part records a conversation between ... about") is not said thirty times
+    assert lines[1] == "June 2025: The berth. The mooring fee is 310 a quarter."
+    assert all(line.endswith((".", "...")) for line in lines)
+    assert len({line.split(": ", 1)[1] for line in lines[1:]}) == 1, "alike"
+    # with still less room each has what it is about, and no part is left out for another
+    in_short = about.in_short(a_map(30), 1300)
+    lines = in_short.splitlines()
+    assert len(in_short) <= 1300 and len(lines) == 31 and lines[30].endswith(": The berth.")
+
+
+def test_a_short_note_is_left_whole_and_leaves_its_room_to_the_longer_ones():
+    its_map = a_map(4, notes="First of it. " + "Then a long sentence about what was done that month. " * 8)
+    its_map["parts"][1]["about"] = "Little was written."
+    lines = about.in_short(its_map, 900).splitlines()
+    assert lines[2] == "July 2025: Little was written."
+    notes = [line.split(": ", 1)[1] for line in lines[1:]]
+    assert notes[0] == notes[2] == notes[3] and len(notes[0]) > 200 and len("\n".join(lines)) <= 900
+
+
+def test_one_long_sentence_is_cut_at_a_word():
+    its_map = a_map(3, notes="A sentence that goes on and on " * 20 + "to its end.")
+    lines = about.in_short(its_map, 500).splitlines()
+    assert all(line.endswith(" ...") and len(line) < 140 for line in lines[1:])
+
+
+def test_the_month_that_was_asked_about_keeps_its_notes_whole():
+    its_map = a_map(14)
+    notes = its_map["parts"][0]["about"]
+    for said, whole in (("What did we write about in March?", ["March 2026", "March 2026, part 12"]),
+                        ("Summarize June 2026 for me.", ["June 2026", "June 2026, part 13"]),
+                        ("What did we write about in June?", ["June 2025", "June 2026", "June 2025, part 7", "June 2026, part 13"]),
+                        ("Summarize the conversation.", []), ("What may we do in the spring?", [])):
+        lines = about.in_short(its_map, 1600, said).splitlines()[1:]
+        assert [line.split(": ", 1)[0] for line in lines if line.endswith(notes)] == whole, said
+        assert len(lines) == 14
+    # (what names most of it names nothing)
+    assert notes not in about.in_short(a_map(2), 200, "June and July 2025")
+
+
+# --- the list says what each document is ------------------------------------------------------------
+
+def test_the_list_says_of_a_workbook_its_sheets():
+    """The Orin NX, 17 December, "summarize all my documents.": a workbook of three sheets, each a time of
+    its own, was spoken of as its first sheet's alone. The user: "thats not accurate"."""
+    its = [{"file": "bought.xlsx", "heading": heading, "text": "A row.", "parts": []}
+           for heading in ("March", "March", "April", "May-June")]
+    assert about.passages(its)[0]["text"].splitlines()[1] == "bought.xlsx: its sheets: March; April; May-June"
+    # one sheet is what it begins with, as of any document; and a text's first heading is its title, as it was
+    assert about.passages(its[:2])[0]["text"].splitlines()[1] == "bought.xlsx: March"
+    as_text = [{**passage, "file": "bought.txt"} for passage in its]
+    assert about.passages(as_text)[0]["text"].splitlines()[1] == "bought.txt: March"
+
+
+def test_of_many_sheets_it_says_the_first_and_how_many_there_are(monkeypatch):
+    its = [{"file": "a_year.xlsx", "heading": f"Month number {number}", "text": "A row.", "parts": []} for number in range(1, 13)]
+    others = [passage for number in range(30) for passage in of(f"note_{number}.txt", 1)]
+    line = about.passages(its + others)[0]["text"].splitlines()[1]
+    assert line == "a_year.xlsx: the first 4 of its 12 sheets: Month number 1; Month number 2; Month number 3; Month number 4"
+
+
+def test_the_list_says_what_a_document_with_a_map_is_about():
+    its = of("paper.pdf", 14, pages=5) + of("notes.txt", 2)
+    whole = "A paper about wood-fired kilns. It compares three of them over a year of firings."
+    lines = about.passages(its, {}, {"paper.pdf": {"whole": whole}})[0]["text"].splitlines()
+    assert lines[1:] == ["notes.txt: Part 1", f"paper.pdf (5 pages): {whole}"]
+    # ... in the room there is: with many documents, its first sentence
+    many = its + [passage for number in range(30) for passage in of(f"note_{number}.txt", 1)]
+    lines = about.passages(many, {}, {"paper.pdf": {"whole": whole}})[0]["text"].splitlines()
+    assert "paper.pdf (5 pages): A paper about wood-fired kilns." in lines
+
+
+def test_the_list_says_of_a_conversation_what_was_counted_and_then_what_it_is_about():
+    its = of("messages.html", 20, heading="June 2025")
+    files = {"messages.html": {"facts": COUNTED}}
+    counted = 'messages.html: a conversation named "Tobias Renner" of 1,430 messages, from 14 June 2025 to 26 September 2026'
+    assert about.passages(its, files, {"messages.html": {"whole": "They write about a boat."}})[0]["text"].splitlines()[1] == \
+        counted + ". They write about a boat."
+    assert about.passages(its, files)[0]["text"].splitlines()[1] == counted

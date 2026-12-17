@@ -339,6 +339,7 @@ SUMS_ARE_WORKED_OUT = True
 # counted what she saw. Of the first COUNTED_OF such documents among what was found. COUNTED None: not.
 COUNTED = "[Counted for you: {file} is {what}.{part}]"
 ONLY_A_PART = " What is above is only a small part of it: count nothing in it yourself."
+IN_SHORT = " What is above is what all of it says, part by part: count nothing in it yourself."
 COUNTED_OF = 2
 
 # A question that asks for all of something ("Name everyone on the team.") is also told how the other
@@ -581,6 +582,54 @@ START_BROAD = ("[I am asking for an overview: start broad. Say which parts or ti
                "about, with the total of each as it is written, and the sum that was worked out when there is one. Leave "
                "out single items and reference numbers, such as invoice or order numbers: I will ask for them if I want "
                "them. Do not add numbers up yourself, and do not end with what the documents do not have.]")
+
+# What asks what a document is as a whole (THE_WHOLE_OF_IT: a summary or an overview of it, what it is
+# about, its main points) is answered from the document's map, where it has one (rag/maps.py; a long
+# document and a conversation, read through when it arrived): what it is about and the notes on each of its
+# parts, in its order, MAP_CHARS of them at the most (`in_short` in rag/about.py), **in place of the
+# passages that score best**. The Orin NX, 17 December, a minute after she had read his documents through:
+# "Summarize the conversation with ..." was given seven pieces of a conversation of 1,412 messages in 35
+# parts, some 45 messages, and nothing of its map, and her five sentences were of what those seven have;
+# the user: "answer provided incomplete, looks like it oncly focused on the first few chats of the
+# conversation". The best pieces of a long document are of whatever has the question's words, and what a
+# document is about is not what any piece of it says. The document is the one the best passage is of.
+#
+# - With it she is not told to start broad: that is for passages (which parts and times they have, and
+#   no single items), and the notes are broad already.
+# - What is asked so of all the documents ("Summarize all my documents.": it finds their list first and
+#   speaks of them, ALL_OF_THEM) is given the list and nothing else: it says of each what it is as a
+#   whole, and the pieces that were given beside it were of one of them (that evening: the list, five
+#   pieces of the conversation and one of a paper). The list found first for what asks about one
+#   document is passed over: with one conversation on the device, the list says what that conversation
+#   is about, and scores 0.75 for "Summarize my conversation with ...".
+# - "Tell me about ..." and "What do you know about ..." are for the whole only when what they find
+#   first is what is written about a document (TELLS_OF_IT): "Tell me about the plumber." is not.
+# - MAP_CHARS: the notes of that conversation are 14,163 characters and the window is of 4,096 tokens, of
+#   which her instructions are 750, the conversation so far up to 760 and her answer 150. 0: never.
+THE_WHOLE_OF_IT = re.compile(OVERVIEW.pattern + r"|\bwhat\b[^.?!]*\babout( (in|during|over|last|this)\b[^.?!]{0,40})?\W*$"
+                             r"|\b(main|key) (points|topics|matters|events|things)\b|\bhighlights\b|\bgist\b", re.IGNORECASE)
+ALL_OF_THEM = re.compile(r"\b(documents|files|papers|everything|all of (it|them))\b", re.IGNORECASE)
+TELLS_OF_IT = re.compile(r"\b(tell|know|say)\b[^.?!]*\babout\b", re.IGNORECASE)
+WHICH_THERE_ARE = re.compile(r"\b(which|what|how many)\b[^.?!]{0,20}\b(documents|files|papers)\b[^.?!]{0,12}\b(have|are|did)\b",
+                             re.IGNORECASE)
+# What asks of all the documents and names nothing else is made of these words and "documents" (or
+# "files", "papers"): it is given their list whatever else was found. "Summarize what my documents
+# say about the roof." names the roof, and is given what was found.
+THE_ASKINGS_OWN = frozenset("""
+    a an the of my our all every each both me you i we us can could would will please give tell show summarize
+    summarise summary overview recap rundown sum up go over through walk run what which how many is are do does did
+    have has got in on at about and so now then well okay just let's short brief briefly quick quickly this that
+    these those device here it them uploaded sent gave given there whole everything for to with by documents
+    document files file papers""".split())
+
+
+def names_only_the_documents(said: str) -> bool:
+    """Whether `said` speaks of the documents and of nothing else, by its words alone."""
+    words = re.findall(r"[a-z']+", said.lower())
+    return bool({"documents", "files", "papers"} & set(words)) and all(word in THE_ASKINGS_OWN for word in words)
+
+
+MAP_CHARS = 6000
 
 NOT_OF_THAT_TIME = ('[Not one of these passages names {time}. So do not answer "I did not find it": say that you have '
                     'nothing for {time}, and say which times these passages are for.]')
@@ -911,9 +960,14 @@ class LLMEngine:
                     or alone[0].heading in (about.LIST_HEADING, about.ABOUT_HEADING)):
                 after = []
         marks = [""] * len(found)
-        whole = self._the_whole(said, asked, found)
+        their_list = self._their_list(said, found)
+        whole = [] if their_list else self._the_whole(said, asked, found)
+        in_short = their_list or ([] if whole else self._in_short(said, found))
         if whole:
             found, marks, after = whole, [" as the whole of it"] * len(whole), []
+        elif in_short:
+            found, after = in_short, []
+            marks = [""] * len(found)
         elif found and PASSAGES_BY_WORDS:
             rest = self._the_rest(asked, found)
             found += rest
@@ -939,7 +993,13 @@ class LLMEngine:
             for passage, mark in zip(found, marks))
             or "none" + (f" (the nearest, at {own:.2f}, {nearest_only})" if nearest_only else ""))
             + ("; searched for as the conversation, which it says little without" if leads else ""))
-        self.not_sure = self._not_sure(said, found, own, leads, bool(whole), bool(earlier))
+        # (a line of its own, and no mark after the score: a report's log knows the marks one by one,
+        # device/report.py, and leaves out a line of the passages that has another)
+        if in_short:
+            print("[llm_engine] That is the list alone, for what asks of all the documents"
+                  if found[0].heading == about.LIST_HEADING
+                  else f"[llm_engine] That is its map in short, in place of its passages ({len(found[0].text)} characters)")
+        self.not_sure = self._not_sure(said, found, own, leads, bool(whole or in_short), bool(earlier))
         return found
 
     def _not_sure(self, said: str, found: list[Found], own: Optional[float], leads: bool, whole: bool,
@@ -1035,6 +1095,36 @@ class LLMEngine:
         of_a_document = [passage for passage in found if passage.heading not in (about.LIST_HEADING, about.ABOUT_HEADING)]
         return self._search.all_of(of_a_document[0].file, asked, WHOLE_UP_TO) if of_a_document else []
 
+    def _their_list(self, said: str, found: list[Found]) -> list[Found]:
+        """For what asks what all the documents are, or which there are: their list (rag/about.py),
+        which says of each what it is as a whole, and nothing else. When the list is the best of
+        `found` and what was said speaks of all of them; and whatever was found, when it speaks of
+        the documents and names nothing else (`names_only_the_documents`): on a device whose other
+        document is a short workbook "Summarize all my documents." found the workbook first, and
+        was given that whole."""
+        if not MAP_CHARS or not (THE_WHOLE_OF_IT.search(said) or WHICH_THERE_ARE.search(said)):
+            return []
+        if found and found[0].heading == about.LIST_HEADING and ALL_OF_THEM.search(said):
+            return [found[0]]
+        if names_only_the_documents(said):
+            their_list = (next((passage for passage in found if passage.heading == about.LIST_HEADING), None)
+                          or self._search.their_list(said))
+            return [their_list] if their_list else []
+        return []
+
+    def _in_short(self, said: str, found: list[Found]) -> list[Found]:
+        """For what asks what a document is as a whole (THE_WHOLE_OF_IT): the whole of the document
+        that the best of `found` is of, in short, from its map; else nothing."""
+        if not MAP_CHARS or not found:
+            return []
+        # (the list says what each document is about, so it is close to what asks about one of them)
+        first = next((passage for passage in found if passage.heading != about.LIST_HEADING), None)
+        if first is None or not (THE_WHOLE_OF_IT.search(said)
+                                 or (first.heading == about.ABOUT_HEADING and TELLS_OF_IT.search(said))):
+            return []
+        in_short = self._search.in_short(first.file, MAP_CHARS, with_its_times_named(said), first.score)
+        return [in_short] if in_short else []
+
     def _the_rest(self, asked: str, found: list[Found]) -> list[Found]:
         """The passages that `found` lacks of the document its best passage is of, when that document
         is short, MOST_OF_IT of it or more was found, and its tables have totals that add up
@@ -1064,7 +1154,8 @@ class LLMEngine:
             if what and len(lines) < COUNTED_OF:
                 given = sum(1 for other in found if other.file == passage.file and other.heading != about.ABOUT_HEADING)
                 lines.append(COUNTED.format(file=passage.file, what=what,
-                                            part=ONLY_A_PART if given < self._search.how_many_of(passage.file) else ""))
+                                            part=IN_SHORT if passage.heading == about.WHOLE_HEADING
+                                            else ONLY_A_PART if given < self._search.how_many_of(passage.file) else ""))
         return "\n".join(lines)
 
     def said_in(self, answer: str, found: list[Found], question: str = "") -> list:
@@ -1207,7 +1298,8 @@ class LLMEngine:
         # ... and the sum of the totals in them, worked out by the code (rag/sums.py), since the model adds
         # up wrongly and adds up all the same: of the document the best passage is of, and only when all
         # of that document is among them (of three sheets of four, the sum would be of those three)
-        of_documents = [passage for passage in found if passage.heading not in (about.LIST_HEADING, about.ABOUT_HEADING)]
+        of_documents = [passage for passage in found
+                        if passage.heading not in (about.LIST_HEADING, about.ABOUT_HEADING, about.WHOLE_HEADING)]
         of_the_first = [passage for passage in of_documents if passage.file == of_documents[0].file]
         worked_out = ""
         if SUMS_ARE_WORKED_OUT and of_the_first and len(of_the_first) == self._search.how_many_of(of_the_first[0].file):

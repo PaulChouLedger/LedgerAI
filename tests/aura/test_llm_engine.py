@@ -95,8 +95,23 @@ class Search:
         # (`rare_words_together`): none, but for what is named here
         self.rare_together, self.asked_for_rare = {}, []
 
+        # the whole of a document in short, from its map (`in_short`): file -> its text; a document
+        # it does not have here has no map
+        self.maps, self.asked_in_short = {}, []
+        # the list of the documents, asked for (`their_list`): none here, unless a test puts one
+        self.the_list = None
+
     def facts_of(self, file):
         return self.counted.get(file, {})
+
+    def their_list(self, question):
+        return self.the_list
+
+    def in_short(self, file, chars, said="", score=0.0):
+        from rag import about
+        from rag.search import Found
+        self.asked_in_short.append((file, chars, said))
+        return Found(file, about.WHOLE_HEADING, self.maps[file], score) if file in self.maps else None
 
     def find(self, question, most, least_score):
         self.queries.append((question, most, least_score))
@@ -2242,6 +2257,194 @@ def test_what_was_counted_of_a_conversation_comes_with_its_passages(rule, capsys
     assert "[llm_engine] What was counted of 1 conversation(s) is given with them" in out
     # the log has that it was given, and nothing of what was counted: neither the names nor the numbers
     assert "Tobias Renner" not in out and "1,430" not in out and "720" not in out
+
+
+# ── What asks what a document is as a whole is given its map in short ────────
+
+IN_SHORT = ("What it is about: Two people write to each other about a boat they bought.\n"
+            "June 2025: They buy the boat for 6,400.\nMay 2026: She is launched on 9 May.")
+
+
+def with_a_map(rule, found=None, model=None):
+    from rag import about
+    found = of_the_conversation() if found is None else found
+    engine = engine_with(rule, model or Model(), found)
+    engine._search.maps = {"messages.html": IN_SHORT}
+    engine._search.counted = {"messages.html": COUNTED}
+    return engine, about
+
+
+@pytest.mark.parametrize("asked", ["Summarize the conversation with Tobias.", "Give me an overview of my messages with Tobias.",
+                                   "What is my conversation with Tobias about?", "What do Tobias and I mostly write about?",
+                                   "What are the main points of the conversation?", "Give me the gist of it.",
+                                   "What did Tobias and I write about in March 2026?", "What did we talk about last month?",
+                                   "Can you walk me through the conversation I uploaded?"])
+def test_what_asks_what_a_document_is_as_a_whole_is_given_its_map_in_short_and_none_of_its_pieces(rule, asked, capsys):
+    """The Orin NX, 17 December: "Summarize the conversation with ..." was given seven pieces of a
+    conversation of 1,412 messages that she had read through a minute before, and nothing of its map.
+    The user: "answer provided incomplete, looks like it oncly focused on the first few chats"."""
+    engine, about = with_a_map(rule)
+    given = []
+    list(engine.reply(asked, [], given=given.append))
+    said = last_of(engine._llm.asked[0][0])
+    assert "From messages.html, what it says from its beginning to its end, part by part:\n" + IN_SHORT in said
+    assert "Message" not in said, "the pieces that score best are not given beside it"
+    assert [(found.file, found.heading, found.score) for found in engine.gave] == [("messages.html", about.WHOLE_HEADING, 0.7)]
+    assert given == [engine.gave]
+    # (with the time it names said out, so that the month it means keeps its notes whole)
+    assert engine._search.asked_in_short == [("messages.html", rule.MAP_CHARS, rule.with_its_times_named(asked))]
+    # what was counted of it comes with it, and says that it is all of it in short
+    assert THE_COUNT + " What is above is what all of it says, part by part: count nothing in it yourself.]" in said
+    assert said.index(IN_SHORT) < said.index("[Counted for you:") < said.index("[My question is:")
+    # she is not told to start broad: that is for passages
+    assert rule.START_BROAD not in said
+    out = capsys.readouterr().out
+    assert ("[llm_engine] Passages: messages.html 0.70\n"
+            f"[llm_engine] That is its map in short, in place of its passages ({len(IN_SHORT)} characters)") in out
+    assert "boat" not in out and "6,400" not in out, "nothing of the notes is in the log"
+
+
+@pytest.mark.parametrize("asked", ["What is the mooring fee?", "When was the boat launched?", "What did the boat cost in total?",
+                                   "Tell me about the mooring.", "What does Tobias say about the surveyor?",
+                                   "How many messages are there?"])
+def test_what_asks_for_one_thing_in_it_is_given_its_passages_as_it_was(rule, asked):
+    engine, about = with_a_map(rule)
+    list(engine.reply(asked, []))
+    assert [found.heading for found in engine.gave] == ["March 2026"] * 3 and engine._search.asked_in_short == []
+
+
+def test_a_document_without_a_map_is_summarised_from_its_passages_as_it_was(rule):
+    engine, about = with_a_map(rule)
+    engine._search.maps = {}
+    list(engine.reply("Summarize the conversation with Tobias.", []))
+    said = last_of(engine._llm.asked[0][0])
+    assert [found.heading for found in engine.gave] == ["March 2026"] * 3 and rule.START_BROAD in said
+    assert THE_COUNT + " What is above is only a small part of it" in said
+
+
+def test_the_map_is_of_the_document_that_the_best_passage_is_of(rule):
+    other = passage("The plumber is Dev Okafor.", file="notes.txt", score=0.75)
+    engine, about = with_a_map(rule, [other, *of_the_conversation()])
+    list(engine.reply("Summarize it.", []))
+    assert engine._search.asked_in_short == [("notes.txt", rule.MAP_CHARS, "Summarize it.")], "which has none"
+    assert [found.file for found in engine.gave][:2] == ["notes.txt", "messages.html"]
+    # ... and of the one that what is written about it is of, when that is found first
+    about_it = passage("messages.html is one of my documents: a conversation.", file="messages.html", score=0.8,
+                       heading=about.ABOUT_HEADING)
+    engine, about = with_a_map(rule, [about_it, other])
+    list(engine.reply("Summarize the conversation.", []))
+    assert [(found.file, found.heading) for found in engine.gave] == [("messages.html", about.WHOLE_HEADING)]
+
+
+def test_tell_me_about_is_for_the_whole_only_when_what_is_written_about_a_document_is_found_first(rule):
+    about_it = passage("messages.html is one of my documents: a conversation.", file="messages.html", score=0.8,
+                       heading="About this document")
+    for asked in ("Tell me about my conversation with Tobias.", "What do you know about the conversation I uploaded?"):
+        engine, about = with_a_map(rule, [about_it, *of_the_conversation()])
+        list(engine.reply(asked, []))
+        assert [found.heading for found in engine.gave] == [about.WHOLE_HEADING], asked
+        engine, about = with_a_map(rule, [*of_the_conversation(), about_it])
+        list(engine.reply(asked, []))
+        assert [found.heading for found in engine.gave] == ["March 2026"] * 3 + ["About this document"], asked
+    # and what asks for a number of it is given what is written about it, as it was
+    engine, about = with_a_map(rule, [about_it, *of_the_conversation()])
+    list(engine.reply("How many messages are in my conversation with Tobias?", []))
+    assert engine.gave[0] == about_it and about.WHOLE_HEADING not in [found.heading for found in engine.gave]
+
+
+def test_what_is_asked_of_all_the_documents_is_given_their_list_and_nothing_else(rule, capsys):
+    """The Orin NX, 17 December, "summarize all my documents.": the list, what is written about the
+    conversation, four pieces of it and one of a paper."""
+    the_list = about_the_documents(rule, 0.73)
+    engine, about = with_a_map(rule, [the_list, *of_the_conversation()])
+    list(engine.reply("Summarize all my documents.", []))
+    said = last_of(engine._llm.asked[0][0])
+    assert engine.gave == [the_list] and "Message" not in said and "[Counted for you:" not in said
+    assert rule.START_BROAD not in said
+    assert ("[llm_engine] Passages: my documents 0.73\n"
+            "[llm_engine] That is the list alone, for what asks of all the documents") in capsys.readouterr().out
+    # asked which there are, the same: the list is longer than it was, and scores nearer to the pieces
+    for asked in ("Which documents do I have?", "What files are on this device?", "How many documents have I given you?"):
+        engine, about = with_a_map(rule, [the_list, *of_the_conversation()])
+        list(engine.reply(asked, []))
+        assert engine.gave == [the_list], asked
+    # what asks for one thing of them is given what was found, as it was
+    engine, about = with_a_map(rule, [the_list, *of_the_conversation()])
+    list(engine.reply("Which of my documents mentions the mooring?", []))
+    assert len(engine.gave) == 4
+
+
+def test_what_names_only_the_documents_is_given_their_list_whatever_was_found(rule, capsys):
+    """On a device whose other document is a short workbook, "Summarize all my documents." found the
+    workbook's passages first and the list not among the nearest: she was given the workbook whole,
+    and spoke of it as all there is."""
+    of_a_workbook = [passage(f"Row {number}.", file="bought.xlsx", heading="March", score=0.56 - number / 100) for number in range(3)]
+    for asked in ("Summarize all my documents.", "What are my documents about?", "Can you give me an overview of the files I uploaded?",
+                  "Which documents do I have?", "So, what papers are on this device?"):
+        engine, about = with_a_map(rule, of_a_workbook)
+        engine._search.the_list = about_the_documents(rule, 0.41)
+        engine._search.documents = {"bought.xlsx": of_a_workbook}
+        list(engine.reply(asked, []))
+        assert engine.gave == [engine._search.the_list], asked
+        assert ("[llm_engine] Passages: my documents 0.41\n"
+                "[llm_engine] That is the list alone, for what asks of all the documents") in capsys.readouterr().out
+        assert engine.not_sure == "" and len(engine._llm.asked) == 1, asked
+    # what names something else is given what was found for it, as it was
+    for asked in ("Summarize what my documents say about the roof.", "What do my documents say about March?",
+                  "Which of my documents has the kiln in it?", "Summarize my expenses."):
+        engine, about = with_a_map(rule, of_a_workbook)
+        engine._search.the_list = about_the_documents(rule, 0.41)
+        list(engine.reply(asked, []))
+        assert about.LIST_HEADING not in [found.heading for found in engine.gave], asked
+    # ... and a device with no document has no list
+    engine, about = with_a_map(rule, [])
+    list(engine.reply("Summarize all my documents.", []))
+    assert engine.gave == []
+
+
+@pytest.mark.parametrize("said, only", [
+    ("Summarize all my documents.", True), ("What are my documents about?", True), ("Which files do I have?", True),
+    ("Okay, so give me a quick overview of everything in my papers.", True),
+    ("Summarize what my documents say about the roof.", False), ("Summarize my expenses.", False),
+    ("What does the lease say about pets?", False), ("Summarize all of it.", False), ("Which documents mention Tobias?", False)])
+def test_what_speaks_of_the_documents_and_of_nothing_else_is_told_by_its_words(rule, said, only):
+    assert rule.names_only_the_documents(said) is only
+
+
+def test_the_list_found_first_for_what_asks_about_one_document_is_passed_over(rule):
+    """With one conversation on the device the list says what that conversation is about, and is the
+    nearest thing there is to "Summarize my conversation with Tobias Renner." (0.75)."""
+    the_list = about_the_documents(rule, 0.75)
+    engine, about = with_a_map(rule, [the_list, *of_the_conversation()])
+    list(engine.reply("Summarize my conversation with Tobias Renner.", []))
+    assert [(found.file, found.heading, found.score) for found in engine.gave] == [("messages.html", about.WHOLE_HEADING, 0.7)]
+    # ... and when nothing but the list was found, that is what she is given, as she was
+    engine, about = with_a_map(rule, [the_list])
+    list(engine.reply("Summarize my conversation with Tobias Renner.", []))
+    assert engine.gave == [the_list]
+
+
+def test_a_short_document_is_given_whole_before_any_map_is_asked_for(rule):
+    march, april, may, other = a_workbook()
+    engine, about = with_a_map(rule, [april, other, march])
+    engine._search.documents = {"bought.xlsx": [march, april, may]}
+    engine._search.maps = {"bought.xlsx": IN_SHORT}
+    list(engine.reply("Give me a summary of the workbook.", []))
+    assert engine.gave == [march, april, may] and engine._search.asked_in_short == []
+
+
+def test_the_map_is_read_at_once_and_not_after_she_was_asked_without_it(asks_first):
+    engine, about = with_a_map(asks_first, scored(0.6, 0.59), Models(("They ", "bought ", "a ", "boat.")))
+    engine._search.maps = {"1.txt": IN_SHORT}
+    assert list(engine.reply("Give me an overview of it.", [])) == ["They bought a boat."]
+    assert len(engine._llm.asked) == 1 and engine.not_sure == "" and engine.gave[0].heading == about.WHOLE_HEADING
+
+
+def test_no_map_is_given_when_it_is_switched_off(rule, monkeypatch):
+    monkeypatch.setattr(rule, "MAP_CHARS", 0)
+    engine, about = with_a_map(rule)
+    list(engine.reply("Summarize the conversation with Tobias.", []))
+    assert [found.heading for found in engine.gave] == ["March 2026"] * 3
 
 
 def test_it_comes_with_any_question_that_is_given_a_passage_of_the_conversation(rule):
