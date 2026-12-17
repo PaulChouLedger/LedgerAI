@@ -14,6 +14,7 @@ a test can say exactly which frames were recorded, and a listener that took
 the other channel would record frame 0 over and over.
 """
 
+import contextlib
 import importlib
 import re
 import sys
@@ -2110,3 +2111,162 @@ def test_held_or_not_what_no_wake_phrase_opened_is_not_asked_about_as_a_question
         owner = Owner(says=[], holds=("question",))
         run(listener_module, monkeypatch, frames=250, speech=said, her_owner=owner, **how)
         assert owner.asked == [] and owner.beside == [], how
+
+
+# --- A thing said in another voice, where it is held to his, is said on the bus ------------------
+#
+# She says nothing to whoever it was, and nothing is shown that was not shown before (the room's talk is
+# what the setting is there to end). "listener.not_his" is there for a sign on the face, should one be wanted.
+
+def not_his(module, monkeypatch, **how):
+    said = []
+    module.bus.on("listener.not_his", lambda what=None, **_kw: said.append(what))
+    try:
+        run(module, monkeypatch, **how)
+    finally:
+        module.bus.clear("listener.not_his")
+    return said
+
+
+def test_held_what_is_said_in_another_voice_is_said_on_the_bus_and_what_is_his_or_cannot_be_told_is_not(
+        listener_module, monkeypatch):
+    module = listener_module
+    after_the_phrase = dict(frames=300, wake_at={WAKE}, speech=THE_PHRASE | QUESTION)
+    a_reply = dict(frames=400, speech=the_reply(module), she_says=[ANSWER])
+    for holds, how, says, said in ((("wake",), after_the_phrase, False, ["wake"]),
+                                   (("question",), after_the_phrase, False, ["question"]),
+                                   (("reply",), a_reply, False, ["reply"]),
+                                   (("wake",), after_the_phrase, True, []), (("wake",), after_the_phrase, None, []),
+                                   (("question",), after_the_phrase, True, []), (("question",), after_the_phrase, None, []),
+                                   (("reply",), a_reply, True, []), (("reply",), a_reply, None, []),
+                                   ((), after_the_phrase, False, []), ((), a_reply, False, [])):
+        owner = Owner(says=[says], holds=holds)
+        assert not_his(module, monkeypatch, her_owner=owner, whisper_says=[("Who is the plumber?", -0.2, 0.0)], **how) == said, \
+            (holds, says)
+
+
+# --- A finger on the puck is nobody trying to open her (aura/boot/lock.py) ----------------------
+#
+# The user at the Orin NX, 17 December, 08:07: he tapped the dark screen to unlock her, and the first thing he
+# heard was that it had been too short. The puck is touched where the microphone is: the knock began a
+# recording, a tenth of a second of "voice" in 1.2 s, and the lock was given it.
+
+KNOCK = 8           # frames a finger on the puck is loud for: a recording begins at the third of them
+
+
+def test_the_lock_is_told_for_how_long_a_voice_was_heard_in_what_it_is_given(listener_module, monkeypatch, capsys):
+    module, told = listener_module, []
+    knock, sentence = frames_between(40, 40 + KNOCK - 1), frames_between(200, 260)
+    module.bus.on("lock.heard", lambda voiced_s=None, **_kw: told.append(voiced_s))
+    try:
+        given = for_the_lock(module, monkeypatch, frames=400, speech=knock | sentence,
+                             said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True})])[1]
+    finally:
+        module.bus.clear("lock.heard")
+    assert len(given) == 2 and knock <= set(given[0]) and sentence <= set(given[1])
+    confirmed = module.VAD_CONFIRM_FRAMES           # the frames a recording begins with are not counted, as in the log
+    assert told == pytest.approx([(len(knock) - confirmed) * FRAME / 16000, (len(sentence) - confirmed) * FRAME / 16000])
+    assert told[0] < 0.2 < told[1]
+    log = capsys.readouterr().out
+    assert f"In it the speech detector heard a voice for {told[0]:.1f} s of" in log, "the same figure as the log's own line"
+    assert f"In it the speech detector heard a voice for {told[1]:.1f} s of" in log
+
+
+@contextlib.contextmanager
+def her_lock(module, monkeypatch, tmp_path, his):
+    """The lock (aura/boot/lock.py) on the listener's bus, with a voice learned and a passcode. `his`
+    says whether a recording, as frame numbers, is in her owner's voice. Gives the lock, what she said, and
+    what was compared; what the lock asked of the bus is taken off it again."""
+    for name in ("boot.lock", "boot.passcode", "boot.reset"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    locks = importlib.import_module("boot.lock")
+    assert locks.bus is module.bus
+    with module.bus._lock:
+        asked_before = {event: list(handlers) for event, handlers in module.bus._subs.items()}
+    monkeypatch.setattr(locks, "LOOKS_EVERY_S", 3600.0)
+    monkeypatch.setattr(locks, "state", types.SimpleNamespace(active_user_name=""))
+    compared, said = [], []
+
+    class Voices:
+        is_first_boot = staticmethod(lambda: False)
+        warm_up = staticmethod(lambda: 0.1)
+
+        @staticmethod
+        def compare(audio, rate=16000):
+            compared.append(frame_numbers(audio, module.MIC_GAIN))
+            hers = his(compared[-1])
+            return types.SimpleNamespace(user_id="u1" if hers else None, score=0.91 if hers else 0.2, speech_s=len(audio) / rate)
+
+    class Speaker:
+        """Says on the bus that she speaks as the app's speaker does: before enqueue() returns."""
+
+        @staticmethod
+        def enqueue(text):
+            said.append(text)
+            module.bus.emit("tts.started")
+
+        is_playing = staticmethod(lambda: False)
+        interrupt = staticmethod(lambda: None)
+
+    passcode = sys.modules["boot.passcode"].Passcode(tmp_path / "passcode.json", rounds=1000)
+    passcode.set("271828")
+    kept = locks.Kept(tmp_path / "lock.json")
+    kept.enabled = True
+    reset = sys.modules["boot.reset"].Reset(tmp_path, types.SimpleNamespace(), restart=lambda: None)
+    lock = locks.Lock(Voices(), passcode, kept, reset)
+    module.bus.on("the app has started", lambda **_kw: lock.start(Speaker()))
+    try:
+        yield lock, said, compared
+    finally:
+        lock.stop()
+        with module.bus._lock:
+            module.bus._subs.clear()
+            module.bus._subs.update(asked_before)
+
+
+ASLEEP = [(0, "the app has started", {}),            # locked, and she asks at once (the start's lock)
+          (2, "security.code", {"code": "271828"}),  # opened
+          (3, "tts.finished", {}),
+          (5, "sleep.begin", {})]                    # told to sleep: locked, the page down
+
+
+def test_with_the_lock_a_tap_is_answered_at_once_its_knock_is_not_recorded_and_what_is_said_after_opens_her(
+        listener_module, monkeypatch, tmp_path, capsys):
+    """The listener and the lock on one bus, as on the Orin NX on 17 December at 08:05: asleep and locked,
+    a finger on the dark screen. She says that she is locked and what opens her as the tap is said, the
+    listener is shut from then, and the knock is in no recording."""
+    module, engine = listener_module, None
+    tap = 40
+    knock, sentence = frames_between(tap, tap + KNOCK - 1), frames_between(200, 280)
+    with her_lock(module, monkeypatch, tmp_path, his=lambda frames: True) as (lock, said, compared):
+        engine = sys.modules["boot.conversation_engine"]
+        transcribed, given, events = for_the_lock(
+            module, monkeypatch, frames=400, speech=knock | sentence,
+            said_on_the_bus=ASLEEP + [(tap, "screen.touched", {}), (tap, "sleep.wake", {}),     # as the screen says a tap
+                                      (130, "tts.finished", {})])                               # her line is said
+        out = capsys.readouterr().out
+        assert [text in engine.WOKEN_EITHER for text in said] == [False, True], "she said what opens her at the tap, once"
+        assert len(compared) == 1 and sentence <= set(compared[0]) and min(compared[0]) > 130, \
+            "only what was said after she had asked: nothing of the knock"
+        assert given == compared and transcribed == []
+        assert not lock.locked and "too little to tell" not in out and "(too_short)" not in out
+        assert out.index("[lock] She says (woken_either)") < out.index("[lock] Opened by her voice")
+
+
+def test_with_the_lock_fingers_on_the_keypad_are_no_try_and_the_passcode_opens_her(
+        listener_module, monkeypatch, tmp_path, capsys):
+    """08:07 that morning: twenty-five seconds after she had asked he keyed the passcode, the fingers on the
+    glass were recorded, and she said "I need a little more. Say a sentence or two." The recordings reach
+    the lock as before; the lock takes them for nobody trying."""
+    module = listener_module
+    first, second = frames_between(160, 160 + KNOCK - 1), frames_between(240, 240 + KNOCK - 1)
+    with her_lock(module, monkeypatch, tmp_path, his=lambda frames: False) as (lock, said, compared):
+        transcribed, given, events = for_the_lock(
+            module, monkeypatch, frames=400, speech=first | second,
+            said_on_the_bus=ASLEEP + [(40, "listener.wake", {}), (130, "tts.finished", {}),
+                                      (330, "security.code", {"code": "271828"})])
+        out = capsys.readouterr().out
+        assert len(given) == 2 and compared == [] and transcribed == [], "given to the lock, and not compared"
+        assert out.count("nobody trying, and nothing is said to it") == 2 and len(said) == 2, \
+            "she asked at the start and at the phrase, and said nothing to the fingers"
+        assert not lock.locked and "[lock] Opened by the passcode" in out

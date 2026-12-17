@@ -21,9 +21,13 @@ Bus events:
             "listener.vad"      active       a recording began / ended
             "mic.level"         rms          each frame heard while listening
             "bargein"                        the user spoke over Aura
-            "lock.heard"        audio, sr, text   a recording made while she is locked, or while the lock listens:
-                                             to the lock, as sound, and to nobody else. Not transcribed, but
-                                             where the lock asked for the words of what is short (`text`)
+            "lock.heard"        audio, sr, text, voiced_s   a recording made while she is locked, or while the
+                                             lock listens: to the lock, as sound, and to nobody else. Not
+                                             transcribed, but where the lock asked for the words of what is short
+                                             (`text`). `voiced_s`: for how long the speech detector heard a voice
+                                             in it, as the log says it: a knock on the puck is a tenth of a second
+            "listener.not_his"  what         held to her owner's voice (boot/lock.py), a thing said was in
+                                             another's and came to nothing: "wake", "question" or "reply"
     hears:  "tts.started", "tts.finished"    Aura is speaking
             "follow_up.open"    since        what she has just said may be replied to (an answer, her
                                              greeting): listen without the wake phrase. `since` is when
@@ -446,6 +450,13 @@ def _rms(samples: np.ndarray) -> float:
     return float(np.sqrt(np.mean(samples ** 2)))
 
 
+def _voiced_s(heard: list) -> float:
+    """For how long the speech detector heard a voice in a recording (at
+    VAD_START_THRESH, where a recording begins): `heard` is what it said of
+    each frame since the recording began, and the frame's level."""
+    return sum(1 for speech, _level in heard if speech >= VAD_START_THRESH) * FRAME_SIZE / SAMPLE_RATE
+
+
 def _what_it_held(heard: list) -> str:
     """What a recording held, for the log: for how long the speech detector
     heard a voice in it (at VAD_START_THRESH, where a recording begins), how
@@ -578,6 +589,7 @@ class Listener:
         self._locked = False
         self._wake_word = None             # the wake word's model, while the microphone is read
         self._for_the_lock = False
+        self._voiced_s = 0.0                # for how long a voice was heard in the last recording
         self._lock_wants_words = False
         bus.on("lock.state", self._on_lock)
         bus.on("lock.listen", self._on_lock_listens)
@@ -1016,6 +1028,7 @@ class Listener:
                 text, whose = self._if_his(held, frames, spoke_s, begun, lead)
                 if whose == ANOTHERS:
                     window_ends = 0.0
+                    bus.emit("listener.not_his", what=held)
             else:
                 if what:
                     self._noted(what, frames, spoke_s, lead)
@@ -1105,6 +1118,7 @@ class Listener:
         if self._is_his("wake", voice) is False:
             print("[listener] The wake phrase was not said in her owner's voice: nothing comes of it")
             self._phrase = []
+            bus.emit("listener.not_his", what="wake")
             return False
         return True
 
@@ -1283,6 +1297,7 @@ class Listener:
 
         ended = time.monotonic()
         spoke_s = (silent_since or ended) - started
+        self._voiced_s = _voiced_s(heard)
         print(f"[listener] Recording ended: {ended - started:.1f}s, {len(frames)} frames")
         if heard and frames:
             print(f"[listener] {_what_it_held(heard)}")
@@ -1321,7 +1336,7 @@ class Listener:
             print(f"[listener] The recording goes to the lock, with its words ({spoke_s:.1f} s of sound)")
         else:
             print("[listener] The recording goes to the lock, and is not transcribed")
-        bus.emit("lock.heard", audio=_voice(recording), sr=SAMPLE_RATE, text=text)
+        bus.emit("lock.heard", audio=_voice(recording), sr=SAMPLE_RATE, text=text, voiced_s=self._voiced_s)
 
     def _begin_whisper(self, frames: list, spoke_s: float, held: Optional[str] = None, lead: list = ()):
         """Have Whisper begin on the frames recorded so far, on its own

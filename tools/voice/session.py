@@ -91,7 +91,7 @@ SCORED_FROM_S = 0.2                 # of speech: less has no score here
 # What is in force, in the app (tests/aura/test_voice_session.py holds these to it).
 WAKE_NEEDS = 0.54                                   # speech/wake_word.py, THRESHOLD
 TELLS_FROM_S = 0.4                                  # boot/lock.py: with less speech nothing is told
-NEEDS = ((2.0, 0.45), (1.0, 0.40), (TELLS_FROM_S, 0.30))    # boot/lock.py: by how much speech
+NEEDS = ((1.0, 0.40), (TELLS_FROM_S, 0.15))         # boot/lock.py: by how much speech
 PAGE_FROM_S, PAGE_NEEDS = 1.0, 0.50                 # the lock's page: boot/enrollment.py, core/config.py
 
 WHO = {"h": "HER OWNER", "o": "THE OTHER PERSON"}

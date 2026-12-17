@@ -48,7 +48,8 @@ def lock(monkeypatch, tmp_path):
     passcode.set("271828")
     reset = sys.modules["boot.reset"].Reset(tmp_path, types.SimpleNamespace(), restart=lambda: None)
     lock = module.Lock(Voices(), passcode, module.Kept(tmp_path / "lock.json"), reset)
-    yield types.SimpleNamespace(module=module, is_hers=lock.is_hers)
+    yield types.SimpleNamespace(module=module, is_hers=lock.is_hers,
+                                says=lambda event, **said: module.bus.emit(event, **said))
     lock.stop()
 
 
@@ -65,20 +66,20 @@ def test_it_counts_the_locks_own_lines_by_what_was_said_and_how_much_speech_ther
     lock.is_hers("wake", said(-1, 0.7))                     # could not be compared
     for score, seconds in ((0.33, 1.5), (0.62, 1.5), (0.21, 3.0), (0.71, 3.0), (0.74, 4.2)):
         lock.is_hers("question", said(score, seconds))
-    monkeypatch.setattr(lock.module, "REPLIES_HELD_TO_HER_OWNER", True)
+    lock.says("security.owner_only", on=True)               # General's row: held to his voice from here
     lock.is_hers("reply", said(0.66, 2.5))
     log = capsys.readouterr().out + "[mic] \"The wake phrase: the voice she learned (score 0.99\" (conf=-0.20)\n"
     found = tool.read(log.splitlines())
     assert [len(found[thing]["told"]) for thing in tool.THINGS] == [6, 5, 1]
     assert found["The wake phrase"]["too little"] == 1 and found["The wake phrase"]["not told"] == 1
-    assert found["A reply with no wake phrase"]["told"] == [(0.66, 0.45, 2.5, 0.0, True)], "held, as its line says"
+    assert found["A reply with no wake phrase"]["told"] == [(0.66, 0.40, 2.5, 0.0, True)], "held, as its line says"
     report = tool.report(found, needs=0.35)
     assert "The wake phrase: 6 told of, 1 with too little speech to tell by, 1 that could not be told" in report
     assert "  held to his voice when it was said: 0 of 6;" in report
-    assert ("  under 1 s of speech: 6, scores 0.12 to 0.55; taken for his voice with 0.30 needed: 3; with 0.35: 3\n"
+    assert ("  under 1 s of speech: 6, scores 0.12 to 0.55; taken for his voice with 0.15 needed: 5; with 0.35: 3\n"
             "    at each tenth  0.1: 2  0.2: 1  0.4: 2  0.5: 1") in report
     assert "  1 to 2 s: 2, scores 0.33 to 0.62; taken for his voice with 0.40 needed: 1; with 0.35: 1" in report
-    assert "  2 s and more: 3, scores 0.21 to 0.74; taken for his voice with 0.45 needed: 2; with 0.35: 2" in report
+    assert "  2 s and more: 3, scores 0.21 to 0.74; taken for his voice with 0.40 needed: 2; with 0.35: 2" in report
     assert "A reply with no wake phrase: 1 told of, 0 with too little speech to tell by, 0 that could not be told" in report
     assert "  held to his voice when it was said: 1 of 1;" in report
 

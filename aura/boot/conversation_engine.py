@@ -282,6 +282,19 @@ WOKEN_ASKS: list[str] = [
     "Say something, so I can hear that it's you.",
 ]
 
+# Locked, and a finger on the screen brought the page up, on a device that
+# her owner's voice and the passcode both open: she says that she is locked,
+# and both. It is the first thing somebody who touched her hears (the user at
+# the Orin NX, 17 December: "a greeting or something to indicate decice is
+# locked waiting for voice or passcode"). The keypad is under the finger, so
+# the line does not say where the passcode is typed.
+WOKEN_EITHER: list[str] = [
+    "I'm locked. Say a sentence so I hear it's you, or enter your passcode.",
+    "I'm locked. Speak so I know it's you, or type your passcode.",
+    "I'm locked. Say something in your voice, or enter your passcode.",
+    "I'm locked. Tell me something so I hear it's you, or use your passcode.",
+]
+
 WOKEN_CODE: list[str] = [
     "I'm locked. Your passcode opens me, on the screen.",
     "Type your passcode on the screen.",
@@ -351,6 +364,12 @@ def asks_for_the_passcode(text: str) -> bool:
     return plain(text) and _has(text, "passcode") and _has(text, "screen")
 
 
+def says_she_is_locked_and_asks_for_either(text: str) -> bool:
+    """That she is locked, and both things that open her: a sentence in her
+    owner's voice, or the passcode."""
+    return asks_to_unlock(text) and _has(text, "locked") and _has(text, "or") and _has(text, "passcode")
+
+
 def asks_for_the_passcode_before_a_voice(text: str) -> bool:
     """The passcode, typed, and that it comes before the voice she is to
     learn. Nothing in it says that she is locked, which she is not, or asks
@@ -394,6 +413,8 @@ LINES: dict[str, tuple[list[str], Callable[[str], bool], str]] = {
     "unlock_ask":   (UNLOCK_ASKS, asks_to_unlock, "Say a sentence so I know it's you."),
     "unlock_code":  (UNLOCK_CODE, asks_for_the_passcode, "Enter your passcode on the screen."),
     "woken_ask":    (WOKEN_ASKS, asks_to_unlock, "Say a sentence so I know it's you."),
+    "woken_either": (WOKEN_EITHER, says_she_is_locked_and_asks_for_either,
+                     "I'm locked. Say a sentence so I know it's you, or enter your passcode."),
     "woken_code":   (WOKEN_CODE, asks_for_the_passcode, "Enter your passcode on the screen."),
     "not_known":    (NOT_KNOWN, says_it_is_not_her, "I don't know that voice."),
     "passcode_only": (PASSCODE_ONLY, says_only_the_passcode, "I don't know that voice. Enter your passcode on the screen."),
