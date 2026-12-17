@@ -1825,12 +1825,15 @@ def in_order(networks) -> list:
 def as_the_page_says(document: dict) -> dict:
     """A document as the app lists it (rag/index.py: with its "passages" when
     it has been read, with an "error" when nothing could be made of it, with
-    neither while it waits to be read), as a row of the files page."""
+    its "progress" while the ingest reads it, and with none of them while it
+    waits for its turn: the ingest reads one at a time), as a row of the
+    files page. Until 16 December a file that waited said "Being read" too,
+    here and on the upload page; the user, asked, had it say that it waits."""
     if "error" in document:
         return {"name": document["name"], "state": "refused", "says": "Cannot be used: " + document["error"]}
     if "passages" in document:
         return {"name": document["name"], "state": "ready", "says": "Ready to be asked about"}
-    return {"name": document["name"], "state": "reading", "says": "Being read"}
+    return {"name": document["name"], "state": "reading", "says": "Being read" if "progress" in document else "Waiting to be read"}
 
 
 def letters(text: str) -> str:

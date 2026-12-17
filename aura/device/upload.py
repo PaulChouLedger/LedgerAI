@@ -683,10 +683,17 @@ sendAgain.addEventListener('click', () => {
   pump();
 });
 
+// What a file's row says. The figure is the bar's own, how far the file is on its whole way, so that the
+// words and the bar say one thing: "Sending, 12%", then "Being read, 65%" (until 16 December the words
+// counted the sending and the reading each from nought, and a row said "Being read, 50%" over a bar at 65;
+// the user, asked, had it be the bar's). A file the puck has, and has not begun to read, is waiting for
+// its turn and says so: the puck reads one at a time, and until then every file of a lot that had been
+// sent said "Being read".
 function wordsOf(d) {
+  const figure = ', ' + Math.round(100 * far(d)) + '%';
   return d.state === 'waiting' ? 'Waiting'
-       : d.state === 'sending' ? 'Sending, ' + Math.round(100 * d.part) + '%'
-       : d.state === 'reading' ? 'Being read' + (d.told ? ', ' + Math.round(100 * d.read) + '%' : '')
+       : d.state === 'sending' ? 'Sending' + figure
+       : d.state === 'reading' ? (d.told ? 'Being read' + figure : 'Waiting to be read')
        : d.state === 'ready' ? 'Ready to be asked about'
        : d.state === 'unusable' ? 'Cannot be used: ' + d.why
        : 'Not sent: ' + d.why;
@@ -769,9 +776,9 @@ try {
 let asked = 0, again = null;
 let listed = [];        // the documents as the puck last gave them,
 let drawn = null;       // and as the rows were last made from them
-// What the rows are made from: how far one has been read is not in a row, and is left out, so that the
-// rows are not made anew under a finger each time the puck has read a little more.
-const rowsOf = documents => JSON.stringify(documents.map(d => { const { progress, ...rest } = d; return rest; }));
+// What the rows are made from: how far one has been read is not in a row, only that the puck has begun
+// it, so that the rows are not made anew under a finger each time the puck has read a little more.
+const rowsOf = documents => JSON.stringify(documents.map(d => { const { progress, ...rest } = d; return 'progress' in d ? { ...rest, begun: true } : rest; }));
 let asking = null;      // the name of the one whose row asks "Remove?",
 let going = null;       // and of the one the puck is being asked to remove
 let failed = {};        // name -> why it could not be removed, until the puck is asked again
@@ -855,7 +862,7 @@ function draw() {
     name.textContent = d.name;
     if ('error' in d) { says.textContent = 'Cannot be used: ' + d.error; line.className = 'refused'; }
     else if ('passages' in d) { says.textContent = 'Ready to be asked about'; line.className = 'ready'; }
-    else { says.textContent = 'Being read'; line.className = 'reading'; }
+    else { says.textContent = 'progress' in d ? 'Being read' : 'Waiting to be read'; line.className = 'reading'; }
     line.append(name, says);
     if (picking) {
       const on = picked.has(d.name), tick = document.createElement('i');

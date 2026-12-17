@@ -1260,7 +1260,7 @@ def wifi(tmp_path_factory):
         ["tap", "back"], ["tap", "back"],
         ["the files are", "192.168.1.20", [{"name": "car_insurance.pdf", "passages": 7},
                                            {"name": "holiday_photos.pdf", "error": "there is no text in it"},
-                                           {"name": "jury_summons.pdf"}]],
+                                           {"name": "jury_summons.pdf", "progress": 0.4}]],
         ["tap", "files"], ["the files"],
         ["tap", "phone"], ["by phone"],
         ["slide the room"], ["the code, by phone"],
@@ -1549,7 +1549,8 @@ def test_when_a_phone_is_let_in_the_page_says_so_and_lists_the_documents(wifi):
 
 def test_while_the_files_page_is_shown_a_document_that_arrives_is_seen_and_then_read(wifi):
     later = wifi["the files, later"]
-    assert later["documents"][-2:] == [["jury_summons.pdf", "Ready to be asked about", "file-text"], ["notes.txt", "Being read", "file-text"]]
+    assert later["documents"][-2:] == [["jury_summons.pdf", "Ready to be asked about", "file-text"], ["notes.txt", "Waiting to be read", "file-text"]], \
+        "one the ingest has not begun waits for its turn"
     assert 1 <= len(later["heard"]) <= 2 and {tuple(said) for said in later["heard"]} == {("files.look",)}, "every two seconds, for 2.5"
 
 

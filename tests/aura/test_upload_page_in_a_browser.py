@@ -164,7 +164,7 @@ CHOOSE = """((files) => {
 # Everything the lot's line said; whether each file's own bar was seen part of the way while it was sent; and the
 # furthest any bar, a file's or the lot's, was seen before its file, or the lot, was ready.
 WATCH = """(() => {
-  window.seen = { lot: [], part: {}, before: {}, lotBefore: 0 };
+  window.seen = { lot: [], part: {}, before: {}, lotBefore: 0, words: {}, apart: [] };
   const look = () => {
     const lot = document.getElementById('all').textContent;
     if (lot && seen.lot[seen.lot.length - 1] !== lot) seen.lot.push(lot);
@@ -173,6 +173,11 @@ WATCH = """(() => {
       const width = parseFloat(row.children[2].firstChild.style.width || '0'), name = row.children[0].textContent;
       if (row.className === 'sending' && width > 0 && width < 30) seen.part[name] = true;
       if (row.className === 'sending' || row.className === 'reading') seen.before[name] = Math.max(seen.before[name] || 0, width);
+      // What the row said, one after another, and each time it gave a figure, whether that was the bar's.
+      const said = row.children[1].textContent, figure = /, (\\d+)%$/.exec(said), words = said.replace(/, \\d+%$/, '');
+      const so_far = seen.words[name] = seen.words[name] || [];
+      if (so_far[so_far.length - 1] !== words) so_far.push(words);
+      if (figure && Math.abs(Number(figure[1]) - width) > 0.5) seen.apart.push([name, said, width]);
     }
   };
   new MutationObserver(look).observe(document.getElementById('batch'), { subtree: true, childList: true, attributes: true, characterData: true });
@@ -291,8 +296,12 @@ def test_a_lot_has_a_bar_for_all_of_it_and_one_for_each_and_says_when_all_are_re
     said = page.says()
     assert received and (said["far"], said["bars"]) == (30, [30, 30, 30]), \
         "all of it has been sent, which is three tenths of the way: none of it is done, and no bar says so"
-    assert said["each"] == [[name, "reading", "Being read"] for name in ("insurance.txt", "boiler.md", "notes.txt")]
+    assert said["each"] == [[name, "reading", "Waiting to be read"] for name in ("insurance.txt", "boiler.md", "notes.txt")], \
+        "the puck has them and has begun none: until 16 December each said \"Being read\""
     seen = page.run("seen")
+    # The user, 16 December, of a row that said "Being read, 50%" over a bar at 65: the same figure as the bar.
+    assert seen["words"]["boiler.md"] == ["Waiting", "Sending", "Waiting to be read"] and seen["apart"] == [], \
+        "a row that gives a figure gives the bar's"
     assert seen["lot"][:4] == ["Sending 1 of 3", "Sending 2 of 3", "Sending 3 of 3", "Aura is reading them: 0 of 3 done"]
     assert seen["part"].get("insurance.txt") and seen["part"].get("boiler.md"), "a file's own bar was part of the way"
     assert sorted(path.name for path in device.input.iterdir()) == ["boiler.md", "insurance.txt", "notes.txt"]
@@ -365,21 +374,26 @@ def test_while_aura_reads_a_file_its_bar_goes_as_far_as_the_puck_says_and_is_ful
     page.until_says("Aura is reading them: 0 of 2 done")
     said = page.says()
     assert (said["far"], said["bars"]) == (30, [30, 30]), "where the sending left them, while the puck says nothing"
-    assert [line[2] for line in said["each"]] == ["Being read", "Being read"]
-    page.run("document.getElementById('documents').children[0].dataset.made = 'before'")
-    # Half of it read: half of the rest of the way.
+    assert [line[2] for line in said["each"]] == ["Waiting to be read", "Waiting to be read"]
+    assert [line[1] for line in said["files"]] == ["Waiting to be read", "Waiting to be read"], "and so under Files"
+    # Half of it read: half of the rest of the way, and the words have the bar's figure, not the reading's own.
     how_far["long.txt"] = 0.5
-    page.until(row(0) + " === 'Being read, 50%'", "the row says how far")
+    page.until(row(0) + " === 'Being read, 65%'", "the row says how far, as its bar does")
     said = page.says()
     assert (said["bars"], said["far"]) == ([65, 30], 48) and said["lot"] == "Aura is reading them: 0 of 2 done"
+    assert said["each"][1][2] == "Waiting to be read", "the puck reads one at a time: the other waits for its turn"
+    page.until("document.getElementById('documents').children[1].children[1].textContent === 'Waiting to be read'"
+               " && document.getElementById('documents').children[0].children[1].textContent === 'Being read'", "so under Files")
     # An answer that says less than the one before takes nothing back.
     how_far.update({"long.txt": 0.2, "short.txt": 0.1})
-    page.until(row(1) + " === 'Being read, 10%'", "the other row says how far")
+    page.until(row(1) + " === 'Being read, 37%'", "the other row says how far")
     said = page.says()
-    assert said["bars"] == [65, 37] and said["each"][0][2] == "Being read, 50%"
+    assert said["bars"] == [65, 37] and said["each"][0][2] == "Being read, 65%"
+    page.until("document.getElementById('documents').children[1].children[1].textContent === 'Being read'", "both begun, under Files")
+    page.run("document.getElementById('documents').children[0].dataset.made = 'before'")
     # Read to its end by what the puck says, and not yet listed as ready: short of full.
     how_far["long.txt"] = 1.0
-    page.until(row(0) + " === 'Being read, 100%'", "read to its end, and not ready")
+    page.until(row(0) + " === 'Being read, 97%'", "read to its end, and not ready")
     assert page.says()["bars"] == [97, 37]
     assert page.run("document.getElementById('documents').children[0].dataset.made") == "before", \
         "the rows under Files are not made anew for it: one made anew under a finger loses the tap"
@@ -389,6 +403,7 @@ def test_while_aura_reads_a_file_its_bar_goes_as_far_as_the_puck_says_and_is_ful
     said, seen = page.says(), page.run("seen")
     assert (said["far"], said["bars"]) == (100, [100, 100])
     assert seen["before"] == {"long.txt": 97, "short.txt": 37} and seen["lotBefore"] < 100
+    assert seen["apart"] == [], "whenever a row gave a figure, it was its bar's"
 
 
 def test_files_chosen_while_a_lot_is_going_join_it(page, device):

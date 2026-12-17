@@ -1286,8 +1286,20 @@ def test_the_documents_are_listed_as_the_app_has_them(told):
     assert shown["documents"] == [
         {"name": "car_insurance.pdf", "state": "ready", "says": "Ready to be asked about"},
         {"name": "holiday_photos.pdf", "state": "refused", "says": "Cannot be used: there is no text in it"},
-        {"name": "jury_summons.pdf", "state": "reading", "says": "Being read"},
+        {"name": "jury_summons.pdf", "state": "reading", "says": "Waiting to be read"},
         {"name": "empty.txt", "state": "ready", "says": "Ready to be asked about"}], "in the app's order: by name"
+
+
+def test_a_document_is_being_read_when_the_app_says_how_far_and_waits_to_be_read_until_then(told):
+    """The ingest reads one file at a time and says how far it is with that one ("progress"). Until 16 December
+    every file that was not read said "Being read"; the user, asked, had one whose turn has not come say so."""
+    waits, begun = {"name": "jury_summons.pdf"}, {"name": "jury_summons.pdf", "progress": 0.0}
+    told.opens("files").on("files.listed", **{**LETS_IN, "documents": [waits, {"name": "notes.txt"}]})
+    assert rows(told) == [("jury_summons.pdf", "reading", "Waiting to be read"), ("notes.txt", "reading", "Waiting to be read")]
+    told.on("files.listed", **{**LETS_IN, "documents": [begun, {"name": "notes.txt"}]})
+    assert rows(told) == [("jury_summons.pdf", "reading", "Being read"), ("notes.txt", "reading", "Waiting to be read")]
+    told.on("files.listed", **{**LETS_IN, "documents": [{"name": "jury_summons.pdf", "progress": 0.99}, {"name": "notes.txt"}]})
+    assert rows(told)[0] == ("jury_summons.pdf", "reading", "Being read"), "how far is not said on the panel"
 
 
 def test_while_the_files_page_is_shown_the_documents_are_asked_for_again_every_two_seconds(told):
@@ -1705,7 +1717,7 @@ def test_a_document_that_could_not_be_removed_can_be_tapped_and_chosen_again(tol
     told.on("files.listed", **{**LISTED, "documents": DOCUMENTS[1:3]}).wait(FILES_GO_WITHIN_S).face.asks()
     told.face.pick_document("jury_summons.pdf")
     assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "picked": ["jury_summons.pdf"], "filesSay": "1 of 2 selected"}
-    assert rows(told)[1] == ("jury_summons.pdf", "reading", "Being read"), "what was said of the last time has been read"
+    assert rows(told)[1] == ("jury_summons.pdf", "reading", "Waiting to be read"), "what was said of the last time has been read"
 
 
 def test_a_document_that_is_going_is_neither_shown_alone_nor_chosen(told):

@@ -753,7 +753,7 @@ def test_the_page_asks_what_became_of_the_documents_and_says_it(upload):
     page = upload.page_html()
     assert '<div class="documents" id="documents"></div>' in page
     assert "fetch(location.origin + '/documents')" in page
-    for said in ("'Being read'", "'Ready to be asked about'", "'Cannot be used: ' + d.error"):
+    for said in ("'progress' in d ? 'Being read' : 'Waiting to be read'", "'Ready to be asked about'", "'Cannot be used: ' + d.error"):
         assert said in page, said
     # asked when the page opens, after each upload, after one was removed and after several were, and again
     # while a document is being read
@@ -979,6 +979,11 @@ def test_each_file_is_sent_with_a_request_that_tells_how_much_of_it_has_gone(upl
     assert "all-sent" not in page and ".reading .bar" not in page, "nothing is full, or dimmed, for having arrived"
     assert script.count("JSON.stringify(listed)") == 0 and script.count("rowsOf(listed)") == 2, \
         "the rows are not made anew for how far one has been read"
+    # A row's words have the bar's own figure, and a file the puck has not begun says that it waits (the
+    # user, 16 December). tests/aura/test_upload_page_in_a_browser.py runs both.
+    assert "const figure = ', ' + Math.round(100 * far(d)) + '%';" in script
+    assert "d.state === 'reading' ? (d.told ? 'Being read' + figure : 'Waiting to be read')" in script
+    assert "100 * d.part" not in script and "100 * d.read" not in script, "no figure but the bar's"
     # What is kept in the browser of a lot is the names of what has not gone, and it is taken away again.
     assert script.count("localStorage.setItem(") == 1 and "localStorage.setItem(UNSENT, JSON.stringify(unsent));" in script
     assert script.count("localStorage.removeItem(UNSENT);") == 3
