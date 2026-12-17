@@ -46,6 +46,51 @@ VOICE_PROGRAM_BYTES = b"#!/bin/sh\necho stand-in for the voice's program\n"
 VOICE_MODEL_BYTES = b"stand-in for the voice's model\n"
 VOICE_TOKENIZER_BYTES = b"stand-in for the voice model's tokenizer\n"
 MIC_TOOL_FILES = ["xvf_host", "libcommand_map.so", "libdevice_usb.so"]
+# NVIDIA's file for the fan of an Orin NX (nvfancontrol_p3767_0000.conf of nvidia-l4t-nvfancontrol 36.5.2), as the
+# Orin NX has it, blank for blank, but for the notice at its top, which is NVIDIA's and stands here in other words.
+NVIDIAS_FAN_FILE = (
+    "#\n# (NVIDIA's notice: nine lines, each a comment)\n#\n"
+    "\n"
+    "POLLING_INTERVAL 2\n"
+    "\n"
+    "<FAN 1>\n"
+    "\tTMARGIN ENABLED\n"
+    "\tFAN_GOVERNOR cont {\n"
+    "\t\tSTEP_SIZE 10\n"
+    "\t}\n"
+    "\tFAN_CONTROL close_loop {\n"
+    "\t\tRPM_TOLERANCE 100\n"
+    "\t}\n"
+    "\tFAN_PROFILE quiet {\n"
+    "\t\t#TEMP \tHYST\tPWM\tRPM\n"
+    "\t\t0\t0\t255\t6000\n"
+    "\t\t10\t0\t255\t6000\n"
+    "\t\t11\t0\t187\t4000\n"
+    "\t\t31\t0\t187\t4000\n"
+    "\t\t70\t0 \t0\t0\n"
+    "\t\t105\t0 \t0 \t0\n"
+    "\t}\n"
+    "\tFAN_PROFILE cool {\n"
+    "\t\t#TEMP \tHYST\tPWM\tRPM\n"
+    "\t\t0\t0\t255\t6000\n"
+    "\t\t35\t0\t255\t6000\n"
+    "\t\t70\t0 \t0\t0\n"
+    "\t\t105\t0 \t0 \t0\n"
+    "\t}\n"
+    "\tTHERMAL_GROUP 0 {\n"
+    "\t\tGROUP_MAX_TEMP 105\n"
+    "\t\t#Thermal-Zone Coeffs Max-Temp\n"
+    "\t\tCPU-therm 20,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 0\n"
+    "\t\tGPU-therm 20,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 0\n"
+    "\t\tSOC0-therm 20,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 0\n"
+    "\t\tSOC1-therm 20,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 0\n"
+    "\t\tSOC2-therm 20,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 0\n"
+    "\t}\n"
+    "\tFAN_DEFAULT_CONTROL close_loop\n"
+    "\tFAN_DEFAULT_PROFILE quiet\n"
+    "\tFAN_DEFAULT_GOVERNOR cont\n"
+    "\tKICKSTART_PWM 64\n"
+)
 
 
 def mic_tool_bytes(name: str) -> bytes:
@@ -225,7 +270,31 @@ echo "systemctl $*" >> "$FAKE_STATE/calls.log"
 case "$1" in
   enable) shift; for unit in "$@"; do touch "$FAKE_STATE/enabled_$unit"; done ;;
   is-enabled) if [ -e "$FAKE_STATE/enabled_$2" ]; then echo enabled; else echo disabled; exit 1; fi ;;
-  is-active) echo inactive; exit 3 ;;
+  is-active)
+    if [[ "$*" == *nvfancontrol.service* ]]; then [ -s "$FAKE_STATE/fan_daemon" ]; exit $?; fi
+    echo inactive; exit 3 ;;
+  # The fan's daemon, as NVIDIA's is: it follows the profile its status file names, and the one its
+  # file names only when there is no status. A test may say which profile it ends at once with, or
+  # that it ends again and again (systemd starts it anew each time, as another process).
+  show)
+    if [[ "$*" == *nvfancontrol.service*MainPID* ]]; then
+      if [ -e "$FAKE_STATE/fan_daemon_keeps_ending" ] && [ -s "$FAKE_STATE/fan_daemon" ]; then
+        echo $(( $(cat "$FAKE_STATE/fan_daemon") + 1 )) > "$FAKE_STATE/fan_daemon"
+      fi
+      cat "$FAKE_STATE/fan_daemon" 2>/dev/null || echo 0
+    fi ;;
+  stop) if [ "$2" = nvfancontrol.service ]; then rm -f "$FAKE_STATE/fan_daemon"; fi ;;
+  start)
+    if [ "$2" = nvfancontrol.service ]; then
+      follows="$(sed -n 's/^FAN1:FAN_PROFILE://p' "$FAKE_FAN_STATUS" 2>/dev/null)"
+      if [ -z "$follows" ]; then
+        follows="$(sed -n 's/^[[:space:]]*FAN_DEFAULT_PROFILE[[:space:]]*//p' "$FAKE_FAN_CONFIG")"
+      fi
+      if [ "$follows" = "$(cat "$FAKE_STATE/fan_daemon_ends_with" 2>/dev/null)" ]; then exit 0; fi
+      mkdir -p "$(dirname "$FAKE_FAN_STATUS")"
+      printf 'FAN1:FAN_PROFILE:%s\nFAN1:FAN_GOVERNOR:cont\nFAN1:FAN_CONTROL:close_loop\n' "$follows" > "$FAKE_FAN_STATUS"
+      echo 4711 > "$FAKE_STATE/fan_daemon"
+    fi ;;
   restart)
     # The unit that makes header pin 7 an output leaves a note of what it found, for --check.
     if [ "$2" = aura-panel-light.service ]; then
@@ -239,6 +308,11 @@ case "$1" in
         "kernel=enable-input=0 pull=2 tristate=0" "lit=$(cat "$FAKE_STATE/panel_line" 2>/dev/null || echo yes)" "uptime=9.02" > "$FAKE_PANEL_NOTE"
     fi ;;
 esac
+""",
+    # Asked which profile it follows, NVIDIA's daemon says what its status file has. It reads and changes nothing.
+    "nvfancontrol": """
+if [ "$1" = "-q" ]; then cat "$FAKE_STATE/fan_says" 2>/dev/null || cat "$FAKE_FAN_STATUS" 2>/dev/null; fi
+exit 0
 """,
     "curl": """
 echo "curl $*" >> "$FAKE_STATE/calls.log"
@@ -358,6 +432,18 @@ class Board:
         self.disk_wait.write_text("30000\n")
         (self.block / "zram0" / "queue").mkdir(parents=True)       # no disk of that kind, and it has no wait
         self.disk_wait_read = self.etc / "nvme_core_io_timeout"     # what the disk's driver says it was given: not there until a test writes it
+        # The fan, as a board has it when it is flashed: a link to NVIDIA's own file for the module, and
+        # NVIDIA's daemon running, which follows the profile "quiet" and has noted so.
+        self.nvidias_fan_file = self.etc / "nvpower" / "nvfancontrol" / "nvfancontrol_p3767_0000.conf"
+        self.nvidias_fan_file.parent.mkdir(parents=True)
+        self.nvidias_fan_file.write_text(NVIDIAS_FAN_FILE)
+        self.fan_config = self.etc / "nvfancontrol.conf"
+        self.fan_config.symlink_to(self.nvidias_fan_file)
+        self.fan_kept = self.etc / "nvfancontrol.conf.before-aura"
+        self.fan_status = self.etc / "var-lib-nvfancontrol" / "status"
+        self.fan_status.parent.mkdir()
+        self.fan_status.write_text("FAN1:FAN_PROFILE:quiet\nFAN1:FAN_GOVERNOR:cont\nFAN1:FAN_CONTROL:close_loop\n")
+        (self.state / "fan_daemon").write_text("760\n")
         # The kernel's list of sound cards: none until a test plugs them in.
         self.asound = self.etc / "asound"
         self.asound.mkdir()
@@ -412,6 +498,9 @@ class Board:
             DISK_WAIT_UDEV_FILE="{self.disk_wait_udev}"
             DISK_WAIT_READ="{self.disk_wait_read}"
             BLOCK_DIR="{self.block}"
+            FAN_CONFIG="{self.fan_config}"
+            FAN_STATUS="{self.fan_status}"
+            FAN_SETTLES_S=0
             ASOUND_DIR="{self.asound}"
             NATIVE_LIB_DIR="{self.lib_dir}"
             CTRANSLATE2_LIB_SHA256="{hashlib.sha256(self.tarball).hexdigest()}"
@@ -436,6 +525,8 @@ class Board:
             "FAKE_USB_SOUND_RULE": str(self.usb_sound_udev),
             "FAKE_DISK_WAIT_RULE": str(self.disk_wait_udev),
             "FAKE_BLOCK_DIR": str(self.block),
+            "FAKE_FAN_CONFIG": str(self.fan_config),
+            "FAKE_FAN_STATUS": str(self.fan_status),
             "FAKE_PANEL_NOTE": str(self.panel_note),
         }
         return subprocess.run(["bash", "-c", program, "install_board.sh", *args],
@@ -453,6 +544,12 @@ class Board:
             " 3 [APE            ]: tegra-ape - NVIDIA Jetson Orin NX APE\n"
             "                      NVIDIA-NVIDIAJetsonOrinNXEngineeringReferenceDeveloperKit-NotSpecified-Jetson\n")
 
+    def fan_follows(self) -> str:
+        """The profile NVIDIA's daemon follows, as it says when root asks it; "" when it does not run."""
+        if not (self.state / "fan_daemon").exists():
+            return ""
+        return re.search(r"^FAN1:FAN_PROFILE:(.*)$", self.fan_status.read_text(), re.M).group(1)
+
     def account_session(self) -> str:
         """The session the display manager starts for the account; "" is the Ubuntu desktop."""
         kept = self.state / "account_session"
@@ -466,7 +563,8 @@ class Board:
         """Calls that change the machine (reading its state does not count)."""
         changing = ("sudo ", "apt-get ", "usermod ", "install ", "curl ", "ldconfig", "udevadm ", "python3 -m venv",
                     "venv-python -m pip install", "venv-python -m pip uninstall", "venv-python -c",
-                    "systemctl enable", "systemctl daemon-reload", "systemctl start", "systemctl restart")
+                    "systemctl enable", "systemctl daemon-reload", "systemctl start", "systemctl restart",
+                    "systemctl stop")
         return [call for call in self.calls() if call.startswith(changing)]
 
     def pip_installs(self) -> list[str]:
@@ -557,10 +655,13 @@ def test_full_install_on_a_new_board(board):
         assert (str(board.venv) in installed) == (unit != "xvf3800-tuning.service")
     assert f"ExecStart={board.repo}/boot/start_aura.sh" in (board.units_dir / "aura4.service").read_text()
 
-    # The script never starts the app; that is ops/deploy.sh --restart. What it starts is the timer,
-    # and the unit that makes the panel's pin an output, which changes nothing that is seen.
-    assert [call for call in calls if re.match(r"systemctl (start|restart)", call)] == \
-        ["systemctl start aura-update-guard.timer", "systemctl restart aura-panel-light.service"]
+    # The script never starts the app; that is ops/deploy.sh --restart. What it starts is NVIDIA's daemon
+    # for the fan, anew with the install's profile; the timer; and the unit that makes the panel's pin an
+    # output, which changes nothing that is seen.
+    assert [call for call in calls if re.match(r"systemctl (start|restart|stop)", call)] == \
+        ["systemctl stop nvfancontrol.service", "systemctl start nvfancontrol.service",
+         "systemctl start aura-update-guard.timer", "systemctl restart aura-panel-light.service"]
+    assert board.fan_follows() == "aura"
 
 
 def test_each_model_the_app_loads_by_name_is_downloaded_under_that_name(board):
@@ -1245,10 +1346,13 @@ def test_check_on_a_new_board_lists_what_is_missing_and_changes_nothing(board):
                  "run --stage system",
                  "MISSING  the disk nvme0n1 waits 30000 ms for a read it is not answered, and the app stands still that long; "
                  "run --stage system",
+                 f"MISSING  {board.fan_config}: the fan's profile is 'quiet', not the install's ('aura': full speed from 80 C). "
+                 "NVIDIA's holds the fan at 4000 rpm of its 6000 until the board is at 94 C; run --stage system",
                  "MISSING  systemctl poweroff without a password",
                  "MISSING  systemctl reboot without a password",
                  "MISSING  changing network settings (the Wi-Fi page)"):
         assert line in result.stdout
+    assert "ok       nvfancontrol.service runs" in result.stdout
     assert "Something is missing" in result.stdout
     assert board.changes() == []
     assert not board.log.exists()
@@ -1802,6 +1906,279 @@ def test_a_board_without_that_boot_configuration_is_installed_all_the_same(board
     result = board.run()
     assert result.returncode == 0
     assert f"warn     no {board.boot_config}" in board.run("--check").stdout
+
+
+# --- The fan ---------------------------------------------------------------------
+
+def fan_rows(text: str, profile: str) -> list[tuple[int, int, int, int]]:
+    """The rows of one profile of a fan file: the margin under 105 C, the hysteresis, the PWM, the rpm."""
+    block = re.search(rf"^\s*FAN_PROFILE {profile} \{{\n(.*?)^\s*\}}", text, re.M | re.S).group(1)
+    return [tuple(int(number) for number in line.split()) for line in block.splitlines() if not line.strip().startswith("#")]
+
+
+def fan_rpm(rows: list, mean_c: float) -> float:
+    """What the daemon has the fan turn at, at that temperature: between two rows, in proportion."""
+    margin = 105 - mean_c
+    for (low, _, _, fast), (high, _, _, slow) in zip(rows, rows[1:]):
+        if low <= margin <= high:
+            return fast + (slow - fast) * (margin - low) / (high - low)
+    raise AssertionError(f"no row for a margin of {margin}")
+
+
+def test_system_stage_gives_the_fan_the_installs_profile_and_starts_its_daemon_anew(board):
+    """17 December: with NVIDIA's profile a reading took the junction to 93 C, the fan at 4050 rpm of 6000."""
+    assert board.fan_follows() == "quiet"
+    result = board.run("--stage", "system")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    # NVIDIA's own file belongs to NVIDIA's package, and is as it was. The link to it is kept beside, as a link,
+    # and what the daemon reads is a file of its own.
+    assert board.nvidias_fan_file.read_text() == NVIDIAS_FAN_FILE
+    assert board.fan_kept.is_symlink() and os.readlink(board.fan_kept) == str(board.nvidias_fan_file)
+    assert board.fan_config.is_file() and not board.fan_config.is_symlink()
+    assert sorted(path.name for path in board.fan_config.parent.glob("nvfancontrol.conf*")) == \
+        ["nvfancontrol.conf", "nvfancontrol.conf.before-aura"], "nothing of the change is left lying"
+
+    # The profile is added before the places the temperature is taken at, written as NVIDIA writes its own, and
+    # named as the one to follow. Every other line is NVIDIA's, in its order.
+    text = board.fan_config.read_text()
+    assert ("\tFAN_PROFILE aura {\n"
+            "\t\t#TEMP \tHYST\tPWM\tRPM\n"
+            "\t\t0\t0\t255\t6000\n"
+            "\t\t25\t0\t255\t6000\n"
+            "\t\t31\t0\t187\t4000\n"
+            "\t\t70\t0\t0\t0\n"
+            "\t\t105\t0\t0\t0\n"
+            "\t}\n"
+            "\tTHERMAL_GROUP 0 {\n") in text
+    assert text.count("FAN_PROFILE aura {") == 1
+    assert re.findall(r"^\s*FAN_DEFAULT_PROFILE.*$", text, re.M) == ["\tFAN_DEFAULT_PROFILE aura"]
+    ours = fan_rows(text, "aura")
+    block = text[text.index("\tFAN_PROFILE aura {"):text.index("\tTHERMAL_GROUP")]
+    rest = [line for line in text.replace(block, "").splitlines() if not line.startswith("# LedgerAI: ")]
+    assert rest == NVIDIAS_FAN_FILE.replace("FAN_DEFAULT_PROFILE quiet", "FAN_DEFAULT_PROFILE aura").splitlines()
+    assert [line for line in text.splitlines() if line.startswith("# LedgerAI: ")] == text.splitlines()[:3]
+    assert fan_rows(text, "quiet") == fan_rows(NVIDIAS_FAN_FILE, "quiet") and ours == fan_rows(text, "aura")
+
+    # The daemon goes by what it noted before, not by the file, until the note is removed: stopped, the
+    # note removed, started, in that order, and after the file is in place.
+    calls = board.calls()
+    in_place = index_of(calls, f"sudo mv {board.fan_config}.new {board.fan_config}")
+    stopped = index_of(calls, "sudo systemctl stop nvfancontrol.service")
+    assert "sudo systemctl reset-failed nvfancontrol.service" in calls
+    forgotten = index_of(calls, f"sudo rm -f {board.fan_status}")
+    started = index_of(calls, "sudo systemctl start nvfancontrol.service")
+    assert in_place < stopped < forgotten < started
+    assert board.fan_follows() == "aura"
+    assert "It says it follows it: FAN1:FAN_PROFILE:aura" in result.stdout
+    assert "NOT CONFIRMED" not in result.stdout
+
+
+def test_the_fans_profile_is_nvidias_at_rest_and_at_full_speed_well_under_the_users_92(board):
+    """What the numbers are for. The daemon goes by the mean of five places, and the junction is the hottest of
+    them: 3.5 C above the mean under the load of 17 December, 4.3 at the most (the lead's log of that reading)."""
+    assert board.run("--stage", "system").returncode == 0
+    ours = fan_rows(board.fan_config.read_text(), "aura")
+    quiet = fan_rows(NVIDIAS_FAN_FILE, "quiet")
+    assert [row[0] for row in ours] == sorted(row[0] for row in ours) and ours[0][0] == 0 and ours[-1][0] == 105
+
+    # At 74 C and under, where the board is at rest and in a conversation, the fan turns as it did.
+    for mean in (40, 55, 62.4, 66, 72.6, 74):
+        assert fan_rpm(ours, mean) == fan_rpm(quiet, mean), mean
+    assert round(fan_rpm(ours, 72.6)) == 3856, "what the Orin NX's fan was read at with that mean: 3914 rpm"
+
+    # Over it NVIDIA's holds 4000 rpm until 94 C; the install's goes to all the fan has by 80 C.
+    assert [fan_rpm(quiet, mean) for mean in (75, 80, 87.4, 94)] == [4000] * 4 and fan_rpm(quiet, 95) == 6000
+    assert [round(fan_rpm(ours, mean)) for mean in (75, 77, 79, 80, 87.4, 100)] == [4333, 5000, 5667, 6000, 6000, 6000]
+    for cooler, hotter in zip(range(35, 105), range(36, 106)):
+        assert fan_rpm(ours, cooler) <= fan_rpm(ours, hotter), "never slower as it gets hotter"
+        assert fan_rpm(ours, cooler) >= fan_rpm(quiet, cooler), "and never slower than NVIDIA's"
+
+    # Full speed is reached with the junction eight under what the user named, counted with the most it was above the mean.
+    full_from = next(mean for mean in range(60, 106) if fan_rpm(ours, mean) == 6000)
+    assert full_from == 80 and full_from + 4.3 <= 92 - 7
+    # What the script says of it, to the user and in the file, is what the rows are.
+    assert setting("FAN_FULL_FROM_C") == str(full_from) and setting("FAN_AS_NVIDIAS_TO_C") == "74"
+    assert setting("FAN_MARGIN_UNDER_C") == "105" and setting("FAN_FULL_RPM") == "6000"
+    assert setting("FAN_PROFILE_ROWS").split() == [f"{margin}:{pwm}:{rpm}" for margin, _, pwm, rpm in ours]
+    assert all(hysteresis == 0 for _, hysteresis, _, _ in ours + quiet)
+
+
+def test_check_says_which_profile_the_fan_has_and_changes_nothing(board):
+    before = board.fan_config.read_text()
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert f"MISSING  {board.fan_config}: the fan's profile is 'quiet', not the install's" in result.stdout
+    assert board.fan_config.is_symlink() and board.fan_config.read_text() == before and not board.fan_kept.exists()
+    assert board.fan_follows() == "quiet" and board.changes() == []
+
+    assert board.run().returncode == 0
+    result = board.run("--check")
+    assert result.returncode == 0, result.stdout
+    assert (f"ok       {board.fan_config}: the fan is at full speed from 80 C "
+            "(the profile 'aura'; up to 74 C it turns as NVIDIA has it)") in result.stdout
+    assert "ok       nvfancontrol.service runs (which profile it follows is root's to ask: sudo nvfancontrol -q)" in result.stdout
+
+    # NVIDIA's link is put back (its package set up anew, or somebody's hand), or a row is another.
+    ours = board.fan_config.read_text()
+    board.fan_config.unlink()
+    board.fan_config.symlink_to(board.nvidias_fan_file)
+    result = board.run("--check")
+    assert result.returncode == 1 and "the fan's profile is 'quiet', not the install's" in result.stdout
+    board.fan_config.unlink()
+    board.fan_config.write_text(ours.replace("\t\t25\t0\t255\t6000\n", "\t\t20\t0\t255\t6000\n"))
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert (f"MISSING  {board.fan_config}: its profile 'aura' is not the install's, row for row "
+            "(full speed from 80 C); run --stage system") in result.stdout
+    # The profile is there and the file does not name it; or it is there twice.
+    board.fan_config.write_text(ours.replace("FAN_DEFAULT_PROFILE aura", "FAN_DEFAULT_PROFILE cool"))
+    result = board.run("--check")
+    assert result.returncode == 1 and "the fan's profile is 'cool', not the install's" in result.stdout
+    block = ours[ours.index("\tFAN_PROFILE aura {"):ours.index("\tTHERMAL_GROUP")]
+    board.fan_config.write_text(ours.replace(block, block + block))
+    assert board.run("--check").returncode == 1
+    # A row that is a comment is no row.
+    board.fan_config.write_text(ours.replace("\t\t25\t0\t255\t6000\n", "\t\t#25\t0\t255\t6000\n"))
+    assert board.run("--check").returncode == 1
+
+    assert board.run("--stage", "system").returncode == 0 and board.run("--check").returncode == 0
+    assert board.fan_config.read_text() == ours
+
+
+def test_check_says_when_the_fans_daemon_does_not_run(board):
+    assert board.run().returncode == 0
+    (board.state / "fan_daemon").unlink()
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert "MISSING  nvfancontrol.service does not run, so nothing sets the fan by the temperature" in result.stdout
+    assert f"ok       {board.fan_config}: the fan is at full speed from 80 C" in result.stdout
+
+
+def test_a_daemon_that_does_not_say_it_follows_the_profile_is_named_in_the_stage(board):
+    """It is up, so the stage has done what it can; which profile it goes by is its own word, and the user reads it."""
+    board.flag("fan_says", "FAN1:FAN_PROFILE:quiet\nFAN1:FAN_GOVERNOR:cont\n")
+    result = board.run("--stage", "system")
+    assert result.returncode == 0
+    assert ("NOT CONFIRMED: asked which profile it follows (sudo nvfancontrol -q), it said: "
+            "FAN1:FAN_PROFILE:quiet") in result.stdout
+    assert "It says it follows it" not in result.stdout
+    board.flag("fan_says", "")
+    result = board.run("--stage", "system")
+    assert "The fan's profile is 'aura' already" in result.stdout, "the file is right, and is not made again"
+
+
+def test_a_stage_run_again_leaves_the_fan_and_its_daemon_alone(board):
+    assert board.run("--stage", "system").returncode == 0
+    text, calls = board.fan_config.read_text(), len(board.calls())
+    result = board.run("--stage", "system")
+    assert result.returncode == 0 and "The fan's profile is 'aura' already (full speed from 80 C)" in result.stdout
+    again = board.calls()[calls:]
+    assert not [call for call in again if "nvfancontrol" in call], "the fan is not left to itself for a moment for nothing"
+    assert board.fan_config.read_text() == text and board.fan_kept.is_symlink()
+
+
+def test_a_board_given_a_profile_by_hand_gets_the_installs(board):
+    """The lead's script of 17 December, for the Orin NX before the install had this: a file in the link's place, a
+    profile of the same name with full speed from 85 C, and NVIDIA's content kept beside, as a file."""
+    by_hand = NVIDIAS_FAN_FILE.replace("\tTHERMAL_GROUP 0 {\n", (
+        "\tFAN_PROFILE aura {\n"
+        "\t\t#TEMP \tHYST\tPWM\tRPM\n"
+        "\t\t0\t0\t255\t6000\n"
+        "\t\t20\t0\t255\t6000\n"
+        "\t\t31\t0\t187\t4000\n"
+        "\t\t70\t0 \t0\t0\n"
+        "\t\t105\t0 \t0 \t0\n"
+        "\t}\n"
+        "\tTHERMAL_GROUP 0 {\n")).replace("FAN_DEFAULT_PROFILE quiet", "FAN_DEFAULT_PROFILE aura")
+    board.fan_config.unlink()
+    board.fan_config.write_text(by_hand)
+    board.fan_kept.write_text(NVIDIAS_FAN_FILE)
+    board.fan_status.write_text(board.fan_status.read_text().replace("quiet", "aura"))
+    result = board.run("--check")
+    assert result.returncode == 1 and "its profile 'aura' is not the install's, row for row" in result.stdout
+
+    result = board.run("--stage", "system")
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = board.fan_config.read_text()
+    assert text.count("FAN_PROFILE aura {") == 1 and fan_rows(text, "aura")[1] == (25, 0, 255, 6000)
+    assert text.count("\t}\n") == NVIDIAS_FAN_FILE.count("\t}\n") + 1, "the profile of before is gone whole"
+    assert board.fan_kept.read_text() == NVIDIAS_FAN_FILE and not board.fan_kept.is_symlink(), "what was kept first stays"
+    assert "sudo systemctl start nvfancontrol.service" in board.calls(), "the daemon reads its file when it starts"
+    assert f"ok       {board.fan_config}: the fan is at full speed from 80 C" in board.run("--check").stdout
+
+
+@pytest.mark.parametrize("ends", ["at once", "again and again"])
+def test_a_daemon_that_does_not_stay_up_with_the_profile_gets_its_file_back(board, ends):
+    """A fan nothing sets is worse than NVIDIA's profile."""
+    if ends == "at once":
+        board.flag("fan_daemon_ends_with", "aura")
+    else:
+        board.flag("fan_daemon_keeps_ending")
+    result = board.run("--stage", "system")
+    assert result.returncode == 1
+    assert "nvfancontrol.service did not stay up with the profile 'aura'" in result.stderr + result.stdout
+    assert "the file is as it was again" in result.stderr + result.stdout
+    assert board.fan_config.is_symlink() and os.readlink(board.fan_config) == str(board.nvidias_fan_file)
+    assert board.fan_config.read_text() == NVIDIAS_FAN_FILE
+    assert not list(board.fan_config.parent.glob("nvfancontrol.conf.was")) and not list(board.fan_config.parent.glob("*.new"))
+    # It was started once more, with what was there, and its note of the profile was removed for that too.
+    calls = board.calls()
+    # systemd gives up a unit that ended too often, and is told to forget that before each start.
+    assert [call for call in calls if call.startswith("sudo systemctl") and "nvfancontrol" in call] == \
+        ["sudo systemctl stop nvfancontrol.service", "sudo systemctl reset-failed nvfancontrol.service",
+         "sudo systemctl start nvfancontrol.service"] * 2
+    assert calls.count(f"sudo rm -f {board.fan_status}") == 2
+    assert index_of(calls, f"sudo mv {board.fan_config}.was {board.fan_config}") < \
+        [number for number, call in enumerate(calls) if call == "sudo systemctl start nvfancontrol.service"][-1]
+    assert board.fan_follows() == "quiet"
+    result = board.run("--check")
+    assert "the fan's profile is 'quiet', not the install's" in result.stdout
+
+
+@pytest.mark.parametrize("change, said", [
+    (("\tTMARGIN ENABLED\n", ""), "its temperatures are not margins (it has no TMARGIN ENABLED)"),
+    (("\tTMARGIN ENABLED\n", "\t#TMARGIN ENABLED\n"), "its temperatures are not margins"),
+    (("GROUP_MAX_TEMP 105", "GROUP_MAX_TEMP 95"), "its margins are not counted from 105 C"),
+    (("<FAN 1>\n", "<FAN 1>\n\tTMARGIN ENABLED\n<FAN 2>\n"), "it is for 2 fans, not for one"),
+    (("\tFAN_DEFAULT_PROFILE quiet\n", ""), "it does not name one profile to follow"),
+    (("6000", "2900"), "no row of it has the fan at 6000 rpm, so it is for another fan"),
+])
+def test_a_fan_file_that_counts_otherwise_is_left_as_it_is(board, change, said):
+    """NVIDIA has a file for each of its modules. In one that counts otherwise the rows would mean something else."""
+    other = NVIDIAS_FAN_FILE.replace(*change)
+    assert other != NVIDIAS_FAN_FILE
+    board.nvidias_fan_file.write_text(other)
+    result = board.run("--stage", "system")
+    assert result.returncode == 1
+    assert f"{board.fan_config} is not a file the fan's profile can be added to: {said}" in result.stderr + result.stdout
+    assert "nothing was changed" in result.stderr + result.stdout
+    assert board.fan_config.is_symlink() and board.fan_config.read_text() == other and not board.fan_kept.exists()
+    assert not [call for call in board.calls() if "nvfancontrol" in call]
+    assert board.fan_follows() == "quiet"
+    assert "MISSING" in next(line for line in board.run("--check").stdout.splitlines() if str(board.fan_config) in line)
+
+
+def test_a_board_without_the_fans_file_is_installed_and_the_check_says_it_is_missing(board):
+    board.fan_config.unlink()
+    result = board.run()
+    assert f"There is no {board.fan_config}, so the fan is NOT given the profile 'aura'" in result.stdout
+    assert result.returncode == 1 and "Stage units" in result.stdout, "the other stages ran, and the check at the end says it"
+    assert f"MISSING  no {board.fan_config}, which NVIDIA's fan control goes by" in result.stdout
+    assert not [call for call in board.calls() if "nvfancontrol" in call and call.startswith("sudo")]
+
+
+def test_the_fans_profile_is_made_the_same_by_the_boards_awk():
+    """The board's awk is mawk; a Mac's is another. What either makes of NVIDIA's file is held to above; this
+    holds the script to what both take: no interval in a pattern, and no line break in a value given to awk."""
+    script = SCRIPT.read_text()
+    functions = script[script.index("fan_rows() {"):script.index("# The USB sound cards that are plugged in")]
+    assert "fan_file_with_our_profile() {" in functions and "fan_file_is_not_known() {" in functions
+    for line in functions.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        assert not re.search(r"/[^/]*\{\d+(,\d*)?\}[^/]*/", line), line
+    assert """-v rows="$(fan_rows | tr '\\n' ';')\"""" in functions
 
 
 # --- Unit files --------------------------------------------------------------------

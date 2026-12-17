@@ -350,6 +350,42 @@ DISK_WAIT_UDEV_FILE="/etc/udev/rules.d/72-ledgerai-nvme-wait.rules"
 # Where the kernel lists the disks; each has its wait in queue/io_timeout, in milliseconds.
 BLOCK_DIR="/sys/block"
 
+# The fan. NVIDIA's daemon (nvfancontrol) sets it by a table in
+# FAN_CONFIG, and the profile an Orin NX comes with ("quiet") holds the fan at
+# 4000 rpm of its 6000 until the board is at 94 C. On 17 December a long
+# document was read on the Orin NX for a quarter of an hour (the GPU at 99 %,
+# 20 to 25 W): the junction went to 93.1 C and was at 92 C or more for 110 s,
+# with the fan at 4050 rpm throughout. The user, at the puck: "fan only at
+# 55%, we can go higher or tune it so that it revs up to prevent temps higher
+# tham 92 for exmaple?"
+#
+# So the install adds a profile of its own to that file and makes it the one
+# the daemon follows. Each row is MARGIN:PWM:RPM, and the margin is how far
+# the board is under FAN_MARGIN_UNDER_C (NVIDIA's "TMARGIN"):
+#   - from a margin of 31 up (74 C and cooler) the rows are NVIDIA's own, so
+#     at rest and in a conversation the fan turns, and sounds, as it did;
+#   - from 74 C to FAN_FULL_FROM_C it goes from 4000 rpm to all it has, where
+#     NVIDIA's holds 4000.
+# The temperature the daemon goes by is not the junction's: it is the mean of
+# five places (the processor, the GPU and three of the chip), and under that
+# load the junction, the hottest of them, was 3.5 C above the mean (4.3 at the
+# most). Full speed from a mean of 80 C is full speed with the junction at 84:
+# eight under the 92 he named, for what the fan can then no longer do.
+# Not known: what the board settles at with the fan at 6000 rpm.
+FAN_CONFIG="/etc/nvfancontrol.conf"
+FAN_UNIT="nvfancontrol.service"
+# The daemon keeps the profile it follows here, across starts of the board,
+# and goes by it and not by the file until it is removed; root's to read.
+FAN_STATUS="/var/lib/nvfancontrol/status"
+FAN_PROFILE_NAME="aura"
+FAN_MARGIN_UNDER_C=105
+FAN_FULL_RPM=6000
+FAN_PROFILE_ROWS="0:255:$FAN_FULL_RPM 25:255:$FAN_FULL_RPM 31:187:4000 70:0:0 105:0:0"
+FAN_FULL_FROM_C=80
+FAN_AS_NVIDIAS_TO_C=74
+# How long the daemon is given to be up, or gone, after it is started with the new file.
+FAN_SETTLES_S=3
+
 # Free space needed in the home folder before installing (packages plus models).
 MIN_FREE_GB=20
 
@@ -555,6 +591,104 @@ nvme_disks() {
 # How long that disk waits for a read now, in milliseconds.
 disk_waits_ms() {
     cat "$BLOCK_DIR/$1/queue/io_timeout" 2>/dev/null || true
+}
+
+# The rows of the install's fan profile as the daemon's file has them, one a
+# line: the margin, the hysteresis (none, as in NVIDIA's own), the PWM, the rpm.
+fan_rows() {
+    local row
+    for row in $FAN_PROFILE_ROWS; do
+        echo "$row" | awk -F: '{ print $1, 0, $2, $3 }'
+    done
+}
+
+# What the fan's file $1 says. `fan_file_says FILE default` prints the profile
+# the daemon is told to follow; `rows NAME` that profile's rows, as fan_rows
+# writes them; `profiles NAME` how many profiles of that name it has.
+fan_file_says() {
+    awk -v what="$2" -v name="${3:-}" '
+        {
+            line = $0
+            gsub(/[[:space:]]+/, " ", line); sub(/^ /, "", line); sub(/ $/, "", line)
+            count = split(line, word, " ")
+        }
+        line == "" || line ~ /^#/ { next }
+        word[1] == "FAN_PROFILE" && count == 3 && word[3] == "{" { inside = word[2]; if (inside == name) found++; next }
+        inside != "" && line == "}" { inside = ""; next }
+        inside != "" { if (what == "rows" && inside == name) print line; next }
+        word[1] == "FAN_DEFAULT_PROFILE" && what == "default" { print word[2] }
+        END { if (what == "profiles") print found + 0 }
+    ' "$1"
+}
+
+# True if the fan's file ($1, or the board's) has the install's profile, row
+# for row, once, and names it as the one to follow.
+fan_profile_is_ours() {
+    local file="${1:-$FAN_CONFIG}"
+    [ -r "$file" ] && [ "$(fan_file_says "$file" default)" = "$FAN_PROFILE_NAME" ] \
+        && [ "$(fan_file_says "$file" profiles "$FAN_PROFILE_NAME")" = 1 ] \
+        && [ "$(fan_file_says "$file" rows "$FAN_PROFILE_NAME")" = "$(fan_rows)" ]
+}
+
+# Why the fan's file $1 is not one the install's profile can be added to;
+# nothing if it is. The rows are margins under FAN_MARGIN_UNDER_C for a fan of
+# FAN_FULL_RPM, and in a file that counts otherwise they would mean something
+# else: NVIDIA has a file for each of its modules.
+fan_file_is_not_known() {
+    awk -v under="$FAN_MARGIN_UNDER_C" -v full="$FAN_FULL_RPM" '
+        {
+            line = $0
+            gsub(/[[:space:]]+/, " ", line); sub(/^ /, "", line); sub(/ $/, "", line)
+            count = split(line, word, " ")
+        }
+        line == "" || line ~ /^#/ { next }
+        word[1] == "<FAN" { fans++ }
+        line == "TMARGIN ENABLED" { margins = 1 }
+        word[1] == "GROUP_MAX_TEMP" { groups++; if (word[2] == under) counted++ }
+        word[1] == "THERMAL_GROUP" { places++ }
+        word[1] == "FAN_DEFAULT_PROFILE" { defaults++ }
+        count == 4 && word[4] == full { reaches = 1 }
+        END {
+            if (fans != 1) print "it is for " fans + 0 " fans, not for one"
+            else if (!margins) print "its temperatures are not margins (it has no TMARGIN ENABLED)"
+            else if (places != 1 || groups != 1 || counted != 1) print "its margins are not counted from " under " C (GROUP_MAX_TEMP, in one THERMAL_GROUP)"
+            else if (defaults != 1) print "it does not name one profile to follow (FAN_DEFAULT_PROFILE)"
+            else if (!reaches) print "no row of it has the fan at " full " rpm, so it is for another fan"
+        }
+    ' "$1"
+}
+
+# The fan's file $1 with the install's profile in it, and named as the one to
+# follow: the profile stands before the list of places the temperature is
+# taken at, as NVIDIA's own do, and nothing else of the file is changed. A
+# profile of that name that is there already, and the lines an earlier run put
+# at the top, are left out, so a second run makes the same file.
+fan_file_with_our_profile() {
+    echo "# LedgerAI: setup/install_board.sh added the profile \"$FAN_PROFILE_NAME\" and made it the one to follow"
+    echo "# LedgerAI: (FAN_DEFAULT_PROFILE): the fan is at full speed from $FAN_FULL_FROM_C C, where NVIDIA's \"quiet\""
+    echo "# LedgerAI: holds it at 4000 rpm until 94 C. The rest is NVIDIA's file; $FAN_CONFIG.before-aura is what was here."
+    awk -v name="$FAN_PROFILE_NAME" -v rows="$(fan_rows | tr '\n' ';')" '
+        /^# LedgerAI: / { next }
+        {
+            line = $0
+            gsub(/[[:space:]]+/, " ", line); sub(/^ /, "", line); sub(/ $/, "", line)
+            count = split(line, word, " ")
+            match($0, /^[[:space:]]*/)
+            indent = substr($0, 1, RLENGTH)
+        }
+        skipping { if (line == "}") skipping = 0; next }
+        word[1] == "FAN_PROFILE" && count == 3 && word[2] == name && word[3] == "{" { skipping = 1; next }
+        word[1] == "THERMAL_GROUP" && !added {
+            print indent "FAN_PROFILE " name " {"
+            print indent "\t#TEMP \tHYST\tPWM\tRPM"
+            total = split(rows, row, ";")
+            for (i = 1; i <= total; i++) if (row[i] != "") { gsub(/ /, "\t", row[i]); print indent "\t" row[i] }
+            print indent "}"
+            added = 1
+        }
+        word[1] == "FAN_DEFAULT_PROFILE" { print indent "FAN_DEFAULT_PROFILE " name; next }
+        { print }
+    ' "$1"
 }
 
 # The USB sound cards that are plugged in, one "NUMBER NAME" a line.
@@ -971,6 +1105,72 @@ install_disk_wait_rule() {
     done
 }
 
+# The fan's daemon, started anew with the file that is there. It keeps the
+# profile it follows in FAN_STATUS, across starts of the board, and goes by
+# that and not by the file until it is removed (which is NVIDIA's own way of
+# changing the profile). True if the daemon is then up and stays up: one that
+# ends is started again by systemd, so it is looked at twice; and one that
+# ended too often for systemd to start again is started all the same.
+start_the_fans_daemon_anew() {
+    local first
+    sudo systemctl stop "$FAN_UNIT" || true
+    sudo systemctl reset-failed "$FAN_UNIT" 2>/dev/null || true
+    sudo rm -f "$FAN_STATUS"
+    sudo systemctl start "$FAN_UNIT" || return 1
+    sleep "$FAN_SETTLES_S"
+    first="$(systemctl show "$FAN_UNIT" -p MainPID --value 2>/dev/null || true)"
+    sleep "$FAN_SETTLES_S"
+    systemctl is-active --quiet "$FAN_UNIT" && [ -n "$first" ] && [ "$first" != 0 ] \
+        && [ "$(systemctl show "$FAN_UNIT" -p MainPID --value 2>/dev/null || true)" = "$first" ]
+}
+
+# The fan follows the install's profile (FAN_PROFILE_ROWS, above): it is put
+# into the file NVIDIA's daemon goes by, and the daemon is started anew with
+# it, at once and for every start of the board after. On a board as it is
+# flashed that file is a link to NVIDIA's own for the module, which belongs to
+# NVIDIA's package and is not touched: the link is kept beside (.before-aura),
+# and a file of the same content with the profile in it takes its place. If
+# the daemon does not stay up with it, what was there is put back.
+set_the_fans_profile() {
+    local why new follows
+    if [ ! -r "$FAN_CONFIG" ]; then
+        note "There is no $FAN_CONFIG, so the fan is NOT given the profile '$FAN_PROFILE_NAME': it does what it did"
+        return 0
+    fi
+    if fan_profile_is_ours; then
+        note "The fan's profile is '$FAN_PROFILE_NAME' already (full speed from $FAN_FULL_FROM_C C)"
+        return 0
+    fi
+    why="$(fan_file_is_not_known "$FAN_CONFIG")"
+    [ -z "$why" ] || die "$FAN_CONFIG is not a file the fan's profile can be added to: $why; nothing was changed"
+    new="$(mktemp)"
+    fan_file_with_our_profile "$FAN_CONFIG" > "$new"
+    if ! fan_profile_is_ours "$new"; then
+        rm -f "$new"
+        die "the profile '$FAN_PROFILE_NAME' could not be put into a copy of $FAN_CONFIG; nothing was changed"
+    fi
+    if [ ! -e "$FAN_CONFIG.before-aura" ] && [ ! -L "$FAN_CONFIG.before-aura" ]; then
+        sudo cp -pP "$FAN_CONFIG" "$FAN_CONFIG.before-aura"
+    fi
+    sudo cp -pP "$FAN_CONFIG" "$FAN_CONFIG.was"
+    sudo install -m 644 -o root -g root "$new" "$FAN_CONFIG.new"
+    sudo mv "$FAN_CONFIG.new" "$FAN_CONFIG"
+    rm -f "$new"
+    if ! start_the_fans_daemon_anew; then
+        sudo mv "$FAN_CONFIG.was" "$FAN_CONFIG"
+        start_the_fans_daemon_anew || true
+        die "$FAN_UNIT did not stay up with the profile '$FAN_PROFILE_NAME' in $FAN_CONFIG, so the file is as it was again and the fan does what it did; journalctl -u $FAN_UNIT says why"
+    fi
+    sudo rm -f "$FAN_CONFIG.was"
+    note "$FAN_CONFIG has the profile '$FAN_PROFILE_NAME', and $FAN_UNIT was started anew with it: the fan is at full speed from $FAN_FULL_FROM_C C (what was there: $FAN_CONFIG.before-aura)"
+    follows="$(sudo nvfancontrol -q 2>&1 || true)"
+    if grep -q "FAN_PROFILE:$FAN_PROFILE_NAME\$" <<< "$follows"; then
+        note "It says it follows it: $(grep 'FAN_PROFILE:' <<< "$follows" | tr '\n' ' ')"
+    else
+        note "NOT CONFIRMED: asked which profile it follows (sudo nvfancontrol -q), it said: ${follows:-nothing}"
+    fi
+}
+
 # Install the udev rule that keeps PulseAudio off the USB sound cards, and
 # apply it to the cards that are plugged in. PulseAudio keeps a card it has
 # already taken until it is next started, and takes none it finds marked. It
@@ -1018,7 +1218,7 @@ install_voice() {
 }
 
 stage_system() {
-    say "Stage system: packages, Whisper's GPU library, the microphone's tuning tool, groups, the sudo, polkit and udev rules, automatic login to Aura's session, and a boot without text (asks for the sudo password)"
+    say "Stage system: packages, Whisper's GPU library, the microphone's tuning tool, groups, the sudo, polkit and udev rules, automatic login to Aura's session, a boot without text, and the fan's profile (asks for the sudo password)"
     sudo apt-get update
     # shellcheck disable=SC2086
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_PACKAGES
@@ -1060,6 +1260,7 @@ stage_system() {
     keep_the_disk_awake
     shorten_the_disks_wait_from_the_start
     install_disk_wait_rule
+    set_the_fans_profile
 }
 
 # ----------------------------------------------------------------------------
@@ -1561,6 +1762,26 @@ run_check() {
         echo "ok       in this start the disk left no read unanswered"
     fi
     echo "         not changed by this script: the NVIDIA logo the board's firmware shows first"
+
+    say "Check: the fan"
+    if [ ! -r "$FAN_CONFIG" ]; then
+        echo "MISSING  no $FAN_CONFIG, which NVIDIA's fan control goes by, so what the fan does as the board gets hot is not known"
+        missing=1
+    elif fan_profile_is_ours; then
+        echo "ok       $FAN_CONFIG: the fan is at full speed from $FAN_FULL_FROM_C C (the profile '$FAN_PROFILE_NAME'; up to $FAN_AS_NVIDIAS_TO_C C it turns as NVIDIA has it)"
+    elif [ "$(fan_file_says "$FAN_CONFIG" default)" = "$FAN_PROFILE_NAME" ]; then
+        echo "MISSING  $FAN_CONFIG: its profile '$FAN_PROFILE_NAME' is not the install's, row for row (full speed from $FAN_FULL_FROM_C C); run --stage system"
+        missing=1
+    else
+        echo "MISSING  $FAN_CONFIG: the fan's profile is '$(fan_file_says "$FAN_CONFIG" default | tr '\n' ' ' | sed 's/ $//')', not the install's ('$FAN_PROFILE_NAME': full speed from $FAN_FULL_FROM_C C). NVIDIA's holds the fan at 4000 rpm of its $FAN_FULL_RPM until the board is at 94 C; run --stage system"
+        missing=1
+    fi
+    if systemctl is-active --quiet "$FAN_UNIT" 2>/dev/null; then
+        echo "ok       $FAN_UNIT runs (which profile it follows is root's to ask: sudo nvfancontrol -q)"
+    else
+        echo "MISSING  $FAN_UNIT does not run, so nothing sets the fan by the temperature; journalctl -u $FAN_UNIT says why, and sudo systemctl start $FAN_UNIT starts it"
+        missing=1
+    fi
 
     echo
     if [ "$missing" = 0 ]; then
