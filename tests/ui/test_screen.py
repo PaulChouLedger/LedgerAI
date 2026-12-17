@@ -2173,6 +2173,17 @@ def test_the_keypad_comes_in_the_locks_place_and_its_digits_go_to_the_lock(secur
     assert typed["mode"] == "locked", "it is the lock that opens her"
 
 
+def test_a_finger_on_the_locks_page_and_on_its_keys_is_said_as_a_touch(security):
+    """The lock relies on it since 17 December (aura/boot/lock.py, Aura sound's 5794b882): a recording made
+    while the passcode is keyed, or of the tap itself, is no try at her voice when the screen has said
+    "screen.touched" (any finger, once a second at the most) or "security.code" about then. Were the screen
+    to stop saying the touch while the lock's page is up, fingers on the keypad would be tries again."""
+    asked, keypad, typed = security["not recognized"], security["the keypad"], security["typed on the lock"]
+    assert asked["touched"] == 0, "nobody has touched it: what the lock says puts no touch on the bus"
+    assert keypad["touched"] == 1, "the tap that brought the keypad"
+    assert typed["touched"] >= 1 and typed["heard"] == [["security.code", CODE]], "fingers on its keys, and then the digits"
+
+
 def test_a_wrong_passcode_is_said_and_typed_again(security):
     wrong = security["a wrong passcode"]
     assert (wrong["prompt"], wrong["dots"], wrong["heard"]) == ("Wrong passcode", 0, [])
