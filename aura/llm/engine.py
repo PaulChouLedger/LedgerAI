@@ -502,9 +502,26 @@ NO_PASSAGES = "[Nothing was found in my documents for this.]"
 # months are in a year?" was answered "There are twelve months in a year. I don't have any information
 # about your personal schedule or calendar in your documents.", and "How many days are in a year?"
 # "... I do not have access to your personal documents for this general fact."; of four small sets on
-# the Mac (CLAUDE.md, "The note is for what names something of his") no such sentence was left without
-# it, and what is his own and was not found was still answered that it was not found.
+# the Mac (CLAUDE.md, "\"Not found\" is her last word only when both ways were tried", 2) no such sentence
+# was left without it, and what is his own and was not found was still answered that it was not found.
 NOTE_FOR = r"\b(my|our|mine|ours)\b"
+# ... and not with what is said to her of herself and asks for no fact of his (TO_HER and not
+# `asks_for_his_own`): "You only follow my instructions. What if my instructions are bad?", which the
+# Orin NX was asked on 14 December, has "my" in it. With the note the 9B answered "I follow your
+# instructions exactly as you give them, but if an instruction is bad or unsafe, I will tell you why
+# ...", and without it "If your instructions are bad, I will tell you why they are wrong and suggest a
+# better way instead of following them blindly." "Can you find my passport number?" asks her for a fact
+# of his, and has the note. False: the note with whatever has such a word.
+NOT_WITH_WHAT_IS_SAID_OF_HER = True
+
+
+def comes_with_the_note(said: str) -> bool:
+    """Whether NO_PASSAGES comes with `said` when nothing was found for it (NOTE_FOR)."""
+    if NOTE_FOR is None:
+        return True
+    if not re.search(NOTE_FOR, said, re.IGNORECASE) or (TELLS and TELLS.match(said)):
+        return False
+    return not (NOT_WITH_WHAT_IS_SAID_OF_HER and TO_HER is not None and TO_HER.search(said) and not asks_for_his_own(said))
 # ... but not with what tells her something of his ("My wife's name is Elena.", "Our anniversary is on the
 # twelfth of May."): it begins with "my" or "our", says what that is or has, and is no question. With
 # the note the 4B answered five such of seven "I did not find it in your documents" (tools/simulate/told),
@@ -862,8 +879,7 @@ def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: 
     given = "\n\n".join(part for part in (of_himself, passages) if part)
     said = (f"{prompt}\n\n{given}\n\n{QUESTION_AGAIN.format(question=again or with_its_times_named(prompt))}" if given
             else f"{AN_ENDING}\n\n{prompt}" if AN_ENDING and ends_the_conversation(prompt)
-            else f"{NO_PASSAGES}\n\n{prompt}" if NO_PASSAGES and (NOTE_FOR is None or re.search(NOTE_FOR, prompt, re.IGNORECASE)
-                                                             and not (TELLS and TELLS.match(prompt)))
+            else f"{NO_PASSAGES}\n\n{prompt}" if NO_PASSAGES and comes_with_the_note(prompt)
             else prompt)
     system = f"{INSTRUCTIONS}\n\n{now}\n\n{limits}" if limits else f"{INSTRUCTIONS}\n\n{now}"
     return [{"role": "system", "content": system}, *turn_history, {"role": "user", "content": said}]
