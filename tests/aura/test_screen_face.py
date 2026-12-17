@@ -137,6 +137,7 @@ NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking
            "toldSays": "What you tell Aura about yourself is kept here"}
 # Not locked, nothing asked for on the Security page, and not being set up.
 NO_LOCK = {"lock": False, "unlocks": "voice", "coded": False, "voiced": False, "securing": "", "proves": "voice",
+           "gated": False, "ownerOnly": False, "ownerWhy": "",
            "prompt": "", "denied": False, "attempt": 0, "setup": False,
            "asked": False, "proof": "", "keys": False, "hears": False, "keying": False}
 AT_REST = {"mode": "rest", "heard": "", "answer": "", "level": 0.0, "muted": False, "progress": 1.0, "status": "",
@@ -147,6 +148,7 @@ STREET = (("Alder Home", 82, True, False), ("AlderGuest", 71, False, False), ("N
 LOOK = ("wifi.look", {})
 UPDATE_LOOK = ("update.look", {})
 ZONE_LOOK = ("zone.look", {})      # which time zone the board is in: the settings ask on the way to General, whose row it is
+SECURITY_LOOK = ("security.look", {})       # how things stand with the lock: General has the row that holds her to her owner's voice
 TOLD_LOOK = ("told.look", {})      # what she keeps of what he told her of himself: asked at her start and by the settings, whose row it is
 ON_THE_LIST = {"page": "wifi", "choosing": "", "joining": "", "refused": ""}
 
@@ -682,7 +684,7 @@ def test_each_page_asks_the_app_for_what_it_shows(told):
     """The settings say which network she is on and whether a pack is ready; General the pack; Security
     how things stand with the lock; the Power and sound pages have nothing to ask."""
     assert told.opens().face.asks() == [LOOK, UPDATE_LOOK, ZONE_LOOK, TOLD_LOOK]
-    assert told.opens("general").face.asks() == [UPDATE_LOOK, ZONE_LOOK]
+    assert told.opens("general").face.asks() == [UPDATE_LOOK, ZONE_LOOK, SECURITY_LOOK]
     assert told.opens("wifi").face.asks() == [LOOK]
     assert told.opens("security").face.asks() == [("security.look", {})]
     assert told.opens("power").face.asks() == []
@@ -1929,7 +1931,7 @@ def test_going_back_while_it_listens_cancels_it_and_returns_to_general(told):
     told.face.asks()
     told.face.back()
     assert told.page == "general"
-    assert told.face.asks() == [("report.cancel", {}), UPDATE_LOOK, ZONE_LOOK]
+    assert told.face.asks() == [("report.cancel", {}), UPDATE_LOOK, ZONE_LOOK, SECURITY_LOOK]
 
 
 def test_going_back_from_the_handle_does_not_listen(told):
@@ -1937,7 +1939,7 @@ def test_going_back_from_the_handle_does_not_listen(told):
     told.face.asks()
     told.face.back()
     assert told.page == "general"
-    assert told.face.asks() == [UPDATE_LOOK, ZONE_LOOK]
+    assert told.face.asks() == [UPDATE_LOOK, ZONE_LOOK, SECURITY_LOOK]
 
 
 def test_going_back_after_the_words_returns_to_general_without_cancelling(told):
@@ -1946,7 +1948,7 @@ def test_going_back_after_the_words_returns_to_general_without_cancelling(told):
     told.on("report.heard", text="She stopped halfway.")
     told.face.asks()
     told.face.back()
-    assert told.page == "general" and told.face.asks() == [UPDATE_LOOK, ZONE_LOOK]
+    assert told.page == "general" and told.face.asks() == [UPDATE_LOOK, ZONE_LOOK, SECURITY_LOOK]
 
 
 def test_saying_a_report_again_listens_once_more(told):

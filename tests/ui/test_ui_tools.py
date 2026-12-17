@@ -257,6 +257,21 @@ STATES = {
         {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Did not start, put back"}, GENERAL),
     "General, naming the puck": ({"page": "general", "naming": "true", "puck": "kitchen"}, {"back"}),
     "General, naming the user": ({"user": "Elena Marsh", "page": "general", "naming": "true", "whose": "user"}, {"back"}),
+    # The row that holds her to her owner's voice is there once the lock has said how that stands: six rows with the zone's.
+    "General, with the row for her owner's voice": (
+        {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Up to date", **ZONE, "gated": "true",
+         "voiced": "true"}, GENERAL | {"zone", "owner"}),
+    "General, she answers her owner's voice only": (
+        {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Up to date", **ZONE, "gated": "true",
+         "voiced": "true", "ownerOnly": "true"}, GENERAL | {"zone", "owner"}),
+    "General, the switch for her owner's voice went back": (
+        {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Up to date", **ZONE, "gated": "true",
+         "voiced": "true", "ownerWhy": "Not changed"}, GENERAL | {"zone", "owner"}),
+    "General, no voice learned to hold her to": (
+        {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Up to date", **ZONE, "gated": "true"},
+        GENERAL | {"zone", "owner"}),
+    "General, the row for her owner's voice and no time zone": (
+        {"page": "general", "puck": "kitchen", "updateSays": "Up to date", "gated": "true", "voiced": "true"}, GENERAL | {"owner"}),
     # Once the app has said which time zone the board is in, General has a row for it, and the page it opens.
     "General, with the time zone": ({"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Up to date", **ZONE},
                                     GENERAL | {"zone"}),

@@ -1,5 +1,5 @@
-// General: the puck's name, the user's, the time zone, how it stands with an update, and a report of
-// something wrong. A page of the face (Face.qml), which the settings open; the face gives it what it shows
+// General: the puck's name, the user's, whether she answers her owner's voice only, the time zone, how it
+// stands with an update, and a report of something wrong. A page of the face (Face.qml), which the settings open; the face gives it what it shows
 // and passes on what is done on it.
 //
 // The name's row shows the name. ".local" is the address on the files page, not part of the name. Tapping
@@ -13,6 +13,15 @@
 // app sets none has four rows, as tall as they were. With it there are five, each a little lower, so that
 // the fifth ends above the control that goes back. Each row has its place in numbers: glass in a Column
 // that grows is moved without being told (GlassRow.qml).
+//
+// "Only your voice" is the voice gate (the user, 16 December: "I would like to get voice gating activated.
+// this should also be a toggel in settings menu, myabe under general?"): on, what is said to her while she
+// is open is held to the voice she learned. The row is there once the lock has said how that stands
+// (`gated`): an app whose lock has no such setting has no row. Its switch moves under the finger (face.py),
+// and if the lock says nothing of it the switch goes back and the line under the page's name says "Not
+// changed". A device that has learned no voice has nothing to hold anything to: the row says "Not
+// recorded", as the Security page's Voice row does, and has no switch. With it and the time zone's there
+// are six rows, lower again.
 import QtQuick
 import AuraKit
 
@@ -31,7 +40,12 @@ Item {
     property bool setup: false               // she is being set up: the name is asked for, and may be left out
     property string zone: ""                 // the place of the time zone the board is in ("Chicago"); "" until the app has said
     readonly property bool zoned: zone !== ""
-    readonly property real tall: zoned ? 88 : 100        // a row, and from one row's top to the next's
+    property bool gated: false               // the lock has said whether she answers her owner's voice only: there is a row for it
+    property bool ownerOnly: false           // and she does
+    property bool voiced: false              // she has learned a voice: without one there is nothing to switch
+    property string ownerWhy: ""             // what came of the last tap on that row when nothing did
+    readonly property int rows: 4 + (zoned ? 1 : 0) + (gated ? 1 : 0)
+    readonly property real tall: rows === 6 ? 78 : rows === 5 ? 88 : 100     // a row, and from one row's top to the next's
     readonly property real apart: tall + 10
     property alias typed: keys.text          // what has been typed of the name
     signal reportTapped()
@@ -41,6 +55,7 @@ Item {
     signal userTapped()
     signal userNamed(string name)
     signal zoneTapped()
+    signal ownerOnlyTapped()
     signal backTapped()
     signal nextTapped()
     signal touched()
@@ -81,6 +96,12 @@ Item {
             : page.yours ? "Spelled as your documents spell it"
             : page.setup ? "What this Aura is called on the network" : "Letters, numbers and a hyphen"
         size: Look.note; color: page.told && page.nameWhy !== "" ? Look.warm : Look.dim
+    }
+    Type {
+        objectName: "why"
+        visible: !page.naming && page.ownerWhy !== ""
+        anchors.horizontalCenter: parent.horizontalCenter; y: 234
+        text: page.ownerWhy; size: Look.note; color: Look.warm
     }
     Rectangle {
         visible: page.naming
@@ -141,17 +162,26 @@ Item {
             onTapped: page.userTapped()
         }
         GlassRow {
+            objectName: "owner"
+            visible: page.gated
+            backdrop: page.backdrop; icon: "audio-lines"; label: "Only your voice"
+            y: 2 * page.apart; width: 640; height: page.tall
+            switches: page.voiced; on: page.ownerOnly
+            detail: page.voiced ? "" : "Not recorded"
+            onTapped: page.ownerOnlyTapped()
+        }
+        GlassRow {
             objectName: "zone"
             visible: page.zoned
             backdrop: page.backdrop; icon: "globe"; label: "Time zone"; opens: true
-            y: 2 * page.apart; width: 640; height: page.tall
+            y: (page.gated ? 3 : 2) * page.apart; width: 640; height: page.tall
             detail: page.zone
             onTapped: page.zoneTapped()
         }
         GlassRow {
             objectName: "update"
             backdrop: page.backdrop; icon: "upload"; label: "Update"
-            y: (page.zoned ? 3 : 2) * page.apart; width: 640; height: page.tall
+            y: (page.rows - 2) * page.apart; width: 640; height: page.tall
             lit: page.update !== ""
             detail: page.updateSays
             onTapped: page.updateTapped()
@@ -159,7 +189,7 @@ Item {
         GlassRow {
             objectName: "report"
             backdrop: page.backdrop; icon: "mic"; label: "Report a problem"; opens: true
-            y: (page.zoned ? 4 : 3) * page.apart; width: 640; height: page.tall
+            y: (page.rows - 1) * page.apart; width: 640; height: page.tall
             onTapped: page.reportTapped()
         }
     }

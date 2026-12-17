@@ -95,6 +95,10 @@ screen.py hands it the events and the taps and sets what it says on the face.
     zone        the time zone the board is in, as the app names it
                 ("America/Chicago"); "" until the app has said
     zoneIs      its place, as it is written ("Chicago"), for General's row
+    gated       the lock has said whether what is said to her open is held
+                to her owner's voice: General has a row for it
+    ownerOnly   and it is, as the row's switch shows it
+    ownerWhy    what came of the last tap on it when nothing did
     zoneOffset  and how far it is from UTC now ("UTC−6"); "" if not known
     region      on the zone's page: the region whose places are listed
                 ("America"), or "" while the regions are
@@ -199,6 +203,18 @@ what is tapped and typed. Nothing on the Security page changes by a tap
 alone; the app answers each with what it wants next ("security.asked"). The
 digits of a passcode go to the app once, as they are typed, and are kept
 nowhere here.
+
+Whether she answers her owner's voice only, where she is open, is the lock's
+too, and its row is on General (the user, 16 December, of the voice gate:
+"this should also be a toggel in settings menu, myabe under general?"). The
+row is there once the lock has said how that stands ("security.state" with
+"owner_only"; General asks, "security.look"): a lock that knows no such
+thing has no row. Its switch moves under the finger, as the Memory page's
+does, and asks for what it then shows ("security.owner_only"); what the lock
+says next is how it stands, and if it says nothing within six seconds the
+switch goes back and the page says that it was not changed. A device that
+has learned no voice has nothing to hold anything to: the row says so and
+has no switch, and a tap on it asks for nothing.
 
 Only a conversation is in the two bubbles (the user at the panel, 14
 December: "only direct repsonses to questions asked shoulnd appear in
@@ -348,6 +364,8 @@ OPENED_FROM = {"general": "settings", "wifi": "settings", "security": "settings"
 # which the app has said nothing after this long was not forgotten.
 MEMORY = "memory"
 TOLD_WITHIN_S = 6.0
+# And how long the lock has to say how it stands after the switch on General was tapped.
+OWNER_WITHIN_S = 6.0
 NOT_FORGOTTEN = "Not forgotten"
 NOT_CHANGED = "Not changed"
 # The time zone's page. The regions it lists, as the zones' names have them and as they are written; a
@@ -531,6 +549,11 @@ class Face:
         self.unlocks = "voice"      # what opens her then: "voice" or "passcode"
         self.coded = False          # she has a passcode
         self.voiced = lock          # she has learned a voice: locked, she has
+        self.gated = False          # the lock has said whether she answers her owner's voice only: General has a row for it
+        self.owner_only = False     # and she does
+        self.owner_why = ""         # what came of the last tap on that row when nothing did
+        self._owner_before = None   # how it stood, as the lock last said, while a finger has moved the switch and the lock has not answered
+        self._owner_by = 0.0        # when the switch goes back to that
         self.securing = ""          # what the app asks for on the Security page, while something there is changed
         self.proves = "voice"       # what it asks for to show it is her owner
         self.prompt = ""            # what the app says of it, there or on the lock's page
@@ -592,6 +615,7 @@ class Face:
                 "asked": self.asked, "proof": self.proof, "keys": self.keys, "hears": self.hears,
                 "keying": self.keying or (self.locked and self.proof == "passcode"),
                 "lock": self.lock, "unlocks": self.unlocks, "coded": self.coded, "voiced": self.voiced,
+                "gated": self.gated, "ownerOnly": self.owner_only, "ownerWhy": self.owner_why,
                 "securing": self.securing, "proves": self.proves, "prompt": self.prompt, "denied": self.denied,
                 "attempt": self.attempt, "setup": self.setup,
                 "page": self.page, "volume": self.volume,
@@ -667,6 +691,10 @@ class Face:
             if self.keeping != self._kept_before:                    # and so is the setting: the switch goes back
                 self.keeping, self.told_why = self._kept_before, NOT_CHANGED
             self._kept_before = None
+        if self._owner_before is not None and self._now() >= self._owner_by:
+            if self.owner_only != self._owner_before:                # the lock said nothing: the switch goes back
+                self.owner_only, self.owner_why = self._owner_before, NOT_CHANGED
+            self._owner_before = None
         if (self.page and self.page != "report" and not self.joining and not self._lets_in() and not self.securing
                 and not self.zoning and not self._stays_for_the_update() and self._now() >= self._page_closes_at):
             self._close()
@@ -685,7 +713,8 @@ class Face:
         for what lets one in, for the documents and for the networks.
         The report page asks for a Telegram handle, and what is said is not a question.
         The settings and General also ask whether a pack is ready, and the
-        Security page asks how things stand with the lock. The settings,
+        Security page asks how things stand with the lock, and so does
+        General, for its row that holds her to her owner's voice. The settings,
         General and the zone's page ask which time zone the board is in and
         which there are: General has a row for it once the app has said,
         and the settings are asked through on the way there. The zone's
@@ -713,6 +742,8 @@ class Face:
                 self._asks.append(("update.look", {}))
             if page in ("settings", "general", ZONE):
                 self._asks.append(("zone.look", {}))
+            if page == "general" and not self.setup:
+                self._asks.append(("security.look", {}))
             if page == ZONE:
                 self._list_places()
             if page in ("settings", MEMORY):
@@ -973,6 +1004,22 @@ class Face:
             self.offered, self.region = False, ""
             self._list_places()
             self.touched()
+
+    def answer_her_owner_only(self) -> None:
+        """The user tapped the row on General that holds what is said to her
+        open to her owner's voice, or no longer. The switch moves at once,
+        and the lock is asked for what it shows; what the lock says next is
+        how it stands. With no voice learned there is nothing to switch:
+        the lock would answer with the state as it was, so it is not asked."""
+        if self.page == "general" and not self.naming and not self.setup and self.gated:
+            self.touched()
+            if not self.voiced:
+                return
+            if self._owner_before is None:
+                self._owner_before = self.owner_only
+            self.owner_only, self.owner_why = not self.owner_only, ""
+            self._owner_by = self._now() + OWNER_WITHIN_S
+            self._asks.append(("security.owner_only", {"on": self.owner_only}))
 
     def open_zone(self) -> None:
         """The user tapped the time zone's row on General."""
@@ -1457,7 +1504,7 @@ class Face:
             self._asks.append(("files.closed", {}))
         self._leave_it()
         self.files, self.way, self.qr, self.code, self.connected = "", "", [], "", ""
-        self.naming, self.whose, self.name_why = False, "puck", ""
+        self.naming, self.whose, self.name_why, self.owner_why = False, "puck", "", ""
         self.region = self.zoning = self.zone_why = ""
         self.offered, self.places = False, []
         # What was asked to be forgotten goes all the same; the page is no longer there to say so.
@@ -1555,6 +1602,8 @@ class Face:
         elif event == "security.state":
             self.lock, self.unlocks = bool(said.get("lock")), "passcode" if said.get("unlocks") == "passcode" else "voice"
             self.coded, self.voiced = bool(said.get("passcode")), bool(said.get("voice"))
+            if "owner_only" in said:        # a lock that says nothing of it has no such setting, and General no row
+                self.gated, self.owner_only, self._owner_before = True, bool(said["owner_only"]) and self.voiced, None
             if self.setup and self.page == "security" and not self.coded and not self.securing and not self._first_asked:
                 # The setup's step that is not passed over. Once: should nothing come of it, the page
                 # has one row, which asks again.

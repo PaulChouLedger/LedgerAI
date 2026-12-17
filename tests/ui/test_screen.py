@@ -196,6 +196,7 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "progress": 1.0, "status": "", "seconds": 0, "restarting": False, "page": "", "volume": 75,
                                "lock": LOCKED_AS_THE_BOOT_IS, "voiced": LOCKED_AS_THE_BOOT_IS, "unlocks": "voice", "coded": False,
                                "securing": "", "proves": "voice", "prompt": "", "denied": False, "attempt": 0,
+                               "gated": False, "ownerOnly": False, "ownerWhy": "",
                                "asked": False, "proof": "", "keys": False, "hears": False, "keying": False,
                                "setup": False,
                                "networks": [], "network": "", "address": "", "radio": True, "looking": False,

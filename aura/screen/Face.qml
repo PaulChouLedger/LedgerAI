@@ -89,6 +89,10 @@ Item {
     property string unlocks: "voice"
     property bool coded: false
     property bool voiced: false
+    // For General's row that holds her to her owner's voice (GeneralPage.qml says what each is).
+    property bool gated: false
+    property bool ownerOnly: false
+    property string ownerWhy: ""
     property string securing: ""
     property string proves: "voice"
     property string prompt: ""
@@ -212,6 +216,7 @@ Item {
     signal userTapped()                      // on General: the user's name
     signal userNamed(string name)            // the name that was typed
     signal zoneTapped()                      // on General: the time zone
+    signal ownerOnlyTapped()                 // on General: the switch that holds her to her owner's voice
     signal placeTapped(string name)          // on its page: a region, or a place, in the list
     signal zoneKept()                        // in the first setup: the zone the board has is the right one
     signal zoneOther()                       // and it is not: the list
@@ -651,6 +656,8 @@ Item {
             backdrop: backdrop; update: face.update; puck: face.puck; naming: face.naming; nameWhy: face.nameWhy
             updateSays: face.updateSays; user: face.user; whose: face.whose
             setup: face.setup; zone: face.zoneIs
+            gated: face.gated; ownerOnly: face.ownerOnly; voiced: face.voiced; ownerWhy: face.ownerWhy
+            onOwnerOnlyTapped: face.ownerOnlyTapped()
             onZoneTapped: face.zoneTapped()
             onNameTapped: face.nameTapped()
             onPuckNamed: (name) => face.puckNamed(name)
