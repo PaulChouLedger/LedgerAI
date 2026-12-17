@@ -2038,6 +2038,11 @@ def test_check_says_which_profile_the_fan_has_and_changes_nothing(board):
     block = ours[ours.index("\tFAN_PROFILE aura {"):ours.index("\tTHERMAL_GROUP")]
     board.fan_config.write_text(ours.replace(block, block + block))
     assert board.run("--check").returncode == 1
+    # Also when the second has no row of its own: which of the two the daemon would go by is not known.
+    board.fan_config.write_text(ours.replace(block, block + "\tFAN_PROFILE aura {\n\t}\n"))
+    result = board.run("--check")
+    assert result.returncode == 1 and "its profile 'aura' is not the install's, row for row" in result.stdout
+    assert board.run("--stage", "system").returncode == 0 and board.fan_config.read_text() == ours
     # A row that is a comment is no row.
     board.fan_config.write_text(ours.replace("\t\t25\t0\t255\t6000\n", "\t\t#25\t0\t255\t6000\n"))
     assert board.run("--check").returncode == 1
