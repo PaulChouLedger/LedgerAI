@@ -190,7 +190,7 @@ def test_a_tap_on_a_row_still_shows_that_document_alone(seen):
 def test_a_tap_on_the_bin_of_a_row_chooses_that_document_and_the_page_is_one_for_choosing(seen):
     chosen = seen["a bin tapped"]
     assert chosen["picking"] and chosen["picked"] == ["receipt_0413.pdf"] and chosen["removing"] == ""
-    assert chosen["over the list"] == "1 of 6 chosen"
+    assert chosen["over the list"] == "1 of 6 selected"
     assert chosen["chosen"] == 1 and chosen["not chosen"] == len(chosen["rows"]) - 1, "a circle on each row, one filled"
     assert chosen["bins"] == 0, "the bins have gone: the whole row chooses now"
     assert chosen["controls"] == ["all", "back", "discard"], "and no phone is let in from here"
@@ -200,12 +200,12 @@ def test_a_tap_on_the_bin_of_a_row_chooses_that_document_and_the_page_is_one_for
 
 def test_then_a_tap_anywhere_on_a_row_chooses_it_or_lets_it_go(seen):
     assert seen["another row tapped"]["picked"] == ["receipt_0412.pdf", "receipt_0413.pdf"]
-    assert seen["another row tapped"]["over the list"] == "2 of 6 chosen" and seen["another row tapped"]["removing"] == ""
+    assert seen["another row tapped"]["over the list"] == "2 of 6 selected" and seen["another row tapped"]["removing"] == ""
     assert seen["tapped again where its bin was"]["picked"] == ["receipt_0413.pdf"], "at the row's end too"
 
 
 def test_all_are_chosen_at_one_tap_and_none_at_the_next(seen):
-    assert seen["all chosen"]["picked"] == NAMES and seen["all chosen"]["over the list"] == "6 of 6 chosen"
+    assert seen["all chosen"]["picked"] == NAMES and seen["all chosen"]["over the list"] == "6 of 6 selected"
     none = seen["none chosen"]
     assert none["picked"] == [] and none["picking"] and none["over the list"] == "Tap the ones to remove"
     assert none["the bin control is lit"] is False
@@ -295,14 +295,14 @@ def test_select_under_the_list_makes_the_page_one_for_choosing_with_none_chosen(
     assert begun["picking"] and begun["picked"] == [] and begun["removing"] == ""
     assert begun["over the list"] == "Tap the ones to remove"
     assert begun["chosen"] == 0 and begun["not chosen"] == len(begun["rows"]) == 3, "a circle on each row, none filled"
-    assert begun["bins"] == 0 and begun["controls"] == ["all", "back", "discard"], "\"Select\" has given way to \"Choose all\""
+    assert begun["bins"] == 0 and begun["controls"] == ["all", "back", "discard"], "\"Select\" has given way to \"Select all\""
     assert begun["the bin control is lit"] is False
     assert begun["heard"] == [] and len(begun["in the folder"]) == 3
 
 
 def test_then_two_are_chosen_by_a_tap_on_their_rows(selected):
     two = selected["two chosen"]
-    assert two["picked"] == ["receipt_0412.pdf", "receipt_0413.pdf"] and two["over the list"] == "2 of 3 chosen"
+    assert two["picked"] == ["receipt_0412.pdf", "receipt_0413.pdf"] and two["over the list"] == "2 of 3 selected"
     assert two["chosen"] == 2 and two["the bin control is lit"] is True and two["removing"] == ""
 
 

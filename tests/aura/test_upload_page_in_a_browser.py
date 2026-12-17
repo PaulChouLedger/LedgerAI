@@ -445,17 +445,17 @@ def test_several_documents_are_chosen_and_removed_after_one_question(page, devic
     assert said["files"][0][0] == " Order 7.txt", "a name that begins with a blank is shown with it"
     page.tap("#tools button")
     said = page.says()
-    assert said["tools"] == ["0 chosen", "[All]", "[Remove, off]", "[Done]"]
+    assert said["tools"] == ["0 selected", "[Select all]", "[Remove, off]", "[Done]"]
     assert [row[2] for row in said["files"]] == ["false"] * 4, "each row is ticked or not, and has no bin"
     page.tap("#documents div:nth-child(1)")
     page.tap("#documents div:nth-child(3)")
     said = page.says()
-    assert said["tools"] == ["2 chosen", "[All]", "[Remove]", "[Done]"]
+    assert said["tools"] == ["2 selected", "[Select all]", "[Remove]", "[Done]"]
     assert [row[2] for row in said["files"]] == ["true", "false", "true", "false"]
     page.tap("#tools button:nth-of-type(1)")
-    assert page.says()["tools"] == ["4 chosen", "[None]", "[Remove]", "[Done]"]
+    assert page.says()["tools"] == ["4 selected", "[Select none]", "[Remove]", "[Done]"]
     page.tap("#tools button:nth-of-type(1)")
-    assert page.says()["tools"] == ["0 chosen", "[All]", "[Remove, off]", "[Done]"]
+    assert page.says()["tools"] == ["0 selected", "[Select all]", "[Remove, off]", "[Done]"]
     page.tap("#documents div:nth-child(1)")
     page.tap("#documents div:nth-child(3)")
     page.tap("#tools button:nth-of-type(2)")
@@ -495,7 +495,7 @@ def test_choosing_is_left_with_nothing_removed(page, device):
     page.tap("#documents div:nth-child(2)")
     page.tap("#tools button:nth-of-type(2)")                # remove
     page.tap("#tools button:nth-of-type(2)")                # keep
-    assert page.says()["tools"] == ["1 chosen", "[All]", "[Remove]", "[Done]"]
+    assert page.says()["tools"] == ["1 selected", "[Select all]", "[Remove]", "[Done]"]
     page.tap("#tools button:nth-of-type(3)")                # done
     said = page.says()
     assert said["tools"] == ["[Select]"] and [row[2] for row in said["files"]] == ["bin", "bin"]

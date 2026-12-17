@@ -1348,7 +1348,7 @@ class Face:
         what came of it, which stays until the page is left or documents
         are chosen again."""
         if self.picking:
-            return f"{len(self.picked)} of {len(self.documents)} chosen" if self.picked else "Tap the ones to remove"
+            return f"{len(self.picked)} of {len(self.documents)} selected" if self.picked else "Tap the ones to remove"
         if self.going:
             return f"Removing {_so_many(self._asked_for)}"
         if not self._asked_for:

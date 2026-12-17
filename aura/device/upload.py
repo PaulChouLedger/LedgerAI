@@ -845,8 +845,8 @@ function draw() {
     const all = picked.size === listed.length;
     const remove = button('Remove', picked.size ? 'err' : '', () => { sure = true; draw(); });
     remove.disabled = !picked.size;
-    tools.push(word(picked.size + ' chosen'),
-               button(all ? 'None' : 'All', '', () => { picked = new Set(all ? [] : listed.map(d => d.name)); draw(); }),
+    tools.push(word(picked.size + ' selected'),
+               button(all ? 'Select none' : 'Select all', '', () => { picked = new Set(all ? [] : listed.map(d => d.name)); draw(); }),
                remove, button('Done', '', () => { picking = false; picked.clear(); draw(); }));
   }
   document.getElementById('tools').replaceChildren(...tools);

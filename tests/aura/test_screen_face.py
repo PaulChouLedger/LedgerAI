@@ -1531,11 +1531,11 @@ def choosing(told, *names):
 def test_the_bin_at_the_end_of_a_row_chooses_that_document_and_the_others_are_then_chosen_by_a_tap(told):
     assert chosen(listing(told)) == NOTHING_CHOSEN
     told.face.pick_document("jury_summons.pdf")
-    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "picked": ["jury_summons.pdf"], "filesSay": "1 of 4 chosen"}
+    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "picked": ["jury_summons.pdf"], "filesSay": "1 of 4 selected"}
     told.face.choose_document("car_insurance.pdf")
     assert chosen(told)["picked"] == ["car_insurance.pdf", "jury_summons.pdf"], "in the list's order, whichever was tapped first"
     assert chosen(told)["removing"] == "", "the tap that shows a document alone is the tap that chooses it now"
-    assert chosen(told)["filesSay"] == "2 of 4 chosen"
+    assert chosen(told)["filesSay"] == "2 of 4 selected"
     assert told.face.asks() == [] and len(names(told)) == 4
 
 
@@ -1548,7 +1548,7 @@ def test_select_under_the_list_begins_the_choosing_with_none_chosen(told):
     told.face.choose_document("jury_summons.pdf")
     told.face.choose_document("car_insurance.pdf")
     assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "picked": ["car_insurance.pdf", "jury_summons.pdf"],
-                            "filesSay": "2 of 4 chosen"}, "a tap on a row chooses it now, and shows no document alone"
+                            "filesSay": "2 of 4 selected"}, "a tap on a row chooses it now, and shows no document alone"
     told.face.remove_chosen()
     assert chosen(told)["many"] and told.face.asks() == [], "asked first, as ever"
     told.face.back()
@@ -1612,7 +1612,7 @@ def test_without_the_bin_a_tap_on_a_row_still_shows_that_document_alone(told):
 
 def test_all_are_chosen_at_one_tap_and_none_at_the_next(told):
     choosing(told, "empty.txt").face.choose_all()
-    assert chosen(told)["picked"] == [name for name, _state, _says in rows(told)] and chosen(told)["filesSay"] == "4 of 4 chosen"
+    assert chosen(told)["picked"] == [name for name, _state, _says in rows(told)] and chosen(told)["filesSay"] == "4 of 4 selected"
     told.face.choose_all()
     assert chosen(told)["picked"] == [] and chosen(told)["picking"]
     told.face.choose_all()
@@ -1628,7 +1628,7 @@ def test_all_is_no_control_of_the_list_as_it_is_otherwise(told):
 def test_the_control_that_removes_the_chosen_asks_first_and_says_how_many(told):
     """ "Nothing is removed by one tap, as now." """
     choosing(told, *THREE).face.remove_chosen()
-    assert chosen(told) == {"picking": True, "picked": list(THREE), "many": True, "removing": "", "filesSay": "3 of 4 chosen"}
+    assert chosen(told) == {"picking": True, "picked": list(THREE), "many": True, "removing": "", "filesSay": "3 of 4 selected"}
     assert told.face.asks() == [] and len(names(told)) == 4
 
 
@@ -1643,7 +1643,7 @@ def test_with_none_chosen_that_control_does_nothing(told):
 def test_one_chosen_is_asked_about_as_a_document_shown_alone_is_with_its_name(told):
     choosing(told, "holiday_photos.pdf").face.remove_chosen()
     assert chosen(told) == {"picking": True, "picked": ["holiday_photos.pdf"], "many": False, "removing": "holiday_photos.pdf",
-                            "filesSay": "1 of 4 chosen"}
+                            "filesSay": "1 of 4 selected"}
     told.face.remove_document()
     assert told.face.asks() == removes("holiday_photos.pdf")
     assert chosen(told) == {**NOTHING_CHOSEN, "filesSay": "Removing 1 document"}
@@ -1704,7 +1704,7 @@ def test_a_document_that_could_not_be_removed_can_be_tapped_and_chosen_again(tol
     told.face.remove_document()
     told.on("files.listed", **{**LISTED, "documents": DOCUMENTS[1:3]}).wait(FILES_GO_WITHIN_S).face.asks()
     told.face.pick_document("jury_summons.pdf")
-    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "picked": ["jury_summons.pdf"], "filesSay": "1 of 2 chosen"}
+    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "picked": ["jury_summons.pdf"], "filesSay": "1 of 2 selected"}
     assert rows(told)[1] == ("jury_summons.pdf", "reading", "Being read"), "what was said of the last time has been read"
 
 
@@ -1726,7 +1726,7 @@ def test_a_document_that_is_going_is_neither_shown_alone_nor_chosen(told):
 def test_back_from_the_question_goes_to_the_list_with_the_same_ones_chosen_and_back_again_lets_them_go(told):
     choosing(told, *THREE).face.remove_chosen()
     told.face.back()
-    assert chosen(told) == {"picking": True, "picked": list(THREE), "many": False, "removing": "", "filesSay": "3 of 4 chosen"}
+    assert chosen(told) == {"picking": True, "picked": list(THREE), "many": False, "removing": "", "filesSay": "3 of 4 selected"}
     told.face.back()
     assert chosen(told) == NOTHING_CHOSEN and told.page == "files" and len(names(told)) == 4, "the list as it is otherwise"
     told.face.back()
@@ -1737,7 +1737,7 @@ def test_back_from_the_question_goes_to_the_list_with_the_same_ones_chosen_and_b
 def test_back_from_one_chosen_document_shown_alone_goes_to_the_list_with_it_still_chosen(told):
     choosing(told, "empty.txt").face.remove_chosen()
     told.face.back()
-    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "picked": ["empty.txt"], "filesSay": "1 of 4 chosen"}
+    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "picked": ["empty.txt"], "filesSay": "1 of 4 selected"}
 
 
 def test_while_the_page_asks_nothing_in_the_list_is_tapped(told):
@@ -1752,10 +1752,10 @@ def test_while_the_page_asks_nothing_in_the_list_is_tapped(told):
 def test_a_chosen_document_that_went_meanwhile_is_chosen_no_longer(told):
     """Removed in a browser while it was chosen here: it is not asked for, and not counted."""
     choosing(told, *THREE).on("files.listed", **{**LISTED, "documents": DOCUMENTS[1:]})
-    assert chosen(told)["picked"] == ["jury_summons.pdf", "empty.txt"] and chosen(told)["filesSay"] == "2 of 3 chosen"
+    assert chosen(told)["picked"] == ["jury_summons.pdf", "empty.txt"] and chosen(told)["filesSay"] == "2 of 3 selected"
     told.face.remove_chosen()
     told.on("files.listed", **{**LISTED, "documents": DOCUMENTS[1:3]})
-    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "picked": ["jury_summons.pdf"], "filesSay": "1 of 2 chosen"}, \
+    assert chosen(told) == {**NOTHING_CHOSEN, "picking": True, "picked": ["jury_summons.pdf"], "filesSay": "1 of 2 selected"}, \
         "one is not several: the list, with the one that is left"
     told.face.remove_document()
     assert told.face.asks() == [], "there is nothing on the screen to confirm"

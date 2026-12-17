@@ -558,7 +558,7 @@ Item {
             x: 270; y: 716
             width: 540
             backdrop: page.backdrop
-            label: page.picked.length > 0 && page.picked.length >= page.choosable ? "Choose none" : "Choose all"
+            label: page.picked.length > 0 && page.picked.length >= page.choosable ? "Select none" : "Select all"
             onTapped: page.allTapped()
         }
         GlassButton {

@@ -416,7 +416,7 @@ STATES = {
          "filesSay": "Tap the ones to remove"}, {"documents", "all", "discard", "back"}),
     "the documents with two of three chosen": (
         {"page": "files", "files": "documents", "paired": 2, "documents": DOCUMENTS, "picking": "true",
-         "picked": json.dumps(["car_insurance.pdf", "holiday_photos.pdf"]), "filesSay": "2 of 3 chosen"},
+         "picked": json.dumps(["car_insurance.pdf", "holiday_photos.pdf"]), "filesSay": "2 of 3 selected"},
         {"documents", "all", "discard", "back"}),
     "asked whether to remove several documents": (
         {"page": "files", "files": "documents", "paired": 2, "documents": DOCUMENTS, "picking": "true", "many": "true",
