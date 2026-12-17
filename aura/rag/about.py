@@ -32,6 +32,12 @@ on 15 December to summarise such a conversation, of about 1,400 messages,
 she was given seven pieces of it and said there were twenty-eight: nothing
 she was given said how many there are, and she counted what she saw.
 
+**What a document is about, where it has a map** (rag/maps.py): the two or
+three sentences a model wrote of the whole when the app read it through
+(llm/reads.py) are said in the passage about it, after what it is. Without
+a map the passage is as it was: how the document begins and its headings
+say what it is about as well as they can.
+
 They are not in the index file: the search writes them when it reads the
 index, so an index that is there already has them, and they are never out
 of step with it.
@@ -67,18 +73,20 @@ _KINDS = {".pdf": "a PDF", ".docx": "a Word document", ".xlsx": "an Excel workbo
 _CONTENTS_LINE = re.compile(r"\.\.\. \d+$")
 
 
-def passages(of_the_documents: list[dict], files: dict = None) -> list[dict]:
+def passages(of_the_documents: list[dict], files: dict = None, maps: dict = None) -> list[dict]:
     """The passages to add to `of_the_documents` (the index's, each a {"file",
     "heading", "text", "parts"}): the list first, then one of each long
     document and of each conversation. `files` is the index's: what it keeps
-    of each file by name, "facts" among it. None when there is no document."""
+    of each file by name, "facts" among it. `maps` is the map of each
+    document that has one, by name (rag/maps.py). None when there is no document."""
     by_file: dict[str, list[dict]] = {}
     for passage in of_the_documents:
         by_file.setdefault(passage["file"], []).append(passage)
     if not by_file:
         return []
     counted = {file: (files or {}).get(file, {}).get("facts") or {} for file in by_file}
-    return [_list(by_file, counted)] + [_about(file, its, counted[file]) for file, its in sorted(by_file.items())
+    return [_list(by_file, counted)] + [_about(file, its, counted[file], (maps or {}).get(file))
+                                        for file, its in sorted(by_file.items())
                                         if len(its) >= LONG_FROM_PASSAGES or chats.is_one(counted[file])]
 
 
@@ -111,7 +119,7 @@ def _list(by_file: dict[str, list[dict]], counted: dict) -> dict:
     return {"file": LIST_FILE, "heading": LIST_HEADING, "text": text, "parts": []}
 
 
-def _about(file: str, its: list[dict], counted: dict = None) -> dict:
+def _about(file: str, its: list[dict], counted: dict = None, its_map: dict = None) -> dict:
     pages = _pages(its)
     kind = _KINDS.get(Path(file).suffix.lower(), "a text file")
     conversation = chats.is_one(counted)
@@ -121,6 +129,10 @@ def _about(file: str, its: list[dict], counted: dict = None) -> dict:
             said.append(f"Messages in each month: {chats.by_month(counted)}.")
     else:
         said = [f"{file} is one of my documents: {kind}" + (f" of {pages} pages." if pages > 1 else ".")]
+    # What it is about, as it was written when the document was read through.
+    whole = " ".join(str((its_map or {}).get("whole") or "").split())
+    if whole:
+        said.append(f"What it is about: {whole}")
 
     begins, under = "", None
     for passage in its:

@@ -43,6 +43,7 @@ from llm.engine import llm_engine
 from llm.filler import filler
 from llm import kept
 from llm.keeps import Keeper
+from llm.reads import reader
 
 # The turns the model is shown of the conversation so far. Each is a question
 # and its reply.
@@ -95,6 +96,11 @@ class LLMClient:
         # can have her forget a thing or all of them and switch the keeping
         # off (llm/kept.py).
         kept.start(self.keeper)
+        # A document that has arrived is read through for its map, and she
+        # answers nothing meanwhile (llm/reads.py): from now on, as the boot
+        # is complete.
+        self.reader = reader
+        reader.start()
 
     def _conversation_over(self, **_kw) -> None:
         threading.Thread(target=self.keeper.over, daemon=True, name="keeps-now").start()

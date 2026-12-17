@@ -26,6 +26,17 @@ Locked (boot/lock.py), she answers nobody, and the wake phrase and a tap
 do not wake her: they bring the lock's page up, and she is woken when she
 has been opened.
 
+**While she reads a document through she answers nothing** (llm/reads.py:
+the model is at the document). She says so when the reading begins, with
+how long it will take, and again to whatever is said to her meanwhile, in
+words that need no model; woken meanwhile, she says it in place of her
+greeting; and when it is over she says that she has read it. Told to stop
+("Stop reading.", "Read it later.", or "Stop." when she is not speaking),
+she stops and answers again. After a line she says to somebody who spoke
+to her she listens as after an answer; after one she says unasked (that
+the reading begins, that it is over) she does not. Shutting down and going to sleep are done as
+ever. Nothing of it is said while she is locked, muted or asleep.
+
     listens: "transcript.ready"  text=str
              "mute.toggled"      muted=bool
              "listener.wake"     the wake phrase was heard
@@ -37,6 +48,9 @@ has been opened.
                                  the lock's `greeting` (it has the user's name), unless it was the
                                  start's lock (`first`), after which the welcome is said as at any start
              "tts.started", "tts.finished"   she speaks
+             "reading.begin"     documents=int, left_s=float, quiet=bool    she reads documents through, and
+                                 answers nothing until "reading.end" (stopped=bool, quiet=bool); `quiet`:
+                                 while she is asleep, and nothing is said of it
              and what else shows that somebody is there (SOMEBODY_IS_THERE)
              or that she is in the middle of something (BEGINS, ENDS)
     emits:   "shutdown.begin"    she was told to shut down (shutdown.py counts the seconds)
@@ -61,6 +75,7 @@ from core.config import HOUSEHOLD_CONVERSATION_MODE_S
 from core.state import state
 from dialog.intents import detect_intent
 from llm import engine as rule
+from llm import reads
 from llm.said import ends_the_conversation
 from llm.told import NOTHING_TO_FORGET, SHE_FORGOT, asks_to_forget, told
 
@@ -186,6 +201,8 @@ class Conversation:
         bus.on("listener.wake", self._on_wake_phrase)
         bus.on("sleep.wake", self._on_wake)
         bus.on("sleep.ask", self._on_sleep_asked)
+        bus.on("reading.begin", self._on_reading)
+        bus.on("reading.end", self._on_read)
         for event in {*SOMEBODY_IS_THERE, *BEGINS, *ENDS}:
             bus.on(event, lambda event=event, **_kw: self._happened(event))
         bus.on("tts.started", self._on_speech)
@@ -283,6 +300,11 @@ class Conversation:
             self._something_else()
             self._then_listens = True
             greeting, self._greets_with = self._greets_with or AWAKE, ""
+            reader = self._reader()
+            if reader is not None:
+                # She reads, and what he says next would not be answered: she says so in place of the
+                # greeting, and listens as after it ("Read it later.").
+                greeting = reads.says(reader.documents, reader.left_s)
             was_muted = self._muted
         if was_muted:
             print("[conversation] The microphone was muted: it is on again, now that she is woken")
@@ -295,6 +317,64 @@ class Conversation:
             self._sounded = self._sounded or self._speaker.is_playing()
             if not self._sounded:
                 self._then_listens = False      # the speaker did not take it
+
+    # ----- While she reads a document through -----
+
+    def _reader(self):
+        """The reader (llm/reads.py) while she reads and answers nothing; None when she does not."""
+        reader = getattr(self._llm_client, "reader", None)
+        return reader if reader is not None and reader.reading else None
+
+    def _may_speak_of_it(self) -> bool:
+        with self._lock:
+            return not (self._asleep or self._locked or self._muted)
+
+    def _on_reading(self, documents: int = 1, left_s: float = 0.0, quiet: bool = False, **_kw) -> None:
+        """A reading has begun: she says so, and how long it will take. (It begins when she has
+        neither spoken nor been spoken to for a while, so there is nothing of hers to end.)"""
+        if quiet:
+            return
+        self._something_else()
+        if not self._may_speak_of_it():
+            return
+        print("[conversation] She reads documents through, and says how long it will take")
+        self._speaker.enqueue(reads.says(documents, left_s, begins=True))
+
+    def _on_read(self, documents: int = 0, stopped: bool = False, quiet: bool = False, **_kw) -> None:
+        """The reading is over: she says so, unless she was told to stop, which she has answered."""
+        if quiet or stopped or not documents or not self._may_speak_of_it():
+            return
+        self._something_else()
+        print("[conversation] She has read the documents through, and says so")
+        self._speaker.enqueue(reads.has_read(documents))
+
+    def _while_she_reads(self, text: str, intent, reader) -> None:
+        """Something was said to her while she reads: told to stop she stops, and to anything else
+        she says how long it will still take."""
+        self._something_else()
+        was_speaking = self._speaker.is_playing()
+        if reads.asks_to_stop(text) or (intent == "quiet" and not was_speaking):
+            reader.later()
+            print("[conversation] Told to stop reading: she reads the rest when she is asleep")
+            self._speaker.interrupt()
+            self._says_and_listens(reads.READ_LATER)
+            return
+        if intent == "quiet":
+            self._speaker.interrupt()
+            print("[conversation] Told to be quiet while she reads: she is")
+            return
+        print("[conversation] Spoken to while she reads documents through: she says how long it will still take")
+        self._says_and_listens(reads.says(reader.documents, reader.left_s))
+
+    def _says_and_listens(self, line: str) -> None:
+        """Say `line` to somebody who spoke to her, and listen when it has been said, as after an
+        answer: "Read it later." then needs no wake phrase. (What she says of a reading unasked,
+        that it begins and that it is over, is not listened after: nobody may be there, and the
+        room's talk would be taken for a reply.)"""
+        self._speaker.enqueue(line)
+        with self._lock:
+            if self._speaker.is_playing():
+                self._then_listens = self._sounded = True
 
     # ----- What he told her of himself -----
 
@@ -458,6 +538,10 @@ class Conversation:
         if intent == "sleep":
             print(f"[conversation] Sleep intent detected: \"{text}\"")
             self._go_to_sleep()
+            return
+        reader = self._reader()
+        if reader is not None:
+            self._while_she_reads(text, intent, reader)
             return
         if intent == "quiet":
             # Stop the answer being worked out and the one being spoken. The

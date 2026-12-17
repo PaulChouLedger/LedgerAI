@@ -1308,3 +1308,134 @@ def test_locked_sleep_from_the_screen_still_makes_the_screen_dark_and_the_lock_h
     assert 'bus.on("sleep.begin", self._on_sleep)' in lock
     screen = (REPO / "aura" / "screen" / "face.py").read_text()
     assert '("sleep.ask", {})' in screen and '("restart.begin", {})' in screen, "what the Shut down page's rows say"
+
+
+# ── While she reads a document through (llm/reads.py) ───────────────────────
+
+class Reader:
+    """Stands in for llm.reads.reader, as the client has it: whether she reads, of how many documents
+    and how long it will still take; and it notes when it is told to read the rest later."""
+
+    def __init__(self, reading=True, documents=1, left_s=400.0):
+        self.reading, self.documents, self.left_s, self.told_later = reading, documents, left_s, 0
+
+    def later(self):
+        self.told_later += 1
+        was, self.reading = self.reading, False
+        return was
+
+
+@pytest.fixture
+def reading(app):
+    """She reads one document through, which takes seven minutes more."""
+    app.llm.reader = Reader()
+    yield app
+    del app.llm.reader
+
+
+def test_when_a_reading_begins_she_says_so_and_how_long_it_will_take_and_does_not_listen_for_a_reply(reading, capsys):
+    app = reading
+    app.speaker_speaks().says("reading.begin", documents=2, parts=9, left_s=290.0, quiet=False)
+    assert app.speaker.said == ["I'm reading your documents. I'll be ready in about 5 minutes."]
+    app.she_has_said_it()
+    assert app.listens_on == [], "nobody asked: the room's talk is not taken for a reply"
+    assert "[conversation] She reads documents through, and says how long it will take" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("said", ["Who is the plumber?", "What time is it?", "Thank you.", "How long will it take?"])
+def test_whatever_is_said_while_she_reads_is_answered_with_how_long_it_still_takes_and_not_by_the_model(reading, said):
+    app = reading
+    app.speaker_speaks().hears(said)
+    assert app.speaker.said == ["I'm still reading your document. I'll be ready in about 7 minutes."]
+    assert app.asked_the_llm() == [] and app.llm.reader.told_later == 0
+    # He spoke to her: what he says to that needs no wake phrase.
+    assert app.listens_on == [app.she_has_said_it()]
+
+
+@pytest.mark.parametrize("said", ["Stop reading.", "Read it later.", "Stop.", "Aura, quiet!"])
+def test_told_to_stop_she_stops_reading_says_so_and_answers_again(reading, said):
+    app = reading
+    app.speaker_speaks().hears(said)
+    assert app.llm.reader.told_later == 1 and app.speaker.said == ["Okay. I'll read the rest later."]
+    assert app.listens_on == [app.she_has_said_it()]
+    app.hears("Who is the plumber?")
+    assert app.asked_the_llm() == ["Who is the plumber?"]
+
+
+def test_stop_while_she_says_how_long_it_takes_ends_what_she_says_and_not_the_reading(reading):
+    app = reading
+    app.speaker_speaks().hears("Who is the plumber?")
+    app.hears("Stop.")
+    assert app.speaker.interrupted == 1 and app.llm.reader.told_later == 0
+    assert app.speaker.said == ["I'm still reading your document. I'll be ready in about 7 minutes."]
+    # ... and "Stop reading." ends the reading whether she speaks or not.
+    app.hears("Who is the plumber?")
+    app.hears("No, stop reading.")
+    assert app.llm.reader.told_later == 1 and app.speaker.said[-1] == "Okay. I'll read the rest later."
+
+
+def test_woken_while_she_reads_she_says_how_long_it_still_takes_in_place_of_her_greeting(reading):
+    app = reading
+    app.llm.reader.reading = False
+    app.speaker_speaks().hears("Go to sleep.")
+    app.she_has_said_it()
+    app.llm.reader.reading = True              # a document arrived while she slept
+    app.says("reading.begin", documents=1, parts=4, left_s=400.0, quiet=False)
+    assert app.speaker.said == [GOING_TO_SLEEP], "asleep, she says nothing of it"
+    app.hears_the_wake_phrase()
+    assert app.speaker.said[-1] == "I'm still reading your document. I'll be ready in about 7 minutes."
+    assert app.listens_on == [app.she_has_said_it()]
+
+
+def test_she_can_still_be_put_to_sleep_and_shut_down_while_she_reads(reading):
+    app = reading
+    app.hears("Go to sleep.")
+    assert app.events == ["sleep.begin"] and app.speaker.said == [GOING_TO_SLEEP]
+    app.taps_the_dark_screen()
+    app.hears("Aura, shut down.")
+    assert app.events[-1] == "shutdown.begin" and app.llm.reader.told_later == 0 and app.asked_the_llm() == []
+
+
+def test_when_the_reading_is_over_she_says_so_and_answers_again(reading):
+    app = reading
+    app.llm.reader.reading = False
+    app.speaker_speaks().says("reading.end", documents=2, stopped=False, quiet=False, took_s=300.0)
+    assert app.speaker.said == ["I've read your documents."]
+    app.she_has_said_it()
+    assert app.listens_on == []
+    app.hears("Who is the plumber?")
+    assert app.asked_the_llm() == ["Who is the plumber?"]
+
+
+@pytest.mark.parametrize("how", [{"stopped": True}, {"quiet": True}, {"documents": 0}])
+def test_nothing_is_said_of_a_reading_that_was_stopped_or_made_while_she_slept_after_she_was_told_to_stop(reading, how):
+    app = reading
+    app.says("reading.begin", documents=1, parts=4, left_s=400.0, quiet=True)
+    app.llm.reader.reading = False
+    app.says("reading.end", **{"documents": 1, "stopped": False, "quiet": False, "took_s": 9.0, **how})
+    assert app.speaker.said == []
+
+
+@pytest.mark.parametrize("state", ["asleep", "locked", "muted"])
+def test_asleep_locked_or_muted_she_says_nothing_of_a_reading(reading, state):
+    app = reading
+    if state == "asleep":
+        app.says("sleep.ask")
+    elif state == "locked":
+        app.says("lock.state", locked=True)
+    else:
+        app.mute(True)
+    said = list(app.speaker.said)
+    app.says("reading.begin", documents=1, parts=4, left_s=400.0, quiet=False)
+    app.llm.reader.reading = False
+    app.says("reading.end", documents=1, stopped=False, quiet=False, took_s=300.0)
+    assert app.speaker.said == said
+
+
+def test_with_no_reading_and_with_a_client_that_has_no_reader_everything_is_as_it_was(app):
+    app.hears("Who is the plumber?")
+    assert app.asked_the_llm() == ["Who is the plumber?"]
+    app.llm.reader = Reader(reading=False)
+    app.hears("Who signed the lease?")
+    assert app.asked_the_llm() == ["Who is the plumber?", "Who signed the lease?"] and app.speaker.said == []
+    del app.llm.reader

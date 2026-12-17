@@ -1145,3 +1145,37 @@ def test_what_was_counted_is_forgotten_with_the_document(data, embedder):
     file.unlink()
     ingest.sync(settled_only=False)
     assert search.facts_of("messages.html") == {}
+
+
+def test_the_search_says_what_a_document_is_about_once_its_map_is_written_and_no_longer_when_the_file_changes(data, embedder, capsys):
+    """The map (rag/maps.py) is written minutes after the index, by the app (llm/reads.py): the search
+    reads it when it is there, without the index having changed."""
+    from rag import maps
+    handbook = put(data, "handbook.txt", "".join(f"Chapter {n}\n\nRule {n} of the club is about thing{n}.\n\n" for n in range(1, 15)))
+    put(data, "notes.txt", PLUMBER)
+    ingest = Ingest(data)
+    ingest.sync(settled_only=False)
+    search = Search(data)
+
+    def about_it() -> str:
+        return next(passage["text"] for passage in search._current()
+                    if (passage["file"], passage["heading"]) == ("handbook.txt", "About this document"))
+    assert search.map_of("handbook.txt") == {} and "What it is about" not in about_it()
+    assert "with a map" not in capsys.readouterr().out
+
+    index = Index.load(index_file(data))
+    made = maps.new("handbook.txt", index.files["handbook.txt"], [p for p in index.passages if p["file"] == "handbook.txt"])
+    made["parts"][0]["about"] = "The first rules."
+    maps.save(data, made)
+    assert search.map_of("handbook.txt") == {}, "half made, it is not used"
+    made["whole"], made["section"] = "The rules of a sailing club, fourteen of them.", "papers"
+    maps.save(data, made)
+    assert search.map_of("handbook.txt")["section"] == "papers" and search.map_of("notes.txt") == {}
+    assert about_it().splitlines()[1] == "What it is about: The rules of a sailing club, fourteen of them."
+    assert "[search] The index has 15 passages of 2 documents, 1 of them with a map" in capsys.readouterr().out
+    # ... and it is found by what the document is about, in words the document does not have.
+    assert any(found.heading == "About this document" for found in search.find("sailing club", 3, 0.0))
+
+    handbook.write_text(handbook.read_text() + "Chapter 15\n\nRule 15 is new.\n")
+    ingest.sync(settled_only=False)
+    assert search.map_of("handbook.txt") == {} and "What it is about" not in about_it()

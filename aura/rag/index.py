@@ -29,6 +29,8 @@ from pathlib import Path
 
 import numpy as np
 
+from rag import maps
+
 # The embedding model, a sentence-transformers name. setup/install_board.sh
 # downloads the model of the same name; a test keeps the two in step. It runs
 # on the CPU and reads English.
@@ -105,10 +107,18 @@ def listing(data_dir: Path) -> list[dict]:
         {"name": "policy.pdf", "progress": 0.4}     the ingest is reading it, and how far it is: from 0
                                                     to under 1, never smaller than it was for the file as
                                                     it is now (rag/ingest.py, "How far a file is")
+        {"name": "paper.pdf", "passages": 61,       it is in the index, and the app is reading it through
+         "read_through": 0.25, "ready_in_s": 140}   or is going to, for its map (rag/maps.py, llm/reads.py):
+                                                    how far that is, from 0 to 1, and in how many seconds
+                                                    from now it will be done (None while she reads it asleep,
+                                                    after she was told to stop: she is woken, and it waits).
+                                                    While the two are there she answers nothing, unless
+                                                    "ready_in_s" is None.
     """
     index = Index.load(index_file(data_dir))
     passages = Counter(passage["file"] for passage in index.passages)
     reading = being_read(data_dir)
+    through = maps.noted(data_dir)
     found = []
     for name, about in sorted(input_files(data_dir).items()):
         if not index.holds(name, about):
@@ -119,7 +129,9 @@ def listing(data_dir: Path) -> list[dict]:
         elif "error" in index.files[name]:
             found.append({"name": name, "error": index.files[name]["error"]})
         else:
-            found.append({"name": name, "passages": passages[name]})
+            found.append({"name": name, "passages": passages[name],
+                          **({key: through[name].get(key) for key in ("read_through", "ready_in_s")}
+                             if name in through else {})})
     return found
 
 

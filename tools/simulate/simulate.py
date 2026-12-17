@@ -932,6 +932,10 @@ def index_documents(scenario: Path, data: Path, index: Path | None = None) -> di
         from rag.index import Index, index_file
         index_file(data).parent.mkdir(parents=True)
         shutil.copy(index, index_file(data))
+        # ... with the maps of its documents, where there are some beside it (aura/rag/maps.py): those a
+        # run with --maps made, or a board's own.
+        if (index.parent / "maps").is_dir():
+            shutil.copytree(index.parent / "maps", index_file(data).parent / "maps")
         made = Index.load(index_file(data))
         if not made.passages:
             raise SystemExit(f"{index} has no passages this app can use: it is empty, or was made another way "
@@ -960,6 +964,28 @@ def index_documents(scenario: Path, data: Path, index: Path | None = None) -> di
     return documents
 
 
+def read_through(report: dict, wanted: bool) -> None:
+    """The documents' maps (aura/llm/reads.py). In the app she reads a document through when it
+    has arrived, and answers nothing meanwhile. Here that never happens by itself, in the middle
+    of the questions: with `wanted` (--maps) every document that is to have a map and has none is
+    read through now, before the first question, and the report says how long each took and how
+    long was worked out for it; without, none is, and the documents are asked about as they are.
+    After the LLM is loaded."""
+    from llm import reads
+    reads.READS_THROUGH = False
+    if not wanted:
+        return
+    began = time.time()
+    report["read_through"] = reads.reader.read(reads.reader.waiting())
+    took = time.time() - began
+    read = report["read_through"]
+    tell(f"Read through: {len(read)} document(s), {sum(one['parts'] for one in read)} parts, in {took:.0f} s "
+         f"({sum(one['worked_out_s'] for one in read):.0f} s were worked out for a board)"
+         + "".join(f"\n  {one['parts']} parts, {one['chars']} characters, in {one['took_s']} s (worked out: "
+                   f"{one['worked_out_s']} s); filed under {one['section']}"
+                   + (f"; {one['left_out']} sentence(s) left out" if one["left_out"] else "") for one in read))
+
+
 def questions_of(scenario: Path) -> list:
     """The scenario's questions.json: each entry a question, or a list of
     questions that are one conversation."""
@@ -967,10 +993,10 @@ def questions_of(scenario: Path) -> list:
 
 
 def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=None,
-        settings: list[str] = (), index: Path | None = None) -> dict:
+        settings: list[str] = (), index: Path | None = None, maps: bool = False) -> dict:
     """Index the scenario's documents, start the app and ask the questions.
     `screen` is the app's screen if it is shown (watching.Watching);
-    `settings` and `index` are what --set and --index gave."""
+    `settings`, `index` and `maps` are what --set, --index and --maps gave."""
     data, played = out / "data", out / "played"
     played.mkdir()
     room = prepare(data, played)
@@ -1011,6 +1037,7 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
     bus.emit("boot.complete")
     if screen:
         report["screen_while_the_models_loaded"]["pictures"] = screen.pictures()
+    read_through(report, maps)
 
     # The app, wired as aura.py wires it.
     from dialog.conversation import Conversation
@@ -1120,6 +1147,8 @@ def main() -> int:
     parser.add_argument("--set", action="append", default=[], metavar="MODULE.NAME=VALUE",
                         help="for this run, give a constant of the app this value (JSON)")
     parser.add_argument("--only", metavar="N,N", help="say only the entries with these numbers, counted from 1")
+    parser.add_argument("--maps", action="store_true",
+                        help="have her read the long documents through first, for their maps (aura/llm/reads.py)")
     arguments = parser.parse_args()
     if arguments.spoken:
         user.KEPT = arguments.spoken.resolve()
@@ -1135,7 +1164,8 @@ def main() -> int:
 
     tell(f"Output: {out}\nTimes are this machine's" + ("" if gpu_for_whisper() else ", not the board's") + ".\n")
     with app_output_in(out) as log:
-        options = {"settings": arguments.set, "index": arguments.index and arguments.index.resolve()}
+        options = {"settings": arguments.set, "index": arguments.index and arguments.index.resolve(),
+                   "maps": arguments.maps}
         if arguments.screen:
             # Qt has this thread, and the simulation one of its own.
             sys.path.insert(0, str(REPO / "aura"))

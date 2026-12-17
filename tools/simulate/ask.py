@@ -260,7 +260,8 @@ def clock_for(question: dict):
 
 
 def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered: bool, whole: bool,
-        settings: list[str], user: str | None, index: Path | None = None, told: Path | None = None) -> dict:
+        settings: list[str], user: str | None, index: Path | None = None, told: Path | None = None,
+        maps: bool = False) -> dict:
     """Index the scenario's documents, or take the index at `index`, and ask the questions. What the user
     has told her of himself is what is in the folder `told`, or in the scenario's own told/, or nothing."""
     data = out / "data"
@@ -296,7 +297,9 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
         if not llm_engine.load():
             raise SystemExit(f"ask: the LLM did not load; see {out / 'app.log'}")
         tell(f"The LLM loaded in {time.time() - began:.1f} s.")
+        simulate.read_through(report, maps)
     else:
+        simulate.read_through(report, False)
         llm_engine.load_search()
     tell("")
 
@@ -433,8 +436,12 @@ def main() -> int:
                         help="ask this index (a board's data/embeddings/index.npz) in place of the scenario's documents")
     parser.add_argument("--told", type=Path, metavar="FOLDER",
                         help="what the user has told her of himself, as the app keeps it (a data/told/ folder)")
+    parser.add_argument("--maps", action="store_true",
+                        help="have her read the long documents through first, for their maps (aura/llm/reads.py)")
     parser.add_argument("--out", type=Path, help="folder for the report (must not exist)")
     arguments = parser.parse_args()
+    if arguments.maps and arguments.search:
+        parser.error("--maps needs the model that writes them, and --search loads none")
 
     if arguments.ask:
         asked = [(str(part), {"ask": text}, part == 1) for part, text in enumerate(arguments.ask, 1)]
@@ -450,7 +457,7 @@ def main() -> int:
         report = run(arguments.scenario.resolve(), asked, out, answered=not arguments.search,
                      whole=bool(arguments.ask), settings=arguments.set, user=arguments.user,
                      index=arguments.index and arguments.index.resolve(),
-                     told=arguments.told and arguments.told.resolve())
+                     told=arguments.told and arguments.told.resolve(), maps=arguments.maps)
 
     simulate.the_model_is_let_go()
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")

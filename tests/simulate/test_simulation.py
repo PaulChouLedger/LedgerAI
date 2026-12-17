@@ -810,6 +810,55 @@ def test_a_board_is_asked_with_its_own_index_which_is_copied_and_left_as_it_is(s
     assert not (data / "input").exists()
 
 
+def test_the_maps_beside_an_index_come_with_it_and_those_are_left_as_they_are(sim, tmp_path):
+    """The maps of a board's documents (aura/rag/maps.py), or those a run with --maps made."""
+    from rag import maps
+    from rag.index import Index, index_file
+    theirs = tmp_path / "board" / "embeddings" / "index.npz"
+    index = Index()
+    index.files["paper.pdf"] = {"size": 9, "mtime_ns": 5}
+    index.add("paper.pdf", [{"heading": "", "text": f"Sentence {number}.", "parts": []} for number in range(12)],
+              np.zeros((12, 4), np.float32))
+    index.save(theirs)
+    made = {**maps.new("paper.pdf", index.files["paper.pdf"], index.passages), "whole": "A paper.", "section": "work"}
+    maps.save(tmp_path / "board", made)
+    data = tmp_path / "out" / "data"
+    sim.simulate.index_documents(tmp_path / "no scenario", data, theirs)
+    assert maps.made(data, index.files, index.passages) == {"paper.pdf": made}
+    maps.map_file(data, "paper.pdf").unlink()
+    assert maps.made(tmp_path / "board", index.files, index.passages) == {"paper.pdf": made}
+
+
+def test_the_tools_never_read_documents_through_by_themselves_and_do_before_the_first_question_when_told_to(sim, monkeypatch):
+    """In the app she reads a long document through when it has arrived and answers nothing
+    meanwhile (aura/llm/reads.py). In a run of questions that would be a reading in the middle of
+    them, minutes long, by a reader whose thread nobody ends."""
+    from llm import reads
+    monkeypatch.setattr(reads, "READS_THROUGH", True)
+    read = []
+    monkeypatch.setattr(reads.reader, "waiting", lambda: ["what waits"])
+    monkeypatch.setattr(reads.reader, "read", lambda waits: read.append(waits) or [
+        {"parts": 3, "chars": 17000, "took_s": 40.5, "worked_out_s": 44.0, "begun_again": 0, "left_out": 2, "section": "work"}])
+    report, told = {}, []
+    monkeypatch.setattr(sim.simulate, "tell", told.append)
+    sim.simulate.read_through(report, False)
+    assert reads.READS_THROUGH is False and read == [] and report == {} and told == []
+    reads.reader.start()
+    assert reads.reader._thread is None, "no thread looks for documents to read"
+
+    monkeypatch.setattr(reads, "READS_THROUGH", True)
+    sim.simulate.read_through(report, True)
+    assert reads.READS_THROUGH is False and read == [["what waits"]]
+    assert report["read_through"][0]["parts"] == 3
+    assert told == ["Read through: 1 document(s), 3 parts, in 0 s (44 s were worked out for a board)\n"
+                    "  3 parts, 17000 characters, in 40.5 s (worked out: 44.0 s); filed under work; 2 sentence(s) left out"]
+    # Both tools do it when the model is loaded, and before anything is asked; the search alone loads no model.
+    for tool in ("simulate.py", "ask.py"):
+        source = (SIMULATE / tool).read_text()
+        assert "read_through(report, maps)" in source and '"--maps"' in source
+    assert "--maps needs the model that writes them, and --search loads none" in (SIMULATE / "ask.py").read_text()
+
+
 def test_an_index_made_another_way_is_refused_with_what_to_do(sim, tmp_path, monkeypatch):
     from rag import index as index_module
     from rag.index import Index

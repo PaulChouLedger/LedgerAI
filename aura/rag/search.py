@@ -24,7 +24,7 @@ from typing import Optional
 
 import numpy as np
 
-from rag import about, where
+from rag import about, maps, where
 from rag.index import Embedder, Index, as_embedded, index_file
 from rag.words import Words
 
@@ -44,6 +44,7 @@ class Search:
     def __init__(self, data_dir: Path) -> None:
         self._embed = Embedder()
         self._file = index_file(data_dir)
+        self._data_dir = Path(data_dir)
         self._read_as: Optional[tuple] = None       # what the index file was like when it was read
         # The passages of that index, and after them those that say what the documents are (rag/about.py);
         # the vector of each; and the index's own by their words (rag/words.py).
@@ -54,6 +55,7 @@ class Search:
         self._under: dict = {}                      # (file, heading) -> the index's passages that stand under it
         self._scored: dict = {}                     # the last questions, and the embedding model's scores for each
         self._facts: dict = {}                      # file -> what the ingest counted of it as a whole, where it did
+        self._maps: dict = {}                       # file -> its map, where it has one that is written (rag/maps.py)
 
     def _current(self) -> list:
         """The passages there are to find, with the index as it is on disk now."""
@@ -62,6 +64,9 @@ class Search:
             now = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
         except FileNotFoundError:
             now = None
+        # ... and the documents' maps as they are: one that is written changes what is said of its
+        # document (rag/about.py).
+        now = now and (*now, maps.as_they_are(self._data_dir))
         if now != self._read_as:
             index = Index.load(self._file)
             self._read_as = now
@@ -70,7 +75,8 @@ class Search:
             self._under = {}
             for passage in index.passages:
                 self._under.setdefault((passage["file"], passage["heading"]), []).append(passage)
-            more = about.passages(index.passages, index.files)
+            self._maps = maps.made(self._data_dir, index.files, index.passages)
+            more = about.passages(index.passages, index.files, self._maps)
             self._facts = {name: of_it["facts"] for name, of_it in index.files.items() if of_it.get("facts")}
             self._passages = index.passages + more
             self._own = len(index.passages)
@@ -78,7 +84,8 @@ class Search:
                 [as_embedded(passage["file"], passage["heading"], passage["text"]) for passage in more])]) \
                 if more else index.vectors
             print(f"[search] The index has {len(index.passages)} passages "
-                  f"of {len({passage['file'] for passage in index.passages})} documents")
+                  f"of {len({passage['file'] for passage in index.passages})} documents"
+                  + (f", {len(self._maps)} of them with a map" if self._maps else ""))
         return self._passages
 
     def ready(self) -> int:
@@ -95,6 +102,12 @@ class Search:
         many messages it has, whose, and from when to when. {} of a document nothing is counted of."""
         self._current()
         return self._facts.get(file, {})
+
+    def map_of(self, file: str) -> dict:
+        """The map of the document `file` (rag/maps.py): its parts, what each is about, what the
+        whole is about and where it is filed; {} of a document that has none that is written."""
+        self._current()
+        return self._maps.get(file, {})
 
     def find(self, question: str, most: int, least_score: float) -> list[Found]:
         """The `most` passages closest to `question`, closest first, leaving

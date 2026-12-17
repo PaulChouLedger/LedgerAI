@@ -67,9 +67,13 @@ def llm(monkeypatch):
     for name in ("llm.client", "core.bus"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     engine, filler = Engine(), Filler()
+    # The reading of documents through (llm/reads.py, with tests of its own): the client starts it and no more.
+    reader = types.SimpleNamespace(started=0, reading=False)
+    reader.start = lambda: setattr(reader, "started", reader.started + 1)
     package = importlib.import_module("llm")
     for name, stand_in in (("engine", types.SimpleNamespace(llm_engine=engine)),
-                           ("filler", types.SimpleNamespace(filler=filler))):
+                           ("filler", types.SimpleNamespace(filler=filler)),
+                           ("reads", types.SimpleNamespace(reader=reader))):
         monkeypatch.setitem(sys.modules, "llm." + name, stand_in)
         monkeypatch.setattr(package, name, stand_in, raising=False)
     module = importlib.import_module("llm.client")
@@ -99,7 +103,7 @@ def llm(monkeypatch):
             return thread
 
     llm = LLM()
-    llm.engine, llm.bus, llm.filler = engine, bus, filler
+    llm.engine, llm.bus, llm.filler, llm.reader = engine, bus, filler, reader
     # No thread of the keeper's looks whether the conversation is over (it would go on looking after
     # the test, and keep with another test's engine 45 s later): a test says when it is.
     llm.client.keeper.stop()
@@ -486,6 +490,10 @@ def test_the_keeper_asks_the_engine_and_keeps_nothing_while_a_reply_is_worked_ou
 
 def test_the_small_model_is_started_with_the_client_and_not_at_the_first_question(llm):
     assert llm.filler.started == 1 and llm.filler.asked == []
+
+
+def test_documents_are_read_through_from_when_there_is_a_client_and_the_conversation_finds_the_reader_on_it(llm):
+    assert llm.reader.started == 1 and llm.client.reader is llm.reader
 
 
 def test_a_phrase_that_fails_its_test_is_not_said_and_a_plain_one_is_said_in_its_place(llm, capsys):
