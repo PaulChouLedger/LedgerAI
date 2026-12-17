@@ -371,17 +371,22 @@ Item {
             // her voice is loud while she speaks. As drawn its outer edge is 474 from the middle and, at its
             // thickest, 28, its inner edge 448 (Halo says why it is not what these numbers say).
             // While she starts it is as far round as she has come, and while she shuts down as far as there is
-            // time left; then it moves with her voice if she says something. In a finger's grip it is a
-            // little thicker and brighter, whatever she is doing: it has been taken hold of.
+            // time left; then it moves with her voice if she says something. While she starts it also breathes,
+            // thicker and brighter and back once in two seconds, from her first second to her last: it goes
+            // round only as each model is loaded, and one that takes minutes left a still arc over still
+            // words, which is a page that has stopped (the user's word, 16 December). In a finger's grip it
+            // is a little thicker and brighter, whatever she is doing: it has been taken hold of.
             Halo {
                 objectName: "ring"
                 anchors.centerIn: parent; size: 1134; turn: face.t * 30
                 sweep: 360 * face.drawnRound
                 thickness: Math.min(28, 5 + 2 * face.wake + face.hearing * (11 + 10 * face.pulse) + face.working * (5 + 3 * face.pulse)
                                         + face.saying * (5 + 16 * face.voice) + (face.starting + face.going) * (5 + 8 * face.voice)
+                                        + 5 * face.starting * face.pulse
                                         + face.locks * (8 * face.voice + 8 * face.opened) + 5 * face.gripped)
                 glow: 0.35 + face.hearing * (0.4 + 0.25 * face.pulse) + face.working * 0.3 + face.saying * (0.3 + 0.35 * face.voice)
-                      + (face.starting + face.going) * 0.35 + 0.45 * face.locks * face.opened + 0.3 * face.gripped
+                      + (face.starting + face.going) * 0.35 + 0.25 * face.starting * face.pulse
+                      + 0.45 * face.locks * face.opened + 0.3 * face.gripped
                 opacity: (0.55 + 0.45 * Math.max(face.wake, face.hearing, face.saying, face.starting, face.going, face.locks, face.gripped))
                          * (1 - face.silenced) * face.came
             }

@@ -646,6 +646,50 @@ def test_once_she_has_started_the_ring_is_whole_whatever_it_was_told_of_how_far_
     assert min(listening) > THE_RING_IS_DRAWN, listening
 
 
+ACROSS_THE_RING = r'''
+import json, math, sys
+from PySide6.QtGui import QImage
+image = QImage(sys.argv[1])
+def light(degrees, out):                        # clockwise from the top, and so far from the middle
+    colour = image.pixelColor(int(540 + out * math.sin(math.radians(degrees))), int(540 - out * math.cos(math.radians(degrees))))
+    return colour.red() + colour.green() + colour.blue()
+places = [float(degrees) for degrees in sys.argv[2:]]
+print(json.dumps({"thick": [sum(light(degrees, out) > 330 for out in range(430, 500)) for degrees in places],
+                  "light": [sum(light(degrees, out) for out in range(430, 540)) for degrees in places]}))
+'''
+A_THIRD_OF_HER_START = (30, 90, 150)            # degrees round, where the ring is drawn when she is half way
+
+
+def across_the_ring(tmp_path, at, **shows):
+    """Draw the face showing `shows` at that second of its time, and measure across the ring at three places
+    of it: how many points of the ring itself there are from its inner edge to its outer one ("thick"), and
+    all the light there, its glow with it ("light")."""
+    result = look(FACE, "--picture", tmp_path / "face.png", "--at", at, "--within", INSIDE_THE_RING,
+                  *(arg for name, value in shows.items() for arg in ("--set", f"{name}={value}")))
+    assert result.returncode == 0, result.stdout + result.stderr
+    result = subprocess.run([str(PYTHON), "-c", ACROSS_THE_RING, str(tmp_path / "face.png"), *map(str, A_THIRD_OF_HER_START)],
+                            capture_output=True, text=True, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+@needs_the_environment
+def test_while_she_starts_the_ring_breathes_so_that_a_model_that_is_long_in_loading_is_not_a_page_that_stopped(tmp_path):
+    """The ring goes round only as each model is loaded, so between two of them nothing on the page moved
+    (the user, 16 December). Its pulse is once in two seconds: least a second and a half into the face's
+    time, most at half a second. While she shuts down the ring goes with the seconds and does not breathe."""
+    starting = {"mode": "boot", "progress": 0.48, "status": "Getting ready to listen"}
+    least, most = across_the_ring(tmp_path, 1.5, **starting), across_the_ring(tmp_path, 0.5, **starting)
+    for place, degrees in enumerate(A_THIRD_OF_HER_START):
+        assert most["thick"][place] >= least["thick"][place] + 3, f"{degrees} degrees round, it is no thicker ({least}, {most})"
+        assert most["light"][place] > 1.4 * least["light"][place], f"{degrees} degrees round, it is no brighter ({least}, {most})"
+    leaving = {"mode": "shutdown", "progress": 0.9, "seconds": 10}
+    least, most = across_the_ring(tmp_path, 1.5, **leaving), across_the_ring(tmp_path, 0.5, **leaving)
+    for place, degrees in enumerate(A_THIRD_OF_HER_START):
+        assert abs(most["thick"][place] - least["thick"][place]) <= 1, f"{degrees} degrees round ({least}, {most})"
+        assert most["light"][place] < 1.2 * least["light"][place], f"{degrees} degrees round ({least}, {most})"
+
+
 @needs_the_environment
 def test_the_ring_at_its_thickest_leaves_the_room_the_bubbles_are_held_to(tmp_path):
     """The ring is drawn smaller than its size says (Halo.qml says why), so where it is is measured here:
