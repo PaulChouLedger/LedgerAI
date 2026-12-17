@@ -2611,11 +2611,15 @@ def test_let_go_as_it_goes_the_face_runs_on_and_comes_to_rest(turned):
     before, going, at_rest = turned["from the ring, across the face"], turned["let go as it went"], turned["run out"]
     a_finger_that_went_quickly(going["let_go"])
     with_the_finger = before["turned"] + 60
-    assert going["let_go"]["turned"] == about(with_the_finger) and going["let_go"]["turning"]
+    assert going["held"]["turned"] == about(with_the_finger), "with the finger, until it is lifted"
+    assert going["let_go"]["turning"], "and let go, it runs on"
     assert going["let_go"]["kept"] == before["kept"], "nothing is kept while it runs"
     assert not at_rest["turning"]
     on = (at_rest["turned"] - with_the_finger) % 360
     assert 10 < on < 200, "the way it was going, and no more than half a turn"
+    # Where it is as the finger is lifted is not held to where the finger left it: lifting it lets the
+    # screen draw, and the face may have run on by a frame when it is read (ten degrees, one run in six).
+    assert -0.5 <= going["let_go"]["turned"] - with_the_finger < on, "it has gone no way but on"
     assert 0 <= at_rest["turned"] < 360 and at_rest["kept"] == about(at_rest["turned"])
     assert at_rest["in_the_file"] == at_rest["kept"]
 
