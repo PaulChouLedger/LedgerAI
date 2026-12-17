@@ -207,6 +207,7 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "removing": "", "following": False, "clock": result["clock"][0], "day": result["clock"][1],
                                "picking": False, "picked": [], "many": False, "filesSay": "",
                                "late": False, "sure": False, "trouble": "", "troubleSays": "",
+                               "seek": "", "sought": "", "found": 0, "foundSays": "",
                                "zone": "", "zoneIs": "", "zoneOffset": "", "region": "", "regionIs": "", "places": [],
                                "zoning": "", "zoneWhy": "", "offered": False,
                                "remembers": False, "keeping": True, "told": 0, "folder": "", "folderIs": "", "things": [],

@@ -8,6 +8,12 @@
 // while the app has not answered: the list takes no tap), and the line under the page's name says what came
 // of it. A bar at the list's right edge says how far down a long list is: the Americas have 144 places.
 //
+// A place can also be looked for by its name (the user, 16 December, asked what the long lists should have:
+// "A typed search with the panel's keyboard"). Beside the control that goes back is one that brings the keys
+// up in the list's place (`seek` is "typing"); the line over what is typed says how many places of every
+// region have it, as it is typed, and the key that enters lists them (`seek` is "found"), to be tapped as a
+// region's places are. The face finds them (face.py); nothing is looked for here.
+//
 // In the first setup (`setup`) the page begins with the zone the board has (`offered`), to be kept with one
 // tap or changed: a board is in the zone of whoever flashed it. No time is shown with it, which a board
 // that was in a box for a month does not know until a network sets its clock.
@@ -24,11 +30,21 @@ Item {
     property string region: ""               // the region whose places are listed; "" while the regions are
     property string regionIs: ""             // and how it is written ("Americas")
     property var places: []                  // each its name, what it says, its detail, whether it opens and whether it is chosen
+    property string seek: ""                 // a place is looked for by what it is called: "typing" while the keys are up, "found" while those found are listed
+    property string sought: ""               // what was typed of the name, as the face took it
+    property int found: 0                    // how many places have it
+    property string foundSays: ""            // and what is said of that
+    readonly property bool typing: seek === "typing"
+    // What the list is filled for: a region, "" for the regions, or what was looked for.
+    readonly property string lists: seek === "found" ? "found " + sought : region
     property string zoning: ""               // the place that is being set, as it is written
     property string why: ""                  // why the last one was not set
     property bool setup: false               // she is being set up for the first time
     property bool offered: false             // and the zone the board has is shown, to be kept or changed
     signal placeTapped(string name)
+    signal seekTapped()                      // the control that looks for a place by name
+    signal placeTyped(string text)           // what has been typed of it, at each key
+    signal foundEntered()                    // the key that enters: list those that have it
     signal keepTapped()                      // in the setup: the zone the board has is the right one
     signal otherTapped()                     // and it is not
     signal backTapped()
@@ -40,7 +56,7 @@ Item {
     // The list begins where the marked row is, each time the page is opened and each time it lists something
     // else, for which it is emptied and filled anew. While it lists the same its rows are changed one by one,
     // so it stays where the finger left it.
-    property string listed: "?"              // what the list was last filled for: a region, or "" for the regions
+    property string listed: "?"              // what the list was last filled for (`lists`)
     function settle() {
         let chosen = -1
         for (let i = 0; i < places.length; i++) {
@@ -53,8 +69,20 @@ Item {
             list.positionViewAtBeginning()
     }
     onVisibleChanged: if (visible) settle()
+    // The keys begin with what the face has of the name: nothing, or what was typed before its places were listed.
+    onTypingChanged: {
+        if (!typing)
+            return
+        keys.names = false
+        keys.text = sought
+        keys.signs = false
+        keys.capital = false
+        keys.names = true                    // a place's name: each word begins with a capital by itself
+    }
     onPlacesChanged: {
-        if (listed !== region)
+        if (typing)
+            return                           // the list is not shown, and is filled when it is
+        if (listed !== lists)
             rows.clear()
         for (let i = 0; i < places.length; i++) {
             if (i < rows.count)
@@ -64,8 +92,8 @@ Item {
         }
         if (rows.count > places.length)
             rows.remove(places.length, rows.count - places.length)
-        if (listed !== region) {
-            listed = region
+        if (listed !== lists) {
+            listed = lists
             settle()
         }
     }
@@ -73,19 +101,69 @@ Item {
 
     Type {
         objectName: "head"
-        anchors.horizontalCenter: parent.horizontalCenter; y: 190
-        text: page.offered || page.region === "" ? "Time zone" : page.regionIs; display: true; size: Look.head
+        anchors.horizontalCenter: parent.horizontalCenter; y: page.typing ? 140 : 190
+        text: page.offered || page.region === "" || page.seek !== "" ? "Time zone" : page.regionIs; display: true; size: Look.head
     }
 
-    // The regions, or a region's places.
+    // The keys a place's name is typed with, in the list's place.
     Item {
         anchors.fill: parent
-        visible: !page.offered
+        visible: !page.offered && page.typing
+        Type {
+            objectName: "finds"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 204
+            width: Math.min(implicitWidth, 600); elide: Text.ElideRight
+            text: page.foundSays; size: Look.note; color: Look.dim
+            textFormat: Text.PlainText       // a place's name is the app's: shown as it is, not as markup
+        }
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter; y: 248
+            width: 640; height: 72; radius: Look.medium
+            color: Look.field; border.width: 2; border.color: Look.edge
+            Item {
+                anchors.fill: parent; anchors.leftMargin: 28; anchors.rightMargin: 28
+                clip: true
+                Row {
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: Math.min((parent.width - width) / 2, parent.width - width)
+                    spacing: 0
+                    Type { objectName: "sought"; text: keys.text; size: Look.body; weight: Look.strong; textFormat: Text.PlainText }
+                    Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 3; height: 40; radius: 1.5; color: Look.ink }
+                }
+            }
+        }
+        Keyboard {
+            id: keys
+            objectName: "place keys"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 348
+            enter: "Show"
+            ready: page.found > 0
+            onEntered: page.foundEntered()
+            onTextChanged: {
+                if (page.typing)
+                    page.placeTyped(text)
+            }
+        }
+        GlassButton {
+            objectName: "back"
+            anchors.horizontalCenter: parent.horizontalCenter; y: 828
+            backdrop: page.backdrop; icon: "chevron-left"; size: Look.control
+            onTapped: page.backTapped()
+        }
+    }
+
+    // The regions, a region's places, or the places that were found by name.
+    Item {
+        anchors.fill: parent
+        visible: !page.offered && !page.typing
+        // The control that looks for a place by name stands beside the one that goes back, or goes on.
+        readonly property bool seeks: page.seek === ""
         Type {
             objectName: "standing"
             anchors.horizontalCenter: parent.horizontalCenter; y: 264
             width: Math.min(implicitWidth, 600); elide: Text.ElideRight
-            text: page.zoning !== "" ? "Setting " + page.zoning : page.why !== "" ? page.why : page.inForce
+            text: page.zoning !== "" ? "Setting " + page.zoning : page.why !== "" ? page.why
+                : page.seek === "found" ? page.foundSays : page.inForce
             size: Look.note; color: page.why !== "" && page.zoning === "" ? Look.warm : Look.dim
             textFormat: Text.PlainText       // a place's name is the app's: shown as it is, not as markup
         }
@@ -155,15 +233,23 @@ Item {
         }
         GlassButton {
             objectName: "back"
-            visible: !page.setup || page.region !== "" || page.zoneIs !== ""
-            anchors.horizontalCenter: parent.horizontalCenter; y: 768
+            visible: !page.setup || page.region !== "" || page.zoneIs !== "" || page.seek !== ""
+            x: (parent.width - width) / 2 - (parent.seeks ? 64 : 0); y: 768
             backdrop: page.backdrop; icon: "chevron-left"; size: Look.control
             onTapped: page.backTapped()
         }
         GlassButton {
+            objectName: "seek"
+            visible: parent.seeks
+            x: (parent.width - width) / 2 + (next.visible ? -64 : 64); y: 768
+            backdrop: page.backdrop; icon: "search"; size: Look.control
+            onTapped: page.seekTapped()
+        }
+        GlassButton {
+            id: next
             objectName: "next"
-            visible: page.setup && page.region === "" && page.zoneIs === ""
-            anchors.horizontalCenter: parent.horizontalCenter; y: 768
+            visible: page.setup && page.region === "" && page.zoneIs === "" && page.seek === ""
+            x: (parent.width - width) / 2 + 64; y: 768
             backdrop: page.backdrop; icon: "chevron-right"; size: Look.control
             onTapped: page.nextTapped()
         }

@@ -123,6 +123,10 @@ Item {
     property string zone: ""                 // the zone the board is in, as the app names it
     property string zoneIs: ""
     property string zoneOffset: ""
+    property string seek: ""
+    property string sought: ""
+    property int found: 0
+    property string foundSays: ""
     property string region: ""
     property string regionIs: ""
     property var places: []
@@ -218,6 +222,9 @@ Item {
     signal zoneTapped()                      // on General: the time zone
     signal ownerOnlyTapped()                 // on General: the switch that holds her to her owner's voice
     signal placeTapped(string name)          // on its page: a region, or a place, in the list
+    signal seekTapped()                      // the control that looks for a place by its name
+    signal placeTyped(string text)           // what has been typed of the name
+    signal foundEntered()                    // the key that enters: list the places that have it
     signal zoneKept()                        // in the first setup: the zone the board has is the right one
     signal zoneOther()                       // and it is not: the list
     signal memoryTapped()                    // on the settings: what she keeps of what the user told her
@@ -673,9 +680,13 @@ Item {
             visible: opacity > 0.01; opacity: face.page === "zone" ? face.paging : 0
             enabled: opacity > 0.99
             backdrop: backdrop; zoneIs: face.zoneIs; zoneOffset: face.zoneOffset
+            seek: face.seek; sought: face.sought; found: face.found; foundSays: face.foundSays
             region: face.region; regionIs: face.regionIs; places: face.places
             zoning: face.zoning; why: face.zoneWhy; setup: face.setup; offered: face.offered
             onPlaceTapped: (name) => face.placeTapped(name)
+            onSeekTapped: face.seekTapped()
+            onPlaceTyped: (text) => face.placeTyped(text)
+            onFoundEntered: face.foundEntered()
             onKeepTapped: face.zoneKept()
             onOtherTapped: face.zoneOther()
             onBackTapped: face.backTapped()

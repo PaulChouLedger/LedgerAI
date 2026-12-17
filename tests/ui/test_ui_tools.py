@@ -189,7 +189,7 @@ ON_A_NETWORK = {"page": "wifi", "networks": NETWORKS, "network": "Alder Home", "
 # The time zone, as face.py says it once the app has said which there are: the zone the board is in, the
 # regions, and a region's places. The page is a list and the control that goes back.
 ZONE = {"zone": "America/Chicago", "zoneIs": "Chicago", "zoneOffset": "UTC−6"}
-ZONE_PAGE = {"places", "back"}
+ZONE_PAGE = {"places", "back", "seek"}        # the list, the way back, and the control that looks for a place by name
 REGIONS = json.dumps([{"name": name, "says": says, "detail": "", "opens": name != "UTC", "chosen": name == "America"}
                       for name, says in (("Africa", "Africa"), ("America", "Americas"), ("Antarctica", "Antarctica"),
                                          ("Arctic", "Arctic"), ("Asia", "Asia"), ("Atlantic", "Atlantic Ocean"),
@@ -280,6 +280,16 @@ STATES = {
     "the time zone's page, a zone being set": ({**IN_THE_AMERICAS, "zoning": "Toronto"}, ZONE_PAGE),
     "the time zone's page, a zone that was not set": ({**IN_THE_AMERICAS, "zoneWhy": "That time zone could not be set"}, ZONE_PAGE),
     "the time zone's page, told nothing of the zone": ({"page": "zone"}, ZONE_PAGE),
+    # A place looked for by its name: the keys, and then the places that have what was typed.
+    "the time zone's page, the keys for a place's name": (
+        {"page": "zone", **ZONE, "seek": "typing", "foundSays": "Type a place's name"}, {"back"}),
+    "the time zone's page, a place's name being typed": (
+        {"page": "zone", **ZONE, "sought": "new", "found": "2", "foundSays": "2 places", "seek": "typing"}, {"back"}),
+    "the time zone's page, a name no place has": (
+        {"page": "zone", **ZONE, "sought": "newx", "foundSays": "No place of that name", "seek": "typing"}, {"back"}),
+    "the time zone's page, the places that were found": (
+        {"page": "zone", **ZONE, "sought": "to", "found": "3", "foundSays": '3 places with "to"', "seek": "found", "places": PLACES},
+        {"places", "back"}),
     # Once the app has said what she keeps of what he told her, the settings have a row for it, and the page it opens.
     "the settings, with the memory": ({"page": "settings", "network": "Alder Home", **MEMORY}, SETTINGS | {"memory"}),
     "the settings, with the memory switched off": ({"page": "settings", **MEMORY, "keeping": "false"}, SETTINGS | {"memory"}),
@@ -338,7 +348,8 @@ STATES = {
     # zones to choose from and none in force there is the list, and a control that goes on without one.
     "the first setup, the board's time zone": ({"page": "zone", "setup": "true", "offered": "true", **ZONE}, {"keep", "other"}),
     "the first setup, the time zones": ({"page": "zone", "setup": "true", **ZONE, "places": REGIONS}, ZONE_PAGE),
-    "the first setup, the time zones and none to go back to": ({"page": "zone", "setup": "true", "places": REGIONS}, {"places", "next"}),
+    "the first setup, the time zones and none to go back to": (
+        {"page": "zone", "setup": "true", "places": REGIONS}, {"places", "next", "seek"}),
     # In it a passcode comes first, with no control that goes on or back; then the rows.
     "the first setup, a passcode to choose": ({"page": "security", "setup": "true", "securing": "new"}, set()),
     "the first setup, the passcode once more": ({"page": "security", "setup": "true", "securing": "again"}, set()),

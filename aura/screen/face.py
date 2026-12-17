@@ -92,14 +92,21 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 with a control that goes on; then the time zone, if the app
                 has said which there are; then the passcode, which is not
                 passed over; then the Security page's rows, with that control
-    zone        the time zone the board is in, as the app names it
-                ("America/Chicago"); "" until the app has said
-    zoneIs      its place, as it is written ("Chicago"), for General's row
     gated       the lock has said whether what is said to her open is held
                 to her owner's voice: General has a row for it
     ownerOnly   and it is, as the row's switch shows it
     ownerWhy    what came of the last tap on it when nothing did
+    zone        the time zone the board is in, as the app names it
+                ("America/Chicago"); "" until the app has said
+    zoneIs      its place, as it is written ("Chicago"), for General's row
     zoneOffset  and how far it is from UTC now ("UTC−6"); "" if not known
+    seek        on the zone's page a place is looked for by its name:
+                "typing" while the keys are up for it, "found" while the
+                places that have what was typed are listed; "" otherwise
+    sought      what was typed of the name
+    found       how many places have it
+    foundSays   and what the page says of that ("12 places", the one
+                place's name, "No place of that name")
     region      on the zone's page: the region whose places are listed
                 ("America"), or "" while the regions are
     regionIs    and how that region is written ("Americas")
@@ -107,8 +114,9 @@ screen.py hands it the events and the taps and sets what it says on the face.
                 zone's as the app names it), what it "says" ("Americas",
                 "Buenos Aires, Argentina"), its "detail" (a place's offset),
                 whether it "opens" (a region does) and whether it is "chosen"
-                (the zone in force, or the region that has it); [] while
-                the page is not open
+                (the zone in force, or the region that has it); the places
+                that were found, while those are listed; [] while the page
+                is not open
     zoning      the place that was tapped and is being set, as it is written,
                 until the app says it is or why not; or ""
     zoneWhy     why the last one was not set, in words
@@ -306,6 +314,16 @@ theirs: a board that was in a box for a month begins at the hour it was
 switched off, until a network sets its clock, and the Wi-Fi comes after the
 setup.
 
+A place can also be looked for by its name (the user, 16 December, asked
+what the long lists should have, the Americas' being 144 places: "A typed
+search with the panel's keyboard"). A control beside the one that goes back
+brings the keys up; what is typed is held against every place there is, of
+every region, by its letters and digits alone and whatever their case, and
+the page says how many have it as it is typed. The key that enters lists
+them, those that begin with what was typed first, and a tap on one asks for
+it as a tap in a region's list does. Back goes from that list to the keys
+with what was typed, and from the keys to the list that was there.
+
 What she keeps of what the user told her of himself (llm/told.py) has a page
 of the settings, "Memory". The app says what is kept ("told.listed": the
 setting, and the sections, each with its things: a number, his own words,
@@ -379,6 +397,8 @@ UTC = "UTC"
 # A zone that was asked for and of which the app has said nothing after this long was not set.
 ZONE_SET_WITHIN_S = 10.0
 ZONE_NOT_SET = "The time zone was not set"
+# As much of a place's name as is taken from the keys: the longest written is under forty characters.
+PLACE_TYPED_AT_MOST = 40
 # Opened, the lock is shown opening this long before the face is there.
 UNLOCKING_S = 1.4
 # Where there are no pages, and nothing is opened.
@@ -569,6 +589,9 @@ class Face:
         self.restarting = False     # the seconds she counts are to a restart
         self.zone = ""              # the time zone the board is in, as the app names it; "" until it has said
         self.region = ""            # the region whose places the zone's page lists; "" while it lists the regions
+        self.seek = ""              # a place is looked for by name: "typing" while the keys are up, "found" while those found are listed
+        self.sought = ""            # what was typed of the name
+        self._found = []            # the zones whose place has it, those that begin with it first
         self.places: list = []      # what it lists
         self.zoning = ""            # the zone that was asked for, until the app says what came of it
         self.zone_why = ""          # why the last one was not set
@@ -626,6 +649,7 @@ class Face:
                 "puck": self.puck, "naming": self.naming, "nameWhy": self.name_why,
                 "user": self.user, "whose": self.whose,
                 "zone": self.zone, "zoneIs": place(self.zone), "zoneOffset": offset(self._offsets.get(self.zone)),
+                "sought": self.sought, "found": len(self._found), "foundSays": self._says_of_found(), "seek": self.seek,
                 "region": self.region, "regionIs": REGIONS.get(self.region, ""), "places": self.places,
                 "zoning": place(self.zoning), "zoneWhy": self.zone_why, "offered": self.offered,
                 "remembers": self.remembers, "keeping": self.keeping, "told": len(self._all_kept()),
@@ -762,7 +786,9 @@ class Face:
         page was asking for it goes to that page's rows, and the app is told
         that nothing is to come of it. From a region's places it goes to the
         regions, and in the setup from the regions to the zone that was
-        offered. From a thing she keeps that is shown alone it goes to its
+        offered; from the places that were found by name to the keys the
+        name was typed with, and from those to the list that was there.
+        From a thing she keeps that is shown alone it goes to its
         section's things, from the question whether everything is to be
         forgotten and from a section to the sections; nothing is forgotten."""
         if self.page == MEMORY and (self.thing or self.everything or self.folder):
@@ -773,6 +799,12 @@ class Face:
             else:
                 self.folder = ""
             self._list_things()
+        elif self.page == ZONE and self.seek:
+            if self.seek == "found":
+                self.seek = "typing"
+            else:
+                self.seek, self.sought, self._found = "", "", []
+            self._list_places()
         elif self.page == ZONE and self.region:
             self.region = ""
             self._list_places()
@@ -962,10 +994,14 @@ class Face:
 
     def _list_places(self) -> None:
         """What the zone's page lists now: the regions, with UTC after
-        them, or the places of the region that was tapped. A new list each
-        time, so that screen.py sees that it is another."""
+        them, the places of the region that was tapped, or the places that
+        were found by name. A new list each time, so that screen.py sees
+        that it is another."""
         if self.page != ZONE or self.offered:
             self.places = []
+        elif self.seek == "found":
+            self.places = [{"name": name, "says": place(name), "detail": "" if name == UTC else offset(self._offsets.get(name)),
+                            "opens": False, "chosen": name == self.zone} for name in self._found]
         elif self.region:
             self.places = [{"name": name, "says": place(name), "detail": offset(self._offsets.get(name)), "opens": False,
                             "chosen": name == self.zone} for name in self._listed.get(self.region, ())]
@@ -981,9 +1017,10 @@ class Face:
         are then listed, or a place, whose zone the app is asked for. The
         one the board is in already is asked for all the same: what the
         app says of it is what takes the page on."""
-        if self.page != ZONE or self.offered or self.zoning or not any(row["name"] == name for row in self.places):
+        if (self.page != ZONE or self.offered or self.zoning or self.seek == "typing"
+                or not any(row["name"] == name for row in self.places)):
             return
-        if not self.region and name != UTC:
+        if not self.region and not self.seek and name != UTC:
             self.region = name
         else:
             self.zoning, self.zone_why = name, ""
@@ -991,6 +1028,58 @@ class Face:
             self._asks.append(("zone.set", {"name": name}))
         self._list_places()
         self.touched()
+
+    def seek_place(self) -> None:
+        """The user tapped the control that looks for a place by its name:
+        the keys, with nothing typed."""
+        if self.page == ZONE and not self.offered and not self.zoning and not self.seek and self._listed:
+            self.seek, self.sought, self._found, self.zone_why = "typing", "", [], ""
+            self.touched()
+
+    def type_place(self, typed: str) -> None:
+        """Something was typed of the name: which places have it."""
+        if self.page == ZONE and self.seek == "typing":
+            self.sought = " ".join(str(typed).split())[:PLACE_TYPED_AT_MOST]
+            self._found = self._places_called(self.sought)
+            self.touched()
+
+    def list_found(self) -> None:
+        """The key that enters: the places that have what was typed are
+        listed, when there are any."""
+        if self.page == ZONE and self.seek == "typing" and self._found:
+            self.seek = "found"
+            self._list_places()
+            self.touched()
+
+    def _places_called(self, typed: str) -> list:
+        """The zones whose place has what was typed, of every region and UTC:
+        those that begin with it first, then those a word of which does,
+        then the others, each by its name. Held to each other by their
+        letters and digits alone, small ("st johns" finds "St Johns", and
+        "port au" finds "Port-au-Prince")."""
+        wanted = spelled(typed)
+        if not wanted:
+            return []
+        found = []
+        for names in self._listed.values():
+            for name in names:
+                written = spelled(place(name))
+                if wanted in written:
+                    found.append((0 if written.startswith(wanted) else 1 if " " + wanted in written else 2, written, name))
+        return [name for _rank, _written, name in sorted(found)]
+
+    def _says_of_found(self) -> str:
+        """What the page says of what was typed: while it is typed, how
+        many places have it, or the one that has; over their list, how
+        many, and what was typed."""
+        if not self.seek:
+            return ""
+        many = len(self._found)
+        if self.seek == "found":
+            return ("1 place" if many == 1 else f"{many} places") + f' with "{self.sought}"'
+        if not self.sought:
+            return "Type a place's name"
+        return "No place of that name" if not many else place(self._found[0]) if many == 1 else f"{many} places"
 
     def keep_zone(self) -> None:
         """In the setup, the user tapped that the zone the board has is
@@ -1044,6 +1133,9 @@ class Face:
             names.sort(key=lambda name: place(name).lower())
         if self.region not in self._listed:
             self.region = ""
+        if self.seek:                   # looked for among those there are now
+            self._found = self._places_called(self.sought)
+            self.seek = "typing" if not self._found else self.seek
         self._in_force(said)
         if not self._listed and self.page == ZONE:
             self._zone_done()           # there is nothing to choose from any more
@@ -1505,7 +1597,8 @@ class Face:
         self._leave_it()
         self.files, self.way, self.qr, self.code, self.connected = "", "", [], "", ""
         self.naming, self.whose, self.name_why, self.owner_why = False, "puck", "", ""
-        self.region = self.zoning = self.zone_why = ""
+        self.region = self.zoning = self.zone_why = self.seek = self.sought = ""
+        self._found = []
         self.offered, self.places = False, []
         # What was asked to be forgotten goes all the same; the page is no longer there to say so.
         self.folder, self.thing, self.everything, self.told_why, self.things = "", 0, False, "", []
@@ -1889,6 +1982,12 @@ def letters(text: str) -> str:
     """The letters and digits of `text`, small: by them a sentence is the same as the speaker writes it
     for the screen (without the marks that are not read out) and as it was given to the speaker."""
     return "".join(character for character in text.casefold() if character.isalnum())
+
+
+def spelled(text: str) -> str:
+    """The words of `text` by their letters and digits alone, small, with one blank between them: by them
+    a place's name is the same however it was typed ("Port-au-Prince", "port au prince")."""
+    return " ".join("".join(character if character.isalnum() else " " for character in text.casefold()).split())
 
 
 def so_many_things(count: int) -> str:

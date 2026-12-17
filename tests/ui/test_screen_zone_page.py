@@ -113,6 +113,8 @@ def look(name):
         **{about: face.property(about) for about in ("page", "setup", "offered", "zone", "region", "naming", "whose")},
         "head": words("head"), "standing": words("standing"), "warm": named("standing") and the("standing").property("color").name(),
         "asked": words("asked"), "the place": words("offered"), "its offset": words("its offset"),
+        "seek": face.property("seek"), "finds": words("finds"), "typed": words("sought"),
+        "enters": the("key enter").property("opacity") == 1 if named("key enter") else None,
         "rows": rows(), "listed": len(face.property("places").toVariant() if hasattr(face.property("places"), "toVariant") else face.property("places")),
         "general": general,
         "glass": sorted(item.objectName() for item in on_the_face() if item.property("shaderStatus") is not None),
@@ -228,7 +230,7 @@ def test_the_row_opens_the_page_which_lists_the_regions_with_the_boards_marked(s
     assert (regions["page"], regions["head"], regions["standing"], regions["warm"]) == ("zone", "Time zone", "Chicago  ·  UTC−6", DIM)
     assert regions["rows"][:2] == [["Africa", "", "chevron-right", 1.0], ["Americas", "", "check", 1.0]]
     assert regions["listed"] == 11, "ten regions, and UTC"
-    assert regions["glass"] == ["back", "places"]
+    assert regions["glass"] == ["back", "places", "seek"], "the list, the way back, and the control that looks for a place by name"
 
 
 def test_a_region_lists_its_places_and_opens_where_the_boards_is(seen):
@@ -340,7 +342,7 @@ def test_after_the_names_the_setup_shows_the_zone_the_board_has_with_two_things_
 
 def test_choose_another_lists_the_regions_and_back_returns_to_what_was_offered(new_device):
     regions, europe, again = new_device["the regions"], new_device["europe"], new_device["offered again"]
-    assert (regions["offered"], regions["rows"][1], regions["glass"]) == (False, ["Americas", "", "check", 1.0], ["back", "places"])
+    assert (regions["offered"], regions["rows"][1], regions["glass"]) == (False, ["Americas", "", "check", 1.0], ["back", "places", "seek"])
     assert (europe["head"], europe["rows"][0][0]) == ("Europe", "Amsterdam")
     assert (again["page"], again["offered"], again["the place"]) == ("zone", True, "Chicago")
 
@@ -357,3 +359,71 @@ def test_the_boards_zone_is_kept_with_one_tap_and_the_app_is_asked_for_none(kept
     assert (offered["page"], offered["offered"], offered["the place"]) == ("zone", True, "Chicago")
     assert (kept["page"], kept["setup"], kept["zone"], kept["asked for"]) == ("security", True, "America/Chicago", [])
     assert ["zone.set", "America/Chicago"] not in kept["heard"]
+
+
+# --- A place looked for by its name -----------------------------------------------------
+
+@pytest.fixture(scope="module")
+def sought(tmp_path_factory) -> dict:
+    """The user, 16 December, asked what the long lists should have: "A typed search with the panel's keyboard"."""
+    return run(tmp_path_factory.mktemp("sought"), kept={"setup_done": True}, steps=STARTED + [
+        ["tap", "settings"], ["wait", 700], ["tap", "general"], ["wait", 800], ["tap", "zone"], ["wait", 800],
+        ["tap", OF_THE_ROW + "America"], ["wait", 500],
+        ["tap", "seek"], ["wait", 400], ["look", "the keys"],
+        ["type", "zzq"], ["look", "no such place"], ["tap", "key enter"], ["wait", 300], ["look", "entered for nothing"],
+        ["tap", "key back"], ["tap", "key back"], ["tap", "key back"],
+        ["type", "new y"], ["look", "typed"],
+        ["tap", "key back"], ["tap", "key back"], ["look", "fewer letters"],
+        ["tap", "key enter"], ["wait", 500], ["look", "found"],
+        ["tap", "back"], ["wait", 400], ["look", "the keys again"],
+        ["type", " y"], ["tap", "key enter"], ["wait", 500], ["look", "the one"],
+        ["tap", OF_THE_ROW + "America/New_York"], ["look", "asked for"], ["wait", 1600], ["look", "set"],
+        ["tap", "zone"], ["wait", 800], ["tap", "seek"], ["wait", 400], ["type", "b"], ["tap", "back"], ["wait", 400],
+        ["look", "back from the keys"],
+    ])
+
+
+def test_the_control_beside_the_way_back_brings_the_keys_up_in_the_lists_place(sought):
+    keys = sought["the keys"]
+    assert (keys["page"], keys["seek"], keys["head"], keys["finds"], keys["typed"]) == ("zone", "typing", "Time zone", "Type a place's name", "")
+    assert keys["glass"] == ["back"] and keys["rows"] == [] and keys["enters"] is False, "nothing is typed: the key that enters is dim"
+    assert {said[0] for said in keys["heard"]} == {"zone.look", "security.look"}, "what General and the page ask as they open, and nothing for this"
+
+
+def test_a_name_no_place_has_is_said_so_and_the_key_that_enters_does_nothing(sought):
+    none, entered = sought["no such place"], sought["entered for nothing"]
+    assert (none["typed"], none["finds"], none["enters"]) == ("Zzq", "No place of that name", False)
+    assert (entered["seek"], entered["typed"]) == ("typing", "Zzq")
+
+
+def test_as_a_name_is_typed_the_page_says_how_many_places_of_every_region_have_it(sought):
+    typed, fewer = sought["typed"], sought["fewer letters"]
+    assert (typed["typed"], typed["finds"], typed["enters"]) == ("New Y", "New York", True), "a word begins with a capital by itself"
+    assert fewer["typed"] == "New" and fewer["finds"].endswith(" places") and int(fewer["finds"].split()[0]) > 1
+
+
+def test_the_key_that_enters_lists_them_those_that_begin_with_it_first_under_what_was_typed(sought):
+    found = sought["found"]
+    assert (found["seek"], found["head"], found["region"]) == ("found", "Time zone", "America")
+    assert found["standing"] == f'{found["listed"]} places with "New"' and found["warm"] == DIM
+    assert found["rows"][0][0].startswith("New") and ["New York", "UTC−5", "", 1.0] in found["rows"] + sought["the one"]["rows"]
+    assert all(offset.startswith("UTC") for says, offset, sign, opacity in found["rows"])
+    assert found["glass"] == ["back", "places"] and found["at"] == 0, "no control to look again beside the way back; from its top"
+
+
+def test_back_from_those_found_is_the_keys_with_what_was_typed(sought):
+    again = sought["the keys again"]
+    assert (again["seek"], again["typed"], again["finds"]) == ("typing", "New", sought["fewer letters"]["finds"])
+
+
+def test_a_place_that_was_found_is_set_by_a_tap_as_one_in_a_regions_list_is(sought):
+    one, asked, now = sought["the one"], sought["asked for"], sought["set"]
+    assert one["standing"] == '1 place with "New Y"' and one["rows"] == [["New York", "UTC−5", "", 1.0]]
+    assert asked["heard"] == [["zone.set", "America/New_York"]] and asked["standing"] == "Setting New York"
+    assert (now["page"], now["zone"], now["general"]["zone"][2]) == ("general", "America/New_York", "New York")
+
+
+def test_back_from_the_keys_is_the_list_that_was_there_and_nothing_is_looked_for(sought):
+    back = sought["back from the keys"]
+    assert (back["page"], back["seek"], back["head"], back["listed"]) == ("zone", "", "Time zone", 11)
+    assert back["glass"] == ["back", "places", "seek"]
