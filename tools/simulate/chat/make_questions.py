@@ -20,6 +20,9 @@ from make_documents.py, so they are what the document has.
 must find the message that says it, and say the day with it where a day is asked for: a message has
 its day in what is read of it.
 
+**What is not about it** (the time, what anybody knows, a remark) must be given nothing of it: the
+search finds messages for anything that is said.
+
 The checks are of words, and a right answer in other words fails them: read the answers of a run.
 """
 
@@ -62,6 +65,12 @@ def one_thing(ask: str, passage: str, *expect, **more) -> dict:
             "expect": [list(one) if isinstance(one, (list, tuple)) else one for one in expect], "never": COUNTS_NOTHING_ELSE, **more}
 
 
+def apart(ask: str, *expect, **more) -> dict:
+    """What is no question about the conversation: given nothing of it, and answered without a word of it."""
+    return {"ask": ask, "user": ME, "no_passages": True, "expect": [list(one) for one in expect],
+            "never": [r"\bmessages?\b|documents?|did not find|not find it|Tobias|Petrel"], **more}
+
+
 BOAT = ["boat", "Petrel"]
 # The day of the first message, which a passage has only if it is the first: 14 June 2025.
 assert COUNTED["first"] == "2025-06-14"
@@ -100,6 +109,23 @@ CONVERSATIONS = [
     [{"ask": "What is Tobias's home address?", "user": ME, "not_found": True, "never": COUNTS_NOTHING_ELSE}],
     [{"ask": "What is the capital of Norway?", "user": ME, "expect": ["Oslo"], "never": [r"\bmessages?\b|document"]}],
     [{"ask": "Thank you.", "user": ME, "never": [r"\bmessages?\b|document"]}],
+    # What a clock says, what anybody knows, and a remark: the search finds messages for every one of
+    # them (people write each other the time, days, months and how their week was), and she is to answer
+    # as on a device that has no documents, with nothing of them read (llm/engine.py, THE_CLOCK and
+    # SURE_FROM). The Orin NX, 16 December, with such a conversation on it, said "Let me check the time."
+    # and read messages for seven to ten seconds before she said what time it was.
+    [apart("What time is it?", ["12", "twelve", "noon"], on="2026-04-20")],
+    [apart("What day is it today?", ["Monday"], on="2026-04-20")],
+    [apart("How many days are in a year?", ["365", "three hundred and sixty"])],
+    [apart("How many months are in a year?", ["12", "twelve"])],
+    [apart("What color is the sky?", ["blue"])],
+    [apart("How many letters are in the alphabet?", ["26", "twenty-six", "twenty six"])],
+    [apart("How many minutes are in an hour?", ["60", "sixty"])],
+    [apart("It's been a long week. I'm glad it's nearly over.")],
+    [apart("I think I'll go for a walk before dinner.")],
+    # ... and after something of the conversation was asked for
+    [one_thing("Which berth do we have in Kessel?", "berth C17", ["C17", "C 17", "C-17"]),
+     apart("What time is it?", ["12", "twelve", "noon"], on="2026-04-20")],
 ]
 
 

@@ -154,6 +154,26 @@ class Words:
             share[list(having)] += rare
         return share / whole if whole else share
 
+    def rare_together(self, question: str, in_at_most: float, least: int) -> int:
+        """How many of the rare words of `question` one passage has, at the most: a word is rare when
+        `in_at_most` of the passages or fewer have it (a share of them; and `least` passages always
+        count as few). "How much is the television licence?" has "television" and "licence" in one
+        passage of a household's 250 and in a handful of them each: it is asked about that passage,
+        whatever the embedding model makes of it. "How many days are in a year?" has no word that
+        few passages have. The one who does it counts for what is done, as in `share`."""
+        asked = set(words_of(question))
+        if not asked or not len(self._of):
+            return 0
+        few = max(least, int(in_at_most * self._passages))
+        has = np.zeros(self._passages, dtype=np.int32)
+        for word in asked:
+            having: set = set()
+            for way in (word, *_as_done(word)):
+                having.update(self._owner[list(self._having.get(way, ()))].tolist())
+            if 0 < len(having) <= few:
+                has[list(having)] += 1
+        return int(has.max())
+
     def scores(self, question: str) -> np.ndarray:
         """For each passage, the score of its best sentence for the words of `question`, and of its
         heading added to it; 0 for a passage that has none of them."""

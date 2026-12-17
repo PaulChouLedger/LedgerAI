@@ -132,6 +132,14 @@ class Search:
         share = self._words.share(question)
         return float(share.max()) if len(share) else 0.0
 
+    def rare_words_together(self, question: str, in_at_most: float, least: int) -> int:
+        """How many words of `question` that few passages have stand in one passage, at the most
+        (`Words.rare_together` in rag/words.py): a word is one that few have when `in_at_most` of
+        the passages or fewer have it, and `least` passages are always few."""
+        if not self._current():
+            return 0
+        return self._words.rare_together(question, in_at_most, least)
+
     def begins(self, file: str, heading: str) -> list[tuple]:
         """How each paragraph under `heading` of `file` begins: (page, paragraph, its first sentence),
         in the document's order; nothing for a heading the index does not have. A later piece of a

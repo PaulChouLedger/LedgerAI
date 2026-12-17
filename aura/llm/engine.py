@@ -221,6 +221,77 @@ def asks_for_his_own(said: str) -> bool:
                 and not ADVICE.search(said) and not HOW_TO.search(said))
 
 
+# What asks for the time, the day or the date, and for nothing else, is given nothing of the documents,
+# whatever they score (THE_CLOCK): the answer is the board's clock, which she is told with every question.
+# On the Orin NX on 16 December, with a conversation of some 1,400 messages among the documents, "What
+# time is it?" was given pieces of it at 0.75 to 0.77, and "Let me check the time." was said while she
+# read them: people write each other the time and the day, so the question is close to what they wrote.
+# "What time does the train leave?" and "What day is the rubbish collected?" ask for something else, and
+# are weighed as any question. None: so is the clock's.
+_FIRST_WORDS = r"(?:(?:and|so|okay|ok|well|oh|hey|hi|hello|aura|now|please|um|uh)\b\W*)*"
+_TOLD = r"(?:(?:do you know|can you tell me|could you tell me|tell me|i (?:want|need|would like) to know)\s+)?"
+_OF_THE_CLOCK = r"(?:time|date|day|weekday|day of the week|day of the month|month|year)"
+_A_TIME_OF_IT = (r"(?:(?:the\s+)?(?:weekend|morning|afternoon|evening|night)|a\s+weekday|noon|midnight|monday|tuesday|wednesday"
+                 r"|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october"
+                 r"|november|december)")
+THE_CLOCK = re.compile(
+    rf"^\W*{_FIRST_WORDS}(?:"
+    rf"{_TOLD}(?:what|which)(?:'s|\s+is|s)?\s+(?:the\s+)?(?:exact\s+|current\s+)?{_OF_THE_CLOCK}"
+    rf"(?:\s+(?:is it|it is|is today|today is|is this|this is|are we in|we are in|do you have|have you got))?"
+    rf"|{_TOLD}(?:what|which)(?:'s|\s+is|s)\s+today(?:'s)?(?:\s+(?:date|day))?"
+    rf"|(?:do you have|have you got|can you tell me|could you tell me|tell me|give me)\s+the\s+(?:time|date|day)"
+    rf"|is\s+(?:it|today)\s+(?:already\s+)?{_A_TIME_OF_IT}(?:\s+(?:yet|already))?"
+    rf")(?:\W+(?:now|right now|today|currently|at the moment|please|then|exactly|aura))*\W*$", re.IGNORECASE)
+
+# What the search found is not always read. When the search is not sure of it, she is asked without
+# it first, and the passages are read only if she begins her answer as one who does not know
+# (DOES_NOT_KNOW): "I did not find it in your documents.", which the instructions have her say of a fact
+# of the user's own life that nothing was found for, or "I don't know.". What anybody knows, small talk
+# and a remark she answers there and then, and nothing is read for it: no wait for the passages, and no
+# "Let me check ..." (the phrase is said only when passages are read; llm/client.py).
+#
+# The embedding model cannot tell the two apart, and nothing else the search has can. With a conversation
+# among a household's documents (256 passages) the 150 questions about them that are asked on their own
+# and are not for a fact of his own score 0.59 to 0.92, and 111 things that are about no document 0.45
+# to 0.70: "How many days in a year?" 0.62 and "It's been a long week." 0.64, where "Where is football
+# training?" has 0.59 and "Who is the boat insured with?" 0.67. A message is everyday speech and has
+# everyday words, so anything that is said is near one. Tried on those and found not to part them, each
+# losing questions about the documents before it kept the others out: the score, how far the best
+# passage stands out from the sixth, how much of the question's words one passage has, by share and by
+# rarity, a word no passage has, a small model that reads question and passage together
+# (ms-marco-MiniLM-L-6: at the score that keeps out 81 of 95 of the others, 19 of 208 questions lose
+# their passages), and the model asked outright whether the documents are needed (the 7B says so of 219
+# of 222 questions and of 26 of 77 of the others; asked in other words, of 69 of 102 and of 8; the 9B
+# of 170 and of none, and asked in other words it answers the question in place of saying). What does
+# part them is what she says with nothing given: CLAUDE.md, "She is asked without the passages first",
+# has the counts.
+#
+# The search is sure, and what it found is read at once as it always was, when the best passage scores
+# SURE_FROM for the question as it was asked; when the question is for a fact of his own
+# (asks_for_his_own) or for the whole of a short document; when it goes on with the conversation and is
+# searched for as that; when she is given something he told her of himself with it; or when
+# RARE_TOGETHER of its words that few passages have stand in one passage (few: RARE_IN of the passages
+# or fewer, and RARE_PASSAGES always): "How much is the television licence?" scores 0.60, and a model
+# that is asked without the passage says what a licence costs in Britain. And what goes on from an answer
+# that was read from the documents is read too, which is what points back to it (POINTS_BACK: "it",
+# "that", "them") or asks for the whole of something (WHOLE): asked "Break down April for me." after her
+# summary of a year's spending, the 7B made April's figure of the summary's words, which she has before
+# her as the conversation, where the passages have it. Under 0.65 neither model
+# answered a question about the documents out of its own head, of those sets; at 0.66 both did one
+# ("The heating has stopped and the display says L2.", 0.656, and what L2 means on a boiler in general).
+# SURE_FROM None: what was found is always read, as until 16 December.
+SURE_FROM = 0.65
+RARE_TOGETHER = 2
+RARE_IN = 0.02
+RARE_PASSAGES = 5
+DOES_NOT_KNOW = re.compile(
+    r"\b(did not|didn't|do not|don't|could not|couldn't|cannot|can't|can not|unable to) (find|see|locate)\b"
+    r"|\b(not|nothing|isn't|aren't|wasn't|weren't) (found|in (your|the|my) (documents?|records?|files?))\b"
+    r"|\b(your|the|my) (documents?|records?|files?) (do not|don't|does not|doesn't|did not|didn't|have no|has no"
+    r"|contain no|say nothing|show no)\b"
+    r"|\bno (record|information|mention) (of|about|on|in|for)\b"
+    r"|\bi (do not|don't) (know|have)\b|\bi have no\b|\bi('m| am) not sure\b", re.IGNORECASE)
+
 # What asks for the whole of something (WHOLE: a summary, an overview, a total, all of it) is given the
 # whole of the document its best passage is of, in the document's order and with nothing of another
 # document, when that document has WHOLE_UP_TO passages or fewer. The passages that score best are
@@ -704,8 +775,17 @@ class LLMEngine:
         # How the last reply went, for whoever measures the wait (tools/simulate): "search_s", then
         # from the moment the reply was asked for "first_token_s" (the search and the prompt being
         # read), "prompt_tokens", and "tokens" written in "written_s". Empty until a reply has begun.
+        # When she was asked without the passages first (SURE_FROM): "first_without", which is
+        # "answered" or "did not know", and for the second how long that took, "first_without_s",
+        # which is part of "first_token_s".
         self.timing: dict = {}
         self.of_himself = self.of_his_limits = 0
+        # Why the search was not sure of what it last found, or "" when it was (`find`); and the
+        # passages the model was given for the last reply, once that was settled (`_gives`).
+        self.not_sure = ""
+        self.gave: list = []
+        # What was said in this conversation and answered from the documents (`_not_shown`).
+        self._read_for: list = []
         # How many prompts of a caller's own have been read (chat_direct): the instructions are
         # read again after the last of them.
         self._direct = 0
@@ -827,7 +907,25 @@ class LLMEngine:
             for passage, mark in zip(found, marks))
             or "none" + (f" (the nearest, at {own:.2f}, {nearest_only})" if nearest_only else ""))
             + ("; searched for as the conversation, which it says little without" if leads else ""))
+        self.not_sure = self._not_sure(said, found, own, leads, bool(whole), bool(earlier))
         return found
+
+    def _not_sure(self, said: str, found: list[Found], own: Optional[float], leads: bool, whole: bool,
+                  follows: bool) -> str:
+        """Why the search is not sure of `found`, what it gives for `said`, in the log's words, or ""
+        when it is sure (the top of this file, SURE_FROM, says when): `own` is what the best passage
+        scores for `said` alone, `leads` whether it was searched for as the conversation, `whole`
+        whether it is given the whole of a document, `follows` whether something was said before it
+        in this conversation."""
+        if not found or SURE_FROM is None or own is None or own >= SURE_FROM or leads or whole:
+            return ""
+        if follows and self.gave and (POINTS_BACK.search(A_TIME.sub(" ", said)) or WHOLE.search(said)):
+            return ""       # it goes on from an answer that was read from the documents
+        if HIS_OWN_IS_LOOKED_UP and asks_for_his_own(said):
+            return ""
+        if RARE_TOGETHER and self._search.rare_words_together(said, RARE_IN, RARE_PASSAGES) >= RARE_TOGETHER:
+            return ""
+        return f"the nearest, at {own:.2f}, is not close"
 
     def _nearest(self, text: str) -> list[Found]:
         """The passages closest to `text`: the best PASSAGES_ALWAYS, and those within
@@ -838,8 +936,9 @@ class LLMEngine:
 
     def _only_the_nearest(self, text: str, found: list[Found], said: str = "") -> str:
         """Why `found`, the passages closest to `text`, are that and no more, in the log's words, or
-        "" when they are more: what was said ends the conversation (AN_ENDING_GETS_NOTHING), whatever
-        they score; or none scores WEAK_UNDER, and `text` is a remark (it does not ask for
+        "" when they are more: what was said ends the conversation (AN_ENDING_GETS_NOTHING) or asks
+        for the time or the day (THE_CLOCK), whatever they score; or none scores WEAK_UNDER, and
+        `text` is a remark (it does not ask for
         something: ASKS), or what was said is asked of herself (TO_HER; `said`, when `text` is that
         together with what was said before it), or no passage of the documents has WEAK_WITH of
         the words of `text`."""
@@ -848,6 +947,8 @@ class LLMEngine:
             return ""
         if AN_ENDING_GETS_NOTHING and ends_the_conversation(said):
             return "is not given, as this ends the conversation"
+        if THE_CLOCK is not None and THE_CLOCK.match(said):
+            return "is not given, as this asks for the time or the day"
         if WEAK_UNDER is None or found[0].score >= WEAK_UNDER:
             return ""
         # Each reason is words written here, with no bracket in them: the report by Telegram knows the line
@@ -995,8 +1096,13 @@ class LLMEngine:
             turn_history: the turns before it, as {"role": ..., "content": ...} dicts
             abort_event: set to stop generating; nothing more is given then
             given: called with the passages the model is given for it (none: an
-                empty list), as soon as the search is back and before the model
+                empty list), as soon as that is settled and before the model
                 reads them, which is where the wait is
+
+        What the search is not sure of (`find`, SURE_FROM) she is asked
+        without first: when she answers, that is the reply, and nothing was
+        read for it; when she begins as one who does not know, nothing of
+        that is given, and she is asked again with the passages.
         """
         asked = time.monotonic()
         earlier = [turn["content"] for turn in turn_history if turn["role"] == "user"]
@@ -1010,6 +1116,40 @@ class LLMEngine:
         if of_himself or limits:
             print(f"[llm_engine] What the user told her of himself: {self.of_himself} thing(s) and "
                   f"{self.of_his_limits} limit(s) are given")
+        # What the search is not sure of is not read yet: she is asked without it, and it is read when
+        # she begins as one who does not know (SURE_FROM, at the top of this file).
+        not_sure = "" if of_himself or limits else self.not_sure
+        self._read_for = [was for was in self._read_for if was in earlier]     # of this conversation
+        if not_sure:
+            shown = self._not_shown(turn_history)
+            left_out = (len(turn_history) - len(shown)) // 2
+            print(f"[llm_engine] Not sure of them ({not_sure}): she is asked without them first"
+                  + (f", and without {left_out} answer(s) that were read from the documents" if left_out else ""))
+            began, gave_up, answers = time.monotonic(), [], False
+
+            def she_does_not_know(written: str) -> bool:
+                if DOES_NOT_KNOW.search(written):
+                    gave_up.append(written)
+                return bool(gave_up)
+
+            for sentence in self._writes(_build_messages("", shown, prompt), abort_event, timing, asked,
+                                         she_does_not_know):
+                if not answers:
+                    answers = True
+                    timing["first_without"] = "answered"
+                    print("[llm_engine] She answers without them")
+                    self._gives([])
+                    if given is not None:
+                        given([])
+                yield sentence
+            if not gave_up:
+                if not answers:         # called off, or nothing was written
+                    self._gives([])
+                return
+            timing.update(first_without="did not know", first_without_s=time.monotonic() - began)
+            print(f"[llm_engine] Without them she does not know ({timing['first_without_s']:.2f} s): they are read now")
+        if self._gives(found):
+            self._read_for.append(prompt)
         if given is not None:
             given(found or ([of_himself] if of_himself or limits else []))
         # ... and the sum of the totals in them, worked out by the code (rag/sums.py), since the model adds
@@ -1044,6 +1184,37 @@ class LLMEngine:
                                    turn_history, prompt, of_himself, again)
         print(f"[llm_engine] Replying: {len(turn_history)//2} turn(s) of history")
 
+        yield from self._writes(messages, abort_event, timing, asked)
+
+    def _not_shown(self, turn_history: list) -> list:
+        """The conversation so far as she is shown it when she is asked without the passages: without
+        what was answered from the documents. With four such answers before her and nothing of the
+        documents, the 7B took them for things she knows and made the next one up: asked for an
+        electrician's number, whose name was misspelt so that the search was not sure, a number that
+        is nowhere, in three runs of three; without those four she said she did not find it, and the
+        passages were read. What she said without the documents stays, so that what goes on from it
+        is understood. When she does not know, she is asked again with the conversation whole."""
+        shown, left_out = [], False
+        for turn in turn_history:
+            if turn["role"] == "user":
+                left_out = turn["content"] in self._read_for
+            if not left_out:
+                shown.append(turn)
+        return shown
+
+    def _gives(self, found: list) -> list:
+        """It is settled what the model is given of the documents for the reply being made: `found`,
+        which is nothing when she answers without them. Kept in `gave`, and whoever measures looks
+        at this call (tools/simulate)."""
+        self.gave = found
+        return found
+
+    def _writes(self, messages: list, abort_event: Optional[threading.Event], timing: dict, asked: float,
+                gives_up: Optional[Callable[[str], bool]] = None) -> Iterator[str]:
+        """What the model writes for `messages`, one sentence at a time (a long first sentence in two
+        parts), and how it went in `timing`, counted from `asked`. Until something of it has been
+        given, `gives_up` is asked after every token with all that is written so far: when it
+        says yes the model is stopped, and nothing is given."""
         text, cut, begun = "", False, False         # begun: something of the reply has been given
         first = last = None                         # when the model wrote its first token and its latest
         tokens = 0
@@ -1069,6 +1240,9 @@ class LLMEngine:
                                       prompt_tokens=max(getattr(self._llm, "n_tokens", 0) - 1, 0))
                     timing.update(tokens=tokens, written_s=last - first)
                 text += choice["delta"].get("content") or ""
+                if gives_up is not None and not begun and gives_up(text):
+                    chunks.close()          # the model stops here, and not when the stream is tidied away
+                    return
                 cut = choice["finish_reason"] == "length"
                 while (end := _next_to_give(text, begun)) is not None:
                     sentence, text = text[:end].strip(), text[end:]

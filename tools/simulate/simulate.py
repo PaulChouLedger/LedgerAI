@@ -79,8 +79,11 @@ and optionally what must come of it:
                                     (aura/rag/where.py) and whether that is one of these places, by page,
                                     by paragraph and by sentence. That is told, not checked: it is an
                                     estimate, and a right answer does not fail for it
-    "no_passages": true             the model is given nothing of the documents for it: a remark, or a
-                                    question about herself, on a device that has documents (ask.py --index)
+    "no_passages": true             the model is given nothing of the documents for it: a remark, a question
+                                    about herself, the time, or what anybody knows, on a device that has
+                                    documents (ask.py --index). With the search alone it also passes for what
+                                    the search is not sure of: she is asked without it first, and it is read
+                                    only if she does not know (llm/engine.py, SURE_FROM)
     "unanswered": true              nothing is passed on to be answered
     "does": ["sleep.begin"]         it is a command: the app does this and nothing else (the events of the bus
                                     in COMMANDS, in order), and the LLM is not asked
@@ -237,6 +240,7 @@ class Probes:
         self.wake_scores: list[tuple[float, float]] = []         # (when, score)
         self.transcriptions: list[tuple[float, float, tuple]] = []   # (from, to, (text, log prob, no-speech prob))
         self.searches: list[tuple[float, float, list]] = []      # (from, to, passages)
+        self.not_read: dict[float, int] = {}                     # the search begun then: how many it found that were not read
 
     def attach(self) -> None:
         """Listen to the app's events and time its wake word, Whisper and document search."""
@@ -251,9 +255,23 @@ class Probes:
         whisper_engine.transcribe = timed(
             whisper_engine.transcribe, lambda start, end, heard: self.transcriptions.append((start, end, heard)))
         LLMEngine.find = timed(LLMEngine.find, lambda start, end, found: self.searches.append((start, end, found)))
+        LLMEngine._gives = timed(LLMEngine._gives, settled(self.searches, self.not_read))
 
     def _event(self, name: str, **values) -> None:
         self.events.append((time.time(), name, values))
+
+
+def settled(searches: list, not_read: dict):
+    """For `timed(LLMEngine._gives, ...)`: the last of `searches` then has what the model was given in
+    place of what was found, and `not_read` says of a search (by when it began) how many passages it
+    found that were not read: she was asked without them first, and answered (llm/engine.py, SURE_FROM)."""
+    def note(_start, _end, given) -> None:
+        if searches:
+            began, ended, found = searches[-1]
+            if len(given) < len(found):
+                not_read[began] = len(found)
+            searches[-1] = (began, ended, given)
+    return note
 
 
 def timed(function, note):
@@ -399,6 +417,16 @@ def tap_the_screen(probes: Probes, said_at: float, after_s: float, screen, took:
         took.append(round(screen.tap(), 2))
     else:
         bus.emit("sleep.wake" if begun() == "sleep.begin" else "shutdown.abort")
+
+
+def in_words_of(passages: dict) -> str:
+    """How many passages the model was given, and what became of those the search was not sure of."""
+    if passages.get("not_read"):
+        return f"none read: {passages['not_read']} were found, the search was not sure of them, and she answered without them"
+    return f"{len(passages['found'])} found" + (
+        f", read after she did not know without them ({passages['first_without_s']:.2f} s)"
+        if passages.get("first_without") == "did not know" else
+        ", of which the search is not sure: she is asked without them first" if passages.get("not_sure") else "")
 
 
 def passages_found(found: list) -> list[dict]:
@@ -564,7 +592,9 @@ def measure(question: dict, utterance: user.Utterance, said_at: float, until: fl
     if searches:
         start, found_at, found = searches[0]
         result["passages"] = {"search_s": round(found_at - start, 2), "found_s": after_question(found_at),
-                              "found": passages_found(found)}
+                              "found": passages_found(found), "not_read": probes.not_read.get(start, 0),
+                              "first_without": (reply or {}).get("first_without"),
+                              "first_without_s": round((reply or {}).get("first_without_s", 0.0), 2)}
 
     # Answer: the sentences the LLM client sent to the speaker.
     sentences = [(at, values["text"]) for at, event, values in events if event == "llm.sentence"]
@@ -729,7 +759,11 @@ def checks(question: dict, result: dict, answered: bool = True) -> list[dict]:
                                     in_words(place) for place in places),
                         "ok": about["found"]["sentence"]})
     if question.get("no_passages"):
-        outcome.append({"what": "it was given nothing of the documents", "ok": not found})
+        # The search alone cannot say of what it is not sure of: she is asked without it first, and it is read
+        # only if she does not know (llm/engine.py, SURE_FROM). With the model, `found` is what she was given.
+        not_sure = not answered and bool((result.get("passages") or {}).get("not_sure"))
+        outcome.append({"what": "it was given nothing of the documents" + (", unless she does not know without them" if not_sure else ""),
+                        "ok": not found or not_sure})
     if question.get("unanswered"):
         outcome.append({"what": "nothing was passed on to be answered", "ok": result["transcript"] is None})
     if "does" in question:
@@ -812,7 +846,7 @@ def describe(number: int, result: dict) -> str:
     if passages is None:
         line("passages", "the documents were not searched")
     else:
-        line("passages", f"{len(passages['found'])} found (the search took {seconds(passages['search_s'])})")
+        line("passages", in_words_of(passages) + f" (the search took {seconds(passages['search_s'])})")
         for passage in passages["found"]:
             line("", f"{passage['score']:.2f}  {passage['file']}"
                      + (f" ({passage['where']})" if passage.get("where") else "") + f": {passage['text'][:90]}...")

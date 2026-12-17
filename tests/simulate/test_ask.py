@@ -102,6 +102,35 @@ def test_a_question_that_came_out_right_takes_one_line(ask):
     assert ask.describe(result(ask, {"ask": "Hello."}, None, nothing), whole=False).endswith("->  nothing found")
 
 
+def test_the_report_says_what_became_of_passages_the_search_was_not_sure_of(ask):
+    """She is asked without them first, and they are read only if she does not know (llm/engine.py, SURE_FROM)."""
+    year = {"ask": "How many days are in a year?", "expect": ["365"], "no_passages": True}
+    not_sure = dict(FOUND, not_sure="the nearest, at 0.61, is not close")
+    # the search alone: found, and that she would be asked first
+    alone = result(ask, year, None, not_sure)
+    assert alone["search_checks"] == [{"what": "it was given nothing of the documents, unless she does not know without them",
+                                       "ok": True}]
+    assert ask.describe(alone, whole=False).endswith(
+        "->  0.61 household_notes.txt, 0.44 garden_notes.txt; not sure of them: she is asked without them first")
+    assert "passages: 2 found, of which the search is not sure: she is asked without them first, in 0.02 s" in \
+        ask.describe(alone, whole=True)
+    assert not result(ask, year, None, FOUND)["search_checks"][0]["ok"], "what the search is sure of is read"
+    # with the model: she answered, and nothing was read
+    answered = result(ask, year, "A year has 365 days.", {"search_s": 0.021, "found": [], "not_read": 2,
+                                                          "first_without": "answered", "first_without_s": 0.0})
+    assert all(check["ok"] for check in answered["checks"])
+    assert ("passages: none read: 2 were found, the search was not sure of them, and she answered without them, in 0.02 s"
+            in ask.describe(answered, whole=True))
+    # with the model: she did not know, and they were read
+    read = result(ask, year, "A year has 365 days.", dict(FOUND, not_read=0, first_without="did not know", first_without_s=0.42))
+    assert [check for check in read["checks"] if not check["ok"]] == [{"what": "it was given nothing of the documents", "ok": False}]
+    assert "passages: 2 found, read after she did not know without them (0.42 s), in 0.02 s" in ask.describe(read, whole=False)
+    assert [line for line in ask.summary([answered, read, result(ask, RUBBISH, "On Tuesday.")], answered=True)
+            if line.startswith("Asked")] == [
+        "Asked without the passages first, the search not being sure of them: 2. She answered 1 of them so, and nothing was "
+        "read for those; for the other 1 she did not know, which took 0.42 s (the longest 0.42 s) before the passages were read."]
+
+
 def test_the_report_says_who_asked(ask):
     passport = {"ask": "When does my passport expire?", "user": "Elena Marsh", "expect": ["2031"]}
     assert ask.describe(result(ask, passport, "In March 2031."), whole=False) == (
@@ -113,7 +142,7 @@ def test_the_report_says_who_asked(ask):
 def test_a_question_that_did_not_is_shown_whole(ask):
     text = ask.describe(result(ask, RUBBISH, "On Wednesday."), whole=False)
     assert text.splitlines()[0] == '     7  FAILED  "What day is the rubbish collected?"'
-    assert "2 passages found in 0.02 s" in text
+    assert "passages: 2 found, in 0.02 s" in text
     assert "0.61  household_notes.txt: Rubbish is collected on Tuesday morning." in text
     assert 'answer: "On Wednesday."' in text
     assert 'FAILED: the answer says "Tuesday"' in text and "ok: a passage from household_notes.txt was found" in text
@@ -423,7 +452,10 @@ def test_the_set_about_the_conversation_is_what_its_script_writes(monkeypatch):
     made = importlib.import_module("make_questions")
     assert (CHAT / "questions.json").read_text() == made.written(), "run tools/simulate/chat/make_questions.py"
     asked = [entry for conversation in made.CONVERSATIONS for entry in conversation]
-    assert len(asked) == 27 and len(made.CONVERSATIONS) == 25
+    assert len(asked) == 38 and len(made.CONVERSATIONS) == 35
+    # what is not about the conversation, which must be given nothing of it and say nothing of it
+    apart = [entry for entry in asked if entry.get("no_passages")]
+    assert len(apart) == 10 and all("source" not in entry and "Tobias" in entry["never"][0] for entry in apart)
     text = (CHAT / "documents" / "messages.html").read_text(encoding="utf-8")
     for entry in asked:
         assert set(entry) & {"expect", "never", "not_found"}, entry["ask"]
@@ -439,4 +471,4 @@ def test_the_set_about_the_conversation_is_what_its_script_writes(monkeypatch):
                   "each paying 3,200. The messages show an agreement."):
         assert not figures.search(right), right
     assert in_words.search("twenty-eight messages") and in_words.search("a few dozen messages") and not in_words.search("the messages")
-    assert sum(1 for entry in asked if all(pattern in entry["never"] for pattern in made.COUNTS_NOTHING_ELSE)) == 25
+    assert sum(1 for entry in asked if all(pattern in entry["never"] for pattern in made.COUNTS_NOTHING_ELSE)) == 26

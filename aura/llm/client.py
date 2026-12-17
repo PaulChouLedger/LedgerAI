@@ -175,8 +175,10 @@ class LLMClient:
         too_late = threading.Event()                # the answer has begun, or there will be none
 
         def the_passages(found: list) -> None:
-            """The search is back. Only a question that is given passages
-            gets a phrase: the model reads them now, which is the wait."""
+            """It is settled what the model is given: the search is back, or,
+            for what the search was not sure of, she has been asked without it
+            first (llm/engine.py, SURE_FROM). Only a question that is given
+            passages gets a phrase: the model reads them now, which is the wait."""
             if found:
                 self.gave_passages = True
                 if not filler.ask(text, the_phrase):

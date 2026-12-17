@@ -120,8 +120,9 @@ def describe(result: dict, whole: bool) -> str:
     if not wrong and not whole:
         phrase = result.get("phrase")
         heard = phrase and (phrase["text"] if phrase["said"] else phrase.get("in_its_place"))
-        said = (f'({heard}) ' if heard else "") + f'"{answer["text"]}"' if answer else ", ".join(
-            f"{passage['score']:.2f} {passage['file']}" for passage in result["passages"]["found"]) or "nothing found"
+        said = (f'({heard}) ' if heard else "") + f'"{answer["text"]}"' if answer else (", ".join(
+            f"{passage['score']:.2f} {passage['file']}" for passage in result["passages"]["found"]) + (
+            "; not sure of them: she is asked without them first" if result["passages"].get("not_sure") else "")) or "nothing found"
         return f'{result["number"]:>6}  ok      {asked}  ->  {said}'
 
     lines = [f'{result["number"]:>6}  {"FAILED" if wrong else "      "}  {asked}']
@@ -129,7 +130,7 @@ def describe(result: dict, whole: bool) -> str:
     if passages is None:
         lines.append("            the documents were not searched")
     else:
-        lines.append(f"            {len(passages['found'])} passages found in {passages['search_s']:.2f} s")
+        lines.append(f"            passages: {simulate.in_words_of(passages)}, in {passages['search_s']:.2f} s")
         lines += [f"              {passage['score']:.2f}  {passage['file']}"
                   + (f" ({passage['where']})" if passage.get("where") else "") + f": {passage['text'][:100]}..."
                   for passage in passages["found"]]
@@ -186,6 +187,13 @@ def summary(results: list[dict], answered: bool) -> list[str]:
                       "         the model writing its first sentence " + middle("writing_s") + ". A prompt was "
                       f"{statistics.median(answer['prompt_tokens'] for answer in timed):.0f} tokens, and the model "
                       f"wrote {statistics.median(answer['tokens_a_second'] for answer in timed):.1f} tokens a second."]
+        first = [result["passages"] for result in results if result["passages"] and result["passages"].get("first_without")]
+        if first:
+            after = [passages["first_without_s"] for passages in first if passages["first_without"] == "did not know"]
+            lines.append(f"Asked without the passages first, the search not being sure of them: {len(first)}. She answered "
+                         f"{len(first) - len(after)} of them so, and nothing was read for those"
+                         + (f"; for the other {len(after)} she did not know, which took {statistics.median(after):.2f} s "
+                            f"(the longest {max(after):.2f} s) before the passages were read." if after else "."))
         lines += phrases_said(results)
         said = [result for result in results if result.get("to_be_kept") is not None]
         if said:
@@ -277,6 +285,8 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
     sentences: list = []        # (when, text) of each sentence of the reply
     phrases: list = []          # the phrase said while the answer is worked out, when one was
     LLMEngine.find = simulate.timed(LLMEngine.find, lambda start, end, found: searches.append((start, end, found)))
+    not_read: dict = {}         # of a search, by when it began: how many passages it found that were not read
+    LLMEngine._gives = simulate.timed(LLMEngine._gives, simulate.settled(searches, not_read))
     bus.on("llm.sentence", lambda text, **_: sentences.append((time.time(), text)))
     bus.on("llm.filler", lambda text, **_: phrases.append(text))
     from llm.filler import filler
@@ -348,7 +358,10 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
         elif answered:
             client.stream_chat(question["ask"])
         else:
-            llm_engine.find(question["ask"], earlier)
+            found = llm_engine.find(question["ask"], earlier)
+            # What the search is not sure of counts as not read, for what is asked after it (llm/engine.py,
+            # SURE_FROM): she is asked without it first, and nothing here says whether she would know.
+            llm_engine.gave = [] if llm_engine.not_sure else found
         finished_at = time.time()
         earlier.append(question["ask"])
 
@@ -356,7 +369,14 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
                         "passages": None}
         if searches:
             start, end, found = searches[0]
-            result["passages"] = {"search_s": round(end - start, 3), "found": simulate.passages_found(found)}
+            result["passages"] = {"search_s": round(end - start, 3), "found": simulate.passages_found(found),
+                                  # What the search was not sure of (llm/engine.py, SURE_FROM): with the model, whether
+                                  # she answered without it; with the search alone, that she would be asked so first.
+                                  "not_read": not_read.get(start, 0),
+                                  "not_sure": "" if answered else llm_engine.not_sure,
+                                  "first_without": llm_engine.timing.get("first_without") if answered and forget is None else None,
+                                  "first_without_s": round(llm_engine.timing.get("first_without_s", 0.0), 2)
+                                  if answered and forget is None else 0.0}
         if answered:
             result["answer"] = {"text": " ".join(text for _, text in sentences),
                                 "first_sentence_s": round(sentences[0][0] - asked_at, 2) if sentences else None,

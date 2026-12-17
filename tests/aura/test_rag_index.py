@@ -735,6 +735,7 @@ def test_before_there_is_an_index_nothing_is_found(data, embedder):
     assert Search(data).find("plumber", most=3, least_score=0.0) == []
     assert Search(data).by_words("plumber", most=3, within=0.8) == []
     assert Search(data).has_of_its_words("plumber") == 0.0
+    assert Search(data).rare_words_together("plumber", 0.02, 3) == 0
     assert Search(data).all_of("household_notes.txt", "plumber", 8) == []
     assert Search(data).how_many_of("household_notes.txt") == 0
 
@@ -769,6 +770,18 @@ def test_the_search_says_how_much_of_a_question_the_documents_have_in_one_passag
     assert 0 < search.has_of_its_words("What is the code of the safe at the bank?") < 1, "the code, and no safe or bank"
     assert search.has_of_its_words("Thank you.") == 0.0
     assert search.has_of_its_words("Who is it?") == 0.0, "no word that says something"
+
+
+
+def test_the_search_says_how_many_rare_words_of_a_question_stand_in_one_passage(data, embedder):
+    """By this the engine tells that a question the embedding model is not sure of is asked about one
+    passage all the same (`RARE_TOGETHER` in llm/engine.py)."""
+    put(data, "household_notes.txt", HOUSE)
+    Ingest(data).sync(settled_only=False)
+    search = Search(data)
+    assert search.rare_words_together("what is the code of the burglar alarm", 0.02, 3) >= 2
+    assert search.rare_words_together("How many days are in a year?", 0.02, 3) == 0
+    assert search.rare_words_together("Thank you.", 0.02, 3) == 0
 
 
 # Each under a heading of its own, so each is a passage.

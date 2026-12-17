@@ -1018,7 +1018,8 @@ def test_each_stage_of_a_question_is_measured_from_what_the_app_did(sim):
     assert result["transcript"] == {"text": "What day is the rubbish collected?", "whisper_s": 0.8,
                                     "log_prob": -0.2, "begun_s": 0.62, "ready_s": 1.44}
     assert result["passages"] == {"search_s": 0.1, "found_s": 1.6, "found": [
-        {"file": "household_notes.txt", "score": 0.61, "text": "Bins Rubbish is collected on Tuesday morning."}]}
+        {"file": "household_notes.txt", "score": 0.61, "text": "Bins Rubbish is collected on Tuesday morning."}],
+        "not_read": 0, "first_without": None, "first_without_s": 0.0}
     assert result["answer"] == {"text": "It is collected on Tuesday. Bins go out by seven.",
                                 "first_sentence_s": 2.9, "finished_s": 3.2}
     assert result["speech"] == {"first_sound_s": 1.5, "first_words_s": 3.1, "length_s": 3.5,
@@ -1242,6 +1243,29 @@ def test_the_words_of_the_passage_are_looked_for_in_what_was_found(sim):
     assert one_question(sim, question={"passage": "Bins"})["checks"][-1]["ok"], "its heading is part of a passage"
     assert not one_question(sim, question={"passage": "collected on Wednesday"})["checks"][-1]["ok"]
     assert not one_question(sim, question={"passage": "Rubbish"}, searches=lambda searches: [])["checks"][-1]["ok"]
+
+
+def test_what_the_model_was_given_is_what_counts_as_found(sim):
+    """Asked without the passages first, she may answer, and then nothing was read (llm/engine.py, SURE_FROM):
+    the engine says what she was given in the end, and the tools take that in place of what the search found."""
+    searches, not_read = [(10.0, 10.1, ["one", "two"])], {}
+    note = sim.simulate.settled(searches, not_read)
+    note(11.0, 11.0, ["one", "two"])
+    assert searches == [(10.0, 10.1, ["one", "two"])] and not_read == {}, "read: as it was found"
+    searches.append((20.0, 20.1, ["one", "two", "three"]))
+    note(21.0, 21.0, [])
+    assert searches == [(10.0, 10.1, ["one", "two"]), (20.0, 20.1, [])] and not_read == {20.0: 3}
+    note = sim.simulate.settled([], not_read)
+    note(30.0, 30.0, [])        # a reply for which nothing was searched
+
+
+def test_the_report_says_when_passages_were_found_and_not_read(sim):
+    words = sim.simulate.in_words_of
+    assert words({"found": [1, 2]}) == "2 found"
+    assert words({"found": [], "not_read": 3, "first_without": "answered"}) == \
+        "none read: 3 were found, the search was not sure of them, and she answered without them"
+    assert words({"found": [1, 2], "not_read": 0, "first_without": "did not know", "first_without_s": 0.5}) == \
+        "2 found, read after she did not know without them (0.50 s)"
 
 
 def test_without_an_answer_only_the_search_is_checked(sim):

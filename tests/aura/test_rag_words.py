@@ -205,3 +205,50 @@ def test_what_is_said_with_no_word_of_the_documents_has_nothing_of_them():
 
 def test_the_one_who_does_it_counts_for_what_is_done():
     assert Words(PAPER).share("Who founded Northwind?")[0] == pytest.approx(1.0)
+
+
+# --- whether a question's rare words stand together ------------------------------
+
+def a_household():
+    """Two hundred passages, every one with "paid" and "month" in it, and one about the television licence."""
+    passages = [passage(f"The bill of month {number} was paid in full.", "Bills") for number in range(199)]
+    passages.insert(57, passage("The television licence is 174 pounds 50 and is paid by direct debit.", "Licences"))
+    return Words(passages)
+
+
+def test_two_words_few_passages_have_standing_in_one_passage_are_counted():
+    """Asked about that passage, whatever the embedding model makes of it."""
+    assert a_household().rare_together("How much is the television licence?", 0.02, 3) == 2
+    assert a_household().rare_together("How much is the television?", 0.02, 3) == 1
+
+
+def test_a_word_many_passages_have_is_not_counted():
+    """ "paid" and "month" are in every one: what anybody may say."""
+    household = a_household()
+    assert household.rare_together("Is it paid every month?", 0.02, 3) == 0
+    assert household.rare_together("Is the licence paid every month?", 0.02, 3) == 1
+    assert household.rare_together("Is it paid every month?", 1.0, 3) == 2, "with every passage counting as few"
+
+
+def test_a_few_passages_always_count_as_few():
+    """Among a dozen passages two in a hundred is none: `least` of them count as few all the same."""
+    assert Words(PAPER).rare_together("Who founded Northwind in Leeds?", 0.02, 3) == 3, "the first has all three"
+    assert Words(PAPER).rare_together("Who founded Northwind in Leeds?", 0.02, 1) == 0
+
+
+def test_words_of_different_passages_are_not_together():
+    assert Words(PAPER).rare_together("Is the engineer in Leeds?", 0.02, 3) == 1
+    assert Words(PAPER).rare_together("Is the token raised in Leeds?", 0.02, 3) == 2, "the token and raised, in one"
+
+
+def test_the_one_who_does_it_counts_for_what_is_done_among_the_rare_words_too():
+    """ "founded" is in no passage, and "Co-Founder" and the heading's "Founders" are."""
+    assert Words(PAPER).rare_together("Who founded it?", 0.02, 3) == 1
+    assert Words(PAPER).rare_together("Who founded and engineered it?", 0.02, 3) == 2, "the second passage has both"
+
+
+def test_nothing_is_rare_in_what_has_no_words_or_among_no_passages():
+    for said in ("Thank you.", "Who is it?", "", "What is the boiling point of water?"):
+        assert Words(PAPER).rare_together(said, 0.02, 3) == 0, said
+    assert Words([]).rare_together("Who is the founder?", 0.02, 3) == 0
+    assert Words([passage("")]).rare_together("Who is the founder?", 0.02, 3) == 0
