@@ -1096,6 +1096,15 @@ def run(scenario: Path, questions: list[dict], out: Path, log: AppLog, screen=No
     return report
 
 
+def the_model_is_let_go() -> None:
+    """Before a run ends: llama.cpp's build for a Mac's GPU stops the process when it is taken down
+    with a model still loaded, and the run would end as one that failed (LLMEngine.unload)."""
+    engine = sys.modules.get("llm.engine")
+    unload = getattr(getattr(engine, "llm_engine", None), "unload", None)
+    if unload is not None:
+        unload()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run the app's voice pipeline on this machine and report each stage.")
     parser.add_argument("scenario", type=Path, help="folder with documents/ and questions.json")
@@ -1136,6 +1145,7 @@ def main() -> int:
         else:
             report = run(arguments.scenario.resolve(), questions, out, log, **options)
 
+    the_model_is_let_go()
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print("\n".join(where_the_wait_went(report["questions"]) + where_the_answers_came_from(report["questions"])))
     wrong = failed(report["questions"])

@@ -64,7 +64,7 @@ pip=("$ENV_DIR/bin/python" -m pip install --quiet --disable-pip-version-check)
 
 # The engines, at the board's versions. The board's onnxruntime is the GPU
 # build, which has a different name.
-read -r -a engines <<< "$(board_setting JETSON_PACKAGES | sed 's/onnxruntime-gpu/onnxruntime/')"
+read -r -a engines <<< "$(board_setting JETSON_PACKAGES | sed 's/onnxruntime-gpu/onnxruntime/') $(board_setting LLM_ENGINE_PACKAGE)"
 engines+=("ctranslate2==$(board_setting CTRANSLATE2_VERSION)" "$(board_setting TORCH_PACKAGE)")
 read -r -a speech <<< "$(board_setting NO_DEPS_PACKAGES)"
 others="$(mktemp)"

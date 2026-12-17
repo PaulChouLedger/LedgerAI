@@ -41,7 +41,7 @@ REQUIRED_IMPORTS = {
     "scipy": "pip: scipy",
     "alsaaudio": "pip: pyalsaaudio",
     "torch": "pytorch-cpu: torch",
-    "llama_cpp": "jetson: llama-cpp-python",
+    "llama_cpp": "built: llama-cpp-python",
     "onnxruntime": "jetson: onnxruntime-gpu",
     "ctranslate2": "jetson: ctranslate2",
     "faster_whisper": "no-deps: faster-whisper",
@@ -184,7 +184,7 @@ def check_llm_gpu(report):
     if supported:
         report.ok("LLM can use the GPU", f"llama-cpp-python {llama_cpp.__version__}")
     else:
-        report.fail("LLM can use the GPU", "llama-cpp-python was built without CUDA; it must come from the Jetson index")
+        report.fail("LLM can use the GPU", "llama-cpp-python was built without CUDA; the install builds it with CUDA (--stage python)")
 
 
 def check_whisper_gpu(report):
@@ -296,7 +296,7 @@ def check_a_phrase_is_written(report, path, repo_root):
         sys.path.pop(0)
     if len(wrote) < 2:
         report.fail(item, "its process wrote none: " + (" | ".join(said.getvalue().splitlines()[-2:]) or "it said nothing")
-                    + "  [jetson: llama-cpp-python]")
+                    + "  [built: llama-cpp-python]")
         return
     phrase, why, took = wrote[1]
     if not phrase.startswith("Let me"):

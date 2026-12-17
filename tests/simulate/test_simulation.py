@@ -932,15 +932,12 @@ def test_on_a_board_the_questions_are_said_when_the_users_voice_is_given(tmp_pat
         f"--spoken /tmp/voice --index {board.index}")
 
 
-def test_on_a_board_another_model_file_answers_for_the_run_and_the_board_stays_set_as_it_is(tmp_path):
+def test_on_a_board_another_model_file_answers_for_the_run(tmp_path):
     board = Board(tmp_path)
-    (board.repo / "models" / "llm_model").write_text("Qwen2.5-7B-Instruct-Q4_K_M.gguf\n")
     board.run("4b", str(board.scenario), "--model", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", "--documents")
     assert board.python_ran().splitlines()[0] == (
         f"arguments: {board.repo}/tools/simulate/ask.py {board.scenario} --out {board.home}/rag-runs/4b "
-        '--set llm.engine.LLM_MODEL_FILE="Qwen3-4B-Instruct-2507-Q4_K_M.gguf" '
-        '--set llm.engine.LLM_CHOICE_NAME="not_the_boards_choice_for_this_run"'), "and with --documents no index is given"
-    assert (board.repo / "models" / "llm_model").read_text() == "Qwen2.5-7B-Instruct-Q4_K_M.gguf\n"
+        '--set llm.engine.LLM_MODEL_FILE="Qwen3-4B-Instruct-2507-Q4_K_M.gguf"'), "and with --documents no index is given"
     refused = board.run("other", str(board.scenario), "--model", "Qwen9.gguf")
     assert refused.returncode == 2 and "models/ has no Qwen9.gguf" in refused.stderr
     assert "Qwen3-4B-Instruct-2507-Q4_K_M.gguf" in refused.stderr, "it says which files there are"
@@ -965,12 +962,12 @@ def test_the_run_on_a_board_is_refused_while_the_app_runs_or_there_is_nothing_to
 
 
 def test_the_model_file_named_for_a_run_is_how_the_engine_is_told(sim):
-    """on_board.sh's --model sets two constants of the engine; they are still there, and a choice file
-    of that name is not, so the engine loads the file that was named."""
+    """on_board.sh's --model sets a constant of the engine; it is still there, and it is the file the
+    engine loads."""
     engine = (REPO / "aura" / "llm" / "engine.py").read_text()
     script = ON_BOARD.read_text()
-    for constant in ("LLM_MODEL_FILE", "LLM_CHOICE_NAME"):
-        assert re.search(rf"^{constant} = ", engine, re.M) and f"llm.engine.{constant}=" in script
+    assert re.search(r"^LLM_MODEL_FILE = ", engine, re.M) and "llm.engine.LLM_MODEL_FILE=" in script
+    assert "model_path = str(MODELS_DIR / LLM_MODEL_FILE)" in engine
 
 
 def test_some_entries_only_are_said(sim, monkeypatch, tmp_path):
@@ -1906,8 +1903,9 @@ def test_setup_installs_the_boards_engines_at_the_boards_versions(machine):
     [install] = [call for call in machine.calls("python -m pip install") if "--upgrade" not in call]
     packages = install.split()
 
-    engines = setting("JETSON_PACKAGES").split()
+    engines = setting("JETSON_PACKAGES").split() + [setting("LLM_ENGINE_PACKAGE")]
     assert len(engines) == 2 and all("==" in engine for engine in engines)
+    assert setting("LLM_ENGINE_PACKAGE").startswith("llama-cpp-python=="), "PyPI builds it for this machine"
     for engine in engines:
         assert engine.replace("onnxruntime-gpu", "onnxruntime") in packages
     assert "onnxruntime-gpu" not in install, "the GPU build does not exist for this machine"

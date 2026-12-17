@@ -99,6 +99,15 @@ case "$*" in
   "-m pip show onnxruntime") [ -e "$FAKE_STATE/cpu_onnxruntime" ]; exit $? ;;
   "-m pip uninstall -y onnxruntime") rm -f "$FAKE_STATE/cpu_onnxruntime" ;;
   "-m pip freeze") echo "stand-in==1.0" ;;
+  "-m pip wheel "*)
+    if [ -e "$FAKE_STATE/pip_fails_on" ] && [[ "$*" == *"$(cat "$FAKE_STATE/pip_fails_on")"* ]]; then
+      echo "ERROR: No matching distribution found" >&2
+      exit 1
+    fi
+    echo "  with CMAKE_ARGS=${CMAKE_ARGS:-} and nvcc at $(command -v nvcc)" >> "$FAKE_STATE/calls.log"
+    while [ $# -gt 1 ]; do if [ "$1" = "--wheel-dir" ]; then dir="$2"; fi; shift; done
+    echo "the engine, built" > "$dir/llama_cpp_python-${1##*==}-py3-none-linux_aarch64.whl"
+    ;;
   "-m pip install "*)
     if [ -e "$FAKE_STATE/pip_fails_on" ] && [[ "$*" == *"$(cat "$FAKE_STATE/pip_fails_on")"* ]]; then
       echo "ERROR: No matching distribution found" >&2
@@ -281,8 +290,11 @@ class Board:
         self.etc = tmp / "etc"
         self.state = tmp / "state"
         self.bin = tmp / "bin"
-        for folder in (self.home, self.etc, self.state, self.bin, self.etc / "cuda"):
+        for folder in (self.home, self.etc, self.state, self.bin, self.etc / "cuda" / "bin"):
             folder.mkdir(parents=True)
+        nvcc = self.etc / "cuda" / "bin" / "nvcc"          # CUDA's compiler, which the LLM engine is built with
+        nvcc.write_text("#!/bin/sh\n")
+        nvcc.chmod(0o755)
 
         shutil.copytree(REPO / "setup", self.repo / "setup")
         (self.repo / "boot").mkdir()
@@ -405,8 +417,6 @@ class Board:
             CTRANSLATE2_LIB_SHA256="{hashlib.sha256(self.tarball).hexdigest()}"
             MIN_FREE_GB=0
             LLM_MODEL_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
-            LLM_MODEL_7B_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
-            LLM_MODEL_1_5B_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
             FILLER_MODEL_SHA256="{hashlib.sha256(FILLER_BYTES).hexdigest()}"
             LOCK_VOICE_MODEL_SHA256="{hashlib.sha256(LOCK_VOICE_BYTES).hexdigest()}"
             WAKE_WORD_MODEL_SHA256="{hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}"
@@ -510,11 +520,9 @@ def test_full_install_on_a_new_board(board):
     assert board.ocr_data.read_bytes() == OCR_DATA_BYTES
     assert board.filler_model.read_bytes() == FILLER_BYTES
     assert board.lock_voice_model.read_bytes() == LOCK_VOICE_BYTES
-    assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == setting("LLM_MODEL_FILE")
     voice = setting("VOICE_DIR_NAME")
     assert sorted(str(path.relative_to(board.model.parent)) for path in board.model.parent.rglob("*") if path.is_file()) == \
         sorted([board.model.name, board.filler_model.name, board.lock_voice_model.name, setting("OCR_DATA_FILE"),
-                setting("LLM_CHOICE_NAME"),
                 f"{voice}/{setting('VOICE_PROGRAM_FILE')}", f"{voice}/LICENSE", f"{voice}/{setting('VOICE_MODEL_FILE')}",
                 f"{voice}/{setting('VOICE_TOKENIZER_FILE')}"])
 
@@ -574,55 +582,69 @@ def test_each_model_the_app_loads_by_name_is_downloaded_under_that_name(board):
     assert f"{setting('VOICE_PROGRAM_RELEASE')}/{setting('VOICE_PROGRAM_ARCHIVE')}-{platform}.tar.gz" in downloads
 
 
-def test_the_model_can_be_chosen_for_the_board(board):
-    """1.5b is the model for a board with 8 GB. A later run keeps that choice."""
-    result = board.run("--model", "1.5b")
+def test_there_is_one_language_model_and_a_board_installed_before_loses_the_others(board):
+    """The user, 17 December: only the 9B for what she answers and the 0.5B for her phrases. Until then a
+    board was given one of three and models/llm_model named it; the app loads none of them any more."""
+    assert setting("LLM_MODEL_FILE") == "Qwen3.5-9B-Q4_K_M.gguf"
+    before = setting("LLM_MODELS_NO_LONGER_USED").split()
+    assert len(before) == 4 and "llm_model" in before
+    assert setting("LLM_MODEL_FILE") not in before and setting("FILLER_MODEL_FILE") not in before
+    assert board.run().returncode == 0
+    for name in before:
+        (board.model.parent / name).write_text("of before\n")
+    (board.model.parent / "another.gguf").write_text("somebody's own\n")
+
+    check = board.run("--check")
+    for name in before:
+        assert f"warn     {board.model.parent / name} is not used any more; --stage models removes it" in check.stdout
+    assert all((board.model.parent / name).exists() for name in before), "the check changes nothing"
+
+    result = board.run("--stage", "models")
     assert result.returncode == 0, result.stdout + result.stderr
-    small = board.repo / "models" / setting("LLM_MODEL_1_5B_FILE")
-    assert small.read_bytes() == MODEL_BYTES
-    assert not board.model.exists()
-    assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == small.name
-    assert board.filler_model.read_bytes() == FILLER_BYTES, "the small model that writes the phrases, whichever LLM"
-    assert board.lock_voice_model.read_bytes() == LOCK_VOICE_BYTES, "and the lock's"
-    calls = "\n".join(board.calls())
-    assert setting("LLM_MODEL_1_5B_URL") in calls
-    assert setting("LLM_MODEL_URL") not in calls
-
-    again = board.run()
-    assert again.returncode == 0, again.stdout + again.stderr
-    assert f"Keeping the model chosen earlier: {small.name}" in again.stdout
-    assert not board.model.exists()
+    assert not any((board.model.parent / name).exists() for name in before)
+    assert f"Removed {board.model.parent / before[0]}, which the app does not load any more." in result.stdout
+    assert board.model.read_bytes() == MODEL_BYTES and board.filler_model.read_bytes() == FILLER_BYTES
+    assert (board.model.parent / "another.gguf").exists(), "what the install never put there is left"
+    assert "is not used any more" not in board.run("--check").stdout
 
 
-def test_the_model_before_can_still_be_chosen(board):
-    """7b was what a board got until the 4B took its place. A board that has
-    it keeps it, and one can be given it."""
+def test_no_other_model_can_be_asked_for(board):
     result = board.run("--model", "7b")
-    assert result.returncode == 0, result.stdout + result.stderr
-    before = board.repo / "models" / setting("LLM_MODEL_7B_FILE")
-    assert before.read_bytes() == MODEL_BYTES
-    assert not board.model.exists()
-    assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == before.name
-    calls = "\n".join(board.calls())
-    assert setting("LLM_MODEL_7B_URL") in calls
-    assert setting("LLM_MODEL_URL") not in calls
-
-    again = board.run()
-    assert again.returncode == 0, again.stdout + again.stderr
-    assert f"Keeping the model chosen earlier: {before.name}" in again.stdout
-    assert not board.model.exists()
-
-    changed = board.run("--stage", "models", "--model", "4b")
-    assert changed.returncode == 0, changed.stdout + changed.stderr
-    assert board.model.read_bytes() == MODEL_BYTES
-    assert (board.model.parent / setting("LLM_CHOICE_NAME")).read_text().strip() == board.model.name
-
-
-def test_an_unknown_model_choice_is_rejected(board):
-    result = board.run("--model", "13b")
     assert result.returncode == 64
-    assert "expected 4b, 7b or 1.5b" in result.stderr
     assert board.changes() == []
+
+
+def test_the_llm_engine_is_built_on_the_board_with_cuda_once(board):
+    """NVIDIA's index has no llama-cpp-python that knows the model, and PyPI's build is for the CPU."""
+    assert board.run().returncode == 0
+    package = setting("LLM_ENGINE_PACKAGE")
+    assert re.fullmatch(r"llama-cpp-python==[0-9.]+", package), "fixed to one version"
+    calls = board.calls()
+    [build] = [call for call in calls if call.startswith("venv-python -m pip wheel")]
+    assert "--no-deps --no-binary llama-cpp-python --wheel-dir " in build and build.endswith(f" {package}")
+    assert "--index-url" not in build, "PyPI's source"
+    how = calls[calls.index(build) + 1]
+    assert f"CMAKE_ARGS={setting('LLM_ENGINE_CMAKE_ARGS')} " in how and "-DGGML_CUDA=on" in how
+    assert "-DCMAKE_CUDA_ARCHITECTURES=87" in how, "the Orin's GPU alone: twenty minutes in place of two hours"
+    assert how.endswith(f"nvcc at {board.etc}/cuda/bin/nvcc"), "the build finds CUDA's compiler"
+    wheel = board.home / ".cache" / "aura" / "wheels" / f"llama_cpp_python-{package.split('==')[1]}-py3-none-linux_aarch64.whl"
+    assert wheel.read_text() == "the engine, built\n"
+    [install] = [call for call in board.pip_installs() if str(wheel) in call]
+    assert " -c " in install, "held to the versions every install is held to"
+    assert calls.index(build) < calls.index(install)
+
+    # A later run installs the wheel that is there, and builds nothing.
+    again = board.run("--stage", "python")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert f"as it was built here before: {wheel}" in again.stdout
+    assert len([call for call in board.calls() if call.startswith("venv-python -m pip wheel")]) == 1
+
+
+def test_without_cudas_compiler_the_engine_is_not_built(board):
+    (board.etc / "cuda" / "bin" / "nvcc").unlink()
+    result = board.run("--stage", "python")
+    assert result.returncode == 1 and "CUDA's compiler is not at" in result.stdout + result.stderr
+    assert not [call for call in board.calls() if call.startswith("venv-python -m pip wheel")]
 
 
 def test_packages_with_a_wrong_build_on_pypi_never_come_from_pypi(board):
@@ -636,7 +658,7 @@ def test_packages_with_a_wrong_build_on_pypi_never_come_from_pypi(board):
               for package in setting("JETSON_PACKAGES").split() + [setting("CTRANSLATE2_PACKAGE")]}
     wanted[setting("TORCH_PACKAGE")] = TORCH_CPU_INDEX
     assert sorted(package.split("==")[0] for package in wanted) == \
-        ["ctranslate2", "llama-cpp-python", "onnxruntime-gpu", "torch"]
+        ["ctranslate2", "onnxruntime-gpu", "torch"]
     for package, index in wanted.items():
         assert re.fullmatch(r"[a-z0-9-]+==[0-9.]+", package), f"{package} must be fixed to one version"
         named = [call for call in installs if f" {package}" in call]
@@ -645,7 +667,7 @@ def test_packages_with_a_wrong_build_on_pypi_never_come_from_pypi(board):
 
     # Everything installed from PyPI is held to those versions, and to NumPy 1.
     from_pypi = [call for call in installs if "--index-url" not in call and "--upgrade pip" not in call]
-    assert len(from_pypi) == 2, "the board's list, and what is installed without its dependencies"
+    assert len(from_pypi) == 3, "the LLM engine's wheel, the board's list, and what is installed without its dependencies"
     assert all(" -c " in call for call in from_pypi), from_pypi
     assert "<2" in setting("NUMPY_REQUIREMENT")
 
@@ -696,7 +718,7 @@ def test_running_it_again_downloads_and_creates_nothing_twice(board):
     (lambda b: b.flag("machine", "x86_64\n"), "not a Jetson"),
     (lambda b: (b.etc / "nv_tegra_release").unlink(), "not a Jetson with JetPack"),
     (lambda b: (b.etc / "nv_tegra_release").write_text("# R35 (release), REVISION: 4.1\n"), "L4T R35"),
-    (lambda b: (b.etc / "cuda").rmdir(), "nvidia-jetpack"),
+    (lambda b: shutil.rmtree(b.etc / "cuda"), "nvidia-jetpack"),
     (lambda b: b.flag("python_version", "3.8\n"), "Python 3.10"),
     (lambda b: cores(b, present="0-7", online="0-3"), "4 of the 8 processor cores are switched off"),
     (lambda b: cores(b, present="0-7", online="0-3,6"), "3 of the 8 processor cores are switched off"),
@@ -2270,6 +2292,7 @@ def test_every_module_checked_for_is_installed_by_the_script():
     sources = {
         "pip": requirements,
         "jetson": jetson,
+        "built": {setting("LLM_ENGINE_PACKAGE").split("==")[0]},
         "pytorch-cpu": torch,
         "no-deps": set(setting("NO_DEPS_PACKAGES").split()),
         "apt": set(setting("APT_PACKAGES").split()),
@@ -2587,7 +2610,7 @@ def test_a_small_model_whose_process_does_not_stay_up_is_missing(monkeypatch, tm
     missing, out = the_small_models_check(monkeypatch, tmp_path, "nothing: it cannot be loaded")
     assert missing == 1
     assert out.startswith("MISSING  the small model writes a phrase: its process wrote none: "), out
-    assert "no phrase is said until the app is started again" in out and out.endswith("[jetson: llama-cpp-python]\n")
+    assert "no phrase is said until the app is started again" in out and out.endswith("[built: llama-cpp-python]\n")
     assert out.count("\n") == 1, "one line, whatever the process said as it ended"
 
 
@@ -2617,21 +2640,15 @@ def test_model_names_are_the_ones_the_app_loads():
         return values
 
     assert constant("aura/llm/engine.py", r'^LLM_MODEL_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_FILE")}
-    assert constant("aura/llm/engine.py", r'^LLM_MODEL_7B_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_7B_FILE")}
-    assert constant("aura/llm/engine.py", r'^LLM_MODEL_1_5B_FILE\s*=\s*"([^"]+)"') == {setting("LLM_MODEL_1_5B_FILE")}
-    assert constant("aura/llm/engine.py", r'^LLM_CHOICE_NAME\s*=\s*"([^"]+)"') == {setting("LLM_CHOICE_NAME")}
+    assert not re.search(r"^LLM_MODEL_\w+_FILE|^LLM_CHOICE_NAME", (REPO / "aura/llm/engine.py").read_text(), re.M), \
+        "one model, and no file that names a choice"
     assert setting("LLM_MODEL_URL").endswith("/" + setting("LLM_MODEL_FILE"))
-    assert setting("LLM_MODEL_7B_URL").endswith("/" + setting("LLM_MODEL_7B_FILE"))
-    assert setting("LLM_MODEL_1_5B_URL").endswith("/" + setting("LLM_MODEL_1_5B_FILE"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_SHA256"))
-    assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_7B_SHA256"))
-    assert re.fullmatch(r"[0-9a-f]{64}", setting("LLM_MODEL_1_5B_SHA256"))
     # The small model that writes the phrase said while an answer is worked out: the file the app starts.
     assert constant("aura/llm/filler.py", r'^FILLER_MODEL_FILE\s*=\s*"([^"]+)"') == {setting("FILLER_MODEL_FILE")}
     assert setting("FILLER_MODEL_URL").endswith("/" + setting("FILLER_MODEL_FILE"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("FILLER_MODEL_SHA256"))
-    assert setting("FILLER_MODEL_FILE") not in {setting("LLM_MODEL_FILE"), setting("LLM_MODEL_7B_FILE"),
-                                                setting("LLM_MODEL_1_5B_FILE")}
+    assert setting("FILLER_MODEL_FILE") != setting("LLM_MODEL_FILE")
     assert constant("aura/speech/whisper_engine.py", r'^MODEL_NAME\s*=\s*"([^"]+)"') == {setting("WHISPER_MODEL")}
     assert constant("aura/speech/wake_word.py", r'^MODEL_FILE\s*=\s*"([^"]+)"') == {setting("WAKE_WORD_MODEL_FILE")}
     # The wake word's model is in git, where the app reads it, and the checksum is of that very file.
@@ -2686,7 +2703,7 @@ def test_environment_check_names_what_is_missing_and_fails(tmp_path):
     assert result.returncode == 1
     out = result.stdout
     assert "MISSING  import torch:" in out and "[pytorch-cpu: torch]" in out
-    assert "MISSING  import llama_cpp:" in out and "[jetson: llama-cpp-python]" in out
+    assert "MISSING  import llama_cpp:" in out and "[built: llama-cpp-python]" in out
     assert "MISSING  import PySide6.QtQuick:" in out and "[pip: PySide6-Essentials]" in out
     assert "MISSING  import resemblyzer:" in out and "[pip: resemblyzer]" in out, "the lock's voice is not optional"
     assert "warn " not in out and "the lock tells voices apart" not in out and "the lock finds the speech" not in out, \

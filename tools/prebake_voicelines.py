@@ -217,8 +217,8 @@ def main() -> int:
     load_voice()
     print("[prebake] The voice is ready.")
 
-    from llm.engine import chosen_model_file, llm_engine  # noqa: E402
-    print(f"[prebake] Loading LLM ({chosen_model_file()})...")
+    from llm.engine import LLM_MODEL_FILE, llm_engine  # noqa: E402
+    print(f"[prebake] Loading LLM ({LLM_MODEL_FILE})...")
     if not llm_engine.loaded:
         if not llm_engine.load():
             print("[prebake] LLM failed to load -- aborting.")

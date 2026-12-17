@@ -8,19 +8,15 @@
 #   ssh -t jetson-nx LedgerAI/setup/install_board.sh
 #
 #   setup/install_board.sh                     run every stage, then the check
-#   setup/install_board.sh --model 4b|7b|1.5b  which language model to install
 #   setup/install_board.sh --check             change nothing; report what is and is not in place
 #   setup/install_board.sh --stage NAME        run one stage: system, python, models or units
 #   setup/install_board.sh --render-units DIR  write the filled-in unit files to DIR; installs nothing
 #
 # Run it as the account the app will run under, not as root. It asks for the
-# sudo password (stages system and units) and, when a terminal is attached and
-# no model has been chosen yet, which language model to download. 4b is
-# Qwen3-4B-Instruct-2507 and 7b is Qwen2.5-7B, both for an Orin NX 16 GB.
-# 1.5b is Qwen2.5-1.5B, for a board with 8 GB. With no terminal it
-# installs 4b. It is safe to run again: a
+# sudo password (stages system and units). The language model is Qwen3.5-9B,
+# for an Orin NX 16 GB, and there is no other. It is safe to run again: a
 # stage that is already done is quick, and a stage that failed can be
-# repeated on its own with --stage. Pass --model to change the model.
+# repeated on its own with --stage.
 #
 # Everything is written to ~/aura-install.log as well as the screen.
 #
@@ -54,11 +50,23 @@ CUDA_DIR="/usr/local/cuda-12.6"
 CPU_DIR="/sys/devices/system/cpu"
 POWER_MODES_FILE="/etc/nvpmodel.conf"
 
-# The LLM engine and onnxruntime: NVIDIA's Jetson builds. PyPI has packages
-# with the same names that run on the CPU only, so these are installed from
-# the Jetson index alone and their versions are fixed.
+# onnxruntime: NVIDIA's Jetson build. PyPI has a package of the same name
+# that runs on the CPU only, so it is installed from the Jetson index alone
+# and its version is fixed.
 JETSON_INDEX="https://pypi.jetson-ai-lab.io/jp6/cu126"
-JETSON_PACKAGES="llama-cpp-python==0.3.14 onnxruntime-gpu==1.23.0"
+JETSON_PACKAGES="onnxruntime-gpu==1.23.0"
+
+# The LLM engine, llama-cpp-python, is built on the board from PyPI's source,
+# with CUDA. The newest the Jetson index has is 0.3.14, whose llama.cpp does
+# not know the app's model (Qwen3.5: "unknown model architecture: 'qwen35'"),
+# and PyPI's own build runs on the CPU only. The build takes twenty minutes on
+# an Orin NX (11 December); CMAKE_CUDA_ARCHITECTURES=87 is the Orin's GPU, and
+# without it every CUDA file is compiled for eight kinds of GPU, two hours.
+# The wheel is kept in LLM_ENGINE_WHEELS_DIR, outside the environment, and a
+# wheel of this version that is there is installed in place of building one.
+LLM_ENGINE_PACKAGE="llama-cpp-python==0.3.38"
+LLM_ENGINE_CMAKE_ARGS="-DGGML_CUDA=on -DLLAMA_BUILD_TOOLS=off -DCMAKE_CUDA_ARCHITECTURES=87"
+LLM_ENGINE_WHEELS_DIR="$HOME/.cache/aura/wheels"
 
 # Whisper's engine, ctranslate2, comes in two halves that were built together:
 # the Python package (on the cu129 index only), and the library it loads,
@@ -86,24 +94,20 @@ NUMPY_REQUIREMENT="numpy>=1.24,<2"
 NO_DEPS_PACKAGES="faster-whisper"
 
 # Models. The names must match what the app loads; a test compares them.
-# 4b is the one installed when nobody is there to answer: on the Orin NX 16 GB
-# it answers as well as 7b, the model before it, and sooner. 7b is still a
-# choice there. 1.5b is for a board with 8 GB. The choice is written to
-# models/$LLM_CHOICE_NAME and that is the file the app loads.
-LLM_MODEL_FILE="Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
-LLM_MODEL_URL="https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
-LLM_MODEL_SHA256="2fde00ce69dd4899c70d020845e2638353015bba0fdf161b3eb965f2bca4464e"
-LLM_MODEL_7B_FILE="Qwen2.5-7B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_7B_URL="https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_7B_SHA256="65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423"
-LLM_MODEL_1_5B_FILE="Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_1_5B_URL="https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_1_5B_SHA256="1adf0b11065d8ad2e8123ea110d1ec956dab4ab038eab665614adba04b6c3370"
-LLM_CHOICE_NAME="llm_model"
+# The language model is Qwen3.5-9B (unsloth's file, 5.7 GB), for an Orin NX
+# 16 GB: the one model the app loads, since 17 December. Until then a board
+# was given one of three (Qwen3-4B-Instruct-2507, Qwen2.5-7B, Qwen2.5-1.5B),
+# and the choice was written to models/llm_model. The app loads none of them
+# any more: LLM_MODELS_NO_LONGER_USED is what the stage models takes out of
+# models/ on a board that was installed before, the choice with them.
+LLM_MODEL_FILE="Qwen3.5-9B-Q4_K_M.gguf"
+LLM_MODEL_URL="https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf"
+LLM_MODEL_SHA256="03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+LLM_MODELS_NO_LONGER_USED="Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf Qwen2.5-7B-Instruct-Q4_K_M.gguf Qwen2.5-1.5B-Instruct-Q4_K_M.gguf llm_model"
 # The small model that writes the phrase said while an answer is worked out
 # ("Let me check the lease."; aura/llm/filler.py). It runs on the CPU, in a
-# process of its own, beside whichever LLM the board was installed with.
-# About 400 MB, from the publisher of the files above.
+# process of its own, beside the language model.
+# About 400 MB, bartowski's file.
 FILLER_MODEL_FILE="Qwen2.5-0.5B-Instruct-Q4_K_M.gguf"
 FILLER_MODEL_URL="https://huggingface.co/bartowski/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf"
 FILLER_MODEL_SHA256="6eb923e7d26e9cea28811e1a8e852009b21242fb157b26149d3b188f3a8c8653"
@@ -116,8 +120,6 @@ FILLER_MODEL_SHA256="6eb923e7d26e9cea28811e1a8e852009b21242fb157b26149d3b188f3a8
 LOCK_VOICE_MODEL_FILE="wespeaker_en_voxceleb_CAM++.onnx"
 LOCK_VOICE_MODEL_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_CAM++.onnx"
 LOCK_VOICE_MODEL_SHA256="00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833"
-# Set by --model. Empty until the user chooses or a saved choice is read.
-LLM_MODEL_PICK=""
 WHISPER_MODEL="distil-whisper/distil-large-v3.5-ct2"
 EMBEDDING_MODEL="BAAI/bge-small-en-v1.5"
 # The wake word model: "Hey Aura", made with LiveKit WakeWord 2.1.4 (Apache-2.0;
@@ -1064,6 +1066,34 @@ stage_system() {
 # Stage: python
 # ----------------------------------------------------------------------------
 
+# The LLM engine with CUDA: the wheel that was built here before, or one built now
+# (LLM_ENGINE_PACKAGE, above). $1 is the file of versions every install is held to.
+install_llm_engine() {
+    local constraints="$1" version="${LLM_ENGINE_PACKAGE##*==}" wheel building
+    wheel=""
+    if [ -d "$LLM_ENGINE_WHEELS_DIR" ]; then
+        wheel="$(find "$LLM_ENGINE_WHEELS_DIR" -maxdepth 1 -name "llama_cpp_python-$version-*.whl" | head -n 1)"
+    fi
+    if [ -n "$wheel" ]; then
+        say "The LLM engine, $LLM_ENGINE_PACKAGE with CUDA, as it was built here before: $wheel"
+    else
+        say "The LLM engine, $LLM_ENGINE_PACKAGE, is built here with CUDA: about twenty minutes on an Orin NX"
+        [ -x "$CUDA_DIR/bin/nvcc" ] || die "CUDA's compiler is not at $CUDA_DIR/bin/nvcc; it comes with the JetPack components"
+        mkdir -p "$LLM_ENGINE_WHEELS_DIR"
+        building="$(mktemp -d)"
+        # Built aside and then put in place, so that a build that was cut off leaves no wheel.
+        CMAKE_ARGS="$LLM_ENGINE_CMAKE_ARGS" PATH="$CUDA_DIR/bin:$PATH" \
+            venv_pip wheel --no-deps --no-binary llama-cpp-python --wheel-dir "$building" "$LLM_ENGINE_PACKAGE"
+        wheel="$(find "$building" -maxdepth 1 -name "llama_cpp_python-$version-*.whl" | head -n 1)"
+        [ -n "$wheel" ] || die "the build of $LLM_ENGINE_PACKAGE left no wheel"
+        mv "$wheel" "$LLM_ENGINE_WHEELS_DIR/"
+        wheel="$LLM_ENGINE_WHEELS_DIR/$(basename "$wheel")"
+        rm -rf "$building"
+        note "Kept for a later run: $wheel"
+    fi
+    venv_pip install "$wheel" -c "$constraints"
+}
+
 stage_python() {
     say "Stage python: the environment at $AURA_VENV_DIR"
     if [ ! -x "$VENV_PYTHON" ]; then
@@ -1077,7 +1107,7 @@ stage_python() {
     local constraints
     constraints="$(mktemp)"
     # shellcheck disable=SC2086
-    printf '%s\n' "$NUMPY_REQUIREMENT" $JETSON_PACKAGES "$CTRANSLATE2_PACKAGE" "$TORCH_PACKAGE" > "$constraints"
+    printf '%s\n' "$NUMPY_REQUIREMENT" $JETSON_PACKAGES "$LLM_ENGINE_PACKAGE" "$CTRANSLATE2_PACKAGE" "$TORCH_PACKAGE" > "$constraints"
 
     say "Jetson builds from $JETSON_INDEX"
     # --index-url, not --extra-index-url: with both indexes visible pip prefers
@@ -1088,6 +1118,8 @@ stage_python() {
 
     say "torch (CPU build) from $TORCH_INDEX"
     venv_pip install --index-url "$TORCH_INDEX" -c "$constraints" "$TORCH_PACKAGE"
+
+    install_llm_engine "$constraints"
 
     say "Packages from PyPI"
     venv_pip install -c "$constraints" -r "$AURA_REPO_DIR/setup/requirements-board.txt"
@@ -1115,127 +1147,31 @@ stage_python() {
 # Stage: models
 # ----------------------------------------------------------------------------
 
-# 4b, 7b or 1.5b, from a flag, a prompt answer or a saved file name.
-normalize_model_pick() {
-    case "$1" in
-        1|4b|4B) printf '%s\n' 4b ;;
-        2|7b|7B) printf '%s\n' 7b ;;
-        3|1.5b|1.5B) printf '%s\n' 1.5b ;;
-        *) return 1 ;;
-    esac
-}
-
-llm_id_for_file() {
-    case "$1" in
-        "$LLM_MODEL_FILE") printf '%s\n' 4b ;;
-        "$LLM_MODEL_7B_FILE") printf '%s\n' 7b ;;
-        "$LLM_MODEL_1_5B_FILE") printf '%s\n' 1.5b ;;
-        *) return 1 ;;
-    esac
-}
-
-# $1 is 4b, 7b or 1.5b, $2 is file, url, sha256 or note.
-llm_model_field() {
-    case "$1:$2" in
-        4b:file) printf '%s\n' "$LLM_MODEL_FILE" ;;
-        4b:url) printf '%s\n' "$LLM_MODEL_URL" ;;
-        4b:sha256) printf '%s\n' "$LLM_MODEL_SHA256" ;;
-        4b:note) printf '%s\n' "about 2.5 GB, Orin NX 16 GB" ;;
-        7b:file) printf '%s\n' "$LLM_MODEL_7B_FILE" ;;
-        7b:url) printf '%s\n' "$LLM_MODEL_7B_URL" ;;
-        7b:sha256) printf '%s\n' "$LLM_MODEL_7B_SHA256" ;;
-        7b:note) printf '%s\n' "about 4.7 GB, Orin NX 16 GB" ;;
-        1.5b:file) printf '%s\n' "$LLM_MODEL_1_5B_FILE" ;;
-        1.5b:url) printf '%s\n' "$LLM_MODEL_1_5B_URL" ;;
-        1.5b:sha256) printf '%s\n' "$LLM_MODEL_1_5B_SHA256" ;;
-        1.5b:note) printf '%s\n' "about 1 GB, a board with 8 GB" ;;
-        *) return 1 ;;
-    esac
-}
-
-# Ask on the terminal. stdout is piped to the log, so the question goes
-# straight to the terminal and the answer is read from there.
-ask_llm_model() {
-    local answer id
-    {
-        printf '\nWhich language model should this board run?\n'
-        printf '  1) 4b    Qwen3-4B-Instruct-2507  about 2.5 GB   Orin NX 16 GB\n'
-        printf '  2) 7b    Qwen2.5-7B              about 4.7 GB   Orin NX 16 GB, the model before; slower\n'
-        printf '  3) 1.5b  Qwen2.5-1.5B            about 1 GB     a board with 8 GB\n'
-        printf 'Choice [1]: '
-    } >/dev/tty
-    IFS= read -r answer </dev/tty || answer=""
-    if [ -z "$answer" ]; then
-        printf '%s\n' 4b
-        return 0
-    fi
-    if id="$(normalize_model_pick "$answer")"; then
-        printf '%s\n' "$id"
-        return 0
-    fi
-    printf "unknown choice '%s' (expected 1, 4b, 2, 7b, 3 or 1.5b)\n" "$answer" >/dev/tty
-    ask_llm_model
-}
-
-# Set LLM_SELECTED_FILE, _URL, _SHA256 and _NOTE from --model, the saved
-# choice, or 4b. Prints a MISSING line and returns 1 when the saved
-# choice names a file this installer does not know.
-resolve_llm_model() {
-    local id="" saved=""
-    if [ -n "$LLM_MODEL_PICK" ]; then
-        id="$LLM_MODEL_PICK"
-    elif [ -f "$MODELS_DIR/$LLM_CHOICE_NAME" ]; then
-        saved="$(tr -d '[:space:]' < "$MODELS_DIR/$LLM_CHOICE_NAME")"
-        if ! id="$(llm_id_for_file "$saved")"; then
-            echo "MISSING  $MODELS_DIR/$LLM_CHOICE_NAME names '$saved', which is not a model this installer knows"
-            return 1
+# What a board that was installed before 17 December has in models/ and the app does not load
+# any more: the three language models of before, and the file that named the one chosen.
+remove_models_no_longer_used() {
+    local name
+    for name in $LLM_MODELS_NO_LONGER_USED; do
+        if [ -e "$MODELS_DIR/$name" ]; then
+            rm -f "$MODELS_DIR/$name"
+            note "Removed $MODELS_DIR/$name, which the app does not load any more."
         fi
-    else
-        id="4b"
-    fi
-    LLM_SELECTED_FILE="$(llm_model_field "$id" file)"
-    LLM_SELECTED_URL="$(llm_model_field "$id" url)"
-    LLM_SELECTED_SHA256="$(llm_model_field "$id" sha256)"
-    LLM_SELECTED_NOTE="$(llm_model_field "$id" note)"
-}
-
-# Decide, remember the file name, and leave LLM_SELECTED_* set for the download.
-choose_llm_model() {
-    local kept=0
-    if [ -z "$LLM_MODEL_PICK" ] && [ -f "$MODELS_DIR/$LLM_CHOICE_NAME" ]; then
-        kept=1
-    elif [ -z "$LLM_MODEL_PICK" ]; then
-        if [ -t 0 ]; then
-            LLM_MODEL_PICK="$(ask_llm_model)"
-        else
-            LLM_MODEL_PICK="4b"
-            note "No terminal, so the Orin NX model was chosen (4b, about 2.5 GB)."
-            note "For a board with 8 GB, run: setup/install_board.sh --stage models --model 1.5b"
-        fi
-    fi
-    resolve_llm_model || die "the saved model choice could not be read"
-    mkdir -p "$MODELS_DIR"
-    printf '%s\n' "$LLM_SELECTED_FILE" > "$MODELS_DIR/$LLM_CHOICE_NAME"
-    if [ "$kept" = 1 ]; then
-        note "Keeping the model chosen earlier: $LLM_SELECTED_FILE ($LLM_SELECTED_NOTE). Pass --model to change it."
-    else
-        note "Language model: $LLM_SELECTED_FILE ($LLM_SELECTED_NOTE)"
-    fi
+    done
 }
 
 stage_models() {
     say "Stage models"
     [ -x "$VENV_PYTHON" ] || die "the Python environment is missing; run --stage python first"
     mkdir -p "$MODELS_DIR"
-    choose_llm_model
 
-    local target="$MODELS_DIR/$LLM_SELECTED_FILE"
-    if [ -f "$target" ] && sha256_matches "$target" "$LLM_SELECTED_SHA256"; then
+    local target="$MODELS_DIR/$LLM_MODEL_FILE"
+    if [ -f "$target" ] && sha256_matches "$target" "$LLM_MODEL_SHA256"; then
         note "LLM model already in place: $target"
     else
-        note "Downloading the LLM model ($LLM_SELECTED_NOTE) to $target"
-        fetch_verified "$LLM_SELECTED_URL" "$LLM_SELECTED_SHA256" "$target"
+        note "Downloading the LLM model (about 5.7 GB) to $target"
+        fetch_verified "$LLM_MODEL_URL" "$LLM_MODEL_SHA256" "$target"
     fi
+    remove_models_no_longer_used
 
     note "The small model, for the phrase said while an answer is worked out: $FILLER_MODEL_FILE"
     fetch_verified "$FILLER_MODEL_URL" "$FILLER_MODEL_SHA256" "$MODELS_DIR/$FILLER_MODEL_FILE"
@@ -1409,13 +1345,14 @@ run_check() {
 
     say "Check: Python environment and models"
     if [ -x "$VENV_PYTHON" ]; then
-        if ! resolve_llm_model; then
-            missing=1
-            LLM_SELECTED_FILE="$LLM_MODEL_FILE"
-            LLM_SELECTED_SHA256="$LLM_MODEL_SHA256"
-        fi
+        local unused
+        for unused in $LLM_MODELS_NO_LONGER_USED; do
+            if [ -e "$MODELS_DIR/$unused" ]; then
+                echo "warn     $MODELS_DIR/$unused is not used any more; --stage models removes it"
+            fi
+        done
         "$VENV_PYTHON" "$AURA_REPO_DIR/setup/check_board_env.py" --models \
-            --llm-file "$MODELS_DIR/$LLM_SELECTED_FILE" --llm-sha256 "$LLM_SELECTED_SHA256" \
+            --llm-file "$MODELS_DIR/$LLM_MODEL_FILE" --llm-sha256 "$LLM_MODEL_SHA256" \
             --filler-file "$MODELS_DIR/$FILLER_MODEL_FILE" --filler-sha256 "$FILLER_MODEL_SHA256" \
             --lock-voice-file "$MODELS_DIR/$LOCK_VOICE_MODEL_FILE" --lock-voice-sha256 "$LOCK_VOICE_MODEL_SHA256" \
             --wake-word-file "$AURA_REPO_DIR/$WAKE_WORD_MODEL_DIR/$WAKE_WORD_MODEL_FILE" --wake-word-sha256 "$WAKE_WORD_MODEL_SHA256" \
@@ -1674,14 +1611,6 @@ main() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --check) mode=check ;;
-            --model)
-                [ $# -ge 2 ] || usage
-                if ! LLM_MODEL_PICK="$(normalize_model_pick "$2")"; then
-                    echo "unknown model '$2' (expected 4b, 7b or 1.5b)" >&2
-                    exit 64
-                fi
-                shift
-                ;;
             --stage)
                 [ $# -ge 2 ] || usage
                 mode=stage

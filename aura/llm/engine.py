@@ -24,19 +24,39 @@ from llm.told import ADVICE, QUESTION, told
 from rag import about, chats, sums, where
 from rag.search import Found, Search
 
-# The model a board gets unless another is chosen: Qwen3-4B-Instruct-2507
-# (bartowski's file, hence its name). setup/install_board.sh asks which file
-# to download and writes the name to models/llm_model; a test keeps these
-# names in step. On the Orin NX 16 GB it answered the 227 household questions
-# as well as the 7B, which was the model before it, and had its first sentence
-# after 2.3 s where the 7B's came after 3.0 s (CLAUDE.md, "Two models of 4B").
-# The 7B is still a choice, and so is the 1.5B, for a board with 8 GB (about
-# 1 GB beside Whisper).
-LLM_MODEL_FILE = "Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
-LLM_MODEL_7B_FILE = "Qwen2.5-7B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_1_5B_FILE = "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"
-LLM_MODEL_CHOICES = (LLM_MODEL_FILE, LLM_MODEL_7B_FILE, LLM_MODEL_1_5B_FILE)
-LLM_CHOICE_NAME = "llm_model"
+# The model: Qwen3.5-9B (unsloth's file), the one the app loads and the one
+# setup/install_board.sh downloads; a test keeps the two names in step. The
+# user took it on 16 December for the Orin NX 16 GB, and on 17 December had
+# every other taken out (the 4B, the 7B and the 1.5B, and with them the
+# install's choice and models/llm_model): of the sets asked of each on the Mac
+# it was the one with no wrong fact of the documents (CLAUDE.md, "The model").
+# It needs llama.cpp as llama-cpp-python 0.3.38 has it (the architecture
+# "qwen35"), which the install builds on the board.
+LLM_MODEL_FILE = "Qwen3.5-9B-Q4_K_M.gguf"
+
+# The model is given its chat as its own file says (the chat template in the
+# GGUF), and not in a form of ours: Qwen3.5 thinks before it answers unless
+# its template is told not to, and the app speaks what the model writes.
+# These are the names templates have for "do not think" (Qwen3 and 3.5:
+# enable_thinking); a name a template does not use does nothing. A file with
+# no template is given its chat as "qwen" (ChatML), as every model was until
+# 17 December.
+NOT_THINKING = {"enable_thinking": False, "thinking": False, "reasoning": False, "enable_reasoning": False,
+                "reasoning_effort": "none", "thinking_budget": 0}
+
+# The state the model is in when it has read her instructions is kept once,
+# when it is loaded, and put back before each reply, so that a reply reads
+# only what follows them: the time, the conversation, the question and the
+# passages. Some of Qwen3.5's layers are not attention and keep one state for
+# all they have read; llama.cpp cannot take the end of a prompt back out of
+# that, and llama-cpp-python then reads every prompt from its first token,
+# her instructions included (752 tokens: on the Orin NX 2.7 s, at every
+# question). Kept, it is 77 MB of the app's memory and is put back in 0.02 s
+# (the Orin NX, 16 December, 93 times). False: nothing is kept, and the
+# instructions are read at load and again after a prompt that was not a
+# question's, as until 17 December; that is also what is done when the state
+# cannot be kept.
+KEEP_THE_INSTRUCTIONS = True
 
 # How the model is loaded. Every layer on the GPU.
 N_GPU_LAYERS = -1
@@ -458,20 +478,6 @@ def _next_to_give(text: str, begun: bool) -> Optional[int]:
     return _first_sentence(text) if part is None else part
 
 
-def chosen_model_file() -> str:
-    """The file the install wrote into models/llm_model, or the model a board
-    gets when nothing was chosen."""
-    path = MODELS_DIR / LLM_CHOICE_NAME
-    try:
-        name = path.read_text(encoding="utf-8").strip()
-    except OSError:
-        return LLM_MODEL_FILE
-    if name in LLM_MODEL_CHOICES:
-        return name
-    print(f"[llm_engine] {path} names {name!r}, which this app does not load; using {LLM_MODEL_FILE}")
-    return LLM_MODEL_FILE
-
-
 def _first_sentence(text: str) -> Optional[int]:
     """Where the first whole sentence of `text` ends, or None while it has
     none. The sentence is only known to be whole once something follows it."""
@@ -738,6 +744,26 @@ def _name_the_sequence(llm) -> None:
     llm._ctx.kv_cache_seq_rm = lambda seq_id, p0, p1: remove(max(seq_id, 0), p0, p1)
 
 
+def _its_own_chat(llm):
+    """Have the model given its chat as its own file says, with the thinking
+    switched off (NOT_THINKING). Gives what makes a chat into the prompt, or
+    None for a file that has no template: its chat is then given as the
+    model was loaded to be given it."""
+    template = (getattr(llm, "metadata", None) or {}).get("tokenizer.chat_template")
+    if not template:
+        return None
+    from llama_cpp import llama_chat_format
+
+    def text(token: int) -> str:
+        return llm._model.token_get_text(token) if token >= 0 else ""
+
+    formatter = llama_chat_format.Jinja2ChatFormatter(template=template, eos_token=text(llm.token_eos()),
+                                                      bos_token=text(llm.token_bos()), stop_token_ids=[llm.token_eos()])
+    formatter._environment.globals.update(NOT_THINKING)
+    llm.chat_handler = formatter.to_chat_handler()
+    return formatter
+
+
 def _wait_for_each_batch(llm, synchronize) -> None:
     """Have llama-cpp-python wait for the GPU after every batch of a prompt.
 
@@ -790,6 +816,12 @@ class LLMEngine:
         # read again after the last of them.
         self._direct = 0
         self._direct_lock = threading.Lock()
+        # What makes a chat into the model's prompt, when the file has a template of its own
+        # (_its_own_chat); and the state the model is in after her instructions, with the tokens
+        # it had read by then: (tokens, state, bytes), or None when it is not kept
+        # (KEEP_THE_INSTRUCTIONS).
+        self._formatter = None
+        self._kept = None
 
     @property
     def loaded(self) -> bool:
@@ -1053,7 +1085,7 @@ class LLMEngine:
             import llama_cpp
 
             self.load_search()
-            model_path = str(MODELS_DIR / chosen_model_file())
+            model_path = str(MODELS_DIR / LLM_MODEL_FILE)
             print(f"[llm_engine] Loading {model_path}...")
             t0 = time.monotonic()
             self._llm = llama_cpp.Llama(
@@ -1068,9 +1100,17 @@ class LLMEngine:
             )
             _name_the_sequence(self._llm)
             _wait_for_each_batch(self._llm, llama_cpp.llama_synchronize)
-            # Read the instructions now, so the first question does not wait
-            # for it.
-            self._read_the_instructions()
+            try:
+                self._formatter = _its_own_chat(self._llm)
+            except Exception as e:
+                # A model that thinks would then think aloud: said here, where it is looked for.
+                print(f"[llm_engine] The model's own chat template is not used, and its chat is given as ChatML: {e}")
+            if self._formatter is not None:
+                print("[llm_engine] The model is given its chat as its own file says, with thinking off")
+            # Read the instructions now, so that no question waits for it: kept as read, or, when
+            # that cannot be, read as the beginning of a prompt.
+            if not self._keep_the_instructions():
+                self._read_the_instructions()
             self._loaded = True
             print(f"[llm_engine] Model loaded in {time.monotonic()-t0:.1f}s")
             return True
@@ -1079,6 +1119,18 @@ class LLMEngine:
             import traceback
             traceback.print_exc()
             return False
+
+    def unload(self) -> None:
+        """Let the model go. The app never does: it ends with the board. The tools that load
+        the engine on a Mac do, before they end (tools/simulate): llama.cpp's build for the Mac's
+        GPU stops the process with an assertion when it is taken down with a model still loaded
+        (ggml-metal-device.m, "rsets->data count"; llama-cpp-python 0.3.38), and a run in which
+        everything went well then ends as one that failed."""
+        with gpu_lock:
+            llm, self._llm, self._loaded = self._llm, None, False
+            self._kept = self._formatter = None
+            if llm is not None and hasattr(llm, "close"):
+                llm.close()
 
     def reply(
         self,
@@ -1219,6 +1271,7 @@ class LLMEngine:
         first = last = None                         # when the model wrote its first token and its latest
         tokens = 0
         with gpu_lock:
+            self._put_the_instructions_back()
             chunks = self._llm.create_chat_completion(
                 messages=messages,
                 max_tokens=MAX_TOKENS,
@@ -1327,6 +1380,60 @@ class LLMEngine:
         with gpu_lock:
             self._llm.create_chat_completion(messages=_build_messages("", [], "Hello."), max_tokens=1)
 
+    def _keep_the_instructions(self) -> bool:
+        """Have the model read her instructions, and keep the state it is in
+        then (KEEP_THE_INSTRUCTIONS). Whether it is kept: not for a file with
+        no template of its own (what the prompt begins with is then not
+        known here), and not when llama.cpp does not give the state."""
+        if not KEEP_THE_INSTRUCTIONS or self._formatter is None:
+            return False
+        began = time.monotonic()
+        try:
+            import ctypes
+            import llama_cpp
+            llm = self._llm
+            # The prompt as far as the end of her instructions; what follows them in the system
+            # message is the time, which is new with every reply. Without its last token, which
+            # may be read as one with what follows.
+            made = self._formatter(messages=[{"role": "system", "content": f"{INSTRUCTIONS}\n\n."},
+                                             {"role": "user", "content": "."}])
+            start = made.prompt[:made.prompt.index(INSTRUCTIONS) + len(INSTRUCTIONS)]
+            tokens = llm.tokenize(start.encode("utf-8"), add_bos=not made.added_special, special=True)[:-1]
+            with gpu_lock:
+                llm.reset()
+                llm.eval(tokens)
+                room = int(llama_cpp.llama_state_get_size(llm._ctx.ctx))
+                state = (ctypes.c_uint8 * room)()
+                size = int(llama_cpp.llama_state_get_data(llm._ctx.ctx, state, room))
+            if not 0 < size <= room:
+                raise RuntimeError(f"llama.cpp gave {size} bytes of state")
+            self._kept = (tokens, state, size)
+            print(f"[llm_engine] Her instructions are kept as read: {len(tokens)} tokens, {size / 1e6:.0f} MB, "
+                  f"in {time.monotonic() - began:.2f} s")
+            return True
+        except Exception as e:
+            self._kept = None
+            print(f"[llm_engine] Her instructions are not kept as read, and are read with a prompt as before: {e}")
+            return False
+
+    def _put_the_instructions_back(self) -> None:
+        """Before a reply, under the GPU's lock: the model is as it was when it had read her
+        instructions, and llama-cpp-python is told so, which then reads the prompt on from
+        there. If the prompt does not begin as what was kept, it reads all of it."""
+        if self._kept is None:
+            return
+        import llama_cpp
+        tokens, state, size = self._kept
+        llm = self._llm
+        if int(llama_cpp.llama_state_set_data(llm._ctx.ctx, state, size)) != size:
+            self._kept = None
+            llm.reset()
+            print("[llm_engine] The kept state was not taken: her instructions are read with every prompt from now on")
+            return
+        llm.input_ids[:len(tokens)] = tokens
+        llm.n_tokens = len(tokens)
+        llm._requires_eval = True       # llama-cpp-python 0.3.38: the last token's logits are not there to answer from
+
     def instructions_again(self) -> None:
         """The caller's prompts in a row are over (chat_direct with `again` false)."""
         if self._loaded and self._llm is not None:
@@ -1340,7 +1447,11 @@ class LLMEngine:
         They are read again here, on a thread of its own, so the caller has
         its line at once; a question that comes meanwhile waits for the GPU
         no longer than it would have read them itself. Not when another such
-        prompt has come since: the one after that reads them."""
+        prompt has come since: the one after that reads them. Nothing is
+        done when the state after them is kept: it is put back before each
+        reply."""
+        if self._kept is not None:
+            return
         with self._direct_lock:
             mine = self._direct
 

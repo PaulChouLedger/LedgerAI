@@ -1461,6 +1461,43 @@ def test_the_gpu_is_let_go_when_the_reply_is_cancelled_abandoned_or_fails(engine
 
 # ── Loading ──────────────────────────────────────────────────────────────────
 
+class WithItsOwnTemplate(Model):
+    """A model whose file says how it is given its chat, as Qwen3.5's does, and which reads tokens
+    as llama-cpp-python's Llama does: a token a word here."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.metadata = {"general.architecture": "qwen35", "tokenizer.chat_template": "{{ the template }}"}
+        self._model = types.SimpleNamespace(token_get_text=lambda token: f"<token {token}>")
+        self.input_ids, self.n_tokens, self.read, self.tokenized = [0] * 4096, 0, [], []
+        self.chat_handler = None
+
+    def token_eos(self):
+        return 7
+
+    def token_bos(self):
+        return -1
+
+    def tokenize(self, text, add_bos, special):
+        self.tokenized.append((text.decode("utf-8"), add_bos, special))
+        return list(range(1000, 1000 + len(text.split())))
+
+    def reset(self):
+        super().reset()
+        self.n_tokens = 0
+
+    def eval(self, tokens):
+        self._note_the_lock()
+        self.read.append(list(tokens))
+        self.input_ids[self.n_tokens:self.n_tokens + len(tokens)] = tokens
+        self.n_tokens += len(tokens)
+
+    def create_chat_completion(self, messages, **settings):
+        self.was_at = getattr(self, "was_at", []) + [(self.n_tokens, getattr(self, "_requires_eval", None))]
+        self.n_tokens += 50         # it has read on
+        return super().create_chat_completion(messages, **settings)
+
+
 @pytest.fixture
 def llama(engine_module, monkeypatch):
     """Stands in for the llama_cpp module; notes how the model is loaded."""
@@ -1469,9 +1506,32 @@ def llama(engine_module, monkeypatch):
     def Llama(**how):
         if llama.fails:
             raise ValueError("no such file")
-        model = Model(["Hello."], gpu_lock=engine_module.gpu_lock)
+        model = (WithItsOwnTemplate if llama.own_template else Model)(["Hello."], gpu_lock=engine_module.gpu_lock)
         loaded.append((how, model))
         return model
+
+    class Formatter:
+        """Stands in for llama-cpp-python's Jinja2ChatFormatter: a chat as ChatML, and what it was made with."""
+        def __init__(self, **made_with):
+            self.made_with, self._environment = made_with, types.SimpleNamespace(globals={})
+            llama.formatters.append(self)
+
+        def __call__(self, messages):
+            if llama.template_fails:
+                raise ValueError("the template broke down")
+            return types.SimpleNamespace(added_special=True, prompt="".join(
+                f"<|im_start|>{turn['role']}\n{turn['content']}<|im_end|>\n" for turn in messages) + "<|im_start|>assistant\n")
+
+        def to_chat_handler(self):
+            return "the file's own chat"
+
+    def llama_state_get_data(context, state, room):
+        llama.state_asked.append((context, len(state), room))
+        return llama.state_bytes
+
+    def llama_state_set_data(context, state, size):
+        llama.state_put_back.append((context, len(state), size))
+        return size if llama.state_is_taken else 0
 
     class SearchLoaded:
         """Stands in for the document search, which loads the embedding model."""
@@ -1490,7 +1550,13 @@ def llama(engine_module, monkeypatch):
         model.gpu.append("waited")
 
     llama = types.SimpleNamespace(Llama=Llama, llama_synchronize=llama_synchronize, loaded=loaded, fails=False,
-                                  searches=[], search_fails=False, read_the_index=0)
+                                  searches=[], search_fails=False, read_the_index=0,
+                                  # a model whose file has a chat template of its own, and llama.cpp's state
+                                  own_template=False, formatters=[], template_fails=False,
+                                  llama_chat_format=types.SimpleNamespace(Jinja2ChatFormatter=Formatter),
+                                  llama_state_get_size=lambda context: 1000, llama_state_get_data=llama_state_get_data,
+                                  llama_state_set_data=llama_state_set_data, state_bytes=640, state_asked=[],
+                                  state_put_back=[], state_is_taken=True)
     monkeypatch.setitem(sys.modules, "llama_cpp", llama)
     monkeypatch.setattr(engine_module, "Search", SearchLoaded)
     return llama
@@ -1509,31 +1575,138 @@ def test_the_model_is_loaded_with_the_settings_at_the_top_of_the_file(engine_mod
     assert engine.load() is True and len(llama.loaded) == 1, "it is loaded once"
 
 
-def test_the_model_chosen_at_install_is_the_one_loaded(engine_module, llama, monkeypatch, tmp_path):
+def test_there_is_one_model_and_no_file_chooses_another(engine_module, llama, monkeypatch, tmp_path):
+    """The user, 17 December: only the 9B for what she answers. A board installed before has
+    models/llm_model, which named the 7B there; it is not read any more."""
     monkeypatch.setattr(engine_module, "MODELS_DIR", tmp_path)
-    (tmp_path / engine_module.LLM_CHOICE_NAME).write_text(engine_module.LLM_MODEL_1_5B_FILE + "\n")
+    (tmp_path / "llm_model").write_text("Qwen2.5-7B-Instruct-Q4_K_M.gguf\n")
+    assert engine_module.LLM_MODEL_FILE == "Qwen3.5-9B-Q4_K_M.gguf"
     assert engine_module.LLMEngine().load() is True
     [(how, _model)] = llama.loaded
-    assert how["model_path"] == str(tmp_path / engine_module.LLM_MODEL_1_5B_FILE)
+    assert how["model_path"] == str(tmp_path / "Qwen3.5-9B-Q4_K_M.gguf")
 
 
-def test_the_model_before_is_still_loaded_where_it_was_chosen(engine_module, llama, monkeypatch, tmp_path):
-    """A board installed with the 7B has its name in models/llm_model, and
-    goes on with it when the app's own choice becomes another."""
-    monkeypatch.setattr(engine_module, "MODELS_DIR", tmp_path)
-    (tmp_path / engine_module.LLM_CHOICE_NAME).write_text(engine_module.LLM_MODEL_7B_FILE + "\n")
-    assert engine_module.LLM_MODEL_7B_FILE != engine_module.LLM_MODEL_FILE
-    assert engine_module.LLMEngine().load() is True
-    [(how, _model)] = llama.loaded
-    assert how["model_path"] == str(tmp_path / engine_module.LLM_MODEL_7B_FILE)
+def test_a_model_is_given_its_chat_as_its_own_file_says_and_told_not_to_think(engine_module, llama, capsys):
+    """Qwen3.5 thinks before it answers unless its template is told not to, and the app speaks what the
+    model writes."""
+    llama.own_template = True
+    engine = engine_module.LLMEngine()
+    assert engine.load() is True
+    [(how, model)] = llama.loaded
+    [formatter] = llama.formatters
+    assert formatter.made_with == {"template": "{{ the template }}", "eos_token": "<token 7>", "bos_token": "",
+                                   "stop_token_ids": [7]}
+    assert formatter._environment.globals["enable_thinking"] is False, "which is what Qwen3.5's template asks for"
+    assert formatter._environment.globals == engine_module.NOT_THINKING
+    assert model.chat_handler == "the file's own chat", "and not the form it was loaded with"
+    assert "[llm_engine] The model is given its chat as its own file says, with thinking off" in capsys.readouterr().out
 
 
-def test_an_unknown_model_choice_loads_the_nx_model(engine_module, llama, monkeypatch, tmp_path):
-    monkeypatch.setattr(engine_module, "MODELS_DIR", tmp_path)
-    (tmp_path / engine_module.LLM_CHOICE_NAME).write_text("../other.gguf\n")
-    assert engine_module.LLMEngine().load() is True
-    [(how, _model)] = llama.loaded
-    assert how["model_path"] == str(tmp_path / engine_module.LLM_MODEL_FILE)
+def test_a_file_without_a_template_is_given_its_chat_as_before(engine_module, llama, capsys):
+    engine_module.LLMEngine().load()
+    [(how, model)] = llama.loaded
+    assert how["chat_format"] == "qwen" and llama.formatters == [] and not hasattr(model, "chat_handler")
+    assert "as its own file says" not in capsys.readouterr().out
+
+
+def test_her_instructions_are_read_once_and_the_state_after_them_is_kept(engine_module, llama, capsys):
+    """Qwen3.5 reads every prompt from its first token: llama.cpp cannot take the end of a prompt back out
+    of layers that are not attention. On the Orin NX her instructions were 2.7 s of every question."""
+    llama.own_template = True
+    engine = engine_module.LLMEngine()
+    assert engine.load() is True
+    [(_how, model)] = llama.loaded
+    [(text, add_bos, special)] = model.tokenized
+    assert text == f"<|im_start|>system\n{engine_module.INSTRUCTIONS}", "the prompt as far as her instructions' end"
+    assert (add_bos, special) == (False, True)
+    [read] = model.read
+    assert read == list(range(1000, 1000 + len(text.split())))[:-1], "without the last token, which may be one with what follows"
+    assert model.cleared == ["reset"] and model.lock_was_held == [True]
+    assert llama.state_asked == [("llama.cpp's context", 1000, 1000)]
+    assert model.asked == [], "nothing is asked of the model to have them read"
+    assert (f"[llm_engine] Her instructions are kept as read: {len(read)} tokens, 0 MB, in 0.00 s"
+            in capsys.readouterr().out)
+
+
+def test_the_kept_state_is_put_back_before_each_reply(engine_module, llama):
+    llama.own_template = True
+    engine = engine_module.LLMEngine()
+    engine.load()
+    engine._search = Search([])
+    [(_how, model)] = llama.loaded
+    count = len(model.read[0])
+    model.input_ids[:count] = [0] * count           # as another prompt leaves it
+    assert list(engine.reply("How many days are in a year?", [])) == ["Hello."]
+    assert list(engine.reply("And in a week?", [])) == ["Hello."]
+    assert llama.state_put_back == [("llama.cpp's context", 1000, 640)] * 2, "the bytes llama.cpp gave, each time"
+    assert model.was_at == [(count, True)] * 2, "she is where her instructions end, and has to read on to answer"
+    assert model.input_ids[:count] == model.read[0], "which llama-cpp-python is told, so it reads on from there"
+    assert all(model.lock_was_held) and not engine_module.gpu_lock.locked()
+
+
+def test_with_the_state_kept_the_instructions_are_not_read_again_after_another_prompt(engine_module, llama):
+    llama.own_template = True
+    engine = engine_module.LLMEngine()
+    engine.load()
+    [(_how, model)] = llama.loaded
+    assert engine.chat_direct("Write a greeting.", "Go.") == "Hello."
+    engine.instructions_again()
+    assert not [thread for thread in threading.enumerate() if thread.name == "llm-instructions"]
+    assert len(model.asked) == 1 and llama.state_put_back == [], "a prompt of a caller's own is read whole"
+
+
+@pytest.mark.parametrize("what, said", [
+    ("no_bytes", "Her instructions are not kept as read, and are read with a prompt as before: llama.cpp gave 0 bytes of state"),
+    ("no_template", "Her instructions are not kept as read, and are read with a prompt as before: the template broke down"),
+    ("switched_off", None)])
+def test_when_the_state_cannot_be_kept_the_instructions_are_read_as_before(engine_module, llama, monkeypatch, capsys, what, said):
+    llama.own_template = True
+    if what == "no_bytes":
+        llama.state_bytes = 0
+    elif what == "no_template":
+        llama.template_fails = True
+    else:
+        monkeypatch.setattr(engine_module, "KEEP_THE_INSTRUCTIONS", False)
+    engine = engine_module.LLMEngine()
+    assert engine.load() is True
+    [(_how, model)] = llama.loaded
+    [(messages, settings)] = model.asked
+    assert messages[0]["content"].startswith(engine_module.INSTRUCTIONS) and settings == {"max_tokens": 1}
+    engine._search = Search([])
+    assert list(engine.reply("How many days are in a year?", [])) == ["Hello."] and llama.state_put_back == []
+    out = capsys.readouterr().out
+    assert (f"[llm_engine] {said}" in out) if said else ("kept as read" not in out)
+
+
+def test_a_kept_state_that_is_not_taken_is_given_up(engine_module, llama, capsys):
+    llama.own_template = True
+    engine = engine_module.LLMEngine()
+    engine.load()
+    engine._search = Search([])
+    [(_how, model)] = llama.loaded
+    llama.state_is_taken = False
+    assert list(engine.reply("How many days are in a year?", [])) == ["Hello."]
+    assert list(engine.reply("And in a week?", [])) == ["Hello."]
+    assert len(llama.state_put_back) == 1 and model.cleared == ["reset", "reset"], "the model reads the prompt from its start"
+    assert ("[llm_engine] The kept state was not taken: her instructions are read with every prompt from now on"
+            in capsys.readouterr().out)
+
+
+def test_the_model_can_be_let_go(engine_module, llama):
+    """The tools do, before a run on a Mac ends: its build of llama.cpp stops the process otherwise."""
+    llama.own_template = True
+    engine = engine_module.LLMEngine()
+    engine.load()
+    [(_how, model)] = llama.loaded
+    model.close = lambda: model.cleared.append("closed")
+    engine.unload()
+    assert model.cleared[-1] == "closed" and not engine.loaded and engine._kept is None
+    engine.unload()         # and again, with nothing loaded
+
+
+def test_the_values_the_model_is_given_its_chat_and_kept_by(engine_module):
+    assert engine_module.KEEP_THE_INSTRUCTIONS is True
+    assert engine_module.NOT_THINKING["enable_thinking"] is False
 
 
 def test_every_layer_goes_on_the_gpu(engine_module):

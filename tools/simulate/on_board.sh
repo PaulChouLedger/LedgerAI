@@ -9,8 +9,7 @@
 #   NAME           the run. Everything is kept in ~/rag-runs/NAME/: report.json, app.log,
 #                  run.log (what the tool printed) and tegrastats.log (power, memory, heat).
 #   SCENARIO       a folder with questions.json (and documents/, for --documents).
-#   --model FILE   answer with this file of models/ instead of the one the board is set to
-#                  (models/llm_model), for this run only; the board stays set as it is.
+#   --model FILE   answer with this file of models/ instead of the app's model, for this run only.
 #   --spoken DIR   say the questions to the app's listener (simulate.py): the wake word, Whisper
 #                  on the GPU and the voice are the board's, the microphone and the loudspeaker
 #                  are stood in for. DIR has the user's voice, made on a Mac by a run of
@@ -24,7 +23,7 @@
 # The environment is the one boot/start_aura.sh gives the app.
 set -u
 
-usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [ $# -ge 2 ] || usage
 name="$1"; scenario="$2"; shift 2
 
@@ -37,7 +36,7 @@ while [ $# -gt 0 ]; do
         --model)
             [ $# -ge 2 ] || usage
             [ -f "$AURA_REPO_DIR/models/$2" ] || { echo "models/ has no $2. It has:" >&2; ls "$AURA_REPO_DIR/models" | grep '\.gguf$' >&2; exit 2; }
-            arguments+=(--set "llm.engine.LLM_MODEL_FILE=\"$2\"" --set 'llm.engine.LLM_CHOICE_NAME="not_the_boards_choice_for_this_run"')
+            arguments+=(--set "llm.engine.LLM_MODEL_FILE=\"$2\"")
             shift 2 ;;
         --spoken)
             [ $# -ge 2 ] || usage

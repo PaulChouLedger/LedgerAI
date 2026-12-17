@@ -3,8 +3,10 @@
 #
 # Not listed here, because they need special handling (see the settings at the
 # top of setup/install_board.sh):
-#   - llama-cpp-python, onnxruntime-gpu and ctranslate2 come from NVIDIA's
-#     Jetson index. PyPI's builds of these run on the CPU only.
+#   - onnxruntime-gpu and ctranslate2 come from NVIDIA's Jetson index.
+#     PyPI's builds of these run on the CPU only.
+#   - llama-cpp-python is built on the board, with CUDA: the Jetson index has
+#     no version that knows the app's model, and PyPI's build is for the CPU.
 #   - torch comes from PyTorch's CPU index. PyPI's build brings several GB of
 #     CUDA libraries the Jetson cannot use.
 #   - faster-whisper is installed without its dependencies, because it asks

@@ -452,6 +452,7 @@ def main() -> int:
                      index=arguments.index and arguments.index.resolve(),
                      told=arguments.told and arguments.told.resolve())
 
+    simulate.the_model_is_let_go()
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     wrong = [result["number"] for result in report["questions"] if not all(check["ok"] for check in result["checks"])]
     print("\n" + "\n".join(summary(report["questions"], answered=not arguments.search)))
