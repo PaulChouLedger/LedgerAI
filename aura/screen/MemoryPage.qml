@@ -5,7 +5,9 @@
 //
 // It is laid out as folders are, and as the time zone's page is: first the sections that have something,
 // each with how many things; a tap on a section lists its things, the newest first, each his own words as
-// she heard them, with the day under them. Over the sections is the switch: off, nothing new is kept, and
+// she heard them, with the day under them, and nothing else: a thing he cannot have or does not do is
+// listed as any other is ("A limit" stood after its day until 16 December; it was the code's word for it,
+// and the user, asked, had it taken off). Over the sections is the switch: off, nothing new is kept, and
 // what is kept is still used.
 //
 // Nothing is forgotten by one tap. A tap on a thing shows it alone (`thing`), whole, with the day and the
@@ -26,11 +28,11 @@ Item {
     property int told: 0                     // how many things are kept, in all
     property string folder: ""               // the section whose things are listed; "" while the sections are
     property string folderIs: ""             // and how it is written ("Health and food")
-    property var things: []                  // each its name, what it says, its detail, and whether it opens, is a limit, is going
+    property var things: []                  // each its name, what it says, its detail, and whether it opens and is going
     property string thing: ""                // the thing that is shown alone: its number, or none
     property string thingSays: ""            // his words, whole
     property string thingTold: ""            // the day he said them ("Told on 15 December 2026")
-    property bool thingLimit: false          // it is a thing he cannot have or does not do
+    property bool thingLimit: false          // it is a thing he cannot have or does not do: what forgetting it means says so
     property bool everything: false          // the page asks whether everything is to be forgotten
     property string says: ""                 // the line under the page's name
     property string why: ""                  // what came of the last thing asked when nothing did
@@ -122,7 +124,6 @@ Item {
                     required property string says
                     required property string detail
                     required property bool opens
-                    required property bool limit
                     required property bool going
                     objectName: "thing " + name
                     width: list.width; height: row.opens ? 80 : 104     // most of a row more than fits is seen: there are more
@@ -154,7 +155,7 @@ Item {
                         visible: !row.opens
                         x: 48; y: 58
                         width: parent.width - x - 100; elide: Text.ElideRight
-                        text: row.limit ? row.detail + "  ·  A limit" : row.detail
+                        text: row.detail
                         size: Look.note; color: Look.dim; textFormat: Text.PlainText
                     }
                     Icon {
@@ -206,7 +207,7 @@ Item {
         Type {
             objectName: "told on"
             anchors.horizontalCenter: parent.horizontalCenter; y: 264
-            text: page.thingLimit ? page.thingTold + "  ·  A limit" : page.thingTold
+            text: page.thingTold
             size: Look.note; color: Look.dim; textFormat: Text.PlainText
         }
         GlassSurface {

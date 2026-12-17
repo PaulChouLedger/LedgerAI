@@ -269,11 +269,13 @@ def test_the_row_opens_the_page_which_lists_the_sections_that_have_something(see
     assert ["told.look"] in sections["heard"]
 
 
-def test_a_section_lists_its_things_in_his_words_the_newest_first_and_a_limit_is_marked(seen):
+def test_a_section_lists_its_things_in_his_words_the_newest_first_each_with_its_day_and_nothing_else(seen):
+    """A thing he cannot have or does not do is listed as any other is: "A limit" stood after its day until 16
+    December, the code's word, and the user had it taken off. (The pork and the hazelnuts are such things.)"""
     health = seen["health"]
     assert (health["page"], health["folder"], health["head"], health["standing"]) == ("memory", "health", "Health and food", "3 things")
-    assert health["rows"] == [[SAID[TABLETS], "15 December 2026", 1.0], [SAID[PORK], "15 December 2026  ·  A limit", 1.0],
-                              [SAID[NUTS], "14 December 2026  ·  A limit", 1.0]]
+    assert health["rows"] == [[SAID[TABLETS], "15 December 2026", 1.0], [SAID[PORK], "15 December 2026", 1.0],
+                              [SAID[NUTS], "14 December 2026", 1.0]]
     assert health["glass"] == ["back", "kept"], "neither the switch nor the way to forget everything is here"
     assert health["heard"] == [], "the app is asked nothing for a look at a list"
 
@@ -281,7 +283,7 @@ def test_a_section_lists_its_things_in_his_words_the_newest_first_and_a_limit_is
 def test_a_tap_on_a_thing_shows_it_whole_with_the_control_that_forgets_it_and_forgets_nothing(seen):
     alone, back = seen["a thing alone"], seen["back in health"]
     assert (alone["thing"], alone["head"], alone["whole"]) == (str(NUTS), "Health and food", SAID[NUTS])
-    assert alone["told on"] == "Told on 14 December 2026  ·  A limit"
+    assert alone["told on"] == "Told on 14 December 2026"
     assert alone["what comes of it"] == "Aura no longer keeps to it, and does not keep it again"
     assert alone["glass"] == ["back", "forget", "whole"] and alone["heard"] == []
     assert (back["thing"], back["folder"], back["heard"]) == ("", "health", []) and len(back["rows"]) == 3
@@ -297,7 +299,7 @@ def test_forget_this_asks_the_app_and_the_row_is_dimmed_and_takes_no_tap_until_i
 
 def test_when_the_app_says_what_is_kept_the_thing_is_gone_from_the_list(seen):
     forgotten = seen["forgotten"]
-    assert forgotten["rows"] == [[SAID[TABLETS], "15 December 2026", 1.0], [SAID[NUTS], "14 December 2026  ·  A limit", 1.0]]
+    assert forgotten["rows"] == [[SAID[TABLETS], "15 December 2026", 1.0], [SAID[NUTS], "14 December 2026", 1.0]]
     assert (forgotten["standing"], forgotten["ink"], forgotten["told"]) == ("2 things", DIM, 11)
     assert ["told.forget", {"id": PORK}] in forgotten["asked"]
 
@@ -308,9 +310,9 @@ def test_back_from_a_section_lists_the_sections_again_from_the_top(seen):
     assert after["rows"][0] == ["About me", "3 things", 1.0]
 
 
-def test_the_switch_asks_the_app_and_shows_what_it_says(seen):
+def test_the_switch_moves_under_the_finger_and_asks_the_app(seen):
     tapped, off, on = seen["switch tapped"], seen["switched off"], seen["switched on"]
-    assert tapped["heard"] == [["told.keep", False]] and tapped["switch"] is True, "until the app says so"
+    assert tapped["heard"] == [["told.keep", False]] and tapped["switch"] is False, "before the app has said so"
     assert (off["keeping"], off["switch"], off["standing"]) == (False, False, "Nothing new is kept, and this is still used")
     assert off["listed"] == 5 and off["told"] == 11, "what is kept is still there"
     assert (on["keeping"], on["switch"], on["heard"]) == (True, True, [["told.keep", True]])
@@ -406,13 +408,13 @@ def test_with_the_apps_part_the_settings_have_the_row_and_the_page_lists_what_th
     assert sections["rows"][:3] == [["About me", "3 things", 1.0], ["People and animals", "4 things", 1.0],
                                     ["Home and things", "1 thing", 1.0]]
     assert (sections["listed"], sections["switch"]) == (5, True)
-    assert health["rows"] == [[SAID[TABLETS], "15 December 2026", 1.0], [SAID[PORK], "15 December 2026  ·  A limit", 1.0],
-                              [SAID[NUTS], "14 December 2026  ·  A limit", 1.0]]
+    assert health["rows"] == [[SAID[TABLETS], "15 December 2026", 1.0], [SAID[PORK], "15 December 2026", 1.0],
+                              [SAID[NUTS], "14 December 2026", 1.0]]
 
 
 def test_with_the_apps_part_a_thing_forgotten_at_the_page_is_gone_from_the_stores_file(with_the_app):
     alone, forgotten = with_the_app["a thing alone"], with_the_app["forgotten"]
-    assert (alone["whole"], alone["told on"]) == (SAID[PORK], "Told on 15 December 2026  ·  A limit")
+    assert (alone["whole"], alone["told on"]) == (SAID[PORK], "Told on 15 December 2026")
     assert SAID[PORK] in alone["files"]["said"] and alone["files"]["noted as forgotten"] == 0
     assert forgotten["heard"] == [["told.forget", PORK]]
     assert [row[0] for row in forgotten["rows"]] == [SAID[TABLETS], SAID[NUTS]] and {row[2] for row in forgotten["rows"]} == {1.0}

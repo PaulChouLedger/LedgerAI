@@ -297,8 +297,12 @@ the day, and whether it is a limit); the face lists the sections that have
 something, and a section's things, the newest first. Nothing is forgotten by
 one tap: a thing is shown alone, whole, with the control that forgets it
 ("told.forget", its number), and everything is forgotten by a control that
-is held, on a page that says what goes ("told.forget_all"). The switch asks
-for the other of on and off ("told.keep"). The face changes nothing itself:
+is held, on a page that says what goes ("told.forget_all"). The switch moves
+under the finger and asks for what it then shows ("told.keep"): what the app
+says next is how it stands, and if it says nothing within six seconds the
+switch goes back and the page says that it was not changed. (Until 16
+December it moved when the app had answered; the user, asked, had it move at
+once.) Of what is kept the face changes nothing itself:
 what was asked to be forgotten is dimmed until the app says what is kept
 now, and if it says nothing within six seconds the page says that it was not
 forgotten. Until the app has said what she keeps there is neither a row for
@@ -345,6 +349,7 @@ OPENED_FROM = {"general": "settings", "wifi": "settings", "security": "settings"
 MEMORY = "memory"
 TOLD_WITHIN_S = 6.0
 NOT_FORGOTTEN = "Not forgotten"
+NOT_CHANGED = "Not changed"
 # The time zone's page. The regions it lists, as the zones' names have them and as they are written; a
 # zone of none of these is not listed (the names of before, "US/Central", and "Etc/GMT+6", which is six
 # hours behind), but UTC itself, which stands with the regions.
@@ -558,6 +563,8 @@ class Face:
         self._sections: list = []   # what is kept, as the app said it: each section's key, its name and its things
         self._forgetting: list = [] # the numbers of the things asked to be forgotten, until the app says what is kept
         self._forgotten_by = 0.0    # when they count as not forgotten
+        self._kept_before = None    # the setting as the app last said it, while a finger has moved the switch and the app has not answered
+        self._keep_by = 0.0         # when the switch goes back to that
         self.setup = False          # the pages of the first setup are on the face
         self._first_asked = False   # in it: the passcode has been asked for, once, since the Security page came
         self._to_set_up = setup     # she has not been set up yet
@@ -656,6 +663,10 @@ class Face:
         if self._forgetting and self._now() >= self._forgotten_by:
             self._forgetting, self.told_why = [], NOT_FORGOTTEN      # the app said nothing: they are as they were
             self._list_things()
+        if self._kept_before is not None and self._now() >= self._keep_by:
+            if self.keeping != self._kept_before:                    # and so is the setting: the switch goes back
+                self.keeping, self.told_why = self._kept_before, NOT_CHANGED
+            self._kept_before = None
         if (self.page and self.page != "report" and not self.joining and not self._lets_in() and not self.securing
                 and not self.zoning and not self._stays_for_the_update() and self._now() >= self._page_closes_at):
             self._close()
@@ -1070,9 +1081,16 @@ class Face:
 
     def keep_told(self) -> None:
         """The user tapped the switch: she is to keep what she is told, or
-        no longer. The app says how it stands then."""
+        no longer. The switch moves at once, under the finger, and the app
+        is asked for what it shows; what the app says next is how it
+        stands. Tapped again before the app has answered, it moves again
+        and the app is asked again."""
         if self.page == MEMORY and not self.folder and not self.everything:
-            self._asks.append(("told.keep", {"on": not self.keeping}))
+            if self._kept_before is None:
+                self._kept_before = self.keeping
+            self.keeping, self.told_why = not self.keeping, ""
+            self._keep_by = self._now() + TOLD_WITHIN_S
+            self._asks.append(("told.keep", {"on": self.keeping}))
             self.touched()
 
     def forget_thing(self) -> None:
@@ -1112,7 +1130,7 @@ class Face:
         what is still listed is still kept. A thing that is shown alone and
         is kept no longer is not shown, and neither is a section that has
         nothing left."""
-        self.remembers, self.keeping = True, bool(said.get("on", True))
+        self.remembers, self.keeping, self._kept_before = True, bool(said.get("on", True)), None
         self._sections = []
         for section in said.get("sections") or ():
             things = [{"id": int(thing["id"]), "said": str(thing.get("said", "")), "when": str(thing.get("when", "")),

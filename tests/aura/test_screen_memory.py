@@ -19,7 +19,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
-from screen.face import NOT_FORGOTTEN, PAGE_STAYS_S, TOLD_WITHIN_S, Face, told_day      # noqa: E402
+from screen.face import NOT_CHANGED, NOT_FORGOTTEN, PAGE_STAYS_S, TOLD_WITHIN_S, Face, told_day      # noqa: E402
 
 PORK = {"id": 7, "said": "I do not eat pork.", "when": "2026-12-15", "limit": True}
 TABLETS = {"id": 9, "said": "I take my tablets at eight in the morning.", "when": "2026-12-15", "limit": False}
@@ -275,15 +275,45 @@ def test_everything_not_forgotten_within_six_seconds_is_said_so(told):
 
 # --- The setting ------------------------------------------------------------------------
 
-def test_the_switch_asks_for_the_other_of_on_and_off_and_shows_what_the_app_says(told):
+def test_the_switch_moves_under_the_finger_and_asks_the_app_for_what_it_then_shows(told):
+    """The user, 16 December, asked whether it should move at once when tapped: yes. Until then it moved
+    when the app had answered, and an app that was slow made the tap look as if it had not been taken."""
     told.on_the_page().face.keep_told()
     assert told.face.asks() == [("told.keep", {"on": False})]
-    assert told.shows["keeping"] is True, "until the app says so"
+    assert told.shows["keeping"] is False and told.shows["toldSays"] == "Nothing new is kept, and this is still used", \
+        "at once, before the app has said anything"
     shown = told.on("told.listed", **kept(RUTH, NUTS, PORK, TABLETS, on=False)).shows
-    assert shown["keeping"] is False and shown["toldSays"] == "Nothing new is kept, and this is still used"
-    assert len(shown["things"]) == 2, "what is kept is still there"
+    assert shown["keeping"] is False and len(shown["things"]) == 2, "what is kept is still there"
+    shown = told.wait(TOLD_WITHIN_S).shows
+    assert shown["keeping"] is False and shown["toldWhy"] == "", "the app has answered: nothing goes back"
     told.face.keep_told()
-    assert told.face.asks() == [("told.keep", {"on": True})]
+    assert told.face.asks() == [("told.keep", {"on": True})] and told.shows["keeping"] is True
+
+
+def test_a_switch_the_app_says_nothing_of_goes_back_after_six_seconds_and_the_page_says_so(told):
+    told.on_the_page().face.keep_told()
+    assert told.wait(TOLD_WITHIN_S - 0.1).shows["keeping"] is False and told.shows["toldWhy"] == ""
+    shown = told.wait(0.1).shows
+    assert (shown["keeping"], shown["toldWhy"]) == (True, NOT_CHANGED)
+    assert shown["toldSays"] == "What you have told Aura about yourself"
+    told.face.asks()
+    told.face.keep_told()
+    assert told.face.asks() == [("told.keep", {"on": False})] and told.shows["toldWhy"] == "", "tapped again, it is asked again"
+
+
+def test_the_setting_is_what_the_app_says_whatever_the_switch_was_put_at(told):
+    told.on_the_page().face.keep_told()
+    shown = told.on("told.listed", **ALL).shows             # the app: she still keeps what she is told
+    assert shown["keeping"] is True and shown["toldWhy"] == ""
+    assert told.wait(TOLD_WITHIN_S).shows["toldWhy"] == "", "and that was its answer: nothing is waited for"
+
+
+def test_tapped_twice_before_the_app_answers_the_switch_is_back_and_the_app_was_asked_for_each(told):
+    told.on_the_page().face.keep_told()
+    told.face.keep_told()
+    assert told.face.asks() == [("told.keep", {"on": False}), ("told.keep", {"on": True})] and told.shows["keeping"] is True
+    shown = told.wait(TOLD_WITHIN_S).shows
+    assert (shown["keeping"], shown["toldWhy"]) == (True, ""), "it is where the app last said: nothing went back"
 
 
 def test_switched_off_with_nothing_kept_the_page_says_that_nothing_is():
