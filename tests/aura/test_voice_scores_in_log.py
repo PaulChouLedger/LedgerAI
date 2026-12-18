@@ -76,7 +76,7 @@ def test_it_counts_the_locks_own_lines_by_what_was_said_and_how_much_speech_ther
     report = tool.report(found, needs=0.35)
     assert "The wake phrase: 6 told of, 1 with too little speech to tell by, 1 that could not be told" in report
     assert "  held to his voice when it was said: 0 of 6;" in report
-    assert ("  under 1 s of speech: 6, scores 0.12 to 0.55; taken for his voice with 0.15 needed: 5; with 0.35: 3\n"
+    assert ("  under 1 s of speech: 6, scores 0.12 to 0.55; taken for his voice with 0.22 needed: 4; with 0.35: 3\n"
             "    at each tenth  0.1: 2  0.2: 1  0.4: 2  0.5: 1") in report
     assert "  1 to 2 s: 2, scores 0.33 to 0.62; taken for his voice with 0.40 needed: 1; with 0.35: 1" in report
     assert "  2 s and more: 3, scores 0.21 to 0.74; taken for his voice with 0.40 needed: 2; with 0.35: 2" in report

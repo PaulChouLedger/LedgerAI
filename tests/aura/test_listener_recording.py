@@ -2157,7 +2157,9 @@ KNOCK = 8           # frames a finger on the puck is loud for: a recording begin
 def test_the_lock_is_told_for_how_long_a_voice_was_heard_in_what_it_is_given(listener_module, monkeypatch, capsys):
     module, told = listener_module, []
     knock, sentence = frames_between(40, 40 + KNOCK - 1), frames_between(200, 260)
+    loud = []
     module.bus.on("lock.heard", lambda voiced_s=None, **_kw: told.append(voiced_s))
+    module.bus.on("lock.heard", lambda loudest=None, **_kw: loud.append(loudest))
     try:
         given = for_the_lock(module, monkeypatch, frames=400, speech=knock | sentence,
                              said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True})])[1]
@@ -2170,6 +2172,8 @@ def test_the_lock_is_told_for_how_long_a_voice_was_heard_in_what_it_is_given(lis
     log = capsys.readouterr().out
     assert f"In it the speech detector heard a voice for {told[0]:.1f} s of" in log, "the same figure as the log's own line"
     assert f"In it the speech detector heard a voice for {told[1]:.1f} s of" in log
+    # And how loud its loudest frame was, which is what tells a room's talk from somebody speaking to her.
+    assert [f"{level:.4f}" for level in loud] == re.findall(r"\(the loudest frame ([\d.]+)\)", log) and min(loud) > 0
 
 
 @contextlib.contextmanager

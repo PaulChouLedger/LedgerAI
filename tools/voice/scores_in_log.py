@@ -5,7 +5,7 @@ On a device that has learned its owner's voice the lock is asked whose the wake 
 it and a reply with no wake phrase were (aura/boot/lock.py, `is_hers`), whether anything is held to the
 answer or not, and writes a line for each:
 
-  [lock] The wake phrase: the voice she learned (score 0.52, 0.15 needed; 0.7 s of speech, compared in 0.06 s); nothing is held to it
+  [lock] The wake phrase: the voice she learned (score 0.52, 0.22 needed; 0.7 s of speech, compared in 0.06 s); nothing is held to it
 
 This reads a log and says, for each of the three and by how much speech there was, how the scores lie:
 how many at each tenth, how many were taken for his voice with the number in force, and how many would be

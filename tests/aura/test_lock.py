@@ -128,9 +128,10 @@ class Device:
         self.bus.emit(event, **values)
         return self
 
-    def hears(self, seconds=3.0, hers=True, voiced_s=None):
-        """`voiced_s`: for how long the listener's speech detector heard a voice in it, as the listener says it."""
-        said = {} if voiced_s is None else {"voiced_s": voiced_s}
+    def hears(self, seconds=3.0, hers=True, voiced_s=None, loudest=None):
+        """`voiced_s`: for how long the listener's speech detector heard a voice in it, as the listener says it;
+        `loudest`: how loud its loudest frame was."""
+        said = {name: value for name, value in (("voiced_s", voiced_s), ("loudest", loudest)) if value is not None}
         return self.says("lock.heard", audio=recording(seconds, hers), sr=RATE, **said)
 
     def types(self, code):
@@ -867,6 +868,48 @@ def test_a_sound_with_next_to_no_voice_in_it_is_nobody_trying(device, capsys, vo
             "nobody trying, and nothing is said to it") in capsys.readouterr().out
     a.hears(voiced_s=1.4)
     assert not a.lock.locked and a.kept.passcode_only is not True, "and her owner's voice opens her as before"
+
+
+@pytest.mark.parametrize("sign, asks", [("listener.wake", "woken_ask"), ("screen.touched", "woken_either")])
+def test_a_rooms_talk_far_off_is_nobody_speaking_to_her(device, capsys, sign, asks):
+    """The Orin NX, 17 December, with her owner out of the room: the wake word went off on the room's talk, the
+    lock's page came up, and what the room said next (15 s at a level of 0.01, its loudest frame at 0.04) was three
+    voices that are not hers. She said four lines in a minute to people who had not spoken to her, and from
+    there only the passcode opened her."""
+    a = asleep(device, voice=True, code=CODE).says(sign).seconds_pass(5)
+    compared, events = a.voices.compared, len(a.events)
+    for loudest in (0.037, 0.044, 0.022, 0.029, 0.048, 0.036, 0.0):
+        a.hears(seconds=15.0, hers=False, voiced_s=4.4, loudest=loudest)
+    assert since_she_slept(a) == [asks], "she asked once, when the page came up, and said nothing to the room"
+    assert a.voices.compared == compared and len(a.events) == events and a.page() == (True, True, "voice", "")
+    assert ("[lock] A sound whose loudest frame was at 0.037 of full scale: nobody speaking to her, "
+            "and nothing is said to it") in capsys.readouterr().out
+    a.seconds_pass(56)
+    assert a.page()[:2] == (True, False), "and the page goes down a minute after it came up, whatever the room said"
+    a.says("screen.touched").hears(voiced_s=1.4, loudest=0.2)
+    assert not a.lock.locked and a.kept.passcode_only is not True, "her owner's voice opens her when he is back"
+
+
+def test_somebody_who_speaks_to_her_quietly_is_still_a_try(device):
+    """The faintest thing said at the Orin NX to open her had its loudest frame at 0.13, and the faintest
+    question to her open at 0.098; and a listener that says nothing of the level is heard as before."""
+    a = asleep(device, voice=True, code=CODE).says("screen.touched").seconds_pass(5)
+    assert a.module.NO_TRY_FAINTER_THAN < 0.098
+    a.hears(hers=False, voiced_s=1.9, loudest=a.module.NO_TRY_FAINTER_THAN).hears(hers=False, voiced_s=1.9)
+    assert since_she_slept(a) == ["woken_either", "not_known", "not_known"]
+    a.hears(voiced_s=0.9, loudest=0.098)
+    assert not a.lock.locked
+
+
+def test_at_the_security_page_a_rooms_talk_is_no_try_either(device):
+    a = device(on=True, voice=True, code=CODE).hears()
+    a.says("security.lock", on=False)
+    compared = a.voices.compared
+    a.hears(hers=False, voiced_s=2.3, loudest=0.03)
+    assert a.asked() == ("prove", "voice", "", False) and a.voices.compared == compared, \
+        "the page is not told that it was not her owner's voice"
+    a.hears(hers=False, voiced_s=2.3, loudest=0.3)
+    assert a.asked()[2:] != ("", False) and a.voices.compared == compared + 1, "somebody who speaks to her is"
 
 
 def test_such_a_sound_does_not_keep_the_page_up_or_bring_it_up(device):
@@ -2247,15 +2290,19 @@ def test_generals_row_and_the_lock_on_one_bus(device, monkeypatch, capsys):
 
 def test_the_less_speech_there_is_to_tell_by_the_less_like_his_voice_it_has_to_be(device):
     """A little speech scores lower in anybody's voice. The numbers are of the Orin NX's log of 16 and
-    17 December, to begin with (his voice and one other person's): each under the lowest his own had with
-    that much speech, and over the highest the other person's had."""
+    17 December, to begin with (his voice, one other person's, and the room's talk with him out of it). From a
+    second on each is under the lowest his own had and over the highest another's had. For the phrase no number
+    is: his lowest (0.18) is under the highest the room's talk had when the wake word went off on it (0.20). It
+    is over all of the room's, and under all of his twenty-two but that one."""
     needed = device().module.needed
     assert [needed(seconds) for seconds in (0.4, 0.7, 0.99, 1.0, 1.5, 1.99, 2.0, 6.0)] == [
-        0.15, 0.15, 0.15, 0.40, 0.40, 0.40, 0.40, 0.40]
-    for seconds, his_lowest, the_others_highest in ((0.7, 0.18, 0.09), (1.5, 0.52, 0.15), (3.0, 0.52, 0.15)):
+        0.22, 0.22, 0.22, 0.40, 0.40, 0.40, 0.40, 0.40]
+    for seconds, his_lowest, the_others_highest in ((1.5, 0.52, 0.15), (3.0, 0.52, 0.15)):
         assert the_others_highest < needed(seconds) < his_lowest
+    the_rooms, his = (0.20, 0.16, 0.13), (0.18, 0.25, 0.27)         # the highest of twenty-five, his lowest
+    assert max(the_rooms) < needed(0.7) < his[1] and not his[0] >= needed(0.7)
     source = (REPO / "aura" / "boot" / "lock.py").read_text()
-    assert "NEEDS = ((1.0, 0.40), (TELLS_FROM_S, 0.15))" in source and "\nTELLS_FROM_S = 0.4\n" in source
+    assert "NEEDS = ((1.0, 0.40), (TELLS_FROM_S, 0.22))" in source and "\nTELLS_FROM_S = 0.4\n" in source
 
 
 @pytest.mark.parametrize("what, says", [("wake", "The wake phrase"), ("question", "What followed the wake phrase"),
@@ -2275,7 +2322,7 @@ def test_a_thing_said_to_her_open_is_hers_only_in_the_voice_she_learned(device, 
     assert a.lock.is_hers(what, recording(3.0, hers=False), RATE) is False
     assert f"[lock] {says}: not the voice she learned (score 0.31, 0.40 needed; 3.0 s of speech, " in capsys.readouterr().out
     assert a.lock.is_hers(what, recording(0.7, hers=False), RATE) is True, "with so little speech less is asked"
-    assert f"[lock] {says}: the voice she learned (score 0.31, 0.15 needed; 0.7 s of speech, " in capsys.readouterr().out
+    assert f"[lock] {says}: the voice she learned (score 0.31, 0.22 needed; 0.7 s of speech, " in capsys.readouterr().out
     assert a.lock.is_hers(what, recording(0.3), RATE) is None
     assert f"[lock] {says}: 0.3 s of speech, too little to tell whose voice it is\n" in capsys.readouterr().out
     assert a.voices.compared == compared + 4 and a.voices.enough == [a.module.TELLS_FROM_S] * 4

@@ -439,7 +439,7 @@ def test_a_reply_too_short_for_the_lock_and_one_her_page_does_not_compare(tool):
     rows = tries(("h", "n", "1", 0.3, 0.2), ("h", "n", "1", 0.6, 0.37), ("o", "n", "1", 0.5, 0.05))
     table = "\n".join(tool.table(rows))
     assert "under 0.4 s of speech, too little to tell by: 1 of his, 0 of the other's" in table
-    assert "0.4 to 1 s of speech (0.15 needed now of a reply; at her lock's page it is not compared):" in table
+    assert "0.4 to 1 s of speech (0.22 needed now of a reply; at her lock's page it is not compared):" in table
     assert "-> 0.21 parts them" in table
 
 
@@ -448,7 +448,7 @@ def test_the_wake_phrase_and_what_follows_it_each_have_their_own_part_of_the_tab
                  ("o", "w", "1", 0.7, 0.09, 0.76), ("o", "q", "2", 2.4, 0.15, 0.91))
     table = "\n".join(tool.table(rows))
     phrase = table[table.index("THE WAKE PHRASE, BY THE LOCK"):table.index("WHAT FOLLOWS THE PHRASE")]
-    assert "0.4 to 1 s of speech (0.15 needed now):" in phrase
+    assert "0.4 to 1 s of speech (0.22 needed now):" in phrase
     assert "his          at arm's length  n  2   0.45 / 0.53 / 0.53" in phrase, "the phrase of a question is a phrase too"
     assert "-> 0.24 parts them: the other's highest is 0.09 (0.15 under it), his lowest 0.39 (0.15 over it)" in phrase
     follows = table[table.index("WHAT FOLLOWS THE PHRASE"):]
@@ -558,8 +558,8 @@ def test_the_microphones_own_gain_is_put_back_after_a_session_that_changed_it(to
 def test_what_the_table_calls_needed_now_is_what_the_app_holds_a_voice_to(tool):
     aura = REPO / "aura"
     lock = (aura / "boot" / "lock.py").read_text()
-    assert "NEEDS = ((1.0, 0.40), (TELLS_FROM_S, 0.15))" in lock and "TELLS_FROM_S = 0.4" in lock
-    assert tool.NEEDS == ((1.0, 0.40), (0.4, 0.15)) and tool.TELLS_FROM_S == 0.4
+    assert "NEEDS = ((1.0, 0.40), (TELLS_FROM_S, 0.22))" in lock and "TELLS_FROM_S = 0.4" in lock
+    assert tool.NEEDS == ((1.0, 0.40), (0.4, 0.22)) and tool.TELLS_FROM_S == 0.4
     assert "ENOUGH_TO_TELL_S = 1.0" in (aura / "boot" / "enrollment.py").read_text() and tool.PAGE_FROM_S == 1.0
     config = (aura / "core" / "config.py").read_text()
     assert f"EMBEDDING_MATCH_THRESHOLD = {tool.PAGE_NEEDS:.2f}" in config

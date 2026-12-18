@@ -78,8 +78,8 @@ spoken over, as after the phrase, and says it again to her asking.
 **What is nobody trying is dropped without a word, and is not counted.**
 The same morning she said "I need a little more" while he keyed the
 passcode: fingers on the glass, a tenth of a second of voice by the speech
-detector, 0.6 s of speech by the lock's own count. Two things are no try,
-with the page up or not:
+detector, 0.6 s of speech by the lock's own count. Three things are no
+try, with the page up or not:
   - a recording in which the listener's speech detector heard a voice for
     less than NO_TRY_UNDER_S (`voiced_s` of "lock.heard"): a knock, a cough,
     a door. It is not compared, the page is not brought up or kept up by
@@ -87,8 +87,14 @@ with the page up or not:
   - a recording with too little speech to tell whose it is, made while a
     finger was on the screen (the screen says a finger once a second at the
     most, "screen.touched"; one in the FINGER_S before the recording began,
-    or in it, is that finger): somebody is keying the passcode.
-Neither is one of the lines she says to voices that do not open her
+    or in it, is that finger): somebody is keying the passcode;
+  - a recording whose loudest frame was fainter than NO_TRY_FAINTER_THAN
+    (`loudest` of "lock.heard"): the room's talk, far off. The user, 17
+    December, of an evening he was out: "Did something trigger aura? I was
+    told she spoke but I was not in the room." The wake word had gone off
+    on the room, and what the room said next was three voices that are not
+    hers: four lines in a minute to people who had not spoken to her.
+None of them is one of the lines she says to voices that do not open her
 (SAID_AT_MOST) or of the voices that are not hers (VOICES_AT_MOST). Too
 little speech with nobody's finger on the screen is still told so
 ("too_short"): somebody said a word, and is told to say a sentence.
@@ -155,7 +161,7 @@ the voice, and the way back is the reset (boot/reset.py).
              "reset.begin", "reset.called_off"  the page comes up, and it is the reset that speaks
              "listener.vad"     active          somebody began to speak (while a voice is learned)
              "mute.toggled"     muted           the microphone was muted (the screen's control), or is on again
-             "lock.heard"       audio, sr, text, voiced_s
+             "lock.heard"       audio, sr, text, voiced_s, loudest
                                                 the listener: something said while it listened for the lock. `text`
                                                 only while a voice is learned and what was said was short: its words,
                                                 so that "say that again" is not taken for something told her.
@@ -224,6 +230,17 @@ ASKED_FOR_S = 60.0          # the lock's page is up this long after the last sig
 # on the keypad 0.1 s each, two others 0.0 s; five 0.3 to 0.8 s; and eleven
 # 0.9 to 3.7 s, ten of them somebody saying a sentence.
 NO_TRY_UNDER_S = 0.2
+# A recording whose loudest frame was fainter than this (of full scale, as
+# the listener's log has it, "the loudest frame") is nobody speaking to her.
+# On the Orin NX, 16 and 17 December, of the twenty-seven recordings the lock
+# was given: eleven had their loudest frame at 0.008 to 0.048, six of them a
+# room's talk that was compared and counted, the wake word having gone off
+# on that talk, and none of them somebody at the puck; sixteen at 0.13 to
+# 0.69, fifteen of them somebody speaking at the puck; nothing lay between.
+# The faintest of his questions to her open was at 0.098. It stands nearer
+# the room's than his: a try that is dropped is somebody who hears nothing,
+# and a room's sentence that is not is what it was before.
+NO_TRY_FAINTER_THAN = 0.06
 # A finger said this long before a recording began, or in it, was on the
 # screen while it was made. The screen says a finger once a second at the
 # most, so the one that knocked may be up to a second after the one it said;
@@ -270,9 +287,9 @@ TELLS_FROM_S = 0.4
 # there is the less is asked. PENDING, until the session at the puck with a
 # second person has been run (tools/voice/session.py). They are from the
 # Orin NX's log of 16 and 17 December, 81 things said to her open with
-# nothing held to them. Whose voice a thing was is the lead's table of the
-# evening of the 16th; of the morning after there is none, and he was at
-# the puck:
+# nothing held to them, and for the phrase all of the 17th as well. Whose
+# voice a thing was is the lead's table of the evening of the 16th; of the
+# morning after there is none, and he was at the puck:
 #   a second of speech and more   his 0.54 to 0.72 (fifteen), the morning's
 #                                 0.52 to 0.64 (four); the other person's 0.04
 #                                 to 0.15 (six); nobody placed 0.46 and 0.31,
@@ -284,15 +301,27 @@ TELLS_FROM_S = 0.4
 #                                 to 0.49 (seven); the other person's 0.00 to
 #                                 0.09 (seven); nobody placed 0.00, 0.08, 0.27,
 #                                 and two replies, 0.05 and 0.37
-# So under a second the number stands 0.03 under his lowest and 0.06 over the
-# other person's highest: thin. Until 17 December they were 0.45, 0.40 and
+# Under a second the number was 0.15 for a day, 0.03 under his lowest and
+# 0.06 over the other person's highest. On the evening of 17 December, with
+# him out of the room and the setting on, the wake word went off on the
+# room's talk twice in two hours and the phrase's frames scored 0.20 and
+# 0.16: she spoke to a room. The phrase, 16 and 17 December, by how loud
+# the wake word heard it:
+#   said to her (level 0.47 to 1.00)   his 0.18, 0.25, and twenty at 0.27 to
+#                                      0.53; the other person's and a phone's
+#                                      0.00 to 0.09 (ten)
+#   the room's talk (0.04 to 0.18)     twenty-five: 0.20, 0.16, and the rest
+#                                      0.00 to 0.13
+# So it is 0.22: over all the room's, and under all of his but the one at
+# 0.18, which he would have said again. No number parts the two: his lowest
+# is under the room's highest. Until 17 December they were 0.45, 0.40 and
 # 0.30, of 15 December's kept tries and six of the Mac's voices from a
 # loudspeaker (the highest of those 0.25 for the phrase, 0.38 for a second
 # and a half, 0.45 for a whole sentence): at 0.30 two of his eleven phrases
 # of that evening would not have woken her. What opens her is not one of
 # these: that is EMBEDDING_MATCH_THRESHOLD, of a whole sentence, and errs the
 # other way (a voice refused there costs him six digits).
-NEEDS = ((1.0, 0.40), (TELLS_FROM_S, 0.15))
+NEEDS = ((1.0, 0.40), (TELLS_FROM_S, 0.22))
 
 
 def needed(speech_s: float) -> float:
@@ -826,10 +855,12 @@ class Lock:
         return hers
 
     def _on_heard(self, audio=None, sr: int = SAMPLE_RATE, text: str = "", voiced_s: Optional[float] = None,
-                  **_kw) -> None:
+                  loudest: Optional[float] = None, **_kw) -> None:
         """Something was said while the listener listened for the lock.
         `voiced_s`: for how long the listener's speech detector heard a
-        voice in it; under NO_TRY_UNDER_S it is nobody trying."""
+        voice in it; under NO_TRY_UNDER_S it is nobody trying. `loudest`:
+        how loud its loudest frame was; fainter than NO_TRY_FAINTER_THAN it
+        is nobody speaking to her."""
         if audio is None:
             return
         with self._mutex:
@@ -842,6 +873,10 @@ class Lock:
         if (locked or proving) and voiced_s is not None and voiced_s < NO_TRY_UNDER_S:
             print(f"[lock] A sound in which the speech detector heard a voice for {voiced_s:.2f} s: "
                   "nobody trying, and nothing is said to it")
+            return
+        if (locked or proving) and loudest is not None and loudest < NO_TRY_FAINTER_THAN:
+            print(f"[lock] A sound whose loudest frame was at {loudest:.3f} of full scale: "
+                  "nobody speaking to her, and nothing is said to it")
             return
         if locked:
             self._bring_the_page_up()           # with the wake word switched off, a voice is what brings it up

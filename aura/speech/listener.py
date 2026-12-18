@@ -21,11 +21,12 @@ Bus events:
             "listener.vad"      active       a recording began / ended
             "mic.level"         rms          each frame heard while listening
             "bargein"                        the user spoke over Aura
-            "lock.heard"        audio, sr, text, voiced_s   a recording made while she is locked, or while the
+            "lock.heard"        audio, sr, text, voiced_s, loudest   a recording made while she is locked, or while the
                                              lock listens: to the lock, as sound, and to nobody else. Not
                                              transcribed, but where the lock asked for the words of what is short
                                              (`text`). `voiced_s`: for how long the speech detector heard a voice
-                                             in it, as the log says it: a knock on the puck is a tenth of a second
+                                             in it, as the log says it: a knock on the puck is a tenth of a second.
+                                             `loudest`: how loud its loudest frame was: a room's talk is far off
             "listener.not_his"  what         held to her owner's voice (boot/lock.py), a thing said was in
                                              another's and came to nothing: "wake", "question" or "reply"
     hears:  "tts.started", "tts.finished"    Aura is speaking
@@ -457,6 +458,12 @@ def _voiced_s(heard: list) -> float:
     return sum(1 for speech, _level in heard if speech >= VAD_START_THRESH) * FRAME_SIZE / SAMPLE_RATE
 
 
+def _loudest(heard: list) -> float:
+    """How loud the loudest frame of a recording was, of full scale: the
+    log's "the loudest frame"."""
+    return max((float(level) for _speech, level in heard), default=0.0)
+
+
 def _what_it_held(heard: list) -> str:
     """What a recording held, for the log: for how long the speech detector
     heard a voice in it (at VAD_START_THRESH, where a recording begins), how
@@ -590,6 +597,7 @@ class Listener:
         self._wake_word = None             # the wake word's model, while the microphone is read
         self._for_the_lock = False
         self._voiced_s = 0.0                # for how long a voice was heard in the last recording
+        self._loudest = 0.0                 # and how loud its loudest frame was
         self._lock_wants_words = False
         bus.on("lock.state", self._on_lock)
         bus.on("lock.listen", self._on_lock_listens)
@@ -1297,7 +1305,7 @@ class Listener:
 
         ended = time.monotonic()
         spoke_s = (silent_since or ended) - started
-        self._voiced_s = _voiced_s(heard)
+        self._voiced_s, self._loudest = _voiced_s(heard), _loudest(heard)
         print(f"[listener] Recording ended: {ended - started:.1f}s, {len(frames)} frames")
         if heard and frames:
             print(f"[listener] {_what_it_held(heard)}")
@@ -1336,7 +1344,8 @@ class Listener:
             print(f"[listener] The recording goes to the lock, with its words ({spoke_s:.1f} s of sound)")
         else:
             print("[listener] The recording goes to the lock, and is not transcribed")
-        bus.emit("lock.heard", audio=_voice(recording), sr=SAMPLE_RATE, text=text, voiced_s=self._voiced_s)
+        bus.emit("lock.heard", audio=_voice(recording), sr=SAMPLE_RATE, text=text, voiced_s=self._voiced_s,
+                 loudest=self._loudest)
 
     def _begin_whisper(self, frames: list, spoke_s: float, held: Optional[str] = None, lead: list = ()):
         """Have Whisper begin on the frames recorded so far, on its own
