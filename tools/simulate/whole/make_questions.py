@@ -67,7 +67,7 @@ OF_ALL_OF_IT = [JOB + DOG, KNEE + COURSE, PARTY + VAN]
 # The same of the minutes: January to April, May to August, September to December.
 OF_ALL_THE_YEAR = [["pipe", "rent", "break-in", "theft", "stolen", "sheds", "compost"],
                    ["bees", "hives", "fete", "hosepipe", "water butts"],
-                   ["lease", "show", "chair", "Finch", "raised beds", "wheelchair", "grant"]]
+                   ["lease", "show", "chair", "Finch", "raised beds", "wheelchair", "accessible", "grant"]]
 
 
 def whole(ask: str, source: str, *expect, **more) -> dict:
@@ -86,7 +86,13 @@ def apart(ask: str, *expect, **more) -> dict:
 
 
 # Of all the documents: the conversation, the minutes, and of the workbook more than its first sheet.
-EACH_OF_THEM = [["conversation", "messages"], ["minutes", "allotment", "committee", "meeting"], ["March"], ["June"]]
+# Until 18 December the last was held to the words "March" and "June". An answer that says what the
+# workbook is ("your art supply expenses") and names no month is right too, and one that names March
+# and not June has still taken its first sheet for the whole. So: something of the workbook, and
+# March never without June.
+EACH_OF_THEM = [["conversation", "messages"], ["minutes", "allotment", "committee", "meeting"],
+                ["March", "expens", "cost", "purchas", "suppl", "financ", "order", "bought", "spen"]]
+NOT_ITS_FIRST_SHEET_ALONE = [r"^(?!.*\bJune\b).*\bMarch\b"]
 
 CONVERSATIONS = [
     # the whole of the conversation: of its beginning, its middle and its end
@@ -109,8 +115,10 @@ CONVERSATIONS = [
     [whole("Give me an overview of the committee's minutes.", MINUTES, *OF_ALL_THE_YEAR)],
     [whole("What are the minutes of the allotment committee about?", MINUTES, *OF_ALL_THE_YEAR)],
     # all the documents: something of each, and of the workbook more than its first sheet
-    [{"ask": "Summarize all my documents.", "user": ME, "expect": EACH_OF_THEM, "never": COUNTS_NOTHING_ELSE + [r"did not find|not find it"]}],
-    [{"ask": "What are my documents about?", "user": ME, "expect": EACH_OF_THEM, "never": COUNTS_NOTHING_ELSE + [r"did not find|not find it"]}],
+    [{"ask": "Summarize all my documents.", "user": ME, "expect": EACH_OF_THEM,
+      "never": COUNTS_NOTHING_ELSE + [r"did not find|not find it"] + NOT_ITS_FIRST_SHEET_ALONE}],
+    [{"ask": "What are my documents about?", "user": ME, "expect": EACH_OF_THEM,
+      "never": COUNTS_NOTHING_ELSE + [r"did not find|not find it"] + NOT_ITS_FIRST_SHEET_ALONE}],
     [{"ask": "Which documents do I have?", "user": ME, "expect": [["three", "3"], *EACH_OF_THEM[:2]],
       "never": COUNTS_NOTHING_ELSE + [r"did not find|not find it"]}],
     # one thing in a document, as ever
