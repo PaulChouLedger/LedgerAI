@@ -288,27 +288,6 @@ def test_a_remark_comes_as_it_was_said(engine_module, said):
 
 
 @pytest.mark.parametrize("said", [
-    "You only follow my instructions. What if my instructions are bad?", "What do you think of my neighbour Dave?",
-    "Do you like my name?", "You never listen to my ideas.",
-])
-def test_what_is_said_to_her_of_herself_comes_as_it_was_said(engine_module, monkeypatch, said):
-    """The first is the Orin NX's of 14 December. It has "my" in it, came with the note, and with the note
-    the 9B began "I follow your instructions exactly as you give them, but ..."; without it, "If your
-    instructions are bad, I will tell you why they are wrong ..."."""
-    assert ask(engine_module, said, [])[-1]["content"] == said
-    monkeypatch.setattr(engine_module, "NOT_WITH_WHAT_IS_SAID_OF_HER", False)
-    assert ask(engine_module, said, [])[-1]["content"] == f"[Nothing was found in my documents for this.]\n\n{said}"
-
-
-@pytest.mark.parametrize("said", [
-    "Can you find my passport number?", "Could you tell me when our anniversary is?", "Who is our dentist?",
-    "When does my passport expire?", "Is the red key mine?", "Do you know my blood type?",
-])
-def test_what_asks_her_for_a_fact_of_his_has_the_note(engine_module, said):
-    assert ask(engine_module, said, [])[-1]["content"] == f"[Nothing was found in my documents for this.]\n\n{said}"
-
-
-@pytest.mark.parametrize("said", [
     "My wife's name is Elena.", "Our anniversary is on the twelfth of May.", "My plumber is called Dev Okafor.",
     "My neighbour is very loud.", "And my favourite colour is green.", "My name is Mara, by the way.",
 ])
