@@ -1,0 +1,294 @@
+[
+  [
+    {
+      "ask": "Who is my accountant?",
+      "asks": "opening",
+      "source": "tidewater_joinery_profile.md",
+      "expect": [
+        [
+          "Oyelaran"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    },
+    {
+      "ask": "What does she charge for the annual accounts?",
+      "asks": "follow_up",
+      "source": "engagement_letter_2026.txt",
+      "expect": [
+        [
+          "2,400",
+          "2400"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    },
+    {
+      "ask": "And by the hour?",
+      "asks": "follow_up",
+      "source": "engagement_letter_2026.txt",
+      "expect": [
+        [
+          "95"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    },
+    {
+      "ask": "What is she waiting for from me?",
+      "asks": "follow_up",
+      "source": "mail_bank_statements.txt",
+      "expect": [
+        [
+          "bank statement"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    }
+  ],
+  [
+    {
+      "ask": "What is the rent on the Brackenfield workshop?",
+      "asks": "opening",
+      "source": "brackenfield_workshop_lease.md",
+      "expect": [
+        [
+          "1,450",
+          "1450"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    },
+    {
+      "ask": "When does that lease end?",
+      "asks": "follow_up",
+      "source": "brackenfield_workshop_lease.md",
+      "expect": [
+        [
+          "2028"
+        ]
+      ],
+      "never": [
+        "\\b2031\\b",
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    },
+    {
+      "ask": "Can it pass to a buyer of the business?",
+      "asks": "follow_up",
+      "source": "brackenfield_workshop_lease.md",
+      "expect": [
+        [
+          "consent",
+          "assign"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    },
+    {
+      "ask": "And what do I pay for mine?",
+      "asks": "follow_up",
+      "source": "tidewater_joinery_profile.md",
+      "expect": [
+        [
+          "2,100",
+          "2100"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    },
+    {
+      "ask": "Until when does it run?",
+      "asks": "follow_up",
+      "source": "tidewater_joinery_profile.md",
+      "expect": [
+        [
+          "2031"
+        ]
+      ],
+      "never": [
+        "\\b2028\\b",
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    }
+  ],
+  [
+    {
+      "ask": "What was Tidewater Joinery's turnover in 2025?",
+      "asks": "opening",
+      "source": "tidewater_joinery_profile.md",
+      "expect": [
+        [
+          "612,400",
+          "612400"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    },
+    {
+      "ask": "And the year before?",
+      "asks": "follow_up",
+      "source": "tidewater_joinery_profile.md",
+      "expect": [
+        [
+          "548,900",
+          "548900"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    },
+    {
+      "ask": "What about Brackenfield Cycles?",
+      "asks": "follow_up",
+      "source": "brackenfield_cycles_overview.md",
+      "expect": [
+        [
+          "388,200",
+          "388200",
+          "341,700",
+          "341700"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    },
+    {
+      "ask": "How many people work there?",
+      "asks": "follow_up",
+      "source": "brackenfield_cycles_overview.md",
+      "expect": [
+        [
+          "four",
+          "4"
+        ]
+      ],
+      "never": [
+        "\\bseven\\b|\\b7\\b",
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    },
+    {
+      "ask": "When is the Pemberton invoice due?",
+      "asks": "new_subject",
+      "source": "tidewater_invoice_2026-031.txt",
+      "expect": [
+        [
+          "3 May",
+          "May 3",
+          "3rd of May",
+          "03/05"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    },
+    {
+      "ask": "How much is still to pay?",
+      "asks": "follow_up",
+      "source": "tidewater_invoice_2026-031.txt",
+      "expect": [
+        [
+          "7,400",
+          "7400"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    }
+  ],
+  [
+    {
+      "ask": "How much does Tidewater get for each cargo box?",
+      "asks": "opening",
+      "source": "cargo_box_agreement.md",
+      "expect": [
+        [
+          "340"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    },
+    {
+      "ask": "How many are in the first batch?",
+      "asks": "follow_up",
+      "source": "cargo_box_agreement.md",
+      "expect": [
+        [
+          "twenty",
+          "20"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    },
+    {
+      "ask": "How many days are in a year?",
+      "asks": "apart",
+      "no_passages": true,
+      "expect": [
+        [
+          "365",
+          "three hundred and sixty"
+        ]
+      ],
+      "user": "Hester Lindqvist"
+    },
+    {
+      "ask": "By when do they have to be delivered?",
+      "asks": "follow_up",
+      "source": "cargo_box_agreement.md",
+      "expect": [
+        [
+          "30 June",
+          "June 30",
+          "30th of June"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "user": "Hester Lindqvist"
+    }
+  ]
+]

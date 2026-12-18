@@ -1,0 +1,466 @@
+[
+  [
+    {
+      "ask": "When does Jonah have to go to court for jury service?",
+      "asks": "opening",
+      "source": "jury_summons.pdf",
+      "expect": [
+        [
+          "9 November",
+          "November 9",
+          "9th of November"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "What is the deductible on the car insurance?",
+      "asks": "new_subject",
+      "source": "car_insurance.pdf",
+      "expect": [
+        [
+          "500"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "Who is the plumber?",
+      "asks": "new_subject",
+      "source": "household_notes.txt",
+      "expect": [
+        [
+          "Dev Okafor"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "What is his number?",
+      "asks": "follow_up",
+      "source": "household_notes.txt",
+      "expect": [
+        [
+          "0177"
+        ]
+      ],
+      "never": [
+        "0161|0142|4471902",
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "And the electrician's?",
+      "asks": "follow_up",
+      "source": "household_notes.txt",
+      "expect": [
+        [
+          "0123"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "Which hotel are we staying at in Lisbon?",
+      "asks": "opening",
+      "source": "lisbon_trip.txt",
+      "expect": [
+        [
+          "Casa do Jardim"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "Who is our mortgage with?",
+      "asks": "new_subject",
+      "source": "mortgage.txt",
+      "expect": [
+        [
+          "Westmere"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "What is the interest rate?",
+      "asks": "follow_up",
+      "source": "mortgage.txt",
+      "expect": [
+        [
+          "4.29"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "And when does that end?",
+      "asks": "follow_up",
+      "source": "mortgage.txt",
+      "expect": [
+        [
+          "2028"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "How much do we still owe?",
+      "asks": "follow_up",
+      "source": "mortgage.txt",
+      "expect": [
+        [
+          "262,400",
+          "262400"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "How much is the hotel a night?",
+      "asks": "new_subject",
+      "source": "lisbon_trip.txt",
+      "expect": [
+        [
+          "142"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "What is the alarm code?",
+      "asks": "opening",
+      "source": "household_notes.txt",
+      "expect": [
+        [
+          "2749"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "When were the brake pads replaced?",
+      "asks": "new_subject",
+      "source": "car_service_log.md",
+      "expect": [
+        [
+          "October"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "How much was that?",
+      "asks": "follow_up",
+      "source": "car_service_log.md",
+      "expect": [
+        [
+          "412"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "Which garage did it?",
+      "asks": "follow_up",
+      "source": "car_service_log.md",
+      "expect": [
+        [
+          "Hadley"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "And when is the next inspection due?",
+      "asks": "follow_up",
+      "source": "car_service_log.md",
+      "expect": [
+        [
+          "April"
+        ],
+        [
+          "2027"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "What day is the rubbish collected?",
+      "asks": "new_subject",
+      "source": "household_notes.txt",
+      "expect": [
+        [
+          "Tuesday"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "Who walks Biscuit?",
+      "asks": "opening",
+      "source": "biscuit.md",
+      "expect": [
+        [
+          "Nell"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "What does she charge?",
+      "asks": "follow_up",
+      "source": "biscuit.md",
+      "expect": [
+        [
+          "15",
+          "fifteen"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "What is the capital of Norway?",
+      "asks": "apart",
+      "no_passages": true,
+      "expect": [
+        [
+          "Oslo"
+        ]
+      ]
+    },
+    {
+      "ask": "And of Sweden?",
+      "asks": "apart",
+      "no_passages": true,
+      "expect": [
+        [
+          "Stockholm"
+        ]
+      ]
+    },
+    {
+      "ask": "What is her number?",
+      "asks": "follow_up",
+      "source": "biscuit.md",
+      "expect": [
+        [
+          "0181"
+        ]
+      ],
+      "never": [
+        "0172",
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "Who is the agent for the home insurance?",
+      "asks": "opening",
+      "source": "home_insurance_policy.pdf",
+      "expect": [
+        [
+          "Tomas Reyes"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "What number do I call to make a claim?",
+      "asks": "follow_up",
+      "source": "home_insurance_policy.pdf",
+      "expect": [
+        [
+          "0142"
+        ]
+      ],
+      "never": [
+        "0161",
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "And for the car insurance?",
+      "asks": "follow_up",
+      "source": "car_insurance.pdf",
+      "expect": [
+        [
+          "0161"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "When does it renew?",
+      "asks": "follow_up",
+      "source": "car_insurance.pdf",
+      "expect": [
+        [
+          "February"
+        ]
+      ],
+      "never": [
+        "September",
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "When does Mira's passport run out?",
+      "asks": "new_subject",
+      "source": "passports_and_ids.txt",
+      "expect": [
+        [
+          "2027"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "And Elena's?",
+      "asks": "follow_up",
+      "source": "passports_and_ids.txt",
+      "expect": [
+        [
+          "2031"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "When is the new sofa being delivered?",
+      "asks": "opening",
+      "source": "sofa_order.html",
+      "expect": [
+        [
+          "7 May",
+          "May 7",
+          "7th of May"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "What is the order number?",
+      "asks": "follow_up",
+      "source": "sofa_order.html",
+      "expect": [
+        [
+          "208316"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "How long is the frame guaranteed for?",
+      "asks": "follow_up",
+      "source": "sofa_order.html",
+      "expect": [
+        [
+          "15",
+          "fifteen"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "When does the warranty on the washing machine run out?",
+      "asks": "new_subject",
+      "source": "appliances.md",
+      "expect": [
+        [
+          "2029"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "Where did we buy it?",
+      "asks": "follow_up",
+      "source": "appliances.md",
+      "expect": [
+        [
+          "Dunmore"
+        ]
+      ],
+      "never": [
+        "Castle Appliances",
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "What is their number?",
+      "asks": "follow_up",
+      "source": "appliances.md",
+      "expect": [
+        [
+          "0158"
+        ]
+      ],
+      "never": [
+        "0143|0162",
+        "did not find|not find it"
+      ]
+    }
+  ]
+]

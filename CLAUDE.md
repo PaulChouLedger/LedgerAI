@@ -231,6 +231,40 @@ An eleventh, `things`, is for `ask.py`: documents that are about things, two fir
 
 **What that one run had wrong is what the set was made for** (a passage of the right document was found for 23 of 23; of the documents a right answer draws on, all were found for 18 of 23): "What do I know about Margaret Oyelaran?" was answered from the one document that has that name, and nothing of her fee or of what she waits for; "by Friday of next week" was said again as the mail says it, and "three weeks from today" was counted from the day it was asked (2 April) and not from the mail's (30 March); and four of the five comparisons were given one firm's passages and not the other's, of which two said that the other's figure was not found and **two made it up** (a head count "more than seven", a lease that ends "on 1 September 2029"). The eighteen: every question for one thing, the accountant by her other names too (each asked with other words of the document that has the answer, "the annual accounts", "email address", so a search by words may find it without knowing whose name it is: they do not show that a name is followed), the invoice's two days (one said as the invoice writes it, 03/04/2026, which the check lets pass), and four of the five summaries. **One run, on the Mac; not on a board.**
 
+**The measure: fifty questions and the follow-ups, counted by how each asks** (`tools/simulate/measure/`, 18 December). The ingest is being built again a step at a time (the user's word of that day; the lead's design is `scratch/lead/ingest_rewrite/DESIGN.md`, not in git), and every step is held to what the step before gave. What it is held by:
+
+- **The fifty** (`evalset.json`): 25 questions of the four sets there were (household 11, whole 6, chat 5, expenses 3), named by their numbers, and the 25 of `things`. Each says how it asks: 16 for one thing, 10 for a summary, 13 by a date, 6 that compare two things, 5 for what no document has.
+- **The follow-ups** (`make_follow_ups.py` writes `follow_household.json` and `follow_things.json`): ten conversations, 53 things asked, of the documents of the `household` and the `things`, and no part of those sets. On 17 December the Orin NX got ten follow-ups of the 582 wrong that had lost what they were about ("What is his number?" after "Who is the plumber?" found a jury summons: it is searched with the questions before it too). Those were of the user's own documents; these are their like. **A conversation here asks other things first**, as a device is asked one thing after another. 31 are a `follow_up` (it only makes sense after what was asked before: "What is his number?", "And when does that end?", "How much was that?", "And for the car insurance?"; two come straight after something that is not about the documents), 9 a `new_subject` (it stands alone and must not be held to the thread before it), 10 an `opening`, 3 `apart` (not about the documents).
+- **`ask.py SCENARIO --questions FILE`** asks another file's entries of a scenario's documents; that is how the follow-ups are asked.
+- **`run.sh OUT [BEFORE]`** asks everything, one run after another (the five sets, each read through for its maps, then the follow-ups of the index two of those runs made), and **`score.py OUT [--beside BEFORE]`** counts it: for each way of asking, for how many **every document a right answer draws on** had a passage among those she was given, and how many answers passed every check; the same by the kind of the document; and every whole set's count. A run whose report is in OUT is not made again. `OUT/measure.json` keeps the figures, which `--beside` reads of an earlier run. **Not run in one go yet**: by its parts, three quarters of an hour on a Mac. `tests/simulate/test_measure.py` holds the fifty to their sets, the follow-ups to their script and to what the documents say, and the counting to its top.
+
+```bash
+tools/simulate/measure/run.sh scratch/lq/measure/<name>                                   # everything, and the count
+tools/simulate/measure/run.sh scratch/lq/measure/<name> scratch/lq/measure/<the one before>   # with the step before beside it
+```
+
+**What the app as it was on 18 December gave (`13d2e0c8`, the 9B, the Mac, one run of each), which is what the first step of the new ingest is held to:**
+
+| How it asks | Asked | Every document found | Right |
+|---|---|---|---|
+| The fifty | 50 | 38 of 44 | 41 |
+| one thing | 16 | 15 of 16 | 15 |
+| a summary | 10 | 8 of 9 | 9 |
+| by a date | 13 | 13 of 13 | 10 |
+| two things side by side | 6 | 2 of 6 | 2 |
+| what no document has | 5 | | 5 |
+| The follow-ups' conversations | 53 | 49 of 50 | 45 |
+| a follow-up | 31 | 30 of 31 | 24 |
+| a new subject | 9 | 9 of 9 | 9 |
+| an opening | 10 | 10 of 10 | 10 |
+| not about the documents | 3 | | 2 |
+
+- **The seven follow-ups that were not right were all given a passage of the right document but one, and answered of the wrong thing.** After the washing machine's warranty, "Where did we buy it?" was answered with the sofa's shop, which the conversation had begun with, and "What is their number?" after it was not found. After the other firm's lease, "And what do I pay for mine?" was not found, and "Until when does it run?" got the other firm's year. "What about Brackenfield Cycles?" after the joinery's turnover of two years was not found, with three passages of that firm's own account given; "How many people work there?" after it was answered of the joinery. "When does it renew?" after "And for the car insurance?" was answered for both insurances. **So what a follow-up wants here is the thread's subject, which thing the last answer was about, more than a better search.**
+- **The one of three that are not about the documents: "And of Sweden?"** after "What is the capital of Norway?" was answered rightly and given four passages (the dog's notes, a weekend's plan), where the question before it was given none.
+- **A new subject was never held to the old one** (nine of nine), and the first sentence of a follow-up came after 4.7 s in the middle against 3.0 s for an opening (the Mac's times).
+- **The fifty are the runs of that morning** (`ac97aeaf`, which differs from `13d2e0c8` in nothing of the app: the `things` set and one check of `whole`), and `things` was run again for this and gave the same eighteen.
+- **One run of each, on the Mac; not on a board.** The answers differ a little from run to run: the household's follow-ups were asked twice, and the second time one more was right, by a check that was put right between ("fifteen dollars" where it wanted "15"). The checks are of words: read the answers of a run.
+
 A `"wav"` entry is a recording (16 kHz, one or two channels, wake phrase included), so audio captured from the real microphone on the board can be played back through the app here. On the board, with `aura4.service` stopped (the app holds the microphone), something like this should capture eight seconds; it has not been tried on a board yet:
 
 ```bash

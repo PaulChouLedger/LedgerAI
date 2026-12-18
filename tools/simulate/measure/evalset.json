@@ -1,0 +1,63 @@
+{
+ "about": "The fifty questions of the measure the ingest is built again by (18 December): 25 of the four sets there were, named here by their numbers with how each asks (lookup: one thing; summary; date; compare: two things side by side; negative: what no document has), and the 25 of tools/simulate/things, each of which says it itself (\"asks\"). \"kinds\" is the kind of each document a counted question is about, by which score.py counts too. The follow-ups are beside this (make_follow_ups.py).",
+ "kinds": {
+  "car_insurance.pdf": "policy",
+  "boiler_manual.pdf": "manual",
+  "budget_2026.xlsx": "spreadsheet",
+  "jury_summons.pdf": "court_filing",
+  "sofa_order.html": "receipt",
+  "passports_and_ids.txt": "notes",
+  "mortgage.txt": "notes",
+  "school_dates.docx": "schedule",
+  "messages.html": "messages",
+  "minutes_2025.md": "minutes",
+  "Order_Summary_Updated.xlsx": "spreadsheet",
+  "tidewater_joinery_profile.md": "report",
+  "tidewater_invoice_2026-031.txt": "invoice",
+  "brackenfield_cycles_overview.md": "report",
+  "brackenfield_workshop_lease.md": "contract",
+  "engagement_letter_2026.txt": "letter",
+  "mail_bank_statements.txt": "email",
+  "cargo_box_agreement.md": "contract",
+  "household_notes.txt": "notes",
+  "car_service_log.md": "notes",
+  "home_insurance_policy.pdf": "policy",
+  "lisbon_trip.txt": "notes",
+  "biscuit.md": "notes",
+  "appliances.md": "notes"
+ },
+ "household": {
+  "14": "lookup",
+  "32": "lookup",
+  "115": "lookup",
+  "162": "lookup",
+  "204": "lookup",
+  "64": "date",
+  "76": "date",
+  "98": "date",
+  "135": "negative",
+  "138": "negative",
+  "141": "negative"
+ },
+ "whole": {
+  "1.1": "summary",
+  "10.1": "summary",
+  "13.1": "summary",
+  "8.1": "date",
+  "18.1": "lookup",
+  "21.1": "lookup"
+ },
+ "chat": {
+  "8.1": "summary",
+  "3.1": "compare",
+  "7.1": "date",
+  "19.1": "date",
+  "14.1": "lookup"
+ },
+ "expenses": {
+  "1": "summary",
+  "8": "date",
+  "9": "date"
+ },
+ "things": "every question"
+}

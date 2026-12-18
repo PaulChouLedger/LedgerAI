@@ -27,7 +27,8 @@ simulate.py); only "ask" entries are asked. An entry that is a list is one
 conversation: its questions are asked in order with what was said before.
 Every other question starts a conversation of its own. Entries are numbered
 from 1, the questions of a conversation 150.1, 150.2 and so on; --only asks
-the entries with these numbers.
+the entries with these numbers. --questions FILE asks another file's entries
+of the scenario's documents (tools/simulate/measure/ has such files).
 
 A device is asked one thing after another, about this and then about that,
 and the model has the last few questions and answers before it each time.
@@ -91,10 +92,12 @@ import simulate
 from simulate import REPO, tell
 
 
-def entries_of(scenario: Path, only: set[int]) -> list[tuple[str, dict, bool]]:
-    """The questions to ask, each as (number, question, whether it begins a conversation)."""
+def entries_of(scenario: Path, only: set[int], questions: Path | None = None) -> list[tuple[str, dict, bool]]:
+    """The questions to ask, each as (number, question, whether it begins a conversation): the
+    scenario's own, or those of the file `questions`, which is written as a questions.json is."""
     asked = []
-    for number, entry in enumerate(simulate.questions_of(scenario), 1):
+    entries = json.loads(questions.read_text()) if questions else simulate.questions_of(scenario)
+    for number, entry in enumerate(entries, 1):
         if only and number not in only:
             continue
         if isinstance(entry, list):
@@ -427,6 +430,8 @@ def main() -> int:
     parser.add_argument("--ask", action="append", metavar="QUESTION",
                         help="ask this in place of the scenario's questions (given more than once: one conversation)")
     parser.add_argument("--only", metavar="N,N", help="ask only the entries with these numbers")
+    parser.add_argument("--questions", type=Path, metavar="FILE",
+                        help="ask the questions of this file, of the scenario's documents, in place of its questions.json")
     parser.add_argument("--in-a-row", action="store_true",
                         help="ask the questions that are asked on their own as one conversation that goes on")
     parser.add_argument("--set", action="append", default=[], metavar="MODULE.NAME=VALUE",
@@ -446,7 +451,8 @@ def main() -> int:
     if arguments.ask:
         asked = [(str(part), {"ask": text}, part == 1) for part, text in enumerate(arguments.ask, 1)]
     else:
-        asked = entries_of(arguments.scenario, {int(number) for number in (arguments.only or "").split(",") if number})
+        asked = entries_of(arguments.scenario, {int(number) for number in (arguments.only or "").split(",") if number},
+                           arguments.questions)
         if arguments.in_a_row:
             asked = in_a_row(asked)
     out = (arguments.out or REPO / "scratch" / "ask" / time.strftime("%Y%m%d-%H%M%S")).resolve()
