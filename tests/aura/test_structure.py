@@ -6,6 +6,7 @@ are written down here and an import outside them fails.
 
 - core uses none of the others, and everything may use core;
 - rag stands alone: the ingest watcher runs it in its own process, without the app;
+- ingest stands alone too, and uses nothing of rag, which it is to take the place of;
 - screen is the screen, drawn with Qt Quick (PySide6). It and aura.py, which shows it, are the only code
   that uses Qt: the other parts say what they do on the bus, and the screen hears them there;
 - aura.py starts the parts and connects them.
@@ -22,6 +23,7 @@ AURA = REPO / "aura"
 MAY_USE = {
     "core": set(),
     "rag": set(),
+    "ingest": set(),
     "speech": {"core"},
     "llm": {"core", "rag"},
     "dialog": {"core", "llm"},

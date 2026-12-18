@@ -24,6 +24,7 @@ A_DATE = {
     # keeps when it last greeted whom, beginning at 0, which a steady clock
     # (seconds since the board started) would take for "just now".
     "aura/dialog/household.py": (4, "when somebody was last greeted"),
+    "aura/ingest/store/jobs.py": (1, "when a job was last noted; nothing waits by it"),
 }
 
 
