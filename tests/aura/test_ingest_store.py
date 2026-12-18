@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
 from ingest import config, store                                                    # noqa: E402
-from ingest.records import DONE, ERROR, NEW, READY, WAITING, Cut, Job, Span         # noqa: E402
+from ingest.records import DONE, ERROR, NEW, READY, WAITING, Cut, Indexed, Job, Span    # noqa: E402
 
 PACKAGE = REPO / "aura" / "ingest"
 
@@ -62,7 +62,7 @@ def test_it_is_in_the_mode_in_which_one_process_writes_while_the_other_reads(db)
 
 def test_the_search_by_words_is_there(db):
     """FTS5, which SQLite may be built without: the board's, the Mac's and the container's have it."""
-    assert db.read("select count(*) from passages_fts") == [(0,)]
+    assert db.read("select count(*) from passages_fts") == db.read("select count(*) from sentences_fts") == [(0,)]
 
 
 def test_a_file_made_another_way_is_emptied_and_made_again(tmp_path, db, monkeypatch):
@@ -105,13 +105,17 @@ def test_after_the_reset_has_erased_the_folder_the_store_is_empty_and_works(tmp_
 def test_two_processes_use_it_at_once(tmp_path, db):
     """The app reads while the ingest's process writes, and each finds what the other wrote."""
     document = a_document(db)
-    writer = ("import sys; sys.path.insert(0, sys.argv[1])\n"
+    # The writer rests between two writes: without that it may do all forty while this process
+    # waits its turn to write once, and this test would have read nothing in between (it failed
+    # so three times in twenty-five, on a Mac that had just compiled the package).
+    writer = ("import sys, time; sys.path.insert(0, sys.argv[1])\n"
               "from pathlib import Path\n"
               "from ingest import store\n"
               "from ingest.records import Cut\n"
               "db = store.Store(Path(sys.argv[2]))\n"
               "for number in range(40):\n"
-              "    store.passages.put(db, int(sys.argv[3]), [Cut('', f'passage {number} of {more}') for more in range(number + 1)])\n")
+              "    store.passages.put(db, int(sys.argv[3]), [Cut('', f'passage {number} of {more}') for more in range(number + 1)])\n"
+              "    time.sleep(0.005)\n")
     other = subprocess.Popen([sys.executable, "-c", writer, str(REPO / "aura"), str(tmp_path), str(document.id)])
     seen = set()
     while other.poll() is None:
@@ -189,6 +193,7 @@ def test_a_file_that_is_another_than_it_was_keeps_its_number_and_nothing_else(db
     assert store.passages.of(db, document.id) == []
     assert store.jobs.of(db, document.id) == []
     assert db.read("select count(*) from passages_fts") == db.read("select count(*) from spans") == [(0,)]
+    assert db.read("select count(*) from sentences_fts") == [(0,)]
 
 
 def test_a_file_written_again_with_what_it_had_keeps_everything(db):
@@ -207,7 +212,7 @@ def test_a_document_that_is_forgotten_leaves_nothing(db):
     assert store.documents.forget(db, "notes.txt") is True
     assert store.documents.forget(db, "notes.txt") is False
     assert [one.name for one in store.documents.every(db)] == ["other.txt"]
-    for table, left in (("passages", 1), ("passages_fts", 1), ("spans", 1), ("jobs", 0)):
+    for table, left in (("passages", 1), ("passages_fts", 1), ("spans", 1), ("jobs", 0), ("sentences_fts", 1)):
         assert db.read(f"select count(*) from {table}") == [(left,)], table
 
 
@@ -310,12 +315,13 @@ def test_only_the_passages_of_a_document_that_can_be_asked_about_are_found(db):
     store.passages.put_vectors(db, {ids[0]: [1, 0, 0], ids[1]: [0, 1, 0], ids[2]: [0, 0, 1]})
     store.passages.put_vectors(db, {store.passages.of(db, other.id)[0].id: [0.5, 0.5, 0]})
     assert store.passages.vectors(db)[0] == []
-    assert store.passages.by_words(db, "plumber", 5) == []
+    assert store.passages.having(db, "plumber") == [] and store.passages.by_sentence(db, "tradespeople") == []
     store.documents.note(db, document.id, state=READY)
     found, vectors = store.passages.vectors(db)
     assert found == ids
     assert vectors.dtype == np.float32 and vectors.tolist() == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
-    assert [passage for passage, _ in store.passages.by_words(db, "plumber", 5)] == [ids[0]]
+    assert store.passages.having(db, "plumber") == [ids[0]]
+    assert [passage for _, passage, _, _ in store.passages.by_sentence(db, "tradespeople")] == ids[:2]
     # In the order of the documents' names, and of each in its own.
     store.documents.note(db, other.id, state=READY)
     assert store.passages.vectors(db)[0] == [store.passages.of(db, other.id)[0].id, *ids]
@@ -332,24 +338,56 @@ def ready(db, cuts=CUTS):
 
 def test_a_word_finds_its_other_forms_and_a_letter_its_plain_form(db):
     first, second, third = ready(db)
-    assert [passage for passage, _ in store.passages.by_words(db, "walk", 5)] == [second]      # "walks"
-    assert [passage for passage, _ in store.passages.by_words(db, "cafe", 5)] == [third]       # "café"
-    assert [passage for passage, _ in store.passages.by_words(db, "PLUMBER", 5)] == [first]
+    assert store.passages.having(db, "walk") == [second]        # "walks"
+    assert store.passages.having(db, "cafe") == [third]         # "café"
+    assert store.passages.having(db, "PLUMBER") == [first]
 
 
 def test_a_heading_is_found_by_its_words_too(db):
     first, second, _ = ready(db)
-    assert {passage for passage, _ in store.passages.by_words(db, "tradespeople", 5)} == {first, second}
+    assert set(store.passages.having(db, "tradespeople")) == {first, second}
 
 
-def test_the_better_fit_comes_first_and_no_more_than_asked_for(db):
-    cuts = [Cut("", "The boiler was serviced."), Cut("", "The boiler, the boiler: the boiler's valve and the boiler's pump."),
-            Cut("", "Nothing of it here.")]
-    first, second, _ = ready(db, cuts)
-    found = store.passages.by_words(db, "boiler OR valve", 5)
-    assert [passage for passage, _ in found] == [second, first]
-    assert found[0][1] > found[1][1] > 0
-    assert len(store.passages.by_words(db, "boiler OR valve", 1)) == 1
+def test_a_passage_is_looked_up_by_what_it_is_given_to_be_looked_up_by(db):
+    """Whoever keeps the passages says what each is found by: its words, and its sentences one by one."""
+    document = a_document(db)
+    cuts = [Cut("Boiler", "The boiler was serviced. The valve was changed in March."), Cut("", "Nothing of it here.")]
+    store.passages.put(db, document.id, cuts, [
+        Indexed("Boiler heating", "The boiler was serviced. The valve was changed in March.",
+                ("The boiler was serviced.", "The valve was changed in March.")),
+        Indexed("", "Nothing of it here.", ("Nothing of it here.",))])
+    store.documents.note(db, document.id, state=READY)
+    first, second = [passage.id for passage in store.passages.of(db, document.id)]
+    assert store.passages.having(db, "heating") == [first]                      # of what it is looked up by
+    assert store.passages.of(db, document.id)[0].heading == "Boiler"            # and the passage is as it was cut
+    found = store.passages.by_sentence(db, "boiler OR valve")
+    assert sorted((passage, heading) for _, passage, heading, _ in found) == [(first, False), (first, False), (first, True)]
+    assert all(how_well > 0 for *_, how_well in found) and len({sentence for sentence, *_ in found}) == 3
+    # A passage with no heading has no row for one, and new passages take the old ones' sentences away.
+    assert [(passage, heading) for _, passage, heading, _ in store.passages.by_sentence(db, "nothing")] == [(second, False)]
+    store.passages.put(db, document.id, cuts[1:])
+    assert store.passages.by_sentence(db, "boiler OR valve OR nothing") == []
+    assert db.read("select count(*) from sentences_fts") == [(0,)]
+
+
+def test_a_sentence_fits_better_the_more_of_the_words_it_has(db):
+    document = a_document(db)
+    cuts = [Cut("", "The boiler was serviced."), Cut("", "The boiler has a valve."), Cut("", "Nothing of it here."),
+            Cut("", "Nor here."), Cut("", "Nor there.")]
+    store.passages.put(db, document.id, cuts, [Indexed("", cut.text, (cut.text,)) for cut in cuts])
+    store.documents.note(db, document.id, state=READY)
+    first, second = [passage.id for passage in store.passages.of(db, document.id)][:2]
+    found = {passage: how_well for _, passage, _, how_well in store.passages.by_sentence(db, "boiler OR valve")}
+    assert set(found) == {first, second} and found[second] > found[first] > 0
+
+
+def test_how_many_pages_a_document_has_is_noted(db):
+    document = a_document(db)
+    assert (document.pages, document.pictures) == (0, 0)
+    store.documents.note(db, document.id, pages=12, pictures=3)
+    assert (store.documents.named(db, "notes.txt").pages, store.documents.named(db, "notes.txt").pictures) == (12, 3)
+    again = store.documents.add(db, "notes.txt", "b" * 64, 150, 2_000)
+    assert (again.pages, again.pictures) == (0, 0)
 
 
 # --- Jobs -------------------------------------------------------------------------------------

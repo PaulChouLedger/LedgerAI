@@ -23,7 +23,7 @@ from typing import Iterator
 from ingest import config
 
 # Every table but `meta`, in an order in which they can be dropped.
-TABLES = ("jobs", "spans", "passages_fts", "passages", "documents")
+TABLES = ("jobs", "spans", "sentences_fts", "passages_fts", "passages", "documents")
 
 SCHEMA = (
     """create table documents (
@@ -37,6 +37,8 @@ SCHEMA = (
         kind text not null default '',
         kind_sure real not null default 0,
         counted text not null default '{}',
+        pages integer not null default 0,
+        pictures integer not null default 0,
         progress real not null default 0)""",
     # `id` is never given twice (autoincrement): what a conversation was given is kept by these
     # numbers, and a number must not come to mean another passage.
@@ -55,6 +57,10 @@ SCHEMA = (
     # their stems ("walks" finds "walk") and letters to their plain form ("cafe" finds "café").
     """create virtual table passages_fts using fts5(
         heading, text, tokenize = "porter unicode61 remove_diacritics 2")""",
+    # And their sentences' words, a row a sentence, for which passage says the question's words
+    # in one sentence; a passage's heading is a row of its own.
+    """create virtual table sentences_fts using fts5(
+        said, passage unindexed, heading unindexed, tokenize = "porter unicode61 remove_diacritics 2")""",
     """create table spans (
         passage integer not null references passages(id) on delete cascade,
         type text not null,

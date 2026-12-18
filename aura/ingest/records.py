@@ -34,6 +34,8 @@ class Document:
     kind_sure: float        # how sure that is, 0 to 1
     counted: dict           # what the code counted of it as a whole (a conversation's messages)
     progress: float         # how far the work on it is, 0 to 1, while it is NEW
+    pages: int = 0          # how many pages it has; 0 of a file without pages
+    pictures: int = 0       # how many of them were pictures, whose text Tesseract read
 
 
 # What a block of a file is: a paragraph (an item of a list is one too), a row of a table, a
@@ -90,6 +92,14 @@ class Passage:
     heading: str
     text: str
     parts: tuple = field(default=(), compare=False)
+
+
+@dataclass(frozen=True)
+class Indexed:
+    """A passage's words as they are looked up by: what the search by words is given of it."""
+    heading: str
+    text: str
+    sentences: tuple = ()   # each sentence of the text, for which passage says something in one sentence
 
 
 @dataclass(frozen=True)

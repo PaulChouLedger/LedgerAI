@@ -8,8 +8,9 @@ import json
 
 import numpy as np
 
-from ingest.records import READY, Cut, Passage, Span
+from ingest.records import READY, Cut, Indexed, Passage, Span
 from ingest.store.base import Store
+from ingest.store.documents import without_words
 
 _COLUMNS = "id, document, ord, heading, text, parts"
 
@@ -18,17 +19,23 @@ def _passage(row: tuple) -> Passage:
     return Passage(*row[:5], tuple(tuple(part) for part in json.loads(row[5])))
 
 
-def put(db: Store, document_id: int, cuts: list[Cut]) -> int:
-    """The passages of a document, in its order, in place of those it had. How many."""
+def put(db: Store, document_id: int, cuts: list[Cut], words: list[Indexed] = ()) -> int:
+    """The passages of a document, in its order, in place of those it had. How many. `words` has
+    for each what it is looked up by; without it, a passage is looked up by its heading and its
+    text as they are, and not by its sentences."""
     with db.writing() as at:
-        at.execute("delete from passages_fts where rowid in (select id from passages where document = ?)", (document_id,))
+        without_words(at, document_id)
         at.execute("delete from passages where document = ?", (document_id,))
         for order, cut in enumerate(cuts):
+            by = words[order] if words else Indexed(cut.heading, cut.text)
             page, paragraph = (cut.parts[0][1], cut.parts[0][2]) if cut.parts else (None, None)
             passage_id = at.execute(
                 "insert into passages (document, ord, heading, text, page, paragraph, parts) values (?, ?, ?, ?, ?, ?, ?)",
                 (document_id, order, cut.heading, cut.text, page, paragraph, json.dumps(cut.parts))).lastrowid
-            at.execute("insert into passages_fts (rowid, heading, text) values (?, ?, ?)", (passage_id, cut.heading, cut.text))
+            at.execute("insert into passages_fts (rowid, heading, text) values (?, ?, ?)", (passage_id, by.heading, by.text))
+            at.executemany("insert into sentences_fts (said, passage, heading) values (?, ?, ?)",
+                           [(by.heading, passage_id, 1)] * bool(by.heading.strip())
+                           + [(said, passage_id, 0) for said in by.sentences])
             at.executemany("insert into spans values (?, ?, ?, ?, ?, ?, ?)",
                            [(passage_id, span.type, span.as_written, span.at, span.from_day, span.to_day, span.sure)
                             for span in cut.spans])
@@ -78,14 +85,24 @@ def vectors(db: Store) -> tuple[list[int], np.ndarray]:
     return [row[0] for row in rows], np.vstack([np.frombuffer(row[1], np.float32) for row in rows])
 
 
-def by_words(db: Store, match: str, most: int) -> list[tuple[int, float]]:
-    """The passages that can be found whose words fit `match`, which is written as SQLite's
-    full-text search reads it: (passage, how well), the best first, `most` at the most. How well
-    is larger for a better fit (a word few passages have counts for more)."""
-    return [(row[0], -row[1]) for row in db.read(
-        "select passages_fts.rowid, bm25(passages_fts) from passages_fts join passages p on p.id = passages_fts.rowid "
-        "join documents d on d.id = p.document where passages_fts match ? and d.state = ? "
-        "order by bm25(passages_fts) limit ?", (match, READY, most))]
+_FOUND = "join passages p on p.id = {} join documents d on d.id = p.document where {} match ? and d.state = ?"
+
+
+def having(db: Store, match: str) -> list[int]:
+    """The passages that can be found whose words, heading and text together, fit `match`, which
+    is written as SQLite's full-text search reads it."""
+    return [row[0] for row in db.read(
+        "select passages_fts.rowid from passages_fts " + _FOUND.format("passages_fts.rowid", "passages_fts"), (match, READY))]
+
+
+def by_sentence(db: Store, match: str) -> list[tuple[int, int, bool, float]]:
+    """The sentences of the passages that can be found whose words fit `match`: (the sentence's
+    own number, its passage, whether it is the passage's heading, how well it fits). How well
+    is SQLite's own figure (BM25) turned round, so more is better: a word counts for more the
+    fewer sentences have it, and in a long sentence for less."""
+    return [(row[0], row[1], bool(row[2]), -row[3]) for row in db.read(
+        "select sentences_fts.rowid, sentences_fts.passage, sentences_fts.heading, bm25(sentences_fts) from sentences_fts "
+        + _FOUND.format("sentences_fts.passage", "sentences_fts"), (match, READY))]
 
 
 def spans_of(db: Store, passage_ids: list[int]) -> dict:

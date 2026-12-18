@@ -10,13 +10,13 @@ from typing import Optional
 from ingest.records import NEW, Document
 from ingest.store.base import Store, changed
 
-_COLUMNS = "id, name, sha256, size, mtime_ns, state, error, kind, kind_sure, counted, progress"
+_COLUMNS = "id, name, sha256, size, mtime_ns, state, error, kind, kind_sure, counted, progress, pages, pictures"
 # What `note` may set of a document.
-_NOTED = {"state", "error", "kind", "kind_sure", "counted", "progress"}
+_NOTED = {"state", "error", "kind", "kind_sure", "counted", "progress", "pages", "pictures"}
 
 
 def _document(row: tuple) -> Document:
-    return Document(*row[:9], json.loads(row[9]), row[10])
+    return Document(*row[:9], json.loads(row[9]), *row[10:])
 
 
 def every(db: Store) -> list[Document]:
@@ -45,7 +45,7 @@ def add(db: Store, name: str, sha256: str, size: int, mtime_ns: int) -> Document
         if known:
             _unmake(at, known[0])
             at.execute("update documents set sha256 = ?, size = ?, mtime_ns = ?, state = ?, error = '', kind = '', "
-                       "kind_sure = 0, counted = '{}', progress = 0 where id = ?", (sha256, size, mtime_ns, NEW, known[0]))
+                       "kind_sure = 0, counted = '{}', progress = 0, pages = 0, pictures = 0 where id = ?", (sha256, size, mtime_ns, NEW, known[0]))
         else:
             at.execute("insert into documents (name, sha256, size, mtime_ns, state) values (?, ?, ?, ?, ?)",
                        (name, sha256, size, mtime_ns, NEW))
@@ -72,7 +72,8 @@ def forget(db: Store, name: str) -> bool:
 
 
 def note(db: Store, document_id: int, **what) -> None:
-    """Set of a document its `state`, `error`, `kind`, `kind_sure`, `counted` or `progress`."""
+    """Set of a document its `state`, `error`, `kind`, `kind_sure`, `counted`, `progress`, `pages`
+    or `pictures`."""
     unknown = set(what) - _NOTED
     if unknown:
         raise ValueError(f"not something that is noted of a document: {sorted(unknown)}")
@@ -88,6 +89,13 @@ def note(db: Store, document_id: int, **what) -> None:
 def _unmake(at, document_id: int) -> None:
     """Remove everything that was made of a document: its passages with their words and what
     stands in them, and its jobs."""
-    at.execute("delete from passages_fts where rowid in (select id from passages where document = ?)", (document_id,))
+    without_words(at, document_id)
     at.execute("delete from passages where document = ?", (document_id,))      # and their spans with them
     at.execute("delete from jobs where document = ?", (document_id,))
+
+
+def without_words(at, document_id: int) -> None:
+    """Remove a document's passages from the search by words (inside a write)."""
+    its = "(select id from passages where document = ?)"
+    at.execute(f"delete from sentences_fts where passage in {its}", (document_id,))
+    at.execute(f"delete from passages_fts where rowid in {its}", (document_id,))

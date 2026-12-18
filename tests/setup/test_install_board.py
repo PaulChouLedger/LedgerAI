@@ -3048,9 +3048,12 @@ def test_model_names_are_the_ones_the_app_loads():
     assert re.fullmatch(r"https://github\.com/tesseract-ocr/tessdata_fast/raw/[0-9.]+/" + re.escape(language), setting("OCR_DATA_URL"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("OCR_DATA_SHA256"))
     assert constant("aura/rag/index.py", r'^EMBEDDING_MODEL\s*=\s*"([^"]+)"') == {setting("EMBEDDING_MODEL")}
-    # the one place the embedding model is loaded
-    loaded = [path.name for path in (REPO / "aura").rglob("*.py") if "SentenceTransformer(" in path.read_text()]
-    assert loaded == ["index.py"]
+    # The one place the embedding model is loaded, and the one in the ingest that is being built to take
+    # its place (aura/ingest/, which the app does not use yet): the same model, by the same name.
+    assert constant("aura/ingest/config.py", r'^EMBEDDING_MODEL\s*=\s*"([^"]+)"') == {setting("EMBEDDING_MODEL")}
+    loaded = sorted(path.relative_to(REPO / "aura").as_posix() for path in (REPO / "aura").rglob("*.py")
+                    if "SentenceTransformer(" in path.read_text())
+    assert loaded == ["ingest/embed.py", "rag/index.py"]
 
 
 def test_the_install_script_knows_one_place_for_the_models():

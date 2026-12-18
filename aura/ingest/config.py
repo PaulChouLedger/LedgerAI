@@ -10,7 +10,7 @@ DATABASE = "ingest.db"
 
 # Changed when a table is. Everything in the database is made of what is in data/input/, so one
 # that was made another way is emptied and made again; nothing is carried over.
-SCHEMA = 1
+SCHEMA = 2
 
 # How long one process waits for the other to finish writing, in seconds. Two write: the ingest's
 # own process, and the app.
@@ -83,3 +83,54 @@ RULE_SLACK = 2
 # Tesseract's data for English, one file, eng.traineddata. The install downloads it
 # (setup/install_board.sh, TESSDATA_*).
 TESSDATA_DIR = Path(__file__).resolve().parents[2] / "models" / "tessdata"
+
+# --- The vectors (embed.py) ---
+
+# The embedding model, a sentence-transformers name. setup/install_board.sh downloads the model
+# of the same name; a test keeps the two in step. It runs on the CPU and reads English.
+EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
+
+# The passages given to the embedding model at once. After each lot it is noted how far the file
+# is, so on a board, where a passage takes about a quarter of a second, the figure moves every
+# two seconds; and the stage is left, so that whatever is more pressing can be done between two.
+EMBEDDED_AT_ONCE = 8
+
+# --- The search (search.py, words.py) ---
+
+# How much a word of a sentence counts when the question has it as the one who does it, or as
+# what is done ("founder" for "founded"), where a word the question has itself counts 1.
+DOER_COUNTS = 0.5
+# "found" and longer: "use" and "user", "own" and "owner" are not taken for one another.
+DOER_FROM_LETTERS = 4
+
+# The embedding model's scores of this many questions are kept: a question is looked up by
+# meaning and then by its words, alone and with those before it, and the model is run once for each.
+QUESTIONS_KEPT = 4
+
+# --- How far a file is (stages.py) ---
+
+# How far a file is, is a share of its work, counted in passages: a passage embedded is one.
+# What reading a page is worth beside that, and a page that is a picture, which Tesseract
+# reads. Worked out for a board, not measured there, from the quarter second a passage takes
+# it: where they are wrong the figure moves unevenly; it is never wrong about which way.
+A_PAGE_AS_PASSAGES = 0.5
+A_SCANNED_PAGE_AS_PASSAGES = 15.0
+# How many passages a page is taken to become, while the pages are still read and nobody knows.
+PASSAGES_A_PAGE = 4.0
+# While the pages are read, how far the file is is noted this far apart at the closest, in
+# seconds: a hundred pages are read in a few.
+NOTED_EVERY_S = 0.5
+# The most that is said of a file that cannot be asked about yet.
+NOT_YET = 0.99
+
+# --- The process (run.py) ---
+
+# How often the folder of the user's files is looked at, in seconds. A new file is taken at the
+# second look that finds it as it was: one that is still being written is left.
+POLL_S = 2.0
+
+# How long the embedding model is kept after it was last used, in seconds. A process that has
+# used it holds half a gigabyte more than one that has not, and dropping the model gives almost
+# none of it back, so the process starts itself again, with a clean memory. Files that arrive
+# within this time of each other share one load of the model.
+MODEL_KEPT_S = 60
