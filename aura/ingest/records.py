@@ -36,6 +36,29 @@ class Document:
     progress: float         # how far the work on it is, 0 to 1, while it is NEW
 
 
+# What a block of a file is: a paragraph (an item of a list is one too), a row of a table, a
+# message of a conversation.
+PARAGRAPH, ROW, TURN = "paragraph", "row", "turn"
+
+
+@dataclass(frozen=True)
+class Block:
+    """A piece of a file as its reader gives it, in the file's order: what a reader of the
+    document would call one paragraph."""
+    text: str
+    heading: str = ""                   # the heading it stands under; "" when there is none
+    page: Optional[int] = None          # the page it is on, the first being 1; None in a file without pages
+    kind: str = PARAGRAPH
+
+
+@dataclass(frozen=True)
+class Parsed:
+    """A file as it was read."""
+    blocks: list
+    counted: dict = field(default_factory=dict)     # what the code counted of it as a whole; {} of most
+    pictures: int = 0       # how many of its pages were pictures, whose text Tesseract read
+
+
 @dataclass(frozen=True)
 class Span:
     """Something that stands in a passage as written: a date, an amount, a number of an order."""
@@ -49,13 +72,14 @@ class Span:
 
 @dataclass(frozen=True)
 class Cut:
-    """A passage as it is cut from a document, before it is kept."""
+    """A passage as it is cut from a document, before it is kept. Two with the same heading and
+    text are the same passage, wherever they stand."""
     heading: str            # the heading it stands under; "" when there is none
     text: str
     # Where its text stands in the document: (where in `text` it begins, page, paragraph,
     # sentence) of each paragraph in it or part of one.
-    parts: tuple = ()
-    spans: tuple = ()       # the Spans in it
+    parts: tuple = field(default=(), compare=False)
+    spans: tuple = field(default=(), compare=False)         # the Spans in it
 
 
 @dataclass(frozen=True)
@@ -66,6 +90,17 @@ class Passage:
     heading: str
     text: str
     parts: tuple = field(default=(), compare=False)
+
+
+@dataclass(frozen=True)
+class Found:
+    """A passage as the search gives it to the chat side."""
+    file: str               # the name of the file it is from
+    heading: str            # the heading it stands under; "" when there is none
+    text: str
+    score: float            # how close the passage is to the question, 1 at the most
+    parts: tuple = field(default=(), compare=False)     # where its text stands in the document, as a Cut's
+    id: int = field(default=0, compare=False)           # the passage's number in the store; 0 of what is no passage of a document
 
 
 @dataclass(frozen=True)
