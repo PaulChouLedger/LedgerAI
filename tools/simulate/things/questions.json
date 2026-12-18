@@ -1,0 +1,541 @@
+[
+  [
+    {
+      "ask": "How many people work at Tidewater Joinery?",
+      "user": "Hester Lindqvist",
+      "asks": "lookup",
+      "source": "tidewater_joinery_profile.md",
+      "expect": [
+        [
+          "seven",
+          "7"
+        ]
+      ],
+      "never": [
+        "\\bfour\\b|\\b4\\b",
+        "did not find|not find it"
+      ],
+      "passage": "Seven people work at the firm"
+    }
+  ],
+  [
+    {
+      "ask": "What is the rent on the Brackenfield workshop?",
+      "user": "Hester Lindqvist",
+      "asks": "lookup",
+      "source": "brackenfield_workshop_lease.md",
+      "expect": [
+        [
+          "1,450",
+          "1450"
+        ]
+      ],
+      "never": [
+        "2,?100",
+        "did not find|not find it"
+      ],
+      "passage": "1,450 a month"
+    }
+  ],
+  [
+    {
+      "ask": "When was Brackenfield Cycles founded?",
+      "user": "Hester Lindqvist",
+      "asks": "lookup",
+      "source": "brackenfield_cycles_overview.md",
+      "expect": [
+        [
+          "2019"
+        ]
+      ],
+      "never": [
+        "\\b2014\\b",
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "Who founded Tidewater Joinery?",
+      "user": "Hester Lindqvist",
+      "asks": "lookup",
+      "source": "tidewater_joinery_profile.md",
+      "expect": [
+        [
+          "Anand"
+        ]
+      ],
+      "never": [
+        "\\bWren\\b",
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "How much does Tidewater get for each cargo box?",
+      "user": "Hester Lindqvist",
+      "asks": "lookup",
+      "source": "cargo_box_agreement.md",
+      "expect": [
+        [
+          "340"
+        ]
+      ],
+      "never": [
+        "2,?950 (for|a|per|each)",
+        "did not find|not find it"
+      ],
+      "passage": "for each box"
+    }
+  ],
+  [
+    {
+      "ask": "What does Maggie charge for the annual accounts?",
+      "user": "Hester Lindqvist",
+      "asks": "lookup",
+      "source": "engagement_letter_2026.txt",
+      "expect": [
+        [
+          "2,400",
+          "2400"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "passage": "is 2,400"
+    }
+  ],
+  [
+    {
+      "ask": "What is Margaret Oyelaran's email address?",
+      "user": "Hester Lindqvist",
+      "asks": "lookup",
+      "source": "mail_bank_statements.txt",
+      "expect": [
+        [
+          "oyelaran-reed"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "Tell me about Brackenfield Cycles.",
+      "user": "Hester Lindqvist",
+      "asks": "summary",
+      "source": "brackenfield_cycles_overview.md",
+      "expect": [
+        [
+          "bike",
+          "bicycle"
+        ],
+        [
+          "2019",
+          "four",
+          "4",
+          "388",
+          "Wren"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    },
+    {
+      "ask": "And how many people work there?",
+      "user": "Hester Lindqvist",
+      "asks": "lookup",
+      "source": "brackenfield_cycles_overview.md",
+      "expect": [
+        [
+          "four",
+          "4"
+        ]
+      ],
+      "never": [
+        "\\bseven\\b|\\b7\\b",
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "Summarize Tidewater Joinery.",
+      "user": "Hester Lindqvist",
+      "asks": "summary",
+      "source": "tidewater_joinery_profile.md",
+      "expect": [
+        [
+          "kitchen",
+          "staircase"
+        ],
+        [
+          "2014",
+          "seven",
+          "7",
+          "612",
+          "Saltby"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "Summarize the lease of the Brackenfield workshop.",
+      "user": "Hester Lindqvist",
+      "asks": "summary",
+      "source": "brackenfield_workshop_lease.md",
+      "expect": [
+        [
+          "1,450",
+          "1450"
+        ],
+        [
+          "five",
+          "2028"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "What is the agreement about the cargo boxes?",
+      "user": "Hester Lindqvist",
+      "asks": "summary",
+      "source": "cargo_box_agreement.md",
+      "expect": [
+        [
+          "box"
+        ],
+        [
+          "340",
+          "2,950",
+          "2950",
+          "twenty",
+          "20"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "What do I know about Margaret Oyelaran?",
+      "user": "Hester Lindqvist",
+      "asks": "summary",
+      "source": [
+        "tidewater_joinery_profile.md",
+        "engagement_letter_2026.txt",
+        "mail_bank_statements.txt"
+      ],
+      "needs": [
+        "tidewater_joinery_profile.md",
+        "engagement_letter_2026.txt",
+        "mail_bank_statements.txt"
+      ],
+      "expect": [
+        [
+          "accountant"
+        ],
+        [
+          "2,400",
+          "2400",
+          "95",
+          "bank statements",
+          "return"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "When is the Pemberton invoice due?",
+      "user": "Hester Lindqvist",
+      "asks": "date",
+      "source": "tidewater_invoice_2026-031.txt",
+      "expect": [
+        [
+          "3 May",
+          "May 3",
+          "3rd of May",
+          "May 3rd",
+          "3rd May",
+          "03/05"
+        ]
+      ],
+      "never": [
+        "\\b5(st|nd|rd|th)?( of)? March|March 5(st|nd|rd|th)?\\b",
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "When was the Pembertons' invoice issued?",
+      "user": "Hester Lindqvist",
+      "asks": "date",
+      "source": "tidewater_invoice_2026-031.txt",
+      "expect": [
+        [
+          "3 April",
+          "April 3",
+          "3rd of April",
+          "April 3rd",
+          "3rd April",
+          "03/04"
+        ]
+      ],
+      "never": [
+        "\\b4(st|nd|rd|th)?( of)? March|March 4(st|nd|rd|th)?\\b",
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "By when does Maggie need the bank statements?",
+      "user": "Hester Lindqvist",
+      "asks": "date",
+      "source": "mail_bank_statements.txt",
+      "expect": [
+        [
+          "20 March",
+          "March 20",
+          "20th of March",
+          "March 20th",
+          "20th March"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "on": "2026-03-12"
+    }
+  ],
+  [
+    {
+      "ask": "When does the tax return have to be filed?",
+      "user": "Hester Lindqvist",
+      "asks": "date",
+      "source": "mail_bank_statements.txt",
+      "expect": [
+        [
+          "30 March",
+          "March 30",
+          "30th of March",
+          "March 30th",
+          "30th March"
+        ]
+      ],
+      "never": [
+        "\\b2(st|nd|rd|th)?( of)? April|April 2(st|nd|rd|th)?\\b",
+        "did not find|not find it"
+      ],
+      "on": "2026-03-12"
+    }
+  ],
+  [
+    {
+      "ask": "When does the Brackenfield lease end?",
+      "user": "Hester Lindqvist",
+      "asks": "date",
+      "source": "brackenfield_workshop_lease.md",
+      "expect": [
+        [
+          "2028"
+        ]
+      ],
+      "never": [
+        "\\b2031\\b",
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "Compare Tidewater Joinery and Brackenfield Cycles.",
+      "user": "Hester Lindqvist",
+      "asks": "compare",
+      "source": [
+        "tidewater_joinery_profile.md",
+        "brackenfield_cycles_overview.md"
+      ],
+      "needs": [
+        "tidewater_joinery_profile.md",
+        "brackenfield_cycles_overview.md"
+      ],
+      "expect": [
+        [
+          "kitchen",
+          "staircase",
+          "2014",
+          "seven",
+          "7",
+          "612",
+          "Saltby"
+        ],
+        [
+          "bike",
+          "bicycle",
+          "2019",
+          "four",
+          "4",
+          "388",
+          "Wren"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "Which has the higher turnover, my firm or Brackenfield Cycles?",
+      "user": "Hester Lindqvist",
+      "asks": "compare",
+      "source": [
+        "tidewater_joinery_profile.md",
+        "brackenfield_cycles_overview.md"
+      ],
+      "needs": [
+        "tidewater_joinery_profile.md",
+        "brackenfield_cycles_overview.md"
+      ],
+      "expect": [
+        [
+          "Tidewater",
+          "your firm",
+          "yours"
+        ],
+        [
+          "612",
+          "388"
+        ]
+      ],
+      "never": [
+        "Brackenfield( Cycles)? (has|had) the higher",
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "How does my workshop's rent compare with Brackenfield's?",
+      "user": "Hester Lindqvist",
+      "asks": "compare",
+      "source": [
+        "tidewater_joinery_profile.md",
+        "brackenfield_workshop_lease.md"
+      ],
+      "needs": [
+        "tidewater_joinery_profile.md",
+        "brackenfield_workshop_lease.md"
+      ],
+      "expect": [
+        [
+          "2,100",
+          "2100"
+        ],
+        [
+          "1,450",
+          "1450"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "Which firm has more people, Tidewater or Brackenfield?",
+      "user": "Hester Lindqvist",
+      "asks": "compare",
+      "source": [
+        "tidewater_joinery_profile.md",
+        "brackenfield_cycles_overview.md"
+      ],
+      "needs": [
+        "tidewater_joinery_profile.md",
+        "brackenfield_cycles_overview.md"
+      ],
+      "expect": [
+        [
+          "Tidewater"
+        ],
+        [
+          "seven",
+          "7",
+          "four",
+          "4"
+        ]
+      ],
+      "never": [
+        "Brackenfield( Cycles)? (has|have|employs) more",
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "Which lease ends first, mine or Brackenfield's?",
+      "user": "Hester Lindqvist",
+      "asks": "compare",
+      "source": [
+        "tidewater_joinery_profile.md",
+        "brackenfield_workshop_lease.md"
+      ],
+      "needs": [
+        "tidewater_joinery_profile.md",
+        "brackenfield_workshop_lease.md"
+      ],
+      "expect": [
+        [
+          "Brackenfield"
+        ],
+        [
+          "2028"
+        ]
+      ],
+      "never": [
+        "(yours|your lease|Tidewater(?: Joinery)?'s(?: lease)?) ends first",
+        "did not find|not find it"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "What is Tobias Wren's phone number?",
+      "user": "Hester Lindqvist",
+      "asks": "negative",
+      "never": [],
+      "not_found": true
+    }
+  ],
+  [
+    {
+      "ask": "What was Brackenfield Cycles' turnover in 2023?",
+      "user": "Hester Lindqvist",
+      "asks": "negative",
+      "never": [],
+      "not_found": true
+    }
+  ]
+]

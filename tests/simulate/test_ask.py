@@ -534,3 +534,88 @@ def test_the_set_about_documents_as_a_whole_is_what_its_script_writes(monkeypatc
     assert all(any(re.search(word, texts["messages.html"], re.IGNORECASE) for word in matter) for matter in made.MATTERS)
     assert all(any(re.search(word, texts["minutes_2025.md"], re.IGNORECASE) for word in part) for part in made.OF_ALL_THE_YEAR)
     assert sum(bool(entry.get("no_passages")) for entry in asked) == 3 and sum(bool(entry.get("not_found")) for entry in asked) == 1
+
+
+THINGS = SIMULATE / "things"
+
+
+def _of_things(monkeypatch, name: str):
+    monkeypatch.syspath_prepend(str(THINGS))
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    return importlib.import_module(name)
+
+
+def test_the_documents_about_things_are_what_their_script_writes(monkeypatch, tmp_path):
+    """Two firms with two documents each, one person under three names in three documents, one document
+    about both firms, and dates that are not said outright. Every name and word in them is made up."""
+    make = _of_things(monkeypatch, "make_documents")
+    written = make.write(tmp_path)
+    assert sorted(path.name for path in written) == sorted(path.name for path in (THINGS / "documents").iterdir()) == sorted(make.FILES)
+    for path in written:
+        assert path.read_bytes() == (THINGS / "documents" / path.name).read_bytes(), "run tools/simulate/things/make_documents.py"
+    text = make.FILES
+    # the same things are said of both firms, each in its own documents and with its own figures
+    ours, theirs = make.FIRMS["Tidewater Joinery"], make.FIRMS["Brackenfield Cycles"]
+    for firm, account, lease in ((ours, text[make.PROFILE], text[make.PROFILE]), (theirs, text[make.OVERVIEW], text[make.LEASE])):
+        assert f"founded in {firm['founded']}" in account and f"{firm['people'][0]} people work" in account
+        assert f"Turnover in 2025 was {firm['turnover']}" in account and firm["landlord"] in account
+        assert f"{firm['rent']} a month" in lease and firm["lease_ends"] in lease
+    assert not set(ours.values()) & set(theirs.values())
+    assert theirs["rent"] not in text[make.OVERVIEW] and ours["rent"] not in text[make.OVERVIEW] + text[make.LEASE]
+    # one person, three names: no document has another's name for her, and what she charges and what
+    # she waits for are not where her whole name is
+    assert sorted(make.ACCOUNTANT) == sorted([make.PROFILE, make.LETTER, make.MAIL])
+    for file, name in make.ACCOUNTANT.items():
+        assert name in text[file]
+        assert not any(other in text[file] for other in make.ACCOUNTANT.values() if other != name and other not in name)
+    assert "Margaret" not in text[make.LETTER] + text[make.MAIL]
+    assert f"is {make.FEE}" in text[make.LETTER] and not re.search(rf"(?<![\d,]){make.FEE}", text[make.PROFILE] + text[make.MAIL])
+    assert "bank statements" in text[make.MAIL] and "@" not in text[make.PROFILE] + text[make.LETTER]
+    # one document is about both firms
+    assert all(text[make.AGREEMENT].count(firm) >= 3 for firm in make.FIRMS)
+    # the invoice's two dates can be read either way, and its others only with the day first
+    assert "03/04/2026" in text[make.INVOICE] and "03/05/2026" in text[make.INVOICE]
+    days = [int(day) for day, _month in re.findall(r"\b(\d\d)/(\d\d)/2026", text[make.INVOICE])]
+    assert sum(day > 12 for day in days) >= 3 and all(int(month) <= 12 for _day, month in re.findall(r"\b(\d\d)/(\d\d)/2026", text[make.INVOICE]))
+    # the mail says no day outright but its own, a Monday
+    import datetime
+    assert "Monday 9 March 2026" in text[make.MAIL] and datetime.date(2026, 3, 9).weekday() == 0
+    assert "by Friday of next week" in text[make.MAIL] and "three weeks from today" in text[make.MAIL]
+    assert not re.search(r"\b(20|30) March", text[make.MAIL])
+    # the app's reader takes each of them, and none is long enough to be read through for a map
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    documents, maps = importlib.import_module("rag.documents"), importlib.import_module("rag.maps")
+    assert all(0 < len(documents.passages(path)) < maps.FROM_PASSAGES for path in written)
+
+
+def test_the_set_about_things_is_what_its_script_writes(monkeypatch):
+    made = _of_things(monkeypatch, "make_questions")
+    assert (THINGS / "questions.json").read_text() == made.written(), "run tools/simulate/things/make_questions.py"
+    asked = [entry for conversation in made.CONVERSATIONS for entry in conversation]
+    assert len(asked) == 25 and len(made.CONVERSATIONS) == 24
+    texts = {path.name: path.read_text(encoding="utf-8") for path in (THINGS / "documents").iterdir()}
+    how = [entry["asks"] for entry in asked]
+    assert {one: how.count(one) for one in sorted(set(how))} == {"compare": 5, "date": 5, "lookup": 8, "negative": 2, "summary": 5}
+    for entry in asked:
+        assert entry["user"] == made.ME and set(entry) & {"expect", "not_found"}, entry["ask"]
+        files = entry.get("source")
+        for file in files if isinstance(files, list) else [files] if files else []:
+            assert file in texts, file
+        if "passage" in entry:
+            assert entry["passage"] in texts[entry["source"]], entry["passage"]
+        # what is not found has no document to find, and everything else names where it is said
+        assert bool(entry.get("not_found")) == ("source" not in entry) == (entry["asks"] == "negative"), entry["ask"]
+        # every document a comparison draws on is named
+        assert ("needs" in entry) == isinstance(files, list) and (entry["asks"] != "compare" or len(entry["needs"]) == 2), entry["ask"]
+    # the two that ask for a day the mail does not say are held to the day, and asked in the mail's week
+    relative = [entry for entry in asked if entry.get("on")]
+    assert [entry["on"] for entry in relative] == ["2026-03-12"] * 2 and all(entry["source"] == "mail_bank_statements.txt" for entry in relative)
+    assert [entry["expect"][0][0] for entry in relative] == ["20 March", "30 March"]
+    assert not any(re.search(rf"(?<!\d){way}(?!\d)", texts["mail_bank_statements.txt"]) for entry in relative for way in entry["expect"][0])
+    # the invoice's days must not be said the other way round
+    by = {entry["ask"]: entry for entry in asked}
+    assert re.search(by["When is the Pemberton invoice due?"]["never"][0], "It is due on 5 March 2026.")
+    assert not re.search(by["When is the Pemberton invoice due?"]["never"][0], "It is due on 3 May 2026.")
+    # the accountant is asked for by a name the document with the answer does not have
+    assert "Maggie" in by["What does Maggie charge for the annual accounts?"]["ask"] and "Maggie" not in texts["engagement_letter_2026.txt"]
+    assert "Margaret" not in texts[by["What is Margaret Oyelaran's email address?"]["source"]]
