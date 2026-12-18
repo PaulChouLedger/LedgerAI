@@ -5,6 +5,11 @@ detector, the wake word and the lock's model are the board's.
 
 The user, 16 December, 19:39: "lets make a script that gathers data in a structured manner and tells who
 should speak what, when and where to we can finally find some thresholds. leave gate swithed off for now".
+
+And 17 December, 21:18, of a wake with nobody in the room: "That must have been background [noise] with
+loudness at 0.08. I was not in the room and nobody spoke to the puck. We need to [add] loudness in speech
+script so we can get some numbers when that script is ran with my friend". So every try says how loud it
+reached her, as the app's log counts it, and the session has a part for the room's own talk.
 """
 import csv
 import importlib.util
@@ -64,34 +69,69 @@ def as_given(voice):
     return (voice * 32767).astype(np.int16)
 
 
-def found(tool, voice, what, wake=(), begins=0, profiles=(PROFILE,)):
-    return tool.figures(voice, begins, as_given(voice), list(wake), what, speech_of, embed, list(profiles))
+def detector_said(voice):
+    """Stands in for the app's speech detector over a whole sound: of each period, speech is what is loud."""
+    return [1.0 if float(np.abs(voice[start:start + PERIOD]).max()) > 0.05 else 0.0
+            for start in range(0, len(voice) - PERIOD + 1, PERIOD)]
+
+
+def found(tool, voice, what, wake=(), begins=0, profiles=(PROFILE,), said=None):
+    return tool.figures(voice, begins, as_given(voice), list(wake), what, speech_of, embed, list(profiles), said=said)
 
 
 # --- what is asked -------------------------------------------------------------------------------------
 
 def test_the_short_session_and_the_full_one_are_as_long_as_the_tool_says(tool):
     short, full = tool.plan("short"), tool.plan("full")
-    assert len(short) == 57 and 8 < tool.lasts(short) < 10
-    assert len(full) == 131 and 18 < tool.lasts(full) < 21
+    without = tool.plan("short", room_s=0), tool.plan("full", room_s=0)
+    assert len(without[0]) == 57 and 8 < tool.lasts(without[0]) < 10
+    assert len(without[1]) == 131 and 18 < tool.lasts(without[1]) < 21
+    assert len(short) == 59 and 11 < tool.lasts(short) < 12.5, "the room's two minutes, and getting there"
+    assert len(full) == 134 and 22 < tool.lasts(full) < 24.5
     said = TOOL.read_text()
-    assert "--short   57 things to say, about nine minutes" in said and "--full    131 things, about twenty minutes" in said
-    assert tool.the_plan_said(short)[0] == "57 things to say, about 9 minutes:"
+    assert "--short   57 things to say and two minutes of the room's own talk, about twelve minutes" in said
+    assert "--full    131 things and three minutes of the room, about twenty-three minutes" in said
+    assert "--room 0  without the room's part (nine minutes, twenty)" in said
+    assert tool.the_plan_said(short)[0] == "57 things to say and 2 pieces of the room's own talk, about 12 minutes:"
+    assert tool.the_plan_said(without[0])[0] == "57 things to say, about 9 minutes:"
     assert tool.plan() == short, "the short one, when nothing is said: he will not stand there an hour"
+
+
+def test_the_rooms_own_talk_is_asked_for_after_what_is_said_to_her_where_they_would_sit(tool):
+    """The user, 17 December: she woke at a level of 0.08 with nobody speaking to her. Her owner's own
+    talk across the room is the hard case: it is his voice, and not said to her."""
+    short, full = tool.plan("short"), tool.plan("full")
+    pieces = [step for step in short if step["what"] == tool.ROOM]
+    assert short[57:] == pieces and [(step["who"], step["range"], step["seconds"]) for step in pieces] == \
+        [("h", "2", 60.0), ("o", "2", 60.0)], "a minute of his talk and a minute of the other's, across the room"
+    assert [(step["who"], step["range"]) for step in full if step["what"] == tool.ROOM] == [("h", "2"), ("o", "2"), ("b", "2")]
+    assert len({tool.place(step) for step in pieces}) == 1, "both sit there: it waits for Enter once"
+    assert tool.place(pieces[0]) != tool.place(short[56])
+    assert "THE ROOM, nobody speaking to her, across the room (2): her owner talking for 60 s, the other person talking for 60 s" \
+        in "\n".join(tool.the_plan_said(short))
+    asked = tool.asks(pieces[0], 58, 59)
+    assert " 58 of 59   THE ROOM: HER OWNER talks, across the room, for 60 seconds. Nobody speaks to her." in asked
+    assert "Not her wake phrase." in asked and not any(line in asked for line in tool.WORDS["w"])
+    alone = tool.plan("short", things=False)
+    assert alone == pieces and tool.the_plan_said(alone)[0] == "2 pieces of the room's own talk, about 3 minutes:"
+    assert [step["seconds"] for step in tool.plan("short", room_s=90, things=False)] == [90.0, 90.0]
+    assert [step["who"] for step in tool.plan("full", who="h", things=False)] == ["h"], "talk of the two takes the two"
+    more = tool.plan("short", also_at_mic_gain=1.0)
+    assert more[57:59] == pieces and all(step["mic_gain"] == 1.0 for step in more[59:]), "before the gain is changed"
 
 
 def test_it_is_asked_place_by_place_and_at_each_her_owner_first(tool):
     """Nobody walks to and fro: everything at arm's length, then everything across the room, then far."""
     for kind, places in (("short", [("h", "1"), ("o", "1"), ("h", "2"), ("o", "2")]),
                          ("full", [("h", "1"), ("o", "1"), ("h", "2"), ("o", "2"), ("h", "3"), ("o", "3")])):
-        steps = tool.plan(kind)
+        steps = tool.plan(kind, room_s=0)
         assert list(dict.fromkeys((step["who"], step["range"]) for step in steps)) == places
         assert all(step["mic_gain"] is None for step in steps)
         for who in "ho":
             for where in {step["range"] for step in steps}:
                 of = [step["what"] for step in steps if step["who"] == who and step["range"] == where]
                 assert of.count("w") >= 4 and of.count("q") >= 3, "the phrase, and the phrase with a question, everywhere"
-    full = tool.plan("full")
+    full = tool.plan("full", room_s=0)
     his = [step for step in full if step["who"] == "h" and step["what"] in ("w", "q")]
     assert min(sum(1 for step in his if step["range"] == where) for where in "123") >= 12, \
         "enough of his phrases at each place to say one in ten by"
@@ -101,7 +141,7 @@ def test_what_is_to_be_said_is_the_tools_own_words_and_the_phrase_is_the_apps(to
     for what, words in tool.WORDS.items():
         assert what in tool.WHAT and what in tool.FITS and what in tool.HINT
         assert all(line.startswith("Hey Aura") for line in words) == (what in tool.PHRASED), what
-    steps = tool.plan("full")
+    steps = tool.plan("full", room_s=0)
     assert {step["words"] for step in steps if step["what"] == "q"} == set(tool.WORDS["q"]), "short questions and long ones"
     assert all(step["words"] in tool.WORDS[step["what"]] for step in steps)
     wake_word = (REPO / "aura" / "speech" / "wake_word.py").read_text()
@@ -110,11 +150,11 @@ def test_what_is_to_be_said_is_the_tools_own_words_and_the_phrase_is_the_apps(to
 
 def test_one_of_the_two_alone_and_the_phrase_again_at_another_gain_of_the_microphones(tool):
     alone = tool.plan("short", who="h")
-    assert {step["who"] for step in alone} == {"h"} and len(alone) == 33
+    assert {step["who"] for step in alone} == {"h"} and len(alone) == 34, "33 things to say, and his talk in the room"
     assert {step["who"] for step in tool.plan("short", who="o")} == {"o"}
     more = tool.plan("short", also_at_mic_gain=1.0)
-    extra = more[57:]
-    assert more[:57] == tool.plan("short") and len(extra) == 10
+    extra = more[59:]
+    assert more[:59] == tool.plan("short") and len(extra) == 10
     assert all(step["who"] == "h" and step["what"] == "w" and step["mic_gain"] == 1.0 for step in extra)
     assert [step["range"] for step in extra] == ["1"] * 5 + ["2"] * 5, "close by against across the room"
     assert tool.plan("short", who="o", also_at_mic_gain=1.0) == tool.plan("short", who="o"), "that is her owner's to say"
@@ -245,8 +285,9 @@ def a_microphone(*parts):
 
 def test_a_try_is_recorded_as_the_listener_records_and_kept_as_the_microphone_gave_it(tool):
     detector = Detector()
-    voice, begins, given = tool.a_try(a_microphone((3.0, 0.0), (2.0, 0.3), (2.0, 0.0)), detector, 1.0)
+    voice, begins, given, said = tool.a_try(a_microphone((3.0, 0.0), (2.0, 0.3), (2.0, 0.0)), detector, 1.0)
     assert given.dtype == np.int16 and given.shape == (len(voice), 2), "every channel, before any gain"
+    assert said == detector_said(voice), "what the detector said of each period of it, what came before it too"
     assert np.array_equal(given[:, 1], given[:, 0] // 2)
     speech = int(np.sum(np.abs(voice) > 0.05))
     assert abs(speech - 2 * RATE) <= PERIOD
@@ -261,9 +302,9 @@ def test_a_try_is_recorded_as_the_listener_records_and_kept_as_the_microphone_ga
 
 
 def test_the_apps_gain_is_on_what_the_lock_is_given_and_not_on_what_is_kept(tool):
-    voice, _, given = tool.a_try(a_microphone((1.0, 0.0), (1.0, 0.3), (2.0, 0.0)), Detector(), 3.0)
+    voice, _, given, _ = tool.a_try(a_microphone((1.0, 0.0), (1.0, 0.3), (2.0, 0.0)), Detector(), 3.0)
     assert float(np.abs(voice).max()) == pytest.approx(0.9, abs=0.01) and int(np.abs(given).max()) == int(0.3 * 32767)
-    cut, _, _ = tool.a_try(a_microphone((1.0, 0.0), (1.0, 0.5), (2.0, 0.0)), Detector(), 3.0)
+    cut, _, _, _ = tool.a_try(a_microphone((1.0, 0.0), (1.0, 0.5), (2.0, 0.0)), Detector(), 3.0)
     assert float(np.abs(cut).max()) == 1.0, "cut off at full scale, as the listener's is"
 
 
@@ -326,7 +367,7 @@ class Session:
 
 
 def test_a_session_goes_through_what_is_asked_and_waits_at_each_change_of_place_or_person(tool):
-    steps = tool.plan("short")
+    steps = tool.plan("short", room_s=0)
     session = Session(tool, steps)
     assert [(row["who"], row["what"], row["range"]) for row in session.rows] == \
         [(step["who"], step["what"], step["range"]) for step in steps]
@@ -471,7 +512,7 @@ def test_the_wake_words_own_threshold_is_counted_by_where_the_phrase_was_said_wh
     assert at["0.54"].split()[1:] == ["1", "of", "3", "0", "of", "2"], "close by, across the room"
     assert at["0.40"].split()[1:] == ["1", "of", "3", "0", "of", "2"] and at["0.35"].split()[1:] == ["0", "of", "3", "0", "of", "2"]
     assert at["0.70"].split()[1:] == ["3", "of", "3", "0", "of", "2"]
-    assert "What the room scores with nobody saying the phrase is not in a session" in wake
+    assert "What the room scores with nobody saying the phrase is in a session's part for the room, and these have none" in wake
 
 
 def test_what_was_said_at_another_gain_of_the_microphones_is_apart_and_not_among_the_locks(tool):
@@ -566,8 +607,318 @@ def test_what_the_table_calls_needed_now_is_what_the_app_holds_a_voice_to(tool):
     wake_word = (aura / "speech" / "wake_word.py").read_text()
     assert f"THRESHOLD = {tool.WAKE_NEEDS}\n" in wake_word
     assert f"FRAME_SAMPLES = {tool.STEP} " in wake_word and f"LEVEL_FRAMES = {tool.LEVEL_STEPS} " in wake_word
+    assert f"LOG_FROM = {tool.CLOSE_FROM}\n" in wake_word and f"WENT_ON_FRAMES = {tool.WENT_ON_STEPS} " in wake_word
+    assert f"NO_TRY_FAINTER_THAN = {tool.NO_TRY_FAINTER_THAN}\n" in lock and f"NO_TRY_UNDER_S = {tool.NO_TRY_UNDER_S}\n" in lock
     listener = (aura / "speech" / "listener.py").read_text()
     assert f"PHRASE_FRAMES       = {tool.PHRASE_FRAMES} " in listener and tool.PERIOD == 512
     assert "FRAME_SIZE          = int(SAMPLE_RATE * 0.032)" in listener
+    assert f"VAD_START_THRESH    = {tool.BEGINS_AT} " in listener, "a voice, in the listener's line of what a recording held"
+    assert "at rms {level(voiced):.4f} \"" in listener and "(the loudest frame {said[:, 1].max():.4f})" in listener
     assert [(name, least) for name, least, _ in tool.BANDS] == \
         [("0.4 to 1 s of speech", 0.4), ("1 to 2 s", 1.0), ("2 s and more", 2.0)], "the lock's own bands"
+
+
+# --- how loud each thing reached her ----------------------------------------------------------------------
+
+def test_a_try_says_how_loud_it_reached_her_as_the_listeners_line_says_it_of_a_recording(tool):
+    """speech/listener.py, `_what_it_held`: "the speech detector heard a voice for 1.9 s of 2.9 s ..., at
+    rms 0.3000 (the loudest frame 0.3000)". Those are what the lock's 0.06 is counted in."""
+    voice, begins, given, said = tool.a_try(a_microphone((3.0, 0.0), (2.0, 0.3), (2.0, 0.0)), Detector(), 1.0)
+    row = tool.figures(voice, begins, given[:, 0], [], "k", speech_of, embed, [PROFILE], said=said)
+    assert row["voiced_s"] == pytest.approx(61 * PERIOD / RATE, abs=0.01), \
+        "the 64 periods the two seconds lie in, from the one the recording begins to read at: the three it began by are not in the listener's line"
+    assert row["voice_rms"] == pytest.approx(0.3, abs=0.003) and row["loudest"] == pytest.approx(0.3, abs=0.001), \
+        "a period that is partly the room's counts as a period of the voice, as in the listener"
+    assert row["phrase_rms"] is None and row["phrase_loudest"] is None
+    quieter = np.concatenate([quiet(1.0), sound(1.0, 0.1), sound(1.0, 0.03), quiet(1.0)])
+    row = found(tool, quieter, "l", begins=RATE - 7680, said=detector_said(quieter))
+    assert row["voiced_s"] == pytest.approx(1.0, abs=0.04) and row["voice_rms"] == pytest.approx(0.1, abs=0.002), \
+        "where the detector heard a voice: the second it took for none is the rest"
+    assert row["loudest"] == pytest.approx(0.1, abs=0.001)
+    unknown = found(tool, quieter, "l", begins=RATE - 7680)
+    assert unknown["loudest"] == row["loudest"] and unknown["voiced_s"] is None and unknown["voice_rms"] is None, \
+        "without the detector there is the loudest frame alone"
+    assert tool.heard(dict(row, what="l")).endswith("; the lock 0.89; at rms 0.099, the loudest frame 0.100")
+
+
+def test_the_phrase_says_how_loud_its_own_second_and_a_half_was_and_a_question_what_follows_it(tool):
+    """The wake word's level is of the 1.6 s before; the lock is given 1.4 s, and those are measured as
+    a recording is. Of a question the listener's line is of the recording, which begins after the phrase."""
+    voice = np.concatenate([sound(1.0, 0.2), quiet(1.5), sound(1.0, 0.1), quiet(0.3), sound(1.5, 0.06), quiet(1.0)])
+    wake = [0.02] * (len(voice) // STEP)
+    wake[int(3.5 * RATE) // STEP] = 0.83
+    said = detector_said(voice)
+    alone = found(tool, voice, "w", wake, said=said)
+    assert alone["phrase_rms"] == pytest.approx(0.1, abs=0.002) and alone["phrase_loudest"] == pytest.approx(0.1, abs=0.001), \
+        "the phrase, and nothing of the louder sound before it"
+    question = found(tool, voice, "q", wake, said=said)
+    assert (question["phrase_rms"], question["phrase_loudest"]) == (alone["phrase_rms"], alone["phrase_loudest"])
+    assert question["voice_rms"] == pytest.approx(0.06, abs=0.002) and question["loudest"] == pytest.approx(0.06, abs=0.002)
+    assert question["voiced_s"] == pytest.approx(1.5, abs=0.07), "what follows the phrase: no frame of the phrase"
+    said_of_it = tool.heard(dict(question, what="q"))
+    assert "after the phrase at rms 0.059, the loudest frame 0.060" in said_of_it, "its last period is half the room's"
+    assert "the phrase at rms 0.099, the loudest frame 0.100" in tool.heard(dict(alone, what="w"))
+
+
+def loud(rows, **columns):
+    for row in rows:
+        row.update(columns)
+    return rows
+
+
+def test_the_table_has_how_loud_beside_every_score_by_who_and_where(tool):
+    """So that one can read: his voice across the room is at this level and scores this; the friend's
+    at this and this (the lead's task of 17 December, 21:18)."""
+    near = loud(tries(("h", "w", "1", 0.7, 0.45, 0.58), ("h", "w", "1", 0.7, 0.41, 0.66), ("o", "w", "1", 0.7, 0.05, 0.64)),
+                phrase_rms=0.21, phrase_loudest=0.4)
+    far = loud(tries(("h", "w", "2", 0.7, 0.38, 0.83), ("o", "w", "2", 0.7, 0.02, 0.76)), phrase_rms=0.031, phrase_loudest=0.09)
+    replies = loud(tries(("h", "l", "2", 3.0, 0.62), ("o", "l", "2", 3.0, 0.11)), voice_rms=0.028, loudest=0.074, voiced_s=2.8)
+    question = loud(tries(("h", "q", "2", 2.4, 0.6, 0.9)), voice_rms=0.02, loudest=0.05, phrase_rms=0.03, phrase_loudest=0.08)
+    table = "\n".join(tool.table(near + far + replies + question))
+    phrase = table[table.index("THE WAKE PHRASE, BY THE LOCK"):table.index("WHAT FOLLOWS THE PHRASE")]
+    assert "his          at arm's length  n  2   0.41 / 0.45 / 0.45   the voice's rms 0.210 / 0.210 / 0.210   " \
+           "loudest frame 0.400 / 0.400 / 0.400" in phrase
+    assert "the other's  across the room  n  1   0.02 / 0.02 / 0.02   the voice's rms 0.031 / 0.031 / 0.031   " \
+           "loudest frame 0.090 / 0.090 / 0.090" in phrase
+    follows = table[table.index("WHAT FOLLOWS THE PHRASE"):table.index("SAID WITH NO WAKE PHRASE")]
+    assert "how loud: what follows the phrase" in follows
+    assert "his          across the room  n  1   0.60 / 0.60 / 0.60   the voice's rms 0.020 / 0.020 / 0.020   " \
+           "loudest frame 0.050 / 0.050 / 0.050" in follows
+    no_phrase = table[table.index("SAID WITH NO WAKE PHRASE"):table.index("HOW LOUD IT REACHED HER")]
+    assert "the other's  across the room  n  1   0.11 / 0.11 / 0.11   the voice's rms 0.028 / 0.028 / 0.028   " \
+           "loudest frame 0.074 / 0.074 / 0.074" in no_phrase
+    how = table[table.index("HOW LOUD IT REACHED HER"):]
+    assert "a recording whose loudest frame is under 0.06 is nobody\nspeaking to her" in how.replace(" \n", "\n") or \
+        "under 0.06 is nobody speaking to her" in how
+    assert "his          at arm's length  the phrase        n  2   level 1.00 / 1.00 / 1.00   " \
+           "the voice's rms 0.210 / 0.210 / 0.210   loudest frame 0.400 / 0.400 / 0.400" in how
+    assert "his          across the room  after the phrase  n  1   the voice's rms 0.020 / 0.020 / 0.020   " \
+           "loudest frame 0.050 / 0.050 / 0.050" in how
+    assert "the other's  across the room  with no phrase    n  1   the voice's rms 0.028" in how
+    assert "there is no piece of the room's talk in these" in how
+    assert "-> the wake word's level, the phrase said to her against the room where it came near: there is nothing of " \
+           "the room to hold it against" in how
+    before = "\n".join(tool.table(tries(("h", "w", "1", 0.7, 0.45, 0.58), ("h", "l", "1", 3.0, 0.62))))
+    assert "the voice's rms" not in before.split("HOW LOUD")[0], "a session made before says nothing it did not measure"
+
+
+# --- the room's own talk ----------------------------------------------------------------------------------
+
+def test_where_the_wake_word_came_near_or_went_off_is_what_the_apps_log_would_have(tool):
+    """speech/wake_word.py: it goes off at the first step at or over what is needed and is run on for
+    eight more, and its line says the highest it went on to; under that, from 0.2, a stretch is one
+    "Close to the wake phrase" line with its highest score."""
+    scores = [0.0, 0.1, 0.25, 0.4, 0.3, 0.1, 0.0, 0.6, 0.9, 0.7] + [0.3] * 6 + [0.3, 0.0, 0.21]
+    assert tool.room_events(scores) == [(3, 0.4, 0), (7, 0.9, 1), (16, 0.3, 0), (18, 0.21, 0)], \
+        "the steps it is run on for after a wake are that wake's, and no second thing"
+    assert tool.room_events([0.1, 0.19, 0.0]) == [] and tool.room_events([]) == []
+    assert tool.room_events([0.5, 0.0, 0.5], 0.45) == [(0, 0.5, 1)], "with another number for the wake word"
+    assert tool.room_events([0.3, 0.53, 0.2, 0.0])[0] == (1, 0.53, 0), "just under it: close, at its own step"
+
+
+def test_what_the_listener_would_have_recorded_of_the_room_begins_and_ends_as_a_try_does(tool):
+    said = [0.0] * 10 + [1.0] * 20 + [0.0] * 40 + [1.0] * 2 + [0.0] * 10 + [1.0] * 600
+    assert tool.recordings(said) == [(13, 62), (85, 554), (557, 682)], \
+        "three periods of speech begin one, a second of silence ends it, two periods are a noise, and fifteen seconds are the most"
+    assert tool.recordings([0.0] * 100) == [] and tool.begins_in([0.0] * 100) == 0
+    assert tool.begins_in([0.0] * 40 + [1.0] * 20 + [0.0] * 40) == 43 * PERIOD - 7680, "less the half second the listener has from before"
+    assert tool.begins_in(said) == 0, "and not before the sound begins"
+    voice, begins, _, heard = tool.a_try(a_microphone((3.0, 0.0), (2.0, 0.3), (2.0, 0.0)), Detector(), 1.0)
+    assert tool.begins_in(heard) == begins, "found again in a kept try, where a try that was taken had it"
+
+
+def a_room():
+    """Ten seconds of nobody speaking to her: his talk for three seconds, quiet, another voice for two,
+    louder, and a hum the detector takes for nothing. The wake word comes near in his talk and goes off
+    in the other's."""
+    voice = np.concatenate([quiet(2.0), sound(3.0, 0.08), quiet(2.0), sound(2.0, 0.2), sound(0.5, 0.03), quiet(0.5)])
+    voice = voice[:len(voice) // PERIOD * PERIOD]
+    wake = [0.01] * (len(voice) // STEP)
+    wake[int(4.0 * RATE) // STEP] = 0.31
+    wake[int(8.0 * RATE) // STEP], wake[int(8.0 * RATE) // STEP + 2] = 0.56, 0.71
+    return voice, wake
+
+
+def test_a_piece_of_the_rooms_talk_says_how_loud_it_was_and_what_the_wake_word_and_the_lock_made_of_it(tool):
+    voice, wake = a_room()
+    piece = tool.the_room(voice, as_given(voice), detector_said(voice), wake, speech_of, embed, [PROFILE])
+    assert piece["sound_s"] == pytest.approx(10.0, abs=0.04) and piece["voiced_s"] == pytest.approx(5.0, abs=0.1)
+    assert piece["loudest"] == pytest.approx(0.2, abs=0.001) and 0.08 < piece["voice_rms"] < 0.2
+    assert piece["rest_rms"] == pytest.approx(0.03 * (0.5 / 5.0) ** 0.5, abs=0.002), "the room's level where no voice was heard"
+    assert piece["mic_peak"] == pytest.approx(0.2, abs=0.001)
+    near = [event for event in piece["_events"] if event["what"] == tool.NEAR]
+    assert [(event["wake_score"], event["woke"]) for event in near] == [(0.31, 0), (0.71, 1)], "came near; went off, and on to 0.71"
+    close, off = near
+    assert close["wake_level"] == 0.08 and off["wake_level"] == 0.2, "the loudest sample of the 1.6 s before, as its line has it"
+    assert close["at_s"] == pytest.approx(4.1, abs=0.1) and off["at_s"] == pytest.approx(8.1, abs=0.1)
+    assert close["phrase_speech_s"] == pytest.approx(1.4, abs=0.05) and close["phrase_score"] == pytest.approx(score_of(1.4), abs=0.01), \
+        "the lock, of the 1.4 s that end there: his talk, by how much of it there was"
+    assert off["phrase_score"] == pytest.approx(0.8, abs=0.001), "and the other voice"
+    assert close["phrase_rms"] == pytest.approx(0.08, abs=0.001) and close["phrase_loudest"] == pytest.approx(0.08, abs=0.001)
+    assert off["phrase_loudest"] == pytest.approx(0.2, abs=0.001) and off["mic_peak"] == pytest.approx(0.2, abs=0.001)
+    made = [event for event in piece["_events"] if event["what"] == tool.RECORDED]
+    assert len(made) == 2, "his talk, and the other's with the hum after it"
+    his, others = made
+    assert his["speech_s"] == pytest.approx(3.0, abs=0.01) and his["score"] == pytest.approx(score_of(3.0), abs=0.001)
+    assert his["voiced_s"] == pytest.approx(3.0 - 3 * PERIOD / RATE, abs=0.04) and his["voice_rms"] == pytest.approx(0.08, abs=0.001)
+    assert his["loudest"] == pytest.approx(0.08, abs=0.001) and his["sound_s"] == pytest.approx(0.48 + 3.0 + 1.0 - 0.1, abs=0.1)
+    assert his["at_s"] == pytest.approx(2.0 + 0.1 - 0.48, abs=0.05) and his["begins"] == int(round(his["at_s"] * RATE, -2)) or his["begins"] > 0
+    assert others["loudest"] == pytest.approx(0.2, abs=0.001) and others["score"] == pytest.approx(0.8, abs=0.001)
+    for event in piece["_events"]:
+        assert all(isinstance(value, (int, float, str)) or value is None for value in event.values()), "numbers, and no sound"
+
+
+def test_a_piece_is_listened_to_for_its_time_whatever_is_said_and_can_be_begun_again(tool):
+    detector, told = Detector(), []
+    voice, given, said = tool.a_piece(a_microphone((2.0, 0.0), (5.0, 0.3), (60.0, 0.0)), detector, 1.0, 31.0, left=told.append)
+    assert len(voice) == len(said) * PERIOD and abs(len(voice) / RATE - 31.0) < 0.04, "silence does not end it, and talk does not"
+    assert given.shape == (len(voice), 2) and given.dtype == np.int16 and said == detector_said(voice)
+    assert told == [30.0, 15.0], "it says how long it still listens, a quarter of a minute at a time"
+    assert detector.forgot == 2, "before it and after it: a try that follows is heard from silence"
+    lines = iter([None] * 40 + ["-\n"])
+    assert tool.a_piece(a_microphone((60.0, 0.1)), Detector(), 1.0, 30.0, lambda: next(lines, None)) == "again"
+    source = TOOL.read_text()
+    take = source[source.index("    def take(step: dict):"):source.index("    def keep(row: dict, given: np.ndarray)")]
+    assert 'while got == "again":' in take and "The piece is begun again" in take
+    assert "the_room(voice, given[:, 0], said, _wake_run(wake, voice)" in take and "app_gain, said=said)" in take
+
+
+def a_piece_heard(seconds=60.0):
+    return {"sound_s": seconds, "voiced_s": 31.0, "voice_rms": 0.012, "loudest": 0.041, "rest_rms": 0.002, "mic_peak": 0.2,
+            "mic_rms": 0.01, "mic_rail_pct": 0.0, "app_cut_pct": 0.0,
+            "_events": [{"what": "rw", "at_s": 12.0, "wake_score": 0.31, "woke": 0, "wake_level": 0.08, "phrase_speech_s": 1.1,
+                         "phrase_score": 0.35, "phrase_rms": 0.011, "phrase_loudest": 0.03},
+                        {"what": "rr", "at_s": 3.0, "begins": 48000, "sound_s": 6.0, "speech_s": 4.0, "score": 0.61,
+                         "voiced_s": 3.9, "voice_rms": 0.012, "loudest": 0.041}]}
+
+
+def test_a_session_takes_the_rooms_pieces_as_it_takes_a_try(tool):
+    steps = tool.plan("short")[56:]                             # the other's last sentence, then the room's two pieces
+    said, waited, kept, thrown = [], [], [], []
+    script = iter(["fits", "piece", "again", "piece", "piece"])
+
+    def take(step):
+        got = next(script)
+        if got == "again":
+            return got
+        return (a_piece_heard(), "its sound") if step["what"] == tool.ROOM else (a_row(1.5), "its sound")
+
+    rows = tool.run(steps, take, said.append, lambda step: waited.append(tool.place(step)) or True,
+                    lambda row, sound: kept.append(row["n"]), lambda row: thrown.append(row["n"]), lambda rows: None,
+                    now=lambda: "20:00:00")
+    assert waited == [("o", "2", None), (tool.ROOM, "2", None)], "Enter once for the room: both sit there"
+    assert [(row["n"], row["who"], row["what"]) for row in rows] == \
+        [(1, "o", "k"), (3, "h", "r"), (3, "h", "rw"), (3, "h", "rr"), (4, "o", "r"), (4, "o", "rw"), (4, "o", "rr")], \
+        "what a piece held goes with it, under its number, and a piece thrown out takes it along"
+    assert thrown == [2] and kept == [1, 2, 3, 4] and any("Try 2 is thrown out" in line for line in said)
+    assert all(row["range"] == "2" and row["t"] == "20:00:00" for row in rows)
+    asks = [line for line in said if "THE ROOM:" in line]
+    assert " 2 of 3   THE ROOM: HER OWNER talks" in asks[0] and " 3 of 3   THE ROOM: THE OTHER PERSON talks" in asks[-1], \
+        "counted by what is asked, not by the lines a piece leaves"
+    assert not any("Once more." in line for line in said), "a piece is as long as it is: nothing is held to how much was said"
+    heard = [line for line in said if "of the room" in line][-1]
+    assert heard == ("     heard: 60 s of the room, a voice in it for 31 s (at rms 0.012, the loudest frame 0.041); the wake word "
+                     "went off 0 x and came near 1 x more (its highest 0.31, at a level of 0.08); 1 recordings, the lock's "
+                     "highest 0.61\a")
+
+
+def room_rows(tool, who, where="2", n=90, near=(), made=()):
+    """A piece's lines as a session leaves them: `near` is (score, woke, level, speech_s, the lock's score),
+    `made` (speech_s, the lock's score, the voice's rms, the loudest frame)."""
+    mine = {"n": n, "t": "20:10:00", "who": who, "range": where, "mic_gain": 2.0, "app_gain": 1.0}
+    rows = [dict(mine, what=tool.ROOM, sound_s=60.0, voiced_s=30.0, voice_rms=0.02, loudest=0.07, rest_rms=0.002)]
+    for at, (score, woke, level, speech_s, lock) in enumerate(near):
+        rows.append(dict(mine, what=tool.NEAR, at_s=10.0 * at + 5, wake_score=score, woke=woke, wake_level=level,
+                         phrase_speech_s=speech_s, phrase_score=lock, phrase_rms=round(level / 5, 4), phrase_loudest=round(level / 3, 4)))
+    for at, (speech_s, lock, rms, loudest) in enumerate(made):
+        rows.append(dict(mine, what=tool.RECORDED, at_s=8.0 * at, begins=1000, sound_s=speech_s + 1.5, speech_s=speech_s,
+                         score=lock, voiced_s=speech_s, voice_rms=rms, loudest=loudest))
+    return rows
+
+
+def test_the_table_has_a_part_for_the_room_and_holds_what_was_said_to_her_against_it(tool, tmp_path):
+    """The number the evening of 17 December lacked: how loud and how like his voice the room is when
+    it is not speaking to her, with a friend's voice in it and with his own."""
+    said = loud(tries(("h", "w", "1", 0.7, 0.45, 0.58), ("h", "w", "2", 0.7, 0.38, 0.83), ("o", "w", "2", 0.7, 0.02, 0.76)),
+                phrase_rms=0.05, phrase_loudest=0.12) \
+        + loud(tries(("h", "l", "2", 3.0, 0.62), ("o", "k", "2", 2.0, 0.11)), voice_rms=0.03, loudest=0.098, voiced_s=2.8)
+    his = room_rows(tool, "h", near=[(0.31, 0, 0.09, 0.8, 0.35), (0.62, 1, 0.12, 0.9, 0.20), (0.22, 0, 0.05, 0.2, None)],
+                    made=[(4.0, 0.61, 0.012, 0.041), (1.5, 0.52, 0.02, 0.07), (0.3, None, 0.006, 0.02)])
+    others = room_rows(tool, "o", n=91, made=[(5.0, 0.08, 0.015, 0.05)])
+    rows = said + his + others
+    table = "\n".join(tool.table(rows))
+    assert table.startswith("5 tries: 1 of his at arm's length, 2 of his across the room, 2 of the other's across the room; "
+                            "and 2 pieces of the room's own talk, 120 s")
+    assert "What the room scores with nobody saying the phrase is in the room's part, below." in table
+    assert "0.31" not in table[:table.index("THE ROOM, WITH NOBODY SPEAKING TO HER")], \
+        "nothing of the room is among what was said to her"
+    room = table[table.index("THE ROOM, WITH NOBODY SPEAKING TO HER: 2 pieces, 120 s"):table.index("HOW LOUD IT REACHED HER")]
+    assert "her owner talking, across the room: 60 s, a voice in it for 30 s   the voice's rms 0.020 / 0.020 / 0.020   " \
+           "loudest frame 0.070 / 0.070 / 0.070   the rest at rms 0.0020 / 0.0020 / 0.0020" in room
+    assert "her owner talking, across the room: went off 1 x, came near 2 x more   score 0.22 / 0.31 / 0.62   " \
+           "level 0.05 / 0.09 / 0.12" in room
+    assert "the lock: n 2   0.20 / 0.35 / 0.35, 1 of them his by what a phrase needs now; too little speech to tell by: 1" in room
+    assert "went off 15 s in: score 0.62, level 0.12; the lock 0.20 of 0.9 s of speech: not his, and where only his voice " \
+           "wakes her nothing comes of it" in room
+    assert "the other person talking, across the room: it did not come near" in room
+    assert "her owner talking, across the room   n  3   the lock 0.52 / 0.61 / 0.61   the voice's rms 0.006 / 0.012 / 0.020   " \
+           "loudest frame 0.020 / 0.041 / 0.070" in room
+    assert "as a reply 2 of 3 are his by its number; at her lock's page 0 of 3 are a knock (a voice for under 0.2 s), 2 under 0.06 " \
+           "at the loudest (nobody speaking to her), and 1 would open her" in room, \
+        "his own talk across the room: it is his voice, and not said to her"
+    assert "the other person talking, across the room   n  1   the lock 0.08 / 0.08 / 0.08" in room
+    assert "as a reply 0 of 1 are his by its number; at her lock's page 0 of 1 are a knock (a voice for under 0.2 s), 1 under 0.06" in room
+    how = table[table.index("HOW LOUD IT REACHED HER"):]
+    assert "her owner talking, across the room: where the wake word came near or went off   n  3   level 0.05 / 0.09 / 0.12" in how
+    assert "the other person talking, across the room: what the listener would have recorded   n  1   the voice's rms 0.015" in how
+    assert "-> the wake word's level, the phrase said to her against the room where it came near: 0.435 parts them: the room's " \
+           "highest is 0.120 (her owner talking, across the room), the lowest said to her 0.750 (his across the room)" in how
+    assert "-> a recording's loudest frame, what was said to her against what the room would have had recorded: 0.084 parts " \
+           "them: the room's highest is 0.070 (her owner talking, across the room), the lowest said to her 0.098 " \
+           "(his across the room)" in how
+    louder = "\n".join(tool.table(said + room_rows(tool, "b", made=[(4.0, 0.3, 0.05, 0.2), (2.0, 0.1, 0.01, 0.03)])))
+    assert "no number parts them: 2 of 2 said to her are no louder than the room's loudest (0.200, both talking, across the room), " \
+           "and 1 of 2 of the room's as loud as the faintest said to her (0.098, his across the room)" in louder
+    word = loud(tries(("o", "n", "1", 0.4, 0.02)), voice_rms=None, loudest=0.001, voiced_s=0.0)
+    with_a_word = "\n".join(tool.table(said + word + his + others
+                                       + room_rows(tool, "b", n=92, made=[(0.5, 0.2, None, 0.3)])[:1]
+                                       + [dict(room_rows(tool, "b", n=92, made=[(0.5, 0.2, None, 0.3)])[1], voiced_s=0.1)]))
+    assert "0.084 parts them: the room's highest is 0.070" in with_a_word, \
+        "a word said back to her is over when its recording begins, and a knock is a knock however loud: neither is in the number"
+    assert "(not among those: 1 said to her and 1 of the room's in which a voice was heard for under 0.2 s after the recording began." \
+        in with_a_word
+    assert "at her lock's page 1 of 1 are a knock (a voice for under 0.2 s), 0 under 0.06" in with_a_word
+    path = tool.write(rows, tmp_path, "20261217-220000")
+    with path.open() as file:
+        written = list(csv.DictReader(file))
+    assert [line["what"] for line in written[5:]] == ["r", "rw", "rw", "rw", "rr", "rr", "rr", "r", "rr"]
+    assert max(len(value) for line in written for value in line.values()) < 12
+    assert tool.table(tool.read([path])) == tool.table(rows), "the table of a session's file on any machine"
+    alone = "\n".join(tool.table(his))
+    assert alone.startswith("0 tries: ; and 1 pieces of the room's own talk, 60 s") and "THE ROOM, WITH NOBODY SPEAKING TO HER" in alone
+
+
+def test_kept_sound_is_gone_through_again_with_how_loud_it_was_whether_the_session_said_so_or_not(tool, tmp_path):
+    """A session made before the tool said how loud a try was, and the tries measure_on_board.py kept
+    before there was a session: the sound is there, and the detector is run over it again."""
+    for name in ("20261215-230132_07_hl1_mic2.wav", "20261215-230132_15_hw1_mic1.wav", "20261215-230132_31_mw2_mic2.wav",
+                 "20261217-220000_058_hr2_mic2.wav", "20261217-220000_060_br2.wav", "20261217-220000_003_hq2_mic2.wav",
+                 "v70_Daniel.wav", "20261217-220000_004_xq2_mic2.wav", "scores_mic2.csv"):
+        (tmp_path / name).write_bytes(b"")
+    rows, others = tool.kept_tries(tmp_path)
+    assert [(int(row["n"]), row["who"], row["what"], row["range"], row["mic_gain"]) for row in rows] == \
+        [(7, "h", "l", "1", 2.0), (15, "h", "w", "1", 1.0), (31, "m", "w", "2", 2.0), (3, "h", "q", "2", 2.0),
+         (58, "h", "r", "2", 2.0), (60, "b", "r", "2", None)]
+    assert others == 2 and all(row["begins"] is None and row["_file"].parent == tmp_path for row in rows)
+    assert "A LOUDSPEAKER" == tool.WHO["m"] and "m" not in "".join(who for who, _ in tool.PLANS["full"]), \
+        "a loudspeaker's tries are the measuring tool's: read, and never asked for"
+    detector = Detector()
+    voice = np.concatenate([quiet(1.5), sound(2.0, 0.3), quiet(1.0)])
+    assert tool.detected(detector, voice) == detector_said(voice) and detector.forgot == 2
+    source = TOOL.read_text()
+    again = source[source.index("def _again(options)"):source.index("def main()")]
+    assert "said = detected(detector, voice)" in again and "begins_in(said)" in again and "kept_tries(options.again)" in again
+    assert "the_room(voice, given[:, 0], said, _wake_run(wake, voice, wake_needs)" in again
+    assert 'if was["what"] not in (NEAR, RECORDED)' in again, "what a piece held is made anew from its sound"
+    assert "wave.open(str(found[-1]), \"rb\")" in again and "writeframes" not in again and "write(" not in again, \
+        "kept sound is read, and nothing is written"

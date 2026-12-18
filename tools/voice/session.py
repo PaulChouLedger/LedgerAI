@@ -15,8 +15,12 @@ which he carries with him (what is to be said is shown there, and it beeps when 
   cd LedgerAI && ~/aura-env/bin/python tools/voice/session.py --keep ~/voice_kept/session
   sudo systemctl start aura4.service
 
-  --short   57 things to say, about nine minutes for the two (what it does without being told)
-  --full    131 things, about twenty minutes: three ranges, and enough of each to say one in ten by
+  --short   57 things to say and two minutes of the room's own talk, about twelve minutes for the two
+            (what it does without being told)
+  --full    131 things and three minutes of the room, about twenty-three minutes: three ranges, and
+            enough of each to say one in ten by
+  --room 0  without the room's part (nine minutes, twenty); --room 90 has each piece of it 90 s long
+  --room-alone   the room's part and nothing to say: three or four minutes
   --who h   her owner alone (o: the other person alone), for a session made in two visits
   --also-at-mic-gain 1   ten more sayings of the phrase by her owner with the microphone's own gain at
             this (it is held at 2, and cannot be put under 1): whether a phrase said close by, which
@@ -31,6 +35,15 @@ was wanted, a noise) is asked for again, twice at the most. Typed at any time, t
   -   the last try was not it (a noise, the wrong person): it is thrown out, and asked for again
   s   leave this one out            q   end here: the table is of what there is
 
+The room's part is what nobody says to her. The two sit where they would, across the room, and talk to
+each other, a minute each (and in the full one a minute together, the television on if it would be):
+the tool says who talks, listens for the minute whatever is said, and beeps. Of each piece it says how
+loud the room was throughout; where the wake word came near or went off, with its score, its level and
+what the lock makes of the 1.4 s that end there against the voice she learned; and what the listener
+would have recorded of it had no phrase been needed (after an answer of hers, at her lock's page), each
+with the lock's score and how loud it was. Her owner's own talk across the room is the hard case: it is
+his voice, and not said to her. Typed while a piece is listened to, `-` begins it again.
+
 What each try is given to, as the app gives it (speech/listener.py):
 
   the wake word     the try, with its own last second (the room) given to the model first, as a listener
@@ -41,17 +54,31 @@ What each try is given to, as the app gives it (speech/listener.py):
   the lock, of what follows it     those 1.4 s and the recording after them, no frame twice
   the lock, of a reply, and at its page     the recording as the listener makes it
 
+And how loud each reached her, beside every score, as the app's log counts it (of full scale, with the
+app's gain): of a recording the listener's own figures, "the speech detector heard a voice for 1.3 s
+..., at rms 0.0312 (the loudest frame 0.1040)", which is what the lock's 0.06 is counted in (a
+recording whose loudest frame is under it is nobody speaking to her); of the phrase the same two of the
+1.4 s the lock is given, and the wake word's level. For a question they are of what follows the phrase,
+which is the recording the listener's line is of.
+
 What it writes, in scratch/sound/voice_session/ on the board (not in git): a line a try, with numbers
 only, and the table, both anew after every try, so a session that is ended in any way has left what it
 had. No word that was said is written anywhere: what is said is the tool's own lines. The voice this
 board learned is read and never written.
 
 With --keep DIR each try's sound is kept there, on the board, as the microphone gave it (every channel,
-before the app's gain), named as measure_on_board.py names its own. They are a person's voice: they stay
-on the board and are deleted there when the tuning is done. Kept sound is gone through again, with
+before the app's gain), named as measure_on_board.py names its own, and each piece of the room's talk
+whole (`..._058_hr2_mic2.wav`: a minute of what two people said to each other). They are a person's
+voice and people's talk: they stay on the board and are deleted there when the tuning is done. Kept sound is gone through again, with
 another gain of the app's or another number for the wake word, and nobody at the puck:
 
   ~/aura-env/bin/python tools/voice/session.py --again scratch/sound/voice_session/session_....csv --keep ~/voice_kept/session
+
+A folder of tries kept before there was a session (measure_on_board.py --keep: `..._07_hl1_mic2.wav`)
+is gone through the same way, who said what and where read off each file's name and where the
+listener's recording would have begun found again with the speech detector:
+
+  ~/aura-env/bin/python tools/voice/session.py --again ~/voice_kept
 
 The table of one session or of several together, on any machine:
 
@@ -64,6 +91,7 @@ import collections
 import csv
 import math
 import os
+import re
 import select
 import signal
 import sys
@@ -87,15 +115,19 @@ STEP = 1280                         # the wake word's: 80 ms (speech/wake_word.p
 LEVEL_STEPS = 20                    # and the level in its line is the loudest sample of this many (LEVEL_FRAMES)
 PHRASE_FRAMES = 44                  # the listener's: what the lock is given of the wake phrase, 1.4 s
 SCORED_FROM_S = 0.2                 # of speech: less has no score here
+CLOSE_FROM = 0.2                    # the wake word's: from here its log has a score as close to the phrase (LOG_FROM)
+WENT_ON_STEPS = 8                   # and after a wake it is run on for this many steps, then begins from silence (WENT_ON_FRAMES)
 
 # What is in force, in the app (tests/aura/test_voice_session.py holds these to it).
 WAKE_NEEDS = 0.54                                   # speech/wake_word.py, THRESHOLD
 TELLS_FROM_S = 0.4                                  # boot/lock.py: with less speech nothing is told
 NEEDS = ((1.0, 0.40), (TELLS_FROM_S, 0.22))         # boot/lock.py: by how much speech
 PAGE_FROM_S, PAGE_NEEDS = 1.0, 0.50                 # the lock's page: boot/enrollment.py, core/config.py
+NO_TRY_UNDER_S = 0.2                                # boot/lock.py: a recording with less of a voice in it is a knock at her lock's page,
+NO_TRY_FAINTER_THAN = 0.06                          # and one whose loudest frame is under this is nobody speaking to her
 
-WHO = {"h": "HER OWNER", "o": "THE OTHER PERSON"}
-WHOSE = {"h": "his", "o": "the other's"}
+WHO = {"h": "HER OWNER", "o": "THE OTHER PERSON", "m": "A LOUDSPEAKER"}     # m: only in tries kept by measure_on_board.py
+WHOSE = {"h": "his", "o": "the other's", "m": "a loudspeaker's"}
 WHAT = {"w": "the wake phrase alone", "q": "the phrase and a question", "n": "a reply of one word",
         "s": "a short sentence", "l": "a long sentence", "k": "a sentence, as to her lock's page"}
 PHRASED = ("w", "q")                # what begins with the wake phrase
@@ -127,6 +159,19 @@ WORDS = {
 FITS = {"w": (0.25, 1.6), "q": (1.2, None), "n": (0.15, 1.3), "s": (0.5, 3.0), "l": (1.8, None), "k": (0.8, None)}
 ASKS_AT_MOST = 3                    # a thing that does not fit is asked for this often, and then left out
 
+# The room's part: nobody speaks to her. A piece is a minute of talk; in the lines it leaves, what is
+# said of the piece itself, of each place in it where the wake word came near or went off, and of each
+# recording the listener would have made of it.
+ROOM, NEAR, RECORDED = "r", "rw", "rr"
+TALKS = {"h": "HER OWNER talks", "o": "THE OTHER PERSON talks", "b": "BOTH talk"}
+TALKING = {"h": "her owner talking", "o": "the other person talking", "b": "both talking"}
+TALK = {"h": "Tell the other person what you did today, as you would. The other only listens.",
+        "o": "Tell her owner what you did today, as you would. He only listens.",
+        "b": "Talk to each other as you would, the television on if it would be."}
+ROOMS = {"short": (("h", "2"), ("o", "2")), "full": (("h", "2"), ("o", "2"), ("b", "2"))}
+ROOM_S = 60.0                       # a piece
+SECONDS_A_PIECE_MORE = 10.0         # reading what is asked, and working the piece out
+
 # How many of each, by who and where. The short one says whether his voice and another's lie apart, and
 # about where; the full one has enough of his at each place to say one refusal in ten by.
 PLANS = {
@@ -148,9 +193,12 @@ WAITS_S = 20.0                      # with nobody speaking, what is to be said i
 
 # --- What is asked ---------------------------------------------------------------------------------
 
-def plan(kind: str = "short", who: str = "ho", also_at_mic_gain: float | None = None) -> list:
-    """What the session asks, in its order: place by place, at each her owner and then the other, and at
-    the end her owner's phrase again with the microphone's own gain at another, when that is wanted."""
+def plan(kind: str = "short", who: str = "ho", also_at_mic_gain: float | None = None, room_s: float = ROOM_S,
+         things: bool = True) -> list:
+    """What the session asks, in its order: place by place, at each her owner and then the other; then
+    the room's own talk, a piece of `room_s` seconds for each who talks (none at 0); and at the end her
+    owner's phrase again with the microphone's own gain at another, when that is wanted. Without `things`
+    it is the room's part alone."""
     steps, said = [], collections.Counter()
 
     def block(of: dict, mic_gain=None) -> None:
@@ -163,26 +211,43 @@ def plan(kind: str = "short", who: str = "ho", also_at_mic_gain: float | None = 
                     said[what] += 1
                     steps.append({"who": speaker, "what": what, "range": where, "words": words, "mic_gain": mic_gain})
 
-    block(PLANS[kind])
-    if also_at_mic_gain is not None:
+    if things:
+        block(PLANS[kind])
+    if room_s:
+        for talks, where in ROOMS[kind]:
+            if all(speaker in who for speaker in ("ho" if talks == "b" else talks)):
+                steps.append({"who": talks, "what": ROOM, "range": where, "words": TALK[talks], "mic_gain": None,
+                              "seconds": float(room_s)})
+    if things and also_at_mic_gain is not None:
         block(AT_ANOTHER_GAIN, also_at_mic_gain)
     return steps
 
 
 def place(step: dict) -> tuple:
-    return step["who"], step["range"], step.get("mic_gain")
+    """Where a thing is said and by whom: it waits for Enter when this changes. The room's pieces at one
+    place are one, whoever talks: both sit there."""
+    return ROOM if step["what"] == ROOM else step["who"], step["range"], step.get("mic_gain")
 
 
 def lasts(steps: list) -> float:
     """About how many minutes a session of these takes."""
     places = len({place(step) for step in steps})
-    return (len(steps) * SECONDS_A_TRY + places * SECONDS_A_PLACE) / 60.0
+    pieces = [step for step in steps if step["what"] == ROOM]
+    return ((len(steps) - len(pieces)) * SECONDS_A_TRY + places * SECONDS_A_PLACE
+            + sum(step["seconds"] + SECONDS_A_PIECE_MORE for step in pieces)) / 60.0
 
 
 def the_plan_said(steps: list) -> list:
-    lines = [f"{len(steps)} things to say, about {lasts(steps):.0f} minutes:"]
+    pieces = [step for step in steps if step["what"] == ROOM]
+    asked = ([f"{len(steps) - len(pieces)} things to say"] if len(steps) > len(pieces) else []) \
+        + ([f"{len(pieces)} pieces of the room's own talk"] if pieces else [])
+    lines = [f"{' and '.join(asked) or 'Nothing to say'}, about {lasts(steps):.0f} minutes:"]
     for at in dict.fromkeys(place(step) for step in steps):
         here = [step for step in steps if place(step) == at]
+        if at[0] == ROOM:
+            lines.append(f"  THE ROOM, nobody speaking to her, {RANGE[at[1]]} ({len(here)}): "
+                         + ", ".join(f"{TALKING[step['who']]} for {step['seconds']:.0f} s" for step in here))
+            continue
         counts = collections.Counter(step["what"] for step in here)
         lines.append(f"  {WHO[at[0]]}, {RANGE[at[1]]}"
                      + (f", the microphone's own gain at {at[2]:g}" if at[2] is not None else "") + f" ({len(here)}): "
@@ -208,50 +273,177 @@ def command_of(line: str) -> str | None:
 
 # --- What a try is found to be -----------------------------------------------------------------------
 
-def figures(voice: np.ndarray, begins: int, given: np.ndarray, wake_scores, what: str, speech_of, embed,
-            profiles, gain: float = 1.0, wake_needs: float = WAKE_NEEDS) -> dict:
-    """One try's numbers. `voice` is its sound as the wake word and the lock are given it (mono float32,
-    the app's gain on it), `begins` the sample at which the listener's recording of it would begin,
-    `given` the speech channel as the microphone gave it (16-bit), `wake_scores` the wake word's score at
-    each of its steps over the try. `speech_of(sound)` is the speech the lock's model finds and
-    `embed(speech)` its numbers; `profiles` are the voices she learned (the lock takes the likest)."""
+def how_loud(voice: np.ndarray, said, first: int, last: int) -> tuple:
+    """How loud the listener's frames `first` to `last` of a sound were, as its line says it of a
+    recording (speech/listener.py, `_what_it_held`): for how long the speech detector heard a voice in
+    them (at what a recording begins at), the level where it heard one (rms, of full scale), the loudest
+    frame, and the level where it heard none. `said` is what the detector said of each frame of `voice`;
+    without it there is the loudest frame alone."""
+    last = min(last, len(voice) // PERIOD, len(said) if said is not None else last)
+    if last <= first:
+        return None, None, None, None
+    frames = voice[first * PERIOD:last * PERIOD].astype(np.float64).reshape(-1, PERIOD)
+    level = np.sqrt(np.mean(frames ** 2, axis=1))
+    loudest = round(float(level.max()), 4)
+    if said is None:
+        return None, None, loudest, None
+    voiced = np.asarray(said[first:last], dtype=np.float64) >= BEGINS_AT
 
+    def of(which: np.ndarray):
+        return round(float(np.sqrt(np.mean(level[which] ** 2))), 4) if which.any() else None
+
+    return round(float(voiced.sum()) * PERIOD / RATE, 2), of(voiced), loudest, of(~voiced)
+
+
+def _told(speech_of, embed, profiles):
+    """What the lock makes of a piece of sound: how much speech its model finds, and how like the likest
+    of the voices she learned it is (nothing, for next to no speech)."""
     def told(piece: np.ndarray) -> tuple:
         speech = speech_of(piece)
         if len(speech) < SCORED_FROM_S * RATE:
             return round(len(speech) / RATE, 2), None
         numbers = embed(speech)
         return round(len(speech) / RATE, 2), round(max(like(numbers, profile) for profile in profiles), 3)
+    return told
 
+
+def _level_at(voice: np.ndarray, step: int) -> float:
+    """The level the wake word's line has with a score: the loudest sample of the 1.6 s that end there."""
+    return round(float(np.abs(voice[max(0, step + 1 - LEVEL_STEPS) * STEP:(step + 1) * STEP]).max()), 2)
+
+
+def _the_phrase_at(voice: np.ndarray, step: int) -> slice:
+    """What the lock is given of a phrase the wake word reports at `step`: the 1.4 s that end with the
+    listener's frame it is reported in."""
+    end = min(len(voice), math.ceil((step + 1) * STEP / PERIOD) * PERIOD)
+    return slice(max(0, end - PHRASE_FRAMES * PERIOD), end)
+
+
+def figures(voice: np.ndarray, begins: int, given: np.ndarray, wake_scores, what: str, speech_of, embed,
+            profiles, gain: float = 1.0, wake_needs: float = WAKE_NEEDS, said=None) -> dict:
+    """One try's numbers. `voice` is its sound as the wake word and the lock are given it (mono float32,
+    the app's gain on it), `begins` the sample at which the listener's recording of it would begin,
+    `given` the speech channel as the microphone gave it (16-bit), `wake_scores` the wake word's score at
+    each of its steps over the try. `speech_of(sound)` is the speech the lock's model finds and
+    `embed(speech)` its numbers; `profiles` are the voices she learned (the lock takes the likest).
+    `said` is what the app's speech detector said of each of the listener's frames of `voice`: with it
+    the try has how loud it reached her as the listener's line says it of a recording, counted from the
+    frame the recording begins to read at (after the phrase, where there is one), and of the phrase the
+    same of the 1.4 s the lock is given."""
+    told = _told(speech_of, embed, profiles)
     row = {"sound_s": round((len(voice) - begins) / RATE, 2), "begins": int(begins),
-           "wake_score": None, "wake_level": None, "woke": None, "phrase_speech_s": None, "phrase_score": None}
+           "wake_score": None, "wake_level": None, "woke": None, "phrase_speech_s": None, "phrase_score": None,
+           "phrase_rms": None, "phrase_loudest": None}
     row["speech_s"], row["score"] = told(voice[begins:])
     heard = slice(begins, len(voice))
+    reads_from = (begins + int(THE_LISTENERS_BEFORE_S * RATE)) // PERIOD     # what it had before is not in its line
     if what in PHRASED and len(wake_scores):
         over = [step for step, score in enumerate(wake_scores) if score >= wake_needs]
         at = over[0] if over else int(np.argmax(wake_scores))
         row["wake_score"] = round(float(max(wake_scores)), 3)
         row["woke"] = 1 if over else 0
-        row["wake_level"] = round(float(np.abs(voice[max(0, at + 1 - LEVEL_STEPS) * STEP:(at + 1) * STEP]).max()), 2)
-        end = min(len(voice), math.ceil((at + 1) * STEP / PERIOD) * PERIOD)      # the listener's frame it is reported in
-        heard = slice(max(0, end - PHRASE_FRAMES * PERIOD), end)
+        row["wake_level"] = _level_at(voice, at)
+        heard = _the_phrase_at(voice, at)
         row["phrase_speech_s"], row["phrase_score"] = told(voice[heard])
+        _, row["phrase_rms"], row["phrase_loudest"], _ = how_loud(voice, said, heard.start // PERIOD, heard.stop // PERIOD)
+        reads_from = heard.stop // PERIOD
         if what == "q":
             row["speech_s"], row["score"] = told(voice[heard.start:])
+    row["voiced_s"], row["voice_rms"], row["loudest"], _ = how_loud(voice, said, reads_from, len(voice) // PERIOD)
     row.update(levels(given[heard], gain))      # of the phrase where there is one: that is what the wake word scored
     return row
 
 
+def room_events(wake_scores, wake_needs: float = WAKE_NEEDS) -> list:
+    """Where the wake word came near or went off in a piece of the room's talk, as the app's log would
+    have it (speech/wake_word.py): (the step, the score, whether it wakes her). It goes off at the first
+    step at or over what is needed, and the score is the highest it went on to in the steps the app runs
+    it on for; it came near where the score stood at CLOSE_FROM or more and fell under it again without
+    having gone off, and the score is the highest of that stretch, at its own step."""
+    events, near, step = [], None, 0
+    while step < len(wake_scores):
+        score = float(wake_scores[step])
+        if score >= wake_needs:
+            events.append((step, max([score] + [float(on) for on in wake_scores[step + 1:step + 1 + WENT_ON_STEPS]]), 1))
+            near, step = None, step + 1 + WENT_ON_STEPS
+            continue
+        if score >= CLOSE_FROM:
+            near = max(near or (0.0, 0), (score, step))
+        elif near:
+            events.append((near[1], near[0], 0))
+            near = None
+        step += 1
+    if near:
+        events.append((near[1], near[0], 0))
+    return events
+
+
+def recordings(said) -> list:
+    """What the listener would have recorded of a piece had no wake phrase been needed, as a try is
+    taken: (the frame a recording begins to read at, the frame it ends before). It begins when the
+    detector has heard speech for BEGINS_FRAMES frames in a row and ends after a second of silence, or
+    when it is as long as a recording may be."""
+    made, in_a_row, frame = [], 0, 0
+    while frame < len(said):
+        in_a_row = in_a_row + 1 if said[frame] >= BEGINS_AT else 0
+        frame += 1
+        if in_a_row < BEGINS_FRAMES:
+            continue
+        first, silent = frame, 0
+        while frame < len(said):
+            silent = 0 if said[frame] >= SILENT_UNDER else silent + 1
+            frame += 1
+            if silent * PERIOD / RATE >= ENDS_AFTER_S or (frame - first) * PERIOD / RATE >= LONGEST_S:
+                break
+        made.append((first, frame))
+        in_a_row = 0
+    return made
+
+
+def the_room(voice: np.ndarray, given: np.ndarray, said, wake_scores, speech_of, embed, profiles,
+             gain: float = 1.0, wake_needs: float = WAKE_NEEDS) -> dict:
+    """A piece of the room's talk, nobody speaking to her: its numbers, and in `_events` a line for each
+    place where the wake word came near or went off (NEAR: its score and level, what the lock makes of
+    the 1.4 s that end there, and how loud they were) and for each recording the listener would have
+    made of it (RECORDED: the lock's score and how loud it was). `voice`, `given`, `said` and the rest
+    are as for a try; `wake_scores` are the wake word's over the whole piece, run as the app runs it."""
+    told = _told(speech_of, embed, profiles)
+    piece = {"sound_s": round(len(voice) / RATE, 2)}
+    piece["voiced_s"], piece["voice_rms"], piece["loudest"], piece["rest_rms"] = how_loud(voice, said, 0, len(voice) // PERIOD)
+    piece.update(levels(given, gain))
+    events = []
+    for step, score, woke in room_events(wake_scores, wake_needs):
+        heard = _the_phrase_at(voice, step)
+        event = {"what": NEAR, "at_s": round(heard.stop / RATE, 1), "wake_score": round(score, 3), "woke": woke,
+                 "wake_level": _level_at(voice, step)}
+        event["phrase_speech_s"], event["phrase_score"] = told(voice[heard])
+        _, event["phrase_rms"], event["phrase_loudest"], _ = how_loud(voice, said, heard.start // PERIOD, heard.stop // PERIOD)
+        event.update(levels(given[heard], gain))
+        events.append(event)
+    for first, last in recordings(said):
+        begins = max(0, first * PERIOD - int(THE_LISTENERS_BEFORE_S * RATE))
+        event = {"what": RECORDED, "at_s": round(begins / RATE, 1), "begins": begins,
+                 "sound_s": round((last * PERIOD - begins) / RATE, 2)}
+        event["speech_s"], event["score"] = told(voice[begins:last * PERIOD])
+        event["voiced_s"], event["voice_rms"], event["loudest"], _ = how_loud(voice, said, first, last)
+        event.update(levels(given[begins:last * PERIOD], gain))
+        events.append(event)
+    piece["_events"] = events
+    return piece
+
+
 def a_try(read, detector, gain: float, typed=lambda: None, gives_up_after_s: float | None = None):
     """Wait for somebody to speak and record until a second of silence, as the listener records. Returns
-    the sound as the lock is given it, the sample at which the listener's recording would begin, and the
-    sound as the microphone gave it (every channel, before the app's gain); or what was typed meanwhile
+    the sound as the lock is given it, the sample at which the listener's recording would begin, the
+    sound as the microphone gave it (every channel, before the app's gain), and what the detector said of
+    each period of it; or what was typed meanwhile
     ("again", "skip", "quit": only while nobody speaks); or None when nobody has spoken for
     `gives_up_after_s`. `read()` is one period of the microphone; `detector(voice)` says how likely it is
     speech, and `detector.reset()` has it forget what it heard."""
     before = collections.deque(maxlen=int(KEPT_BEFORE_S * RATE / PERIOD))
     given_before = collections.deque(maxlen=before.maxlen)
-    in_a_row, recording, given, silent, waited, begins = 0, None, None, 0, 0, 0
+    said_before = collections.deque(maxlen=before.maxlen)
+    in_a_row, recording, given, said, silent, waited, begins = 0, None, None, None, 0, 0, 0
     while True:
         frames = read()
         voice = np.clip(frames[:, 0].astype(np.float32) / 32768.0 * gain, -1.0, 1.0)
@@ -264,10 +456,11 @@ def a_try(read, detector, gain: float, typed=lambda: None, gives_up_after_s: flo
                 return command
             before.append(voice)
             given_before.append(frames.copy())
+            said_before.append(speech)
             in_a_row = in_a_row + 1 if speech >= BEGINS_AT else 0
             waited += 1
             if in_a_row >= BEGINS_FRAMES:
-                recording, given, silent = list(before), list(given_before), 0
+                recording, given, said, silent = list(before), list(given_before), list(said_before), 0
                 begins = max(0, len(recording) * PERIOD - int(THE_LISTENERS_BEFORE_S * RATE))
             elif gives_up_after_s is not None and waited * PERIOD / RATE >= gives_up_after_s:
                 detector.reset()
@@ -275,21 +468,86 @@ def a_try(read, detector, gain: float, typed=lambda: None, gives_up_after_s: flo
         else:
             recording.append(voice)
             given.append(frames.copy())
+            said.append(speech)
             silent = 0 if speech >= SILENT_UNDER else silent + 1
             if silent * PERIOD / RATE >= ENDS_AFTER_S or len(recording) * PERIOD / RATE >= LONGEST_S:
                 detector.reset()
-                return np.concatenate(recording), begins, np.concatenate(given)
+                return np.concatenate(recording), begins, np.concatenate(given), said
+
+
+def a_piece(read, detector, gain: float, seconds: float, typed=lambda: None, left=lambda seconds: None):
+    """Listen for `seconds`, whatever is said or not said: a piece of the room's talk. Returns the sound
+    as the lock is given it, the sound as the microphone gave it (every channel, before the app's gain)
+    and what the detector said of each period; or what was typed meanwhile ("again", "skip", "quit").
+    `left(seconds)` is called each quarter of a minute with how long it still listens."""
+    voice, given, said = [], [], []
+    periods = int(round(seconds * RATE / PERIOD))
+    detector.reset()
+    for period in range(periods):
+        frames = read()
+        mono = np.clip(frames[:, 0].astype(np.float32) / 32768.0 * gain, -1.0, 1.0)
+        said.append(detector(mono))
+        voice.append(mono)
+        given.append(frames.copy())
+        line = typed()
+        command = command_of(line) if line is not None else None
+        if command:
+            detector.reset()
+            return command
+        still = (periods - period - 1) * PERIOD / RATE
+        if period and still >= 5.0 and int(still // 15) != int((still + PERIOD / RATE) // 15):
+            left(15.0 * (int(still // 15) + 1))
+    detector.reset()
+    return np.concatenate(voice), np.concatenate(given), said
+
+
+def detected(detector, voice: np.ndarray) -> list:
+    """What the detector says of each period of a kept sound, heard from its beginning."""
+    detector.reset()
+    said = [detector(voice[start:start + PERIOD]) for start in range(0, len(voice) - PERIOD + 1, PERIOD)]
+    detector.reset()
+    return said
+
+
+def begins_in(said) -> int:
+    """The sample at which the listener's recording of a kept try would begin, found again as a try is
+    taken: where the detector has heard speech for BEGINS_FRAMES periods in a row, less what the listener
+    has from before. 0 for a sound in which it heard none."""
+    made = recordings(said)
+    return max(0, made[0][0] * PERIOD - int(THE_LISTENERS_BEFORE_S * RATE)) if made else 0
 
 
 # --- The session -------------------------------------------------------------------------------------
 
 def asks(step: dict, number: int, of: int) -> str:
+    if step["what"] == ROOM:
+        return (f"\n {number} of {of}   THE ROOM: {TALKS[step['who']]}, {RANGE[step['range']]}, for {step['seconds']:.0f} seconds. "
+                f"Nobody speaks to her.\n     {step['words']}\n"
+                "     Not her wake phrase. It listens from now, and beeps when the time is over.")
     hint = f"\n            ({HINT[step['what']]})" if HINT[step["what"]] else ""
     return (f"\n {number} of {of}   {WHO[step['who']]}, {RANGE[step['range']]}\n"
             f"     say:   {step['words']}{hint}")
 
 
+def _loud_said(row: dict, rms: str = "voice_rms", loudest: str = "loudest") -> str:
+    if row.get(loudest) is None:
+        return ""
+    return (f"at rms {row[rms]:.3f}, " if row.get(rms) is not None else "") + f"the loudest frame {row[loudest]:.3f}"
+
+
 def heard(row: dict) -> str:
+    if row["what"] == ROOM:
+        events = row.get("_events", ())
+        near = [event for event in events if event["what"] == NEAR]
+        made = [event for event in events if event["what"] == RECORDED]
+        scores = [event["score"] for event in made if event.get("score") is not None]
+        text = (f"     heard: {row['sound_s']:.0f} s of the room, a voice in it for {row.get('voiced_s') or 0.0:.0f} s"
+                + (f" ({_loud_said(row)})" if row.get("loudest") is not None else ""))
+        text += (f"; the wake word went off {sum(event['woke'] for event in near)} x and came near "
+                 f"{sum(1 - event['woke'] for event in near)} x more"
+                 + (f" (its highest {max(event['wake_score'] for event in near):.2f}, "
+                    f"at a level of {max(near, key=lambda event: event['wake_score'])['wake_level']:.2f})" if near else ""))
+        return text + (f"; {len(made)} recordings" + (f", the lock's highest {max(scores):.2f}" if scores else ""))
     text = f"     heard: {row['speech_s']:.1f} s of speech"
     if row["wake_score"] is not None:
         text += (f"; the wake word {row['wake_score']:.2f} at a level of {row['wake_level']:.2f} ("
@@ -300,6 +558,9 @@ def heard(row: dict) -> str:
             text += f", of the question {row['score']:.2f}"
     elif row["score"] is not None:
         text += f"; the lock {row['score']:.2f}"
+    loud = _loud_said(row, "phrase_rms", "phrase_loudest") if row["what"] == "w" else _loud_said(row)
+    if loud:
+        text += f"; {'the phrase ' if row['what'] == 'w' else 'after the phrase ' if row['what'] == 'q' else ''}{loud}"
     if (row.get("mic_rail_pct") or 0.0) >= 0.05:
         text += f"; {row['mic_rail_pct']:.1f} % at the microphone's full scale"
     return text
@@ -318,7 +579,8 @@ def run(steps: list, take, say=print, wait=lambda step: True, keep=lambda row, s
             if not wait(step):
                 break
             at = place(step)
-        say(asks(step, len(rows) + 1, len(rows) + len(pending)))
+        done = sum(1 for row in rows if "_step" in row)
+        say(asks(step, done + 1, done + len(pending)))
         got = take(step)
         if got is None:
             continue
@@ -333,6 +595,8 @@ def run(steps: list, take, say=print, wait=lambda step: True, keep=lambda row, s
             if not rows:
                 say("     There is no try to throw out yet.")
                 continue
+            while "_step" not in rows[-1]:          # what a piece of the room held goes with the piece
+                rows.pop()
             last = rows.pop()
             thrown(last)
             written(rows)
@@ -341,7 +605,7 @@ def run(steps: list, take, say=print, wait=lambda step: True, keep=lambda row, s
             say(f"     Try {last['n']} is thrown out, and asked for again.")
             continue
         row, sound = got
-        unfit = fits(step["what"], row["speech_s"])
+        unfit = None if step["what"] == ROOM else fits(step["what"], row["speech_s"])
         if unfit:
             asked += 1
             if asked >= ASKS_AT_MOST:
@@ -354,6 +618,9 @@ def run(steps: list, take, say=print, wait=lambda step: True, keep=lambda row, s
         taken += 1
         row.update(n=taken, t=now(), who=step["who"], what=step["what"], range=step["range"], _step=step)
         rows.append(row)
+        for event in row.get("_events", ()):
+            event.update({field: row[field] for field in ("n", "t", "who", "range", "mic_gain", "app_gain") if field in row})
+            rows.append(event)
         keep(row, sound)
         written(rows)
         pending.popleft()
@@ -364,9 +631,160 @@ def run(steps: list, take, say=print, wait=lambda step: True, keep=lambda row, s
 
 # --- The table ---------------------------------------------------------------------------------------
 
-def _spread(scores: list) -> str:
+def _spread(scores: list, digits: int = 2) -> str:
     scores = sorted(scores)
-    return f"{scores[0]:.2f} / {scores[len(scores) // 2]:.2f} / {scores[-1]:.2f}"
+    return " / ".join(f"{score:.{digits}f}" for score in (scores[0], scores[len(scores) // 2], scores[-1]))
+
+
+def _loud(here: list, rms: str = "voice_rms", loudest: str = "loudest", level: str | None = None) -> str:
+    """How loud these reached her, to stand beside their scores; nothing for lines that do not say."""
+    text = ""
+    for name, column, digits in (("level", level, 2), ("the voice's rms", rms, 3), ("loudest frame", loudest, 3)):
+        values = [row[column] for row in here if column and row.get(column) is not None]
+        if values:
+            text += f"   {name} {_spread(values, digits)}"
+    return text
+
+
+def needed(speech_s: float) -> float:
+    return next((score for seconds, score in NEEDS if speech_s >= seconds), NEEDS[-1][1])
+
+
+def taken_for_his(speech_s, score):
+    """What the lock would say of a thing said to her open, as its numbers stand: True, False, or None
+    for too little speech to tell by."""
+    if score is None or speech_s is None or speech_s < TELLS_FROM_S:
+        return None
+    return score >= needed(speech_s)
+
+
+def apart(to_her: list, room: list, name: str) -> str:
+    """Whether a number of `name` parts what was said to her from the room's own talk: each is (the
+    figure, where it is from)."""
+    if not to_her or not room:
+        return f"   -> {name}: there is nothing of {'the room' if to_her else 'what was said to her'} to hold it against"
+    lowest, highest = min(to_her), max(room)
+    if lowest[0] > highest[0]:
+        return (f"   -> {name}: {(lowest[0] + highest[0]) / 2:.3f} parts them: the room's highest is {highest[0]:.3f} ({highest[1]}), "
+                f"the lowest said to her {lowest[0]:.3f} ({lowest[1]})")
+    return (f"   -> {name}: no number parts them: {sum(value <= highest[0] for value, _ in to_her)} of {len(to_her)} said to her "
+            f"are no louder than the room's loudest ({highest[0]:.3f}, {highest[1]}), and {sum(value >= lowest[0] for value, _ in room)} "
+            f"of {len(room)} of the room's as loud as the faintest said to her ({lowest[0]:.3f}, {lowest[1]})")
+
+
+def a_knock(row: dict) -> bool:
+    """A recording her lock's page takes for a knock: the detector heard a voice in it for next to no
+    time after it began. A word said back to her is one, the word being over when the recording begins."""
+    return row.get("voiced_s") is not None and row["voiced_s"] < NO_TRY_UNDER_S
+
+
+def _talk(row: dict) -> str:
+    return f"{TALKING.get(row['who'], row['who'])}, {RANGE.get(row['range'], row['range'])}"
+
+
+def the_rooms_part(rows: list) -> list:
+    """The table's part for the room's own talk."""
+    pieces = [row for row in rows if row["what"] == ROOM]
+    if not pieces:
+        return []
+    lines = [f"\nTHE ROOM, WITH NOBODY SPEAKING TO HER: {len(pieces)} pieces, {sum(row['sound_s'] for row in pieces):.0f} s"]
+    groups = list(dict.fromkeys((row["who"], row["range"]) for row in pieces))
+
+    def of(group: tuple, what: str) -> list:
+        return [row for row in rows if row["what"] == what and (row["who"], row["range"]) == group]
+
+    for group in groups:
+        here = of(group, ROOM)
+        rest = [row["rest_rms"] for row in here if row.get("rest_rms") is not None]
+        lines.append(f"   {_talk(here[0])}: {sum(row['sound_s'] for row in here):.0f} s, a voice in it for "
+                     f"{sum(row.get('voiced_s') or 0.0 for row in here):.0f} s" + _loud(here)
+                     + (f"   the rest at rms {_spread(rest, 4)}" if rest else ""))
+    lines.append(f"   The wake word in it ({WAKE_NEEDS:.2f} wakes her; from {CLOSE_FROM:.2f} the app's log has a score as close to the "
+                 "phrase), and the lock, of the 1.4 s that end there:")
+    for group in groups:
+        near = of(group, NEAR)
+        if not near:
+            lines.append(f"      {_talk(of(group, ROOM)[0])}: it did not come near")
+            continue
+        went_off = [row for row in near if row["woke"]]
+        lines.append(f"      {_talk(near[0])}: went off {len(went_off)} x, came near {len(near) - len(went_off)} x more   "
+                     f"score {_spread([row['wake_score'] for row in near])}" + _loud(near, "phrase_rms", "phrase_loudest", "wake_level"))
+        told = [row for row in near if taken_for_his(row.get("phrase_speech_s"), row.get("phrase_score")) is not None]
+        lines.append("         the lock: " + (f"n {len(told)}   {_spread([row['phrase_score'] for row in told])}, "
+                                              f"{sum(taken_for_his(row['phrase_speech_s'], row['phrase_score']) for row in told)} "
+                                              f"of them his by what a phrase needs now" if told else "none it could tell by")
+                     + f"; too little speech to tell by: {len(near) - len(told)}")
+        for row in went_off:
+            his = taken_for_his(row.get("phrase_speech_s"), row.get("phrase_score"))
+            lines.append(f"         went off {row['at_s']:.0f} s in: score {row['wake_score']:.2f}, level {row['wake_level']:.2f}; the lock "
+                         + ("had too little speech to tell by: she wakes" if his is None else
+                            f"{row['phrase_score']:.2f} of {row['phrase_speech_s']:.1f} s of speech: "
+                            + ("his by its number, she wakes" if his else "not his, and where only his voice wakes her nothing comes of it")))
+    lines.append("   What the listener would have recorded of it, had no phrase been needed (after an answer of hers; at her lock's page):")
+    for group in groups:
+        made = of(group, RECORDED)
+        if not made:
+            lines.append(f"      {_talk(of(group, ROOM)[0])}: nothing")
+            continue
+        told = [row for row in made if taken_for_his(row.get("speech_s"), row.get("score")) is not None]
+        lines.append(f"      {_talk(made[0])}   n {len(made):2}" + (f"   the lock {_spread([row['score'] for row in told])}" if told else "")
+                     + _loud(made))
+        knocks = [row for row in made if a_knock(row)]
+        faint = [row for row in made if not a_knock(row) and row.get("loudest") is not None and row["loudest"] < NO_TRY_FAINTER_THAN]
+        opens = [row for row in made if not a_knock(row) and row not in faint and row.get("score") is not None
+                 and row["speech_s"] >= PAGE_FROM_S and row["score"] >= PAGE_NEEDS]
+        lines.append(f"         as a reply {sum(taken_for_his(row['speech_s'], row['score']) for row in told)} of {len(made)} are his by "
+                     f"its number; at her lock's page {len(knocks)} of {len(made)} are a knock (a voice for under {NO_TRY_UNDER_S:g} s), "
+                     f"{len(faint)} under {NO_TRY_FAINTER_THAN:.2f} at the loudest (nobody speaking to her), and {len(opens)} would open her")
+    return lines
+
+
+def how_loud_it_reached_her(rows: list) -> list:
+    """The table's part for loudness: what was said to her by who said it, where and what, against the
+    room's own talk."""
+    lines = ["\nHOW LOUD IT REACHED HER, of full scale, as the app's log counts it: the wake word's level is the loudest sample of "
+             "the 1.6 s before;\nthe voice's rms and the loudest frame are the listener's, of a recording (of the phrase: of the 1.4 s "
+             f"the lock is given). At her lock's page\na recording whose loudest frame is under {NO_TRY_FAINTER_THAN:.2f} is nobody "
+             "speaking to her.", "   said to her:"]
+    levels_to_her, frames_to_her, levels_of_the_room, frames_of_the_room, knocks = [], [], [], [], [0, 0]
+    kinds = (("the phrase", lambda row: row["what"] in PHRASED, "phrase_rms", "phrase_loudest", "wake_level"),
+             ("after the phrase", lambda row: row["what"] == "q", "voice_rms", "loudest", None),
+             ("with no phrase", lambda row: row["what"] in WHAT and row["what"] not in PHRASED, "voice_rms", "loudest", None))
+    for who in WHO:
+        for where in RANGE:
+            for name, is_one, rms, loudest, level in kinds:
+                here = [row for row in rows if row["who"] == who and row["range"] == where and is_one(row)]
+                said = _loud(here, rms, loudest, level)
+                if not said:
+                    continue
+                lines.append(f"      {WHOSE[who]:12} {RANGE[where]:16} {name:17} n {len(here):2}{said}")
+                at = f"{WHOSE[who]} {RANGE[where]}"
+                levels_to_her += [(row[level], at) for row in here if level and row.get(level) is not None]
+                frames_to_her += [(row[loudest], at) for row in here if level is None and row.get(loudest) is not None and not a_knock(row)]
+                knocks[0] += sum(a_knock(row) for row in here if level is None)
+    if len(lines) == 2:
+        return []                       # lines written before a try said how loud it was
+    lines.append("   not said to her (the room's part):")
+    groups = list(dict.fromkeys((row["who"], row["range"]) for row in rows if row["what"] == ROOM))
+    for group in groups:
+        for name, what, rms, loudest, level in (("where the wake word came near or went off", NEAR, "phrase_rms", "phrase_loudest", "wake_level"),
+                                               ("what the listener would have recorded", RECORDED, "voice_rms", "loudest", None)):
+            here = [row for row in rows if row["what"] == what and (row["who"], row["range"]) == group]
+            if here:
+                lines.append(f"      {_talk(here[0])}: {name}   n {len(here):2}{_loud(here, rms, loudest, level)}")
+                levels_of_the_room += [(row[level], _talk(row)) for row in here if level and row.get(level) is not None]
+                frames_of_the_room += [(row[loudest], _talk(row)) for row in here
+                                       if level is None and row.get(loudest) is not None and not a_knock(row)]
+                knocks[1] += sum(a_knock(row) for row in here if level is None)
+    if not groups:
+        lines.append("      there is no piece of the room's talk in these")
+    lines.append(apart(levels_to_her, levels_of_the_room, "the wake word's level, the phrase said to her against the room where it came near"))
+    lines.append(apart(frames_to_her, frames_of_the_room, "a recording's loudest frame, what was said to her against what the room would have had recorded"))
+    if any(knocks):
+        lines.append(f"      (not among those: {knocks[0]} said to her and {knocks[1]} of the room's in which a voice was heard for under "
+                     f"{NO_TRY_UNDER_S:g} s after the recording began. Her lock's page takes such a one for a knock, however loud: a word "
+                     "said back to her is over when its recording begins)")
+    return lines
 
 
 def parted(his: list, others: list, least: float = 0.0) -> list:
@@ -406,11 +824,14 @@ BANDS = (("0.4 to 1 s of speech", TELLS_FROM_S, 1.0), ("1 to 2 s", 1.0, 2.0), ("
 
 def table(rows: list) -> list:
     """What the session found, to be read without the log."""
-    gains = collections.Counter(row.get("mic_gain") for row in rows)
+    everything, rows = rows, [row for row in rows if row["what"] in WHAT]       # the room's own talk has its own part
+    pieces = [row for row in everything if row["what"] == ROOM]
+    gains = collections.Counter(row.get("mic_gain") for row in rows or pieces)
     usual = gains.most_common(1)[0][0] if gains else None
     lines = [f"{len(rows)} tries: " + ", ".join(
         f"{sum(1 for row in rows if row['who'] == who and row['range'] == where)} of {WHOSE[who]} {RANGE[where]}"
-        for where in RANGE for who in WHO if any(row["who"] == who and row["range"] == where for row in rows))]
+        for where in RANGE for who in WHO if any(row["who"] == who and row["range"] == where for row in rows))
+        + (f"; and {len(pieces)} pieces of the room's own talk, {sum(row['sound_s'] for row in pieces):.0f} s" if pieces else "")]
     lines.append("(lowest / middle / highest; a number that refused none of n of his may still refuse up to "
                  "about 3 in n: ten tries say \"under a third\", thirty \"under a tenth\")")
 
@@ -440,15 +861,17 @@ def table(rows: list) -> list:
                 lines.append(f"       {number:.2f}               " + "   ".join(
                     f"{sum(row['wake_score'] < number for row in of if row['range'] == where):2} of "
                     f"{sum(1 for row in of if row['range'] == where):<11}" for where in wheres))
-        lines.append("      What the room scores with nobody saying the phrase is not in a session: the app's log has it "
-                     "(its \"Close to the wake phrase\" lines).")
+        lines.append("      What the room scores with nobody saying the phrase is in the room's part, below."
+                     if pieces else
+                     "      What the room scores with nobody saying the phrase is in a session's part for the room, and these "
+                     "have none: the app's log has it (its \"Close to the wake phrase\" lines).")
 
     at_the_usual = [row for row in rows if row.get("mic_gain") == usual]
     if len(gains) > 1:
         lines.append(f"\n(The lock's numbers below are of the tries with the microphone's own gain at "
                      f"{'what it was' if usual is None else format(usual, 'g')}, as the voice was learned.)")
 
-    def a_place(title: str, of: list, seconds: str, column: str, needs_now) -> None:
+    def a_place(title: str, of: list, seconds: str, column: str, needs_now, rms: str = "voice_rms", loudest: str = "loudest") -> None:
         if not any(row.get(column) is not None for row in of):
             return
         lines.append(f"\n{title}")
@@ -461,24 +884,29 @@ def table(rows: list) -> list:
                     and (under is None or row[seconds] < under)]
             if here:
                 lines.append(f"   {name} ({needs_now(least)}):")
-                lines.extend(parted(*by_where(here, column)))
+                lines.extend(parted(*by_where(here, column, lambda here: _loud(here, rms, loudest))))
 
     def needed_now(least: float) -> str:
-        return f"{next(score for seconds, score in NEEDS if least >= seconds):.2f} needed now"
+        return f"{needed(least):.2f} needed now"
 
     a_place("THE WAKE PHRASE, BY THE LOCK: the 1.4 s the app gives it when the wake word reports the phrase",
-            [row for row in at_the_usual if row["what"] in PHRASED], "phrase_speech_s", "phrase_score", needed_now)
-    a_place("WHAT FOLLOWS THE PHRASE, BY THE LOCK: the phrase and the question together",
+            [row for row in at_the_usual if row["what"] in PHRASED], "phrase_speech_s", "phrase_score", needed_now,
+            "phrase_rms", "phrase_loudest")
+    a_place("WHAT FOLLOWS THE PHRASE, BY THE LOCK: the phrase and the question together (how loud: what follows the phrase)",
             [row for row in at_the_usual if row["what"] == "q"], "speech_s", "score", needed_now)
     a_place("SAID WITH NO WAKE PHRASE, BY THE LOCK: a reply to her, and what is said to her lock's page",
             [row for row in at_the_usual if row["what"] not in PHRASED], "speech_s", "score",
             lambda least: needed_now(least) + " of a reply; at her lock's page "
             + (f"{PAGE_NEEDS:.2f}" if least >= PAGE_FROM_S else "it is not compared"))
+    of_the_room = [row for row in everything if row["what"] in (ROOM, NEAR, RECORDED) and row.get("mic_gain") == usual]
+    lines.extend(the_rooms_part(of_the_room))
+    lines.extend(how_loud_it_reached_her(at_the_usual + of_the_room))
     return lines
 
 
 FIELDS = ["n", "t", "who", "what", "range", "sound_s", "begins", "speech_s", "score", "wake_score", "wake_level", "woke",
-          "phrase_speech_s", "phrase_score", "mic_gain", "app_gain", "mic_peak", "mic_rms", "mic_rail_pct", "app_cut_pct"]
+          "phrase_speech_s", "phrase_score", "mic_gain", "app_gain", "mic_peak", "mic_rms", "mic_rail_pct", "app_cut_pct",
+          "voiced_s", "voice_rms", "loudest", "phrase_rms", "phrase_loudest", "rest_rms", "at_s"]
 WORDS_OF_A_LINE = ("who", "what", "range", "t")
 
 
@@ -519,6 +947,24 @@ def kept_name(stamp: str, row: dict) -> str:
     gain = row.get("mic_gain")
     return (f"{stamp}_{int(row['n']):03d}_{row['who']}{row['what']}{row['range']}"
             + (f"_mic{gain:g}" if gain is not None else "") + ".wav")
+
+
+KEPT_NAME = re.compile(r"_(\d+)_([a-z])([a-z])([123])(?:_mic([0-9.]+?))?\.wav$")
+
+
+def kept_tries(folder: Path) -> tuple:
+    """The tries a folder of kept sound holds, by their names alone, for a folder that has no session's
+    lines with it: each as a line with its file, and where its recording begins not known. And how many
+    sound files there are that it does not know for a try."""
+    rows, others = [], 0
+    for file in sorted(Path(folder).glob("*.wav")):
+        name = KEPT_NAME.search(file.name)
+        if name and (name[3] in WHAT and name[2] in WHO or name[3] == ROOM and name[2] in TALKS):
+            rows.append({"n": float(name[1]), "t": None, "who": name[2], "what": name[3], "range": name[4],
+                         "mic_gain": float(name[5]) if name[5] else None, "begins": None, "_file": file})
+        else:
+            others += 1
+    return rows, others
 
 
 # --- On the board ------------------------------------------------------------------------------------
@@ -575,29 +1021,64 @@ def _the_models():
             _Detector(torch, detector), WakeWord())
 
 
+def _wake_run(wake, voice: np.ndarray, wake_needs: float = WAKE_NEEDS) -> list:
+    """The wake word's score at each of its steps over a piece of the room's talk, run as the app runs
+    it: on and on from silence, and after a step at or over what is needed for WENT_ON_STEPS more and
+    then from silence again (speech/wake_word.py)."""
+    wake._memory = wake._memory_after_silence
+    scores, since = [], None
+    for start in range(0, len(voice) - STEP + 1, STEP):
+        scores.append(float(wake._score(voice[start:start + STEP])))
+        if since is not None:
+            since += 1
+            if since >= WENT_ON_STEPS:
+                wake._memory, since = wake._memory_after_silence, None
+        elif scores[-1] >= wake_needs:
+            since = 0
+    return scores
+
+
 def _again(options) -> int:
-    """Kept sound, gone through again: the same tries, with another gain of the app's or another number
-    for the wake word."""
+    """Kept sound, gone through again: the same tries and pieces of the room, with another gain of the
+    app's or another number for the wake word, and with how loud each was whether or not the session
+    said so when it was made. Given a folder in place of a session's lines, the tries are what the
+    files' names say they are."""
     import wave
     models = _the_models()
     if models is None:
         return 1
-    speech_of, embed, profiles, _detector, wake = models
+    speech_of, embed, profiles, detector, wake = models
     from core.config import MIC_GAIN
     gain = options.app_gain if options.app_gain is not None else MIC_GAIN
+    wake_needs = options.wake_needs if options.wake_needs is not None else WAKE_NEEDS
+    if options.again.is_dir():
+        were, others = kept_tries(options.again)
+        print(f"{len(were)} kept tries in {options.again} by their names" + (f"; {others} sound files there are no try's" if others else ""),
+              file=sys.stderr)
+    else:
+        were = [was for was in read([options.again]) if was["what"] not in (NEAR, RECORDED)]
     rows = []
-    for was in read([options.again]):
-        found = sorted(options.keep.glob(f"*_{int(was['n']):03d}_{was['who']}{was['what']}{was['range']}*.wav"))
+    for was in were:
+        found = [was["_file"]] if "_file" in was else \
+            sorted(options.keep.glob(f"*_{int(was['n']):03d}_{was['who']}{was['what']}{was['range']}*.wav"))
         if not found:
             print(f"try {int(was['n'])}: its sound is not in {options.keep}", file=sys.stderr)
             continue
         with wave.open(str(found[-1]), "rb") as file:
             given = np.frombuffer(file.readframes(file.getnframes()), dtype="<i2").reshape(-1, file.getnchannels())
         voice = np.clip(given[:, 0].astype(np.float32) / 32768.0 * gain, -1.0, 1.0)
-        row = figures(voice, int(was["begins"]), given[:, 0], _wake_scores(wake, voice), was["what"], speech_of, embed,
-                      profiles, gain, options.wake_needs if options.wake_needs is not None else WAKE_NEEDS)
+        said = detected(detector, voice)
+        if was["what"] == ROOM:
+            row = the_room(voice, given[:, 0], said, _wake_run(wake, voice, wake_needs), speech_of, embed, profiles, gain, wake_needs)
+        else:
+            begins = int(was["begins"]) if was.get("begins") is not None else begins_in(said)
+            row = figures(voice, begins, given[:, 0], _wake_scores(wake, voice), was["what"], speech_of, embed,
+                          profiles, gain, wake_needs, said)
         row.update({field: was[field] for field in ("n", "t", "who", "what", "range", "mic_gain")}, app_gain=gain)
         rows.append(row)
+        for event in row.get("_events", ()):
+            event.update({field: row[field] for field in ("n", "t", "who", "range", "mic_gain", "app_gain")})
+            rows.append(event)
     print("\n".join(table(rows)))
     return 0
 
@@ -605,9 +1086,13 @@ def _again(options) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--short", action="store_const", dest="kind", const="short", default="short",
-                        help="57 things to say, about nine minutes for two people (this, when nothing is said)")
+                        help="57 things to say and two minutes of the room's own talk, about twelve minutes for two people "
+                             "(this, when nothing is said)")
     parser.add_argument("--full", action="store_const", dest="kind", const="full",
-                        help="131 things to say, about twenty minutes, at three ranges")
+                        help="131 things to say and three minutes of the room, about twenty-three minutes, at three ranges")
+    parser.add_argument("--room", metavar="SECONDS", type=float, default=ROOM_S,
+                        help=f"how long each piece of the room's own talk is ({ROOM_S:.0f}); 0 for a session without it")
+    parser.add_argument("--room-alone", action="store_true", help="the room's own talk and nothing to say")
     parser.add_argument("--who", choices=("ho", "h", "o"), default="ho", help="both (ho), her owner alone (h) or the other person alone (o)")
     parser.add_argument("--also-at-mic-gain", metavar="N", type=float,
                         help=f"at the end, her owner's phrase ten times more with the microphone's own gain ({MIC_GAIN_SETTING}) at this")
@@ -619,17 +1104,20 @@ def main() -> int:
     parser.add_argument("--table", metavar="CSV", nargs="+", type=Path,
                         help="listen to nothing: the table of these sessions' files together (on any machine)")
     parser.add_argument("--again", metavar="CSV", type=Path,
-                        help="listen to nothing: go through a session's kept sound again (with --keep DIR)")
+                        help="listen to nothing: go through a session's kept sound again (with --keep DIR); or, given a "
+                             "folder of kept tries, those by their names")
     options = parser.parse_args()
     if options.table:
         print("\n".join(table(read(options.table))))
         return 0
-    steps = plan(options.kind, options.who, options.also_at_mic_gain)
+    if options.room_alone and not options.room:
+        parser.error("--room-alone with --room 0 is nothing at all")
+    steps = plan(options.kind, options.who, options.also_at_mic_gain, options.room, not options.room_alone)
     if options.plan:
         print("\n".join(the_plan_said(steps)))
         return 0
     if options.again:
-        if not options.keep:
+        if not options.keep and not options.again.is_dir():
             parser.error("--again wants --keep DIR: where the session's sound is")
         return _again(options)
 
@@ -649,6 +1137,7 @@ def main() -> int:
           f"{app_gain:g}; the voice this board learned; nothing is written to it.\n"
           "Say what is shown, wait for the beep, say the next. Typed at any time, then Enter:\n"
           "   -  the last try was not it (a noise, the wrong person): throw it out, and it is asked for again\n"
+          "      (while a piece of the room's talk is listened to: begin the piece again)\n"
           "   s  leave this one out          q  end here: the table is of what there is", flush=True)
 
     def wait(step: dict) -> bool:
@@ -659,11 +1148,17 @@ def main() -> int:
             if mic_gain[0] is None or abs(mic_gain[0] - to_be) > 1e-3:
                 print(f"\nThe microphone did not take {MIC_GAIN_SETTING} {to_be:g}: the session ends here.", flush=True)
                 return False
-        left = sum(1 for other in steps if place(other) == place(step))
-        print(f"\n{'=' * 78}\n NOW: {WHO[step['who']]}, {RANGE[step['range']].upper()} ({WHERE[step['range']]})"
-              + (f"\n The microphone's own gain is at {wanted:g} for this." if wanted is not None else "")
-              + f"\n {left} things to say here, about {left * SECONDS_A_TRY / 60:.0f} minutes. Press Enter when in place.",
-              flush=True)
+        here = [other for other in steps if place(other) == place(step)]
+        if step["what"] == ROOM:
+            print(f"\n{'=' * 78}\n NOW: THE ROOM. Nobody speaks to her. Sit where you would sit and talk, "
+                  f"{RANGE[step['range']].upper()} ({WHERE[step['range']]}).\n {len(here)} pieces of talk, "
+                  f"about {lasts(here) - SECONDS_A_PLACE / 60:.0f} minutes; each begins when it is shown. Press Enter when in place.",
+                  flush=True)
+        else:
+            print(f"\n{'=' * 78}\n NOW: {WHO[step['who']]}, {RANGE[step['range']].upper()} ({WHERE[step['range']]})"
+                  + (f"\n The microphone's own gain is at {wanted:g} for this." if wanted is not None else "")
+                  + f"\n {len(here)} things to say here, about {len(here) * SECONDS_A_TRY / 60:.0f} minutes. Press Enter when in place.",
+                  flush=True)
         try:
             return command_of(input()) != "quit"
         except EOFError:
@@ -671,11 +1166,26 @@ def main() -> int:
 
     def take(step: dict):
         _settled(read_a_period)
-        got = a_try(read_a_period, detector, app_gain, _typed, WAITS_S)
-        if got is None or isinstance(got, str):
-            return got
-        voice, begins, given = got
-        row = figures(voice, begins, given[:, 0], _wake_scores(wake, voice), step["what"], speech_of, embed, profiles, app_gain)
+        if step["what"] == ROOM:
+            got = "again"
+            while got == "again":           # typed while it listened: this piece, from its beginning
+                got = a_piece(read_a_period, detector, app_gain, step["seconds"], _typed,
+                              lambda seconds: print(f"     ... {seconds:.0f} s more", flush=True))
+                if got == "again":
+                    print("     The piece is begun again: it listens from now.", flush=True)
+                    _settled(read_a_period)
+            if isinstance(got, str):
+                return got
+            voice, given, said = got
+            print("     That is it: thank you. (It is worked out, some seconds.)\a", flush=True)
+            row = the_room(voice, given[:, 0], said, _wake_run(wake, voice), speech_of, embed, profiles, app_gain)
+        else:
+            got = a_try(read_a_period, detector, app_gain, _typed, WAITS_S)
+            if got is None or isinstance(got, str):
+                return got
+            voice, begins, given, said = got
+            row = figures(voice, begins, given[:, 0], _wake_scores(wake, voice), step["what"], speech_of, embed, profiles,
+                          app_gain, said=said)
         row.update(mic_gain=mic_gain[0], app_gain=app_gain)
         return row, given
 
@@ -716,8 +1226,9 @@ def main() -> int:
         print("\nNo try was taken, and nothing was written.\nStart the app again:  sudo systemctl start aura4.service", flush=True)
         return 0
     print("\n" + "\n".join(table(rows)))
+    kept = sum(1 for row in rows if row["what"] not in (NEAR, RECORDED))
     print(f"\nwrote {OUT_DIR / f'session_{stamp}.csv'} and its .txt"
-          + (f"; the sound of {len(rows)} tries is in {options.keep}" if options.keep else "")
+          + (f"; the sound of {kept} tries and pieces is in {options.keep}" if options.keep else "")
           + "\nStart the app again:  sudo systemctl start aura4.service", flush=True)
     return 0
 
