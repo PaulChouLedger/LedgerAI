@@ -1,0 +1,78 @@
+"""
+ingest.records -- What the ingest's modules hand one another.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Optional
+
+# What a document is in: it has arrived and is being worked on; it can be asked about; nothing
+# could be made of it.
+NEW, READY, ERROR = "new", "ready", "error"
+
+# What a job is in: to be done; being done (or left so by a process that ended); done; given up.
+WAITING, RUNNING, DONE, FAILED = "waiting", "running", "done", "failed"
+
+
+class Unreadable(Exception):
+    """Nothing can be made of a file, and why, in words for the user (a PDF that wants a
+    password, a kind of file that is not read). It is a stage's answer, not its failure: the
+    file is not tried again until it changes."""
+
+
+@dataclass(frozen=True)
+class Document:
+    id: int
+    name: str               # the file's name in data/input/
+    sha256: str             # of its bytes: what a stage's work is done once for
+    size: int
+    mtime_ns: int
+    state: str              # NEW, READY or ERROR
+    error: str              # why nothing could be made of it; "" otherwise
+    kind: str               # which kind of document it is; "" while nobody has said
+    kind_sure: float        # how sure that is, 0 to 1
+    counted: dict           # what the code counted of it as a whole (a conversation's messages)
+    progress: float         # how far the work on it is, 0 to 1, while it is NEW
+
+
+@dataclass(frozen=True)
+class Span:
+    """Something that stands in a passage as written: a date, an amount, a number of an order."""
+    type: str
+    as_written: str
+    at: int                             # where in the passage's text it begins
+    from_day: Optional[str] = None      # a date's first and last day, once they are worked out
+    to_day: Optional[str] = None
+    sure: float = 1.0
+
+
+@dataclass(frozen=True)
+class Cut:
+    """A passage as it is cut from a document, before it is kept."""
+    heading: str            # the heading it stands under; "" when there is none
+    text: str
+    # Where its text stands in the document: (where in `text` it begins, page, paragraph,
+    # sentence) of each paragraph in it or part of one.
+    parts: tuple = ()
+    spans: tuple = ()       # the Spans in it
+
+
+@dataclass(frozen=True)
+class Passage:
+    id: int                 # never given to another passage, also when this one is gone
+    document: int
+    order: int              # its place in the document, from 0
+    heading: str
+    text: str
+    parts: tuple = field(default=(), compare=False)
+
+
+@dataclass(frozen=True)
+class Job:
+    document: int
+    stage: str
+    version: str            # the way the stage was made when this was noted
+    state: str              # WAITING, RUNNING, DONE or FAILED
+    tries: int              # how often it was begun and did not end well
+    why: str = ""           # what the last failure was: the error's kind, never its words
