@@ -57,14 +57,6 @@ MAX_TURNS = 4
 # with the morning's in mind.
 CONVERSATION_ENDS_AFTER_S = 300
 
-# The phrase said while she reads names what is looked up ("Let me check the lease.") only when the
-# search was sure of what it found (llm/engine.py, SURE_FROM). What she reads after she did not know
-# without it may be about something else altogether, and a plain phrase is said then ("Let me have a
-# look."): on the Orin NX on 17 December "Okay, so what's the plan?", said to her welcome, got "Let me
-# check the plan." while she read ten passages of a household's budget. False: the small model's
-# phrase whenever she reads, as until then.
-NAMES_IT_ONLY_WHEN_SURE = True
-
 
 class LLMClient:
     """Gets the reply to each thing the user says and emits it sentence by sentence."""
@@ -195,9 +187,7 @@ class LLMClient:
             passages gets a phrase: the model reads them now, which is the wait."""
             if found:
                 self.gave_passages = True
-                if NAMES_IT_ONLY_WHEN_SURE and not getattr(llm_engine, "sure", True):
-                    the_plain_phrase("the search was not sure of what she reads")
-                elif not filler.ask(text, the_phrase):
+                if not filler.ask(text, the_phrase):
                     the_plain_phrase("there is no small model to write one")
 
         def the_plain_phrase(why: str) -> None:
@@ -241,9 +231,6 @@ class LLMClient:
         finally:
             with order:
                 too_late.set()
-        # What was read did not have it, and she answered without it (llm/engine.py, NOT_FOUND_IS_ASKED_AGAIN).
-        if self.gave_passages and getattr(llm_engine, "gave", None) == []:
-            self.gave_passages = False
 
         # The turn as the user heard it: a reply that was cut short is kept
         # as far as it got.

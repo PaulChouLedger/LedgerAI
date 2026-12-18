@@ -150,8 +150,6 @@ def describe(result: dict, whole: bool) -> str:
 def the_phrase(phrase: dict) -> str:
     """The phrase the small model wrote for a question while its answer was worked out, in words, and
     the plain one that was said in its place when it might not be said."""
-    if not phrase["text"]:
-        return f'no phrase of the small model\'s ({phrase["why"]}); in its place: "{phrase["in_its_place"]}"'
     return (f'the phrase: "{phrase["text"]}", written in {phrase["written_s"]:.2f} s' + (
         "" if phrase["said"] else f', NOT said ({phrase["why"] or "the answer was there first"})'
         + (f'; in its place: "{phrase["in_its_place"]}"' if phrase.get("in_its_place") else "")))
@@ -206,24 +204,6 @@ def summary(results: list[dict], answered: bool) -> list[str]:
     return lines + simulate.where_the_answers_came_from(results)
 
 
-def the_phrase_of(wrote: dict, asked: str, heard: list, given: bool) -> dict | None:
-    """What a report keeps of the phrase said while the answer to `asked` was worked out: what the small
-    model `wrote` for it (llm/filler.py) and whether it was said, `heard` being the phrases that were said
-    meanwhile and `given` whether she was given passages in the end. Also when she was not: what was read
-    and did not have it is asked again without it, and the phrase was said while she read. And the plain
-    phrase that is said without the small model being asked, when the search was not sure of what she
-    reads (llm/client.py, NAMES_IT_ONLY_WHEN_SURE). None when nothing was written or said."""
-    if wrote.get("question") == asked and (given or heard):
-        return {"text": wrote["phrase"], "written_s": round(wrote["took_s"], 2),
-                "said": bool(heard) and not wrote["why"], "why": wrote["why"],
-                # the plain phrase she said in place of one that may not be said
-                "in_its_place": heard[0] if heard and wrote["why"] else ""}
-    if heard:
-        return {"text": "", "written_s": 0.0, "said": False, "why": "the small model was not asked for one",
-                "in_its_place": heard[0]}
-    return None
-
-
 def phrases_said(results: list[dict]) -> list[str]:
     """For how many of the questions that were given passages a phrase was said while the answer was worked
     out, how long the small model took to write it, why the others were not said, and for how many of
@@ -234,11 +214,11 @@ def phrases_said(results: list[dict]) -> list[str]:
         return []
     said = [phrase for phrase in wrote if phrase["said"]]
     plain = [phrase for phrase in wrote if phrase.get("in_its_place")]
-    took = [phrase["written_s"] for phrase in wrote if phrase["text"]]
+    took = [phrase["written_s"] for phrase in wrote]
     lines = [f"Phrases: of the {len(given)} questions that were given passages, a phrase was said for "
              f"{len(said) + len(plain)} while the answer was worked out"
              + (f", the small model's own for {len(said)}" if plain else "")
-             + (f". Written in {statistics.median(took):.2f} s (the longest {max(took):.2f} s)." if took else ".")]
+             + f". Written in {statistics.median(took):.2f} s (the longest {max(took):.2f} s)."]
     why: dict = {}
     for phrase in wrote:
         if not phrase["said"]:
@@ -249,11 +229,6 @@ def phrases_said(results: list[dict]) -> list[str]:
             [f"{count} {reason}" for reason, count in sorted(why.items(), key=lambda one: -one[1])]
             + ([f"{len(given) - len(wrote)} not written when the answer was over"] if len(wrote) < len(given) else []))
             + (f". The plain phrase was said in place of {len(plain)}." if plain else ". Nothing is said in their place."))
-    again = [result for result in results if result.get("phrase") and result["passages"]
-             and result["passages"].get("with_them")]
-    if again:
-        lines.append(f"         A phrase was also said for {len(again)} that were read, did not have it, and were asked "
-                     "again without the passages.")
     return lines
 
 
@@ -404,13 +379,6 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
                                   "not_sure": "" if answered else llm_engine.not_sure,
                                   "first_without": llm_engine.timing.get("first_without") if answered and forget is None else None,
                                   "first_without_s": round(llm_engine.timing.get("first_without_s", 0.0), 2)
-                                  if answered and forget is None else 0.0,
-                                  # ... and how she began when she did not know: what was written of it when she was stopped
-                                  "first_without_said": llm_engine.timing.get("first_without_said", "")
-                                  if answered and forget is None else "",
-                                  # ... and when what was read did not have it, and she was asked again without it
-                                  "with_them": llm_engine.timing.get("with_them") if answered and forget is None else None,
-                                  "with_them_s": round(llm_engine.timing.get("with_them_s", 0.0), 2)
                                   if answered and forget is None else 0.0}
         if answered:
             result["answer"] = {"text": " ".join(text for _, text in sentences),
@@ -431,11 +399,13 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
                 result["answer"].update(simulate.rests_on(result["answer"]["text"], searches[0][2], question["ask"]))
             # The phrase the small model wrote meanwhile (llm/filler.py), for a question that was given passages:
             # what it was, how long after it was asked for, and whether it was said (and why not).
-            phrase = the_phrase_of(filler.wrote, question["ask"], phrases, bool(searches and searches[0][2]))
-            if phrase:
-                result["phrase"] = phrase
-                if phrase["text"]:
-                    filler.wrote = {}
+            wrote = filler.wrote
+            if searches and searches[0][2] and wrote.get("question") == question["ask"]:
+                result["phrase"] = {"text": wrote["phrase"], "written_s": round(wrote["took_s"], 2),
+                                    "said": bool(phrases) and not wrote["why"], "why": wrote["why"],
+                                    # the plain phrase she said in place of one that may not be said
+                                    "in_its_place": phrases[0] if phrases and wrote["why"] else ""}
+                filler.wrote = {}
         result["where"] = simulate.where_it_was(question, result)
         result["search_checks"] = simulate.checks(question, result, answered=False)
         result["checks"] = simulate.checks(question, result, answered=answered)

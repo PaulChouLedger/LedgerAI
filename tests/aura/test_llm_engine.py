@@ -227,9 +227,9 @@ def test_the_model_is_told_who_the_user_is_after_the_time(engine_module, monkeyp
 
 def test_the_user_is_named_when_nothing_was_found_too(engine_module, monkeypatch):
     monkeypatch.setitem(engine_module.state._data, "active_user_name", "Elena Marsh")
-    system, user = ask(engine_module, "What is my name?", [])
+    system, user = ask(engine_module, "Who am I?", [])
     assert system["content"].endswith(" The user is Elena Marsh.")
-    assert user["content"] == engine_module.NO_PASSAGES + "\n\nWhat is my name?"
+    assert user["content"] == engine_module.NO_PASSAGES + "\n\nWho am I?"
 
 
 def test_the_note_that_nothing_was_found_says_that_and_not_what_to_answer(engine_module):
@@ -240,15 +240,16 @@ def test_the_note_that_nothing_was_found_says_that_and_not_what_to_answer(engine
     assert note.startswith("[") and note.endswith("]"), "in brackets, like the passages"
     assert "my documents" in note, "as the user's own words, so the model says 'your documents'"
     assert not re.search(r"answer|did not find|say\b|tell|must|only|never|unless", note, re.I)
-    assert "in square brackets, when it found something." in engine_module.INSTRUCTIONS
+    assert "in square brackets; when nothing comes with it, nothing was found." in engine_module.INSTRUCTIONS
     assert "General knowledge" in engine_module.INSTRUCTIONS
 
 
 @pytest.mark.parametrize("said", [
-    "Who is our dentist?", "I need the number of my accountant.", "The registration of our car, please.",
-    "When does my passport expire?", "Is that umbrella mine?", "Which of the two cars is ours?",
+    "Who is our dentist?", "When is the dentist?", "Where is the vet?", "Do you know when the dentist is?",
+    "Tell me the vet's number.", "what's the code for the garage door", "Remind me when the optician is.",
+    "I need the number of my accountant.", "The registration of our car, please.", "Is it true that the gardener comes on Fridays?",
 ])
-def test_what_speaks_of_what_is_the_users_is_told_that_nothing_was_found(engine_module, said):
+def test_what_asks_for_something_or_speaks_of_what_is_the_users_is_told_that_nothing_was_found(engine_module, said):
     """Without the note the 4B makes up a fact of the user's own life once the conversation has
     answers from the documents: "Who is our dentist?", which the household's documents do not have,
     asked after two questions they answer, was "Our dentist is Dr. Sarah Chen. Her office is at 123
@@ -256,22 +257,6 @@ def test_what_speaks_of_what_is_the_users_is_told_that_nothing_was_found(engine_
     found."""
     assert ask(engine_module, said, [])[-1]["content"] == f"[Nothing was found in my documents for this.]\n\n{said}"
     assert "[Nothing was found" not in ask(engine_module, said, [passage(PASSAGE)])[-1]["content"]
-
-
-@pytest.mark.parametrize("said", [
-    "How many months are in a year?", "How many days are in a year?", "What color is the sky?", "What time is it?",
-    "What is the capital of Portugal?", "How long do I boil an egg?", "When is the dentist?", "Where is the vet?",
-    "Tell me the vet's number.", "what's the code for the garage door", "Is it true that the gardener comes on Fridays?",
-])
-def test_what_names_nothing_of_the_users_comes_as_it_was_said(engine_module, said):
-    """The Orin NX, 17 December, the 9B: "How many months are in a year?" was answered "There are twelve
-    months in a year. I don't have any information about your personal schedule or calendar in your
-    documents." and "How many days are in a year?" "... I do not have access to your personal documents
-    for this general fact.": until then the note came with whatever begins as a question does, and
-    she spoke to it. What she is to say of a fact of his own that nothing came with is in her
-    instructions, once."""
-    assert ask(engine_module, said, [])[-1]["content"] == said
-    assert engine_module.NOTE_FOR == r"\b(my|our|mine|ours)\b"
 
 
 @pytest.mark.parametrize("said", [
@@ -593,7 +578,7 @@ def test_the_engine_says_where_the_wait_for_a_reply_went(engine_module, monkeypa
     model.n_tokens = 913                    # what llama.cpp has read when it gives its first token: the prompt and that token
     engine = engine_with(engine_module, model, [passage(PASSAGE)])
     assert engine.timing == {}
-    assert list(engine.reply("What is my deductible?", [])) == ["It is 750 dollars."]
+    assert list(engine.reply("What is the deductible?", [])) == ["It is 750 dollars."]
     assert engine.timing == {"search_s": pytest.approx(0.05), "first_token_s": pytest.approx(1.25), "prompt_tokens": 912,
                              "tokens": 4, "written_s": pytest.approx(0.3)}
     assert ("[llm_engine] Reply: the search 0.05 s, the prompt's 912 tokens read in 1.20 s, 4 tokens written in 0.30 s"
@@ -1206,29 +1191,10 @@ def test_the_documents_are_for_facts_of_the_users_own_life_and_for_nothing_else(
     "anything about the user's own life", and a plan of the user's is that."""
     instructions = engine_module.INSTRUCTIONS
     assert "For a fact about the user's own life (home, car, money, trips, people, appointments) they are your only source" in instructions
-    assert ("- The documents matter only for such facts. Whatever else the user says or asks (what they think, "
-            "what you think, general knowledge, yourself) is answered without a word about the documents, "
+    assert ("- The documents matter only for such facts. Whatever else the user says or asks (what they think or "
+            "plan, what you think, general knowledge, yourself) is answered without a word about the documents, "
             "found or not.\n") in instructions
     assert "Never guess, and never answer such a question from general knowledge." in instructions
-
-
-def test_the_instructions_have_no_more_in_them_than_they_had(engine_module):
-    """The user, 17 December: "LLM needs to be as free of constraints as possble yet still provide adequate
-    reponses". What was wrong with what the 9B said of things that are about no document was mended by
-    taking words away, and by the code asking her a second time; nothing was added."""
-    instructions = engine_module.INSTRUCTIONS
-    assert len(instructions) <= 3131, "as long as they were on 16 December, at the most (750 tokens for the 9B)"
-    # "... when nothing comes with it, nothing was found" and "... or nothing was found, the whole answer is":
-    # with them, what is no question about him and came with nothing was answered that it was not found
-    assert "nothing was found" not in instructions and "nothing comes with it" not in instructions
-    assert ("- When the user asks for a fact about their own life and no passage answers it, the whole answer is one "
-            'sentence: "I did not find it in your documents."') in instructions
-    # "... and you say so when asked": she said so unasked, after the time ("It is 1:13 AM ... I do not know
-    # the news or the weather because I have no internet connection.", the Orin NX)
-    assert "- The date and time below. You know nothing else about the present, such as the news or the weather.\n" in instructions
-    assert "you say so when asked" not in instructions
-    # a plan of his may be weighed against what his documents say (his word of that day)
-    assert "or plan" not in instructions
 
 
 def test_she_offers_no_help_and_asks_for_nothing_she_could_do(engine_module):
@@ -2601,7 +2567,7 @@ def test_what_anybody_knows_is_answered_without_the_passages_the_search_found(as
     given = []
     assert list(engine.reply(asked, [], given=given.append)) == ["A year has 365 days."]
     [(messages, _settings)] = engine._llm.asked
-    assert last_of(messages) == asked, "as on a device that found nothing"
+    assert last_of(messages) == f"{asks_first.NO_PASSAGES}\n\n{asked}", "as on a device that found nothing"
     assert given == [[]] and engine.gave == [], "so no phrase is said, and nothing counts as read"
     assert engine.timing["first_without"] == "answered" and "first_without_s" not in engine.timing
     out = capsys.readouterr().out
@@ -2622,14 +2588,13 @@ def test_a_remark_comes_to_her_as_it_was_said(asks_first):
     ("Your ", "documents ", "do ", "not ", "say."), ("I ", "don't ", "have ", "that ", "in ", "my ", "records."),
     ("I'm ", "not ", "sure, ", "but ", "it ", "may ", "be ", "in ", "June.")])
 def test_when_she_does_not_know_without_them_they_are_read(asks_first, begins, capsys):
-    # (it names somebody: of what names nobody "I don't know" is an answer, I_DO_NOT_KNOW_IS_AN_ANSWER)
-    asked = "When is Mira's sports day?"
+    asked = "When is sports day?"
     engine = engine_with(asks_first, Models(begins, ("It ", "is ", "on ", "12 ", "June.")), scored(0.64, 0.61))
     given = []
     assert list(engine.reply(asked, HISTORY, given=given.append)) == ["It is on 12 June."], "nothing of the first is given"
     first, second = engine._llm.asked
     assert first[0][:-1] == second[0][:-1], "the same instructions and turns, so what was read of them is not read again"
-    assert last_of(first[0]) == asked
+    assert last_of(first[0]) == f"{asks_first.NO_PASSAGES}\n\n{asked}"
     assert last_of(second[0]).startswith(asked + "\n\n[Found in my documents for this:]\n\nFrom 1.txt:\nPassage 1.")
     assert files(given[0]) == ["1.txt", "2.txt"] and len(given) == 1, "the phrase is asked for when they are read, once"
     assert files(engine.gave) == ["1.txt", "2.txt"]
@@ -2742,7 +2707,7 @@ def test_asked_without_them_she_is_not_shown_the_answers_that_were_read_from_the
     assert says(asked) == "It is 555 0123."
     without, with_them = engine._llm.asked[2][0], engine._llm.asked[3][0]
     assert [turn["content"] for turn in without[1:-1]] == [general, "365."], "what she said of herself stays"
-    assert last_of(without) == asked
+    assert last_of(without) == f"{asks_first.NO_PASSAGES}\n\n{asked}"
     assert [turn["content"] for turn in with_them[1:-1]] == [general, "365.", of_documents, "Westmere."]
     assert "From 1.txt:" in last_of(with_them)
     out = capsys.readouterr().out
@@ -2806,302 +2771,6 @@ def test_asking_first_can_be_switched_off(asks_first, monkeypatch):
     engine = engine_with(asks_first, Models(("A ", "year ", "has ", "365 ", "days.")), scored(0.62, 0.61))
     assert list(engine.reply("How many days are in a year?", [])) == ["A year has 365 days."]
     assert len(engine._llm.asked) == 1 and "From 1.txt:" in last_of(engine._llm.asked[0][0])
-
-
-# ── "Not found" is her last word only when both ways were tried ─────────────
-
-EGG = "How long do I boil an egg?"
-
-
-def test_what_was_read_and_did_not_have_it_is_asked_again_without_it(asks_first, capsys):
-    """The Orin NX, 17 December: "How long do I boil an egg?", with a household's recipes among the
-    documents (0.70, none of them for an egg), was read at once and answered "I did not find it in your
-    documents."."""
-    model = Models(NOT_FOUND, ("About ", "seven ", "minutes."))
-    engine = engine_with(asks_first, model, scored(0.70, 0.65))
-    given = []
-    assert list(engine.reply(EGG, [], given=given.append)) == ["About seven minutes."], "nothing of the first is given"
-    first, second = engine._llm.asked
-    assert "[Found in my documents for this:]" in last_of(first[0])
-    assert last_of(second[0]) == EGG, "as it was said: no passages, and no note that nothing was found"
-    assert model.given == 4 + 3, 'she is stopped at "I did not find", the fourth piece'
-    assert files(given[0]) == ["1.txt", "2.txt"] and len(given) == 1, "the phrase was said while she read"
-    assert engine.gave == [], "what she says is of nothing in the documents"
-    assert engine.timing["with_them"] == "did not find it" and engine.timing["with_them_s"] >= 0
-    assert "first_without" not in engine.timing
-    out = capsys.readouterr().out
-    assert re.search(r"\[llm_engine\] With them she did not find it \(\d+\.\d\d s\), and it names nothing of the user's "
-                     r"own: she is asked without them", out)
-    assert "egg" not in out.lower(), "nothing of what was said is in the log"
-
-
-def test_a_fact_of_his_own_that_was_not_found_is_said_so_again(asks_first):
-    """Asked again without them, "Who is the gardener?" is what her instructions have her answer so."""
-    engine = engine_with(asks_first, Models(NOT_FOUND), scored(0.72, 0.7))
-    assert list(engine.reply("Who is the gardener?", [])) == ["I did not find it in your documents."]
-    assert len(engine._llm.asked) == 2 and engine.gave == []
-
-
-@pytest.mark.parametrize("said", ["Who is our dentist?", "What is the policy number of my life insurance?",
-                                  "Which of the two keys is mine?"])
-def test_what_names_something_of_his_is_not_asked_again(asks_first, said):
-    """The documents are the only place it could be, and she has read them."""
-    engine = engine_with(asks_first, Models(NOT_FOUND), scored(0.72, 0.7))
-    assert list(engine.reply(said, [])) == ["I did not find it in your documents."]
-    assert len(engine._llm.asked) == 1 and files(engine.gave) == ["1.txt", "2.txt"] and "with_them" not in engine.timing
-
-
-@pytest.mark.parametrize("said", ["There should be a document with expenses from last year.", "Is there anything about a gardener in the documents?",
-                                  "Did I upload the lease?", "What do those papers say about the roof?"])
-def test_what_speaks_of_the_documents_is_not_asked_again(asks_first, said):
-    """What she says of what she has is the answer: asked "There should be a document with expenses from
-    last year.", the 9B began "I did not find a document with expenses from 2025" and went on to say
-    which times it has; asked again without the passages, it said the one sentence, eight seconds later."""
-    engine = engine_with(asks_first, Models(NOT_FOUND), scored(0.72, 0.7))
-    assert list(engine.reply(said, [])) == ["I did not find it in your documents."]
-    assert len(engine._llm.asked) == 1 and files(engine.gave) == ["1.txt", "2.txt"] and "with_them" not in engine.timing
-
-
-def test_told_that_no_passage_names_the_time_she_is_not_asked_again(asks_first):
-    """She is told then to say which times the passages are for, and that is the answer."""
-    found = [passage("Kiln shelf. Total: 12.", file="bought.xlsx", heading="The first sheet", score=0.72),
-             passage("Glaze. Total: 15.", file="bought.xlsx", heading="The second sheet", score=0.70)]
-    engine = engine_with(asks_first, Models(NOT_FOUND), found)
-    assert list(engine.reply("What was spent this month?", [])) == ["I did not find it in your documents."]
-    assert "[Not one of these passages names " in last_of(engine._llm.asked[0][0])
-    assert len(engine._llm.asked) == 1 and "with_them" not in engine.timing
-
-
-def test_given_the_whole_of_a_document_in_short_she_is_not_asked_again(asks_first):
-    engine = engine_with(asks_first, Models(NOT_FOUND), of_the_conversation())
-    engine._search.maps = {"messages.html": IN_SHORT}
-    assert list(engine.reply("What is the conversation with Tobias about?", [])) == ["I did not find it in your documents."]
-    assert len(engine._llm.asked) == 1 and "with_them" not in engine.timing
-
-
-def test_what_goes_on_from_an_answer_out_of_the_documents_is_not_asked_again(asks_first):
-    before, asked = "Who is the plumber?", "What is his number?"
-    history = [{"role": "user", "content": before}, {"role": "assistant", "content": "Dev Okafor."}]
-    engine = engine_with(asks_first, Models(("Dev ", "Okafor.",), NOT_FOUND), scored(0.8, 0.7))
-    assert list(engine.reply(before, [])) == ["Dev Okafor."]
-    assert list(engine.reply(asked, history)) == ["I did not find it in your documents."]
-    assert len(engine._llm.asked) == 2
-    # ... but what is about something new is, also after such an answer
-    engine = engine_with(asks_first, Models(("Dev ", "Okafor.",), NOT_FOUND, ("Seven ", "minutes.")), scored(0.8, 0.7))
-    assert list(engine.reply(before, [])) == ["Dev Okafor."]
-    assert list(engine.reply(EGG, history)) == ["Seven minutes."]
-    without = engine._llm.asked[2][0]
-    assert [turn["content"] for turn in without[1:]] == [EGG], "and she is not shown the answer that was read from them"
-
-
-def test_with_nothing_found_she_is_not_shown_the_answers_that_were_read_from_the_documents(asks_first, capsys):
-    """The household's documents, the 9B, 17 December: "Who is the dentist?", which they do not have and
-    for which nothing was given, asked after the plumber and the car insurance: "The dentist is Dr. Elena
-    Rossi, and her clinic is located on Maple Street."; the vet's number and the accountant likewise, three
-    of ten. The note that nothing was found comes only with what names something of his."""
-    from collections import defaultdict
-    general, of_documents, asked = "How many days are in a year?", "Who is the plumber?", "Who is the dentist?"
-    found = defaultdict(list, {general: [], of_documents: scored(0.8), asked: []})
-    engine = engine_with(asks_first, Models(("365.",), ("Dev ", "Okafor.",), NOT_FOUND), found)
-    engine._search.of_its_words = defaultdict(float)        # nothing is searched for as the conversation
-    history = []
-
-    def says(said):
-        reply = " ".join(engine.reply(said, list(history)))
-        history.extend([{"role": "user", "content": said}, {"role": "assistant", "content": reply}])
-        return reply
-
-    assert says(general) == "365." and says(of_documents) == "Dev Okafor."
-    assert says(asked) == "I did not find it in your documents."
-    last = engine._llm.asked[2][0]
-    assert [turn["content"] for turn in last[1:]] == [general, "365.", asked], "what she said of herself stays"
-    assert "Replying: 1 turn(s) of history, without 1 answer(s) that were read from the documents" in capsys.readouterr().out
-    # ... and with something found she is shown the conversation whole, as she was
-    assert says(of_documents) == "I did not find it in your documents."
-    assert len(engine._llm.asked[3][0]) == 2 + 2 * 3
-
-
-def test_what_she_did_not_know_without_them_is_not_asked_a_third_time(asks_first):
-    """Both ways were tried by then."""
-    engine = engine_with(asks_first, Models(NOT_FOUND, NOT_FOUND), scored(0.6, 0.59))
-    assert list(engine.reply("When is sports day?", [])) == ["I did not find it in your documents."]
-    assert len(engine._llm.asked) == 2 and files(engine.gave) == ["1.txt", "2.txt"]
-
-
-def test_with_something_he_told_her_of_himself_it_is_not_asked_again(asks_first, monkeypatch):
-    monkeypatch.setattr(asks_first.told, "about_text", lambda said, earlier="": "[What I told you of myself:]\n- I sail.")
-    engine = engine_with(asks_first, Models(NOT_FOUND), scored(0.7, 0.69))
-    assert list(engine.reply("Is the harbour far from here?", [])) == ["I did not find it in your documents."]
-    assert len(engine._llm.asked) == 1
-
-
-def test_only_how_she_begins_sends_her_back(asks_first):
-    said = ("It ", "is ", "750 ", "dollars. ", "I ", "did ", "not ", "find ", "the ", "date.")
-    engine = engine_with(asks_first, Models(said), scored(0.8, 0.7))
-    assert list(engine.reply("What is the deductible?", [])) == ["It is 750 dollars.", "I did not find the date."]
-    assert len(engine._llm.asked) == 1 and files(engine.gave) == ["1.txt", "2.txt"]
-
-
-def test_called_off_while_she_reads_she_is_not_asked_again(asks_first):
-    stop = threading.Event()
-
-    class StopsHer(Models):
-        def create_chat_completion(self, messages, **settings):
-            for piece in super().create_chat_completion(messages, **settings):
-                yield piece
-                stop.set()
-
-    engine = engine_with(asks_first, StopsHer(NOT_FOUND, ("Seven ", "minutes.")), scored(0.7, 0.65))
-    assert list(engine.reply(EGG, [], stop)) == []
-    assert len(engine._llm.asked) == 1
-
-
-def test_not_found_can_be_her_last_word_as_it_was(asks_first, monkeypatch):
-    monkeypatch.setattr(asks_first, "NOT_FOUND_IS_ASKED_AGAIN", False)
-    engine = engine_with(asks_first, Models(NOT_FOUND, ("Seven ", "minutes.")), scored(0.7, 0.65))
-    assert list(engine.reply(EGG, [])) == ["I did not find it in your documents."]
-    assert len(engine._llm.asked) == 1
-
-
-# ── A remark is asked without the passages first, whatever they score ────────
-
-REMARK = "I know, that is what I keep telling myself, a little at a time."
-
-
-def test_a_remark_is_asked_without_them_whatever_they_score_and_whatever_it_points_back_at(asks_first, capsys):
-    """The Orin NX, 16 and 17 December, with a conversation exported from a messenger on it: such a remark was given
-    nine pieces of it at 0.58 to 0.66, as what goes on from the answer before it for its "that", "Let me
-    check what you know." was said, and her first sentence came 8.6 s after it."""
-    before = "How are the two of them getting on with the boat?"
-    history = [{"role": "user", "content": before}, {"role": "assistant", "content": "They launched her in May."}]
-    engine = engine_with(asks_first, Models(("Good. ", "Keep ", "at ", "it.")),
-                         {REMARK: scored(0.56, 0.5), f"{before} {REMARK}": scored(0.66, 0.65)})
-    engine.gave = scored(0.8)                   # the answer before it was read from the documents
-    given = []
-    assert list(engine.reply(REMARK, history, given=given.append)) == ["Good.", "Keep at it."]
-    assert engine.not_sure == "this asks for nothing" and given == [[]] and engine.gave == []
-    assert len(engine._llm.asked) == 1 and last_of(engine._llm.asked[0][0]) == REMARK
-    out = capsys.readouterr().out
-    assert "[llm_engine] Not sure of them (this asks for nothing): she is asked without them first" in out
-
-
-@pytest.mark.parametrize("said, why", [
-    ("And the electrician's.", "it goes on with the question before it"),
-    ("What about Elena?", "so does this"),
-    ("The registration of our car, please.", "it names something of his"),
-    ("Tell me what the boiler manual says about F2.", "a request"),
-    ("The boiler says F2, what now?", "it has a question mark"),
-])
-def test_what_asks_for_something_is_weighed_as_it_was(asks_first, said, why):
-    assert not asks_first.a_remark(said), why
-
-
-@pytest.mark.parametrize("said", [REMARK, "It's been a long week.", "The boiler says F2.", "That's a lot.", "So that's done then.",
-                                  "I'm hungry.", "Not much."])
-def test_what_asks_for_nothing(asks_first, said):
-    assert asks_first.a_remark(said)
-
-
-def test_a_remark_that_is_close_by_itself_is_read_for_at_once(asks_first):
-    """ "The boiler says F2." asks for nothing by its words. With every remark asked without the passages
-    first, the 9B said of it and of "The heating has stopped and the display says L2." what such a code
-    means on boilers in general (the household's 234, the Mac, 17 December)."""
-    engine = engine_with(asks_first, Models(("That ", "is ", "low ", "pressure.")), scored(0.73, 0.7))
-    assert list(engine.reply("The boiler says F2.", [])) == ["That is low pressure."]
-    assert files(engine.gave) == ["1.txt", "2.txt"] and "first_without" not in engine.timing and engine.sure is True
-
-
-def test_a_remark_she_does_not_know_what_to_say_to_is_read_for(asks_first):
-    engine = engine_with(asks_first, Models(NOT_FOUND, ("That ", "is ", "low ", "pressure.")), scored(0.64, 0.6))
-    engine._search.rare_together = {"The display says F2.": 2}          # (which would make a question one to read for at once)
-    assert list(engine.reply("The display says F2.", [])) == ["That is low pressure."]
-    assert files(engine.gave) == ["1.txt", "2.txt"] and engine.timing["first_without"] == "did not know"
-    assert engine.sure is False, "and the phrase said meanwhile is a plain one (llm/client.py)"
-
-
-def test_a_remark_can_be_weighed_as_a_question_is(asks_first, monkeypatch):
-    monkeypatch.setattr(asks_first, "A_REMARK_IS_ASKED_WITHOUT", False)
-    before = "How are the two of them getting on with the boat?"
-    history = [{"role": "user", "content": before}, {"role": "assistant", "content": "They launched her in May."}]
-    engine = engine_with(asks_first, Models(("Good.",)), {REMARK: scored(0.56, 0.5), f"{before} {REMARK}": scored(0.66, 0.65)})
-    assert list(engine.reply(REMARK, history)) == ["Good."]
-    assert engine.not_sure == "" and files(engine.gave)[:2] == ["1.txt", "2.txt"], "searched for as the conversation, and read"
-
-
-def test_the_engine_says_whether_the_search_was_sure_of_what_she_reads(asks_first):
-    engine = engine_with(asks_first, Models(("It ", "is ", "750 ", "dollars.")), scored(0.8, 0.7))
-    assert engine.sure is True
-    list(engine.reply("What is the deductible?", []))
-    assert engine.sure is True
-    engine = engine_with(asks_first, Models(NOT_FOUND, ("It ", "is ", "on ", "12 ", "June.")), scored(0.64, 0.61))
-    list(engine.reply("When is sports day?", []))
-    assert engine.sure is False
-
-
-# ── A question tagged on to a sentence does not point back ───────────────────
-
-@pytest.mark.parametrize("said", ["Spiders are insects, aren't they?", "The bins go out on Monday, don't they?",
-                                  "The capital of Australia is Sydney, isn't it?", "Whales are fish, are they not?",
-                                  "A tomato is a fruit, is it?"])
-def test_the_pronoun_of_a_tag_stands_for_what_the_sentence_names(asks_first, said):
-    assert asks_first.POINTS_BACK.search(said) and not asks_first.points_back(said)
-
-
-@pytest.mark.parametrize("said", ["It leaks, doesn't it?", "That's a lot, isn't it?", "Where are they?", "Which one is it?",
-                                  "Is it?", "Why is it?", "What is his number?", "And the electrician's.", "Who else?"])
-def test_what_points_back_with_another_word_still_does(asks_first, said):
-    assert asks_first.points_back(said)
-
-
-def test_this_month_does_not_point_back(asks_first):
-    assert not asks_first.points_back("Great. Now summarize my expenses for this month.")
-
-
-def test_a_tagged_question_is_not_searched_for_as_the_conversation(asks_first, capsys):
-    """The Orin NX, 17 December: "Spiders are insects, aren't they?", asked after four questions about the
-    household's documents, was given seven passages of an insurance policy at 0.72 for its "they", and "Let
-    me check if spiders are insects." was said while she read them."""
-    before, asked = "What is the deductible on my home insurance?", "Spiders are insects, aren't they?"
-    engine = engine_with(asks_first, Model(), {asked: scored(0.5), f"{before} {asked}": scored(0.72, 0.69)})
-    engine._search.of_its_words = {asked: 0.0}
-    assert engine.find(asked, [before]) == []
-    assert "Passages: none (the nearest, at 0.50, " in capsys.readouterr().out
-
-
-def test_a_tag_can_point_back_as_it_did(asks_first, monkeypatch):
-    monkeypatch.setattr(asks_first, "A_TAG", None)
-    assert asks_first.points_back("Spiders are insects, aren't they?")
-
-
-# ── "I don't know" may be an answer ─────────────────────────────────────────
-
-def test_i_do_not_know_sends_her_to_the_passages_unless_it_is_an_answer(asks_first, monkeypatch):
-    know = ("I ", "don't ", "know ", "what ", "plan ", "you ", "mean.")
-    monkeypatch.setattr(asks_first, "I_DO_NOT_KNOW_IS_AN_ANSWER", False)
-    engine = engine_with(asks_first, Models(know, ("It ", "is ", "on ", "12 ", "June.")), scored(0.57, 0.55))
-    assert list(engine.reply("Okay, so what's the plan?", [])) == ["It is on 12 June."]
-    monkeypatch.setattr(asks_first, "I_DO_NOT_KNOW_IS_AN_ANSWER", True)
-    engine = engine_with(asks_first, Models(know, ("It ", "is ", "on ", "12 ", "June.")), scored(0.57, 0.55))
-    assert list(engine.reply("Okay, so what's the plan?", [])) == ["I don't know what plan you mean."]
-    assert len(engine._llm.asked) == 1 and engine.gave == []
-    # ... and what she did not find is read for all the same
-    engine = engine_with(asks_first, Models(NOT_FOUND, ("It ", "is ", "on ", "12 ", "June.")), scored(0.57, 0.55))
-    assert list(engine.reply("When is sports day?", [])) == ["It is on 12 June."]
-    # ... and so is what names somebody: the household's 234, "Can Toby drive the car?" (0.59), the 9B's "I don't know"
-    engine = engine_with(asks_first, Models(("I ", "don't ", "know."), ("No, ", "he ", "is ", "not ", "insured.")), scored(0.59, 0.55))
-    assert list(engine.reply("Can Toby drive the car?", [])) == ["No, he is not insured."]
-
-
-@pytest.mark.parametrize("said", ["Can Toby drive the car?", "What did Elena agree to do for the Residents Association?",
-                                  "Okay. And when are we in Lisbon?", "What's on next Friday?"])
-def test_what_names_somebody_or_some_place(asks_first, said):
-    assert asks_first.names_someone(said)
-
-
-@pytest.mark.parametrize("said", ["Okay, so what's the plan?", "What's in the news today?", "Will the stock market go up tomorrow?",
-                                  "Well. What do I do now?", "Okay. I'm not sure. Is it late?", "Hey Aura, what is on?"])
-def test_what_names_nobody(asks_first, said):
-    assert not asks_first.names_someone(said)
 
 
 def test_the_values_the_engine_has():

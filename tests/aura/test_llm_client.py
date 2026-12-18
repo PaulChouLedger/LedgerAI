@@ -517,49 +517,6 @@ def test_a_phrase_that_fails_its_test_is_not_said_and_a_plain_one_is_said_in_its
     assert '[llm_client] While the answer is worked out: "Let me look into that." (in its place)' in said
 
 
-def test_what_the_search_was_not_sure_of_is_read_behind_a_plain_phrase(llm, capsys):
-    """The Orin NX, 17 December: "Okay, so what's the plan?", said to her welcome, was asked without the
-    passages first, she did not know, and "Let me check the plan." was said while she read ten passages
-    of a household's budget. The small model names what was asked about; whether that is in the documents
-    is what the search was not sure of."""
-    llm.engine.sure = False
-    llm.replies("Okay, so what's the plan?", ["I don't know of one."])
-    llm.engine.passages["Okay, so what's the plan?"] = PASSAGES
-    llm.client.stream_chat("Okay, so what's the plan?")
-    assert llm.filler.asked == [], "the small model is not asked"
-    assert llm.events[1] == ("llm.filler", {"text": "Let me look into that."})
-    assert ('[llm_client] While the answer is worked out: "Let me look into that." '
-            "(the search was not sure of what she reads)") in capsys.readouterr().out
-    # ... and what it was sure of is named, as it was
-    llm.engine.sure = True
-    llm.replies("Who signed the lease?", ["Mara Voss signed it."])
-    llm.engine.passages["Who signed the lease?"] = PASSAGES
-    llm.client.stream_chat("Who signed the lease?")
-    assert [question for question, _ in llm.filler.asked] == ["Who signed the lease?"]
-
-
-def test_the_phrase_can_name_the_thing_whenever_she_reads(llm, monkeypatch):
-    monkeypatch.setattr(sys.modules["llm.client"], "NAMES_IT_ONLY_WHEN_SURE", False)
-    llm.engine.sure = False
-    llm.replies("Okay, so what's the plan?", ["I don't know of one."])
-    llm.engine.passages["Okay, so what's the plan?"] = PASSAGES
-    llm.client.stream_chat("Okay, so what's the plan?")
-    assert [question for question, _ in llm.filler.asked] == ["Okay, so what's the plan?"]
-
-
-def test_what_was_read_and_did_not_have_it_does_not_count_as_given(llm):
-    """She was asked again without the passages (llm/engine.py), and what she said is of nothing in the
-    documents: the conversation does not listen for a reply to it as to an answer from them."""
-    llm.replies("How long do I boil an egg?", ["Seven minutes."])
-    llm.engine.passages["How long do I boil an egg?"] = PASSAGES
-    llm.engine.gave = []
-    llm.client.stream_chat("How long do I boil an egg?")
-    assert llm.client.gave_passages is False
-    llm.engine.gave = PASSAGES
-    llm.client.stream_chat("How long do I boil an egg?")
-    assert llm.client.gave_passages is True
-
-
 def test_with_no_small_model_to_ask_the_plain_phrase_is_said_at_once(llm, capsys):
     """Its file is not there, or its process has ended too often: the documents are read all the same."""
     llm.filler.there = False
