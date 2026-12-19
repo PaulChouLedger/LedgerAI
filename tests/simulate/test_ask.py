@@ -431,12 +431,10 @@ def test_the_conversation_is_what_its_script_writes_and_is_counted_as_its_script
     assert len(counted["months"]) == 16 and len(set(counted["by"].values())) == 2, "one of the two wrote more"
     # ... which is what the app's reader counts of the file, and it reads every message with its day and its sender
     monkeypatch.syspath_prepend(str(REPO / "aura"))
-    documents = importlib.import_module("rag.documents")
-    facts = documents.facts(written)
+    facts, passages = _as_read(written)
     assert (facts["kind"], facts["title"], facts["messages"]) == ("conversation", make.FRIEND, counted["messages"])
     assert dict(map(tuple, facts["by"])) == counted["by"] and dict(map(tuple, facts["months"])) == counted["months"]
     assert (facts["first"], facts["last"]) == (counted["first"], counted["last"])
-    passages = documents.passages(written)
     lines = [line for passage in passages for line in passage.text.splitlines()]
     assert len(lines) == counted["messages"]
     assert all(re.match(r"\d{1,2} [A-Z][a-z]+, \d\d:\d\d, (Mara Lind|Tobias Renner): \S", line) for line in lines)
@@ -499,19 +497,18 @@ def test_the_documents_asked_about_as_a_whole_are_what_their_script_writes(monke
     assert len(make.MATTERS) == 6 and [f"{year}-{month:02d}" for year, month in months] == sorted(counted["months"])
     # ... which is what the app's reader counts of the file; each says what is his or hers to say
     monkeypatch.syspath_prepend(str(REPO / "aura"))
-    documents = importlib.import_module("rag.documents")
     conversation = tmp_path / "messages.html"
-    facts = documents.facts(conversation)
+    facts, passages = _as_read(conversation)
     assert (facts["kind"], facts["title"], facts["messages"]) == ("conversation", make.FRIEND, counted["messages"])
-    lines = [line for passage in documents.passages(conversation) for line in passage.text.splitlines()]
+    lines = [line for passage in passages for line in passage.text.splitlines()]
     assert len(lines) == counted["messages"]
     assert all(re.match(r"\d{1,2} [A-Z][a-z]+, \d\d:\d\d, (Elin Varga|Jonas Pike): \S", line) for line in lines)
     assert {line.split(", ")[2].split(":")[0] for line in lines if "I keep rewriting my notice" in line} == {"Jonas Pike"}
     assert {line.split(", ")[2].split(":")[0] for line in lines if "Biscuit ate" in line} == {"Elin Varga"}
     # the minutes are long enough to be read through for a map, and the workbook is not
     maps = importlib.import_module("rag.maps")
-    assert len(documents.passages(tmp_path / "minutes_2025.md")) >= maps.FROM_PASSAGES
-    assert len(documents.passages(tmp_path / "Order_Summary_Updated.xlsx")) < maps.FROM_PASSAGES
+    assert len(_as_read(tmp_path / "minutes_2025.md")[1]) >= maps.FROM_PASSAGES
+    assert len(_as_read(tmp_path / "Order_Summary_Updated.xlsx")[1]) < maps.FROM_PASSAGES
     assert len(make.MEETINGS) == 12 and len({matter for *_rest, matter, _said in make.MEETINGS}) == 12
 
 
@@ -537,6 +534,13 @@ def test_the_set_about_documents_as_a_whole_is_what_its_script_writes(monkeypatc
 
 
 THINGS = SIMULATE / "things"
+
+
+def _as_read(path: Path) -> tuple:
+    """A file as the app's ingest reads it (aura/ingest/): what it counted of it, and its passages."""
+    parse, chunk = importlib.import_module("ingest.parse"), importlib.import_module("ingest.chunk")
+    read = parse.read(path)
+    return read.counted, chunk.cut(read.blocks)
 
 
 def _of_things(monkeypatch, name: str):
@@ -584,8 +588,8 @@ def test_the_documents_about_things_are_what_their_script_writes(monkeypatch, tm
     assert not re.search(r"\b(20|30) March", text[make.MAIL])
     # the app's reader takes each of them, and none is long enough to be read through for a map
     monkeypatch.syspath_prepend(str(REPO / "aura"))
-    documents, maps = importlib.import_module("rag.documents"), importlib.import_module("rag.maps")
-    assert all(0 < len(documents.passages(path)) < maps.FROM_PASSAGES for path in written)
+    maps = importlib.import_module("rag.maps")
+    assert all(0 < len(_as_read(path)[1]) < maps.FROM_PASSAGES for path in written)
 
 
 def test_the_set_about_things_is_what_its_script_writes(monkeypatch):

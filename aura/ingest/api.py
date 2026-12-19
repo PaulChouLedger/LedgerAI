@@ -1,0 +1,167 @@
+"""
+ingest.api -- What the chat side asks of the user's documents. The one module of the ingest it imports.
+
+    documents = api.Documents(DATA_DIR)
+    documents.by_meaning("Who is the plumber?", 6, 0.5)     # the search (search.py), each passage a Found
+    documents.by_words("Who is the plumber?", 4, 0.8)
+    documents.every()                                       # every passage that can be asked about, in order
+    documents.files()                                       # name -> its size, when it was written, what was counted of it
+    api.listing(DATA_DIR)                                   # every file of the user's, and what became of it
+
+The search holds the vectors in memory and is one thread's: the thread that
+answers. What only reads the database (`every`, `files`, `settled`,
+`listing`) may be asked from any thread.
+
+`where` is where.py: a passage's sentences and where each stands.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Callable, Optional
+
+import numpy as np
+
+from ingest import queue, store, where          # noqa: F401  (`where` is for the chat side)
+from ingest.embed import Embedder, as_embedded  # noqa: F401  (and so is `as_embedded`)
+from ingest.records import DONE, ERROR, NEW, READY, RUNNING, Found
+from ingest.search import Search
+from ingest.store import Store
+
+
+def input_dir(data_dir: Path) -> Path:
+    """Where the user's files are."""
+    return queue.input_dir(data_dir)
+
+
+def database(data_dir: Path) -> Path:
+    """The file everything made of them is kept in."""
+    return store.database(data_dir)
+
+
+class Documents:
+    """The user's documents as they can be asked about, in the data folder `data_dir`."""
+
+    def __init__(self, data_dir: Path, embedder: Optional[Callable] = None) -> None:
+        self._data_dir = Path(data_dir)
+        self._db = Store(data_dir)
+        self.embed = embedder if embedder is not None else Embedder()
+        self._search = Search(self._db, self.embed)
+
+    # ----- The search (one thread's) -----
+
+    def by_meaning(self, question: str, most: int, least: float) -> list[Found]:
+        return self._search.by_meaning(question, most, least)
+
+    def by_words(self, question: str, most: int, within: float) -> list[Found]:
+        return self._search.by_words(question, most, within)
+
+    def share(self, question: str) -> float:
+        return self._search.share(question)
+
+    def rare_together(self, question: str, in_at_most: float, least: int) -> int:
+        return self._search.rare_together(question, in_at_most, least)
+
+    def vector(self, question: str) -> np.ndarray:
+        """The embedding model's vector of `question`, for what is scored beside the passages."""
+        return self._search.vector(question)
+
+    def scored(self, question: str, passages: list[Found]) -> list[Found]:
+        """`passages` again, in their order, each with how close it is to `question`."""
+        return self._search.scored(question, [passage.id for passage in passages])
+
+    # ----- What there is (any thread's) -----
+
+    def generation(self) -> int:
+        """Another number whenever what can be asked about has changed."""
+        return self._db.generation()
+
+    def every(self) -> list[Found]:
+        """Every passage that can be asked about, in the order of the files' names and of each
+        file, with a score of 0."""
+        names = {document.id: document.name for document in store.documents.every(self._db) if document.state == READY}
+        found = []
+        for document_id, name in sorted(names.items(), key=lambda one: one[1]):
+            found += [Found(name, passage.heading, passage.text, 0.0, passage.parts, passage.id)
+                      for passage in store.passages.of(self._db, document_id)]
+        return found
+
+    def document(self, name: str) -> list[Found]:
+        """The passages of the file `name`, in its order; none of one that cannot be asked about."""
+        known = store.documents.named(self._db, name)
+        if known is None or known.state != READY:
+            return []
+        return [Found(name, passage.heading, passage.text, 0.0, passage.parts, passage.id)
+                for passage in store.passages.of(self._db, known.id)]
+
+    def files(self) -> dict:
+        """The files that can be asked about: name -> {"size", "mtime_ns", "counted"}, the last
+        being what the code counted of the file as a whole ({} of most)."""
+        return {document.name: {"size": document.size, "mtime_ns": document.mtime_ns, "counted": document.counted}
+                for document in store.documents.every(self._db) if document.state == READY}
+
+    def unreadable(self) -> dict:
+        """The files nothing could be made of: name -> why."""
+        return {document.name: document.error for document in store.documents.every(self._db) if document.state == ERROR}
+
+    def settled(self) -> bool:
+        """Whether every file of the user's is taken as it is now and the work on it is over."""
+        return settled(self._data_dir, self._db)
+
+    def listing(self) -> list[dict]:
+        return listing(self._data_dir, self._db)
+
+    def close(self) -> None:
+        self._db.close()
+
+
+_stores: dict = {}
+
+
+def _store(data_dir: Path) -> Store:
+    """The database of `data_dir`, one for the process: each thread has a connection of its own in it."""
+    return _stores.setdefault(Path(data_dir), Store(data_dir))
+
+
+def _files(data_dir: Path) -> dict:
+    try:
+        return queue.files_in(input_dir(data_dir))
+    except FileNotFoundError:
+        return {}
+
+
+def settled(data_dir: Path, db: Optional[Store] = None) -> bool:
+    """Whether every file of the user's is taken as it is now and the work on it is over."""
+    db = db if db is not None else _store(data_dir)
+    known = {document.name: document for document in store.documents.every(db)}
+    return all(name in known and (known[name].size, known[name].mtime_ns) == about and known[name].state != NEW
+               for name, about in _files(data_dir).items())
+
+
+def listing(data_dir: Path, db: Optional[Store] = None) -> list[dict]:
+    """Every one of the user's files with what was made of it, in the order of their names, for
+    the upload page to show:
+
+        {"name": "notes.txt", "passages": 12}       it can be asked about
+        {"name": "locked.pdf", "error": "..."}      nothing could be made of it, and why
+        {"name": "policy.pdf"}                      it is not begun, as it is now
+        {"name": "policy.pdf", "progress": 0.4}     it is being read, and how far that is: from 0 to
+                                                    under 1, never smaller than it was for the file as
+                                                    it is now (stages.py)
+    """
+    db = db if db is not None else _store(data_dir)
+    known = {document.name: document for document in store.documents.every(db)}
+    passages = store.passages.how_many(db)
+    begun = {job.document for job in store.jobs.of(db) if job.state in (RUNNING, DONE)}
+    found = []
+    for name, about in sorted(_files(data_dir).items()):
+        document = known.get(name)
+        if document is None or (document.size, document.mtime_ns) != about:
+            found.append({"name": name})
+        elif document.state == ERROR:
+            found.append({"name": name, "error": document.error})
+        elif document.state == READY:
+            found.append({"name": name, "passages": passages.get(document.id, 0)})
+        else:
+            found.append({"name": name, "progress": document.progress} if document.id in begun else {"name": name})
+    return found

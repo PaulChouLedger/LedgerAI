@@ -1,0 +1,489 @@
+"""Tests for the user's documents as the answering code asks for them (aura/llm/library.py): the
+search the engine holds, and the listing the upload page shows.
+
+The ingest (aura/ingest/) runs for real on files of the test's own and the search asks it through
+ingest/api.py, both with a stand-in for the embedding model (two texts are as close as the words
+they share). The cases are those the search of before was held to (tests/aura/test_rag_index.py).
+
+Limit: what the real embedding model finds, no test here says; tools/simulate/ask.py --search does.
+
+Run:  .venv/bin/python -m pytest tests/aura/test_llm_library.py -q
+"""
+
+import inspect
+import re
+import types
+
+import pytest
+
+from ingest_stand_ins import REPO, Words, put
+
+from ingest import run, store                            # noqa: E402
+from ingest.records import READY, Cut                    # noqa: E402
+from llm import library                                  # noqa: E402
+from llm.library import Found, Search, as_listed, listing  # noqa: E402
+from rag import maps                                     # noqa: E402
+
+PLUMBER = "Tradespeople\n\nThe plumber is Dev Okafor, 555 0177.\n"
+ALARM = "Alarm\n\nThe burglar alarm is by the front door. The code is 2749.\n"
+HOUSE = (PLUMBER + "\n" + ALARM + "\nPaint\n\nThe living room walls are Slate Mist. The front door is Deep Juniper.\n")
+MANUAL = "".join(f"{word.capitalize()} valve\n\nThe {word} valve is opened with the {word} key.\n\n"
+                 for word in "red blue green grey black white brown pink amber olive teal plum".split())
+ALARM_CODE = "what is the code of the burglar alarm"
+
+
+@pytest.fixture
+def data(tmp_path):
+    (tmp_path / "input").mkdir()
+    return tmp_path
+
+
+@pytest.fixture
+def ingest(data):
+    one = run.Ingest(data, Words())
+    yield one
+    one.close()
+
+
+def search_of(data) -> Search:
+    return Search(data, Words())
+
+
+# --- What is found ----------------------------------------------------------------------------
+
+def test_the_closest_passages_come_first_with_where_they_are_from(data, ingest):
+    put(data, "household_notes.txt", HOUSE)
+    ingest.sync()
+    found = search_of(data).find(ALARM_CODE, most=2, least_score=0.0)
+    assert [passage.heading for passage in found] == ["Alarm", "Paint"]
+    assert found[0] == Found("household_notes.txt", "Alarm", "The burglar alarm is by the front door. The code is 2749.",
+                             found[0].score)
+    assert 0.5 < found[0].score <= 1.0 and found[0].score > found[1].score > 0
+    assert found[0].parts, "it says where it stands in its document"
+
+
+def test_no_more_passages_than_asked_for_and_none_under_the_score(data, ingest):
+    put(data, "household_notes.txt", HOUSE)
+    ingest.sync()
+    search = search_of(data)
+    assert len(search.find(ALARM_CODE, most=3, least_score=0.0)) == 3
+    assert len(search.find(ALARM_CODE, most=1, least_score=0.0)) == 1
+    best = search.find(ALARM_CODE, most=3, least_score=0.0)[0].score
+    assert [passage.heading for passage in search.find(ALARM_CODE, most=3, least_score=best)] == ["Alarm"], \
+        "a passage that scores exactly the least is kept"
+    assert search.find(ALARM_CODE, most=3, least_score=best + 0.01) == []
+    assert search.find("zebra", most=3, least_score=0.1) == []
+
+
+def test_before_there_is_a_document_nothing_is_found(data):
+    search = search_of(data)
+    assert search.find("plumber", most=3, least_score=0.0) == []
+    assert search.by_words("plumber", most=3, within=0.8) == []
+    assert search.has_of_its_words("plumber") == 0.0
+    assert search.rare_words_together("plumber", 0.02, 3) == 0
+    assert search.all_of("household_notes.txt", "plumber", 8) == []
+    assert search.how_many_of("household_notes.txt") == 0
+    assert search.their_list("Which documents do I have?") is None
+    assert search.facts_of("household_notes.txt") == {} and search.map_of("household_notes.txt") == {}
+    assert search.in_short("household_notes.txt", 6000) is None and search.begins("household_notes.txt", "Alarm") == []
+    assert search_of(data / "nothing here yet").ready() == 0
+
+
+def test_all_of_a_short_document_is_given_in_its_order_with_how_close_each_passage_is(data, ingest):
+    """For what asks for the whole of something (llm/engine.py, WHOLE): the passages that score best are
+    a part of it."""
+    put(data, "household_notes.txt", HOUSE)
+    put(data, "other.txt", "Garden\n\nThe burglar alarm of the shed has the code 1188.\n")
+    ingest.sync()
+    search = search_of(data)
+    whole = search.all_of("household_notes.txt", ALARM_CODE, 3)
+    assert [passage.heading for passage in whole] == ["Tradespeople", "Alarm", "Paint"]
+    assert whole[1].score > whole[0].score and whole[1].score > whole[2].score
+    best = search.find(ALARM_CODE, most=1, least_score=0.0)[0]
+    assert whole[1] == best and whole[1].score == pytest.approx(best.score)
+    assert search.how_many_of("household_notes.txt") == 3 and search.how_many_of("other.txt") == 1
+    # a document with more passages than that is not given, nor one that is not there
+    assert search.all_of("household_notes.txt", ALARM_CODE, 2) == []
+    assert search.all_of("nothing.txt", "alarm", 8) == [] and search.how_many_of("nothing.txt") == 0
+    # what says what the documents are (rag/about.py) is no passage of a document
+    assert all(passage.file == "household_notes.txt" for passage in whole)
+
+
+def test_the_words_of_a_question_are_asked_of_the_documents_passages(data, ingest):
+    put(data, "household_notes.txt", HOUSE)
+    ingest.sync()
+    search = search_of(data)
+    assert [passage.heading for passage in search.by_words(ALARM_CODE, most=4, within=0.8)] == ["Alarm"]
+    assert search.has_of_its_words(ALARM_CODE) == pytest.approx(1.0)
+    assert 0 < search.has_of_its_words("What is the code of the safe at the bank?") < 1, "the code, and no safe or bank"
+    assert search.has_of_its_words("Thank you.") == 0.0
+    assert search.rare_words_together(ALARM_CODE, 0.02, 3) >= 2
+    assert search.rare_words_together("How many days are in a year?", 0.02, 3) == 0
+    by_meaning = {passage.heading: passage.score for passage in search.find(ALARM_CODE, most=9, least_score=0.0)}
+    found = search.by_words(ALARM_CODE, most=4, within=0.0)
+    assert [passage.score for passage in found] == pytest.approx([by_meaning[passage.heading] for passage in found]), \
+        "what is found by words has the embedding model's score"
+
+
+def test_a_question_asked_for_by_meaning_and_then_by_words_is_embedded_once(data, ingest):
+    put(data, "household_notes.txt", HOUSE)
+    put(data, "manual.txt", MANUAL)             # ... also with something written about a document, which is scored too
+    ingest.sync()
+    asked = Words()
+    search = Search(data, asked)
+    search.ready()
+    asked.texts.clear()
+    search.find("Who is the plumber?", most=2, least_score=0.0)
+    search.by_words("Who is the plumber?", most=4, within=0.8)
+    search.their_list("Who is the plumber?")
+    search.all_of("household_notes.txt", "Who is the plumber?", 8)
+    assert asked.texts == [["Who is the plumber?"]]
+
+
+TEAM = ("The team\n\nAnn Reed is an engineer. She runs Northwind.\n\n"
+        "Ben Ortiz is a builder of bridges. " + " ".join(f"He built the bridge at mile {mile} in a year." for mile in range(1, 31))
+        + "\n\nCara Lund is a lawyer of note.\n\n"
+        "Paint\n\nThe living room walls are Slate Mist.\n")
+
+
+def test_the_search_says_how_each_paragraph_under_a_heading_begins(data, ingest):
+    """In the document's order, each once: a long paragraph is in several passages."""
+    put(data, "northwind.txt", TEAM)
+    ingest.sync()
+    search = search_of(data)
+    assert search.how_many_of("northwind.txt") > 3, "the long paragraph is cut"
+    assert search.begins("northwind.txt", "The team") == [
+        (None, 1, "Ann Reed is an engineer."), (None, 2, "Ben Ortiz is a builder of bridges."), (None, 3, "Cara Lund is a lawyer of note.")]
+    assert search.begins("northwind.txt", "Paint") == [(None, 4, "The living room walls are Slate Mist.")]
+    assert search.begins("northwind.txt", "Wallpaper") == [] and search.begins("other.txt", "The team") == []
+
+
+def test_a_paragraph_begins_with_its_whole_first_sentence_where_a_passage_has_it(data):
+    """A later piece of a long paragraph begins with the start of its first sentence, cut short: the
+    whole sentence is taken from the piece that has it, in whichever order the passages are."""
+    long = "Dan Moss, who " + ", who ".join(f"kept the books of {year}" for year in range(1990, 2002)) + ", keeps the books."
+    cuts = [Cut("The team", long[:117] + "... He is thorough.", parts=((0, 2, 1, 1), (121, 2, 1, 3))),
+            Cut("The team", long + " He joined in 1990.", parts=((0, 2, 1, 1),)),
+            Cut("The team", "Eve Hale sells.", parts=((0, 1, 4, 1),))]
+    db = store.Store(data)
+    document = store.documents.add(db, "northwind.pdf", "its bytes", 9, 5)
+    store.passages.put(db, document.id, cuts)
+    store.passages.put_vectors(db, dict(zip([passage.id for passage in store.passages.of(db, document.id)],
+                                            Words()([cut.text for cut in cuts]))))
+    store.documents.note(db, document.id, state=READY)
+    db.close()
+    assert search_of(data).begins("northwind.pdf", "The team") == [(1, 4, "Eve Hale sells."), (2, 1, long)]
+
+
+# --- In step with the ingest ------------------------------------------------------------------
+
+def test_a_document_is_found_from_the_moment_it_can_be_asked_about_and_not_once_it_is_deleted(data, ingest):
+    search = search_of(data)                    # the app is running before any document arrives
+    assert search.find("plumber", most=3, least_score=0.1) == []
+    assert search.by_words("Who is the plumber?", most=4, within=0.8) == []
+
+    path = put(data, "household_notes.txt", HOUSE)
+    ingest.sync()
+    assert [passage.heading for passage in search.find("plumber", most=1, least_score=0.1)] == ["Tradespeople"]
+    assert [passage.heading for passage in search.by_words("Who is the plumber?", most=4, within=0.8)] == ["Tradespeople"]
+
+    put(data, "garden.txt", "Lawn\n\nThe plumber fixed the outside tap by the lawn.\n")
+    ingest.sync()
+    assert {passage.file for passage in search.find("plumber", most=3, least_score=0.1)} == {"household_notes.txt", "garden.txt"}
+
+    path.unlink()
+    ingest.sync()
+    assert {passage.file for passage in search.find("plumber", most=3, least_score=0.1)} == {"garden.txt"}
+    assert [passage.file for passage in search.by_words("Who is the plumber?", most=4, within=0.8)] == ["garden.txt"]
+
+
+def test_the_documents_are_read_again_only_when_they_have_changed(data, ingest, monkeypatch, capsys):
+    reads = []
+    every = library.api.Documents.every
+    monkeypatch.setattr(library.api.Documents, "every", lambda self: reads.append(1) or every(self))
+    put(data, "household_notes.txt", HOUSE)
+    ingest.sync()
+    search = search_of(data)
+    for _ in range(3):
+        search.find("the plumber", most=1, least_score=0.0)
+    after_the_first = len(reads)
+    assert after_the_first >= 1
+    for _ in range(3):
+        search.by_words("the plumber", most=1, within=0.8)
+        search.how_many_of("household_notes.txt")
+    assert len(reads) == after_the_first
+    put(data, "garden.txt", "Lawn\n\nMow it weekly.\n")
+    ingest.sync()
+    for _ in range(3):
+        search.find("the plumber", most=1, least_score=0.0)
+    assert len(reads) == 2 * after_the_first
+    assert [line for line in capsys.readouterr().out.splitlines() if line.startswith("[search]")] == [
+        "[search] There are 3 passages of 1 documents", "[search] There are 4 passages of 2 documents"]
+
+
+def test_made_ready_the_search_has_read_the_documents_and_run_the_model_before_anything_is_asked(data, ingest, capsys):
+    """The app does so as it loads the search (llm/engine.py): on the Orin NX the first search after a start
+    took 0.8 to 1.6 s, the others 0.01 to 0.15 s."""
+    put(data, "household_notes.txt", HOUSE)
+    ingest.sync()
+    asked = Words()
+    search = Search(data, asked)
+    assert search.ready() == 3 + 1, "its three passages, and the list of the documents"
+    assert asked.texts[-1] == ["Hello."], "the model has run"
+    capsys.readouterr()
+    assert [passage.heading for passage in search.find("plumber", most=1, least_score=0.1)] == ["Tradespeople"]
+    assert "[search]" not in capsys.readouterr().out, "the first question does not read them again"
+
+
+def test_nothing_of_a_document_is_in_what_the_search_prints(data, ingest, capsys):
+    put(data, "household_notes.txt", HOUSE)
+    put(data, "manual.txt", MANUAL)
+    ingest.sync()
+    capsys.readouterr()
+    search = search_of(data)
+    search.ready()
+    search.find(ALARM_CODE, 3, 0.0)
+    search.by_words(ALARM_CODE, 3, 0.8)
+    printed = capsys.readouterr().out
+    assert printed == "[search] There are 15 passages of 2 documents\n"
+
+
+# --- What the documents are (rag/about.py) ----------------------------------------------------
+
+def test_the_search_finds_a_passage_that_lists_the_documents(data, ingest):
+    put(data, "notes.txt", PLUMBER)
+    put(data, "alarm.txt", ALARM)
+    ingest.sync()
+    search = search_of(data)
+    found = search.find("Which documents do I have on this device?", most=1, least_score=0.0)[0]
+    assert (found.file, found.heading) == ("my documents", "The list of my documents")
+    assert found.text == "I have 2 documents on this device.\nalarm.txt: Alarm\nnotes.txt: Tradespeople"
+    assert found.parts == () and found.id == 0, "it stands nowhere in a document"
+    assert sorted({passage["file"] for passage in as_listed(library.api.Documents(data, Words()))[1]}) == ["alarm.txt", "notes.txt"], \
+        "the ingest has the documents' passages and no others"
+
+
+def test_the_search_finds_a_passage_about_a_long_document_and_none_about_a_short_one(data, ingest):
+    put(data, "manual.txt", MANUAL)
+    put(data, "notes.txt", PLUMBER)
+    ingest.sync()
+    search = search_of(data)
+    assert search.how_many_of("manual.txt") == 12
+    about = [found for found in search.find("What is the manual about?", most=99, least_score=0.0)
+             if found.heading == "About this document"]
+    assert [found.file for found in about] == ["manual.txt"]
+    assert about[0].text.startswith("manual.txt is one of my documents: a text file.\nIt begins: Red valve. The red valve")
+    assert "Its headings: Red valve; Blue valve; " in about[0].text and about[0].text.endswith("; Plum valve.")
+
+
+def test_what_is_written_about_the_documents_is_in_step_with_them(data, ingest):
+    search = search_of(data)
+    assert search.find("Which documents do I have?", most=9, least_score=0.0) == [], "none: no list of nothing"
+    path = put(data, "notes.txt", PLUMBER)
+    ingest.sync()
+    assert "I have one document on this device.\nnotes.txt: Tradespeople" in \
+        [found.text for found in search.find("Which documents do I have?", most=9, least_score=0.0)]
+    put(data, "alarm.txt", ALARM)
+    path.unlink()
+    ingest.sync()
+    assert "I have one document on this device.\nalarm.txt: Alarm" in \
+        [found.text for found in search.find("Which documents do I have?", most=9, least_score=0.0)]
+
+
+def test_what_is_written_about_the_documents_is_not_found_by_its_words(data, ingest):
+    put(data, "manual.txt", MANUAL)
+    ingest.sync()
+    search = search_of(data)
+    for question in ("Which documents do I have on this device?", "What are the headings of the manual, a text file?"):
+        assert all(found.parts for found in search.by_words(question, most=9, within=0.0)), question
+
+
+def test_of_two_that_score_alike_the_documents_own_passage_comes_first(data, ingest, monkeypatch):
+    put(data, "notes.txt", PLUMBER)
+    ingest.sync()
+    search = search_of(data)
+    monkeypatch.setattr(library.api.Documents, "by_meaning", lambda self, question, most, least: [
+        Found("notes.txt", "Tradespeople", "The plumber.", 0.5, id=1)])
+    monkeypatch.setattr(Search, "_written", lambda self, question: [Found("my documents", "The list of my documents", "I have one.", 0.5),
+                                                                    Found("notes.txt", "About this document", "It is short.", 0.4)])
+    assert [one.heading for one in search.find("anything", 3, 0.45)] == ["Tradespeople", "The list of my documents"]
+    assert [one.heading for one in search.find("anything", 1, 0.0)] == ["Tradespeople"]
+
+
+# --- What is counted of a document as a whole -------------------------------------------------
+
+def a_conversation(messages: int = 4) -> str:
+    """A conversation as a messenger exports it, a web page; made up."""
+    lines = ['<html><head><meta charset="utf-8"><title>Exported Data</title></head><body><div class="page_wrap">',
+             '<div class="page_header chat_header"><div class="content bubble"><div class="body">',
+             '<div class="name bold">Tobias Renner</div></div></div></div><div class="page_body chat_page"><div class="history">']
+    for number in range(messages):
+        who = ("Tobias Renner", "Mara Lind")[number % 2]
+        lines.append(f'<div class="message default clearfix" id="message{number}"><div class="body">'
+                     f'<div class="pull_right date details" title="{14 + number % 3} June 2025, 18:{number % 60:02d}:00">18:{number % 60:02d}</div>'
+                     f'<div class="from_name">{who}</div><div class="text">The boat needs paint, coat {number}.</div></div></div>')
+    return "\n".join(lines) + "\n</div></div></div></body></html>\n"
+
+
+def test_the_search_says_what_was_counted_of_a_document_and_writes_it_about_the_conversation(data, ingest):
+    put(data, "messages.html", a_conversation(5))
+    put(data, "notes.txt", PLUMBER)
+    ingest.sync()
+    search = search_of(data)
+    assert search.facts_of("messages.html")["messages"] == 5
+    assert search.facts_of("notes.txt") == {} and search.facts_of("no such file") == {}
+    # one passage of it, and still a passage about it: what is counted of it stands nowhere else
+    assert search.how_many_of("messages.html") == 1
+    found = {(passage.file, passage.heading): passage.text for passage in search.find("how many messages", 10, 0.0)}
+    assert found[("messages.html", "About this document")].splitlines()[:2] == [
+        'messages.html is one of my documents: a conversation named "Tobias Renner" of 5 messages, from 14 June 2025 to '
+        '16 June 2025: 3 from Tobias Renner and 2 from Mara Lind.',
+        "Messages in each month: June 2025: 5."]
+    assert ('messages.html: a conversation named "Tobias Renner" of 5 messages, from 14 June 2025 to 16 June 2025\n'
+            in found[("my documents", "The list of my documents")] + "\n")
+
+
+def test_what_was_counted_is_forgotten_with_the_document(data, ingest):
+    file = put(data, "messages.html", a_conversation(5))
+    ingest.sync()
+    search = search_of(data)
+    assert search.facts_of("messages.html")
+    file.unlink()
+    ingest.sync()
+    assert search.facts_of("messages.html") == {}
+
+
+# --- The maps (rag/maps.py) -------------------------------------------------------------------
+
+HANDBOOK = "".join(f"Chapter {n}\n\nRule {n} of the club is about thing{n}.\n\n" for n in range(1, 15))
+
+
+def test_the_documents_are_listed_as_the_maps_and_what_is_written_about_them_take_them(data, ingest):
+    put(data, "messages.html", a_conversation(5))
+    put(data, "notes.txt", PLUMBER)
+    ingest.sync()
+    files, passages = as_listed(library.api.Documents(data, Words()))
+    about = (data / "input" / "notes.txt").stat()
+    assert files["notes.txt"] == {"size": about.st_size, "mtime_ns": about.st_mtime_ns}, "nothing counted, nothing said of it"
+    assert files["messages.html"]["facts"]["messages"] == 5 and sorted(files["messages.html"]) == ["facts", "mtime_ns", "size"]
+    assert [(passage["file"], passage["heading"]) for passage in passages] == [("messages.html", "June 2025"), ("notes.txt", "Tradespeople")]
+    assert passages[1] == {"file": "notes.txt", "heading": "Tradespeople", "text": "The plumber is Dev Okafor, 555 0177.",
+                           "parts": [[0, None, 1, 1]]}
+
+
+def test_the_search_says_what_a_document_is_about_once_its_map_is_written_and_no_longer_when_the_file_changes(data, ingest, capsys):
+    """The map (rag/maps.py) is written minutes after the document can be asked about, by the app
+    (llm/reads.py): the search reads it when it is there, without the documents having changed."""
+    handbook = put(data, "handbook.txt", HANDBOOK)
+    put(data, "notes.txt", PLUMBER)
+    ingest.sync()
+    search = search_of(data)
+
+    def about_it() -> str:
+        search.ready()
+        return next(one["text"] for one in search._more if (one["file"], one["heading"]) == ("handbook.txt", "About this document"))
+    assert search.map_of("handbook.txt") == {} and "What it is about" not in about_it()
+    assert search.in_short("handbook.txt", 6000) is None
+    assert "with a map" not in capsys.readouterr().out
+
+    files, passages = as_listed(library.api.Documents(data, Words()))
+    made = maps.new("handbook.txt", files["handbook.txt"], [p for p in passages if p["file"] == "handbook.txt"])
+    made["parts"][0]["about"] = "The first rules."
+    maps.save(data, made)
+    assert search.map_of("handbook.txt") == {}, "half made, it is not used"
+    assert search.in_short("handbook.txt", 6000) is None
+    made["whole"], made["section"] = "The rules of a sailing club, fourteen of them.", "papers"
+    maps.save(data, made)
+    assert search.map_of("handbook.txt")["section"] == "papers" and search.map_of("notes.txt") == {}
+    assert about_it().splitlines()[1] == "What it is about: The rules of a sailing club, fourteen of them."
+    assert "[search] There are 15 passages of 2 documents, 1 of them with a map" in capsys.readouterr().out
+    # ... and it is found by what the document is about, in words the document does not have.
+    assert any(found.heading == "About this document" for found in search.find("sailing club", 3, 0.0))
+    # The whole of it in short is what the map has, as something found; it is asked for, and not found.
+    in_short = search.in_short("handbook.txt", 6000, "Summarize the handbook.", 0.7)
+    assert (in_short.file, in_short.heading, in_short.score, in_short.parts) == \
+        ("handbook.txt", "what it says from its beginning to its end, part by part", 0.7, ())
+    assert in_short.text.splitlines()[:2] == ["What it is about: The rules of a sailing club, fourteen of them.",
+                                              f"{made['parts'][0]['called']}: The first rules."]
+    assert search.in_short("notes.txt", 6000) is None
+    # The list of the documents is to be had whatever is asked, with how close it is to that.
+    their_list = search.their_list("What is rule 9 of the handbook?")
+    assert (their_list.file, their_list.heading) == ("my documents", "The list of my documents")
+    assert their_list.text.splitlines()[0] == "I have 2 documents on this device."
+    # The file is sent again, another one: the map was of the file before.
+    handbook.write_text(HANDBOOK + "Chapter 15\n\nRule 15 is new.\n")
+    ingest.sync()
+    assert search.map_of("handbook.txt") == {} and "What it is about" not in about_it()
+
+
+# --- The listing, for the upload page ---------------------------------------------------------
+
+def test_the_listing_is_the_ingests_with_how_far_a_reading_through_is(data, ingest):
+    put(data, "handbook.txt", HANDBOOK)
+    put(data, "notes.txt", PLUMBER)
+    put(data, "scan.pdf", "not a PDF")
+    assert listing(data) == [{"name": "handbook.txt"}, {"name": "notes.txt"}, {"name": "scan.pdf"}]
+    ingest.sync()
+    plain = [{"name": "handbook.txt", "passages": 14}, {"name": "notes.txt", "passages": 1}]
+    assert listing(data)[:2] == plain and listing(data)[2].keys() == {"name", "error"}
+    maps.note(data, {"handbook.txt": {"read_through": 0.25, "ready_in_s": 140}, "scan.pdf": {"read_through": 0.5, "ready_in_s": 9}})
+    found = listing(data)
+    assert found[0] == {"name": "handbook.txt", "passages": 14, "read_through": 0.25, "ready_in_s": 140}
+    assert found[1] == plain[1] and found[2].keys() == {"name", "error"}, "only of what can be asked about"
+    maps.note(data, {"handbook.txt": {"read_through": 0.5, "ready_in_s": None}})
+    assert listing(data)[0] == {"name": "handbook.txt", "passages": 14, "read_through": 0.5, "ready_in_s": None}, \
+        "she reads it asleep: nobody waits for it"
+    maps.note(data, None)
+    assert listing(data)[:2] == plain
+
+
+# --- After a reset ----------------------------------------------------------------------------
+
+def test_after_a_reset_nothing_of_the_documents_is_found_or_left_and_the_ingest_goes_on(data, ingest, capsys):
+    """The reset erases the files and the folder the ingest's database is in (aura/boot/reset.py),
+    while the ingest and the app go on running."""
+    from boot import reset
+    put(data, "household_notes.txt", HOUSE)
+    put(data, "manual.txt", MANUAL)
+    ingest.sync()
+    search = search_of(data)
+    assert search.find("plumber", 1, 0.1) and search.their_list("anything") is not None
+
+    reset.erase(data, types.SimpleNamespace(_data=True, _FIELDS={}))
+    ingest.sync()                                                   # its look does not fail
+    assert ingest.passages() == 0 and listing(data) == []
+    assert search.find("plumber", 3, 0.0) == [] and search.by_words("Who is the plumber?", 4, 0.8) == []
+    assert search.their_list("anything") is None and search.how_many_of("manual.txt") == 0
+    readable = b"".join(path.name.encode() + b"\n" + (path.read_bytes() if path.is_file() else b"") for path in sorted(data.rglob("*")))
+    for theirs in ("Dev Okafor", "plumber", "2749", "valve", "household_notes", "manual.txt"):
+        assert theirs.encode() not in readable, theirs
+    # ... and a document sent after it is taken in and found
+    put(data, "garden.txt", "Lawn\n\nThe plumber fixed the outside tap by the lawn.\n")
+    ingest.sync()
+    assert [passage.file for passage in search.find("plumber", 3, 0.1)] == ["garden.txt"]
+
+
+# --- How it is built --------------------------------------------------------------------------
+
+def test_it_has_every_call_the_engine_makes_on_the_search():
+    """The engine's tests stand in for the search by these names (tests/aura/test_llm_engine.py)."""
+    engine = (REPO / "aura" / "llm" / "engine.py").read_text()
+    called = set(re.findall(r"\b_search\.([a-z_]+)\(", engine))
+    assert called == {"ready", "facts_of", "in_short", "their_list", "find", "by_words", "has_of_its_words",
+                      "rare_words_together", "begins", "all_of", "how_many_of", "said_in"}
+    for name in called | {"map_of"}:
+        assert callable(getattr(Search, name)), name
+    assert list(inspect.signature(Search.find).parameters) == ["self", "question", "most", "least_score"]
+    assert list(inspect.signature(Search.by_words).parameters) == ["self", "question", "most", "within"]
+    assert "from llm.library import Found, Search" in engine
+    assert "rag.search" not in engine and "rag.index" not in engine and "rag.where" not in engine
+
+
+def test_the_sentences_an_answer_rests_on_are_asked_of_the_ingest(data, ingest):
+    put(data, "household_notes.txt", HOUSE)
+    ingest.sync()
+    search = search_of(data)
+    found = search.find(ALARM_CODE, 2, 0.0)
+    said = search.said_in("The code is 2749.", found, ALARM_CODE)
+    sentence, how_nearly = said[0]
+    assert (sentence.text, sentence.file) == ("The code is 2749.", "household_notes.txt") and how_nearly > 0.9

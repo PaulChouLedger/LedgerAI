@@ -1227,3 +1227,47 @@ def test_the_household_documents_are_cut_within_the_limit():
         assert all(passage.text == passage.text.strip() and "\n\n" not in passage.text for passage in found), path.name
         if path.suffix != ".txt" or path.name in ("household_notes.txt", "garden_notes.txt"):
             assert sum(bool(passage.heading) for passage in found) >= len(found) - 1, f"{path.name}: passages have headings"
+
+
+# --- the install's check that the text recognition runs (setup/check_board_env.py) ---------
+
+@pytest.fixture()
+def board_check():
+    sys.path.insert(0, str(REPO / "setup"))
+    try:
+        import check_board_env
+    finally:
+        sys.path.pop(0)
+    return check_board_env
+
+
+@tesseract
+def test_the_board_check_reads_a_picture_of_a_line_of_text(board_check, capsys):
+    report = board_check.Report()
+    board_check.check_text_recognition_runs(report, str(config.TESSDATA_DIR / "eng.traineddata"), REPO)
+    assert report.missing == 0
+    assert capsys.readouterr().out == "ok       text recognition runs\n"
+
+
+def test_the_board_check_fails_when_the_picture_is_read_wrong(board_check, monkeypatch, capsys):
+    monkeypatch.setattr(scan_module, "recognised", lambda page, flags: blocks_of("The alarm code is 2149."))
+    report = board_check.Report()
+    board_check.check_text_recognition_runs(report, __file__, REPO)
+    assert report.missing == 1
+    assert capsys.readouterr().out == ("MISSING  text recognition runs: it read 'The alarm code is 2149.' "
+                                       "in a picture of 'The alarm code is 2749.'\n")
+
+
+def test_the_board_check_fails_with_the_reason_when_the_picture_cannot_be_read(board_check, monkeypatch, tmp_path, capsys):
+    (tmp_path / "eng.traineddata").write_bytes(b"an error page, not Tesseract's data\n")
+    monkeypatch.setattr(config, "TESSDATA_DIR", tmp_path)
+    report = board_check.Report()
+    board_check.check_text_recognition_runs(report, str(tmp_path / "eng.traineddata"), REPO)
+    assert report.missing == 1
+    assert capsys.readouterr().out.startswith("MISSING  text recognition runs: Unreadable: it is damaged, or is not a .pdf file")
+
+
+def test_the_board_check_says_nothing_more_of_data_that_is_not_there(board_check, tmp_path, capsys):
+    report = board_check.Report()
+    board_check.check_text_recognition_runs(report, str(tmp_path / "eng.traineddata"), REPO)
+    assert report.missing == 0 and capsys.readouterr().out == ""

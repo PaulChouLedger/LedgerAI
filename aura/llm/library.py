@@ -1,0 +1,209 @@
+"""
+llm.library -- The user's documents as the answering code asks for them.
+
+    search = Search(DATA_DIR)                       # the embedding model is loaded at its first use
+    search.find("Who is the plumber?", 3, 0.5)      # the best three passages, best first
+    search.by_words("Who is the plumber?", 4, 0.8)  # those with the question's words in one sentence
+    search.begins("notes.txt", "Tradespeople")      # how each paragraph under that heading begins
+    listing(DATA_DIR)                               # every file, and what became of it, for the upload page
+
+What is made of the documents is the ingest's (aura/ingest/, a process of
+its own), and everything of it is asked through ingest/api.py. It is read
+again whenever it has changed, so a document is found from the moment it
+can be asked about, and no longer once it is deleted.
+
+Beside the passages of the documents the search finds those that say what
+the documents are: one that lists them, and one about each long document
+(rag/about.py), written here each time the documents have changed, with
+the map of each document that has one (rag/maps.py). Those are found by
+what they mean and not by their words.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Callable, Optional
+
+import numpy as np
+
+from ingest import api
+from ingest.api import Found, where
+from rag import about, maps
+
+
+def as_listed(documents: api.Documents) -> tuple[dict, list]:
+    """The documents that can be asked about as rag/about.py and rag/maps.py take them: (name ->
+    {"size", "mtime_ns", "facts"}, every passage as a {"file", "heading", "text", "parts"} in
+    the order of the files' names and of each file)."""
+    files = {name: {"size": its["size"], "mtime_ns": its["mtime_ns"], **({"facts": its["counted"]} if its["counted"] else {})}
+             for name, its in documents.files().items()}
+    passages = [{"file": passage.file, "heading": passage.heading, "text": passage.text,
+                 "parts": [list(part) for part in passage.parts]} for passage in documents.every()]
+    return files, passages
+
+
+def listing(data_dir: Path) -> list[dict]:
+    """Every one of the user's files with what was made of it (`ingest.api.listing`), and of one
+    that is being read through for its map, or is going to be, how far that is and in how many
+    seconds from now it will be done (rag/maps.py, llm/reads.py):
+
+        {"name": "paper.pdf", "passages": 61, "read_through": 0.25, "ready_in_s": 140}
+
+    "ready_in_s" is None while she reads it asleep, after she was told to stop. While the two are
+    there she answers nothing, unless "ready_in_s" is None."""
+    through = maps.noted(data_dir)
+    return [{**one, **({key: through[one["name"]].get(key) for key in ("read_through", "ready_in_s")}
+                       if "passages" in one and one["name"] in through else {})}
+            for one in api.listing(data_dir)]
+
+
+class Search:
+    def __init__(self, data_dir: Path, embedder: Optional[Callable] = None) -> None:
+        self._data_dir = Path(data_dir)
+        self._documents = api.Documents(data_dir, embedder)     # (the embedding model, unless another is given)
+        self._read_as: Optional[tuple] = None       # what the documents and their maps were like when they were read
+        self._own: list[Found] = []                 # the documents' passages, in the order of the files' names
+        self._of: dict = {}                         # file -> its passages, in its order
+        self._under: dict = {}                      # (file, heading) -> the passages that stand under it
+        self._more: list[dict] = []                 # those that say what the documents are (rag/about.py)
+        self._more_vectors = np.zeros((0, 0), np.float32)
+        self._facts: dict = {}                      # file -> what was counted of it as a whole, where something was
+        self._maps: dict = {}                       # file -> its map, where it has one that is written
+
+    def _current(self) -> int:
+        """Read the documents as they are now, if they have changed. How many passages there are
+        to find, those written about the documents among them."""
+        now = (self._documents.generation(), maps.as_they_are(self._data_dir))
+        if now != self._read_as:
+            files, passages = as_listed(self._documents)
+            self._own = self._documents.every()
+            self._of, self._under = {}, {}
+            for passage in self._own:
+                self._of.setdefault(passage.file, []).append(passage)
+                self._under.setdefault((passage.file, passage.heading), []).append(passage)
+            self._maps = maps.made(self._data_dir, files, passages)
+            self._more = about.passages(passages, files, self._maps) or []
+            self._more_vectors = self._documents.embed(
+                [api.as_embedded(one["file"], one["heading"], one["text"]) for one in self._more]) \
+                if self._more else np.zeros((0, 0), np.float32)
+            self._facts = {name: its["facts"] for name, its in files.items() if its.get("facts")}
+            self._read_as = now
+            print(f"[search] There are {len(self._own)} passages of {len(self._of)} documents"
+                  + (f", {len(self._maps)} of them with a map" if self._maps else ""))
+        return len(self._own) + len(self._more)
+
+    def ready(self) -> int:
+        """Read the documents as they are now and run the embedding model once, and say how many
+        passages there are to find. The first search after a start did both while the user
+        waited: 0.8 to 1.6 s on the Orin NX where every search after it took 0.01 to 0.15 s."""
+        passages = self._current()
+        self._documents.embed(["Hello."])
+        return passages
+
+    def facts_of(self, file: str) -> dict:
+        """What the ingest counted of `file` as a whole: of a conversation, how many messages it
+        has, whose, and from when to when. {} of a document nothing is counted of."""
+        self._current()
+        return self._facts.get(file, {})
+
+    def map_of(self, file: str) -> dict:
+        """The map of the document `file` (rag/maps.py): its parts, what each is about, what the
+        whole is about and where it is filed; {} of a document that has none that is written."""
+        self._current()
+        return self._maps.get(file, {})
+
+    def in_short(self, file: str, chars: int, said: str = "", score: float = 0.0) -> Optional[Found]:
+        """The whole of the document `file` in short, from its map (`about.in_short`), as something
+        found: what it is about and the notes on each of its parts, in its order, in `chars`
+        characters or about that. None of a document that has no map that is written. It is not
+        found by `find`: whoever asks for the whole of a document asks for this."""
+        its_map = self.map_of(file)
+        if not its_map:
+            return None
+        return Found(file, about.WHOLE_HEADING, about.in_short(its_map, chars, said), score)
+
+    def _written(self, question: str) -> list[Found]:
+        """What is written about the documents, each with how close it is to `question`."""
+        if not self._more:
+            return []
+        scores = self._more_vectors @ self._documents.vector(question)
+        return [Found(one["file"], one["heading"], one["text"], float(score)) for one, score in zip(self._more, scores)]
+
+    def their_list(self, question: str) -> Optional[Found]:
+        """The list of the documents (rag/about.py) as something found, with how close it is to
+        `question`; None on a device that has no document. For what asks of all of them: whether
+        `find` has the list among its nearest depends on what else there is on the device."""
+        self._current()
+        return next((one for one in self._written(question) if one.heading == about.LIST_HEADING), None)
+
+    def find(self, question: str, most: int, least_score: float) -> list[Found]:
+        """The `most` passages closest to `question`, closest first, leaving out those that
+        score under `least_score`: the documents' own, and what is written about them."""
+        if not self._current():
+            return []
+        found = self._documents.by_meaning(question, most, least_score)
+        found += [one for one in self._written(question) if one.score >= least_score]
+        return sorted(found, key=lambda one: -one.score)[:most]             # of two alike, a document's own first
+
+    def by_words(self, question: str, most: int, within: float) -> list[Found]:
+        """The passages that have the words of `question` in one sentence, the one with most of
+        them first: `most` at the most, and only those that fit `within` of the best one or more,
+        so one passage when one stands out and several when several say it alike. Of two that fit
+        the same, the one closer to the question for the embedding model comes first. Each has
+        that model's score, as those of `find` have. They are passages of the documents: what
+        rag/about.py writes is not looked up by its words."""
+        if not self._current():
+            return []
+        return self._documents.by_words(question, most, within)
+
+    def has_of_its_words(self, question: str) -> float:
+        """How much of what `question` is asked with the documents have in one passage, at the
+        most: 0 when no passage has a word of it that says something, 1 when one has them all.
+        The embedding model finds a nearest passage for anything that is said, "Thank you."
+        included; this is how the engine tells that what it found is only that."""
+        if not self._current():
+            return 0.0
+        return self._documents.share(question)
+
+    def rare_words_together(self, question: str, in_at_most: float, least: int) -> int:
+        """How many words of `question` that few passages have stand in one passage, at the most:
+        a word is one that few have when `in_at_most` of the passages or fewer have it, and
+        `least` passages are always few."""
+        if not self._current():
+            return 0
+        return self._documents.rare_together(question, in_at_most, least)
+
+    def begins(self, file: str, heading: str) -> list[tuple]:
+        """How each paragraph under `heading` of `file` begins: (page, paragraph, its first
+        sentence), in the document's order; nothing for a heading the documents do not have. A
+        later piece of a long paragraph has only the start of that sentence, ending in "...": the
+        whole of it is taken where another passage has it. The engine tells a question that asks
+        for all of something how the paragraphs begin of which it was given nothing."""
+        self._current()
+        first: dict = {}
+        for passage in self._under.get((file, heading), ()):
+            for sentence in where.sentences(passage):
+                if sentence.sentence == 1:
+                    place = (sentence.page, sentence.paragraph)
+                    if len(sentence.text.removesuffix("...")) > len(first.get(place, "").removesuffix("...")):
+                        first[place] = sentence.text
+        return [(page, paragraph, text) for (page, paragraph), text
+                in sorted(first.items(), key=lambda one: (one[0][0] or 0, one[0][1]))]
+
+    def all_of(self, file: str, question: str, at_most: int) -> list[Found]:
+        """Every passage of the document `file`, in the document's order, each with how close it
+        is to `question`; nothing when it has more than `at_most`, or none. For a question that
+        asks for the whole of something that one short document has (llm/engine.py, WHOLE)."""
+        self._current()
+        its = self._of.get(file, [])
+        return self._documents.scored(question, its) if its and len(its) <= at_most else []
+
+    def how_many_of(self, file: str) -> int:
+        """How many passages the document `file` is in."""
+        self._current()
+        return len(self._of.get(file, ()))
+
+    def said_in(self, answer: str, found: list[Found], question: str = "") -> list:
+        """The sentences of the passages in `found` that `answer`, given to `question`, most
+        likely rests on, likeliest first (ingest/where.py)."""
+        return where.said_in(answer, found, self._documents.embed, question)

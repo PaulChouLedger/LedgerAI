@@ -2226,7 +2226,8 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
     assert "AmbientCapabilities=CAP_NET_BIND_SERVICE" in main_unit.splitlines()
     assert not [line for line in main_unit.splitlines() if line.startswith("CapabilityBoundingSet=")]
     ingest = (out / "aura-ingest.service").read_text()
-    assert f"ExecStart={board.venv}/bin/python3 -u {board.repo}/aura/rag/ingest.py" in ingest.splitlines()
+    assert f"ExecStart={board.venv}/bin/python3 -u {board.repo}/aura/ingest/run.py" in ingest.splitlines()
+    assert (REPO / "aura" / "ingest" / "run.py").read_text().rstrip().endswith('if __name__ == "__main__":\n    sys.exit(main())')
     tuning = (out / "xvf3800-tuning.service").read_text()
     # The tuning runs as the account, not root, and before the app.
     for line in (f"User={getpass.getuser()}", "Before=aura4.service",
@@ -3001,6 +3002,59 @@ def test_a_small_model_where_the_app_does_not_look_for_it_is_missing(monkeypatch
     assert missing == 1 and "the app looks for the small model at " in out
 
 
+def the_documents_check(monkeypatch, sqlite=None):
+    """What setup/check_board_env.py says of the search by words, with the app's own ingest. `sqlite`
+    stands in for the sqlite3 module's `connect`."""
+    import contextlib
+    import importlib.util
+    import numpy  # noqa: F401  (the check leaves it to check_imports to say that numpy is missing)
+    spec = importlib.util.spec_from_file_location("check_board_env_under_test", CHECK_ENV)
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    if sqlite is not None:
+        import sqlite3
+        monkeypatch.setattr(sqlite3, "connect", sqlite)
+    out = io.StringIO()
+    report = check.Report()
+    with contextlib.redirect_stdout(out):
+        check.check_documents_are_looked_up(report, REPO)
+    return report.missing, out.getvalue()
+
+
+def test_the_check_has_the_ingests_own_code_keep_a_passage_and_find_it_by_a_word(monkeypatch):
+    """The search by words is SQLite's FTS5 with its porter tokenizer, which the sqlite3 of the board's
+    Python has or has not: nothing installs it."""
+    import sqlite3
+    missing, out = the_documents_check(monkeypatch)
+    assert (missing, out) == (0, f"ok       documents are looked up by their words  (SQLite {sqlite3.sqlite_version})\n")
+
+
+def test_a_python_whose_sqlite_cannot_look_words_up_is_missing(monkeypatch):
+    import sqlite3
+    real = sqlite3.connect
+
+    class WithoutIt(sqlite3.Connection):
+        def execute(self, sql, *values):
+            if "using fts5" in sql:
+                raise sqlite3.OperationalError("no such module: fts5")
+            return super().execute(sql, *values)
+    missing, out = the_documents_check(monkeypatch, lambda *where, **how: real(*where, factory=WithoutIt, **how))
+    assert missing == 1
+    assert out == ("MISSING  documents are looked up by their words: OperationalError: no such module: fts5  "
+                   "[the sqlite3 of this Python]\n")
+
+
+def test_the_board_check_reads_and_looks_up_with_the_ingest_the_app_uses():
+    """Without the models, the search by words; with them, a scan read by the reader of the app's ingest."""
+    check = CHECK_ENV.read_text()
+    main = check[check.index("def main("):]
+    assert main.index("check_documents_are_looked_up(report, repo_root)") < main.index("if args.models:") \
+        < main.index("check_text_recognition_runs(report, args.ocr_data_file, repo_root)")
+    assert "from rag" not in check and "import rag" not in check
+    scan = check[check.index("def check_text_recognition_runs("):check.index("def embedding_repo_id(")]
+    assert "from ingest import chunk, parse" in scan and 'chunk.cut(parse.read(Path(folder) / "scan.pdf").blocks)' in scan
+
+
 def test_the_locks_trimming_is_checked_without_the_models_and_its_model_with_them():
     """What finds the speech is inside its package, so the stage that installs the package is the one that
     shows it runs (and has numba compile). The model is a file of the stage `models`, checked with them."""
@@ -3043,13 +3097,14 @@ def test_model_names_are_the_ones_the_app_loads():
     assert "WAKE_WORD_MODEL_URL" not in SCRIPT.read_text(), "nothing is downloaded for it"
     # Tesseract's data: where the reader of documents looks for it, and from one tag of Tesseract's repository
     folder, language = setting("OCR_DATA_FILE").split("/")
-    assert constant("aura/rag/documents.py", r'^TESSDATA_DIR = Path\(__file__\)\.resolve\(\)\.parents\[2\] / "models" / "([^"]+)"$') == {folder}
-    assert f'TESSDATA_DIR / "{language}"' in (REPO / "aura/rag/documents.py").read_text()
+    assert constant("aura/ingest/config.py", r'^TESSDATA_DIR = Path\(__file__\)\.resolve\(\)\.parents\[2\] / "models" / "([^"]+)"$') == {folder}
+    assert f'config.TESSDATA_DIR / "{language}"' in (REPO / "aura/ingest/parse/scan.py").read_text()
     assert re.fullmatch(r"https://github\.com/tesseract-ocr/tessdata_fast/raw/[0-9.]+/" + re.escape(language), setting("OCR_DATA_URL"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("OCR_DATA_SHA256"))
     assert constant("aura/rag/index.py", r'^EMBEDDING_MODEL\s*=\s*"([^"]+)"') == {setting("EMBEDDING_MODEL")}
-    # The one place the embedding model is loaded, and the one in the ingest that is being built to take
-    # its place (aura/ingest/, which the app does not use yet): the same model, by the same name.
+    # The one place the embedding model is loaded (aura/ingest/embed.py), and the one of the ingest of
+    # before, which nothing of the app uses any more and which stands until it is deleted: the same
+    # model, by the same name.
     assert constant("aura/ingest/config.py", r'^EMBEDDING_MODEL\s*=\s*"([^"]+)"') == {setting("EMBEDDING_MODEL")}
     loaded = sorted(path.relative_to(REPO / "aura").as_posix() for path in (REPO / "aura").rglob("*.py")
                     if "SentenceTransformer(" in path.read_text())

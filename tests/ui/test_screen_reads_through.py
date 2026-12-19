@@ -57,20 +57,25 @@ listed = []                                     # what the stand-in's listing ha
 reader = None
 
 if how.get("app"):
-    # The app's own reader, over an index of made-up documents; the model alone is stood in for.
+    # The app's own reader, over made-up documents as the ingest keeps them (aura/ingest/); the model
+    # alone is stood in for.
     import numpy
+    from ingest import store
+    from ingest.records import READY, Cut
     from llm import reads
-    from rag.index import Index, index_file, listing
-    (folder / "embeddings").mkdir()
-    index = Index()
+    from llm.library import listing
+    kept = store.Store(folder)
     for name, count in how["app"]:
         file = input_dir / name
         file.write_text("a document " * count)
-        index.files[name] = {"size": file.stat().st_size, "mtime_ns": file.stat().st_mtime_ns}
-        index.add(name, [{"heading": f"Chapter {number // 6 + 1}", "parts": [],
-                          "text": (f"Bay {number} of the pump is looked at in May. " * 40)[:899].strip()} for number in range(count)],
-                  numpy.zeros((count, 384), numpy.float32))
-    index.save(index_file(folder))
+        document = store.documents.add(kept, name, name, file.stat().st_size, file.stat().st_mtime_ns)
+        store.passages.put(kept, document.id, [
+            Cut(f"Chapter {number // 6 + 1}", (f"Bay {number} of the pump is looked at in May. " * 40)[:899].strip())
+            for number in range(count)])
+        store.passages.put_vectors(kept, {passage.id: numpy.zeros(384, numpy.float32)
+                                          for passage in store.passages.of(kept, document.id)})
+        store.documents.note(kept, document.id, state=READY)
+    kept.close()
 
     def model(system, user, max_tokens=0, temperature=None, again=None, until=None):
         ends = time.monotonic() + how["a part takes"]

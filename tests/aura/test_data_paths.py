@@ -28,23 +28,23 @@ FIXED_LOCATIONS = {
 }
 
 
-def test_the_app_searches_the_index_the_ingest_writes(monkeypatch):
+def test_the_app_searches_what_the_ingest_writes(monkeypatch):
     """The ingest works out the data folder from where its file is
-    (tests/aura/test_rag_index.py runs it); the app's search is given the
+    (tests/aura/test_ingest_run.py runs it); the app's search is given the
     app's. Both are the repo's data/."""
     monkeypatch.syspath_prepend(str(REPO / "aura"))
     monkeypatch.delitem(sys.modules, "llm.engine", raising=False)
     import llm.engine as engine
-    from rag.index import index_file, input_dir
+    from ingest import api
 
     opened = []
-    search = types.SimpleNamespace(ready=lambda: 0)         # the index is read as the search is loaded
+    search = types.SimpleNamespace(ready=lambda: 0)         # the documents are read as the search is loaded
     monkeypatch.setattr(engine, "Search", lambda data_dir: opened.append(data_dir) or search)
     engine.LLMEngine().load_search()
     assert opened == [REPO / "data"]
-    assert index_file(opened[0]) == REPO / "data" / "embeddings" / "index.npz"
-    assert input_dir(opened[0]) == REPO / "data" / "input"
-    assert 'data_dir = Path(__file__).resolve().parents[2] / "data"' in (REPO / "aura" / "rag" / "ingest.py").read_text()
+    assert api.database(opened[0]) == REPO / "data" / "embeddings" / "ingest.db"
+    assert api.input_dir(opened[0]) == REPO / "data" / "input"
+    assert set_at_the_top_of("aura/ingest/run.py", "DATA_DIR") == REPO / "data"
 
 
 def set_at_the_top_of(file: str, name: str):

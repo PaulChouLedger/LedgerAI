@@ -136,7 +136,7 @@ WAKE_WORD_MODEL_SHA256="fb2451f2130408e3bdae4b6c4d0243df13026c79c1b659c3b366a031
 WAKE_WORD_MODEL_BEFORE="hey_jarvis.onnx"
 # What a scanned PDF is read with: Tesseract is inside PyMuPDF and needs its
 # data for English, one file of tessdata_fast (Apache-2.0) at one tag. The
-# file's place under models/ is where aura/rag/documents.py looks for it.
+# file's place under models/ is where aura/ingest/config.py looks for it.
 OCR_DATA_FILE="tessdata/eng.traineddata"
 OCR_DATA_URL="https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/eng.traineddata"
 OCR_DATA_SHA256="7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"

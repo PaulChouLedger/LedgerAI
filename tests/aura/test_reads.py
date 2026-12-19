@@ -2,7 +2,7 @@
 part by the model, she answers nothing meanwhile and says how long it takes, the reading gives
 way while somebody speaks to her, and told to stop she reads the rest when she is asleep.
 
-The reader is run for real, on the bus it listens to, over an index of the test's own. The
+The reader is run for real, on the bus it listens to, over a store of the test's own (aura/ingest/). The
 stand-ins are the model (a test says what it writes of each thing it is asked, and what
 happens while it writes) and the clock (a test says how long the model takes).
 
@@ -23,7 +23,9 @@ sys.path.insert(0, str(REPO / "aura"))
 
 from llm import reads                                                                     # noqa: E402
 from rag import maps                                                                      # noqa: E402
-from rag.index import Index, index_file, listing                                          # noqa: E402
+from ingest import api, store                                                             # noqa: E402
+from ingest.records import READY, Cut                                                     # noqa: E402
+from llm.library import as_listed, listing                                                # noqa: E402
 
 A_CONVERSATION = {"kind": "conversation", "messages": 40, "by": [["Ana Ruiz", 22], ["Ben Okoro", 18]],
                   "first": "2025-06-03", "last": "2025-07-20"}
@@ -35,32 +37,48 @@ class Device:
     def __init__(self, folder: Path):
         self.folder = folder
         (folder / "input").mkdir()
-        (folder / "embeddings").mkdir()
-        self.index = Index()
+        self.db = store.Store(folder)
 
-    def has(self, name: str, count: int, chars: int = 300, headings=None, facts=None, unread: bool = False):
-        """A document of `count` passages of `chars` characters each. `unread`: the ingest has not got to it."""
+    def has(self, name: str, count: int, chars: int = 300, headings=None, facts=None, unread: bool = False,
+            as_it_is: bool = False):
+        """A document of `count` passages of `chars` characters each. `unread`: the ingest has not got to it.
+        `as_it_is`: the file is there already, and is not written again."""
         file = self.folder / "input" / name
-        file.write_text("x" * (len(name) + count))
+        if not as_it_is:
+            file.write_text("x" * (len(name) + count))
         if unread:
             return self
         stat = file.stat()
-        self.index.without(name)
-        self.index.files[name] = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns, **({"facts": facts} if facts else {})}
-        passages = [{"heading": headings if isinstance(headings, str) else headings[number] if headings else "",
-                     "text": (f"Passage {number} of the secret {name.split('.')[0]}. " * 60)[:chars - 1].strip(), "parts": []}
-                    for number in range(count)]
-        self.index.add(name, passages, np.zeros((count, 384), np.float32))
-        self.index.save(index_file(self.folder))
+        document = store.documents.add(self.db, name, f"of {name} with {count}", stat.st_size, stat.st_mtime_ns)
+        cuts = [Cut(headings if isinstance(headings, str) else headings[number] if headings else "",
+                    (f"Passage {number} of the secret {name.split('.')[0]}. " * 60)[:chars - 1].strip())
+                for number in range(count)]
+        store.passages.put(self.db, document.id, cuts)
+        store.passages.put_vectors(self.db, {passage.id: np.zeros(384, np.float32)
+                                             for passage in store.passages.of(self.db, document.id)})
+        store.documents.note(self.db, document.id, state=READY, counted=facts or {})
         return self
 
+    def without(self, name: str):
+        """The file is gone, and the ingest has seen it."""
+        (self.folder / "input" / name).unlink()
+        store.documents.forget(self.db, name)
+
+    def begins_anew(self):
+        """An ingest that keeps nothing of what was made before: every file is there, and none is read."""
+        for document in store.documents.every(self.db):
+            store.documents.forget(self.db, document.name)
+
+    def _listed(self):
+        return as_listed(api.Documents(self.folder, embedder=lambda texts: np.zeros((len(texts), 384), np.float32)))
+
     def maps(self) -> dict:
-        index = Index.load(index_file(self.folder))
-        return maps.made(self.folder, index.files, index.passages)
+        files, passages = self._listed()
+        return maps.made(self.folder, files, passages)
 
     def half_made(self, name: str):
-        index = Index.load(index_file(self.folder))
-        return maps.load(self.folder, name, index.files[name], sum(passage["file"] == name for passage in index.passages))
+        files, passages = self._listed()
+        return maps.load(self.folder, name, files[name], sum(passage["file"] == name for passage in passages))
 
 
 class Model:
@@ -134,7 +152,7 @@ def test_a_long_document_and_a_conversation_wait_to_be_read_and_a_short_document
     assert [(name, len(its), conversation) for name, _about, its, conversation, _counted in waits] == [
         ("chat.html", 4, True), ("paper.pdf", 14, False)]
     assert waits[0][4] == A_CONVERSATION and waits[1][4] == {}
-    assert she.reader.waiting() is waits                    # nothing has changed: the index is not read again
+    assert she.reader.waiting() is waits                    # nothing has changed: the store is not read again
 
 
 def test_nothing_is_read_on_a_device_without_documents_or_without_the_model(she):
@@ -497,12 +515,34 @@ def test_a_document_that_was_changed_is_read_through_again_and_the_map_of_one_th
     assert sorted(she.device.maps()) == ["chat.html", "paper.pdf"] and len(she.model.asked) == 5
     she.clock.now += 60
     she.device.has("paper.pdf", 15)                             # sent again, another file
-    she.device.index.without("chat.html")
-    she.device.index.save(index_file(she.device.folder))
-    (she.device.folder / "input" / "chat.html").unlink()
+    she.device.without("chat.html")
     assert not she.reader.look()                                # this look removes the two maps
     assert she.reader.look() and sorted(she.device.maps()) == ["paper.pdf"]
     assert len(list(maps.maps_dir(she.device.folder).glob("*.json"))) == 1
+
+
+def test_a_map_is_kept_while_the_ingest_has_not_got_to_its_file_and_holds_when_the_file_is_read_as_it_was(she):
+    """An ingest that begins anew (another code, a database made another way) reads every file
+    again. Until it has, the documents it has not got to are not gone: the reading of a long one
+    took a quarter of an hour on the Orin NX."""
+    she.device.has("paper.pdf", 14).has("chat.html", 3, headings="June 2025", facts=A_CONVERSATION).has("note.txt", 2)
+    assert she.reader.look()
+    made = she.device.maps()
+    assert sorted(made) == ["chat.html", "paper.pdf"] and len(she.model.asked) == 5
+    there = sorted(path.name for path in maps.maps_dir(she.device.folder).glob("*.json") if path.name != maps.NOTE)
+
+    she.device.begins_anew()
+    she.clock.now += 60
+    assert not she.reader.look() and she.reader.waiting() == []
+    she.device.has("note.txt", 2, as_it_is=True)                  # the first file is read, the others are not yet
+    she.clock.now += 60
+    assert not she.reader.look()
+    assert sorted(path.name for path in maps.maps_dir(she.device.folder).glob("*.json") if path.name != maps.NOTE) == there, \
+        "no map is removed for a file that is there and not read yet"
+    she.device.has("paper.pdf", 14, as_it_is=True).has("chat.html", 3, headings="June 2025", facts=A_CONVERSATION, as_it_is=True)
+    she.clock.now += 60
+    assert not she.reader.look() and she.device.maps() == made, "read as they were: the maps hold"
+    assert len(she.model.asked) == 5, "nothing was read through again"
 
 
 # ── What she says of it ──────────────────────────────────────────────────────

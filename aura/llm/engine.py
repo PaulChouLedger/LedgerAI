@@ -21,8 +21,9 @@ from core.gpu import gpu_lock
 from core.state import state
 from llm.said import ends_the_conversation
 from llm.told import ADVICE, QUESTION, told
-from rag import about, chats, sums, where
-from rag.search import Found, Search
+from ingest.api import where
+from llm.library import Found, Search
+from rag import about, chats, sums
 
 # The model: Qwen3.5-9B (unsloth's file), the one the app loads and the one
 # setup/install_board.sh downloads; a test keeps the two names in step. The
@@ -882,7 +883,7 @@ class LLMEngine:
         if self._search is None:
             t0 = time.monotonic()
             self._search = Search(DATA_DIR)
-            # ... and the index is read now, so that the first question does not wait for it
+            # ... and the documents are read now, so that the first question does not wait for it
             self._search.ready()
             print(f"[llm_engine] Document search loaded in {time.monotonic()-t0:.1f}s")
 

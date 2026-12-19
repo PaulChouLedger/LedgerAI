@@ -183,7 +183,7 @@ def main() -> int:
         # start-up carries on.
         try:
             from device.upload import start as _start_upload
-            from rag.index import listing
+            from llm.library import listing
             _start_upload(lambda: listing(config.DATA_DIR), state)
         except Exception as exc:
             print(f"[aura] upload page NOT started: {exc}")

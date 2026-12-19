@@ -111,6 +111,42 @@ def check_speech_is_found(report, repo_root):
     report.ok(item, f"a second of sound in {seconds:.1f} s")
 
 
+def check_documents_are_looked_up(report, repo_root):
+    """Has the ingest's own code (aura/ingest/) keep a passage and find it by a word of it, as the search
+    by words does with every question: SQLite's FTS5 with its porter tokenizer and its bm25(), which is
+    in the sqlite3 of the board's own Python or not there at all. In a folder of its own: nothing of the
+    user's documents is read or written."""
+    item = "documents are looked up by their words"
+    if "numpy" not in sys.modules:
+        return  # already reported by check_imports
+    sys.path.insert(0, str(repo_root / "aura"))
+    try:
+        import sqlite3
+        import numpy
+        from ingest import api, store, words
+        from ingest.records import READY, Cut
+        with tempfile.TemporaryDirectory() as nobodys, contextlib.redirect_stdout(io.StringIO()):
+            db = store.Store(nobodys)
+            document = store.documents.add(db, "note.txt", "", 0, 0)
+            cuts = [Cut("", "The plumber is Dale Okafor."), Cut("", "The bins go out on Thursday.")]
+            store.passages.put(db, document.id, cuts, [words.indexed(cut) for cut in cuts])
+            store.passages.put_vectors(db, {passage.id: numpy.ones(1, numpy.float32) for passage in store.passages.of(db, document.id)})
+            store.documents.note(db, document.id, state=READY)
+            asked = api.Documents(nobodys, embedder=lambda texts: numpy.ones((len(texts), 1), numpy.float32))
+            found = [passage.text for passage in asked.by_words("Who are the plumbers?", 2, 0.0)]
+            asked.close()
+            db.close()
+    except Exception as error:
+        report.fail(item, f"{short(error)}  [the sqlite3 of this Python]")
+        return
+    finally:
+        sys.path.pop(0)
+    if found == [cuts[0].text]:
+        report.ok(item, f"SQLite {sqlite3.sqlite_version}")
+    else:
+        report.fail(item, f"asked for the plumbers, it found {len(found)} of the two passages")
+
+
 def check_voices_are_told_apart(report, path, repo_root):
     """Has the lock's own code load the model that tells voices apart and make its numbers of a second of
     noise, as the app does before the first voice. With a folder of its own, so a voice the board learned
@@ -376,14 +412,14 @@ def check_text_recognition_runs(report, path, repo_root):
     sys.path.insert(0, str(repo_root / "aura"))
     try:
         import pymupdf
-        from rag import documents
+        from ingest import chunk, parse
         with tempfile.TemporaryDirectory() as folder, pymupdf.open() as typed, pymupdf.open() as scan:
             typed.new_page().insert_text((72, 100), words, fontsize=14)
             page = scan.new_page()
             page.insert_image(page.rect, pixmap=typed[0].get_pixmap(dpi=150))
             scan.save(Path(folder) / "scan.pdf")
             with contextlib.redirect_stdout(io.StringIO()):
-                read = " ".join(passage.text for passage in documents.passages(Path(folder) / "scan.pdf"))
+                read = " ".join(passage.text for passage in chunk.cut(parse.read(Path(folder) / "scan.pdf").blocks))
     except Exception as error:
         report.fail(item, short(error))
         return
@@ -432,6 +468,7 @@ def main(argv=None):
     check_whisper_gpu(report)
     repo_root = Path(__file__).resolve().parents[1]
     check_speech_is_found(report, repo_root)
+    check_documents_are_looked_up(report, repo_root)
 
     if args.models:
         if not (args.llm_file and args.filler_file and args.lock_voice_file and args.wake_word_file and args.ocr_data_file

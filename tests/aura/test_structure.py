@@ -25,7 +25,7 @@ MAY_USE = {
     "rag": set(),
     "ingest": set(),
     "speech": {"core"},
-    "llm": {"core", "rag"},
+    "llm": {"core", "rag", "ingest"},       # the documents are asked for through ingest/api.py
     "dialog": {"core", "llm"},
     "device": {"core", "speech", "llm"},            # health reports whether Whisper and the LLM loaded
     "boot": {"core", "speech", "llm", "device"},

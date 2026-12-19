@@ -1,8 +1,8 @@
 """
 llm.reads -- She reads a document through when it has arrived, and writes its map.
 
-The ingest (rag/ingest.py, a process of its own) cuts a document into
-passages and puts them in the index. That is all a question about one
+The ingest (aura/ingest/, a process of its own) cuts a document into
+passages and keeps them (asked for through ingest/api.py). That is all a question about one
 thing needs. For a question about a document as a whole there is its map
 (rag/maps.py): its parts, what each is about, what the whole is about and
 where in his library it belongs. The sentences of it are written here, by
@@ -75,8 +75,9 @@ from typing import Callable, Optional
 from core import config
 from core.bus import bus
 from core.state import state
+from ingest import api
+from llm.library import as_listed
 from rag import chats, maps
-from rag.index import Index, index_file, input_files
 
 # Whether documents are read through at all. The tools that ask a set of questions switch it off,
 # and have the maps made before the first question where they are wanted (tools/simulate).
@@ -223,7 +224,9 @@ class Reader:
         self._answering = False
         self._at_the_lock = False               # she is locked and its page is up: somebody is opening her
         self._somebody_at = clock()             # when somebody last spoke to her, or she spoke
-        self._listed_as: Optional[tuple] = None     # the index and the maps as they were when what waits was last listed
+        self._listed_as: Optional[tuple] = None     # the documents and the maps as they were when what waits was last listed
+        self._documents: Optional[api.Documents] = None     # the documents as the ingest has them, and of which folder
+        self._documents_of: Optional[Path] = None
         self._listed: list = []
         self._at_work_s = self._worked_out_s = 0.0  # of this reading: how long the model was at it, and how long was worked out for that
         self._pending_since: Optional[float] = None
@@ -305,35 +308,34 @@ class Reader:
         while not self._waits(LOOKS_EVERY_S):
             try:
                 self.look()
-            except Exception as error:      # the index could not be read: tried at the next look
+            except Exception as error:      # the documents could not be read: tried at the next look
                 print(f"[reads] The documents were not looked at: {type(error).__name__}")
 
     # ----- What waits -----
 
     def waiting(self) -> list:
-        """The documents that are to be read through, as the index is now: (name, its file as the
-        index has it, its passages, whether it is a conversation, what was counted of it) of each."""
+        """The documents that are to be read through, as the ingest has them now: (name, its file's
+        size and time, its passages, whether it is a conversation, what was counted of it) of each."""
         folder = self._folder()
-        try:
-            index_as = index_file(folder).stat()
-            seen = (index_as.st_ino, index_as.st_size, index_as.st_mtime_ns)
-        except OSError:
-            return []
-        seen = (*seen, maps.as_they_are(folder))
+        documents = self._documents_in(folder)
+        seen = (documents.generation(), maps.as_they_are(folder))
         if seen == self._listed_as:
             return self._listed         # nothing has changed since they were listed
-        index = Index.load(index_file(folder))
-        if maps.tidy(folder, index.files, index.passages):
+        files, passages = as_listed(documents)
+        try:
+            unread = not documents.settled()
+        except OSError:
+            unread = False
+        # The maps of documents that are gone or are another file now are removed, once the ingest has
+        # got to every file there is: one it has not read yet (an ingest that begins anew reads them
+        # all again) keeps its map, which holds if the file is read as it was.
+        if not unread and maps.tidy(folder, files, passages):
             return []                   # (the folder has changed by it: listed at the next look)
-        names = maps.missing(folder, index.files, index.passages)
+        names = maps.missing(folder, files, passages)
         if not names:
             self._listed_as, self._listed = seen, []
             self._later, self._stopped_with = False, set()
             return []
-        try:
-            unread = any(not index.holds(name, about) for name, about in input_files(folder).items())
-        except OSError:
-            unread = False
         now = self._clock()
         if unread:
             # The ingest has files still to read: wait for them, so that the time is said of them all.
@@ -343,12 +345,18 @@ class Reader:
         else:
             self._pending_since = None
         by_file: dict = {}
-        for passage in index.passages:
+        for passage in passages:
             by_file.setdefault(passage["file"], []).append(passage)
         self._listed_as = seen
-        self._listed = [(name, index.files[name], by_file[name], chats.is_one(index.files[name].get("facts")),
-                         index.files[name].get("facts") or {}) for name in names]
+        self._listed = [(name, files[name], by_file[name], chats.is_one(files[name].get("facts")),
+                         files[name].get("facts") or {}) for name in names]
         return self._listed
+
+    def _documents_in(self, folder: Path) -> api.Documents:
+        """The documents of the data folder `folder`, as the ingest has them (ingest/api.py)."""
+        if self._documents is None or self._documents_of != folder:
+            self._documents, self._documents_of = api.Documents(folder), folder
+        return self._documents
 
     def look(self) -> bool:
         """Read through what waits, if anything does and this is a moment for it. Whether a reading

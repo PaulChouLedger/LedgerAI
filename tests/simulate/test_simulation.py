@@ -508,7 +508,7 @@ def one_question(sim, **changes):
     probes = sim.simulate.Probes()
     probes.wake_scores = [(990.0, 0.9), (1000.9, 0.1), (1001.4, 0.8), (1100.0, 0.95)]
     probes.transcriptions = [(1004.62, 1005.42, ("What day is the rubbish collected?", -0.2, 0.0))]
-    from rag.search import Found
+    from llm.library import Found
     probes.searches = [(1005.5, 1005.6, [Found("household_notes.txt", "Bins", "Rubbish is collected\non Tuesday morning.", 0.6149)])]
     probes.events = [
         (995.0, "llm.sentence", {"text": "From the question before."}),
@@ -679,7 +679,7 @@ def test_the_questions_asked_in_text_say_what_the_small_model_wrote_and_whether_
 def with_places(found: list) -> list:
     """The search of one_question() with a passage that says where it stands: page 2, its second and
     third paragraphs."""
-    from rag.search import Found
+    from llm.library import Found
     [(start, end, _)] = found
     return [(start, end, [Found("household_notes.txt", "Bins", "Rubbish is collected on Tuesday morning. Recycling goes "
                                 "every second Friday.\nThe bins have to be at the kerb by seven.", 0.6149,
@@ -749,7 +749,7 @@ def test_what_came_back_is_compared_with_the_place_by_page_by_paragraph_and_by_s
 
 def test_a_sentence_that_is_in_two_passages_a_part_in_each_is_found_when_its_words_are(sim):
     """A sentence too long for a passage, as in a notice of a page: the words the question names may be in its second part."""
-    from rag.search import Found
+    from llm.library import Found
     first = Found("paper.pdf", "Notice", "The risks are these: (1) a ruling that goes against us;", 0.7, parts=((0, 27, 6, 3),))
     second = Found("paper.pdf", "Notice", "The risks are ...\n(2) a deal that is not completed.", 0.6, parts=((0, 27, 6, 3), (18, 27, 6, 3)))
     question = {"where": [{"page": 27, "paragraph": 6, "sentence": 3, "words": "a deal that is not completed"}]}
@@ -763,7 +763,7 @@ def test_a_sentence_that_is_in_two_passages_a_part_in_each_is_found_when_its_wor
 
 def test_the_sentence_an_answer_rests_on_is_asked_of_the_apps_search(sim, monkeypatch):
     engine = importlib.import_module("llm.engine")      # the one in sys.modules, which is where the simulation takes it from
-    from rag.where import Sentence
+    from ingest.where import Sentence
     asked = []
     monkeypatch.setattr(engine.llm_engine, "said_in", lambda *given: asked.append(given) or [
         (Sentence("notes.txt", "Bins", 2, 3, 1, "The bins have to be at the kerb by seven."), 0.8349)])
@@ -793,40 +793,50 @@ def test_the_report_counts_how_the_places_agree(sim):
 
 # --- On a board --------------------------------------------------------------------
 
-def test_a_board_is_asked_with_its_own_index_which_is_copied_and_left_as_it_is(sim, tmp_path, capsys):
-    from rag.index import Index, index_file
-    theirs = tmp_path / "board" / "index.npz"
-    theirs.parent.mkdir()
-    index = Index()
-    index.add("whitepaper.pdf", [{"heading": "", "text": "The supply is fixed.", "parts": [[0, 19, 2, 1]]},
-                                 {"heading": "", "text": "It is built on ERC-20."}], np.zeros((2, 4), np.float32))
-    index.save(theirs)
-    before = theirs.read_bytes()
+def an_ingests_database(folder: Path, name: str, cuts: list, about=None) -> Path:
+    """What an ingest leaves in the data folder `folder` of one file: its database."""
+    from ingest import store
+    from ingest.records import READY
+    db = store.Store(folder)
+    size, written = about or (9, 5)
+    document = store.documents.add(db, name, "its bytes", size, written)
+    store.passages.put(db, document.id, cuts)
+    store.passages.put_vectors(db, {passage.id: np.zeros(4, np.float32) for passage in store.passages.of(db, document.id)})
+    store.documents.note(db, document.id, state=READY)
+    db.close()
+    return store.database(folder)
+
+
+def test_a_board_is_asked_with_what_its_own_ingest_made_which_is_copied_and_left_as_it_is(sim, tmp_path, capsys):
+    from ingest.records import Cut
+    theirs = an_ingests_database(tmp_path / "board", "whitepaper.pdf", [
+        Cut("", "The supply is fixed.", parts=((0, 2, 1, 1),)), Cut("", "It is built on ERC-20.")])
+    before = {path.name: path.read_bytes() for path in theirs.parent.iterdir()}
     data = tmp_path / "out" / "data"
     about = sim.simulate.index_documents(tmp_path / "no scenario documents are read", data, theirs)
     assert about == {"index": str(theirs), "files": 1, "names": ["whitepaper.pdf"], "passages": 2, "with_their_place": 1,
                      "unreadable": {}}
-    assert index_file(data).read_bytes() == before == theirs.read_bytes()
+    assert {path.name: path.read_bytes() for path in theirs.parent.iterdir()} == before, "the board's is as it was"
+    assert (data / "embeddings" / "ingest.db").exists()
     assert not (data / "input").exists()
 
 
-def test_the_maps_beside_an_index_come_with_it_and_those_are_left_as_they_are(sim, tmp_path):
+def test_the_maps_beside_what_an_ingest_made_come_with_it_and_those_are_left_as_they_are(sim, tmp_path):
     """The maps of a board's documents (aura/rag/maps.py), or those a run with --maps made."""
+    from ingest import api
+    from ingest.records import Cut
+    from llm.library import as_listed
     from rag import maps
-    from rag.index import Index, index_file
-    theirs = tmp_path / "board" / "embeddings" / "index.npz"
-    index = Index()
-    index.files["paper.pdf"] = {"size": 9, "mtime_ns": 5}
-    index.add("paper.pdf", [{"heading": "", "text": f"Sentence {number}.", "parts": []} for number in range(12)],
-              np.zeros((12, 4), np.float32))
-    index.save(theirs)
-    made = {**maps.new("paper.pdf", index.files["paper.pdf"], index.passages), "whole": "A paper.", "section": "work"}
+    theirs = an_ingests_database(tmp_path / "board", "paper.pdf", [Cut("", f"Sentence {number}.") for number in range(12)])
+    files, passages = as_listed(api.Documents(tmp_path / "board"))
+    assert files == {"paper.pdf": {"size": 9, "mtime_ns": 5}} and len(passages) == 12
+    made = {**maps.new("paper.pdf", files["paper.pdf"], passages), "whole": "A paper.", "section": "work"}
     maps.save(tmp_path / "board", made)
     data = tmp_path / "out" / "data"
     sim.simulate.index_documents(tmp_path / "no scenario", data, theirs)
-    assert maps.made(data, index.files, index.passages) == {"paper.pdf": made}
+    assert maps.made(data, files, passages) == {"paper.pdf": made}
     maps.map_file(data, "paper.pdf").unlink()
-    assert maps.made(tmp_path / "board", index.files, index.passages) == {"paper.pdf": made}
+    assert maps.made(tmp_path / "board", files, passages) == {"paper.pdf": made}
 
 
 def test_the_tools_never_read_documents_through_by_themselves_and_do_before_the_first_question_when_told_to(sim, monkeypatch):
@@ -859,17 +869,21 @@ def test_the_tools_never_read_documents_through_by_themselves_and_do_before_the_
     assert "--maps needs the model that writes them, and --search loads none" in (SIMULATE / "ask.py").read_text()
 
 
-def test_an_index_made_another_way_is_refused_with_what_to_do(sim, tmp_path, monkeypatch):
-    from rag import index as index_module
-    from rag.index import Index
-    theirs = tmp_path / "index.npz"
-    index = Index()
-    index.add("whitepaper.pdf", [{"heading": "", "text": "The supply is fixed."}], np.zeros((1, 4), np.float32))
-    monkeypatch.setattr(index_module, "MADE_THE_WAY", index_module.MADE_THE_WAY - 1)
-    index.save(theirs)
+def test_what_was_made_another_way_is_refused_with_what_to_do(sim, tmp_path, monkeypatch):
+    from ingest import config as ingests
+    from ingest.records import Cut
+    # The index of the ingest of before, which this app does not read
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old" / "index.npz").write_bytes(b"an index of before")
+    with pytest.raises(SystemExit, match="made by the ingest of before"):
+        sim.simulate.index_documents(tmp_path, tmp_path / "data", tmp_path / "old" / "index.npz")
+    assert not (tmp_path / "data").exists()
+    # A database whose tables are not this code's: nothing of it can be asked
+    monkeypatch.setattr(ingests, "SCHEMA", ingests.SCHEMA - 1)
+    theirs = an_ingests_database(tmp_path / "board", "whitepaper.pdf", [Cut("", "The supply is fixed.")])
     monkeypatch.undo()
     with pytest.raises(SystemExit, match="made another way"):
-        sim.simulate.index_documents(tmp_path, tmp_path / "data", theirs)
+        sim.simulate.index_documents(tmp_path, tmp_path / "other" / "data", theirs)
 
 
 def test_a_scenario_without_documents_is_a_device_nothing_was_uploaded_to(sim, tmp_path):
@@ -936,7 +950,7 @@ class Board:
         (self.repo / "models").mkdir()
         (self.repo / "models" / "Qwen3-4B-Instruct-2507-Q4_K_M.gguf").write_text("the 4B")
         (self.repo / "data" / "embeddings").mkdir(parents=True)
-        self.index = self.repo / "data" / "embeddings" / "index.npz"
+        self.index = self.repo / "data" / "embeddings" / "ingest.db"
         self.index.write_text("the board's index")
         self.scenario = folder / "whitepaper"
         self.scenario.mkdir()
@@ -1733,12 +1747,12 @@ REACHED_INTO = {
     "aura/speech/whisper_engine.py": ["DEVICE", "COMPUTE_TYPE", "WhisperEngine.transcribe", "WhisperEngine.load", "whisper_engine"],
     "aura/speech/wake_word.py": ["WakeWord._score", "MODEL_PATH"],
     "aura/llm/engine.py": ["LLMEngine.load", "LLMEngine.load_search", "LLMEngine.find", "LLMEngine.said_in", "llm_engine"],
-    "aura/rag/where.py": ["Sentence.place", "sentences", "span"],
-    "aura/rag/index.py": ["Index.load", "index_file"],
+    "aura/ingest/where.py": ["Sentence.place", "sentences", "span"],
+    "aura/ingest/api.py": ["Documents.every", "Documents.files", "Documents.unreadable", "database"],
     "aura/llm/client.py": ["LLMClient.stream_chat"],
     "aura/speech/speaker.py": ["warm_local_tts_background", "_local_tts_ready"],
     "aura/speech/voice.py": ["Voice.is_running", "voice"],
-    "aura/rag/ingest.py": ["Ingest.sync", "Ingest.passages", "Ingest.unreadable"],
+    "aura/ingest/run.py": ["Ingest.sync", "Ingest.passages", "Ingest.unreadable"],
 }
 
 

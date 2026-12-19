@@ -32,7 +32,7 @@ for set in household whole chat expenses things; do
 done
 for set in household things; do
     ask "follow_$set" "tools/simulate/$set" --questions "tools/simulate/measure/follow_$set.json" \
-        --index "$out/$set/data/embeddings/index.npz"
+        --index "$out/$set/data/embeddings/ingest.db"
 done
 
 if [ -n "$before" ]; then

@@ -43,6 +43,7 @@ class Search:
         self._vectors = np.zeros((0, 0), np.float32)
         self._names: dict = {}                  # document -> its file's name
         self._near: dict = {}                   # the last questions, and the embedding model's scores for each
+        self._asked: dict = {}                  # ... and the vector of each
 
     def _current(self) -> int:
         """Read what can be found, if it has changed. How many passages there are."""
@@ -64,11 +65,27 @@ class Search:
         in the order of `ids()`."""
         self._current()
         if question not in self._near:
+            asked = self.vector(question)
             while len(self._near) >= config.QUESTIONS_KEPT:
                 del self._near[next(iter(self._near))]
-            asked = self._embed([question])[0]
             self._near[question] = self._vectors @ asked if len(self._ids) else np.zeros(0, np.float32)
         return self._near[question]
+
+    def vector(self, question: str) -> np.ndarray:
+        """The embedding model's vector of `question`. The model is run once for a question,
+        whatever is asked of it after."""
+        if question not in self._asked:
+            while len(self._asked) >= config.QUESTIONS_KEPT:
+                del self._asked[next(iter(self._asked))]
+            self._asked[question] = self._embed([question])[0]
+        return self._asked[question]
+
+    def scored(self, question: str, passages: list[int]) -> list[Found]:
+        """The passages with these numbers, in this order, each with how close it is to `question`;
+        one that cannot be found is left out."""
+        self._current()
+        near = self.near(question)
+        return self.found([(passage, float(near[self._row[passage]])) for passage in passages if passage in self._row])
 
     def ids(self) -> list[int]:
         """The passages that can be found, in the order of their documents' names and of each in its own."""

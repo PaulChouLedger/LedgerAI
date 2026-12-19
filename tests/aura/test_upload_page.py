@@ -1009,7 +1009,7 @@ def test_the_page_has_a_way_out_that_asks_first(upload):
 
 def test_aura_gives_the_page_the_ingests_own_account_of_the_documents():
     source = (REPO / "aura" / "aura.py").read_text()
-    assert "from rag.index import listing" in source
+    assert "from llm.library import listing" in source
     assert "_start_upload(lambda: listing(config.DATA_DIR), state)" in source
 
 

@@ -109,7 +109,7 @@ class Search:
 
     def in_short(self, file, chars, said="", score=0.0):
         from rag import about
-        from rag.search import Found
+        from llm.library import Found
         self.asked_in_short.append((file, chars, said))
         return Found(file, about.WHOLE_HEADING, self.maps[file], score) if file in self.maps else None
 
@@ -176,7 +176,7 @@ def sentences(module, pieces, finish="stop"):
 
 
 def passage(text, file="home_insurance.txt", score=0.6, heading=""):
-    from rag.search import Found
+    from llm.library import Found
     return Found(file, heading, text, score)
 
 
@@ -490,7 +490,7 @@ def test_the_passages_are_given_to_the_model_best_first(engine_module):
 def test_what_was_found_under_one_heading_is_written_as_it_stands_in_the_document(engine_module):
     """A long paragraph is cut in pieces, each beginning with its first sentence, and several are found
     for one question, the later before the earlier as often as not."""
-    from rag.search import Found
+    from llm.library import Found
     first, later = "Ann Reed leads finance.", "She was at Northwind before. She has a degree in law."
     second = "As Co-Founder she sets the budget. She joined in March."
     found = [Found("paper.pdf", "The team", "Ben Ortiz builds the boilers.", 0.80, parts=((0, 4, 2, 1),)),
@@ -506,7 +506,7 @@ def test_what_was_found_under_one_heading_is_written_as_it_stands_in_the_documen
 
 
 def test_a_sentence_left_out_between_two_of_a_paragraph_is_marked(engine_module):
-    from rag.search import Found
+    from llm.library import Found
     first, later = "Ann Reed leads finance.", "She has a degree in law."
     cut = "Ben Ortiz has built bridges and boilers for ..."
     found = [Found("paper.pdf", "", f"{first}\n{later}", 0.8, parts=((0, 4, 1, 1), (len(first) + 1, 4, 1, 5))),
@@ -518,7 +518,7 @@ def test_a_sentence_left_out_between_two_of_a_paragraph_is_marked(engine_module)
 
 def test_a_passage_that_does_not_say_where_it_stands_is_written_whole(engine_module):
     """What the search writes about a document (rag/about.py), and a passage of an index made before places were kept."""
-    from rag.search import Found
+    from llm.library import Found
     found = [Found("paper.pdf", "About this document", "paper.pdf is one of my documents: a PDF of 29 pages.\nIt begins: March 2025", 0.8),
              Found("old.txt", "", "The plumber is Dev Okafor.\nThe plumber is Dev Okafor.", 0.78),
              Found("old.txt", "", "The alarm code is 2749.", 0.76)]
@@ -556,7 +556,7 @@ def test_what_was_found_for_a_question_is_in_the_log(engine_module, capsys):
 
 def test_the_log_says_where_in_its_document_each_passage_stands(engine_module, capsys):
     """From the log of a board, an answer can be traced to the page it was given."""
-    from rag.search import Found
+    from llm.library import Found
     policy = Found("policy.pdf", "Deductibles", "You pay the first 500 dollars.\nGlass is not counted.", 0.861,
                    parts=((0, 3, 2, 1), (31, 3, 3, 1)))
     notes = Found("notes.txt", "", "The code is 2749.", 0.82, parts=((0, None, 7, 1),))
@@ -814,7 +814,7 @@ BEGINS = [(1, 1, "Ann Reed is an engineer."), (1, 2, "Ben Ortiz is a builder of 
 
 def of_the_team(text, page, paragraph, score=0.7, sentences=2, **more):
     """A passage of the team's section: `sentences` sentences of one paragraph, from its first."""
-    from rag.search import Found
+    from llm.library import Found
     parts, at = [], 0
     for sentence in range(1, sentences + 1):
         parts.append((at, page, paragraph, sentence))
@@ -1928,7 +1928,7 @@ def test_a_fact_of_his_own_can_be_weighed_as_any_question_is(rule, monkeypatch):
 
 
 def sheet(name, text, paragraph, score=0.6, file="bought.xlsx"):
-    from rag.search import Found
+    from llm.library import Found
     return Found(file, name, text, score, parts=((0, None, paragraph, 0),))
 
 

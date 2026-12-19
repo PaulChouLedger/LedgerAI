@@ -72,11 +72,11 @@ and optionally what must come of it:
     "passage": "is 750 dollars"     these words, as the document has them, are in a passage that was found
     "where": {"page": 3, "paragraph": 2, "sentence": 1, "words": "the first 500 dollars"}
                                     where in the document the answer is: the sentence there (counted as
-                                    aura/rag/documents.py counts, and with these words in it, if given) is in
+                                    aura/ingest/chunk.py counts, and with these words in it, if given) is in
                                     a passage that was found. A list of places: one of them is, or with
                                     "all": true every one (an answer that is a list of things). The report
                                     also says which sentence the answer most likely rests on
-                                    (aura/rag/where.py) and whether that is one of these places, by page,
+                                    (aura/ingest/where.py) and whether that is one of these places, by page,
                                     by paragraph and by sentence. That is told, not checked: it is an
                                     estimate, and a right answer does not fail for it
     "no_passages": true             the model is given nothing of the documents for it: a remark, a question
@@ -107,7 +107,7 @@ the documents are already there:
 
     --spoken DIR    the user's voice is kept in DIR: what has been said once is taken from there. Run
                     on a Mac first, the folder holds every question's sound for a machine without `say`
-    --index FILE    ask the index at FILE (a board's data/embeddings/index.npz, made by its own ingest
+    --index FILE    ask what an ingest made, at FILE (a board's data/embeddings/ingest.db, made by its own ingest
                     from what was uploaded) in place of indexing the scenario's documents. It is copied
                     into the output folder; the board's data is not touched
     --set llm.engine.PASSAGES=4
@@ -432,7 +432,7 @@ def in_words_of(passages: dict) -> str:
 def passages_found(found: list) -> list[dict]:
     """What the app's search gave back, as the report has it: each passage
     with its heading before its text."""
-    from rag import where
+    from ingest.api import where
     return [{"file": passage.file, "score": round(passage.score, 2),
              "text": " ".join(f"{passage.heading} {passage.text}".split()),
              # where it stands in its document, and each of its sentences with its place, if the index says
@@ -442,7 +442,7 @@ def passages_found(found: list) -> list[dict]:
 
 
 def as_place(sentence, score: float | None = None) -> dict:
-    """A sentence of a document (rag.where.Sentence) as the report has it."""
+    """A sentence of a document (ingest.where.Sentence) as the report has it."""
     return {"file": sentence.file, "page": sentence.page, "paragraph": sentence.paragraph,
             "sentence": sentence.sentence, "text": sentence.text,
             **({} if score is None else {"score": round(score, 2)})}
@@ -924,40 +924,46 @@ def heard_by_the_microphone(question: dict, phrase: str, scenario: Path, quiet_b
 
 
 def index_documents(scenario: Path, data: Path, index: Path | None = None) -> dict:
-    """Copy the scenario's documents into the app's data folder and index
-    them with the app's ingest (what aura-ingest.service runs). With
-    `index`, an index that is already made (a board's, by its own ingest
-    from what was uploaded) is copied there in their place."""
+    """Copy the scenario's documents into the app's data folder and take them in with the app's
+    ingest (what aura-ingest.service runs). With `index`, what an ingest has made already (a
+    board's data/embeddings/ingest.db, of what was uploaded there, or a run's) is copied there
+    in their place."""
+    from ingest import api
+    from ingest.run import Ingest
     if index:
-        from rag.index import Index, index_file
-        index_file(data).parent.mkdir(parents=True)
-        shutil.copy(index, index_file(data))
+        if index.suffix != ".db":
+            raise SystemExit(f"{index} is not an ingest's database (data/embeddings/ingest.db): an index.npz was "
+                             "made by the ingest of before, and this app does not read it")
+        into = api.database(data)
+        into.parent.mkdir(parents=True)
+        for beside in index.parent.glob(index.name + "*"):         # the file, and what was written to it last
+            shutil.copy(beside, into.parent / (into.name + beside.name[len(index.name):]))
         # ... with the maps of its documents, where there are some beside it (aura/rag/maps.py): those a
         # run with --maps made, or a board's own.
         if (index.parent / "maps").is_dir():
-            shutil.copytree(index.parent / "maps", index_file(data).parent / "maps")
-        made = Index.load(index_file(data))
-        if not made.passages:
+            shutil.copytree(index.parent / "maps", into.parent / "maps")
+        made = api.Documents(data)
+        passages, files, unreadable = made.every(), sorted(made.files()), made.unreadable()
+        made.close()
+        if not passages:
             raise SystemExit(f"{index} has no passages this app can use: it is empty, or was made another way "
-                             "(the app's log says; the ingest makes it again when it is started with this code)")
-        files = sorted({passage["file"] for passage in made.passages})
-        placed = sum(bool(passage.get("parts")) for passage in made.passages)
-        tell(f"Documents: the index at {index}, {len(made.passages)} passages of {len(files)} files "
+                             "(the ingest makes it again when it is started with this code)")
+        placed = sum(bool(passage.parts) for passage in passages)
+        tell(f"Documents: the ingest's database at {index}, {len(passages)} passages of {len(files)} files "
              f"({', '.join(files)}); {placed} of the passages say where they stand in their document")
-        return {"index": str(index), "files": len(files), "names": files, "passages": len(made.passages),
-                "with_their_place": placed, "unreadable": {name: about["error"] for name, about in made.files.items()
-                                                           if "error" in about}}
+        return {"index": str(index), "files": len(files), "names": files, "passages": len(passages),
+                "with_their_place": placed, "unreadable": unreadable}
     (data / "input").mkdir(parents=True)
     documents = scenario / "documents"      # a scenario without the folder is a device nothing was uploaded to
     for document in sorted(documents.iterdir()) if documents.is_dir() else []:
         shutil.copy(document, data / "input")
 
-    from rag.ingest import Ingest
     began = time.time()
     ingest = Ingest(data)
-    ingest.sync(settled_only=False)
+    ingest.sync()
     documents = {"files": len(list((data / "input").iterdir())), "passages": ingest.passages(),
                  "unreadable": ingest.unreadable(), "index_s": round(time.time() - began, 1)}
+    ingest.close()
     tell(f"Documents: {documents['files']} files indexed as {documents['passages']} passages in "
          f"{documents['index_s']} s, the embedding model's loading included"
          + "".join(f"\n  cannot use {name}: {why}" for name, why in documents["unreadable"].items()))
@@ -1143,7 +1149,7 @@ def main() -> int:
     parser.add_argument("--spoken", type=Path, metavar="DIR",
                         help="keep the user's voice in DIR, and take from there what has been said before")
     parser.add_argument("--index", type=Path, metavar="FILE",
-                        help="ask this index (a board's data/embeddings/index.npz) in place of the scenario's documents")
+                        help="ask what this ingest made (a board's data/embeddings/ingest.db) in place of the scenario's documents")
     parser.add_argument("--set", action="append", default=[], metavar="MODULE.NAME=VALUE",
                         help="for this run, give a constant of the app this value (JSON)")
     parser.add_argument("--only", metavar="N,N", help="say only the entries with these numbers, counted from 1")

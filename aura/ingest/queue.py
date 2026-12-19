@@ -34,6 +34,11 @@ from ingest.store import Store
 GIVEN_UP = "it could not be read"
 
 
+def input_dir(data_dir: Path) -> Path:
+    """Where the user's files are, in the data folder `data_dir`."""
+    return Path(data_dir) / "input"
+
+
 def files_in(folder: Path) -> dict:
     """The user's files as they are now: name -> (size, when it was written)."""
     found = {}

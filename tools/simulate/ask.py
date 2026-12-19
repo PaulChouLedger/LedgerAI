@@ -53,19 +53,19 @@ To try another value of one of the app's settings without editing its file,
 --set gives a constant of a module of the app a value for this run (the
 value is JSON), before the documents are indexed:
 
-    ... ask.py tools/simulate/household --set llm.engine.PASSAGES=5 --set rag.documents.PASSAGE_CHARS=400
+    ... ask.py tools/simulate/household --set llm.engine.PASSAGES=5 --set ingest.config.PASSAGE_CHARS=400
 
 With --index the scenario's documents are not indexed: the index at that
-path is asked, a board's own data/embeddings/index.npz, which its ingest made
+path is asked, a board's own data/embeddings/ingest.db, which its ingest made
 from what was uploaded to it. It is copied into the output folder, and the
 board's data is not touched.
 
-    ... ask.py scratch/whitepaper --index ~/LedgerAI/data/embeddings/index.npz
+    ... ask.py scratch/whitepaper --index ~/LedgerAI/data/embeddings/ingest.db
 
 A question that names where in the document its answer is ("where": the
 page, the paragraph, the sentence; simulate.py's top describes it) is also
 told which sentence the answer most likely rests on, as the app's search
-works it out (aura/rag/where.py), and the summary says how often the two are
+works it out (aura/ingest/where.py), and the summary says how often the two are
 the same page, the same paragraph and the same sentence.
 
 The summary also says where the wait for the first sentence went: the
@@ -438,7 +438,7 @@ def main() -> int:
                         help="for this run, give a constant of the app this value (JSON)")
     parser.add_argument("--user", metavar="NAME", help="the name the app has for the user, for the questions that give none")
     parser.add_argument("--index", type=Path, metavar="FILE",
-                        help="ask this index (a board's data/embeddings/index.npz) in place of the scenario's documents")
+                        help="ask what this ingest made (a board's data/embeddings/ingest.db) in place of the scenario's documents")
     parser.add_argument("--told", type=Path, metavar="FOLDER",
                         help="what the user has told her of himself, as the app keeps it (a data/told/ folder)")
     parser.add_argument("--maps", action="store_true",

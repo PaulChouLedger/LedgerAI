@@ -1,7 +1,7 @@
 #!/bin/bash
 # On a board: put a scenario's questions to the app there, and keep what the
 # board did meanwhile. Asked is the index the board's own ingest made of what
-# was uploaded to it (data/embeddings/index.npz), a copy of it: nothing of the
+# was uploaded to it (data/embeddings/ingest.db), a copy of it: nothing of the
 # board's data is changed, and nothing is written but the run's own folder.
 #
 #   tools/simulate/on_board.sh NAME SCENARIO [--model FILE] [--spoken DIR] [--documents] [more for ask.py or simulate.py]
@@ -53,7 +53,7 @@ if systemctl is-active --quiet aura4.service; then
     exit 2
 fi
 if [ -z "$own_documents" ] && [ -z "$index_given" ]; then
-    index="$AURA_REPO_DIR/data/embeddings/index.npz"
+    index="$AURA_REPO_DIR/data/embeddings/ingest.db"
     [ -f "$index" ] || { echo "The board has no index yet ($index): upload the documents first, or give --documents." >&2; exit 2; }
     arguments+=(--index "$index")
 fi

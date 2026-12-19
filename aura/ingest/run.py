@@ -35,16 +35,13 @@ from typing import Callable, Optional
 if __name__ == "__main__":      # run as a script: make the package importable, as aura.py does
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ingest import config, queue, stages
+from ingest import config, queue, stages, store
 from ingest.embed import Embedder
+from ingest.queue import input_dir
+from ingest.records import ERROR
 from ingest.store import Store
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
-
-
-def input_dir(data_dir: Path) -> Path:
-    """Where the user's files are."""
-    return Path(data_dir) / "input"
 
 
 class Ingest:
@@ -79,6 +76,14 @@ class Ingest:
         self._seen = queue.look(self.db, self._folder)
         queue.plan(self.db)
         self.work()
+
+    def passages(self) -> int:
+        """How many passages can be asked about."""
+        return len(store.passages.vectors(self.db)[0])
+
+    def unreadable(self) -> dict:
+        """The files nothing could be made of: name -> why."""
+        return {document.name: document.error for document in store.documents.every(self.db) if document.state == ERROR}
 
     def close(self) -> None:
         self.db.close()
