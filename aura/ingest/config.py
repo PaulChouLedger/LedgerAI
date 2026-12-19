@@ -20,7 +20,8 @@ BUSY_S = 10.0
 # done once for a file as it is and a way; when the way changes, that stage and those after it
 # are done again for every file.
 STAGES = (
-    ("parse", "1"),     # read, cut into passages, what stands in them as written noted
+    ("parse", "2"),     # read, cut into passages, what stands in them as written noted
+                        # (2: a sentence is looked up by its words that say something)
     ("embed", "1"),     # a vector a passage; the file can be asked about from here
 )
 

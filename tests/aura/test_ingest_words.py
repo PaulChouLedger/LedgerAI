@@ -96,17 +96,27 @@ def test_a_passage_is_looked_up_by_its_heading_its_text_and_each_sentence():
     assert words.indexed(cut) == words.Indexed(
         "Tradespeople",
         "The plumber is Gareth Pike. His number is 555 0177.\nThe roofer is NorthGate Roofing. North Gate",
-        ("The plumber is Gareth Pike.", "His number is 555 0177.", "The roofer is NorthGate Roofing. North Gate"))
+        ("plumber Gareth Pike", "number 555 0177", "roofer NorthGate Roofing North Gate"))
+
+
+def test_a_sentence_is_as_long_as_the_words_in_it_that_say_something():
+    """The search counts a word for less the longer its sentence: a sentence is not long for its
+    "the" and "is", which the old search did not count either."""
+    short, long = Cut("", "Messages: 40."), Cut("", "And how is it that we have so many of the messages?")
+    assert words.indexed(short).sentences == ("Messages 40",)
+    assert words.indexed(long).sentences == ("many messages",)
+    assert words.indexed(Cut("", "So it is. Then we will.")).sentences == (), "a sentence that says nothing is not looked up"
+    assert words.indexed(Cut("What we have", "It is here.")).heading == "", "nor a heading"
 
 
 def test_the_first_sentence_said_again_before_a_later_piece_is_another_passages():
     """A later piece of a long paragraph begins with the paragraph's first sentence, cut short."""
     cut = Cut("", "Previously, he founded a firm that made ... It was sold in 2019.")
-    assert words.indexed(cut).sentences == ("It was sold in 2019.",)
+    assert words.indexed(cut).sentences == ("sold 2019",)
 
 
 def test_a_heading_with_a_name_in_one_word_has_its_parts():
-    assert words.indexed(Cut("The NorthGate lease", "It runs out.")).heading == "The NorthGate lease North Gate"
+    assert words.indexed(Cut("The NorthGate lease", "It runs out.")).heading == "NorthGate lease North Gate"
 
 
 # --- What it is made of ------------------------------------------------------------------------

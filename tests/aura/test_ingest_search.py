@@ -143,6 +143,19 @@ def test_the_headings_fit_is_added_to_the_best_sentences(search, data, ingest):
     assert [one.heading for one in found] == ["Notes on the workshop"]
 
 
+def test_a_sentence_is_not_long_for_its_words_that_say_nothing(search, data, ingest):
+    """A sentence that has the word fits less the longer it is, and it is as long as what it says:
+    two that say as much fit alike, however many of "the" and "is" one of them has. With those
+    counted, the lines of a conversation fitted a question about its messages by how they were put,
+    and four of them were given where one had been."""
+    for name, said in (("one.md", "Kiln sold."), ("two.md", "And so it is that the kiln was sold to them."),
+                       ("three.md", "The kiln went to a potter in Leeds who makes large garden pots and sells them.")):
+        put(data, name, said)
+    ingest.sync()
+    assert texts(search.by_words("the kiln", 4, 0.999)) == ["Kiln sold", "And so it is that the kiln was sold to them"]
+    assert len(search.by_words("the kiln", 4, 0.0)) == 3, "and one that says more is longer"
+
+
 def test_only_those_that_fit_nearly_as_well_as_the_best_are_given(search):
     all_of_them = search.by_words("the workshop's lease and the plumber", 6, 0.0)
     close = search.by_words("the workshop's lease and the plumber", 6, 0.95)

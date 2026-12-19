@@ -5,8 +5,9 @@ The search by words is SQLite's (FTS5): it holds a word to its stem, so
 "policies" finds "policy" and "agreed" finds "agree", and counts a word for
 more the fewer sentences have it. What it is not told by itself is here:
 
-- which words of a question say something: "the", "who" and "is" are in
-  every sentence, and are not looked up;
+- which words say something: "the", "who" and "is" are in every sentence.
+  A question is not looked up by them, and a sentence is not as long as it
+  is with them;
 - a name written as one word is looked up by its parts too ("NorthGate" is
   found for "North Gate"), and two words of the question also as one;
 - a question's verb also finds the one who does it, and the other way:
@@ -94,10 +95,22 @@ def _with_parts(text: str) -> str:
 
 
 def indexed(cut: Cut) -> Indexed:
-    """What the passage `cut` is looked up by: its heading and its text, each with the parts of
-    its names, and its sentences one by one. A later piece of a long paragraph begins with the
-    paragraph's first sentence again, cut short and ending in "...": that one is another
-    passage's sentence, and is not looked up here."""
+    """What the passage `cut` is looked up by: its heading and each of its sentences by the words
+    in them that say something, and its text whole, each with the parts of its names. A later
+    piece of a long paragraph begins with the paragraph's first sentence again, cut short and
+    ending in "...": that one is another passage's sentence, and is not looked up here."""
     sentences = [said for line in cut.text.split("\n") for said in chunk.sentences(line)
                  if said and not said.endswith("...")]
-    return Indexed(_with_parts(cut.heading), _with_parts(cut.text), tuple(_with_parts(said) for said in sentences))
+    return Indexed(_what_it_says(cut.heading), _with_parts(cut.text),
+                   tuple(one for one in map(_what_it_says, sentences) if one))
+
+
+def _what_it_says(said: str) -> str:
+    """The words of the sentence `said` that say something, and the parts of its names. The
+    search counts a sentence that has a question's word for less the longer the sentence is,
+    and a sentence is as long as what it says: with "the" and "is" counted, a line of a
+    conversation ("Mara: Is that the one we saw?") was a long sentence and one of a table a
+    short one, and of a hundred lines that have a word a dozen fitted nearly as well as the
+    best where two had."""
+    return " ".join(word for word in _WORD.findall(_with_parts(said))
+                    if word.lower() not in COMMON and (len(word) > 1 or word.isdigit()))

@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -127,6 +128,21 @@ def test_two_processes_use_it_at_once(tmp_path, db):
     assert other.returncode == 0
     assert len(store.passages.of(db, document.id)) == 40
     assert len(seen) > 1
+
+
+def test_whoever_opens_it_to_read_does_not_wait_for_the_one_who_writes(tmp_path, db, monkeypatch):
+    """The app opens it in a thread of its own each time the upload page asks what became of the
+    files, while the ingest may be in the middle of writing a document's passages."""
+    document = store.documents.add(db, "notes.txt", "abc", 3, 1)
+    monkeypatch.setattr(config, "BUSY_S", 0.2)
+    with db.writing() as at:
+        at.execute("update documents set progress = 0.5 where id = ?", (document.id,))
+        began = time.monotonic()
+        other = store.Store(tmp_path)
+        assert [one.progress for one in store.documents.every(other)] == [0.0], "as it was before the write"
+        assert time.monotonic() - began < 0.15
+        other.close()
+    assert [one.progress for one in store.documents.every(db)] == [0.5]
 
 
 def test_each_thread_of_a_process_has_a_connection_of_its_own(db):

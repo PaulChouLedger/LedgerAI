@@ -71,8 +71,9 @@ def test_a_passage_is_looked_up_by_its_sentences_its_heading_and_its_names_parts
     document = taken(db, tmp_path)
     stages.read(db, document, tmp_path / "input")
     said = [row[0] for row in db.read("select said from sentences_fts order by rowid")]
-    assert said == ["Tradespeople", "The plumber is Gareth Pike.", "His number is 555 0177.",
-                    "The NorthGate lease North Gate", "It was signed on 3 May 2026 and costs 1,450.00 dollars a month."]
+    # Each by its words that say something: a sentence is as long as those.
+    assert said == ["Tradespeople", "plumber Gareth Pike", "number 555 0177",
+                    "NorthGate lease North Gate", "signed 3 May 2026 costs 1 450 00 dollars month"]
 
 
 def test_a_file_that_is_read_cannot_be_asked_about_yet(db, tmp_path):

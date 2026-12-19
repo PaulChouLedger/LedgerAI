@@ -165,8 +165,21 @@ def _which(path: Path):
     return (about.st_dev, about.st_ino)
 
 
+def _is_made(at: sqlite3.Connection) -> bool:
+    """Whether the file has the tables as this code makes them."""
+    try:
+        made = at.execute("select value from meta where key = 'schema'").fetchone()
+    except sqlite3.OperationalError:            # it has no tables at all
+        return False
+    return made is not None and made[0] == str(config.SCHEMA)
+
+
 def _make(at: sqlite3.Connection) -> None:
-    """The tables, in a file that has none; in one that was made another way, the tables anew."""
+    """The tables, in a file that has none; in one that was made another way, the tables anew.
+    A file that has them is only read: whoever opens it to read (the app's threads, one for
+    each time the upload page asks) does not wait for the one who is writing."""
+    if _is_made(at):
+        return
     at.execute("begin immediate")
     try:
         at.execute("create table if not exists meta (key text primary key, value text not null)")
