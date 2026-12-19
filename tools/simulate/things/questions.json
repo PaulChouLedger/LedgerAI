@@ -437,6 +437,7 @@
       ],
       "never": [
         "Brackenfield( Cycles)? (has|had) the higher",
+        "\\b388,?200 (exceeds|is (higher|more|greater|larger) than)",
         "did not find|not find it"
       ]
     }

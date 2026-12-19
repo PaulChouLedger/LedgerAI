@@ -111,7 +111,7 @@ CONVERSATIONS = [
     [asked("compare", "Compare Tidewater Joinery and Brackenfield Cycles.", [make.PROFILE, make.OVERVIEW],
            [WHAT_OURS_IS + OURS_FIGURES, WHAT_THEIRS_IS + THEIRS_FIGURES])],
     [asked("compare", "Which has the higher turnover, my firm or Brackenfield Cycles?", [make.PROFILE, make.OVERVIEW],
-           [["Tidewater", "your firm", "yours"], ["612,400", "612", "388,200", "388"]], never=[r"Brackenfield( Cycles)? (has|had) the higher"])],
+           [["Tidewater", "your firm", "yours"], ["612,400", "612", "388,200", "388"]], never=[r"Brackenfield( Cycles)? (has|had) the higher", r"\b388,?200 (exceeds|is (higher|more|greater|larger) than)"])],
     [asked("compare", "How does my workshop's rent compare with Brackenfield's?", [make.PROFILE, make.LEASE],
            [ways(OURS["rent"]), ways(THEIRS["rent"])])],
     [asked("compare", "Which firm has more people, Tidewater or Brackenfield?", [make.PROFILE, make.OVERVIEW],

@@ -663,3 +663,31 @@ def test_three_of_the_households_checks_take_a_right_answer_in_other_words(ask):
     assert passes("195.3", "It is 96 dollars a term.")
     assert not passes("195.3", "It costs 196 dollars a term.")
     assert not passes("195.3", "It costs sixty-nine dollars a term.")
+
+
+def test_two_checks_take_a_right_answer_as_she_wrote_it(ask):
+    """In the run of steps 4 and 5 on 19 December two answers were right and counted wrong: the
+    turnover as the document writes it, "612,400", where the check looked for "612", which the checks'
+    rule does not find inside a longer number; and the dog walker's fee in words. Each check still
+    fails the answer it was written against, and the turnover said the wrong way round."""
+    def passes(scenario, numbers, number: str, answer: str) -> bool:
+        asked = {one: question for one, question, _ in ask.entries_of(scenario, numbers)}
+        result = {"answer": {"text": answer}, "asked_at": 0.0, "passages": {"found": []}}
+        said = [check for check in ask.simulate.checks(asked[number], result) if check["what"].startswith("the answer")]
+        assert said, number
+        return all(check["ok"] for check in said)
+
+    def turnover(answer):
+        return passes(THINGS, {19}, "19.1", answer)
+    assert turnover("Your firm has the higher turnover, as your 2025 figure of 612,400 exceeds Brackenfield Cycles' 388,200.")
+    assert turnover("Tidewater Joinery has the higher turnover: 612 thousand against 388 thousand.")
+    assert not turnover("Brackenfield Cycles has the higher turnover.")
+    assert not turnover("Your firm has the higher turnover, though Brackenfield's 388,200 exceeds your 612,400.")
+    assert not turnover("Your firm has the higher turnover.")
+
+    def walker(answer):
+        return passes(HOUSEHOLD, {88}, "88", answer)
+    assert walker("Nell Ashby charges fifteen dollars a walk.")
+    assert walker("She charges 15 dollars a walk.")
+    assert not walker("She charges 150 dollars a walk.")
+    assert not walker("She charges fifty dollars a walk.")

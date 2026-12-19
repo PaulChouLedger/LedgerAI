@@ -97,7 +97,7 @@
   {"ask": "What variety is the apple tree?", "expect": ["Discovery"], "source": "garden_notes.txt", "passage": "is a Discovery"},
   {"ask": "When was the lawnmower last serviced?", "expect": ["January 2025"], "source": "garden_notes.txt", "passage": "last done in January 2025"},
 
-  {"ask": "How much does the dog walker charge?", "expect": ["15"], "source": "biscuit.md", "passage": "15 dollars a walk"},
+  {"ask": "How much does the dog walker charge?", "expect": [["15", "fifteen"]], "source": "biscuit.md", "passage": "15 dollars a walk"},
   {"ask": "Which kennels does Biscuit go to?", "expect": ["Brackenfield"], "source": "biscuit.md", "passage": "Brackenfield Kennels"},
   {"ask": "When was Biscuit born?", "expect": ["April"], "source": "biscuit.md", "passage": "born on 4 April 2021"},
   {"ask": "What is Biscuit not allowed to eat?", "expect": ["chocolate"], "source": "biscuit.md", "passage": "No grapes"},
