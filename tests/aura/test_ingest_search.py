@@ -70,6 +70,20 @@ def texts(found) -> list:
 
 # --- By meaning -------------------------------------------------------------------------------
 
+def test_the_nearest_among_some_documents_and_among_all_the_others(search):
+    """What one side of a question that sets two things side by side is read from (aura/llm/engine.py)."""
+    asked = "Who is the plumber, and until when does the lease run?"
+    everywhere = search.by_meaning(asked, 6, 0.0)
+    assert {one.file for one in everywhere[:2]} == {"house_notes.md", "firm.md"}
+    of_the_firm = search.within(asked, ("firm.md",), 2)
+    assert [one.file for one in of_the_firm] == ["firm.md", "firm.md"]
+    assert of_the_firm == [one for one in everywhere if one.file == "firm.md"][:2], "nearest first, with the same scores"
+    the_others = search.within(asked, ("firm.md",), 2, outside=True)
+    assert the_others == [one for one in everywhere if one.file == "house_notes.md"][:2]
+    # every document, or none that is there, tells nothing apart
+    assert search.within(asked, ("firm.md", "house_notes.md"), 2) == [] and search.within(asked, ("gone.md",), 2) == []
+    assert search.within(asked, ("firm.md", "house_notes.md"), 2, outside=True) == [] and search.within(asked, (), 2, outside=True) == []
+
 def test_the_nearest_passages_come_nearest_first(search):
     found = search.by_meaning("The plumber's number", 3, 0.0)
     assert texts(found)[0] == "The plumber is Gareth Pike"

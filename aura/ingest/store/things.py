@@ -5,6 +5,7 @@ ingest.store.things -- The names the documents have, where each stands, and whic
 from __future__ import annotations
 
 import json
+import re
 
 from ingest.entities import Link, Thing
 from ingest.names import words_of
@@ -80,3 +81,28 @@ def written_in(db: Store, passages: list[int], things: list[int]) -> dict:
         if written not in found.setdefault(thing, []):
             found[thing].append(written)
     return found
+
+
+def whose(db: Store, told_by: list[tuple], passages: list[int]) -> list[str]:
+    """The files of the documents that are a thing's own, in the order of their names: the thing
+    is told by any of the names `told_by` (each the words of one, names.words_of), and a
+    document is its own when one of those names stands in its first passage or all the words
+    of one are in its file's name or its first heading. Where no document is, the files that
+    `passages`, which have the thing, are of."""
+    firsts = db.read("select d.id, d.name, p.heading, p.id from documents d join passages p on p.document = d.id and p.ord = 0 "
+                     "where d.state = ? order by d.name", (READY,))
+    written = {json.dumps(words) for words in told_by}
+    in_first = {row[0] for row in db.read(
+        "select p.document from mentions m join things t on t.id = m.thing join passages p on p.id = m.passage "
+        f"where p.ord = 0 and t.words in ({', '.join('?' * len(written))})", tuple(sorted(written)))} if written else set()
+    whole = [set(words) for words in told_by if words and not any(word.endswith(".") or "@" in word for word in words)]
+    own = []
+    for document, name, heading, _first in firsts:
+        title = set(re.findall(r"[a-z]+", f"{name.rsplit('.', 1)[0]} {heading}".lower()))
+        if document in in_first or any(words <= title for words in whole):
+            own.append(name)
+    if own or not passages:
+        return own
+    return [row[0] for row in db.read(
+        "select distinct d.name from passages p join documents d on d.id = p.document "
+        f"where d.state = ? and p.id in ({', '.join('?' * len(passages))}) order by d.name", (READY, *passages))]

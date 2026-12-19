@@ -76,8 +76,8 @@ def asked(how: str, ask: str, source=None, expect=(), never=(), **more) -> dict:
 
 
 # Something of what each firm is, and something of its figures.
-WHAT_OURS_IS, OURS_FIGURES = ["kitchen", "staircase"], [str(OURS["founded"]), *people(OURS), "612", "Saltby"]
-WHAT_THEIRS_IS, THEIRS_FIGURES = ["bike", "bicycle"], [str(THEIRS["founded"]), *people(THEIRS), "388", "Wren"]
+WHAT_OURS_IS, OURS_FIGURES = ["kitchen", "staircase"], [str(OURS["founded"]), *people(OURS), "612,400", "612", "Saltby"]
+WHAT_THEIRS_IS, THEIRS_FIGURES = ["bike", "bicycle"], [str(THEIRS["founded"]), *people(THEIRS), "388,200", "388", "Wren"]
 
 CONVERSATIONS = [
     # --- one thing a document says, of the firm that is named ---
@@ -111,7 +111,7 @@ CONVERSATIONS = [
     [asked("compare", "Compare Tidewater Joinery and Brackenfield Cycles.", [make.PROFILE, make.OVERVIEW],
            [WHAT_OURS_IS + OURS_FIGURES, WHAT_THEIRS_IS + THEIRS_FIGURES])],
     [asked("compare", "Which has the higher turnover, my firm or Brackenfield Cycles?", [make.PROFILE, make.OVERVIEW],
-           [["Tidewater", "your firm", "yours"], ["612", "388"]], never=[r"Brackenfield( Cycles)? (has|had) the higher"])],
+           [["Tidewater", "your firm", "yours"], ["612,400", "612", "388,200", "388"]], never=[r"Brackenfield( Cycles)? (has|had) the higher"])],
     [asked("compare", "How does my workshop's rent compare with Brackenfield's?", [make.PROFILE, make.LEASE],
            [ways(OURS["rent"]), ways(THEIRS["rent"])])],
     [asked("compare", "Which firm has more people, Tidewater or Brackenfield?", [make.PROFILE, make.OVERVIEW],

@@ -100,6 +100,20 @@ class Search:
         return self.found([(self._ids[row], float(near[row])) for row in np.argsort(-near, kind="stable")[:most]
                            if near[row] >= least])
 
+    def within(self, question: str, files: tuple, most: int, outside: bool = False) -> list[Found]:
+        """The `most` passages closest to `question` among those of the documents `files` (their
+        files' names), closest first; with `outside`, among those of every other document.
+        Nothing when the documents are no passage, or every passage there is: then nothing is
+        told apart."""
+        if not self._current():
+            return []
+        theirs = set(store.passages.of_files(self._db, files)) & set(self._row)
+        if not theirs or len(theirs) == len(self._ids):
+            return []
+        near = self.near(question)
+        rows = [row for row in np.argsort(-near, kind="stable") if (self._ids[row] in theirs) != outside][:most]
+        return self.found([(self._ids[row], float(near[row])) for row in rows])
+
     def by_words(self, question: str, most: int, within: float) -> list[Found]:
         """The passages that have the words of `question` in one sentence, the one with most of
         them first: `most` at the most, and only those that fit `within` of the best one or

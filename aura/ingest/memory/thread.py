@@ -14,6 +14,7 @@ the answer before it, and that answer was read from somewhere.
     thread.subject.files                            # the documents the conversation is about now
     thread.subject.questions                        # what was asked of them since it is about them
     thread.aside                                    # the last thing asked was not about the documents
+    thread.side                                     # the thing it is asked of now, by its own documents
 
 The subject is the documents the last answer that was read from the
 documents rests on, with the passages it rests on and the questions asked
@@ -22,6 +23,13 @@ subject, and one from the same goes on with it. Something asked and
 answered with nothing of the documents is an aside: the subject stays, for
 what comes back to it, and what follows the aside is not searched for
 together with what was asked before it.
+
+A conversation may also be asked of one thing of the documents, a firm, a
+person, a place: the last thing a question named (named.py). `side` is
+that thing's own documents, and whether what is asked now is of them or of
+everything else, which is what "mine" is when it is said after the other
+firm's lease was asked about. Whoever asks the search sets it: nothing here
+reads a question.
 
 It is the conversation's and lasts as long: nothing of it is written
 anywhere, and nothing here is printed. It has no model: which passages an
@@ -52,10 +60,11 @@ class Thread:
     def __init__(self) -> None:
         self.subject: Optional[Subject] = None
         self.aside = False          # the last thing asked was answered with nothing of the documents
+        self.side: Optional[tuple] = None       # (a thing's own documents, whether it is asked of every other)
 
     def begin(self) -> None:
         """A new conversation: it is about nothing yet."""
-        self.subject, self.aside = None, False
+        self.subject, self.aside, self.side = None, False, None
 
     def keep_to(self, earlier: list[str]) -> None:
         """`earlier` is what was asked in this conversation and is still before whoever answers:

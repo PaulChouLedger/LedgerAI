@@ -19,9 +19,12 @@ Nothing is taken by sound for a word the documents have, or for a name they
 have as it was said.
 
 With each thing come the other names the documents have for what is, or may
-be, the same (entities.py), and the passages that have it under any of them.
-What is done with those is the chat side's: the search is nudged, and
-nothing is left out.
+be, the same (entities.py), the passages that have it under any of them,
+and the documents that are its own: those that have it in their file's
+name, in their first heading or in their first passage, as a firm's account
+of itself has the firm and a lease the place it is of; where none does,
+those that have it anywhere. What is done with those is the chat side's:
+the search is nudged, and nothing is left out.
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ class Named(NamedTuple):
     heard: bool             # taken for it by its sound: the question writes it another way
     others: tuple           # ((name, how sure), ...): the other names for what is, or may be, the same thing
     passages: tuple         # the passages that have it, and then those that have one of the others
+    files: tuple = ()       # the documents that are its own (`store.things.whose`), by their files' names
 
 
 _SOUNDS = [(re.compile(old), new) for old, new in (
@@ -96,8 +100,9 @@ def in_question(db: Store, question: str) -> list[Named]:
         passages = list(mentioned.get(thing.id, ()))
         for other, _sure in others:
             passages += [passage for passage in mentioned.get(other, ()) if passage not in passages]
+        its = [thing.name, *(by_id[other].name for other, _sure in others if by_id[other].kind != names.ADDRESS)]
         result.append(Named(said, thing.name, heard, tuple((by_id[other].name, sure) for other, sure in others),
-                            tuple(passages)))
+                            tuple(passages), tuple(store.things.whose(db, [names.words_of(name) for name in its], passages))))
     return result
 
 

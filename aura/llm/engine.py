@@ -489,6 +489,30 @@ NAMES_ARE = "[In my documents {names}.]"
 HEARD_AS = '[You may have heard a name wrongly: my documents write "{name}" where you heard "{heard}".]'
 HEARD_ONE_OF = '[You may have heard a name wrongly: for what you heard as "{heard}" my documents have {names}. Ask me which I mean.]'
 
+# A question that sets two things side by side is searched for once for each of them, among the
+# documents that are that thing's own (ingest/named.py, `files`): the SIDE_PASSAGES closest of each
+# that it was not given anyway. One search gives what is closest to the question as a whole, which is
+# one side's: "Which has the higher turnover, my firm or Brackenfield Cycles?" was given that firm's
+# account and not the user's own, and two of four such were answered that the other figure was not
+# found and two with one made up (tools/simulate/things, 18 December). The sides are the things it
+# names; and where it names one and sets the user's own against it (MINE with COMPARES), every
+# document that is not that thing's. Each side is searched for with the question without the names
+# in it: with them, what is closest within a firm's documents is whatever names both firms ("Which
+# firm has more people, Tidewater or Brackenfield?" found the agreement between the two in each
+# one's documents, and neither's head count). None: one search.
+SIDE_PASSAGES = 2
+COMPARES = re.compile(r"\b(compar\w+|versus|vs|than|or|between|both|differ\w*|against|beside)\b", re.IGNORECASE)
+MINE = re.compile(r"\b(mine|ours|my|our)\b", re.IGNORECASE)
+# ... and a conversation is asked of the thing its last question named until another is named or
+# something is asked that does not go on (ingest/memory/thread.py, `side`). What goes on, and names
+# nothing, is also searched for among that thing's documents: "What about Brackenfield Cycles?" after
+# the user's own firm's turnover, and "How many people work there?" after it, which was answered of
+# his own firm. "Mine", said so, is then everything that is not that thing's ("And what do I pay for
+# mine?" after the other firm's lease, MINE_SAID). THERE: what points back at a place, which
+# POINTS_BACK does not have because "Is there a warranty?" points at nothing.
+MINE_SAID = re.compile(r"\b(mine|ours|(my|our) own)\b", re.IGNORECASE)
+THERE = re.compile(r"\bthere\b(?!'s|\s+(is|are|was|were|will|has|have|had|any|a|an|no)\b)", re.IGNORECASE)
+
 # What the model is told of the user when the app has their name. It comes
 # after the date and time; the instructions are the same words for every
 # question. The documents name people, so "When does my passport expire?" can
@@ -755,6 +779,16 @@ def as_the_documents_write(question: str, named: list) -> str:
         if len(names) == 1:
             question = question.replace(said, names[0])
     return question
+
+
+def without_the_names(text: str, named: list) -> str:
+    """`text` without the names that `named` (what a question names, ingest/named.py) were asked
+    by: what is asked of each side, said of neither. `text` itself when nothing else is left."""
+    left = text
+    for name in sorted({name for one in named for name in (one.said, one.name)}, key=len, reverse=True):
+        left = re.sub(rf"\b{re.escape(name)}(?:['’]s)?(?!\w)", " ", left)
+    left = re.sub(r"\s+", " ", left).strip()
+    return left if re.search(r"\w{3}", left) else text
 
 
 def heard_wrongly(named: list) -> str:
@@ -1079,6 +1113,19 @@ class LLMEngine:
             self._search.of_the_named(self.named, asked, found, NAMED_PASSAGES, NAMED_IN)
         found += of_the_named
         marks += [""] * len(of_the_named)
+        # ... and, of each thing it sets beside another or goes on about, the best of that thing's own documents
+        sides = self._sides(said, goes_on or bool(THERE.search(said)), bool(aside))
+        of_the_sides: list[Found] = []
+        if not (whole or in_short or nearest_only):
+            sought = asked
+            if sides and earlier and (goes_on or THERE.search(said)):
+                sought = with_them
+            if sides:       # said of no side: without its names, and without those of what it follows
+                sought = without_the_names(sought, self.named if sought is asked else self._search.named(sought))
+            for files, outside in sides:
+                of_the_sides += self._search.of_a_side(sought, files, outside, found + of_the_sides, SIDE_PASSAGES)
+        found += of_the_sides
+        marks += [""] * len(of_the_sides)
         have = {(passage.file, passage.text) for passage in found}
         after = [passage for passage in after if (passage.file, passage.text) not in have][:PASSAGES_FOR_FOLLOW_UP]
         found += after
@@ -1099,12 +1146,42 @@ class LLMEngine:
             print(f"[llm_engine] It names {len({one.name for one in self.named})} thing(s) of the documents"
                   + (", heard a sound off" if any(one.heard for one in self.named) else "")
                   + f": {len(of_the_named)} more passage(s) that have them, under this name or another")
+        if of_the_sides:        # (counts, as above)
+            print(f"[llm_engine] It is asked of {len(sides)} thing(s), each with documents of its own: "
+                  f"{len(of_the_sides)} more passage(s), the closest of those")
         if in_short:
             print("[llm_engine] That is the list alone, for what asks of all the documents"
                   if found[0].heading == about.LIST_HEADING
                   else f"[llm_engine] That is its map in short, in place of its passages ({len(found[0].text)} characters)")
         self.not_sure = self._not_sure(said, found, own, leads, bool(whole or in_short), bool(earlier))
         return found
+
+    def _sides(self, said: str, goes_on: bool, aside: bool) -> list[tuple]:
+        """What `said` is asked of, when that is one thing of the documents as against the rest, or
+        two side by side: (the documents that are a thing's own, whether it is every document but
+        those) for each, at the top of this file (SIDE_PASSAGES). `goes_on`: it points back at what
+        was said; `aside`: the last thing asked was not about the documents. It also notes which
+        thing the conversation is asked of from here (the thread's `side`)."""
+        if SIDE_PASSAGES is None:
+            return []
+        things = list(dict.fromkeys(one.files for one in self.named if one.files))
+        if len(things) > 1:                     # two things of the documents, side by side
+            self._thread.side = None
+            return [(files, False) for files in things]
+        if things:
+            if MINE.search(said) and COMPARES.search(said):     # one of them and the user's own
+                self._thread.side = None
+                return [(things[0], False), (things[0], True)]
+            self._thread.side = (things[0], False)
+            # named with little else, after something else: looked for where the thing is written of
+            return [self._thread.side] if goes_on and not aside else []
+        if not goes_on:                         # it names nothing and stands alone: asked of no thing any more
+            self._thread.side = None
+        if self._thread.side is None or aside:
+            return []
+        if MINE_SAID.search(said):              # the user's own, as against the thing so far
+            self._thread.side = (self._thread.side[0], True)
+        return [self._thread.side]
 
     def _not_sure(self, said: str, found: list[Found], own: Optional[float], leads: bool, whole: bool,
                   follows: bool) -> str:

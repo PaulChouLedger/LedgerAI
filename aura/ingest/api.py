@@ -82,6 +82,12 @@ class Documents:
     def by_words(self, question: str, most: int, within: float) -> list[Found]:
         return self._search.by_words(question, most, within)
 
+    def within(self, question: str, files: tuple, most: int, outside: bool = False) -> list[Found]:
+        """The `most` passages closest to `question` among those of the documents `files`, or,
+        with `outside`, among those of every other document (a Named's `files` are a thing's
+        own)."""
+        return self._search.within(question, tuple(files), most, outside)
+
     def share(self, question: str) -> float:
         return self._search.share(question)
 

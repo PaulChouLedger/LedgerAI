@@ -338,3 +338,51 @@ def test_no_model_is_asked_and_no_module_is_long():
         source = inspect.getsource(module)
         assert "llama" not in source and "embed" not in source, module.__name__
         assert source.count("\n") <= 300, module.__name__
+
+
+# --- Which documents are a thing's own (store/things.py, `whose`; named.py, `files`) ----------------
+
+YARD = "# Korda Boatworks: the yard in brief\n\nWritten by Ottilie Brandis in January 2026.\n\n## The money\n\nTurnover in 2025 was 230,000.\n"
+MILL = "# An overview for Ottilie\n\nHarrow Mill was founded in 2019 by Piet Vane. Harrow Mill saws oak.\n\n## The figures\n\nTurnover in 2025 was 95,000.\n"
+MILL_LEASE = "# Lease\n\nBetween Corvane Estates and the tenant.\n\n## Term\n\nFive years, ending on 30 June 2029.\n"
+BETWEEN = "# Agreement on the planks\n\nBetween Korda Boatworks and Harrow Mill.\n\n## The price\n\nKorda Boatworks pays 40 a plank.\n"
+NOTES = "# Notes of the week\n\nThe slip was cleared on Tuesday.\n\n## Calls\n\nPiet Vane rang about the planks, and Bram Tessel took the call. Harrow Mill is closed in August.\n"
+
+
+@pytest.fixture
+def firms(tmp_path):
+    for name, text in (("korda_boatworks.md", YARD), ("mill_overview.md", MILL), ("harrow_mill_lease.md", MILL_LEASE),
+                       ("planks_agreement.md", BETWEEN), ("notes.md", NOTES)):
+        put(tmp_path, name, text)
+    ingest = run.Ingest(tmp_path, Words())
+    ingest.sync()
+    ingest.close()
+    held = store.Store(tmp_path)
+    yield held
+    held.close()
+
+
+def test_a_things_own_documents_have_it_in_their_name_their_first_heading_or_their_first_passage(firms):
+    [mill] = named.in_question(firms, "What is the turnover of Harrow Mill?")
+    # its file's name; its first passage; the agreement between the two, which is both's: and not the
+    # notes, which have it further down
+    assert mill.files == ("harrow_mill_lease.md", "mill_overview.md", "planks_agreement.md")
+    [yard] = named.in_question(firms, "What is the turnover of Korda Boatworks?")
+    assert yard.files == ("korda_boatworks.md", "planks_agreement.md")
+
+
+def test_a_thing_that_no_document_is_about_has_those_it_stands_in(firms):
+    [bram] = named.in_question(firms, "Who is Bram Tessel?")
+    assert bram.files == ("notes.md",)
+    # ... and one that a document begins with has that one, and not every one it stands in
+    [piet] = named.in_question(firms, "Who is Piet Vane?")
+    assert piet.files == ("mill_overview.md",)
+
+
+def test_a_document_that_is_gone_is_nobodys(firms, tmp_path):
+    (tmp_path / "input" / "mill_overview.md").unlink()
+    ingest = run.Ingest(tmp_path, Words())
+    ingest.sync()
+    ingest.close()
+    [mill] = named.in_question(firms, "What is the turnover of Harrow Mill?")
+    assert mill.files == ("harrow_mill_lease.md", "planks_agreement.md")

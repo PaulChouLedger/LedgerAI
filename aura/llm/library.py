@@ -176,6 +176,15 @@ class Search:
                 more += [passage for passage in one.passages if passage not in have and passage not in more]
         return sorted(self._documents.numbered(question, more), key=lambda passage: -passage.score)[:most] if more else []
 
+    def of_a_side(self, question: str, files: tuple, outside: bool, found: list[Found], most: int) -> list[Found]:
+        """Of the `most` passages closest to `question` among those of the documents `files`
+        (with `outside`: of every other document), those that are not among `found`, closest
+        first: what one side of a question that sets two things side by side is read from."""
+        if not self._current():
+            return []
+        have = {passage.id for passage in found}
+        return [passage for passage in self._documents.within(question, files, most, outside) if passage.id not in have]
+
     def written_as(self, found: list[Found], named: list) -> list[tuple]:
         """How the passages `found` write what `named` names under another name: (as written, the
         name asked for, whether the two are one thing for sure, or only may be)."""

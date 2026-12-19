@@ -85,6 +85,14 @@ def vectors(db: Store) -> tuple[list[int], np.ndarray]:
     return [row[0] for row in rows], np.vstack([np.frombuffer(row[1], np.float32) for row in rows])
 
 
+def of_files(db: Store, files: list[str]) -> list[int]:
+    """The passages that can be found of the documents with these files' names."""
+    files = list(files)
+    return [row[0] for row in db.read(
+        "select p.id from passages p join documents d on d.id = p.document "
+        f"where d.state = ? and d.name in ({', '.join('?' * len(files))})", (READY, *files))] if files else []
+
+
 _FOUND = "join passages p on p.id = {} join documents d on d.id = p.document where {} match ? and d.state = ?"
 
 

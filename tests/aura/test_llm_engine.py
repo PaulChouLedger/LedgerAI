@@ -105,8 +105,11 @@ class Search:
         self.close = {}
         # which day each date in the passages is (`days_of`): none, unless a test puts some
         self.days, self.asked_days = [], []
-        # what a question names (`named`), the passages that have it and how they write it: none, unless a test says
+        # what a question names (`named`: the same for every question, or, given a dict, by the question), the
+        # passages that have it and how they write it: none, unless a test says
         self.names, self.asked_names, self.of_names, self.written = [], [], [], []
+        # the passages of a thing's own documents (`of_a_side`), by (its files, whether it is the others): none
+        self.of_sides, self.asked_sides = {}, []
 
     def facts_of(self, file):
         return self.counted.get(file, {})
@@ -127,10 +130,14 @@ class Search:
 
     def named(self, question):
         self.asked_names.append(question)
-        return list(self.names)
+        return list(self.names.get(question, [])) if isinstance(self.names, dict) else list(self.names)
 
     def of_the_named(self, named, question, found, most, in_at_most):
         return [passage for passage in self.of_names if passage not in found][:most]
+
+    def of_a_side(self, question, files, outside, found, most):
+        self.asked_sides.append((question, tuple(files), outside))
+        return [passage for passage in self.of_sides.get((tuple(files), outside), []) if passage not in found][:most]
 
     def written_as(self, found, named):
         return list(self.written)

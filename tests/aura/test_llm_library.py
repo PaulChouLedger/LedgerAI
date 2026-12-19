@@ -160,6 +160,23 @@ def test_the_search_says_what_a_question_names_and_gives_the_passages_that_have_
     assert search.named("What is the capital of Norway?") == [] and search.of_the_named([], asked, own, 3, 6) == []
 
 
+def test_the_search_gives_the_nearest_of_a_things_own_documents_and_of_all_the_others(data, ingest):
+    """ingest/named.py says which documents are a thing's own; the engine searches each side of a
+    question that sets two things side by side among its own."""
+    put(data, "yard.md", "# Korda Boatworks\n\nKorda Boatworks is run by Ottilie Brandis.\n\n# The figures\n\nTurnover in 2025 was 230,000.\n")
+    put(data, "household_notes.txt", HOUSE)
+    ingest.sync()
+    search = search_of(data)
+    asked = "Which has the higher turnover, my firm or Korda Boatworks?"
+    [named] = search.named(asked)
+    assert named.files == ("yard.md",)
+    its = search.of_a_side(asked, named.files, False, [], 2)
+    assert [passage.file for passage in its] == ["yard.md", "yard.md"] and its[0].score >= its[1].score and its[0].id
+    assert search.of_a_side(asked, named.files, False, its[:1], 2) == its[1:], "what it has is not given again"
+    mine = search.of_a_side(asked, named.files, True, [], 2)
+    assert mine and all(passage.file == "household_notes.txt" for passage in mine)
+
+
 def test_the_words_of_a_question_are_asked_of_the_documents_passages(data, ingest):
     put(data, "household_notes.txt", HOUSE)
     ingest.sync()
@@ -522,7 +539,7 @@ def test_it_has_every_call_the_engine_makes_on_the_search():
     called = set(re.findall(r"\b_search\.([a-z_]+)\(", engine))
     assert called == {"ready", "facts_of", "in_short", "their_list", "find", "by_words", "has_of_its_words",
                       "rare_words_together", "begins", "all_of", "how_many_of", "said_in", "close_to", "days_of",
-                      "named", "of_the_named", "written_as"}
+                      "named", "of_the_named", "written_as", "of_a_side"}
     for name in called | {"map_of"}:
         assert callable(getattr(Search, name)), name
     assert list(inspect.signature(Search.find).parameters) == ["self", "question", "most", "least_score"]

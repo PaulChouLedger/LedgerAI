@@ -128,6 +128,19 @@ def test_begun_again_it_is_about_nothing():
     assert thread.subject is None and thread.aside is False
 
 
+def test_the_thing_it_is_asked_of_is_whoever_asks_the_searchs_to_say_and_ends_with_the_conversation():
+    """The engine notes the thing the last question named, by its own documents, and whether what
+    is asked now is of those or of every other (aura/llm/engine.py, `_sides`)."""
+    thread = Thread()
+    assert thread.side is None
+    thread.side = (("yard.md", "yard_lease.md"), False)
+    thread.read("Where did we buy the sofa?", [SOFA])
+    thread.apart("Thank you.")
+    assert thread.side == (("yard.md", "yard_lease.md"), False), "what is read and what is apart leave it"
+    thread.keep_to([])
+    assert thread.side is None
+
+
 # --- Which passages an answer rests on --------------------------------------------------------
 
 def test_an_answer_rests_on_the_passage_that_has_what_it_says():
