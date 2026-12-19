@@ -11,8 +11,10 @@ DATABASE = "ingest.db"
 # Changed when a table is. Everything in the database is made of what is in data/input/, so one
 # that was made another way is emptied and made again; nothing is carried over. A schema that
 # only added tables (store/base.py, ADDED) is the one case a file is brought on: it is given
-# them, and the stage that fills them is done for its documents as for new ones.
-SCHEMA = 3
+# them, and the stage that fills them is done for its documents as for new ones. The one thing in
+# it that is made of no file is the conversations that have ended (store/talk.py): their tables
+# are kept whatever becomes of the others.
+SCHEMA = 4
 
 # How long one process waits for the other to finish writing, in seconds. Two write: the ingest's
 # own process, and the app.
@@ -193,3 +195,8 @@ NAMED_IN_PART = 3
 SOUND_FROM = 3
 SOUND_SHORT = 5
 HEARD_AMONG = 3
+
+# A conversation that was put away (memory/keep.py): its title is the first thing asked, cut to
+# this many characters; and its exchanges are given their vectors this many at a time.
+TITLE_CHARS = 80
+TALK_EMBEDDED_AT_ONCE = 16

@@ -106,6 +106,24 @@ ADDED = {3: (
         sure real not null,
         why text not null,
         primary key (thing_a, thing_b))""",
+), 4: (
+    # The conversations that have ended (talk.py). They are made of no file, so they are not in
+    # TABLES: made anew, the file keeps them.
+    """create table if not exists threads (
+        id integer primary key autoincrement,
+        began text not null,
+        last_turn text not null,
+        title text not null default '')""",
+    # `given`: the numbers of the passages she was given for it, as JSON; never their text.
+    """create table if not exists turns (
+        id integer primary key autoincrement,
+        thread integer not null references threads(id) on delete cascade,
+        at text not null,
+        said text not null,
+        answered text not null,
+        given text not null default '[]',
+        vector blob)""",
+    "create index if not exists turns_of on turns(thread)",
 )}
 
 
@@ -225,6 +243,8 @@ def _make(at: sqlite3.Connection) -> None:
                 at.execute(f"drop table if exists {table}")
             for statement in [*SCHEMA, *(statement for schema in sorted(ADDED) for statement in ADDED[schema])]:
                 at.execute(statement)
+            # the passages are numbered from the start again: what a conversation was given is none of them
+            at.execute("update turns set given = '[]'")
             at.execute("insert or replace into meta values ('schema', ?)", (str(config.SCHEMA),))
             # Not begun again at 0: whoever read the old tables at some number must not find
             # the new ones at the same.

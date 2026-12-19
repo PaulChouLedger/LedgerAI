@@ -174,6 +174,16 @@ def test_told_to_forget_everything_what_waits_to_be_kept_of_the_conversation_goe
     assert keeper._said == [], "said a minute before: it would have been kept when the conversation ended"
 
 
+def test_told_to_forget_everything_the_conversations_that_were_put_away_go_too(heard, capsys):
+    """llm/engine.py, `forget_said`: what was asked and answered in earlier conversations."""
+    asked = []
+    a = heard()
+    a.part.talk = lambda: asked.append("everything") or 4
+    assert numbers(a.after("told.forget_all")) == []
+    assert asked == ["everything"]
+    assert "[told] 4 exchange(s) of earlier conversations are forgotten too" in capsys.readouterr().out
+
+
 def test_the_switch_is_the_setting_and_what_is_kept_stays(heard):
     a = heard()
     off = a.after("told.keep", on=False)
@@ -289,12 +299,14 @@ def test_the_client_starts_it_with_its_keeper_and_a_second_client_makes_no_secon
     kept_of = importlib.import_module("llm.kept")
     monkeypatch.setattr(kept_of, "_one", None)
     made = []
-    monkeypatch.setattr(kept_of, "Kept", lambda keeper=None: made.append(keeper) or type("One", (), {"keeper": keeper})())
-    first = kept_of.start("the first client's")
+    monkeypatch.setattr(kept_of, "Kept", lambda keeper=None, talk=None: made.append(keeper) or type(
+        "One", (), {"keeper": keeper, "talk": talk})())
+    first = kept_of.start("the first client's", talk="forgets what was put away")
     assert kept_of.start("the second client's") is first and made == ["the first client's"]
     assert first.keeper == "the second client's", "the simulation makes a client a conversation"
+    assert first.talk == "forgets what was put away"
     client = (REPO / "aura" / "llm" / "client.py").read_text()
-    assert "kept.start(self.keeper)" in client
+    assert "kept.start(self.keeper, talk=lambda: llm_engine.forget_said())" in client
 
 
 def test_it_asks_the_model_nothing_and_imports_nothing_of_the_screen():

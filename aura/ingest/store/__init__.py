@@ -7,9 +7,10 @@ ingest.store -- The database: every read and every write of it.
     store.passages.put(db, document.id, cuts)
     store.jobs.put(db, job)
 
-base.py has the file and its tables; documents.py, passages.py, jobs.py and
-things.py what is read and written of each. Nothing else in the package writes SQL.
+base.py has the file and its tables; documents.py, passages.py, jobs.py,
+things.py and talk.py what is read and written of each. Nothing else in the
+package writes SQL.
 """
 
-from ingest.store import documents, jobs, passages, things   # noqa: F401
+from ingest.store import documents, jobs, passages, talk, things   # noqa: F401
 from ingest.store.base import Store, database                # noqa: F401

@@ -25,7 +25,7 @@ MEASURE = SIMULATE / "measure"
 @pytest.fixture
 def measure(monkeypatch):
     monkeypatch.syspath_prepend(str(MEASURE))
-    for name in ("score", "make_follow_ups"):
+    for name in ("score", "make_follow_ups", "make_recall"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     return importlib.import_module("score"), importlib.import_module("make_follow_ups")
 
@@ -116,7 +116,7 @@ def test_a_run_is_counted_by_how_each_question_asks(measure, tmp_path, capsys):
         _result("1.4", ["jury_summons.pdf"], ok=False),                                    # the follow-up that lost its subject
         _result("4.3", [])])
     rows, missing = score.rows_of(tmp_path)
-    assert missing == ["whole", "chat", "expenses", "follow_things"] and len(rows) == 7
+    assert missing == ["whole", "chat", "expenses", "follow_things", "recall_things"] and len(rows) == 7
     made = score.figures(rows)["by how it asks"]
     assert made["the fifty"] == {"questions": 4, "found": 2, "of": 3, "right": 3, "first_s": 2.0, "first_p90_s": 4.0}
     assert (made["lookup"]["right"], made["compare"]["found"], made["compare"]["right"], made["negative"]["of"]) == (2, 0, 0, 0)
@@ -132,7 +132,7 @@ def test_a_run_is_counted_by_how_each_question_asks(measure, tmp_path, capsys):
 
     assert score.main([str(tmp_path)]) == 0
     first = capsys.readouterr().out
-    assert "follow_household 1.4 [follow_up, notes]  NOT FOUND" in first and "not run: whole, chat, expenses, follow_things" in first
+    assert "follow_household 1.4 [follow_up, notes]  NOT FOUND" in first and "not run: whole, chat, expenses, follow_things, recall_things" in first
     assert json.loads((tmp_path / "measure.json").read_text())["whole sets"]["things"] == {"questions": 3, "right": 2}
     # ... and a later run is shown with these beside it
     later = tmp_path / "later"
@@ -152,3 +152,35 @@ def test_another_files_questions_are_asked_of_a_scenarios_documents(monkeypatch)
     for run in ("household", "whole", "chat", "expenses", "things"):
         assert run in script
     assert 'ask "follow_$set"' in script and "--questions" in script and "score.py" in script
+    assert "ask recall_things tools/simulate/things --questions tools/simulate/measure/recall_things.json" in script
+
+
+def test_the_earlier_conversations_are_what_their_script_writes_and_are_counted(measure, tmp_path):
+    """Conversations of one day, and what is asked of them a week later (make_recall.py)."""
+    score, _ = measure
+    made = importlib.import_module("make_recall")
+    assert (MEASURE / "recall_things.json").read_text() == made.written("recall_things.json"), "run tools/simulate/measure/make_recall.py"
+    documents = SIMULATE / score.RUNS["recall_things"] / "documents"
+    entries = [entry for conversation in made.RECALL for entry in conversation]
+    assert {way: [entry["asks"] for entry in entries].count(way) for way in score.RECALL} == {
+        "asks_back": 5, "never_said": 1, "as_before": 5, "first_day": 4}
+    # the first day comes first, and everything after it is asked a week later
+    days = [entry["on"] for entry in entries]
+    assert days == sorted(days) and set(days) == {made.THEN, made.LATER}
+    assert all((entry["asks"] == "first_day") == (entry["on"] == made.THEN) for entry in entries)
+    for entry in entries:
+        assert entry["user"] == made.HESTER
+        # what asks back must be given something of an earlier conversation, and what does not, nothing
+        assert entry.get("earlier") == {"asks_back": True, "as_before": False}.get(entry["asks"]), entry["ask"]
+        if "source" in entry:       # what the answer must say is in the document it names
+            text = (documents / entry["source"]).read_text(encoding="utf-8").lower()
+            assert all(any(way.lower() in text for way in any_of) for any_of in entry["expect"]), entry["ask"]
+    # a figure that was read from a document on the first day is asked back, and must be found in the document again
+    assert [entry["source"] for entry in entries if entry["asks"] == "asks_back" and "source" in entry] == [made.LETTER]
+    # a run of it is counted by itself, and is no part of the fifty or the follow-ups
+    _report(tmp_path / "recall_things", [_result("1.1", [made.LETTER]), _result("5.1", []), _result("8.1", [], ok=False),
+                                         _result("9.1", []), _result("10.1", [made.PROFILE])])
+    figures = score.figures(score.rows_of(tmp_path)[0])["by how it asks"]
+    assert (figures["earlier conversations"]["questions"], figures["earlier conversations"]["right"]) == (5, 4)
+    assert (figures["asks_back"]["right"], figures["asks_back"]["found"], figures["asks_back"]["of"]) == (1, 0, 1)
+    assert figures["the fifty"]["questions"] == 0 and figures["the follow-ups' conversations"]["questions"] == 0

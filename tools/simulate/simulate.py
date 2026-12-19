@@ -927,7 +927,8 @@ def index_documents(scenario: Path, data: Path, index: Path | None = None) -> di
     """Copy the scenario's documents into the app's data folder and take them in with the app's
     ingest (what aura-ingest.service runs). With `index`, what an ingest has made already (a
     board's data/embeddings/ingest.db, of what was uploaded there, or a run's) is copied there
-    in their place."""
+    in their place, without the conversations that were put away there (aura/ingest/memory/):
+    a run begins as a device that was asked nothing, and a board's own are the user's."""
     from ingest import api
     from ingest.run import Ingest
     if index:
@@ -944,13 +945,15 @@ def index_documents(scenario: Path, data: Path, index: Path | None = None) -> di
             shutil.copytree(index.parent / "maps", into.parent / "maps")
         made = api.Documents(data)
         passages, files, unreadable = made.every(), sorted(made.files()), made.unreadable()
+        left_out = made.forget_talk()
         made.close()
         if not passages:
             raise SystemExit(f"{index} has no passages this app can use: it is empty, or was made another way "
                              "(the ingest makes it again when it is started with this code)")
         placed = sum(bool(passage.parts) for passage in passages)
         tell(f"Documents: the ingest's database at {index}, {len(passages)} passages of {len(files)} files "
-             f"({', '.join(files)}); {placed} of the passages say where they stand in their document")
+             f"({', '.join(files)}); {placed} of the passages say where they stand in their document"
+             + (f"; {left_out} exchange(s) of earlier conversations in it are left out" if left_out else ""))
         return {"index": str(index), "files": len(files), "names": files, "passages": len(passages),
                 "with_their_place": placed, "unreadable": unreadable}
     (data / "input").mkdir(parents=True)

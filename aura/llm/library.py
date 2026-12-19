@@ -185,6 +185,39 @@ class Search:
         have = {passage.id for passage in found}
         return [passage for passage in self._documents.within(question, files, most, outside) if passage.id not in have]
 
+    # ----- The conversations that have ended (ingest/memory/keep.py, recall.py) -----
+
+    def put_away(self, exchanges: list) -> int:
+        """A conversation has ended: its exchanges (ingest.api.Exchange) are kept word for word,
+        in the documents' own store. How many were. Only written: `embed_talk` makes them findable."""
+        return self._documents.put_away(exchanges)
+
+    def embed_talk(self) -> int:
+        """The exchanges put away since are given their vectors, by which they are found again."""
+        return self._documents.embed_talk()
+
+    def recalled(self, question: str, most: int, least: float, apart: bool = False) -> list:
+        """The exchanges of earlier conversations closest to `question`, closest first, none
+        under `least` and `most` at the most; with `apart`, only of those that were answered
+        with nothing of the documents."""
+        return [exchange for exchange, _score in self._documents.recalled(question, most, least, apart)]
+
+    def last_said(self, most: int) -> list:
+        """The last `most` exchanges of the conversation that ended last, in their order."""
+        return self._documents.last_said(most)
+
+    def read_then(self, question: str, passages: list[int], found: list[Found], most: int) -> list[Found]:
+        """The passages with these numbers that can still be asked about and are not among
+        `found`, `most` at the most, in the order given: what an earlier answer was read from,
+        to be read again."""
+        have = {passage.id for passage in found}
+        wanted = [passage for passage in dict.fromkeys(passages) if passage not in have]
+        return self._documents.numbered(question, wanted)[:most] if wanted and self._current() else []
+
+    def forget_talk(self, what: Optional[str] = None) -> int:
+        """The exchanges that speak of `what` are forgotten, or, with none, every one. How many went."""
+        return self._documents.forget_talk(what)
+
     def written_as(self, found: list[Found], named: list) -> list[tuple]:
         """How the passages `found` write what `named` names under another name: (as written, the
         name asked for, whether the two are one thing for sure, or only may be)."""

@@ -6,6 +6,8 @@ ingest.api -- What the chat side asks of the user's documents. The one module of
     documents.by_words("Who is the plumber?", 4, 0.8)
     documents.days(found)                                   # which day each date in those passages is, where it does not say
     documents.named("What does Maggie want?")               # the things of the documents it names, as written or a sound off
+    documents.put_away(exchanges)                           # a conversation that has ended is kept, word for word
+    documents.recalled("What did I ask about the boat?", 3, 0.6)    # the exchanges of earlier ones closest to a question
     documents.every()                                       # every passage that can be asked about, in order
     documents.files()                                       # name -> its size, when it was written, what was counted of it
     api.listing(DATA_DIR)                                   # every file of the user's, and what became of it
@@ -28,9 +30,10 @@ import numpy as np
 from datetime import date
 
 from ingest import config, dates, named, queue, store, where   # noqa: F401  (`where` is for the chat side)
+from ingest.memory import keep, recall
 from ingest.embed import Embedder, as_embedded  # noqa: F401  (and so is `as_embedded`)
 from ingest.memory.thread import Thread, rests_on  # noqa: F401  (what a conversation is about)
-from ingest.records import DONE, ERROR, NEW, READY, RUNNING, Found
+from ingest.records import DONE, ERROR, NEW, READY, RUNNING, Exchange, Found  # noqa: F401  (`Exchange` is for the chat side)
 from ingest.search import Search
 from ingest.store import Store
 
@@ -68,6 +71,30 @@ class Documents:
         to be said so; otherwise they may be)."""
         given = [passage.id for passage in found if passage.id]
         return [(written, name, sure >= config.SAID_SAME_FROM) for written, name, sure in named.written_as(self._db, given, asked_for)]
+
+    # ----- The conversations that have ended (memory/keep.py, memory/recall.py; any thread's) -----
+
+    def put_away(self, exchanges: list[Exchange]) -> int:
+        """A conversation has ended: its exchanges are kept, word for word. How many were."""
+        return keep.put_away(self._db, exchanges)
+
+    def embed_talk(self) -> int:
+        """The exchanges that were put away since are given their vectors. How many that was."""
+        return keep.embed(self._db, self.embed)
+
+    def recalled(self, question: str, most: int, least: float, apart: bool = False) -> list[tuple]:
+        """The exchanges of earlier conversations closest to `question`: (the exchange, how
+        close), closest first, none under `least`; with `apart`, only of those that were
+        answered with nothing of the documents."""
+        return recall.nearest(self._db, self._search.vector(question), most, least, apart)
+
+    def last_said(self, most: int) -> list[Exchange]:
+        """The last `most` exchanges of the conversation that ended last."""
+        return recall.last(self._db, most)
+
+    def forget_talk(self, what: Optional[str] = None) -> int:
+        """The exchanges that speak of `what` are forgotten, or every one. How many went."""
+        return keep.forget_all(self._db) if what is None else keep.forget(self._db, what)
 
     # ----- The search (one thread's) -----
 

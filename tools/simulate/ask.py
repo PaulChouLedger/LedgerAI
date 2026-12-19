@@ -49,6 +49,12 @@ says that day while it is asked, at noon, so "this month" can be asked in a
 month the documents have and in one they have not, whenever the set is run.
 Without it the clock is this machine's.
 
+A conversation that has ended is put away as the app puts it away, when the
+next entry begins, and what is asked later in the run is given of it
+(aura/llm/engine.py, RECALLED). An entry's "earlier" says whether it must be
+given something of an earlier conversation (true) or nothing (false). An
+index taken with --index comes without the conversations put away in it.
+
 To try another value of one of the app's settings without editing its file,
 --set gives a constant of a module of the app a value for this run (the
 value is JSON), before the documents are indexed:
@@ -391,6 +397,8 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
             timing = llm_engine.timing if forget is None else {}
             # How many of the things he told her of himself it was given, his limits among them (llm/told.py).
             result["of_himself"] = llm_engine.of_himself + llm_engine.of_his_limits if forget is None else 0
+            # How many exchanges of earlier conversations it was given (llm/engine.py, RECALLED).
+            result["earlier"] = getattr(llm_engine, "of_earlier", 0) if forget is None else 0
             if sentences and "first_token_s" in timing:
                 result["answer"].update(
                     search_s=round(timing["search_s"], 3),
@@ -416,6 +424,10 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
             result["checks"].append({"what": "it is given what he told her of himself" if question["of_himself"]
                                      else "it is given nothing of what he told her of himself",
                                      "ok": bool(result["of_himself"]) == bool(question["of_himself"])})
+        if answered and "earlier" in question:
+            result["checks"].append({"what": "it is given something of an earlier conversation" if question["earlier"]
+                                     else "it is given nothing of an earlier conversation",
+                                     "ok": bool(result["earlier"]) == bool(question["earlier"])})
         report["questions"].append(result)
         conversation.append((question, result))
         tell(describe(result, whole))

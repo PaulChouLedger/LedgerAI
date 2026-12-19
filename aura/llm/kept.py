@@ -55,12 +55,14 @@ ASKED = ("told.look", "told.forget", "told.forget_all", "told.keep")
 
 class Kept:
     """On the bus for the store. `keeper` is the client's (llm/keeps.py):
-    told to forget everything, what waits there to be kept goes too."""
+    told to forget everything, what waits there to be kept goes too, and
+    so do the conversations that were put away (`talk`)."""
 
-    def __init__(self, bus=None, told: Optional[told_of.Told] = None, keeper=None) -> None:
+    def __init__(self, bus=None, told: Optional[told_of.Told] = None, keeper=None, talk=None) -> None:
         self._bus = bus if bus is not None else the_bus
         self._told = told
         self.keeper = keeper
+        self.talk = talk        # forgets every conversation that was put away (llm/engine.py, `forget_said`)
         self._jobs: queue.Queue = queue.Queue()
         self._heard = {"told.look": self._look, "told.forget": self._forget, "told.forget_all": self._forget_all,
                        "told.keep": self._keep}
@@ -106,6 +108,9 @@ class Kept:
         def forget_all() -> None:
             waiting = self.keeper.forget_all() if self.keeper is not None else 0
             self.told.forget_all()
+            said = self.talk() if self.talk is not None else 0
+            if said:
+                print(f"[told] {said} exchange(s) of earlier conversations are forgotten too")
             if waiting:
                 print(f"[told] {waiting} thing(s) said in the conversation that is going on will not be kept either")
         self._jobs.put(forget_all)
@@ -145,13 +150,14 @@ _one: Optional[Kept] = None
 _making = threading.Lock()
 
 
-def start(keeper=None) -> Kept:
+def start(keeper=None, talk=None) -> Kept:
     """The one of the process, made at the first call. A client that is made anew (the simulation
-    makes one a conversation) brings its keeper, and nothing else is made again."""
+    makes one a conversation) brings its keeper, and nothing else is made again. `talk` forgets
+    every conversation that was put away."""
     global _one
     with _making:
         if _one is None:
-            _one = Kept(keeper=keeper)
+            _one = Kept(keeper=keeper, talk=talk)
         else:
-            _one.keeper = keeper
+            _one.keeper, _one.talk = keeper, talk if talk is not None else _one.talk
         return _one

@@ -14,6 +14,7 @@ when it is told to is in tests/aura/test_llm_engine.py.
 import importlib
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -28,6 +29,15 @@ class Engine:
 
     def __init__(self):
         self.replies, self.asked, self.passages = {}, [], {}
+        self.put_away_calls, self.forgotten = [], []        # the conversations that have ended (RECALLED)
+
+    def put_away(self, findable=False):
+        self.put_away_calls.append(findable)
+        return 0
+
+    def forget_said(self, what=None):
+        self.forgotten.append(what)
+        return 0
 
     def reply(self, prompt, turn_history, abort_event, given=None):
         self.asked.append((prompt, list(turn_history)))
@@ -457,6 +467,12 @@ def test_put_to_sleep_or_shut_down_the_conversation_is_over_at_once(llm, event):
     llm.client.keeper.over = over.set
     llm.bus.emit(event)
     assert over.wait(2)
+    # ... and what was asked and answered is put away, findable at once (llm/engine.py, RECALLED)
+    for _ in range(100):
+        if llm.engine.put_away_calls:
+            break
+        time.sleep(0.02)
+    assert llm.engine.put_away_calls == [True]
 
 
 def test_told_to_forget_something_the_conversation_so_far_is_not_answered_from_or_kept(llm):
@@ -466,6 +482,7 @@ def test_told_to_forget_something_the_conversation_so_far_is_not_answered_from_o
         llm.client.stream_chat(said)
     assert llm.client.forgot("my car") == ["My car is a red Volvo."]
     assert llm.client.keeper._said == ["I get up at six every day."]
+    assert llm.engine.forgotten == ["my car"], "and the engine is told: nothing of it is put away or recalled"
     llm.replies("What car do I drive?", ["I did not find it."])
     llm.client.stream_chat("What car do I drive?")
     assert llm.engine.asked[-1] == ("What car do I drive?", []), "the turns before it are not shown"

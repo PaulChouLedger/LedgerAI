@@ -531,6 +531,56 @@ def test_after_a_reset_nothing_of_the_documents_is_found_or_left_and_the_ingest_
     assert [passage.file for passage in search.find("plumber", 3, 0.1)] == ["garden.txt"]
 
 
+# --- Earlier conversations --------------------------------------------------------------------
+
+def test_a_conversation_put_away_is_found_again_with_the_passages_read_then_until_it_is_forgotten(data, ingest, capsys):
+    from ingest.records import Exchange
+    put(data, "household_notes.txt", HOUSE)
+    ingest.sync()
+    search = search_of(data)
+    [alarm] = search.find(ALARM_CODE, most=1, least_score=0.0)
+    assert search.recalled("the alarm", 3, 0.0) == [] and search.last_said(3) == []
+    assert search.put_away([
+        Exchange("2026-12-14T09:00:00", "What is the code of the burglar alarm?", "It is 2749.", (alarm.id,)),
+        Exchange("2026-12-14T09:01:00", "We are repainting the shed in spring.", "Spring is a good time for it.")]) == 2
+    assert search.recalled("repainting the shed in spring", 3, 0.0) == [], "not before it is embedded"
+    assert search.embed_talk() == 2 and search.embed_talk() == 0
+    [shed] = search.recalled("when are we repainting the shed", 1, 0.3)
+    assert (shed.said, shed.answered, shed.given) == ("We are repainting the shed in spring.", "Spring is a good time for it.", ())
+    [code] = search.recalled("the code of the burglar alarm", 1, 0.3)
+    assert code.given == (alarm.id,)
+    assert search.recalled("the code of the burglar alarm", 3, 0.3, apart=True) == [], "that one was read from a document"
+    assert [one.said for one in search.last_said(3)] == ["What is the code of the burglar alarm?", "We are repainting the shed in spring."]
+    # what was read then is read again, unless it is among what was found
+    [again] = search.read_then("the alarm", list(code.given), [], 2)
+    assert (again.id, again.text) == (alarm.id, alarm.text)
+    assert search.read_then("the alarm", list(code.given), [alarm], 2) == []
+    # a document that is gone is not read again, and the exchange stays
+    (data / "input" / "household_notes.txt").unlink()
+    ingest.sync()
+    assert search.read_then("the alarm", list(code.given), [], 2) == []
+    assert [one.said for one in search.recalled("the code of the burglar alarm", 1, 0.3)] == ["What is the code of the burglar alarm?"]
+    # forgotten by what it speaks of, and all of them
+    assert search.forget_talk("the shed") == 1 and search.recalled("repainting the shed", 3, 0.3) == []
+    assert search.forget_talk() == 1 and search.last_said(3) == []
+    printed = capsys.readouterr().out
+    for theirs in ("alarm", "2749", "shed", "spring"):
+        assert theirs not in printed, theirs
+
+
+def test_the_reset_erases_the_conversations_that_were_put_away(data, ingest):
+    from boot import reset
+    from ingest.records import Exchange
+    search = search_of(data)
+    assert search.put_away([Exchange("2026-12-14T09:01:00", "We are repainting the shed in spring.", "A good time.")]) == 1
+    search.embed_talk()
+    reset.erase(data, types.SimpleNamespace(_data=True, _FIELDS={}))
+    ingest.sync()
+    assert search.recalled("repainting the shed", 3, 0.0) == [] and search.last_said(3) == []
+    readable = b"".join(path.read_bytes() for path in sorted(data.rglob("*")) if path.is_file())
+    assert b"shed" not in readable and b"spring" not in readable
+
+
 # --- How it is built --------------------------------------------------------------------------
 
 def test_it_has_every_call_the_engine_makes_on_the_search():
@@ -539,7 +589,8 @@ def test_it_has_every_call_the_engine_makes_on_the_search():
     called = set(re.findall(r"\b_search\.([a-z_]+)\(", engine))
     assert called == {"ready", "facts_of", "in_short", "their_list", "find", "by_words", "has_of_its_words",
                       "rare_words_together", "begins", "all_of", "how_many_of", "said_in", "close_to", "days_of",
-                      "named", "of_the_named", "written_as", "of_a_side"}
+                      "named", "of_the_named", "written_as", "of_a_side",
+                      "put_away", "embed_talk", "recalled", "last_said", "read_then", "forget_talk"}
     for name in called | {"map_of"}:
         assert callable(getattr(Search, name)), name
     assert list(inspect.signature(Search.find).parameters) == ["self", "question", "most", "least_score"]

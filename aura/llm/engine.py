@@ -20,8 +20,9 @@ from core.config import DATA_DIR, MODELS_DIR
 from core.gpu import gpu_lock
 from core.state import state
 from llm.said import ends_the_conversation
-from llm.told import ADVICE, QUESTION, told
-from ingest.api import Thread, rests_on, where
+from llm.told import ADVICE, NOTHING_KNOWN, QUESTION, told
+from llm.told import is_on as keeps_what_is_said
+from ingest.api import Exchange, Thread, rests_on, where
 from llm.library import Found, Search
 from rag import about, chats, sums
 
@@ -513,6 +514,59 @@ MINE = re.compile(r"\b(mine|ours|my|our)\b", re.IGNORECASE)
 MINE_SAID = re.compile(r"\b(mine|ours|(my|our) own)\b", re.IGNORECASE)
 THERE = re.compile(r"\bthere\b(?!'s|\s+(is|are|was|were|will|has|have|had|any|a|an|no)\b)", re.IGNORECASE)
 
+# A conversation that has ended is put away, each exchange word for word (ingest/memory/keep.py), in
+# the documents' own store, and what is asked later is given of it (ingest/memory/recall.py):
+#
+# - what asks for it ("What did I ask you about the boat last week?", ASKS_BACK; in a conversation
+#   that is going on only when it names a time before it, A_TIME_BEFORE: "you said" is then of this
+#   conversation, which she has before her): the RECALLED exchanges closest to what it asks for
+#   from RECALL_FROM on. They are searched for with the question without its asking words
+#   (`asked_back_for`: "the accountant"): with them, what is closest is whatever exchange has "I" and
+#   "you" in it (with the real embedding model, 19 December: "What did I ask you about the accountant
+#   last week?" was 0.60 to the exchange about the accountant's fee and 0.61 to a remark about
+#   Fridays; without them 0.64 and 0.54). What names nothing ("What did we talk about last time?")
+#   is given the last exchanges of the conversation before, and nothing of the documents: the search
+#   for "What did we talk about last time?" finds whatever is nearest, and with that before her and the
+#   exchange about oak she said "I have no memory of our past conversations" (19 December). What names
+#   something that nothing is
+#   close to is told so (EARLIER_NOTHING), so that she does not make up what was said: only when
+#   she has nothing else for it, neither what he told her of himself (llm/told.py) nor a passage of
+#   the documents, with which she is asked as she was before there was any of this ("Remind me when
+#   the lease ends."), and only on a device that has put something away: one that has not is asked
+#   as it always was (the note that nothing was found);
+# - what does not ask for it but is very close to an exchange (RECALL_NEAR) that was answered with
+#   nothing of the documents: what he said to her, or she to him, that no document has.
+#
+# An exchange that was given passages of the documents is given with her answer too, said to be of
+# the documents as they were then, and the passages she was given then are read again,
+# RECALLED_PASSAGES of them at the most, so a figure of today's documents stands beside it. Without
+# her answer (until 19 December) "What did we talk about last time?" and "Remind me what you said
+# about drying oak." were answered "I did not find it": the question about oak had been given
+# passages, of no use to it, and answered from what anybody knows, and that answer was not there. RECALLED None: nothing is put
+# away, and nothing recalled. The switch of the Memory page holds for it as for what he tells her of
+# himself (llm/told.py): off, nothing is put away; what is there is still used.
+RECALLED = 3
+RECALL_FROM = 0.6
+RECALL_NEAR = 0.85
+RECALL_CHARS = 300
+RECALLED_PASSAGES = 2
+ASKS_BACK = re.compile(
+    r"\bwhat did (i|we|you) (ask|say|tell|talk|discuss|decide|suggest|mention)"
+    r"|\bdid (i|we|you) (ever |already )?(ask|talk|tell|mention|discuss|say|decide|suggest)"
+    r"|\b(you|we) (said|told|mentioned|talked|discussed|suggested|decided|agreed|spoke)\b"
+    r"|\bi (asked|told you|mentioned|said)\b|\blast time\b|\bthe other day\b"
+    r"|\b(do|can|could) you (remember|recall)\b|\bremember (when|what|that) (i|we|you)\b|\bremind me\b"
+    r"|\b(our|the) (last|earlier|previous) (conversation|talk|chat)\b", re.IGNORECASE)
+A_TIME_BEFORE = re.compile(r"\b(yesterday|last (time|week|night|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+                           r"|the other day|earlier (today|this week)|this morning|(days?|weeks?|months?) ago"
+                           r"|(our|the) (last|earlier|previous) (conversation|talk|chat))\b", re.IGNORECASE)
+NOT_WHAT_IS_ASKED_FOR = re.compile(r"^(\W|\b(what|about|that|of|me|to|do|you|it|how|much|many|the|and|so|again|please)\b)+",
+                                   re.IGNORECASE)
+EARLIER_ARE = "[From our earlier conversations, which are not my documents:\n{exchanges}]"
+EARLIER_NOTHING = "[Nothing that was said in our earlier conversations is about this, and nothing was found in my documents for it.]"
+EARLIER_APART = '{day} I said: "{said}" You answered: "{answered}"'
+EARLIER_READ = '{day} I asked: "{said}" You answered, with my documents as they were then: "{answered}"'
+
 # What the model is told of the user when the app has their name. It comes
 # after the date and time; the instructions are the same words for every
 # question. The documents name people, so "When does my passport expire?" can
@@ -791,6 +845,25 @@ def without_the_names(text: str, named: list) -> str:
     return left if re.search(r"\w{3}", left) else text
 
 
+def asked_back_for(said: str) -> str:
+    """What a question that asks for an earlier conversation asks for, as it is searched for: the
+    question without its asking words and the time it names; "" when nothing is left that names
+    anything ("What did we talk about last time?")."""
+    left = A_TIME_BEFORE.sub(" ", ASKS_BACK.sub(" ", said))
+    left = re.sub(r" ([?.!,])", r"\1", " ".join(NOT_WHAT_IS_ASKED_FOR.sub("", left.strip()).split()))
+    return left if re.search(r"\w{3}", left) else ""
+
+
+def as_said_then(exchange: Exchange) -> str:
+    """An exchange of an earlier conversation as the model is given it: with the day it was said;
+    with her answer, cut to RECALL_CHARS, and with a word that it was of the documents as they
+    were then when it was given passages of them (they are read again)."""
+    then, today = time.strptime(exchange.at[:10], "%Y-%m-%d"), _local()
+    day = "Earlier today" if then[:3] == today[:3] else "On " + time.strftime("%A %d %B %Y", then).replace(" 0", " ")
+    answered = exchange.answered if len(exchange.answered) <= RECALL_CHARS else exchange.answered[:RECALL_CHARS].rstrip() + " ..."
+    return (EARLIER_READ if exchange.given else EARLIER_APART).format(day=day, said=exchange.said, answered=answered)
+
+
 def heard_wrongly(named: list) -> str:
     """What she is told of the names in `named` that were heard a sound off (HEARD_AS,
     HEARD_ONE_OF), a line each; "" when none was."""
@@ -967,6 +1040,8 @@ class LLMEngine:
         # which is part of "first_token_s".
         self.timing: dict = {}
         self.of_himself = self.of_his_limits = 0
+        # how many exchanges of earlier conversations the last question was given, for the simulation's report
+        self.of_earlier = 0
         # Why the search was not sure of what it last found, or "" when it was (`find`); and the
         # passages the model was given for the last reply, once that was settled (`_gives`).
         self.not_sure = ""
@@ -977,6 +1052,11 @@ class LLMEngine:
         self._read_for: list = []
         # What this conversation is about (FOLLOWS_THE_SUBJECT).
         self._thread = Thread()
+        # What was asked and answered in the conversation that is going on, to be put away when it
+        # has ended (RECALLED); and whether exchanges that were put away wait for their vectors.
+        self._talk: list[Exchange] = []
+        self._talk_lock = threading.Lock()
+        self._talk_waits = False
         # How many prompts of a caller's own have been read (chat_direct): the instructions are
         # read again after the last of them.
         self._direct = 0
@@ -1431,11 +1511,18 @@ class LLMEngine:
         asked = time.monotonic()
         earlier = [turn["content"] for turn in turn_history if turn["role"] == "user"]
         self._thread.keep_to(earlier)
+        if not earlier:
+            self.put_away()         # a new conversation: the one before it has ended
         found = self.find(prompt, earlier)
+        # What it is given of earlier conversations, and the passages that were read then
+        of_earlier, read_then, instead = self._recalls(prompt, earlier, found)
+        found = ([] if instead else found) + read_then
         self.timing = timing = {"search_s": time.monotonic() - asked}
         # What he told her of himself that bears on it (llm/told.py), unless he is ending the conversation.
         of_himself = "" if ends_the_conversation(prompt) else told.about_text(prompt, earlier[-1] if earlier and POINTS_BACK.search(prompt) else "")
         limits = [] if ends_the_conversation(prompt) else told.limits(prompt)
+        if of_himself == NOTHING_KNOWN and self.of_earlier:
+            of_himself = ""             # "What did I tell you about ...?": she has it, of an earlier conversation
         # how many things and how many limits, for the simulation's report
         self.of_himself, self.of_his_limits = of_himself.count("\n- "), len(limits)
         if of_himself or limits:
@@ -1443,14 +1530,16 @@ class LLMEngine:
                   f"{self.of_his_limits} limit(s) are given")
         # What the search is not sure of is not read yet: she is asked without it, and it is read when
         # she begins as one who does not know (SURE_FROM, at the top of this file).
-        not_sure = "" if of_himself or limits else self.not_sure
+        if of_earlier == EARLIER_NOTHING and (of_himself or limits or found):
+            of_earlier = ""             # he told her of it himself, or the documents have it: that is what she has of it
+        not_sure = "" if of_himself or limits or of_earlier else self.not_sure
         self._read_for = [was for was in self._read_for if was in earlier]     # of this conversation
         if not_sure:
             shown = self._not_shown(turn_history)
             left_out = (len(turn_history) - len(shown)) // 2
             print(f"[llm_engine] Not sure of them ({not_sure}): she is asked without them first"
                   + (f", and without {left_out} answer(s) that were read from the documents" if left_out else ""))
-            began, gave_up, answers = time.monotonic(), [], False
+            began, gave_up, answers, without = time.monotonic(), [], False, []
 
             def she_does_not_know(written: str) -> bool:
                 if DOES_NOT_KNOW.search(written):
@@ -1466,12 +1555,14 @@ class LLMEngine:
                     self._gives([])
                     if given is not None:
                         given([])
+                without.append(sentence)
                 yield sentence
             if not gave_up:
                 if not answers:         # called off, or nothing was written
                     self._gives([])
                 else:
                     self._was_answered(prompt, "", [])
+                    self._exchanged(prompt, " ".join(without), [])
                 return
             timing.update(first_without="did not know", first_without_s=time.monotonic() - began)
             print(f"[llm_engine] Without them she does not know ({timing['first_without_s']:.2f} s): they are read now")
@@ -1519,8 +1610,9 @@ class LLMEngine:
             names_are = NAMES_ARE.format(names="; ".join(f'"{written}" {"is" if same else "may be"} {name}'
                                                          for written, name, same in names)) if names else ""
             goes_on_from = self._goes_on_from(prompt, own)
-            return _build_messages("\n\n".join(part for part in (_as_passages(passages), days_are, names_are, heard, worked_out,
-                                                                 counted, broad, no_such_time, its_month, goes_on_from) if part),
+            return _build_messages("\n\n".join(part for part in (of_earlier, _as_passages(passages), days_are, names_are, heard,
+                                                                 worked_out, counted, broad, no_such_time, its_month,
+                                                                 goes_on_from) if part),
                                    turn_history, prompt, of_himself, again), len(days), len(names), bool(goes_on_from)
 
         # ... as many of them as the model has room for beside its answer: the last ones are left out
@@ -1544,6 +1636,103 @@ class LLMEngine:
             yield sentence
         if written:
             self._was_answered(prompt, " ".join(written), of_documents)
+            self._exchanged(prompt, " ".join(written), of_documents)
+        self._embeds_talk()
+
+    # ----- Earlier conversations (RECALLED, at the top of this file) -----
+
+    def _exchanged(self, said: str, answer: str, given: list[Found]) -> None:
+        """`said` was answered with `answer`, which was given the passages `given`: noted, to be
+        put away when the conversation has ended."""
+        if RECALLED is None or not keeps_what_is_said() or not answer.strip():
+            return
+        with self._talk_lock:
+            self._talk.append(Exchange(time.strftime("%Y-%m-%dT%H:%M:%S", _local()), said, answer,
+                                       tuple(passage.id for passage in given if passage.id)))
+
+    def put_away(self, findable: bool = False) -> int:
+        """The conversation has ended: what was asked and answered in it is put away, word for
+        word (ingest/memory/keep.py). How many exchanges that was. `findable`: they are given
+        their vectors at once (when she is put to sleep or the power is to go; otherwise that is
+        done when the next answer has been written, so that nobody waits for it). Whatever goes
+        wrong, nothing is said of it but in the log, and nothing of what was said is written there."""
+        with self._talk_lock:
+            exchanges, self._talk = self._talk, []
+        if not exchanges or self._search is None or RECALLED is None or not keeps_what_is_said():
+            return 0
+        try:
+            kept = self._search.put_away(exchanges)
+        except Exception as error:
+            print(f"[llm_engine] The conversation that ended was not put away: {type(error).__name__}")
+            return 0
+        self._talk_waits = True
+        print(f"[llm_engine] The conversation that ended is put away: {kept} exchange(s)")
+        if findable:
+            self._embeds_talk()
+        return kept
+
+    def _embeds_talk(self) -> None:
+        """The exchanges that were put away since are given their vectors."""
+        if not self._talk_waits or self._search is None:
+            return
+        self._talk_waits = False
+        try:
+            began = time.monotonic()
+            embedded = self._search.embed_talk()
+            print(f"[llm_engine] {embedded} exchange(s) that were put away can be found from here ({time.monotonic() - began:.2f} s)")
+        except Exception as error:
+            self._talk_waits = True
+            print(f"[llm_engine] What was put away was not made findable: {type(error).__name__}")
+
+    def forget_said(self, what: Optional[str] = None) -> int:
+        """The user had her forget `what`, or, with none, everything: the conversation that is
+        going on is not put away, and of those that were, the exchanges that speak of it are
+        forgotten (every one). How many went."""
+        with self._talk_lock:
+            self._talk = []
+        if self._search is None or RECALLED is None:
+            return 0
+        try:
+            return self._search.forget_talk(what)
+        except Exception as error:
+            print(f"[llm_engine] What was put away was not forgotten: {type(error).__name__}")
+            return 0
+
+    def _recalls(self, said: str, earlier: list[str], found: list[Found]) -> tuple:
+        """What `said` is given of earlier conversations: (the note that has it, the passages of
+        the documents that were read then and are not among `found`, whether it is given that in
+        place of `found`); ("", [], False) for what is given nothing. The top of this file says
+        which (RECALLED)."""
+        self.of_earlier = 0
+        if RECALLED is None or self._search is None or ends_the_conversation(said):
+            return "", [], False
+        asks_back = bool(ASKS_BACK.search(said)) and (not earlier or bool(A_TIME_BEFORE.search(said)))
+        try:
+            if asks_back:
+                self._embeds_talk()
+                sought = asked_back_for(said)
+                exchanges = (self._search.recalled(sought, RECALLED, RECALL_FROM) if sought
+                             else self._search.last_said(RECALLED))
+                if not exchanges and sought and self._search.last_said(1):
+                    print("[llm_engine] Of earlier conversations it asks for something, and none that was put away is close to it")
+                    return EARLIER_NOTHING, [], False
+            else:
+                exchanges = self._search.recalled(said, RECALLED, RECALL_NEAR, apart=True)
+            if not exchanges:
+                return "", [], False
+            exchanges = sorted(exchanges, key=lambda one: one.id)       # as they were said
+            instead = asks_back and not sought
+            read_then = self._search.read_then(said, [passage for one in exchanges for passage in one.given], found,
+                                               RECALLED_PASSAGES) if asks_back and not instead else []
+        except Exception as error:
+            print(f"[llm_engine] Nothing of earlier conversations is given: {type(error).__name__}")
+            return "", [], False
+        self.of_earlier = len(exchanges)
+        print(f"[llm_engine] Of earlier conversations she is given {len(exchanges)} exchange(s)"
+              + (", which were asked for" if asks_back else ", which are close to it")
+              + (f", and {len(read_then)} passage(s) that were read then" if read_then else "")
+              + (", and nothing of the documents" if instead else ""))
+        return EARLIER_ARE.format(exchanges="\n".join(as_said_then(one) for one in exchanges)), read_then, instead
 
     def _that_fit(self, found: list[Found], with_the: Callable[[list], tuple]) -> tuple:
         """The prompt `with_the` makes of the passages `found`, and those of them it was made with:

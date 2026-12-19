@@ -95,7 +95,7 @@ class LLMClient:
         # What is kept is said on the bus for the screen's Memory page, which
         # can have her forget a thing or all of them and switch the keeping
         # off (llm/kept.py).
-        kept.start(self.keeper)
+        kept.start(self.keeper, talk=lambda: llm_engine.forget_said())
         # A document that has arrived is read through for its map, and she
         # answers nothing meanwhile (llm/reads.py): from now on, as the boot
         # is complete.
@@ -103,7 +103,11 @@ class LLMClient:
         reader.start()
 
     def _conversation_over(self, **_kw) -> None:
-        threading.Thread(target=self.keeper.over, daemon=True, name="keeps-now").start()
+        def over() -> None:
+            self.keeper.over()
+            # ... and what was asked and answered is put away, to be found again (llm/engine.py, RECALLED)
+            llm_engine.put_away(findable=True)
+        threading.Thread(target=over, daemon=True, name="keeps-now").start()
 
     def _on_mute_toggled(self, muted: bool = False, **_kw) -> None:
         self._muted = muted
@@ -117,6 +121,7 @@ class LLMClient:
         so far, in which he may have said it, and what he said of it there
         is not kept when it ends. Returns those sentences."""
         self._turn_history = []
+        llm_engine.forget_said(what)
         return self.keeper.forget(what)
 
     def abort(self) -> bool:

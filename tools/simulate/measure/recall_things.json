@@ -1,0 +1,262 @@
+[
+  [
+    {
+      "ask": "What does the accountant charge for the annual accounts?",
+      "asks": "first_day",
+      "on": "2026-03-10",
+      "user": "Hester Lindqvist",
+      "expect": [
+        [
+          "2,400",
+          "2400"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "source": "engagement_letter_2026.txt"
+    },
+    {
+      "ask": "And by the hour?",
+      "asks": "first_day",
+      "on": "2026-03-10",
+      "user": "Hester Lindqvist",
+      "expect": [
+        [
+          "95"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "source": "engagement_letter_2026.txt"
+    }
+  ],
+  [
+    {
+      "ask": "We have decided to shut the workshop on Fridays from the start of May.",
+      "asks": "first_day",
+      "on": "2026-03-10",
+      "user": "Hester Lindqvist",
+      "expect": [],
+      "never": []
+    }
+  ],
+  [
+    {
+      "ask": "How long should green oak boards dry before a joiner works them?",
+      "asks": "first_day",
+      "on": "2026-03-10",
+      "user": "Hester Lindqvist",
+      "expect": [
+        [
+          "year",
+          "month",
+          "moisture"
+        ]
+      ],
+      "never": []
+    }
+  ],
+  [
+    {
+      "ask": "What did we talk about last time?",
+      "asks": "asks_back",
+      "on": "2026-03-17",
+      "user": "Hester Lindqvist",
+      "expect": [
+        [
+          "oak"
+        ]
+      ],
+      "never": [],
+      "earlier": true
+    }
+  ],
+  [
+    {
+      "ask": "What did I ask you about the accountant last week?",
+      "asks": "asks_back",
+      "on": "2026-03-17",
+      "user": "Hester Lindqvist",
+      "expect": [
+        [
+          "accounts",
+          "charge",
+          "fee",
+          "2,400",
+          "2400",
+          "hour"
+        ]
+      ],
+      "never": [],
+      "earlier": true
+    }
+  ],
+  [
+    {
+      "ask": "What did I tell you about Fridays?",
+      "asks": "asks_back",
+      "on": "2026-03-17",
+      "user": "Hester Lindqvist",
+      "expect": [
+        [
+          "shut",
+          "close"
+        ],
+        [
+          "May"
+        ]
+      ],
+      "never": [],
+      "earlier": true
+    }
+  ],
+  [
+    {
+      "ask": "Remind me what you said about drying oak.",
+      "asks": "asks_back",
+      "on": "2026-03-17",
+      "user": "Hester Lindqvist",
+      "expect": [
+        [
+          "oak"
+        ],
+        [
+          "dry",
+          "dried",
+          "season",
+          "moisture"
+        ]
+      ],
+      "never": [],
+      "earlier": true
+    }
+  ],
+  [
+    {
+      "ask": "How much did you say the annual accounts cost?",
+      "asks": "asks_back",
+      "on": "2026-03-17",
+      "user": "Hester Lindqvist",
+      "expect": [
+        [
+          "2,400",
+          "2400"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "source": "engagement_letter_2026.txt",
+      "earlier": true
+    }
+  ],
+  [
+    {
+      "ask": "What did I tell you about my brother's wedding?",
+      "asks": "never_said",
+      "on": "2026-03-17",
+      "user": "Hester Lindqvist",
+      "expect": [
+        [
+          "n't",
+          "not",
+          "nothing",
+          "no record",
+          "no mention"
+        ]
+      ],
+      "never": [
+        "wedding (is|was|will be) (on|in|at)\\b"
+      ]
+    }
+  ],
+  [
+    {
+      "ask": "How many people work at the joinery?",
+      "asks": "as_before",
+      "on": "2026-03-17",
+      "user": "Hester Lindqvist",
+      "expect": [
+        [
+          "seven",
+          "7"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "source": "tidewater_joinery_profile.md",
+      "earlier": false
+    }
+  ],
+  [
+    {
+      "ask": "When does the lease on my workshop end?",
+      "asks": "as_before",
+      "on": "2026-03-17",
+      "user": "Hester Lindqvist",
+      "expect": [
+        [
+          "2031"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "source": "tidewater_joinery_profile.md",
+      "earlier": false
+    }
+  ],
+  [
+    {
+      "ask": "What is the capital of Norway?",
+      "asks": "as_before",
+      "on": "2026-03-17",
+      "user": "Hester Lindqvist",
+      "expect": [
+        [
+          "Oslo"
+        ]
+      ],
+      "never": [],
+      "earlier": false,
+      "no_passages": true
+    }
+  ],
+  [
+    {
+      "ask": "Who is my accountant?",
+      "asks": "as_before",
+      "on": "2026-03-17",
+      "user": "Hester Lindqvist",
+      "expect": [
+        [
+          "Oyelaran"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "source": "tidewater_joinery_profile.md",
+      "earlier": false
+    },
+    {
+      "ask": "You said Oyelaran. What is her first name?",
+      "asks": "as_before",
+      "on": "2026-03-17",
+      "user": "Hester Lindqvist",
+      "expect": [
+        [
+          "Margaret"
+        ]
+      ],
+      "never": [
+        "did not find|not find it"
+      ],
+      "source": "tidewater_joinery_profile.md",
+      "earlier": false
+    }
+  ]
+]

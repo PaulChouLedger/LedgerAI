@@ -15,6 +15,17 @@ NEW, READY, ERROR = "new", "ready", "error"
 WAITING, RUNNING, DONE, FAILED = "waiting", "running", "done", "failed"
 
 
+@dataclass(frozen=True)
+class Exchange:
+    """One thing the user said and what she answered (memory/keep.py)."""
+    at: str                 # when, by the board's clock: "2026-12-19T08:15:00"
+    said: str               # what he said, as it was heard
+    answered: str           # what she answered, word for word
+    given: tuple = ()       # the passages she was given for it, by number: never their text
+    id: int = 0             # its number once it is put away
+    thread: int = 0         # ... and its conversation's
+
+
 class Unreadable(Exception):
     """Nothing can be made of a file, and why, in words for the user (a PDF that wants a
     password, a kind of file that is not read). It is a stage's answer, not its failure: the

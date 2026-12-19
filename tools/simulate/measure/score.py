@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Counts a run of the measure: the fifty questions of evalset.json and the follow-ups beside it.
+"""Counts a run of the measure: the fifty questions of evalset.json, the follow-ups beside it, and what
+is asked of the conversations of a week before.
 
     python3 tools/simulate/measure/score.py OUT                 # the folder run.sh wrote
     python3 tools/simulate/measure/score.py OUT --beside BEFORE # with the figures of an earlier run beside them
     python3 tools/simulate/measure/score.py OUT --all           # every question of the runs, not the measure's alone
 
 OUT has a folder a run, each with the report.json that ask.py writes: `household`, `whole`, `chat`,
-`expenses`, `things`, and `follow_household` and `follow_things` (the follow-ups, asked of those two
-sets' documents). A run that is not there is left out, and said.
+`expenses`, `things`, `follow_household` and `follow_things` (the follow-ups, asked of those two
+sets' documents), and `recall_things` (conversations of one day and what is asked of them a week later).
+A run that is not there is left out, and said.
 
 For each question: whether **every document a right answer draws on** had a passage among those she
 was given ("found": the entry's `needs`, or its `source`, and the words of its `passage` where it
@@ -15,7 +17,8 @@ names them), whether the answer passed **every check** of its entry ("right"), a
 sentence took (the machine's time, not the board's). Counted by how the question asks: the fifty's
 five ways (one thing, a summary, by a date, two things compared, what is not there), and the
 follow-ups' four (`opening`, `follow_up`, `new_subject`, `apart`: make_follow_ups.py says what each
-is). Then by the kind of the document it is about, and every whole set's count.
+is), and the four of the earlier conversations (`asks_back`, `never_said`, `as_before`, `first_day`:
+make_recall.py). Then by the kind of the document it is about, and every whole set's count.
 
 The figures are written to OUT/measure.json too, which is what --beside reads of the earlier run.
 The checks are of words: a right answer in other words fails them.
@@ -32,8 +35,9 @@ HERE = Path(__file__).resolve().parent
 SIMULATE = HERE.parent
 FIFTY = ["lookup", "summary", "date", "compare", "negative"]
 FOLLOW = ["follow_up", "new_subject", "opening", "apart"]
+RECALL = ["asks_back", "never_said", "as_before", "first_day"]
 RUNS = {"household": "household", "whole": "whole", "chat": "chat", "expenses": "expenses", "things": "things",
-        "follow_household": "household", "follow_things": "things"}
+        "follow_household": "household", "follow_things": "things", "recall_things": "things"}
 
 
 def numbered(entries: list) -> dict:
@@ -48,7 +52,7 @@ def numbered(entries: list) -> dict:
 
 
 def questions_of(run: str) -> dict:
-    file = HERE / f"{run}.json" if run.startswith("follow_") else SIMULATE / run / "questions.json"
+    file = HERE / f"{run}.json" if run.startswith(("follow_", "recall_")) else SIMULATE / run / "questions.json"
     return numbered(json.loads(file.read_text()))
 
 
@@ -106,8 +110,10 @@ def figure(some: list) -> dict:
 def figures(rows: list) -> dict:
     fifty = [row for row in rows if row["asks"] in FIFTY]
     follow = [row for row in rows if row["asks"] in FOLLOW]
+    recall = [row for row in rows if row["asks"] in RECALL]
     made = {"the fifty": figure(fifty), **{how: figure([row for row in fifty if row["asks"] == how]) for how in FIFTY},
-            "the follow-ups' conversations": figure(follow), **{how: figure([row for row in follow if row["asks"] == how]) for how in FOLLOW}}
+            "the follow-ups' conversations": figure(follow), **{how: figure([row for row in follow if row["asks"] == how]) for how in FOLLOW},
+            "earlier conversations": figure(recall), **{how: figure([row for row in recall if row["asks"] == how]) for how in RECALL}}
     kinds = sorted({row["kind"] for row in fifty + follow})
     return {"by how it asks": made, "by the document's kind": {kind: figure([row for row in fifty + follow if row["kind"] == kind]) for kind in kinds}}
 

@@ -821,6 +821,25 @@ def test_a_board_is_asked_with_what_its_own_ingest_made_which_is_copied_and_left
     assert not (data / "input").exists()
 
 
+def test_what_an_ingest_made_comes_without_the_conversations_that_were_put_away_there(sim, tmp_path, monkeypatch):
+    """A run begins as a device that was asked nothing, and a board's own conversations are the
+    user's (aura/ingest/memory/keep.py)."""
+    from ingest import api
+    from ingest.records import Cut, Exchange
+    theirs = an_ingests_database(tmp_path / "board", "paper.pdf", [Cut("", "The supply is fixed.")])
+    board = api.Documents(tmp_path / "board")
+    assert board.put_away([Exchange("2026-12-14T09:00:00", "We repaint the shed in spring.", "A good time for it.")]) == 1
+    board.close()
+    data, told = tmp_path / "out" / "data", []
+    monkeypatch.setattr(sim.simulate, "tell", told.append)
+    sim.simulate.index_documents(tmp_path / "no scenario", data, theirs)
+    [printed] = told
+    assert "1 exchange(s) of earlier conversations in it are left out" in printed and "shed" not in printed
+    taken, board = api.Documents(data), api.Documents(tmp_path / "board")
+    assert taken.last_said(3) == [] and [one.said for one in board.last_said(3)] == ["We repaint the shed in spring."]
+    taken.close(), board.close()
+
+
 def test_the_maps_beside_what_an_ingest_made_come_with_it_and_those_are_left_as_they_are(sim, tmp_path):
     """The maps of a board's documents (aura/rag/maps.py), or those a run with --maps made."""
     from ingest import api

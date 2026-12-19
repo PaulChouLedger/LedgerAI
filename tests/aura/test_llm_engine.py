@@ -110,6 +110,9 @@ class Search:
         self.names, self.asked_names, self.of_names, self.written = [], [], [], []
         # the passages of a thing's own documents (`of_a_side`), by (its files, whether it is the others): none
         self.of_sides, self.asked_sides = {}, []
+        # the conversations that have ended: what was put away (`put_away`), the exchanges found again
+        # (`recalled`, `last_said`) and the passages that were read then (`read_then`): none, unless a test says
+        self.put, self.embedded, self.earlier, self.last, self.then, self.asked_back, self.forgotten = [], 0, [], [], [], [], []
 
     def facts_of(self, file):
         return self.counted.get(file, {})
@@ -134,6 +137,28 @@ class Search:
 
     def of_the_named(self, named, question, found, most, in_at_most):
         return [passage for passage in self.of_names if passage not in found][:most]
+
+    def put_away(self, exchanges):
+        self.put.append(list(exchanges))
+        return len(exchanges)
+
+    def embed_talk(self):
+        self.embedded += 1
+        return sum(len(some) for some in self.put)
+
+    def recalled(self, question, most, least, apart=False):
+        self.asked_back.append((question, most, least, apart))
+        return [one for one in self.earlier if not (apart and one.given)][:most]
+
+    def last_said(self, most):
+        return list(self.last)[-most:]
+
+    def read_then(self, question, passages, found, most):
+        return [passage for passage in self.then if passage.id in passages and passage not in found][:most]
+
+    def forget_talk(self, what=None):
+        self.forgotten.append(what)
+        return len(self.earlier)
 
     def of_a_side(self, question, files, outside, found, most):
         self.asked_sides.append((question, tuple(files), outside))
