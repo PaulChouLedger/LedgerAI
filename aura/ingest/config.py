@@ -135,3 +135,14 @@ POLL_S = 2.0
 # none of it back, so the process starts itself again, with a clean memory. Files that arrive
 # within this time of each other share one load of the model.
 MODEL_KEPT_S = 60
+
+# --- What a conversation is about (memory/thread.py) ---
+
+# An answer rests on the passage, of those it was given, that is closest to it for the embedding
+# model and has most of its words: a passage that has all the answer says that the question did
+# not counts this much more than one that has none of it, where the closest is 1.
+RESTS_ON_WORDS = 0.5
+# ... and on any other that comes within this of the first, this many at the most: an answer
+# put together from two places is of both.
+RESTS_ON_WITHIN = 0.1
+RESTS_ON = 2

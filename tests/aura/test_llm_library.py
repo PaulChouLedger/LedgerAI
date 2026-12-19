@@ -109,6 +109,23 @@ def test_all_of_a_short_document_is_given_in_its_order_with_how_close_each_passa
     assert all(passage.file == "household_notes.txt" for passage in whole)
 
 
+def test_the_search_says_how_close_an_answer_is_to_each_passage_it_was_given(data, ingest):
+    """For which passages an answer rests on (ingest/memory/thread.py): the scores they were found
+    with are of the question."""
+    put(data, "household_notes.txt", HOUSE)
+    ingest.sync()
+    search = search_of(data)
+    given = search.find("plumber Dev Okafor", most=3, least_score=0.0)
+    assert given[0].heading == "Tradespeople"
+    the_list = Found("Your documents", "", "You have one document.", 0.4)
+    close = search.close_to("The code of the burglar alarm is 2749.", [*given, the_list])
+    by_heading = {passage.heading: score for passage, score in zip(given, close)}
+    assert by_heading["Alarm"] > by_heading["Tradespeople"] and by_heading["Alarm"] > by_heading["Paint"]
+    assert close[-1] == 0.4, "what is no passage of a document keeps the score it came with"
+    assert [passage.score for passage in given] == sorted((passage.score for passage in given), reverse=True), "and they are as they were"
+    assert search.close_to("Anything.", []) == []
+
+
 def test_the_words_of_a_question_are_asked_of_the_documents_passages(data, ingest):
     put(data, "household_notes.txt", HOUSE)
     ingest.sync()
@@ -470,7 +487,7 @@ def test_it_has_every_call_the_engine_makes_on_the_search():
     engine = (REPO / "aura" / "llm" / "engine.py").read_text()
     called = set(re.findall(r"\b_search\.([a-z_]+)\(", engine))
     assert called == {"ready", "facts_of", "in_short", "their_list", "find", "by_words", "has_of_its_words",
-                      "rare_words_together", "begins", "all_of", "how_many_of", "said_in"}
+                      "rare_words_together", "begins", "all_of", "how_many_of", "said_in", "close_to"}
     for name in called | {"map_of"}:
         assert callable(getattr(Search, name)), name
     assert list(inspect.signature(Search.find).parameters) == ["self", "question", "most", "least_score"]

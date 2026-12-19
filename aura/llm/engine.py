@@ -21,7 +21,7 @@ from core.gpu import gpu_lock
 from core.state import state
 from llm.said import ends_the_conversation
 from llm.told import ADVICE, QUESTION, told
-from ingest.api import where
+from ingest.api import Thread, rests_on, where
 from llm.library import Found, Search
 from rag import about, chats, sums
 
@@ -119,6 +119,27 @@ BY_WORDS_SCORE_SPAN = 0.15
 # five or six passages about what was asked before; with it, none of the 190 is (CLAUDE.md, "A follow-up
 # that says little by itself"). None: never.
 FOLLOW_UP_LEADS = 0.1
+# What a question that follows others is searched for together with, beside its own words: the
+# questions asked of what the conversation is about (ingest/memory/thread.py), which is the documents
+# her last answer from the documents rests on. Until 18 December it was the questions before it, four
+# at the most (llm/client.py), whatever they were about: after three questions about a sofa and one
+# about a washing machine, "Where did we buy it?" was answered with the sofa's shop, and "And of
+# Sweden?", asked after "What is the capital of Norway?", was given the dog's notes, which the
+# conversation had begun with. What follows something that was answered with nothing of the documents
+# is searched for by itself, so that what goes on from an aside is not about the documents for what was
+# asked before it, and what comes back from it finds its own. A conversation that is about nothing yet
+# (nothing in it was answered from a document) is searched for with the questions before it, as it
+# was. False: always so.
+FOLLOWS_THE_SUBJECT = True
+# What is found with the subject's questions comes first, for a question that points back, when it
+# scores this much over what the question finds by itself (FOLLOW_UP_LEADS where the questions before
+# it are about anything).
+SUBJECT_LEADS = 0.0
+# ... and she is told where her last answer was read from, in a line with the passages, when the
+# question points back and is given something of that (GOES_ON_FROM). She has the conversation before
+# her, and of three turns about a sofa and one about a washing machine she took "it" for the sofa with
+# the washing machine's passages first. False: not told.
+SUBJECT_IS_SAID = True
 # What makes a question one that goes on with what was said: a word that points back at it, a beginning
 # or a word that only means something after it ("And the driving licence?", "What about Elena?", "Who
 # else?"), or a question word alone ("Why?").
@@ -436,6 +457,9 @@ AN_ENDING = "[I need nothing more for now. Answer in a word or two.]"
 # several hundred words, and the question is what the model must have before
 # it when it begins to write. Written as the user's own words, like them.
 QUESTION_AGAIN = "[My question is: {question}]"
+# With the passages, when the question points back and the conversation is about a document
+# (SUBJECT_IS_SAID): where her last answer was read from, as the passages are headed.
+GOES_ON_FROM = "[What I ask now goes on from what you told me last, which you read in {place}.]"
 
 # What the model is told of the user when the app has their name. It comes
 # after the date and time; the instructions are the same words for every
@@ -862,6 +886,8 @@ class LLMEngine:
         self.gave: list = []
         # What was said in this conversation and answered from the documents (`_not_shown`).
         self._read_for: list = []
+        # What this conversation is about (FOLLOWS_THE_SUBJECT).
+        self._thread = Thread()
         # How many prompts of a caller's own have been read (chat_direct): the instructions are
         # read again after the last of them.
         self._direct = 0
@@ -939,6 +965,15 @@ class LLMEngine:
             alone = []
         elif alone and question != said:
             alone = self._nearest(question) or alone
+        # ... and together with what it follows: the questions asked of what the conversation is about;
+        # after something that was not about the documents, nothing; and in a conversation that is
+        # about nothing yet, the questions before it (FOLLOWS_THE_SUBJECT)
+        subject = self._thread.subject if FOLLOWS_THE_SUBJECT else None
+        aside = FOLLOWS_THE_SUBJECT and self._thread.aside
+        if aside and earlier:
+            print("[llm_engine] It follows something that was answered with nothing of the documents: searched for by itself")
+        if subject is not None or aside:
+            earlier = [] if aside else list(subject.questions)
         with_them = " ".join([*earlier, said])
         together = self._nearest(with_them) if earlier else []
         if self._only_the_nearest(with_them, together, said):
@@ -948,8 +983,9 @@ class LLMEngine:
             together = self._nearest(with_them) or together
         # the conversation's passages first, for a question that points back and says little by itself
         goes_on = bool(POINTS_BACK.search(A_TIME.sub(" ", question)))
-        leads = (bool(together) and FOLLOW_UP_LEADS is not None and goes_on
-                 and (not alone or together[0].score >= alone[0].score + FOLLOW_UP_LEADS))
+        by_this_much = SUBJECT_LEADS if subject is not None else FOLLOW_UP_LEADS
+        leads = (bool(together) and by_this_much is not None and goes_on
+                 and (not alone or together[0].score >= alone[0].score + by_this_much))
         if leads:
             found, asked, after = list(together), with_them, alone
         else:
@@ -1250,6 +1286,7 @@ class LLMEngine:
         """
         asked = time.monotonic()
         earlier = [turn["content"] for turn in turn_history if turn["role"] == "user"]
+        self._thread.keep_to(earlier)
         found = self.find(prompt, earlier)
         self.timing = timing = {"search_s": time.monotonic() - asked}
         # What he told her of himself that bears on it (llm/told.py), unless he is ending the conversation.
@@ -1289,6 +1326,8 @@ class LLMEngine:
             if not gave_up:
                 if not answers:         # called off, or nothing was written
                     self._gives([])
+                else:
+                    self._was_answered(prompt, "", [])
                 return
             timing.update(first_without="did not know", first_without_s=time.monotonic() - began)
             print(f"[llm_engine] Without them she does not know ({timing['first_without_s']:.2f} s): they are read now")
@@ -1324,12 +1363,51 @@ class LLMEngine:
         again = with_its_times_named(prompt)
         if its_month:
             again = prompt + re.sub(r"\b([A-Z][a-z]+) \d{4}\b", r"\1", again[len(prompt):])
+        goes_on_from = self._goes_on_from(prompt, of_documents)
+        if goes_on_from:
+            print("[llm_engine] She was told where her last answer was read from")
         messages = _build_messages("\n\n".join(part for part in (_as_passages(found), worked_out, counted, broad, no_such_time,
-                                                                 its_month) if part),
+                                                                 its_month, goes_on_from) if part),
                                    turn_history, prompt, of_himself, again)
         print(f"[llm_engine] Replying: {len(turn_history)//2} turn(s) of history")
 
-        yield from self._writes(messages, abort_event, timing, asked)
+        written = []
+        for sentence in self._writes(messages, abort_event, timing, asked):
+            written.append(sentence)
+            yield sentence
+        if written:
+            self._was_answered(prompt, " ".join(written), of_documents)
+
+    def _was_answered(self, said: str, answer: str, given: list[Found]) -> None:
+        """`said` has been answered with `answer`, which was given the passages `given` of the
+        documents: the conversation is about what the answer rests on from here
+        (ingest/memory/thread.py). One that says it was not found rests on nothing; what was
+        answered with nothing of the documents is an aside when it asked for something, and
+        nothing to the conversation when it was a remark."""
+        if not FOLLOWS_THE_SUBJECT:
+            return
+        if given:
+            found = not DOES_NOT_KNOW.search(answer)
+            rested = rests_on(answer, said, given, self._search.close_to(answer, given)) if found else []
+            self._thread.read(said, rested)
+            if rested:
+                print(f"[llm_engine] The conversation is about {len(self._thread.subject.files)} document(s) from here: "
+                      f"the answer rests on passage(s) {', '.join(str(passage.id) for passage in rested if passage.id) or 'of its map'}")
+        elif (ASKS is None or ASKS.search(said) or REQUEST.search(said)) and not ends_the_conversation(said):
+            self._thread.apart(said)
+
+    def _goes_on_from(self, said: str, given: list[Found]) -> str:
+        """The line that tells her where her last answer was read from (GOES_ON_FROM), or "": when
+        `said` points back, was not asked after an aside, and is given something of that document
+        among `given`."""
+        subject = self._thread.subject
+        if not SUBJECT_IS_SAID or subject is None or self._thread.aside or not POINTS_BACK.search(A_TIME.sub(" ", said)):
+            return ""
+        rested = [passage for passage in given if passage.id in subject.passages] or \
+                 [passage for passage in given if passage.file in subject.files][:1]
+        places = list(dict.fromkeys(f"{passage.file}, {passage.heading}" if passage.heading else passage.file
+                                    for passage in rested))
+        return GOES_ON_FROM.format(place=" and ".join(places)) if places else ""
 
     def _not_shown(self, turn_history: list) -> list:
         """The conversation so far as she is shown it when she is asked without the passages: without

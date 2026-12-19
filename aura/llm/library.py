@@ -145,6 +145,13 @@ class Search:
         found += [one for one in self._written(question) if one.score >= least_score]
         return sorted(found, key=lambda one: -one.score)[:most]             # of two alike, a document's own first
 
+    def close_to(self, text: str, found: list[Found]) -> list[float]:
+        """How close each of `found` is to `text` for the embedding model, in their order; what
+        is written about the documents, which is no passage of one, keeps the score it has."""
+        own = {passage.id: passage.score for passage in
+               self._documents.scored(text, [passage for passage in found if passage.id])}
+        return [own.get(passage.id, passage.score) if passage.id else passage.score for passage in found]
+
     def by_words(self, question: str, most: int, within: float) -> list[Found]:
         """The passages that have the words of `question` in one sentence, the one with most of
         them first: `most` at the most, and only those that fit `within` of the best one or more,

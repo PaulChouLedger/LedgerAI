@@ -100,6 +100,9 @@ class Search:
         self.maps, self.asked_in_short = {}, []
         # the list of the documents, asked for (`their_list`): none here, unless a test puts one
         self.the_list = None
+        # how close an answer is to each passage it was given (`close_to`): as close as the passage
+        # was found, but for the answers named here
+        self.close = {}
 
     def facts_of(self, file):
         return self.counted.get(file, {})
@@ -117,6 +120,9 @@ class Search:
         self.queries.append((question, most, least_score))
         found = self.found[question] if isinstance(self.found, dict) else self.found
         return list(found)[:most]
+
+    def close_to(self, text, found):
+        return list(self.close.get(text, [passage.score for passage in found]))
 
     def by_words(self, question, most, within):
         self.asked_by_words.append((question, most, within))
