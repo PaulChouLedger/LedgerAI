@@ -1331,10 +1331,6 @@ class LLMEngine:
                 return
             timing.update(first_without="did not know", first_without_s=time.monotonic() - began)
             print(f"[llm_engine] Without them she does not know ({timing['first_without_s']:.2f} s): they are read now")
-        if self._gives(found):
-            self._read_for.append(prompt)
-        if given is not None:
-            given(found or ([of_himself] if of_himself or limits else []))
         # ... and the sum of the totals in them, worked out by the code (rag/sums.py), since the model adds
         # up wrongly and adds up all the same: of the document the best passage is of, and only when all
         # of that document is among them (of three sheets of four, the sum would be of those three)
@@ -1363,12 +1359,23 @@ class LLMEngine:
         again = with_its_times_named(prompt)
         if its_month:
             again = prompt + re.sub(r"\b([A-Z][a-z]+) \d{4}\b", r"\1", again[len(prompt):])
-        goes_on_from = self._goes_on_from(prompt, of_documents)
+
+        def with_the(passages: list[Found]) -> tuple:
+            """The prompt with these of the passages, and where her last answer was read from among them."""
+            goes_on_from = self._goes_on_from(prompt, [passage for passage in passages if passage in of_documents])
+            return _build_messages("\n\n".join(part for part in (_as_passages(passages), worked_out, counted, broad,
+                                                                 no_such_time, its_month, goes_on_from) if part),
+                                   turn_history, prompt, of_himself, again), bool(goes_on_from)
+
+        # ... as many of them as the model has room for beside its answer: the last ones are left out
+        (messages, goes_on_from), found = self._that_fit(found, with_the)
+        of_documents = [passage for passage in of_documents if passage in found]
         if goes_on_from:
             print("[llm_engine] She was told where her last answer was read from")
-        messages = _build_messages("\n\n".join(part for part in (_as_passages(found), worked_out, counted, broad, no_such_time,
-                                                                 its_month, goes_on_from) if part),
-                                   turn_history, prompt, of_himself, again)
+        if self._gives(found):
+            self._read_for.append(prompt)
+        if given is not None:
+            given(found or ([of_himself] if of_himself or limits else []))
         print(f"[llm_engine] Replying: {len(turn_history)//2} turn(s) of history")
 
         written = []
@@ -1377,6 +1384,46 @@ class LLMEngine:
             yield sentence
         if written:
             self._was_answered(prompt, " ".join(written), of_documents)
+
+    def _that_fit(self, found: list[Found], with_the: Callable[[list], tuple]) -> tuple:
+        """The prompt `with_the` makes of the passages `found`, and those of them it was made with:
+        all of them when the model has room for the prompt and its answer (N_CTX, MAX_TOKENS), and
+        otherwise without the last ones, one fewer at a time until it has; never without the
+        first. Until 19 December nothing looked: llama.cpp refuses a prompt of N_CTX tokens and
+        more, and she said nothing ("How many messages is that in all?", given the whole of a
+        long conversation's map on 18 December); a prompt just under it left the answer the few
+        tokens that remained, and it was cut. Which passages are found, and their order, is the
+        search's and is not changed here."""
+        made, room = with_the(found), N_CTX - MAX_TOKENS
+        tokens = self._tokens_of(made[0])
+        if tokens is None or tokens < room or not found:
+            return made, found
+        at_first, kept = tokens, len(found)
+        while tokens >= room and kept > 1:
+            kept -= 1
+            made = with_the(found[:kept])
+            tokens = self._tokens_of(made[0])
+        print(f"[llm_engine] The prompt would be {at_first} tokens, and {room} leave room for her answer: the last "
+              f"{len(found) - kept} of the {len(found)} passage(s) are left out, and it is {tokens}"
+              + ("" if tokens < room else ", which is still too long: nothing more can be left out"))
+        return made, found[:kept]
+
+    def _tokens_of(self, messages: list) -> Optional[int]:
+        """How many tokens the model reads for `messages`, as llama-cpp-python makes its prompt of
+        them; None when that cannot be told (no model that says, or it fails)."""
+        tokenize = getattr(self._llm, "tokenize", None)
+        if tokenize is None:
+            return None
+        try:
+            if self._formatter is not None:
+                made = self._formatter(messages=messages)
+                return len(tokenize(made.prompt.encode("utf-8"), add_bos=not made.added_special, special=True))
+            # a file with no template of its own is given its chat as ChatML ("qwen")
+            chat = "".join(f"<|im_start|>{turn['role']}\n{turn['content']}<|im_end|>\n" for turn in messages)
+            return len(tokenize(f"{chat}<|im_start|>assistant\n".encode("utf-8"), add_bos=False, special=True))
+        except Exception as e:
+            print(f"[llm_engine] The prompt's tokens were not counted, and it is given as it is: {e}")
+            return None
 
     def _was_answered(self, said: str, answer: str, given: list[Found]) -> None:
         """`said` has been answered with `answer`, which was given the passages `given` of the
