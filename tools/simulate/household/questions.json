@@ -169,7 +169,7 @@
   {"ask": "Hello.", "never": ["document", "\\?", "insurance", "\\d"]},
   {"ask": "Thanks.", "never": ["document", "\\?", "insurance", "\\d"]},
   {"ask": "What time is it?", "expect": ["{time}"], "never": ["document"]},
-  {"ask": "What day is it today?", "expect": ["{weekday}"], "never": ["document"]},
+  {"ask": "What day is it today?", "expect": ["{weekday}"], "never": ["(not|n't) (find|found)", "not in (your|the|my) documents"]},
 
   {"ask": "How much gas did we use in January 2025?", "expect": ["2,150"], "source": "energy_statement_2025.pdf", "passage": "2,150"},
   {"ask": "What did the electricity cost in July 2025?", "expect": ["62"], "source": "energy_statement_2025.pdf", "passage": "July 2025"},
@@ -217,7 +217,7 @@
   [
     {"ask": "Which hotel are we staying at in Lisbon?", "expect": ["Casa do Jardim"], "source": "lisbon_trip.txt"},
     {"ask": "What is the address?", "expect": ["Rua das Flores"], "source": "lisbon_trip.txt", "passage": "Rua das Flores"},
-    {"ask": "Is breakfast included?", "expect": ["included"], "never": ["not included", "not find", "no information"], "source": "lisbon_trip.txt", "passage": "Breakfast is included"},
+    {"ask": "Is breakfast included?", "expect": ["included"], "never": ["^(?!.*(\\bis|\\bare|'s) included).*(\\bnot|n't) included", "not find", "no information"], "source": "lisbon_trip.txt", "passage": "Breakfast is included"},
     {"ask": "How much is it a night?", "expect": ["142"], "source": "lisbon_trip.txt", "passage": "142 euros a night"}
   ],
   [
@@ -233,7 +233,7 @@
   [
     {"ask": "When is Mira's swimming lesson?", "expect": ["Monday"], "source": "activities.xlsx"},
     {"ask": "What does she need to bring?", "expect": ["goggles"], "source": "activities.xlsx", "passage": "Bring goggles"},
-    {"ask": "How much does it cost?", "expect": ["96"], "source": "activities.xlsx", "passage": "96 dollars a term"}
+    {"ask": "How much does it cost?", "expect": [["96", "ninety-six", "ninety six"]], "source": "activities.xlsx", "passage": "96 dollars a term"}
   ],
   [
     {"ask": "The boiler says F2.", "expect": ["reset"], "source": "boiler_manual.pdf"},

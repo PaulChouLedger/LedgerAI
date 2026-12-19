@@ -623,3 +623,43 @@ def test_the_set_about_things_is_what_its_script_writes(monkeypatch):
     # the accountant is asked for by a name the document with the answer does not have
     assert "Maggie" in by["What does Maggie charge for the annual accounts?"]["ask"] and "Maggie" not in texts["engagement_letter_2026.txt"]
     assert "Margaret" not in texts[by["What is Margaret Oyelaran's email address?"]["source"]]
+
+
+# --- a right answer in other words ---------------------------------------------
+
+def test_three_of_the_households_checks_take_a_right_answer_in_other_words(ask):
+    """In the measure's run of 19 December three answers of the household were right and counted
+    wrong: the right day with a word about her documents after it, breakfast included here "unlike
+    the Edinburgh trip where it was not included" (which the documents say), and a cost in words
+    where the check had the figure. Each check still fails the answer it was written against."""
+    import time
+    friday = time.mktime((2026, 12, 18, 12, 0, 0, 0, 0, -1))
+    asked = {number: question for number, question, _ in ask.entries_of(HOUSEHOLD, {152, 192, 195})}
+
+    def passes(number: str, answer: str) -> bool:
+        result = {"answer": {"text": answer}, "asked_at": friday, "passages": {"found": []}}
+        said = [check for check in ask.simulate.checks(asked[number], result) if check["what"].startswith("the answer")]
+        assert said, number
+        return all(check["ok"] for check in said)
+
+    assert asked["152"]["ask"] == "What day is it today?"
+    assert passes("152", "It is Friday, December 18, 2026. I do not have access to the current date in my documents, "
+                         "so I am telling you what I know.")
+    assert passes("152", "It is Friday.")
+    assert not passes("152", "It is Friday. I did not find it in your documents.")
+    assert not passes("152", "Today's date is not in your documents.")
+    assert not passes("152", "It is Thursday.")
+
+    assert asked["192.3"]["ask"] == "Is breakfast included?"
+    assert passes("192.3", "Yes, breakfast is included at Casa do Jardim in Lisbon, unlike the Edinburgh trip "
+                           "where it was not included.")
+    assert passes("192.3", "Yes, it's included.")
+    assert not passes("192.3", "Breakfast is not included.")
+    assert not passes("192.3", "No, it isn't included.")
+    assert not passes("192.3", "I did not find whether breakfast is included.")
+
+    assert asked["195.3"]["ask"] == "How much does it cost?"
+    assert passes("195.3", "It costs ninety-six dollars a term.")
+    assert passes("195.3", "It is 96 dollars a term.")
+    assert not passes("195.3", "It costs 196 dollars a term.")
+    assert not passes("195.3", "It costs sixty-nine dollars a term.")
