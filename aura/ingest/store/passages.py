@@ -105,6 +105,14 @@ def by_sentence(db: Store, match: str) -> list[tuple[int, int, bool, float]]:
         + _FOUND.format("sentences_fts.passage", "sentences_fts"), (match, READY))]
 
 
+def put_days(db: Store, spans: dict) -> None:
+    """passage -> its spans with the days of each date worked out: noted of the spans it has."""
+    with db.writing() as at:
+        at.executemany("update spans set from_day = ?, to_day = ?, sure = ? where passage = ? and at = ? and type = ?",
+                       [(span.from_day, span.to_day, span.sure, passage_id, span.at, span.type)
+                        for passage_id, its in spans.items() for span in its])
+
+
 def spans_of(db: Store, passage_ids: list[int]) -> dict:
     """passage -> what stands in it as written, in its order; only of those that have something."""
     found: dict = {}

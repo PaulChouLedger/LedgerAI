@@ -103,6 +103,8 @@ class Search:
         # how close an answer is to each passage it was given (`close_to`): as close as the passage
         # was found, but for the answers named here
         self.close = {}
+        # which day each date in the passages is (`days_of`): none, unless a test puts some
+        self.days, self.asked_days = [], []
 
     def facts_of(self, file):
         return self.counted.get(file, {})
@@ -120,6 +122,10 @@ class Search:
         self.queries.append((question, most, least_score))
         found = self.found[question] if isinstance(self.found, dict) else self.found
         return list(found)[:most]
+
+    def days_of(self, found):
+        self.asked_days.append(list(found))
+        return [told for told in self.days if any(passage.file == told[0] for passage in found)]
 
     def close_to(self, text, found):
         return list(self.close.get(text, [passage.score for passage in found]))

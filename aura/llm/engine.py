@@ -461,6 +461,14 @@ QUESTION_AGAIN = "[My question is: {question}]"
 # (SUBJECT_IS_SAID): where her last answer was read from, as the passages are headed.
 GOES_ON_FROM = "[What I ask now goes on from what you told me last, which you read in {place}.]"
 
+# With the passages: which day each date in them is that does not say so itself, as the ingest
+# worked it out from the document it stands in (ingest/days.py): one said from another day ("by
+# Friday of next week", in a mail of Monday 9 March 2026), and one in figures that can be read two
+# ways ("03/04/2026", where the document's other dates say the day comes first). Without it she
+# said the mail's own words again when asked by when, and counted "three weeks from today" from
+# the day she was asked (tools/simulate/things, 18 December). None: she is not told.
+DAYS_ARE = "[Which day each of these is, worked out from the document it stands in: {days}.]"
+
 # What the model is told of the user when the app has their name. It comes
 # after the date and time; the instructions are the same words for every
 # question. The documents name people, so "When does my passport expire?" can
@@ -1361,15 +1369,21 @@ class LLMEngine:
             again = prompt + re.sub(r"\b([A-Z][a-z]+) \d{4}\b", r"\1", again[len(prompt):])
 
         def with_the(passages: list[Found]) -> tuple:
-            """The prompt with these of the passages, and where her last answer was read from among them."""
-            goes_on_from = self._goes_on_from(prompt, [passage for passage in passages if passage in of_documents])
-            return _build_messages("\n\n".join(part for part in (_as_passages(passages), worked_out, counted, broad,
+            """The prompt with these of the passages, with which days their dates are and where her last
+            answer was read from among them; and how many dates, and whether, she is told so."""
+            own = [passage for passage in passages if passage in of_documents]
+            days = self._search.days_of(own) if DAYS_ARE is not None else []
+            days_are = DAYS_ARE.format(days="; ".join(f'in {file}, "{written}" is {day}' for file, written, day in days)) if days else ""
+            goes_on_from = self._goes_on_from(prompt, own)
+            return _build_messages("\n\n".join(part for part in (_as_passages(passages), days_are, worked_out, counted, broad,
                                                                  no_such_time, its_month, goes_on_from) if part),
-                                   turn_history, prompt, of_himself, again), bool(goes_on_from)
+                                   turn_history, prompt, of_himself, again), len(days), bool(goes_on_from)
 
         # ... as many of them as the model has room for beside its answer: the last ones are left out
-        (messages, goes_on_from), found = self._that_fit(found, with_the)
+        (messages, days_told, goes_on_from), found = self._that_fit(found, with_the)
         of_documents = [passage for passage in of_documents if passage in found]
+        if days_told:
+            print(f"[llm_engine] She was told which day {days_told} date(s) in them are")
         if goes_on_from:
             print("[llm_engine] She was told where her last answer was read from")
         if self._gives(found):

@@ -4,6 +4,7 @@ ingest.api -- What the chat side asks of the user's documents. The one module of
     documents = api.Documents(DATA_DIR)
     documents.by_meaning("Who is the plumber?", 6, 0.5)     # the search (search.py), each passage a Found
     documents.by_words("Who is the plumber?", 4, 0.8)
+    documents.days(found)                                   # which day each date in those passages is, where it does not say
     documents.every()                                       # every passage that can be asked about, in order
     documents.files()                                       # name -> its size, when it was written, what was counted of it
     api.listing(DATA_DIR)                                   # every file of the user's, and what became of it
@@ -23,7 +24,9 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from ingest import queue, store, where          # noqa: F401  (`where` is for the chat side)
+from datetime import date
+
+from ingest import config, dates, queue, store, where          # noqa: F401  (`where` is for the chat side)
 from ingest.embed import Embedder, as_embedded  # noqa: F401  (and so is `as_embedded`)
 from ingest.memory.thread import Thread, rests_on  # noqa: F401  (what a conversation is about)
 from ingest.records import DONE, ERROR, NEW, READY, RUNNING, Found
@@ -71,6 +74,28 @@ class Documents:
     def scored(self, question: str, passages: list[Found]) -> list[Found]:
         """`passages` again, in their order, each with how close it is to `question`."""
         return self._search.scored(question, [passage.id for passage in passages])
+
+    def days(self, found: list[Found]) -> list[tuple]:
+        """Which day each date in `found` is that does not say so itself, as the ingest worked
+        it out from the document (days.py): (the file, the date as written, the day in words),
+        in the passages' order, config.DAYS_SAID at the most. Those said from another day
+        ("Friday of next week") and those in figures that could be read two ways ("03/04/2026"),
+        when it is sure enough (config.DAY_SAID_FROM); not "today", which the document's own
+        date says; and not one that is written the same in two places of a file and is two days."""
+        spans = store.passages.spans_of(self._db, [passage.id for passage in found if passage.id])
+        told: dict = {}                         # (file, as written) -> the days it is, in the passages' order
+        for passage in found:
+            for span in spans.get(passage.id, ()):
+                figures = dates.in_figures(span.as_written)
+                either_way = figures is not None and figures[0] != figures[1] and max(figures[:2]) <= 12
+                if (span.type == "date" and span.from_day and span.sure >= config.DAY_SAID_FROM
+                        and (either_way or dates.is_counted(span.as_written))
+                        and span.as_written.lower() not in ("today", "tonight")):
+                    days = told.setdefault((passage.file, " ".join(span.as_written.split())), [])
+                    if (span.from_day, span.to_day) not in days:
+                        days.append((span.from_day, span.to_day))
+        return [(file, written, dates.said(date.fromisoformat(days[0][0]), date.fromisoformat(days[0][1])))
+                for (file, written), days in told.items() if len(days) == 1][:config.DAYS_SAID]
 
     # ----- What there is (any thread's) -----
 

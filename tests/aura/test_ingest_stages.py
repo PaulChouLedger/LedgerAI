@@ -184,7 +184,7 @@ def test_through_the_queue_a_file_can_be_asked_about_when_its_last_vector_is_mad
     states = []
     while queue.work(db, do) is not None:
         states.append(store.documents.numbered(db, document.id).state)
-    assert states == [NEW, NEW, NEW, READY]            # read, eight, eight, four
+    assert states == [NEW, NEW, NEW, READY, READY]     # read, eight, eight, four; and its dates, asked about meanwhile
     assert len(store.passages.vectors(db)[0]) == 20 and len(store.passages.having(db, '"agreed"')) == 20
 
 
@@ -195,6 +195,57 @@ def test_a_file_nothing_can_be_made_of_is_said_so_through_the_queue(db, tmp_path
         pass
     now = store.documents.numbered(db, document.id)
     assert (now.state, now.error) == (ERROR, "there is no text in it")
+
+
+# --- The days of its dates --------------------------------------------------------------------
+
+MAIL = """From: Noor <noor@halden-books.example>
+Date: Monday 9 March 2026, 08:42
+Subject: The receipts
+
+Could you send me the receipts by Friday of next week? The return is due three weeks from today.
+"""
+
+
+def days_kept(db):
+    return db.read("select as_written, from_day, to_day, sure from spans where type = 'date' order by passage, at")
+
+
+def test_the_days_of_a_documents_dates_are_noted_of_what_stands_in_its_passages(db, tmp_path, capsys):
+    document = taken(db, tmp_path, "mail.txt", MAIL)
+    stages.read(db, document, tmp_path / "input")
+    as_read = days_kept(db)
+    assert ("Friday of next week", None, None, 1.0) in as_read, "reading a passage says only what is written"
+    capsys.readouterr()
+    assert stages.dates(db, document) is None, "done in one go"
+    assert days_kept(db) == [("Monday 9 March 2026", "2026-03-09", "2026-03-09", 1.0),
+                             ("Friday of next week", "2026-03-20", "2026-03-20", 0.95),
+                             ("three weeks from today", "2026-03-30", "2026-03-30", 0.95)]
+    printed = capsys.readouterr().out
+    assert printed == f"[ingest] Document {document.id}: the day of 3 of its 3 dates is worked out\n"
+    # done again it gives the same, and nothing else that stands in a passage is touched
+    others = db.read("select * from spans where type != 'date' order by passage, at")
+    stages.dates(db, document)
+    assert len(days_kept(db)) == 3 and days_kept(db)[1][1] == "2026-03-20"
+    assert db.read("select * from spans where type != 'date' order by passage, at") == others and others
+
+
+def test_the_days_are_worked_out_through_the_queue_after_the_file_can_be_asked_about(db, tmp_path):
+    document = taken(db, tmp_path, "mail.txt", MAIL)
+    do = stages.of(tmp_path / "input", Words())
+    assert [stage for stage, _version in config.STAGES][-1] == "dates" and config.FOUND_FROM == "embed"
+    done = []
+    while (job := queue.work(db, do)) is not None:
+        done.append((job.stage, store.documents.numbered(db, document.id).state))
+    assert done == [("parse", NEW), ("embed", READY), ("dates", READY)]
+    assert ("Friday of next week", "2026-03-20", "2026-03-20", 0.95) in days_kept(db)
+
+
+def test_a_document_without_a_date_has_nothing_to_work_out(db, tmp_path, capsys):
+    document = taken(db, tmp_path, "note.txt", "The plumber is Gareth Pike.\n")
+    stages.read(db, document, tmp_path / "input")
+    stages.dates(db, document)
+    assert capsys.readouterr().out.endswith(f"[ingest] Document {document.id}: the day of 0 of its 0 dates is worked out\n")
 
 
 # --- How far a file is ------------------------------------------------------------------------

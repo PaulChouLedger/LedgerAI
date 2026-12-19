@@ -69,7 +69,7 @@ class Span:
     at: int                             # where in the passage's text it begins
     from_day: Optional[str] = None      # a date's first and last day, once they are worked out
     to_day: Optional[str] = None
-    sure: float = 1.0
+    sure: float = 1.0                   # how sure those days are (dates.py); of one not worked out, why not
 
 
 @dataclass(frozen=True)

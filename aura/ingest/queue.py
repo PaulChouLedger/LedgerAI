@@ -83,16 +83,21 @@ def look(db: Store, folder: Path, seen: Optional[dict] = None) -> dict:
 
 def plan(db: Store, stages: tuple = config.STAGES) -> None:
     """See that every document has a job for every stage, made the way the stage is made now.
-    A stage that was done another way is to be done again, and those after it."""
+    A stage that was done another way is to be done again, and those after it. A document is
+    as one that has just arrived when that is a stage it must have passed to be asked about
+    (config.FOUND_FROM); one whose later stage is done again is asked about meanwhile, and one
+    nothing could be made of stays so."""
     for document in store.documents.every(db):
         noted = {job.stage: job for job in store.jobs.of(db, document.id)}
-        again = False
+        again = anew = False
+        found = True                            # whether the stage is one it must pass to be asked about
         with db.writing():
             for stage, version in stages:
                 if again or stage not in noted or noted[stage].version != version:
                     store.jobs.put(db, Job(document.id, stage, version, WAITING, 0))
-                    again = True
-            if again and document.state != NEW:
+                    again, anew = True, anew or found
+                found = found and stage != config.FOUND_FROM
+            if anew and document.state != NEW:
                 store.documents.note(db, document.id, state=NEW, error="", progress=0.0)
 
 

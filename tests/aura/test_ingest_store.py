@@ -313,6 +313,20 @@ def test_what_stands_in_a_passage_is_read_back(db):
     }
 
 
+def test_the_days_of_a_passages_dates_are_noted_of_the_spans_it_has(db):
+    from dataclasses import replace
+    document = a_document(db)
+    store.passages.put(db, document.id, CUTS)
+    first, _second, third = [passage.id for passage in store.passages.of(db, document.id)]
+    before = store.passages.spans_of(db, [first, third])
+    store.passages.put_days(db, {third: [replace(before[third][0], from_day="2026-05-04", to_day="2026-05-10", sure=0.6)],
+                                 first: before[first]})
+    assert store.passages.spans_of(db, [first, third]) == {
+        first: before[first], third: [Span("date", "3 May 2026", 18, "2026-05-04", "2026-05-10", 0.6)]}
+    store.passages.put_days(db, {})
+    assert db.read("select count(*) from spans") == [(2,)], "none is added and none goes"
+
+
 # --- Vectors ----------------------------------------------------------------------------------
 
 def test_vectors_are_kept_a_lot_at_a_time_and_those_still_to_make_are_known(db):

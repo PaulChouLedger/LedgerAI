@@ -126,6 +126,17 @@ def test_the_search_says_how_close_an_answer_is_to_each_passage_it_was_given(dat
     assert search.close_to("Anything.", []) == []
 
 
+def test_the_search_says_which_day_a_date_in_the_passages_is(data, ingest):
+    """ingest/days.py works it out from the document; the engine tells her with the passages."""
+    put(data, "mail.txt", "Date: Monday 9 March 2026, 08:42\n\nCould you send me the receipts by Friday of next week?\n")
+    put(data, "household_notes.txt", HOUSE)
+    ingest.sync()
+    search = search_of(data)
+    given = search.find("receipts by Friday", most=3, least_score=0.0)
+    assert search.days_of(given) == [("mail.txt", "Friday of next week", "Friday 20 March 2026")]
+    assert search.days_of([Found("Your documents", "", "You have two documents.", 0.4)]) == [] and search.days_of([]) == []
+
+
 def test_the_words_of_a_question_are_asked_of_the_documents_passages(data, ingest):
     put(data, "household_notes.txt", HOUSE)
     ingest.sync()
@@ -487,7 +498,7 @@ def test_it_has_every_call_the_engine_makes_on_the_search():
     engine = (REPO / "aura" / "llm" / "engine.py").read_text()
     called = set(re.findall(r"\b_search\.([a-z_]+)\(", engine))
     assert called == {"ready", "facts_of", "in_short", "their_list", "find", "by_words", "has_of_its_words",
-                      "rare_words_together", "begins", "all_of", "how_many_of", "said_in", "close_to"}
+                      "rare_words_together", "begins", "all_of", "how_many_of", "said_in", "close_to", "days_of"}
     for name in called | {"map_of"}:
         assert callable(getattr(Search, name)), name
     assert list(inspect.signature(Search.find).parameters) == ["self", "question", "most", "least_score"]

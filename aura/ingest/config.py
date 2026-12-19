@@ -23,6 +23,7 @@ STAGES = (
     ("parse", "2"),     # read, cut into passages, what stands in them as written noted
                         # (2: a sentence is looked up by its words that say something)
     ("embed", "1"),     # a vector a passage; the file can be asked about from here
+    ("dates", "1"),     # which day each date in it is (dates.py, days.py); a file is asked about meanwhile
 )
 
 # The stage after which a file can be asked about.
@@ -135,6 +136,19 @@ POLL_S = 2.0
 # none of it back, so the process starts itself again, with a clean memory. Files that arrive
 # within this time of each other share one load of the model.
 MODEL_KEPT_S = 60
+
+# --- The days of a document's dates (days.py, dates.py) ---
+
+# The day a document was written is looked for among the dates in its first so many characters.
+OWN_DAY_WITHIN = 400
+# How sure the first date there is the document's own day: where it begins a line or stands after
+# "Date:", "Dated" or "Sent", as a letter's and a mail's does; and anywhere else.
+OWN_DAY_LABELLED = 0.95
+OWN_DAY_FIRST = 0.7
+# She is told which day a date is (api.Documents.days) when that is at least this sure, and of so
+# many dates at the most with one answer.
+DAY_SAID_FROM = 0.8
+DAYS_SAID = 6
 
 # --- What a conversation is about (memory/thread.py) ---
 

@@ -240,6 +240,39 @@ def test_a_stage_made_another_way_is_done_again_and_those_after_it(db, folder):
     assert {job.version for job in store.jobs.of(db)} == {"2"}
 
 
+def test_a_stage_after_the_one_that_makes_it_found_is_done_again_while_the_document_is_asked_about(db, folder):
+    """A puck that gets a new stage by an update, or one made another way, has its documents as they
+    were while the stage is done for each: only a stage up to config.FOUND_FROM takes them away."""
+    (folder / "notes.txt").write_text("one")
+    looked(db, folder)
+    queue.plan(db, STAGES)
+    while queue.work(db, Stages(), STAGES):
+        pass
+    assert config.FOUND_FROM == "embed" and store.documents.named(db, "notes.txt").state == READY
+    later = (*STAGES, ("dates", "1"))
+    queue.plan(db, later)
+    assert states(db)[("notes.txt", "dates")] == WAITING and states(db)[("notes.txt", "embed")] == DONE
+    assert store.documents.named(db, "notes.txt").state == READY, "it is asked about meanwhile"
+    both = Stages()
+    assert queue.work(db, {**{stage: both[stage] for stage in both}, "dates": both["dates"]}, later).stage == "dates"
+    assert both.called == [("dates", "notes.txt")] and store.documents.named(db, "notes.txt").state == READY
+    queue.plan(db, (*STAGES, ("dates", "2")))
+    assert states(db)[("notes.txt", "dates")] == WAITING and store.documents.named(db, "notes.txt").state == READY
+    queue.plan(db, (("parse", "1"), ("embed", "2"), ("dates", "2")))
+    assert store.documents.named(db, "notes.txt").state == NEW, "the stage that makes it found is another matter"
+
+
+def test_a_file_nothing_could_be_made_of_stays_so_when_a_later_stage_is_new(db, folder):
+    (folder / "notes.txt").write_text("one")
+    looked(db, folder)
+    queue.plan(db, STAGES)
+    queue.work(db, {"parse": unreadable, "embed": unreadable}, STAGES)
+    assert store.documents.named(db, "notes.txt").state == ERROR
+    queue.plan(db, (*STAGES, ("dates", "1")))
+    assert store.documents.named(db, "notes.txt").state == ERROR
+    assert queue.work(db, {"parse": unreadable, "embed": unreadable, "dates": unreadable}, (*STAGES, ("dates", "1"))) is None
+
+
 # --- What goes wrong --------------------------------------------------------------------------
 
 def unreadable(db, document):

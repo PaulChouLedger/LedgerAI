@@ -152,6 +152,12 @@ class Search:
                self._documents.scored(text, [passage for passage in found if passage.id])}
         return [own.get(passage.id, passage.score) if passage.id else passage.score for passage in found]
 
+    def days_of(self, found: list[Found]) -> list[tuple]:
+        """Which day each date in `found` is that does not say so itself ("Friday of next week",
+        "03/04/2026"), as the ingest worked it out from the document: (the file, the date as
+        written, the day in words), in the passages' order (ingest/api.py, `days`)."""
+        return self._documents.days(found)
+
     def by_words(self, question: str, most: int, within: float) -> list[Found]:
         """The passages that have the words of `question` in one sentence, the one with most of
         them first: `most` at the most, and only those that fit `within` of the best one or more,

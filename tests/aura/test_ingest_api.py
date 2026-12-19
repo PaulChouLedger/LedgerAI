@@ -138,6 +138,45 @@ def test_a_question_is_embedded_once_whatever_is_asked_of_it(data, ingest):
     documents.close()
 
 
+# --- Which day a date is ----------------------------------------------------------------------
+
+MAIL = ("From: Noor <noor@halden-books.example>\nDate: Monday 9 March 2026, 08:42\nSubject: The receipts\n\n"
+        "Could you send me the receipts by Friday of next week? The return is due three weeks from today. "
+        "I wrote to the bank today, and the shop is shut on 3 April 2026.\n")
+INVOICE = "Halden Books\n\nInvoice date: 03/04/2026. Survey 14/02/2026. Fitted 27/03/2026. Paid 05/05/2026.\n"
+LEASE = "This lease is made on 1 September 2023 between Corvane Estates and the tenant.\n\nThe rent is looked at again next year.\n"
+
+
+def test_she_can_be_told_which_day_a_date_is_that_does_not_say_so_itself(data, ingest):
+    put(data, "mail.txt", MAIL)
+    put(data, "invoice.txt", INVOICE)
+    put(data, "lease.txt", LEASE)
+    ingest.sync()
+    documents = api.Documents(data, Words())
+    every = documents.every()
+    assert documents.days(every) == [
+        ("invoice.txt", "03/04/2026", "Friday 3 April 2026"),       # read the way its other dates are written
+        ("mail.txt", "Friday of next week", "Friday 20 March 2026"),
+        ("mail.txt", "three weeks from today", "Monday 30 March 2026")]
+    # not: a date that is written out, "today", figures that read one way or the same both ways,
+    # and what is counted from a day that is not surely the document's own (the lease's "next year")
+    assert documents.days([one for one in every if one.file == "lease.txt"]) == []
+    assert documents.days([]) == [] and documents.days([Found("Your documents", "", "You have three.", 0.4)]) == []
+    documents.close()
+
+
+def test_a_date_written_the_same_in_two_places_that_is_two_days_is_not_said(data, ingest):
+    put(data, "log.txt", "\n\n".join(f"{day} June 2025, 09:00, Ilse Brandt: The yard rings back tomorrow about the mast and its "
+                                     f"fittings, number {day} of the list." for day in (3, 17)) + "\n")
+    put(data, "many.txt", "Date: 9 March 2026\n\n" + " ".join(f"Item {n} is due {n} days from today." for n in range(2, 12)) + "\n")
+    ingest.sync()
+    documents = api.Documents(data, Words())
+    assert documents.days(documents.document("log.txt")) == []
+    many = documents.days(documents.document("many.txt"))
+    assert len(many) == config.DAYS_SAID and many[0] == ("many.txt", "2 days from today", "Wednesday 11 March 2026")
+    documents.close()
+
+
 # --- The listing, for the upload page ---------------------------------------------------------
 
 def test_the_listing_says_what_became_of_each_file(data, ingest):
