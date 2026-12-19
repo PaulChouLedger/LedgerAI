@@ -6,6 +6,11 @@
 # data/embeddings/ingest.db, and the app's search reads that again whenever
 # it has changed.
 #
+# It runs boot/start_ingest.sh, which starts the ingest of the tree that is
+# in place, and names no file of aura/ itself: this file is root's once it is
+# installed, and neither a deploy nor a pack of the pucks' update changes it,
+# so where the ingest's code is has to be the tree's to say.
+#
 # This file is a template. setup/install_board.sh replaces each @NAME@ and
 # installs the result as /etc/systemd/system/aura-ingest.service. Run it
 # again after changing this file.
@@ -25,7 +30,7 @@ WorkingDirectory=@AURA_REPO_DIR@
 Environment="HOME=@AURA_HOME@"
 Environment="PATH=@AURA_VENV_DIR@/bin:/usr/local/bin:/usr/bin:/bin"
 
-ExecStart=@AURA_VENV_DIR@/bin/python3 -u @AURA_REPO_DIR@/aura/ingest/run.py
+ExecStart=@AURA_REPO_DIR@/boot/start_ingest.sh
 
 # Resource caps so embedding bursts can't starve aura.py (voice listener,
 # Whisper, LLM) or wedge WiFi. On Jetson Orin NX (8 cores), cap to 2 cores

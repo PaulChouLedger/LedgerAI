@@ -2225,8 +2225,12 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
     # "sudo systemctl poweroff" would not shut the board down.
     assert "AmbientCapabilities=CAP_NET_BIND_SERVICE" in main_unit.splitlines()
     assert not [line for line in main_unit.splitlines() if line.startswith("CapabilityBoundingSet=")]
+    # The ingest is started by a script of the tree, which says where the ingest is: the unit does not.
     ingest = (out / "aura-ingest.service").read_text()
-    assert f"ExecStart={board.venv}/bin/python3 -u {board.repo}/aura/ingest/run.py" in ingest.splitlines()
+    assert f"ExecStart={board.repo}/boot/start_ingest.sh" in ingest.splitlines()
+    assert f'Environment="HOME={board.home}"' in ingest.splitlines(), "the script finds the environment by it"
+    assert 'exec "$AURA_VENV_DIR/bin/python3" -u "$AURA_REPO_DIR/aura/ingest/run.py"' in \
+        (REPO / "boot" / "start_ingest.sh").read_text().splitlines()
     assert (REPO / "aura" / "ingest" / "run.py").read_text().rstrip().endswith('if __name__ == "__main__":\n    sys.exit(main())')
     tuning = (out / "xvf3800-tuning.service").read_text()
     # The tuning runs as the account, not root, and before the app.
@@ -2255,6 +2259,50 @@ def test_a_placeholder_the_script_does_not_know_stops_the_install(board):
     assert result.returncode == 1
     assert "@AURA_SOMETHING_NEW@" in result.stdout
     assert not board.units_dir.exists()
+
+
+def test_the_ingests_script_becomes_the_ingest_of_its_own_tree(tmp_path):
+    """The unit runs boot/start_ingest.sh. Whatever the folder and the account are, it starts the ingest that
+    lies beside it with the environment's Python, unbuffered, and as the same process: what systemd tells the
+    unit reaches the ingest, and the app tells by that process which tree the ingest was started from."""
+    tree, home = tmp_path / "Any Folder" / "tree", tmp_path / "home of somebody"
+    (tree / "boot").mkdir(parents=True)
+    for name in ("start_ingest.sh", "paths.sh"):
+        shutil.copy(REPO / "boot" / name, tree / "boot" / name)
+    python = home / "aura-env" / "bin" / "python3"
+    python.parent.mkdir(parents=True)
+    python.write_text('#!/bin/bash\necho "pid $$"\nprintf "[%s]\\n" "$@"\n')
+    python.chmod(0o755)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    started = subprocess.Popen([str(tree / "boot" / "start_ingest.sh")], cwd=elsewhere, text=True,
+                               env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out, err = started.communicate(timeout=20)
+    assert started.returncode == 0, err
+    assert out.splitlines() == [f"pid {started.pid}", "[-u]", f"[{tree.resolve()}/aura/ingest/run.py]"]
+    # What it starts is there, and it is run, not read: git keeps that it may be, and so a deploy and a pack do.
+    named = re.search(r'"\$AURA_REPO_DIR/(aura/[^"]+)"', (REPO / "boot" / "start_ingest.sh").read_text()).group(1)
+    assert (REPO / named).is_file()
+    assert os.access(REPO / "boot" / "start_ingest.sh", os.X_OK)
+    if (REPO / ".git").exists():
+        listed = subprocess.run(["git", "ls-files", "-s", "boot/start_ingest.sh"], cwd=REPO, capture_output=True, text=True).stdout
+        assert listed.startswith("100755 "), listed
+    # With no environment it fails, and systemd starts the unit again: it does not stand there as if it ran.
+    python.unlink()
+    assert subprocess.run([str(tree / "boot" / "start_ingest.sh")], env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+                          capture_output=True).returncode != 0
+
+
+def test_no_unit_names_a_file_of_the_app():
+    """A unit's file is root's once it is installed: no deploy and no pack of the pucks' update changes it. On
+    18 December the ingest's unit named aura/rag/ingest.py and the ingest moved; a board with the new tree and
+    the unit of before went on running the old ingest. What a unit runs is a script of boot/, or a file the
+    install puts outside the tree."""
+    for template in sorted((REPO / "setup" / "units").glob("*.in")):
+        for line in template.read_text().splitlines():
+            if line.startswith(("ExecStart", "ExecStop", "ExecReload")):
+                assert "@AURA_REPO_DIR@/aura/" not in line, f"{template.name}: {line}"
+                assert "@AURA_VENV_DIR@/bin/python" not in line, f"{template.name}: {line}"
 
 
 def test_units_the_script_installs_are_the_ones_ops_controls():

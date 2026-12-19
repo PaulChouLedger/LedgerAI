@@ -1347,7 +1347,12 @@ def test_the_ingests_unit_is_one_the_app_can_end_and_systemd_starts_again():
         assert line in unit, line.strip()
     assert "\nUser=@AURA_USER@\n" in app
     assert "aura-ingest.service" in (REPO / "ops" / "jetson.conf").read_text(), "the unit's name, as the board has it"
-    ingest = (REPO / "aura" / "rag" / "ingest.py").read_text()
+    # The ingest the unit runs, found as the unit finds it: by the script of the tree it names.
+    assert "\nExecStart=@AURA_REPO_DIR@/boot/start_ingest.sh\n" in unit
+    script = (REPO / "boot" / "start_ingest.sh").read_text()
+    named = re.findall(r'^exec "\$AURA_VENV_DIR/bin/python3" -u "\$AURA_REPO_DIR/(aura/\S+\.py)"$', script, re.M)
+    assert len(named) == 1, "the script becomes the ingest, so the process systemd names is the one that is ended"
+    ingest = (REPO / named[0]).read_text()
     assert "signal.signal(signal.SIGTERM, on_signal)" in ingest
     source = (REPO / "aura" / "device" / "update.py").read_text()
     assert "sudo" not in source.replace("no sudo rule", "") and "systemctl restart" not in source.replace("`systemctl restart`", "")

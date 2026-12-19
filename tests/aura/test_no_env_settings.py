@@ -80,7 +80,8 @@ def test_device_code_sets_only_the_listed_variables():
 
 def test_the_units_and_the_boot_script_export_nothing_the_app_would_read():
     exported = set()
-    for path in sorted((REPO / "setup" / "units").glob("*.service.in")) + [REPO / "boot" / "start_aura.sh"]:
+    for path in sorted((REPO / "setup" / "units").glob("*.service.in")) + \
+            [REPO / "boot" / "start_aura.sh", REPO / "boot" / "start_ingest.sh"]:
         for line in path.read_text().splitlines():
             line = line.strip()
             if line.startswith('Environment="'):
