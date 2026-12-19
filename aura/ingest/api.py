@@ -5,6 +5,7 @@ ingest.api -- What the chat side asks of the user's documents. The one module of
     documents.by_meaning("Who is the plumber?", 6, 0.5)     # the search (search.py), each passage a Found
     documents.by_words("Who is the plumber?", 4, 0.8)
     documents.days(found)                                   # which day each date in those passages is, where it does not say
+    documents.named("What does Maggie want?")               # the things of the documents it names, as written or a sound off
     documents.every()                                       # every passage that can be asked about, in order
     documents.files()                                       # name -> its size, when it was written, what was counted of it
     api.listing(DATA_DIR)                                   # every file of the user's, and what became of it
@@ -26,7 +27,7 @@ import numpy as np
 
 from datetime import date
 
-from ingest import config, dates, queue, store, where          # noqa: F401  (`where` is for the chat side)
+from ingest import config, dates, named, queue, store, where   # noqa: F401  (`where` is for the chat side)
 from ingest.embed import Embedder, as_embedded  # noqa: F401  (and so is `as_embedded`)
 from ingest.memory.thread import Thread, rests_on  # noqa: F401  (what a conversation is about)
 from ingest.records import DONE, ERROR, NEW, READY, RUNNING, Found
@@ -53,7 +54,27 @@ class Documents:
         self.embed = embedder if embedder is not None else Embedder()
         self._search = Search(self._db, self.embed)
 
+    # ----- The names (named.py; any thread's) -----
+
+    def named(self, question: str) -> list:
+        """The things of the documents that `question` names, as they write them or a sound off:
+        each a Named, with the other names the documents have for what is or may be the same
+        thing and the passages that have it under any of them (named.py)."""
+        return named.in_question(self._db, question)
+
+    def written_as(self, found: list[Found], asked_for: list) -> list[tuple]:
+        """How the passages `found` write what `asked_for` (Nameds) names under another name:
+        (as written, the name that was asked for, whether the two are one thing for sure enough
+        to be said so; otherwise they may be)."""
+        given = [passage.id for passage in found if passage.id]
+        return [(written, name, sure >= config.SAID_SAME_FROM) for written, name, sure in named.written_as(self._db, given, asked_for)]
+
     # ----- The search (one thread's) -----
+
+    def numbered(self, question: str, passages: list[int]) -> list[Found]:
+        """The passages with these numbers that can be asked about, in the order asked, each
+        with how close it is to `question`."""
+        return self._search.scored(question, list(passages))
 
     def by_meaning(self, question: str, most: int, least: float) -> list[Found]:
         return self._search.by_meaning(question, most, least)

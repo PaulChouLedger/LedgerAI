@@ -293,3 +293,36 @@ def test_what_it_gives_is_a_found_passage_with_its_number(data, ingest):
     assert api.as_embedded("household_notes.txt", "Tradespeople", "The plumber.") == "household notes: Tradespeople\nThe plumber."
     assert np.asarray(documents.vector("plumber")).shape == (256,)
     documents.close()
+
+
+# --- The names --------------------------------------------------------------------------------
+
+YARD = "Korda Boatworks is run by Ottilie Brandis. Our accountant is Wilhelmina Korda of Upper Wick.\n"
+SIGNED = "Our fee for the accounts is 1,900 this year, payable in April.\n\nYours sincerely,\n\nW. Korda\nPartner\n"
+FROM_HER = "From: Willa <willa@korda-strand.example>\nTo: Ottilie Brandis\n\nI still have no receipts for the Harrow account.\n\nThanks,\nWilla\n"
+
+
+def test_what_a_question_names_comes_with_its_other_names_and_its_passages_scored(data, ingest):
+    put(data, "yard.md", YARD)
+    put(data, "letter.txt", SIGNED)
+    put(data, "mail.txt", FROM_HER)
+    ingest.sync()
+    documents = api.Documents(data, Words())
+    [asked] = documents.named("What is the fee of Wilhelmina Korda?")
+    assert (asked.name, asked.heard) == ("Wilhelmina Korda", False)
+    assert [name for name, _sure in asked.others] == ["W. Korda", "willa@korda-strand.example", "Willa"]
+    given = documents.numbered("What is the fee of Wilhelmina Korda?", asked.passages)
+    assert [passage.file for passage in given] == ["yard.md", "letter.txt", "mail.txt"] and all(passage.score > 0 for passage in given)
+    assert [passage.id for passage in given] == list(asked.passages)
+    # how those passages write her under a name that does not say whose it is, and that she only may be it
+    assert documents.written_as(given, [asked]) == [("Willa", "Wilhelmina Korda", False)]
+    assert documents.written_as(given[:2], [asked]) == [] and documents.written_as([], [asked]) == []
+    # a name heard a sound off
+    [heard] = documents.named("Who is Wilhelmena Corda?")
+    assert (heard.said, heard.name, heard.heard) == ("Wilhelmena Corda", "Wilhelmina Korda", True)
+    assert documents.named("What is the capital of Norway?") == []
+
+
+def test_nothing_is_named_on_a_device_without_documents(data):
+    documents = api.Documents(data, Words())
+    assert documents.named("What do I know about Wilhelmina Korda?") == [] and documents.numbered("Anything.", []) == []

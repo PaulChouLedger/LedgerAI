@@ -9,7 +9,8 @@ place of those the document had: done again, it gives the same. `embed`
 gives the passages their vectors, a few at a time: it returns False while
 some are left, and the queue calls it again, so whatever is more pressing
 can be done between two lots, and a process that ends has lost one lot.
-`dates` works out which day each date is; the document is asked about
+`dates` works out which day each date is, and `named` which names stand in
+it and which of all the names are one thing; the document is asked about
 meanwhile.
 
 How far a document is (its `progress`, 0 to under 1) is a share of its work
@@ -27,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from ingest import chunk, config, days, extract, parse, store, words
+from ingest import chunk, config, days, entities, extract, names, parse, store, words
 from ingest.embed import as_embedded
 from ingest.records import Cut, Document
 from ingest.store import Store
@@ -37,7 +38,8 @@ def of(folder: Path, embedder: Callable) -> dict:
     """The stages as queue.work wants them, for the files in `folder`."""
     return {"parse": lambda db, document: read(db, document, Path(folder)),
             "embed": lambda db, document: embed(db, document, embedder),
-            "dates": dates}
+            "dates": dates,
+            "names": named}
 
 
 def read(db: Store, document: Document, folder: Path) -> None:
@@ -78,6 +80,20 @@ def dates(db: Store, document: Document) -> None:
     written = [span for cut in done for span in cut.spans if span.type == extract.DATE]
     print(f"[ingest] Document {document.id}: the day of {sum(span.from_day is not None for span in written)} "
           f"of its {len(written)} dates is worked out")
+
+
+def named(db: Store, document: Document) -> None:
+    """Note which names stand in the document's passages (names.py), and make anew which of all
+    the names there are are one thing (entities.py). Done again, it gives the same."""
+    passages = store.passages.of(db, document.id)
+    spans = store.passages.spans_of(db, [passage.id for passage in passages])
+    found = names.of([Cut(passage.heading, passage.text, spans=tuple(spans.get(passage.id, ()))) for passage in passages])
+    many = store.things.put(db, document.id, {passage.id: its for passage, its in zip(passages, found) if its})
+    things = store.things.every(db)
+    linked = entities.links(things)
+    store.things.put_links(db, linked)
+    print(f"[ingest] Document {document.id}: {many} names stand in it; of the {len(things)} things there are, "
+          f"{len(linked)} pair(s) are or may be one")
 
 
 def _read_as_passages(pages: int, pictures: int) -> float:

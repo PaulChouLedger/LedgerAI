@@ -81,6 +81,26 @@ def test_a_file_made_another_way_is_emptied_and_made_again(tmp_path, db, monkeyp
     again.close()
 
 
+def test_a_file_that_only_lacks_the_tables_that_came_since_is_given_them_and_keeps_what_it_has(tmp_path, db):
+    """The names' tables came with schema 3 (base.py, ADDED). A database of schema 2, which a
+    board has that was installed before, is not emptied for them: its documents would be read
+    and embedded again for tables they do not fill."""
+    document = a_document(db)
+    store.passages.put(db, document.id, CUTS)
+    with db.writing() as at:                        # as the code of before left it
+        for table in ("links", "mentions", "things"):
+            at.execute(f"drop table {table}")
+        at.execute("update meta set value = '2' where key = 'schema'")
+    before = db.generation()
+    db.close()
+    again = store.Store(tmp_path)
+    assert [passage.text for passage in store.passages.of(again, document.id)] == [cut.text for cut in CUTS]
+    assert again.read("select value from meta where key = 'schema'") == [(str(config.SCHEMA),)]
+    assert store.things.every(again) == [] and store.things.links(again) == []
+    assert again.generation() == before, "nothing that can be found has changed"
+    again.close()
+
+
 def test_the_same_file_opened_again_keeps_what_it_has(tmp_path, db):
     document = a_document(db)
     store.passages.put(db, document.id, CUTS)

@@ -23,7 +23,7 @@ from typing import Iterator
 from ingest import config
 
 # Every table but `meta`, in an order in which they can be dropped.
-TABLES = ("jobs", "spans", "sentences_fts", "passages_fts", "passages", "documents")
+TABLES = ("links", "mentions", "things", "jobs", "spans", "sentences_fts", "passages_fts", "passages", "documents")
 
 SCHEMA = (
     """create table documents (
@@ -80,6 +80,33 @@ SCHEMA = (
         updated real not null,
         primary key (document, stage))""",
 )
+
+# The tables that came after the others, by the schema they came with. A file of the schema before
+# is given them and keeps what it has: the documents are not read again for a table they do not fill.
+ADDED = {3: (
+    # A name as the documents write it; `words` is what it is told by (names.words_of), so
+    # "Hester Lindqvist's" is "Hester Lindqvist".
+    """create table if not exists things (
+        id integer primary key autoincrement,
+        words text not null unique,
+        name text not null,
+        kind text not null default '')""",
+    """create table if not exists mentions (
+        thing integer not null references things(id) on delete cascade,
+        passage integer not null references passages(id) on delete cascade,
+        as_written text not null,
+        at integer not null)""",
+    "create index if not exists mentions_of on mentions(thing)",
+    "create index if not exists mentions_in on mentions(passage)",
+    # Two things that are one, or may be: a row, taken back by deleting it (entities.py).
+    """create table if not exists links (
+        thing_a integer not null references things(id) on delete cascade,
+        thing_b integer not null references things(id) on delete cascade,
+        relation text not null,
+        sure real not null,
+        why text not null,
+        primary key (thing_a, thing_b))""",
+)}
 
 
 def database(data_dir: Path) -> Path:
@@ -156,6 +183,10 @@ def changed(at: sqlite3.Connection) -> None:
     at.execute("update meta set value = value + 1 where key = 'generation'")
 
 
+# The schemas a file can be brought on from by adding tables: every one since the last that changed a table.
+_STEPS_FROM = range(min(ADDED) - 1, config.SCHEMA)
+
+
 def _which(path: Path):
     """Which file is at `path`: another when it was removed and made again. None when there is none."""
     try:
@@ -184,10 +215,15 @@ def _make(at: sqlite3.Connection) -> None:
     try:
         at.execute("create table if not exists meta (key text primary key, value text not null)")
         made = at.execute("select value from meta where key = 'schema'").fetchone()
-        if made is None or made[0] != str(config.SCHEMA):
+        if made is not None and made[0].isdigit() and int(made[0]) in _STEPS_FROM:
+            for schema in range(int(made[0]) + 1, config.SCHEMA + 1):          # what it lacks, and nothing dropped
+                for statement in ADDED[schema]:
+                    at.execute(statement)
+            at.execute("insert or replace into meta values ('schema', ?)", (str(config.SCHEMA),))
+        elif made is None or made[0] != str(config.SCHEMA):
             for table in TABLES:
                 at.execute(f"drop table if exists {table}")
-            for statement in SCHEMA:
+            for statement in [*SCHEMA, *(statement for schema in sorted(ADDED) for statement in ADDED[schema])]:
                 at.execute(statement)
             at.execute("insert or replace into meta values ('schema', ?)", (str(config.SCHEMA),))
             # Not begun again at 0: whoever read the old tables at some number must not find

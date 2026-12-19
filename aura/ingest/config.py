@@ -9,8 +9,10 @@ from pathlib import Path
 DATABASE = "ingest.db"
 
 # Changed when a table is. Everything in the database is made of what is in data/input/, so one
-# that was made another way is emptied and made again; nothing is carried over.
-SCHEMA = 2
+# that was made another way is emptied and made again; nothing is carried over. A schema that
+# only added tables (store/base.py, ADDED) is the one case a file is brought on: it is given
+# them, and the stage that fills them is done for its documents as for new ones.
+SCHEMA = 3
 
 # How long one process waits for the other to finish writing, in seconds. Two write: the ingest's
 # own process, and the app.
@@ -24,6 +26,7 @@ STAGES = (
                         # (2: a sentence is looked up by its words that say something)
     ("embed", "1"),     # a vector a passage; the file can be asked about from here
     ("dates", "1"),     # which day each date in it is (dates.py, days.py); a file is asked about meanwhile
+    ("names", "1"),     # which names it has, and which of all the names are one thing (names.py, entities.py)
 )
 
 # The stage after which a file can be asked about.
@@ -160,3 +163,33 @@ RESTS_ON_WORDS = 0.5
 # put together from two places is of both.
 RESTS_ON_WITHIN = 0.1
 RESTS_ON = 2
+
+# --- Names and things (names.py, entities.py, named.py) ---
+
+# How sure two names are of one thing (entities.py): a name with an initial where one other has
+# the word; one word that is the first of one name of two words, in one document; one that is
+# the first or last word of one longer name any other way; one of several that fit; an address and the name before its "@"; an address and a
+# name whose last word, or every word, it has.
+SAME_BY_INITIAL = 0.9
+SAME_BY_PART = 0.8
+POSSIBLY_BY_PART = 0.6
+ONE_OF_SEVERAL = 0.4
+SAME_BY_ADDRESS = 0.9
+POSSIBLY_BY_ADDRESS = 0.5
+# A word of a name ties it to another from this many letters: "Li" and "Al" are in too many.
+NAME_WORD_LETTERS = 3
+# A link of a link is followed this far, and while the two together are at least this sure:
+# "Margaret Oyelaran", her firm's address, and "Maggie" who writes from it.
+LINKS_FOLLOWED = 2
+LINKED_FROM = 0.3
+# From this sure on two names are said to be of one thing; under it, that they may be.
+SAID_SAME_FROM = 0.8
+# A question's words name the things whose names have them when those are this many at the most
+# (named.py): "Oyelaran" names her and her firm; a word a dozen names have names nobody.
+NAMED_IN_PART = 3
+# A name heard a sound off (named.py): a word is held against another by its sound when both
+# have this many sounds at the least; up to SOUND_SHORT sounds they may differ in one, longer
+# ones in two. And it is taken for one thing, or given as one of HEARD_AMONG at the most.
+SOUND_FROM = 3
+SOUND_SHORT = 5
+HEARD_AMONG = 3

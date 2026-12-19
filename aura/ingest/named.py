@@ -1,0 +1,201 @@
+"""
+ingest.named -- Which of the documents' things a question names, as written or a sound off.
+
+    named.in_question(db, "What do I know about Margaret Oyelaran?")
+        [Named(said="Margaret Oyelaran", name="Margaret Oyelaran", heard=False,
+               others=(("M. Oyelaran", 0.9), ("Maggie", 0.45), ...), passages=(36, 25, 26))]
+
+A question names a thing when it has the thing's name: all of it ("Margaret
+Oyelaran"), or words of it that few names have ("Oyelaran": hers, and her
+firm's). One word is a name in a question only where it is written with a
+capital, as Whisper writes a name, and not as the question's first word.
+
+**A name heard a sound off** ("Eleanor Marsh" where the documents have
+"Elena Marsh") is no name of the documents and has a word they do not have
+at all. Such a word is held against the words of the things' names by its
+sound (`sound`): one thing near it is taken for it, two or three are given
+for whoever answers to ask which is meant, and more than that is nobody.
+Nothing is taken by sound for a word the documents have, or for a name they
+have as it was said.
+
+With each thing come the other names the documents have for what is, or may
+be, the same (entities.py), and the passages that have it under any of them.
+What is done with those is the chat side's: the search is nudged, and
+nothing is left out.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import NamedTuple
+
+from ingest import config, entities, names, store, words
+from ingest.store import Store
+
+
+class Named(NamedTuple):
+    said: str               # as the question has it
+    name: str               # as the documents write it
+    heard: bool             # taken for it by its sound: the question writes it another way
+    others: tuple           # ((name, how sure), ...): the other names for what is, or may be, the same thing
+    passages: tuple         # the passages that have it, and then those that have one of the others
+
+
+_SOUNDS = [(re.compile(old), new) for old, new in (
+    (r"[^a-z]", ""), (r"ph", "f"), (r"ck", "k"), (r"gh", ""), (r"qu?", "k"), (r"x", "ks"), (r"c(?=[eiy])", "s"), (r"c", "k"),
+    (r"z", "s"), (r"(?<=.)h", ""), (r"[aeiouy]+", "a"), (r"(.)\1+", r"\1"))]
+
+
+def sound(word: str) -> str:
+    """`word` as it sounds, roughly: letters that sound alike as one, every run of vowels as
+    "a", a letter said twice once. "Lindquist" and "Lindqvist" differ by a letter in it,
+    "Oyeleran" and "Oyelaran" by none."""
+    word = word.lower()
+    for old, new in _SOUNDS:
+        word = old.sub(new, word)
+    return word
+
+
+def sounds_near(one: str, other: str) -> bool:
+    """Whether two words, which are not the same word, sound nearly alike: they begin with the
+    same sound and differ in a sound, or in two when they are long."""
+    a, b = sound(one), sound(other)
+    if one.lower() == other.lower() or min(len(a), len(b)) < config.SOUND_FROM or a[0] != b[0]:
+        return False
+    return _apart(a, b) <= (1 if max(len(a), len(b)) <= config.SOUND_SHORT else 2)
+
+
+def _apart(a: str, b: str) -> int:
+    """How many letters are to be changed, put in or taken out to make `a` of `b`."""
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        last, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            last, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, last + (x != y))
+    return row[-1]
+
+
+def in_question(db: Store, question: str) -> list[Named]:
+    """The things of the documents that can be asked about which `question` names, in its order."""
+    things = [thing for thing in store.things.every(db, found_only=True) if thing.kind != names.ADDRESS]
+    if not things:
+        return []
+    told_by = {thing.id: names.words_of(thing.name) for thing in things}
+    links = store.things.links(db)
+    found: list[tuple] = []             # (as said, the thing, whether by its sound)
+    for written, at, _begins in names.runs(question):
+        said = [word for word in written.replace("&", " ").split()]
+        _resolve(db, said, at == _first_word(question), things, told_by, links, found)
+    mentioned = store.things.mentioned(db, sorted({other for _, thing, _ in found
+                                                   for other in entities.with_its_others(thing.id, links)}))
+    by_id = {thing.id: thing for thing in store.things.every(db, found_only=True)}
+    result = []
+    for said, thing, heard in found:
+        others = sorted(((other, sure) for other, sure in entities.with_its_others(thing.id, links).items()
+                         if other != thing.id and other in by_id), key=lambda one: (-one[1], one[0]))
+        passages = list(mentioned.get(thing.id, ()))
+        for other, _sure in others:
+            passages += [passage for passage in mentioned.get(other, ()) if passage not in passages]
+        result.append(Named(said, thing.name, heard, tuple((by_id[other].name, sure) for other, sure in others),
+                            tuple(passages)))
+    return result
+
+
+def _first_word(question: str) -> int:
+    first = re.search(r"\w", question)
+    return first.start() if first else 0
+
+
+def _resolve(db: Store, said: list, begins_the_question: bool, things: list, told_by: dict, links: list, found: list) -> None:
+    """Note in `found` what the run of words `said` names: the longest part of it that is a
+    thing's name or words of a few things' names, and what is left of it beside that; else the
+    thing or things it is near by its sound. A run of two words or more that is near a name as a
+    whole is that, before any part of it is taken as it stands: "Eleina Marsh" is not "Marsh"."""
+    low = [names.words_of(word)[0] if names.words_of(word) else "" for word in said]
+    for length in range(len(said), 0, -1):
+        for first in range(len(said) - length + 1):
+            part = tuple(low[first:first + length])
+            if not all(part) or (length == 1 and (first == 0 and begins_the_question or part[0] in words.COMMON)):
+                continue
+            fit = [thing for thing in things if told_by[thing.id] == part] or _having(part, things, told_by)
+            if not fit and length == len(said) > 1:         # all of it, a sound off, before a part of it as it stands
+                fit = _near(db, list(part), things, told_by, links)
+                if fit:
+                    found += [(" ".join(said), thing, True) for thing in fit]
+                    return
+            if fit:
+                found += [(" ".join(said[first:first + length]), thing, False) for thing in fit]
+                if first:
+                    _resolve(db, said[:first], begins_the_question, things, told_by, links, found)
+                if first + length < len(said):
+                    _resolve(db, said[first + length:], False, things, told_by, links, found)
+                return
+    # no word of it is a name's as it stands: by its sound, without what begins the question
+    if begins_the_question:
+        said, low = said[1:], low[1:]
+    if not said or not all(low):
+        return
+    near = _near(db, low, things, told_by, links)
+    found += [(" ".join(said), thing, True) for thing in near]
+
+
+def _is_written(db: Store, word: str) -> bool:
+    """Whether the documents have `word`, or a part of it where it is written with a hyphen or an
+    apostrophe: such a word was heard as it is written somewhere, and is not a name a sound off."""
+    sought = words.match(re.findall(r"[a-z0-9]+", word.lower()))
+    return bool(sought) and bool(store.passages.having(db, sought))
+
+
+def _having(part: tuple, things: list, told_by: dict) -> list:
+    """The things whose names have the words `part` one after another, when they are few: a word
+    many names have names nobody. A word shorter than config.NAME_WORD_LETTERS is none."""
+    if any(len(word) < config.NAME_WORD_LETTERS or word.endswith(".") for word in part):
+        return []
+    fit = [thing for thing in things
+           if any(told_by[thing.id][at:at + len(part)] == part for at in range(len(told_by[thing.id]) - len(part) + 1))]
+    return fit if len(fit) <= config.NAMED_IN_PART else []
+
+
+def _near(db: Store, said: list, things: list, told_by: dict, links: list) -> list:
+    """The things `said`, small words, is near by its sound: each of its words is a word of the
+    thing's name or sounds nearly as one, a word of the thing for each, and each word that only
+    sounds so is one the documents do not have. Config.HEARD_AMONG at the most, else none; of
+    things that are one by their links, the first."""
+    fit = []
+    for thing in things:
+        left, only_sounds = list(told_by[thing.id]), []
+        for word in said:
+            match = next((its for its in left if its == word), None) \
+                or next((its for its in left if not its.endswith(".") and sounds_near(word, its)), None)
+            if match is None:
+                break
+            left.remove(match)
+            if match != word:
+                only_sounds.append(word)
+        else:
+            if only_sounds and not any(_is_written(db, word) for word in only_sounds):
+                fit.append(thing)
+    one_of: list = []
+    for thing in sorted(fit, key=lambda thing: (-len(told_by[thing.id]), thing.id)):
+        if not any(thing.id in entities.with_its_others(other.id, links) for other in one_of):
+            one_of.append(thing)
+    return sorted(one_of, key=lambda thing: thing.id) if len(one_of) <= config.HEARD_AMONG else []
+
+
+def written_as(db: Store, given: list[int], named: list[Named]) -> list[tuple]:
+    """How the passages `given` write what `named` names under a name that has no word of the
+    one asked for ("Maggie" for "Margaret Oyelaran"; "M. Oyelaran" says itself whose it is): (as
+    written, the name that was asked for, how sure the two are one thing), each once, the surest
+    first. An address is not given: the name beside it is."""
+    by_name = {thing.name: thing.id for thing in store.things.every(db, found_only=True)}
+    found = []
+    for one in named:
+        asked_by = set(names.words_of(one.name))
+        others = {by_name[name]: sure for name, sure in one.others
+                  if name in by_name and not asked_by & set(names.words_of(name))}
+        written = store.things.written_in(db, given, sorted(others))
+        for other, sure in sorted(others.items(), key=lambda pair: (-pair[1], pair[0])):
+            for as_written in written.get(other, ()):
+                if "@" not in as_written and (as_written, one.name, sure) not in found:
+                    found.append((as_written, one.name, sure))
+    return found

@@ -137,6 +137,29 @@ def test_the_search_says_which_day_a_date_in_the_passages_is(data, ingest):
     assert search.days_of([Found("Your documents", "", "You have two documents.", 0.4)]) == [] and search.days_of([]) == []
 
 
+def test_the_search_says_what_a_question_names_and_gives_the_passages_that_have_it(data, ingest):
+    """ingest/named.py says which things a question names and ingest/entities.py which names are
+    one thing; the engine gives the passages that have it under another name after its own."""
+    put(data, "yard.md", "Korda Boatworks is run by Ottilie Brandis. Our accountant is Wilhelmina Korda of Upper Wick.\n")
+    put(data, "letter.txt", "Our fee for the accounts is 1,900 this year, payable in April.\n\nYours sincerely,\n\nW. Korda\nPartner\n")
+    put(data, "household_notes.txt", HOUSE)
+    ingest.sync()
+    search = search_of(data)
+    asked = "What is the fee of Wilhelmina Korda?"
+    [named] = search.named(asked)
+    assert (named.name, named.heard) == ("Wilhelmina Korda", False)
+    own = [passage for passage in search.find(asked, most=6, least_score=0.0) if passage.file == "yard.md"]
+    more = search.of_the_named([named], asked, own, 3, 6)
+    assert [passage.file for passage in more] == ["letter.txt"] and more[0].score > 0 and more[0].id
+    assert search.written_as(more, [named]) == [], "a name with her own word in it says itself whose it is"
+    # what it has already is not given again, and no more than asked for
+    assert search.of_the_named([named], asked, own + more, 3, 6) == [] and search.of_the_named([named], asked, [], 1, 6)[0].file in (
+        "yard.md", "letter.txt") and len(search.of_the_named([named], asked, [], 1, 6)) == 1
+    # a thing that stands in more passages than that brings none
+    assert search.of_the_named([named], asked, own, 3, 1) == []
+    assert search.named("What is the capital of Norway?") == [] and search.of_the_named([], asked, own, 3, 6) == []
+
+
 def test_the_words_of_a_question_are_asked_of_the_documents_passages(data, ingest):
     put(data, "household_notes.txt", HOUSE)
     ingest.sync()
@@ -498,7 +521,8 @@ def test_it_has_every_call_the_engine_makes_on_the_search():
     engine = (REPO / "aura" / "llm" / "engine.py").read_text()
     called = set(re.findall(r"\b_search\.([a-z_]+)\(", engine))
     assert called == {"ready", "facts_of", "in_short", "their_list", "find", "by_words", "has_of_its_words",
-                      "rare_words_together", "begins", "all_of", "how_many_of", "said_in", "close_to", "days_of"}
+                      "rare_words_together", "begins", "all_of", "how_many_of", "said_in", "close_to", "days_of",
+                      "named", "of_the_named", "written_as"}
     for name in called | {"map_of"}:
         assert callable(getattr(Search, name)), name
     assert list(inspect.signature(Search.find).parameters) == ["self", "question", "most", "least_score"]

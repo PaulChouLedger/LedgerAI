@@ -878,8 +878,9 @@ def test_what_was_made_another_way_is_refused_with_what_to_do(sim, tmp_path, mon
     with pytest.raises(SystemExit, match="made by the ingest of before"):
         sim.simulate.index_documents(tmp_path, tmp_path / "data", tmp_path / "old" / "index.npz")
     assert not (tmp_path / "data").exists()
-    # A database whose tables are not this code's: nothing of it can be asked
-    monkeypatch.setattr(ingests, "SCHEMA", ingests.SCHEMA - 1)
+    # A database whose tables are not this code's: nothing of it can be asked. (One of the schema
+    # before this one only lacks tables that came since, and is given them: ingest/store/base.py.)
+    monkeypatch.setattr(ingests, "SCHEMA", 1)
     theirs = an_ingests_database(tmp_path / "board", "whitepaper.pdf", [Cut("", "The supply is fixed.")])
     monkeypatch.undo()
     with pytest.raises(SystemExit, match="made another way"):

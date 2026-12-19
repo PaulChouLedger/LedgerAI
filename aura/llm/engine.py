@@ -469,6 +469,26 @@ GOES_ON_FROM = "[What I ask now goes on from what you told me last, which you re
 # the day she was asked (tools/simulate/things, 18 December). None: she is not told.
 DAYS_ARE = "[Which day each of these is, worked out from the document it stands in: {days}.]"
 
+# A question that names something of the documents (ingest/named.py) is also given the passages that
+# have it, under the name it was asked by or under another the documents have for it (ingest/entities.py:
+# "Margaret Oyelaran" in one document, "M. Oyelaran" under a letter, "Maggie" in a mail from her firm's
+# address): the NAMED_PASSAGES of them that are closest to the question and that it was not given
+# anyway, after its own. "What do I know about Margaret Oyelaran?" was answered from the one document
+# that has that name, and nothing of her fee or of what she waits for (tools/simulate/things, 18
+# December). A thing that stands in more than NAMED_IN passages brings none: the user's own name is in
+# half his documents, and says nothing of what is asked. NAMED_PASSAGES None: names are not looked for.
+NAMED_PASSAGES = 3
+NAMED_IN = 6
+# ... and with the passages she is told which names in them are the thing that was asked for, and which
+# only may be. None: she is not told.
+NAMES_ARE = "[In my documents {names}.]"
+# A name the documents do not have, with a word they do not have at all, is held against their names by
+# its sound (ingest/named.py): Whisper writes a name it does not know as it would be spelled ("Eleanor
+# Marsh" for Elena Marsh). One thing near it is taken for it: the question is searched for as the
+# documents write the name, and she is told so. Two or three are given her to ask which is meant.
+HEARD_AS = '[You may have heard a name wrongly: my documents write "{name}" where you heard "{heard}".]'
+HEARD_ONE_OF = '[You may have heard a name wrongly: for what you heard as "{heard}" my documents have {names}. Ask me which I mean.]'
+
 # What the model is told of the user when the app has their name. It comes
 # after the date and time; the instructions are the same words for every
 # question. The documents name people, so "When does my passport expire?" can
@@ -724,6 +744,31 @@ def _now() -> str:
             f"The time is {now.tm_hour % 12 or 12}:{now.tm_min:02d} {'AM' if now.tm_hour < 12 else 'PM'}.")
 
 
+def as_the_documents_write(question: str, named: list) -> str:
+    """`question` with each name that was heard a sound off written as the documents write it,
+    where one thing was near it; one that two are near stays as it was heard."""
+    heard: dict = {}
+    for one in named:
+        if one.heard:
+            heard.setdefault(one.said, []).append(one.name)
+    for said, names in heard.items():
+        if len(names) == 1:
+            question = question.replace(said, names[0])
+    return question
+
+
+def heard_wrongly(named: list) -> str:
+    """What she is told of the names in `named` that were heard a sound off (HEARD_AS,
+    HEARD_ONE_OF), a line each; "" when none was."""
+    heard: dict = {}
+    for one in named:
+        if one.heard:
+            heard.setdefault(one.said, []).append(one.name)
+    return "\n".join(HEARD_AS.format(heard=said, name=names[0]) if len(names) == 1
+                     else HEARD_ONE_OF.format(heard=said, names=" and ".join(f'"{name}"' for name in names))
+                     for said, names in heard.items())
+
+
 def _as_passages(found: list[Found]) -> str:
     """What the search found, as the model is given it; "" for nothing.
 
@@ -892,6 +937,8 @@ class LLMEngine:
         # passages the model was given for the last reply, once that was settled (`_gives`).
         self.not_sure = ""
         self.gave: list = []
+        # the things of the documents that the question being answered names (ingest/named.py)
+        self.named: list = []
         # What was said in this conversation and answered from the documents (`_not_shown`).
         self._read_for: list = []
         # What this conversation is about (FOLLOWS_THE_SUBJECT).
@@ -961,6 +1008,9 @@ class LLMEngine:
         has none of the documents' words or is a remark ("Thank you."), is
         the nearest there is and no more, and is not given (WEAK_UNDER).
         """
+        # What it names of the documents; a name heard a sound off is searched for as they write it.
+        self.named = self._search.named(question) if NAMED_PASSAGES is not None else []
+        question = as_the_documents_write(question, self.named)
         # Whether anything is given is said by the question as it was asked; which passages, by the
         # question with its times named ("What day is it today?" is not a question about the documents
         # for the "December" that today is).
@@ -1024,6 +1074,11 @@ class LLMEngine:
                         and passage.score >= found[0].score - BY_WORDS_SCORE_SPAN][:PASSAGES_BY_WORDS]
             found += by_words
             marks += [" by its words"] * len(by_words)
+        # ... and those that have what it names, under this name or another (NAMED_PASSAGES)
+        of_the_named = [] if whole or in_short or nearest_only or not self.named else \
+            self._search.of_the_named(self.named, asked, found, NAMED_PASSAGES, NAMED_IN)
+        found += of_the_named
+        marks += [""] * len(of_the_named)
         have = {(passage.file, passage.text) for passage in found}
         after = [passage for passage in after if (passage.file, passage.text) not in have][:PASSAGES_FOR_FOLLOW_UP]
         found += after
@@ -1040,6 +1095,10 @@ class LLMEngine:
             + ("; searched for as the conversation, which it says little without" if leads else ""))
         # (a line of its own, and no mark after the score: a report's log knows the marks one by one,
         # device/report.py, and leaves out a line of the passages that has another)
+        if self.named:          # (counts: a name is the user's own, and is in no log)
+            print(f"[llm_engine] It names {len({one.name for one in self.named})} thing(s) of the documents"
+                  + (", heard a sound off" if any(one.heard for one in self.named) else "")
+                  + f": {len(of_the_named)} more passage(s) that have them, under this name or another")
         if in_short:
             print("[llm_engine] That is the list alone, for what asks of all the documents"
                   if found[0].heading == about.LIST_HEADING
@@ -1368,22 +1427,32 @@ class LLMEngine:
         if its_month:
             again = prompt + re.sub(r"\b([A-Z][a-z]+) \d{4}\b", r"\1", again[len(prompt):])
 
+        heard = heard_wrongly(self.named) if found else ""
+        if heard:
+            print("[llm_engine] She was told that a name may have been heard wrongly")
+
         def with_the(passages: list[Found]) -> tuple:
-            """The prompt with these of the passages, with which days their dates are and where her last
-            answer was read from among them; and how many dates, and whether, she is told so."""
+            """The prompt with these of the passages, with which days their dates are, which names in
+            them are what was asked for, and where her last answer was read from among them; and how
+            many dates and names, and whether, she is told so."""
             own = [passage for passage in passages if passage in of_documents]
             days = self._search.days_of(own) if DAYS_ARE is not None else []
             days_are = DAYS_ARE.format(days="; ".join(f'in {file}, "{written}" is {day}' for file, written, day in days)) if days else ""
+            names = self._search.written_as(own, self.named) if NAMES_ARE is not None and self.named else []
+            names_are = NAMES_ARE.format(names="; ".join(f'"{written}" {"is" if same else "may be"} {name}'
+                                                         for written, name, same in names)) if names else ""
             goes_on_from = self._goes_on_from(prompt, own)
-            return _build_messages("\n\n".join(part for part in (_as_passages(passages), days_are, worked_out, counted, broad,
-                                                                 no_such_time, its_month, goes_on_from) if part),
-                                   turn_history, prompt, of_himself, again), len(days), bool(goes_on_from)
+            return _build_messages("\n\n".join(part for part in (_as_passages(passages), days_are, names_are, heard, worked_out,
+                                                                 counted, broad, no_such_time, its_month, goes_on_from) if part),
+                                   turn_history, prompt, of_himself, again), len(days), len(names), bool(goes_on_from)
 
         # ... as many of them as the model has room for beside its answer: the last ones are left out
-        (messages, days_told, goes_on_from), found = self._that_fit(found, with_the)
+        (messages, days_told, names_told, goes_on_from), found = self._that_fit(found, with_the)
         of_documents = [passage for passage in of_documents if passage in found]
         if days_told:
             print(f"[llm_engine] She was told which day {days_told} date(s) in them are")
+        if names_told:
+            print(f"[llm_engine] She was told of {names_told} name(s) in them that are, or may be, what was asked for")
         if goes_on_from:
             print("[llm_engine] She was told where her last answer was read from")
         if self._gives(found):

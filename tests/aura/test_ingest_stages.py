@@ -184,7 +184,8 @@ def test_through_the_queue_a_file_can_be_asked_about_when_its_last_vector_is_mad
     states = []
     while queue.work(db, do) is not None:
         states.append(store.documents.numbered(db, document.id).state)
-    assert states == [NEW, NEW, NEW, READY, READY]     # read, eight, eight, four; and its dates, asked about meanwhile
+    # read, eight, eight, four; and its dates and its names, asked about meanwhile
+    assert states == [NEW, NEW, NEW, READY, READY, READY]
     assert len(store.passages.vectors(db)[0]) == 20 and len(store.passages.having(db, '"agreed"')) == 20
 
 
@@ -233,11 +234,11 @@ def test_the_days_of_a_documents_dates_are_noted_of_what_stands_in_its_passages(
 def test_the_days_are_worked_out_through_the_queue_after_the_file_can_be_asked_about(db, tmp_path):
     document = taken(db, tmp_path, "mail.txt", MAIL)
     do = stages.of(tmp_path / "input", Words())
-    assert [stage for stage, _version in config.STAGES][-1] == "dates" and config.FOUND_FROM == "embed"
+    assert [stage for stage, _version in config.STAGES][2] == "dates" and config.FOUND_FROM == "embed"
     done = []
     while (job := queue.work(db, do)) is not None:
         done.append((job.stage, store.documents.numbered(db, document.id).state))
-    assert done == [("parse", NEW), ("embed", READY), ("dates", READY)]
+    assert done == [("parse", NEW), ("embed", READY), ("dates", READY), ("names", READY)]
     assert ("Friday of next week", "2026-03-20", "2026-03-20", 0.95) in days_kept(db)
 
 
@@ -246,6 +247,39 @@ def test_a_document_without_a_date_has_nothing_to_work_out(db, tmp_path, capsys)
     stages.read(db, document, tmp_path / "input")
     stages.dates(db, document)
     assert capsys.readouterr().out.endswith(f"[ingest] Document {document.id}: the day of 0 of its 0 dates is worked out\n")
+
+
+# --- The names in it --------------------------------------------------------------------------
+
+def test_the_names_in_a_document_are_noted_where_they_stand_and_linked(db, tmp_path, capsys):
+    document = taken(db, tmp_path, "yard.md", "Korda Boatworks was founded by Ottilie Brandis. Ottilie draws every job.\n")
+    stages.read(db, document, tmp_path / "input")
+    capsys.readouterr()
+    stages.named(db, document)
+    [passage] = store.passages.of(db, document.id)
+    assert db.read("select t.name, m.as_written, m.at, m.passage from mentions m join things t on t.id = m.thing order by m.at") == [
+        ("Korda Boatworks", "Korda Boatworks", 0, passage.id), ("Ottilie Brandis", "Ottilie Brandis", 31, passage.id),
+        ("Ottilie", "Ottilie", 48, passage.id)]
+    assert [(link.relation, link.why) for link in store.things.links(db)] == [("same", "part")]
+    # what it prints has counts, and no name
+    assert capsys.readouterr().out == (f"[ingest] Document {document.id}: 3 names stand in it; of the 3 things there are, "
+                                       "1 pair(s) are or may be one\n")
+    # done again it gives the same
+    before = (store.things.every(db), store.things.links(db), db.read("select * from mentions order by passage, at"))
+    stages.named(db, document)
+    assert (store.things.every(db), store.things.links(db), db.read("select * from mentions order by passage, at")) == before
+
+
+def test_a_document_read_again_has_the_names_it_has_now(db, tmp_path):
+    document = taken(db, tmp_path, "yard.md", "The yard is run by Ottilie Brandis.\n")
+    stages.read(db, document, tmp_path / "input")
+    stages.named(db, document)
+    put(tmp_path, "yard.md", "The yard is run by Bram Tessel.\n")
+    stages.read(db, document, tmp_path / "input")
+    assert db.read("select count(*) from mentions") == [(0,)], "the passages it stood in are gone, and it with them"
+    stages.named(db, document)
+    assert [thing.name for thing in store.things.every(db)] == ["Bram Tessel"]
+    assert db.read("select name from things") == [("Bram Tessel",)], "a name nothing has any more is no thing"
 
 
 # --- How far a file is ------------------------------------------------------------------------

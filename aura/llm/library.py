@@ -158,6 +158,29 @@ class Search:
         written, the day in words), in the passages' order (ingest/api.py, `days`)."""
         return self._documents.days(found)
 
+    def named(self, question: str) -> list:
+        """The things of the documents that `question` names, as they write them or a sound off
+        (ingest/named.py): each with the name as the documents have it, whether it was taken for
+        it by its sound, and the passages that have it under this name or another."""
+        return self._documents.named(question) if self._current() else []
+
+    def of_the_named(self, named: list, question: str, found: list[Found], most: int, in_at_most: int) -> list[Found]:
+        """The passages that have what `named` names, under the name asked for or another the
+        documents have for it, and are not among `found`: the `most` closest to `question`,
+        closest first. A thing that stands in more than `in_at_most` passages brings none: a
+        name the documents are full of tells the search nothing."""
+        have = {passage.id for passage in found}
+        more = []
+        for one in named:
+            if len(one.passages) <= in_at_most:
+                more += [passage for passage in one.passages if passage not in have and passage not in more]
+        return sorted(self._documents.numbered(question, more), key=lambda passage: -passage.score)[:most] if more else []
+
+    def written_as(self, found: list[Found], named: list) -> list[tuple]:
+        """How the passages `found` write what `named` names under another name: (as written, the
+        name asked for, whether the two are one thing for sure, or only may be)."""
+        return self._documents.written_as(found, named)
+
     def by_words(self, question: str, most: int, within: float) -> list[Found]:
         """The passages that have the words of `question` in one sentence, the one with most of
         them first: `most` at the most, and only those that fit `within` of the best one or more,
