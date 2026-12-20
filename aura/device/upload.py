@@ -178,6 +178,7 @@ from core.config import DATA_DIR
 from device import qr
 from device.local_name import LocalName, own_name
 from device.pairing import Pairing
+from llm import digest
 
 PORT = 8080
 INPUT_DIR = DATA_DIR / "input"
@@ -197,6 +198,10 @@ MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 MAX_NAME_BYTES = 255            # the file system's limit
 MAX_USER_NAME_CHARS = 60
 MAX_USER_NAME_BYTES = 1024      # the most that is read of a request that gives the name
+MAX_DIGEST_SETTINGS_BYTES = 256     # the most that is read of a request that sets the summary report's hours
+# What she wrote of his documents is given only with these: no browser or proxy keeps a copy, and
+# none takes it for anything but JSON.
+NOT_KEPT = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}
 MIN_PASSWORD_LENGTH = 8
 FAILED_LOGIN_DELAY_S = 1.0      # slows down guessing
 REQUEST_TIMEOUT_S = 60          # a stalled connection is dropped after this
@@ -1491,6 +1496,8 @@ class UploadServer(socketserver.ThreadingTCPServer):
         self.settings = settings    # the app's settings (core.state); the user's name is one of them
         # The phones and computers that were let in, and the key and the code that let one in.
         self.pairing = pairing or Pairing(temp_dir / SESSIONS_FILE.name)
+        # The summary reports she writes of the documents (llm/digest.py), in the data folder.
+        self.digests = digest.Digests(digest.folder(temp_dir))
 
     # A connection is looked at, and its TLS handshake made, on the
     # connection's own thread (_Handler.setup), so a client that connects
@@ -1644,6 +1651,12 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/user":
             self._json(200, {"name": self.server.settings.active_user_name or ""})
             return
+        if path == "/digests":
+            self._json(200, self._digests(), NOT_KEPT)
+            return
+        if path == "/digests/one":
+            self._digest(parse_qs(urlsplit(self.path).query).get("id", [""])[0])
+            return
         if path != "/":
             self._json(404, {"error": "not found"})
             return
@@ -1667,6 +1680,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if url.path == "/leave":
             self._leave()
+            return
+        if url.path.startswith("/digests/"):
+            self._digest_asked(url.path, parse_qs(url.query).get("id", [""])[0])
             return
         if url.path != "/upload":
             self._json(404, {"error": "not found"})
@@ -1798,6 +1814,98 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True}, {"Set-Cookie": f"{COOKIE}=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Strict",
                                        "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
+    # ----- The summary report (llm/digest.py) -----
+    # For the first time a browser is given what the documents say, not only their names. Who is
+    # let in is as for the documents' list. What she wrote is sent as plain text in JSON, and the
+    # page puts it in as text. While she is locked nothing of it is listed, shown, set or begun.
+
+    def _digest_settings(self) -> dict:
+        settings = self.server.settings
+        return {"on": bool(settings.get("digest_on", False)),
+                "from": settings.get("digest_from", digest.FROM_HOUR),
+                "to": settings.get("digest_to", digest.TO_HOUR)}
+
+    def _digests(self) -> dict:
+        """The schedule, the one being written, and every summary there is, newest first."""
+        if self.server.pairing.locked:
+            return {"locked": True, **self._digest_settings(), "now": None, "asks": False, "digests": []}
+        documents = digest.documents_in(self.server.input_dir)
+        rows = [digest.as_row(kept, documents) for kept in self.server.digests.every()]
+        now = next((row for row in rows if row["state"] in (digest.WRITING, digest.STOPPED)), None)
+        return {"locked": False, **self._digest_settings(), "now": now,
+                "asks": self.server.digests.asks(documents), "digests": rows}
+
+    def _digest(self, id: str) -> None:
+        """One summary, to be read."""
+        if self.server.pairing.locked:
+            self._json(423, {"error": "locked"}, NOT_KEPT)
+            return
+        kept = self.server.digests.one(id)
+        if kept is None:
+            self._json(404, {"error": "there is no such summary"}, NOT_KEPT)
+            return
+        self._json(200, digest.as_read(kept), NOT_KEPT)
+
+    def _digest_asked(self, path: str, id: str) -> None:
+        """/digests/settings, /digests/now, /digests/not_now, /digests/remove?id=..."""
+        if path not in ("/digests/settings", "/digests/now", "/digests/not_now", "/digests/remove"):
+            self._json(404, {"error": "not found"})
+            return
+        if self.server.pairing.locked:
+            self._json(423, {"error": "locked"})
+            return
+        if path == "/digests/now":
+            bus.emit("digest.now")
+            print("[upload] A summary report was asked for now")
+            self._json(200, {"ok": True})
+            return
+        if path == "/digests/not_now":
+            self.server.digests.not_now(digest.documents_in(self.server.input_dir))
+            print("[upload] No new summary report is wanted of the documents as they are")
+            self._json(200, {"ok": True})
+            return
+        if path == "/digests/remove":
+            if self.server.digests.one(id) is None:
+                self._json(404, {"error": "there is no such summary"})
+                return
+            bus.emit("digest.remove", id=id)        # the job lets go of one it is writing
+            self.server.digests.remove(id)
+            print(f"[upload] The summary report of {id} was removed")
+            self._json(200, {"ok": True})
+            return
+        self._set_digest_settings()
+
+    def _set_digest_settings(self) -> None:
+        """Keep what the request gives: {"on": true, "from": 1, "to": 6}, each of them or all."""
+        length_text = self.headers.get("Content-Length", "")
+        if not length_text.isdigit():
+            self._json(411, {"error": "length required"})
+            return
+        if int(length_text) > MAX_DIGEST_SETTINGS_BYTES:
+            self._json(413, {"error": "too long"})
+            return
+        try:
+            given = json.loads(self.rfile.read(int(length_text)))
+        except ValueError:
+            given = None
+        if not isinstance(given, dict) or not given or set(given) - {"on", "from", "to"}:
+            self._json(400, {"error": 'give "on", "from" or "to"'})
+            return
+        if "on" in given and not isinstance(given["on"], bool):
+            self._json(400, {"error": '"on" is true or false'})
+            return
+        for key in ("from", "to"):
+            problem = digest.hours_problem(given[key]) if key in given else ""
+            if problem:
+                self._json(400, {"error": problem})
+                return
+        for key, setting in (("on", "digest_on"), ("from", "digest_from"), ("to", "digest_to")):
+            if key in given:
+                self.server.settings.set(setting, given[key])
+        said = self._digest_settings()
+        print(f"[upload] The summary report is {'on' if said['on'] else 'off'}, from {said['from']}:00 to {said['to']}:00")
+        self._json(200, self._digests(), NOT_KEPT)
+
     def _cookie(self, token: str) -> dict[str, str]:
         """The headers that have a browser keep `token`: sent over TLS only,
         out of a script's reach, and only with what this device's own pages
@@ -1890,6 +1998,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _json(self, code: int, obj: dict, extra_headers: dict[str, str] | None = None) -> None:
         body = json.dumps(obj).encode()
+        if extra_headers is NOT_KEPT:
+            # What she wrote: not one character of markup in it, even to a browser that opens it as a page.
+            body = body.replace(b"&", b"\\u0026").replace(b"<", b"\\u003c").replace(b">", b"\\u003e")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))

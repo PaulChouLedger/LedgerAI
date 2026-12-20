@@ -1,0 +1,244 @@
+"""
+llm.digest -- The summary report: what she writes of his documents as a whole, in her own time.
+
+The user, 19 December: "Report option toggle: build summary of documents
+ingested overnight while not in use. User can set schedule. ... After all
+documents are ingested, model gets a general sense of what they are about and
+builds the summary accordingly ... Summary available in dashboard."
+
+On the page and the face it is a "summary report"; in the code a digest,
+because "report" is already the problem report sent by Telegram
+(device/report.py).
+
+This module keeps the summaries and says when one is due. Each is a folder of
+data/digests/ with one file, digest.json, so a reset takes it with the rest of
+data/ (boot/reset.py keeps nothing of it). The upload page's server lists them
+and gives one to a browser that was let in (device/upload.py); what she writes
+is plain text, and the page puts it in as text.
+
+    emits:   nothing yet
+    listens: nothing yet
+
+The writing itself, and the job that begins it when the hours have come and
+nobody speaks to her, rest on the documents' maps, which move with the
+deletion of aura/rag/; they come after it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+FOLDER = "digests"
+FILE = "digest.json"
+NOT_NOW = "not_now.json"    # the documents he said no new summary was wanted for
+KEPT = 10                   # the newest that are kept; an older one goes when another is ready
+
+WRITING, READY, STOPPED, FAILED = "writing", "ready", "stopped", "failed"
+STATES = (WRITING, READY, STOPPED, FAILED)
+
+# The hours a summary may be written in, by the board's zone, on a new device and after a reset:
+# his "overnight".
+FROM_HOUR, TO_HOUR = 1, 6
+
+_NAMED = re.compile(r"\d{4}-\d{2}-\d{2}_\d{4}(_\d{1,3})?")
+
+
+def folder(data_dir: Path) -> Path:
+    return Path(data_dir) / FOLDER
+
+
+def in_hours(hour: int, from_hour: int, to_hour: int) -> bool:
+    """Whether `hour` (0-23) is within the hours from `from_hour` up to, not including, `to_hour`.
+    The hours may run past midnight (22 to 6). The same hour twice is the whole day."""
+    if from_hour == to_hour:
+        return True
+    if from_hour < to_hour:
+        return from_hour <= hour < to_hour
+    return hour >= from_hour or hour < to_hour
+
+
+def hours_problem(value) -> str:
+    """Why `value` is not an hour of the schedule, or "" when it is one."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 23:
+        return "an hour is a whole number from 0 to 23"
+    return ""
+
+
+def documents_in(input_dir: Path) -> list[dict]:
+    """The documents as they are in the folder now, by name, size and time: what a summary is
+    made of, and how it is told whether they have changed since."""
+    found = []
+    try:
+        entries = sorted(Path(input_dir).iterdir())
+    except OSError:
+        return found
+    for path in entries:
+        try:
+            if not path.is_file() or path.name.startswith("."):
+                continue
+            seen = path.stat()
+        except OSError:
+            continue
+        found.append({"name": path.name, "size": seen.st_size, "time": int(seen.st_mtime)})
+    return found
+
+
+class Digests:
+    """The summaries in one folder, newest first. Safe to use from the server's threads and the
+    job's at once."""
+
+    def __init__(self, at: Path) -> None:
+        self.at = Path(at)
+        self._lock = threading.Lock()
+
+    # ----- Read -----
+
+    def _ids(self) -> list[str]:
+        try:
+            names = [path.name for path in self.at.iterdir() if path.is_dir() and _NAMED.fullmatch(path.name)]
+        except OSError:
+            return []
+        return sorted(names, reverse=True)
+
+    def _read(self, id: str) -> Optional[dict]:
+        if not _NAMED.fullmatch(id or ""):
+            return None
+        try:
+            with open(self.at / id / FILE) as f:
+                kept = json.load(f)
+        except (OSError, ValueError):
+            return None
+        return {**kept, "id": id} if isinstance(kept, dict) else None
+
+    def every(self) -> list[dict]:
+        """Every summary there is, newest first, whole."""
+        with self._lock:
+            return [kept for kept in map(self._read, self._ids()) if kept is not None]
+
+    def one(self, id: str) -> Optional[dict]:
+        with self._lock:
+            return self._read(id)
+
+    def writing(self) -> Optional[dict]:
+        """The one that is being written, or was cut short and goes on, if there is one."""
+        return next((kept for kept in self.every() if kept.get("state") in (WRITING, STOPPED)), None)
+
+    def asks(self, documents_now: list[dict]) -> bool:
+        """Whether he is to be asked if a new summary is wanted: the documents changed after the
+        newest one was made, nothing is being written, and he has not said "not now" to them as they
+        are. (The user, 19 December: a summary is not written again by itself when the documents
+        change; he is asked.) Before the first summary nothing is asked: the schedule writes it."""
+        made_of = self.last_made_of()
+        if made_of is None or self.writing() is not None:
+            return False
+        if not changed_since({"documents": made_of}, documents_now):
+            return False
+        with self._lock:
+            try:
+                with open(self.at / NOT_NOW) as f:
+                    said_no_to = json.load(f)
+            except (OSError, ValueError):
+                said_no_to = None
+        return said_no_to is None or changed_since({"documents": said_no_to}, documents_now)
+
+    def not_now(self, documents_now: list[dict]) -> None:
+        """He wants no new summary of the documents as they are: he is asked again when they change."""
+        with self._lock:
+            self.at.mkdir(parents=True, exist_ok=True)
+            being_written = self.at / (NOT_NOW + ".new")
+            with open(being_written, "w") as f:
+                json.dump(list(documents_now), f)
+            os.replace(being_written, self.at / NOT_NOW)
+
+    def last_made_of(self) -> Optional[list]:
+        """The documents the newest finished summary was made of, or None when there is none."""
+        ready = next((kept for kept in self.every() if kept.get("state") == READY), None)
+        return ready.get("documents") if ready else None
+
+    # ----- Write -----
+
+    def begin(self, documents: list[dict], now: Optional[datetime] = None) -> str:
+        """A new summary, of these documents, being written from now. Its id."""
+        now = now or datetime.now()
+        with self._lock:
+            id = base = now.strftime("%Y-%m-%d_%H%M")
+            n = 1
+            while (self.at / id).exists():
+                n += 1
+                id = f"{base}_{n}"
+            (self.at / id).mkdir(parents=True)
+            self._write(id, {"state": WRITING, "began": now.isoformat(timespec="minutes"),
+                             "documents": list(documents), "sections": []})
+        return id
+
+    def update(self, id: str, **fields) -> dict:
+        """Change what is kept of one: its state, its sections, what it found. The whole of it."""
+        with self._lock:
+            kept = self._read(id)
+            if kept is None:
+                raise KeyError(id)
+            if "state" in fields and fields["state"] not in STATES:
+                raise ValueError(f"no such state: {fields['state']}")
+            kept.update(fields)
+            kept.pop("id", None)
+            self._write(id, kept)
+            if kept.get("state") == READY:
+                self._trim()
+            return {**kept, "id": id}
+
+    def remove(self, id: str) -> bool:
+        """Take one away. Whether it was there."""
+        with self._lock:
+            if not _NAMED.fullmatch(id or "") or not (self.at / id).is_dir():
+                return False
+            shutil.rmtree(self.at / id)
+            return True
+
+    def _write(self, id: str, kept: dict) -> None:
+        # Beside the file and then in its place, so a browser never reads half of it.
+        path = self.at / id / FILE
+        being_written = path.with_name(FILE + ".new")
+        with open(being_written, "w") as f:
+            json.dump(kept, f, indent=1)
+        os.replace(being_written, path)
+
+    def _trim(self) -> None:
+        """The newest KEPT that are finished are kept; one that is being written is never taken."""
+        finished = [id for id in self._ids() if (self._read(id) or {}).get("state") in (READY, FAILED)]
+        for id in finished[KEPT:]:
+            shutil.rmtree(self.at / id, ignore_errors=True)
+
+
+def changed_since(kept: dict, documents_now: list[dict]) -> bool:
+    """Whether a document was added, removed or changed after the summary was begun."""
+    return {(d.get("name"), d.get("size"), d.get("time")) for d in kept.get("documents") or []} != \
+        {(d["name"], d["size"], d["time"]) for d in documents_now}
+
+
+def as_row(kept: dict, documents_now: list[dict]) -> dict:
+    """What the page's list of summaries has of one: no word of what she wrote."""
+    row = {"id": kept["id"], "state": kept.get("state"), "began": kept.get("began"),
+           "made": kept.get("made"), "documents": len(kept.get("documents") or []),
+           "changed_since": changed_since(kept, documents_now), "kind": kept.get("kind") or "",
+           "title": kept.get("title") or ""}
+    if kept.get("state") == FAILED:
+        row["why"] = kept.get("why") or ""
+    if kept.get("state") in (WRITING, STOPPED):
+        row["step"], row["done"] = kept.get("step") or "", int(kept.get("done") or 0)
+    return row
+
+
+def as_read(kept: dict) -> dict:
+    """What the page a summary is read on is given: the sections, as plain text."""
+    return {"id": kept["id"], "state": kept.get("state"), "made": kept.get("made"), "kind": kept.get("kind") or "",
+            "title": kept.get("title") or "", "documents": [d.get("name") for d in kept.get("documents") or []],
+            "sections": [{"title": str(s.get("title", "")), "text": str(s.get("text", ""))}
+                         for s in kept.get("sections") or [] if isinstance(s, dict)],
+            "left_out": int(kept.get("left_out") or 0)}

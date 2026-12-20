@@ -39,6 +39,11 @@ class _State:
         "face_turned":                     None,       # how far round the user turned the face, in degrees; None → 0
         "setup_done":                      False,      # the user has gone through the screen's first setup (the name, then Security)
         "keeps_what_she_is_told":          True,       # she keeps what the user tells her of himself (llm/told.py); the screen's Memory page switches it
+        # The summary report (llm/digest.py): written in these hours, by the board's zone, when it is on.
+        # Off on a new device, which has nothing to summarise; the upload page's Reports tab sets them.
+        "digest_on":                       False,
+        "digest_from":                     1,
+        "digest_to":                       6,
     }
 
     def __init__(self) -> None:
