@@ -319,23 +319,37 @@ def keep_pack(pack: Path, manifest: bytes, signature: bytes, checksum: str, kept
                 pass
 
 
-def _prepare(tree: Path, models: Path) -> str:
-    """Make the Python environment and the models of `tree` (a pack not in place yet) with its own install
-    script, as this account, beside what runs. "" when they are whole, or why not."""
+def _install_script(tree: Path, models: Path, mode: str) -> bool:
+    """Run `tree`'s own install script in `mode`, as this account, with its lines in the log. True when it
+    ended well."""
     env = {"HOME": str(Path.home()), "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
            "AURA_MODELS_DIR": str(models)}
     try:
-        making = subprocess.Popen(["bash", str(tree.joinpath(*PREPARE)), "--prepare"], env=env, cwd=tree,
+        making = subprocess.Popen(["bash", str(tree.joinpath(*PREPARE)), mode], env=env, cwd=tree,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   text=True, errors="replace")
     except OSError as error:
-        return f"its environment and models could not be made ({type(error).__name__})"
+        print(f"[update] The install script could not be run ({type(error).__name__})")
+        return False
     for line in making.stdout:
         if line.strip():
             print(f"[update] {line.rstrip()}")
-    if making.wait() != 0:
-        return "its environment or its models could not be made"
-    return ""
+    return making.wait() == 0
+
+
+def _prepare(tree: Path, models: Path) -> str:
+    """Make the Python environment and the models of `tree` (a pack not in place yet) with its own install
+    script, as this account, beside what runs. "" when they are whole, or why not."""
+    if _install_script(tree, models, "--prepare"):
+        return ""
+    return "its environment or its models could not be made"
+
+
+def _tidy(tree: Path) -> None:
+    """Once the pack `tree` came by is proven: the Python environments and models no tree here runs with any
+    more go, so one environment is left."""
+    if not _install_script(tree, tree / "models", "--tidy"):
+        print("[update] What the pack before used could not all be removed; it is tried again at the next pack")
 
 
 def take_kept(leaving: Path, staying: Path) -> None:
@@ -501,9 +515,11 @@ class Updater:
                  lacks: Callable[[], str] | None = None,
                  beside: Callable[[Path], object] | None = None,
                  prepare: Callable[[Path, Path], str] | None = None,
+                 tidy: Callable[[Path], object] | None = None,
                  apply_file: Path = APPLY_FILE, restart_note: Path = RESTART_NOTE) -> None:
         self._root = root
         self._prepare = prepare or _prepare
+        self._tidy = tidy or _tidy
         self._apply_file = apply_file
         self._restart_note = restart_note
         self._url_file = url_file
@@ -567,6 +583,7 @@ class Updater:
         commit = self._running()[0]
         print(f"[update] The pack {commit[:8]} stays: it started, and {how}")
         bus.emit("update.installed", commit=commit)
+        threading.Thread(target=self._tidy, args=(self._root,), daemon=True, name="update-tidy").start()
 
     def _on_look(self, **_kw) -> None:
         threading.Thread(target=self._look, daemon=True, name="update").start()

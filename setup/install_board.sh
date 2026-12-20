@@ -12,9 +12,10 @@
 #   setup/install_board.sh --stage NAME        run one stage: system, python, models or units
 #   setup/install_board.sh --render-units DIR  write the filled-in unit files to DIR; installs nothing
 #
-# Two more are for a pack of the pucks' update, and nobody runs them by hand:
+# Three more are for a pack of the pucks' update, and nobody runs them by hand:
 #   --prepare     the Python environment and the models, where not whole (the app's account)
 #   --from-pack   the stages system and units, as root, by setup/apply.sh, asking nothing
+#   --tidy        once a pack is proven: the environments and models no tree here runs with go
 #
 # Run it as the account the app will run under, not as root. It asks for the
 # sudo password (stages system and units). The language model is Qwen3.5-9B,
@@ -1951,6 +1952,38 @@ models_fingerprint() {
         "$SOURCE_DIR/setup/install_board.sh" | sha256sum | awk '{print $1}'
 }
 
+# The account's Python environments but those a tree here may still run with:
+# this tree's; the running tree's, when this is a pack made beside it
+# (LedgerAI.next); the tree a pack not proven yet is put back to; and any an
+# installed unit names (the ingest's unit of before 18 December names
+# ~/aura-env). So there are two at the most while a pack is made and tried,
+# and one once it is proven (--tidy).
+tidy_environments() {
+    local running="${AURA_REPO_DIR%.next}" keep path
+    keep=" $AURA_VENV_DIR $HOME/$(aura_environment_name "$running") "
+    if [ -e "$running/.update_pending" ] && [ -d "$running.previous" ]; then
+        keep="$keep$HOME/$(aura_environment_name "$running.previous") "
+    fi
+    for path in $(grep -ho "$HOME/$AURA_ENVIRONMENT_PATTERN" "$SYSTEMD_DIR"/*.service 2>/dev/null | sort -u); do
+        keep="$keep$path "
+    done
+    for path in $(aura_environments); do
+        case "$keep" in *" $path "*) continue ;; esac
+        rm -rf "$path"
+        note "Removed $path, which no tree here runs with any more."
+    done
+}
+
+# What the updater runs once a pack is proven and stays: the environments and
+# the models no tree here runs with any more go.
+tidy() {
+    echo
+    echo "#### install_board.sh --tidy started $(date -u +%Y-%m-%dT%H:%M:%SZ) by $ACCOUNT for $AURA_REPO_DIR"
+    tidy_environments
+    remove_models_no_longer_used
+    echo "Tidied."
+}
+
 # What a tree needs that is the app's account's: its Python environment
 # (named by what is in it, boot/paths.sh) and its models. Each is made only
 # when it is not whole, so where nothing is missing it asks nothing of the
@@ -1964,6 +1997,7 @@ prepare() {
     if [ -s "$AURA_VENV_DIR/installed-versions.txt" ]; then
         note "The Python environment for this tree is whole: $AURA_VENV_DIR"
     else
+        tidy_environments
         stage_python
     fi
     if [ "$(cat "$MODELS_DIR/$MODELS_READY" 2>/dev/null)" = "$(models_fingerprint)" ]; then
@@ -1994,6 +2028,7 @@ main() {
                 ;;
             --from-pack) mode=from_pack ;;
             --prepare) mode=prepare ;;
+            --tidy) mode=tidy ;;
             -h|--help) usage 0 ;;
             *) echo "unknown option '$1'" >&2; usage ;;
         esac
@@ -2015,7 +2050,7 @@ main() {
             [ -n "${AURA_TREE:-}" ] && [ -n "${AURA_ACCOUNT:-}" ] \
                 || { echo "--from-pack is setup/apply.sh's, which names the tree (AURA_TREE) and the account (AURA_ACCOUNT)" >&2; exit 64; }
             ;;
-        prepare) ;;
+        prepare|tidy) ;;
         stage)
             case "$stage" in
                 system|python|models|units) ;;
@@ -2033,6 +2068,7 @@ main() {
     case "$mode" in
         from_pack) ( set -e; run_for_a_pack ) 2>&1 | tee -a "$LOG_FILE" ;;
         prepare) ( set -e; prepare ) 2>&1 | tee -a "$LOG_FILE" ;;
+        tidy) ( set -e; tidy ) 2>&1 | tee -a "$LOG_FILE" ;;
         *) ( set -e; run_stages "$stage" ) 2>&1 | tee -a "$LOG_FILE" ;;
     esac
     status="${PIPESTATUS[0]}"

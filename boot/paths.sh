@@ -28,3 +28,13 @@ aura_environment_name() {
     echo "aura-env-${sum:0:12}"
 }
 AURA_VENV_DIR="$HOME/$(aura_environment_name "$AURA_REPO_DIR")"
+
+# Every environment of the account's, of any tree: ~/aura-env of before and the named ones.
+aura_environments() {
+    local path
+    for path in "$HOME"/aura-env "$HOME"/aura-env-*; do
+        if [ -d "$path" ]; then echo "$path"; fi
+    done
+}
+# What an installed unit's file names an environment by (grep).
+AURA_ENVIRONMENT_PATTERN="aura-env[-0-9a-f]*"

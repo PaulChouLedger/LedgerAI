@@ -2429,6 +2429,67 @@ def test_an_environment_whose_check_fails_is_not_taken_for_whole(board):
     assert not (board.venv / "installed-versions.txt").exists()
 
 
+def environments(board) -> list[str]:
+    return sorted(path.name for path in board.home.glob("aura-env*"))
+
+
+def a_tree(folder: Path, requirements: str) -> str:
+    """A tree whose environment has a name of its own, and an environment by that name, made before."""
+    (folder / "setup").mkdir(parents=True)
+    (folder / "setup" / "requirements-board.txt").write_text(requirements)
+    return environment_name(folder)
+
+
+def test_a_pack_is_made_beside_the_running_trees_environment_and_no_other_is_left(board, tmp_path):
+    """Two at the most: the updater makes a pack as LedgerAI.next beside LedgerAI; the environment that tree
+    runs with stays, one an installed unit names stays, and any other goes before the new one is made."""
+    running = a_tree(tmp_path / "LedgerAI", "what runs\n")
+    named = "aura-env-111111111111"
+    for name in (running, named, "aura-env-000000000000", "aura-env"):
+        (board.home / name / "bin").mkdir(parents=True)
+    board.units_dir.mkdir(parents=True, exist_ok=True)
+    (board.units_dir / "aura-ingest.service").write_text(f'Environment="PATH={board.home}/{named}/bin:/usr/bin"\n')
+    shutil.copytree(board.repo / "assets", tmp_path / "LedgerAI.next" / "assets")
+    result = board.run("--prepare", more={"AURA_TREE": str(tmp_path / "LedgerAI.next"), "AURA_MODELS_DIR": str(board.repo / "models")})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert environments(board) == sorted([running, named, board.venv.name])
+    assert "Removed " + str(board.home / "aura-env-000000000000") in result.stdout
+    # Whole, it asks nothing and removes nothing.
+    (board.home / "aura-env-222222222222").mkdir()
+    assert board.run("--prepare", more={"AURA_TREE": str(tmp_path / "LedgerAI.next"), "AURA_MODELS_DIR": str(board.repo / "models")}).returncode == 0
+    assert (board.home / "aura-env-222222222222").is_dir()
+
+
+def test_the_tree_a_pack_not_yet_proven_is_put_back_to_keeps_its_environment(board, tmp_path):
+    running = a_tree(tmp_path / "LedgerAI", "what runs\n")
+    previous = a_tree(tmp_path / "LedgerAI.previous", "what ran before\n")
+    (tmp_path / "LedgerAI" / ".update_pending").write_text("a checksum\n")
+    for name in (running, previous):
+        (board.home / name).mkdir()
+    shutil.copytree(board.repo / "assets", tmp_path / "LedgerAI" / "assets")
+    assert board.run("--prepare", more={"AURA_TREE": str(tmp_path / "LedgerAI"), "AURA_MODELS_DIR": str(board.repo / "models")}).returncode == 0
+    assert environments(board) == sorted([running, previous, board.venv.name])
+
+
+def test_once_a_pack_is_proven_one_environment_is_left_and_the_old_models_go(board):
+    named = "aura-env-111111111111"
+    for name in (board.venv.name, named, "aura-env-000000000000", "aura-env"):
+        (board.home / name).mkdir(parents=True, exist_ok=True)
+    board.units_dir.mkdir(parents=True, exist_ok=True)
+    (board.units_dir / "aura4.service").write_text(f'Environment="PATH={board.home}/{named}/bin:/usr/bin"\n')
+    old = board.repo / "models" / setting("LLM_MODELS_NO_LONGER_USED").split()[0]
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text("a model of before\n")
+    result = board.run("--tidy")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert environments(board) == sorted([board.venv.name, named]), "the one a unit names goes once the unit does not"
+    assert not old.exists()
+    assert not [call for call in board.calls() if call.startswith(("sudo", "apt-get", "systemctl", "curl"))]
+    (board.units_dir / "aura4.service").unlink()
+    assert board.run("--tidy").returncode == 0
+    assert environments(board) == [board.venv.name]
+
+
 def test_the_stage_units_installs_apply_and_its_key_and_the_check_holds_them(board):
     assert board.run("--stage", "units").returncode == 0
     assert board.apply.read_bytes() == (REPO / "setup" / "apply.sh").read_bytes()

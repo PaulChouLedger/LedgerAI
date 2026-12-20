@@ -127,6 +127,18 @@ def no_systemd_is_asked(monkeypatch):
     monkeypatch.setattr(update, "_asked_of_systemd", lambda unit: (0, ""))
 
 
+@pytest.fixture(autouse=True)
+def tidied(monkeypatch):
+    """Each tree the install script was asked to tidy for, once its pack was proven; none is run."""
+    trees, called = [], threading.Event()
+
+    def tidy(tree):
+        trees.append(tree)
+        called.set()
+    monkeypatch.setattr(update, "_tidy", tidy)
+    return type("Tidied", (), {"trees": trees, "called": called})()
+
+
 @pytest.fixture
 def puck(tmp_path, ours):
     """A tree that runs OLD, put there at 1000, with an address to look at, and what the bus heard."""
@@ -694,13 +706,22 @@ def unproven(puck) -> None:
     (puck.root / ".update_started").write_text("")
 
 
-def test_a_pack_is_proven_when_it_has_started_and_has_read_the_signed_update_file(puck):
+def test_a_pack_is_proven_when_it_has_started_and_has_read_the_signed_update_file(puck, tidied):
     unproven(puck)
     puck.updater._look()
     assert puck.heard == [("looking", {}), ("update.installed", NEW), ("current", {}), ("update.ready", "")]
     assert marks(puck.root) == []
     puck.updater._look()
     assert puck.states().count("update.installed") == 1
+    # Proven, what the pack before ran with goes, once: one environment is left.
+    assert tidied.called.wait(5) and tidied.trees == [puck.root]
+
+
+def test_nothing_is_tidied_while_a_pack_is_not_proven(puck, tidied):
+    unproven(puck)
+    (puck.root / ".update_started").unlink()
+    puck.updater._look()
+    assert not tidied.called.wait(0.3) and tidied.trees == []
 
 
 @pytest.mark.parametrize("what", ["unreachable", "not ours", "changed", "not started"])
