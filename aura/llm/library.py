@@ -116,11 +116,18 @@ class Search:
         """The whole of the document `file` in short, from its map (`about.in_short`), as something
         found: what it is about and the notes on each of its parts, in its order, in `chars`
         characters or about that. None of a document that has no map that is written. It is not
-        found by `find`: whoever asks for the whole of a document asks for this."""
+        found by `find`: whoever asks for the whole of a document asks for this. What it treats,
+        heading by heading, comes after what it is about, where its headings name more than its
+        parts (ingest/matters.py)."""
         its_map = self.map_of(file)
         if not its_map:
             return None
-        return Found(file, about.WHOLE_HEADING, about.in_short(its_map, chars, said), score)
+        named = api.matters.under_headings([(passage.heading, passage.text) for passage in self._of.get(file, ())],
+                                           [part["called"] for part in its_map.get("parts", ())], chars // 2)
+        treats = "What it treats, heading by heading:\n" + "\n".join(named) if named else ""
+        lines = about.in_short(its_map, chars - len(treats), said).split("\n")
+        whole = 1 if lines and lines[0].startswith("What it is about:") else 0
+        return Found(file, about.WHOLE_HEADING, "\n".join(lines[:whole] + [treats] * bool(treats) + lines[whole:]), score)
 
     def _written(self, question: str) -> list[Found]:
         """What is written about the documents, each with how close it is to `question`."""

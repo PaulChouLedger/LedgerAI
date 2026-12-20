@@ -16,7 +16,8 @@ The search holds the vectors in memory and is one thread's: the thread that
 answers. What only reads the database (`every`, `files`, `settled`,
 `listing`) may be asked from any thread.
 
-`where` is where.py: a passage's sentences and where each stands. `Thread` and
+`where` is where.py: a passage's sentences and where each stands. `matters` is
+matters.py: what a document treats, heading by heading. `Thread` and
 `rests_on` are memory/thread.py: what a conversation is about.
 """
 
@@ -29,7 +30,7 @@ import numpy as np
 
 from datetime import date
 
-from ingest import config, dates, named, queue, store, where   # noqa: F401  (`where` is for the chat side)
+from ingest import config, dates, matters, named, queue, store, where   # noqa: F401  (`where` and `matters` are for the chat side)
 from ingest.memory import keep, recall
 from ingest.embed import Embedder, as_embedded  # noqa: F401  (and so is `as_embedded`)
 from ingest.memory.thread import Thread, rests_on  # noqa: F401  (what a conversation is about)

@@ -426,6 +426,37 @@ def test_what_was_counted_is_forgotten_with_the_document(data, ingest):
 HANDBOOK = "".join(f"Chapter {n}\n\nRule {n} of the club is about thing{n}.\n\n" for n in range(1, 15))
 
 
+MATTERS = ("The burst pipe", "The rents", "The break-in", "The compost bays", "Bees on plot 31", "The summer fete",
+           "Last things before the fete", "The hosepipe ban", "The lease", "The annual show", "The general meeting", "A new plot")
+MINUTES = "".join(f"# Meeting {number} of 2025\n\nPresent: eight.\n\n## {matter}\n\nThe committee spoke of {matter.lower()}.\n\n"
+                  for number, matter in enumerate(MATTERS, 1))
+
+
+def test_what_the_headings_of_a_document_name_come_after_its_parts_in_the_whole_of_it_in_short(data, ingest):
+    """A committee's minutes, read through in two parts by their size, whose notes name some of its matters:
+    what each meeting was about is what its headings say (ingest/matters.py)."""
+    put(data, "minutes.md", MINUTES)
+    put(data, "handbook.txt", HANDBOOK)
+    ingest.sync()
+    files, passages = as_listed(library.api.Documents(data, Words()))
+    for name in ("minutes.md", "handbook.txt"):
+        made = maps.new(name, files[name], [p for p in passages if p["file"] == name])
+        for part in made["parts"]:
+            part["about"] = "Notes on it."
+        made["whole"], made["section"] = "What it is.", "papers"
+        maps.save(data, made)
+    search = search_of(data)
+    lines = search.in_short("minutes.md", 6000).text.splitlines()
+    assert lines[:2] == ["What it is about: What it is.", "What it treats, heading by heading:"], "after the whole, before the parts"
+    assert lines[2:2 + 2 * len(MATTERS)] == [line for number, matter in enumerate(MATTERS, 1)
+                                             for line in (f"Meeting {number} of 2025: Present: eight.",
+                                                          f"{matter}: The committee spoke of {matter.lower()}.")]
+    assert lines[2 + 2 * len(MATTERS)].endswith("Notes on it."), "and then the notes on its parts"
+    assert "heading by heading" not in search.in_short("handbook.txt", 6000).text, "\"Chapter 3\" names nothing it treats"
+    short = search.in_short("minutes.md", 600).text
+    assert len(short) < 600 + 80 and "A new plot" in short, "half the room the whole has, and every heading in it"
+
+
 def test_the_documents_are_listed_as_the_maps_and_what_is_written_about_them_take_them(data, ingest):
     put(data, "messages.html", a_conversation(5))
     put(data, "notes.txt", PLUMBER)
