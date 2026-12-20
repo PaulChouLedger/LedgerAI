@@ -47,7 +47,7 @@ import time
 from typing import Callable, Optional
 
 from llm import told as told_of
-from rag.words import words_of
+from llm.words import words_of
 from llm.told import SECTIONS, OTHER, Told
 
 # How long after the last thing said the conversation counts as over, for

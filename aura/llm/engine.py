@@ -24,7 +24,7 @@ from llm.told import ADVICE, NOTHING_KNOWN, QUESTION, told
 from llm.told import is_on as keeps_what_is_said
 from ingest.api import Exchange, Thread, rests_on, where
 from llm.library import Found, Search
-from rag import about, chats, sums
+from llm import about, chats, sums
 
 # The model: Qwen3.5-9B (unsloth's file), the one the app loads and the one
 # setup/install_board.sh downloads; a test keeps the two names in step. The
@@ -93,7 +93,7 @@ PASSAGE_MIN_SCORE = 0.5
 # would get at the start of a conversation.
 PASSAGES_FOR_FOLLOW_UP = 2
 FOLLOW_UP_WITHIN = 0.05
-# The search also finds passages by the question's own words (rag/words.py): those with a sentence that
+# The search also finds passages by the question's own words (ingest/words.py): those with a sentence that
 # has them, and of them only those that score BY_WORDS_WITHIN of the best one or more. The best
 # PASSAGES_BY_WORDS of those that were not found by meaning already are given after the ones that were,
 # and only when something was found by meaning. (Until 14 December, later, it was the best four whether
@@ -155,7 +155,7 @@ POINTS_BACK = re.compile(
 A_TIME = re.compile(r"\b(this|these) (month|year|week|weekend|morning|afternoon|evening|quarter|season|spring|summer|autumn"
                     r"|fall|winter|time|days|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", re.IGNORECASE)
 # A question that does not go on so gets nothing of the conversation's when it finds nothing of its own,
-# or when what it finds first is what the search wrote about the documents as a whole (rag/about.py):
+# or when what it finds first is what the search wrote about the documents as a whole (llm/about.py):
 # it is about something else. On the Orin NX on 14 December "What color is the sky?", asked after a
 # question about a paper, was given two passages of the paper ("... This is a general fact, not found
 # in your documents."), and "What exactly is in my documents?" the two as well, and she spoke for
@@ -176,7 +176,7 @@ NAMES_HIS_OWN = re.compile(r"\b(my|our)\s+\w", re.IGNORECASE)
 # 0.56 to 0.60 (1,596 tokens, read in 3.3 s), and she answered small talk from the paper. So what was
 # found is the nearest there is and no more, and is not given, when its best passage scores under
 # WEAK_UNDER and no passage of the documents has WEAK_WITH of what was said: of its words, each counted
-# by how rare it is among the passages (`Words.share` in rag/words.py). What the documents are asked
+# by how rare it is among the passages (`share` in ingest/search.py). What the documents are asked
 # about has their words, or is close: on every set there is (the household's 227 and its 190 in a row,
 # 86 and 22 about one paper) no question lost the passage with its answer, the least such a question
 # asked on its own had of its words in one passage was 0.29, and of 43 things said to an advisor that are no question
@@ -342,7 +342,7 @@ DOES_NOT_KNOW = re.compile(
 # workbook's four pieces beside three receipts, and the total she worked out was of those; and with
 # the pieces of another document after them she ends on what that one says ("Membership fees are not
 # included in these expenses", of a prospectus, on a made-up set). A longer document is given as any
-# question is: its best passages, and what is written about it as a whole (rag/about.py). 0: never.
+# question is: its best passages, and what is written about it as a whole (llm/about.py). 0: never.
 WHOLE = re.compile(r"\b(summar(y|ies|i[sz]e|i[sz]ing)|overview|recap|total|totals|altogether|in all|sum up|add up"
                    r"|break (\w+ )?down|breakdown of|rundown|go (over|through)|walk me through|run me through)\b", re.IGNORECASE)
 WHOLE_UP_TO = 8
@@ -350,11 +350,11 @@ WHOLE_UP_TO = 8
 # the rest of it, after what it found, when the document's totals add up to a sum. 0: not.
 MOST_OF_IT = 0.5
 # The sum of the totals in the passages of the document that the best one is of is worked out for the
-# model and given with them (rag/sums.py): only of totals the rows themselves show to be such, so
+# model and given with them (llm/sums.py): only of totals the rows themselves show to be such, so
 # only when all of a table's rows are among the passages.
 SUMS_ARE_WORKED_OUT = True
 
-# What the ingest counted of a document as a whole is given with its passages (rag/chats.py): of a
+# What the ingest counted of a document as a whole is given with its passages (llm/chats.py): of a
 # conversation exported from a messenger, how many messages it has, who wrote how many, and from when
 # to when; and, when the passages are not all of it, that they are a part (ONLY_A_PART). The Orin NX,
 # 15 December: asked to summarise a conversation of about 1,400 messages she was given seven pieces
@@ -715,9 +715,9 @@ START_BROAD = ("[I am asking for an overview: start broad. Say which parts or ti
                "them. Do not add numbers up yourself, and do not end with what the documents do not have.]")
 
 # What asks what a document is as a whole (THE_WHOLE_OF_IT: a summary or an overview of it, what it is
-# about, its main points) is answered from the document's map, where it has one (rag/maps.py; a long
+# about, its main points) is answered from the document's map, where it has one (llm/maps.py; a long
 # document and a conversation, read through when it arrived): what it is about and the notes on each of its
-# parts, in its order, MAP_CHARS of them at the most (`in_short` in rag/about.py), **in place of the
+# parts, in its order, MAP_CHARS of them at the most (`in_short` in llm/about.py), **in place of the
 # passages that score best**. The Orin NX, 17 December, a minute after she had read his documents through:
 # "Summarize the conversation with ..." was given seven pieces of a conversation of 1,412 messages in 35
 # parts, some 45 messages, and nothing of its map, and her five sentences were of what those seven have;
@@ -1350,14 +1350,14 @@ class LLMEngine:
     def _the_whole(self, said: str, asked: str, found: list[Found]) -> list[Found]:
         """For what asks for the whole of something (WHOLE): every passage of the document that the
         best passage of `found` is of, in its order, when that document is short; else nothing.
-        What is written about the documents (their list, rag/about.py) is not a document."""
+        What is written about the documents (their list, llm/about.py) is not a document."""
         if not WHOLE_UP_TO or not WHOLE.search(said):
             return []
         of_a_document = [passage for passage in found if passage.heading not in (about.LIST_HEADING, about.ABOUT_HEADING)]
         return self._search.all_of(of_a_document[0].file, asked, WHOLE_UP_TO) if of_a_document else []
 
     def _their_list(self, said: str, found: list[Found]) -> list[Found]:
-        """For what asks what all the documents are, or which there are: their list (rag/about.py),
+        """For what asks what all the documents are, or which there are: their list (llm/about.py),
         which says of each what it is as a whole, and nothing else. When the list is the best of
         `found` and what was said speaks of all of them; and whatever was found, when it speaks of
         the documents and names nothing else (`names_only_the_documents`): on a device whose other
@@ -1389,7 +1389,7 @@ class LLMEngine:
     def _the_rest(self, asked: str, found: list[Found]) -> list[Found]:
         """The passages that `found` lacks of the document its best passage is of, when that document
         is short, MOST_OF_IT of it or more was found, and its tables have totals that add up
-        (rag/sums.py): the sum she is given is then of all of it. "What did I spend?" found three of a
+        (llm/sums.py): the sum she is given is then of all of it. "What did I spend?" found three of a
         workbook's four pieces, and the total she gave was of two sheets of three. (Given to every
         question that found most of a short document, a quarter of the household's questions had a
         tenth more to read, for nothing.)"""
@@ -1423,7 +1423,7 @@ class LLMEngine:
         """The sentences of the passages in `found` that `answer`, given
         to `question`, most likely rests on, likeliest first, each with
         its file, page, paragraph and number and how nearly it says what
-        the answer says (rag/where.py). It runs the embedding model, on
+        the answer says (ingest/where.py). It runs the embedding model, on
         the CPU, which the voice runs on too, so not while an answer is
         awaited or spoken: the app does not call it, the tools that
         measure do (tools/simulate/)."""
@@ -1566,7 +1566,7 @@ class LLMEngine:
                 return
             timing.update(first_without="did not know", first_without_s=time.monotonic() - began)
             print(f"[llm_engine] Without them she does not know ({timing['first_without_s']:.2f} s): they are read now")
-        # ... and the sum of the totals in them, worked out by the code (rag/sums.py), since the model adds
+        # ... and the sum of the totals in them, worked out by the code (llm/sums.py), since the model adds
         # up wrongly and adds up all the same: of the document the best passage is of, and only when all
         # of that document is among them (of three sheets of four, the sum would be of those three)
         of_documents = [passage for passage in found

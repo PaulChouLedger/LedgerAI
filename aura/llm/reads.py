@@ -4,7 +4,7 @@ llm.reads -- She reads a document through when it has arrived, and writes its ma
 The ingest (aura/ingest/, a process of its own) cuts a document into
 passages and keeps them (asked for through ingest/api.py). That is all a question about one
 thing needs. For a question about a document as a whole there is its map
-(rag/maps.py): its parts, what each is about, what the whole is about and
+(llm/maps.py): its parts, what each is about, what the whole is about and
 where in his library it belongs. The sentences of it are written here, by
 the model her answers come from, which has to read every word of the
 document once for it.
@@ -34,7 +34,7 @@ again after each part, by how long the parts so far have taken:
                                  somebody is at the lock's page: no reading begins, and one gives way
              "sleep.begin", "sleep.wake"
 
-and noted for whoever lists the documents (`rag.maps.note`): of each
+and noted for whoever lists the documents (`llm.maps.note`): of each
 document that waits, how far it is and in how many seconds it will be done.
 
 **Told to stop** ("Stop reading.", or the screen), she answers again at
@@ -77,7 +77,7 @@ from core.bus import bus
 from core.state import state
 from ingest import api
 from llm.library import as_listed
-from rag import chats, maps
+from llm import chats, maps
 
 # Whether documents are read through at all. The tools that ask a set of questions switch it off,
 # and have the maps made before the first question where they are wanted (tools/simulate).

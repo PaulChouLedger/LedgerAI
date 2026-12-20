@@ -1,7 +1,7 @@
-"""Tests for what the search writes about the user's documents (aura/rag/about.py):
+"""Tests for what the search writes about the user's documents (aura/llm/about.py):
 a passage that lists them, and one about each long document.
 
-Run:  .venv/bin/python -m pytest tests/aura/test_rag_about.py -q
+Run:  .venv/bin/python -m pytest tests/aura/test_llm_about.py -q
 """
 
 import sys
@@ -12,7 +12,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
-from rag import about                                                                     # noqa: E402
+from llm import about                                                                     # noqa: E402
 
 
 def of(file: str, count: int, pages: int = 0, heading: str = "Part {n}", text: str = "Sentence {n} of it.") -> list:

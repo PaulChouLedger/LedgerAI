@@ -343,7 +343,7 @@ def test_every_file_the_app_keeps_in_data_is_one_the_reset_was_told_about(device
             continue
         source = path.read_text()
         found |= set(re.findall(r'\bDATA_DIR\)?\s*/\s*"([^"]+)"', source))
-        if path.parent.name == "rag":
+        if "ingest" in path.relative_to(REPO / "aura").parts or path.parent.name == "llm":
             found |= set(re.findall(r'Path\(data_dir\)\s*/\s*"([^"]+)"', source))
     assert {"input", "embeddings", "passcode.json", "lock.json", "voice_profiles", "upload_sessions.json"} <= found
     undecided = found - set(ERASED) - set(a.module.KEPT)
@@ -515,28 +515,28 @@ def test_the_lock_keeps_the_reset_and_gives_it_the_speaker(device):
         lock.stop()
 
 
-def test_the_ingest_goes_on_after_it_and_its_index_has_nothing_in_it(device, capsys):
-    """The ingest (aura/rag/ingest.py) is a process of its own and has the index in its memory:
-    at its next look it forgets each document that is gone and writes the index anew."""
-    np = pytest.importorskip("numpy")
+def test_the_ingest_goes_on_after_it_and_has_nothing_of_the_documents(device, capsys):
+    """The ingest (aura/ingest/run.py) is a process of its own and keeps the documents in a database
+    in embeddings/: at its next look it has nothing of what is gone, and goes on."""
+    pytest.importorskip("numpy")
+    from ingest_stand_ins import Words
     a = device()
-    index, ingests = importlib.import_module("rag.index"), importlib.import_module("rag.ingest")
+    runs = importlib.import_module("ingest.run")
     (a.data / "embeddings" / "index.npz").unlink()
-    had = index.Index()
-    for name, about in index.input_files(a.data).items():
-        had.files[name] = dict(about)
-        had.add(name, [{"heading": "Boiler", "text": THEIRS, "parts": []}], np.ones((1, 4), np.float32))
-    had.save(index.index_file(a.data))
-    ingest = ingests.Ingest(a.data)
-    assert ingest.sync() is False and ingest.passages() == 2, "the test's own device: two documents, read"
+    ingest = runs.Ingest(a.data, Words())
+    try:
+        ingest.sync()
+        assert ingest.passages() == 1, "the test's own device: the boiler's note, read"
 
-    a.module.erase(a.data, a.settings)
-    assert ingest.sync() is True and ingest.passages() == 0, "its look did not fail, and it forgot both"
-    assert a.module.left(a.data) == ["embeddings"], "the index it wrote anew"
-    readable = a.everything_readable()
-    for theirs in (THEIRS, "Dev Okafor", "boiler", "passport", NAME):
-        assert theirs.encode() not in readable, theirs
-    assert index.Index.load(index.index_file(a.data)).passages == []
+        a.module.erase(a.data, a.settings)
+        ingest.sync()                                                   # its look does not fail
+        assert ingest.passages() == 0, "and it has nothing of it"
+        assert a.module.left(a.data) == ["embeddings"], "the database it has opened anew"
+        readable = a.everything_readable()
+        for theirs in (THEIRS, "Dev Okafor", "boiler", "passport", NAME):
+            assert theirs.encode() not in readable, theirs
+    finally:
+        ingest.close()
 
 
 def test_the_lock_makes_a_reset_of_its_own_when_it_is_given_none():

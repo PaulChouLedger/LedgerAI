@@ -3,7 +3,7 @@
 
 The engine is run for real up to the model: the stand-ins are the model, which
 notes what it is asked and replies with the pieces a test gives it, in the
-form llama-cpp-python streams them, and the document search (rag/search.py),
+form llama-cpp-python streams them, and the document search (ingest/api.py, llm/library.py),
 which returns fixed passages.
 
 Why the layout matters: the model is loaded with llama-cpp-python's "qwen"
@@ -121,7 +121,7 @@ class Search:
         return self.the_list
 
     def in_short(self, file, chars, said="", score=0.0):
-        from rag import about
+        from llm import about
         from llm.library import Found
         self.asked_in_short.append((file, chars, said))
         return Found(file, about.WHOLE_HEADING, self.maps[file], score) if file in self.maps else None
@@ -573,7 +573,7 @@ def test_a_sentence_left_out_between_two_of_a_paragraph_is_marked(engine_module)
 
 
 def test_a_passage_that_does_not_say_where_it_stands_is_written_whole(engine_module):
-    """What the search writes about a document (rag/about.py), and a passage of an index made before places were kept."""
+    """What the search writes about a document (llm/about.py), and a passage of an index made before places were kept."""
     from llm.library import Found
     found = [Found("paper.pdf", "About this document", "paper.pdf is one of my documents: a PDF of 29 pages.\nIt begins: March 2025", 0.8),
              Found("old.txt", "", "The plumber is Dev Okafor.\nThe plumber is Dev Okafor.", 0.78),
@@ -777,7 +777,7 @@ def test_what_goes_on_with_what_was_said_and_finds_nothing_gets_what_the_convers
 
 
 def about_the_documents(rule, score=0.71):
-    from rag import about
+    from llm import about
     return passage("I have 1 document on this device.", file=about.LIST_FILE, score=score, heading=about.LIST_HEADING)
 
 
@@ -2322,7 +2322,7 @@ IN_SHORT = ("What it is about: Two people write to each other about a boat they 
 
 
 def with_a_map(rule, found=None, model=None):
-    from rag import about
+    from llm import about
     found = of_the_conversation() if found is None else found
     engine = engine_with(rule, model or Model(), found)
     engine._search.maps = {"messages.html": IN_SHORT}
@@ -2786,7 +2786,7 @@ def test_the_whole_of_a_document_is_read_at_once(asks_first):
 def test_what_is_written_about_the_documents_is_weighed_as_any_passage_is(asks_first):
     """What says how many messages a conversation has is the nearest passage to "How many months in a year?"
     (0.61 with a conversation of 1,430 messages on the device), which anybody knows."""
-    from rag import about
+    from llm import about
     counted = passage("A conversation of 1,430 messages.", file="messages.html", score=0.61,
                       heading=about.ABOUT_HEADING)
     engine = engine_with(asks_first, Models(("Twelve.",)), [counted])

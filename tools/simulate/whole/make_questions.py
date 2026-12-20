@@ -8,7 +8,7 @@ The scenario has three documents (make_documents.py beside this writes them, and
 made up): fourteen months of a sister and a brother writing to each other, about six things one after
 another; the minutes of a committee's twelve meetings, each with a matter of its own; and a workbook of
 three sheets. **Run it with `--maps`**: a question for the whole of a document is answered from the map
-that is made when she reads it through (aura/rag/maps.py, aura/llm/reads.py), and without one it is
+that is made when she reads it through (aura/llm/maps.py, aura/llm/reads.py), and without one it is
 given the handful of pieces that score best, as any question is.
 
 **What is asked of the whole** (a summary, an overview, what it is about) must be of all of it: the

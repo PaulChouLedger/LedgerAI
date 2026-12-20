@@ -14,8 +14,8 @@ can be asked about, and no longer once it is deleted.
 
 Beside the passages of the documents the search finds those that say what
 the documents are: one that lists them, and one about each long document
-(rag/about.py), written here each time the documents have changed, with
-the map of each document that has one (rag/maps.py). Those are found by
+(llm/about.py), written here each time the documents have changed, with
+the map of each document that has one (llm/maps.py). Those are found by
 what they mean and not by their words.
 """
 
@@ -28,11 +28,11 @@ import numpy as np
 
 from ingest import api
 from ingest.api import Found, where
-from rag import about, maps
+from llm import about, maps
 
 
 def as_listed(documents: api.Documents) -> tuple[dict, list]:
-    """The documents that can be asked about as rag/about.py and rag/maps.py take them: (name ->
+    """The documents that can be asked about as llm/about.py and llm/maps.py take them: (name ->
     {"size", "mtime_ns", "facts"}, every passage as a {"file", "heading", "text", "parts"} in
     the order of the files' names and of each file)."""
     files = {name: {"size": its["size"], "mtime_ns": its["mtime_ns"], **({"facts": its["counted"]} if its["counted"] else {})}
@@ -45,7 +45,7 @@ def as_listed(documents: api.Documents) -> tuple[dict, list]:
 def listing(data_dir: Path) -> list[dict]:
     """Every one of the user's files with what was made of it (`ingest.api.listing`), and of one
     that is being read through for its map, or is going to be, how far that is and in how many
-    seconds from now it will be done (rag/maps.py, llm/reads.py):
+    seconds from now it will be done (llm/maps.py, llm/reads.py):
 
         {"name": "paper.pdf", "passages": 61, "read_through": 0.25, "ready_in_s": 140}
 
@@ -65,7 +65,7 @@ class Search:
         self._own: list[Found] = []                 # the documents' passages, in the order of the files' names
         self._of: dict = {}                         # file -> its passages, in its order
         self._under: dict = {}                      # (file, heading) -> the passages that stand under it
-        self._more: list[dict] = []                 # those that say what the documents are (rag/about.py)
+        self._more: list[dict] = []                 # those that say what the documents are (llm/about.py)
         self._more_vectors = np.zeros((0, 0), np.float32)
         self._facts: dict = {}                      # file -> what was counted of it as a whole, where something was
         self._maps: dict = {}                       # file -> its map, where it has one that is written
@@ -107,7 +107,7 @@ class Search:
         return self._facts.get(file, {})
 
     def map_of(self, file: str) -> dict:
-        """The map of the document `file` (rag/maps.py): its parts, what each is about, what the
+        """The map of the document `file` (llm/maps.py): its parts, what each is about, what the
         whole is about and where it is filed; {} of a document that has none that is written."""
         self._current()
         return self._maps.get(file, {})
@@ -137,7 +137,7 @@ class Search:
         return [Found(one["file"], one["heading"], one["text"], float(score)) for one, score in zip(self._more, scores)]
 
     def their_list(self, question: str) -> Optional[Found]:
-        """The list of the documents (rag/about.py) as something found, with how close it is to
+        """The list of the documents (llm/about.py) as something found, with how close it is to
         `question`; None on a device that has no document. For what asks of all of them: whether
         `find` has the list among its nearest depends on what else there is on the device."""
         self._current()
@@ -236,7 +236,7 @@ class Search:
         so one passage when one stands out and several when several say it alike. Of two that fit
         the same, the one closer to the question for the embedding model comes first. Each has
         that model's score, as those of `find` have. They are passages of the documents: what
-        rag/about.py writes is not looked up by its words."""
+        llm/about.py writes is not looked up by its words."""
         if not self._current():
             return []
         return self._documents.by_words(question, most, within)

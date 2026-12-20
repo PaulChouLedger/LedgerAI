@@ -1,5 +1,5 @@
 """
-The sum of a workbook's totals is worked out by the code (aura/rag/sums.py).
+The sum of a workbook's totals is worked out by the code (aura/llm/sums.py).
 
 On the Orin NX on 14 December she was asked to summarize the user's expenses
 and said 9,744 dollars where the three sheets come to 13,814.72; with every
@@ -21,8 +21,8 @@ REPO = Path(__file__).resolve().parents[2]
 @pytest.fixture
 def sums(monkeypatch):
     monkeypatch.syspath_prepend(str(REPO / "aura"))
-    monkeypatch.delitem(sys.modules, "rag.sums", raising=False)
-    return importlib.import_module("rag.sums")
+    monkeypatch.delitem(sys.modules, "llm.sums", raising=False)
+    return importlib.import_module("llm.sums")
 
 
 def under(heading, text, paragraph=1):

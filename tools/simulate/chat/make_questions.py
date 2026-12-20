@@ -10,7 +10,7 @@ everything in it is made up). A question is given a handful of its passages, a f
 them all, so the model sees a small part whatever is asked.
 
 **What is asked of the whole** (how many messages, who wrote more, from when to when, a summary) must
-be answered with what the code counted when the document was read (rag/chats.py), or without a
+be answered with what the code counted when the document was read (llm/chats.py), or without a
 number: the Orin NX, 15 December, asked for a summary of such a conversation, said that there were
 twenty-eight messages. So every entry here has, in "never", any count of messages that is not one of
 the counts there are (COUNTS_NOTHING_ELSE): the whole, each person's, a month's. The counts are read

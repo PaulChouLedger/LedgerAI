@@ -6,9 +6,10 @@ trusts one certificate only, the device's, so every request also checks that
 the server presents it. The certificates are made by the server's own code,
 which needs the openssl program.
 
-What became of each document is told by the real ingest and index
-(aura/rag/), with a stand-in for the embedding model, and so is what the
-ingest keeps of a document that was removed. The user's name is kept
+What became of each document is told by the real ingest (aura/ingest/) and
+the listing the app gives the page (llm.library.listing), with a stand-in
+for the embedding model, and so is what the ingest keeps of a document that
+was removed. The user's name is kept
 by a stand-in for the app's settings, and in one test by the settings
 themselves (aura/core/state.py). The page's script is not run here, only
 read: tests/aura/test_upload_page_in_a_browser.py runs it, in Chrome, where
@@ -83,7 +84,7 @@ def another_devices_certificate(tmp_path_factory):
 @pytest.fixture
 def server(upload, data, certificate, monkeypatch):
     tls = upload.tls_settings(certificate, certificate.with_name("upload_key.pem"))
-    from rag.index import listing
+    from llm.library import listing
     running = upload.UploadServer(("127.0.0.1", 0), PASSWORD, data / "input", data, tls, lambda: listing(data),
                                   types.SimpleNamespace(active_user_name=None))
     running.certificate = certificate
@@ -682,17 +683,18 @@ def ingest(data, monkeypatch):
     """The real ingest on the server's data folder, with a stand-in for the
     embedding model. `ingest.read()` is what the service does in the few
     seconds after a file arrives."""
-    import numpy
-    from rag import ingest as module
+    from ingest import run
+    from ingest_stand_ins import Words
+    ingest = run.Ingest(data, Words())
+    ingest.read = ingest.sync
+    yield ingest
+    ingest.close()
 
-    class Embedder:
-        def __call__(self, texts):
-            return numpy.ones((len(texts), 4), numpy.float32) / 2
 
-    monkeypatch.setattr(module, "Embedder", Embedder)
-    ingest = module.Ingest(data)
-    ingest.read = lambda: ingest.sync(settled_only=False)
-    return ingest
+def held_by(ingest):
+    """The documents the ingest has anything of, by name."""
+    from ingest import store
+    return [document.name for document in store.documents.every(ingest.db)]
 
 
 def documents(server, password=PASSWORD):
@@ -780,10 +782,7 @@ def test_a_document_is_removed_and_the_ingest_forgets_what_it_said(server, inges
     assert documents(server) == [{"name": "notes.txt", "passages": 1}], "gone from the list at once"
     assert "[upload] Lisbon trip.txt was removed, from 127.0.0.1\n" in capsys.readouterr().out
     ingest.read()       # the ingest's next look, two seconds later at the most
-    assert "[ingest] Forgot Lisbon trip.txt\n" in capsys.readouterr().out
-    from rag.index import Index, index_file
-    index = Index.load(index_file(data))
-    assert [passage["file"] for passage in index.passages] == ["notes.txt"] and list(index.files) == ["notes.txt"]
+    assert ingest.passages() == 1 and held_by(ingest) == ["notes.txt"]
 
 
 def test_a_browser_that_was_let_in_removes_a_document_from_the_page(server, data):
@@ -875,35 +874,28 @@ def test_a_document_that_cannot_be_deleted_is_said_so_and_stays_listed(server, u
 def test_a_document_removed_while_the_ingest_reads_it_is_forgotten_at_the_next_look(server, ingest, data, monkeypatch, capsys, removed):
     """The ingest reads a file for as long as it takes (a scan, minutes). Removed meanwhile, the document
     is in no list from that moment, the ingest goes on, and at its next look it has nothing of it."""
-    from rag import documents as reader
+    from ingest import parse as reader
     request(server, "POST", "/upload?name=notes.txt", body=b"The plumber is Dev Okafor.\n")
     request(server, "POST", "/upload?name=other.txt", body=b"The flight leaves at seven.\n")
-    read = reader.passages
+    read = reader.read
 
-    def read_while_it_is_removed(path):
+    def read_while_it_is_removed(path, *more):
         if path.name != "notes.txt":
-            return read(path)
+            return read(path, *more)
         if removed == "before it is opened":
             assert remove(server, "notes.txt")[0] == 200
-            return read(path)
-        found = read(path)
+            return read(path, *more)
+        found = read(path, *more)
         assert remove(server, "notes.txt")[0] == 200
         return found
 
-    monkeypatch.setattr(reader, "passages", read_while_it_is_removed)
+    monkeypatch.setattr(reader, "read", read_while_it_is_removed)
     ingest.read()       # the look in which it is removed
     assert documents(server) == [{"name": "other.txt", "passages": 1}], "not listed, whatever the ingest made of it"
-    log = capsys.readouterr().out
-    assert ("[ingest] Cannot use notes.txt: it is damaged, or is not a .txt file (FileNotFoundError" in log
-            if removed == "before it is opened" else "[ingest] Indexed notes.txt: 1 passages" in log)
     ingest.read()       # the next, two seconds later
-    assert "[ingest] Forgot notes.txt\n" in capsys.readouterr().out
-    assert ingest.passages() == 1 and ingest.unreadable() == {}
-    from rag.index import Index, index_file
-    index = Index.load(index_file(data))
-    assert [passage["file"] for passage in index.passages] == ["other.txt"] and list(index.files) == ["other.txt"]
+    assert ingest.passages() == 1 and ingest.unreadable() == {} and held_by(ingest) == ["other.txt"]
     ingest.read()
-    assert documents(server) == [{"name": "other.txt", "passages": 1}] and capsys.readouterr().out.count("[ingest]") == 0
+    assert documents(server) == [{"name": "other.txt", "passages": 1}]
 
 
 def test_the_page_has_a_control_on_each_document_that_asks_before_it_removes(upload):
@@ -1312,8 +1304,8 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
 # --- what must stay true in the source ---------------------------------------------
 
 def test_the_page_the_server_and_the_ingest_agree_on_file_types(upload):
-    from rag import documents
-    assert set(documents.FILE_TYPES) == upload.ALLOWED_SUFFIXES
+    from ingest import parse
+    assert set(parse.FILE_TYPES) == upload.ALLOWED_SUFFIXES
     page = upload.page_html()
     accept = re.search(r'accept="([^"]+)"', page).group(1)
     assert set(accept.split(",")) == upload.ALLOWED_SUFFIXES
@@ -1351,7 +1343,7 @@ def test_aura_starts_the_upload_page_without_letting_it_stop_the_app():
 def screen(upload, data):
     """The app's bus with the upload module answering the screen, and what it said."""
     from core.bus import bus
-    from rag.index import listing
+    from llm.library import listing
     said = []
     bus.clear()         # of whatever a test before left listening
     bus.on("files.listed", lambda **about: said.append(about))
@@ -2401,6 +2393,8 @@ def test_what_is_not_a_document_is_not_removed_at_the_screen(screen, data, monke
     (data / "input" / ".hidden.txt").write_text("not a document")
     screen.pairing.open()
     screen.pairing.take_key(screen.pairing.shown()["key"])
+    from llm.library import listing
+    listing(data)               # the ingest's database is there, as on a device, where its process made it
     before = files_under(data)
     screen.bus.emit("files.remove", name=name)
     assert answered(screen)["documents"] == [{"name": "notes.txt"}], "the screen is told what there is"

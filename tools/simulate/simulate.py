@@ -939,7 +939,7 @@ def index_documents(scenario: Path, data: Path, index: Path | None = None) -> di
         into.parent.mkdir(parents=True)
         for beside in index.parent.glob(index.name + "*"):         # the file, and what was written to it last
             shutil.copy(beside, into.parent / (into.name + beside.name[len(index.name):]))
-        # ... with the maps of its documents, where there are some beside it (aura/rag/maps.py): those a
+        # ... with the maps of its documents, where there are some beside it (aura/llm/maps.py): those a
         # run with --maps made, or a board's own.
         if (index.parent / "maps").is_dir():
             shutil.copytree(index.parent / "maps", into.parent / "maps")

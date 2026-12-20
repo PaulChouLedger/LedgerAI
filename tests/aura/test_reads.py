@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
 from llm import reads                                                                     # noqa: E402
-from rag import maps                                                                      # noqa: E402
+from llm import maps                                                                      # noqa: E402
 from ingest import api, store                                                             # noqa: E402
 from ingest.records import READY, Cut                                                     # noqa: E402
 from llm.library import as_listed, listing                                                # noqa: E402

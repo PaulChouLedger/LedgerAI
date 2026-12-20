@@ -205,9 +205,9 @@ def chrome(tmp_path_factory):
 def device(upload, tmp_path, monkeypatch):
     """A device with the upload page, the real ingest on its data folder, and a note of what is asked of `POST /leave`,
 which a test can have refused."""
-    import numpy
-    from rag import ingest as reads
-    from rag.index import listing
+    from ingest import run
+    from ingest_stand_ins import Words
+    from llm.library import listing
 
     data = tmp_path / "data"
     (data / "input").mkdir(parents=True)
@@ -218,12 +218,7 @@ which a test can have refused."""
                                  # The settings, as far as the page asks for them: nothing is set (the summary reports' schedule).
                                  types.SimpleNamespace(active_user_name=None, get=lambda name, otherwise=None: otherwise))
 
-    class Embedder:
-        def __call__(self, texts):
-            return numpy.ones((len(texts), 4), numpy.float32) / 2
-
-    monkeypatch.setattr(reads, "Embedder", Embedder)
-    ingest = reads.Ingest(data)
+    ingest = run.Ingest(data, Words())
     leave = types.SimpleNamespace(asked=0, refuses="")
     as_it_is = upload._Handler.do_POST
 
@@ -241,10 +236,11 @@ which a test can have refused."""
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     yield types.SimpleNamespace(server=server, input=data / "input", leave=leave, at=f"https://127.0.0.1:{server.server_address[1]}",
-                                read=lambda: ingest.sync(settled_only=False))
+                                read=ingest.sync)
     server.shutdown()
     server.server_close()
     thread.join(timeout=5)
+    ingest.close()
 
 
 @pytest.fixture
@@ -411,7 +407,7 @@ def test_while_aura_reads_a_file_its_bar_goes_as_far_as_the_puck_says_and_is_ful
 def read_through_as(device) -> dict:
     """What the puck's listing says of a document Aura reads through, put into what the real listing says: for
     each name here, how far it is and in how many seconds she will have read it (`read_through`, `ready_in_s`:
-    rag/index.py, from the reader's note). The reader itself wants the model."""
+    llm/library.py, from the reader's note). The reader itself wants the model."""
     through, as_it_is = {}, device.server.listing
     device.server.listing = lambda: [{**document, "read_through": through[document["name"]][0], "ready_in_s": through[document["name"]][1]}
                                      if document["name"] in through and "passages" in document else document

@@ -841,11 +841,11 @@ def test_what_an_ingest_made_comes_without_the_conversations_that_were_put_away_
 
 
 def test_the_maps_beside_what_an_ingest_made_come_with_it_and_those_are_left_as_they_are(sim, tmp_path):
-    """The maps of a board's documents (aura/rag/maps.py), or those a run with --maps made."""
+    """The maps of a board's documents (aura/llm/maps.py), or those a run with --maps made."""
     from ingest import api
     from ingest.records import Cut
     from llm.library import as_listed
-    from rag import maps
+    from llm import maps
     theirs = an_ingests_database(tmp_path / "board", "paper.pdf", [Cut("", f"Sentence {number}.") for number in range(12)])
     files, passages = as_listed(api.Documents(tmp_path / "board"))
     assert files == {"paper.pdf": {"size": 9, "mtime_ns": 5}} and len(passages) == 12

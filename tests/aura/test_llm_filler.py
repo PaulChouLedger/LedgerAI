@@ -405,7 +405,7 @@ def test_the_process_imports_nothing_of_the_app_but_the_engines_two_mends():
     """It is its own program: the bus, the speaker and the screen are the app's."""
     source = (REPO / "aura" / "llm" / "filler.py").read_text()
     imported = [line.strip() for line in source.splitlines()
-                if line.strip().startswith(("from core", "from llm", "from rag", "from speech", "from dialog",
+                if line.strip().startswith(("from core", "from llm", "from speech", "from dialog",
                                             "from device", "from boot", "from screen", "import core", "import llm"))]
     assert imported == ["from core.config import MODELS_DIR",
                         "from llm.engine import _name_the_sequence, _wait_for_each_batch"]

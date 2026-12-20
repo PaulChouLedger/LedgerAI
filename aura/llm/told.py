@@ -58,7 +58,7 @@ from typing import Callable, Optional
 
 from core.config import DATA_DIR
 from core.state import state
-from rag.words import words_of
+from llm.words import words_of
 
 # The sections: a name for the file, the name the user reads (and says: it
 # is given to the model as his own words), and what

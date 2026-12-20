@@ -2,9 +2,9 @@
 (aura/ingest/parse/chat.py, chat_page.py): which page and which text file is one, how each message
 is read, and what is counted of the whole.
 
-The cases are those the code this takes the place of was held to (tests/aura/test_rag_chats.py).
-How a count is said in words is not here: that stays with the old reader of whole documents
-(rag/chats.py) until its own step, and what is counted here has the shape it reads.
+The cases are those the code this took the place of was held to (tests/aura/test_rag_chats.py,
+deleted with aura/rag/ on 19 December). How a count is said in words is not here: that is
+llm/chats.py's (tests/aura/test_llm_chats.py), and what is counted here has the shape it reads.
 
 Every name and word in them is made up.
 

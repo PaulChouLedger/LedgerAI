@@ -1,5 +1,5 @@
 """
-rag.sums -- Adds up what the model would otherwise add up itself, and get wrong.
+llm.sums -- Adds up what the model would otherwise add up itself, and get wrong.
 
     sums.line(found)    # "[Worked out for you: the totals of March (1154.91), April (852.15) and
                         #   May-June (2731) add up to 4738.06.]", or ""

@@ -1,5 +1,5 @@
 """
-rag.maps -- The map of a document: its parts, what each is about, and what it is about as a whole.
+llm.maps -- The map of a document: its parts, what each is about, and what it is about as a whole.
 
 A passage is a few sentences of one place in a document, and a question is
 given the few that are closest to it. That answers a question about one
@@ -22,7 +22,7 @@ kept beside the index, a file a document:
      "whole": "...",                                          what the document is about, in two or three sentences
      "section": "money"}                                      where in the user's library it belongs (SECTIONS)
 
-What is counted of a document is the code's (rag/chats.py, rag/sums.py)
+What is counted of a document is the code's (llm/chats.py, llm/sums.py)
 and is not here. The parts are the code's too: which passages go together,
 and what a part is called. The sentences are a model's, written from the
 part's own text (llm/reads.py): this module has no model and asks for
@@ -46,12 +46,12 @@ import os
 from pathlib import Path
 from typing import Optional
 
-from rag import chats
+from llm import chats
 
 # Raised when a map is made another way, so that the maps there are are made again.
 MADE_THE_WAY = 1
 
-# A document has a map from this many passages on: as it has a passage about itself (rag/about.py).
+# A document has a map from this many passages on: as it has a passage about itself (llm/about.py).
 FROM_PASSAGES = 12
 # How much of a document is one part, in characters: what the model reads at once, with its
 # instructions and what it writes, in a window of 4,096 tokens (llm/engine.py). Text is three

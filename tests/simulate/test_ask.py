@@ -506,7 +506,7 @@ def test_the_documents_asked_about_as_a_whole_are_what_their_script_writes(monke
     assert {line.split(", ")[2].split(":")[0] for line in lines if "I keep rewriting my notice" in line} == {"Jonas Pike"}
     assert {line.split(", ")[2].split(":")[0] for line in lines if "Biscuit ate" in line} == {"Elin Varga"}
     # the minutes are long enough to be read through for a map, and the workbook is not
-    maps = importlib.import_module("rag.maps")
+    maps = importlib.import_module("llm.maps")
     assert len(_as_read(tmp_path / "minutes_2025.md")[1]) >= maps.FROM_PASSAGES
     assert len(_as_read(tmp_path / "Order_Summary_Updated.xlsx")[1]) < maps.FROM_PASSAGES
     assert len(make.MEETINGS) == 12 and len({matter for *_rest, matter, _said in make.MEETINGS}) == 12
@@ -588,7 +588,7 @@ def test_the_documents_about_things_are_what_their_script_writes(monkeypatch, tm
     assert not re.search(r"\b(20|30) March", text[make.MAIL])
     # the app's reader takes each of them, and none is long enough to be read through for a map
     monkeypatch.syspath_prepend(str(REPO / "aura"))
-    maps = importlib.import_module("rag.maps")
+    maps = importlib.import_module("llm.maps")
     assert all(0 < len(_as_read(path)[1]) < maps.FROM_PASSAGES for path in written)
 
 

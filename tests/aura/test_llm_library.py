@@ -22,7 +22,7 @@ from ingest import run, store                            # noqa: E402
 from ingest.records import READY, Cut                    # noqa: E402
 from llm import library                                  # noqa: E402
 from llm.library import Found, Search, as_listed, listing  # noqa: E402
-from rag import maps                                     # noqa: E402
+from llm import maps                                     # noqa: E402
 
 PLUMBER = "Tradespeople\n\nThe plumber is Dev Okafor, 555 0177.\n"
 ALARM = "Alarm\n\nThe burglar alarm is by the front door. The code is 2749.\n"
@@ -105,7 +105,7 @@ def test_all_of_a_short_document_is_given_in_its_order_with_how_close_each_passa
     # a document with more passages than that is not given, nor one that is not there
     assert search.all_of("household_notes.txt", ALARM_CODE, 2) == []
     assert search.all_of("nothing.txt", "alarm", 8) == [] and search.how_many_of("nothing.txt") == 0
-    # what says what the documents are (rag/about.py) is no passage of a document
+    # what says what the documents are (llm/about.py) is no passage of a document
     assert all(passage.file == "household_notes.txt" for passage in whole)
 
 
@@ -316,7 +316,7 @@ def test_nothing_of_a_document_is_in_what_the_search_prints(data, ingest, capsys
     assert printed == "[search] There are 15 passages of 2 documents\n"
 
 
-# --- What the documents are (rag/about.py) ----------------------------------------------------
+# --- What the documents are (llm/about.py) ----------------------------------------------------
 
 def test_the_search_finds_a_passage_that_lists_the_documents(data, ingest):
     put(data, "notes.txt", PLUMBER)
@@ -421,7 +421,7 @@ def test_what_was_counted_is_forgotten_with_the_document(data, ingest):
     assert search.facts_of("messages.html") == {}
 
 
-# --- The maps (rag/maps.py) -------------------------------------------------------------------
+# --- The maps (llm/maps.py) -------------------------------------------------------------------
 
 HANDBOOK = "".join(f"Chapter {n}\n\nRule {n} of the club is about thing{n}.\n\n" for n in range(1, 15))
 
@@ -471,7 +471,7 @@ def test_the_documents_are_listed_as_the_maps_and_what_is_written_about_them_tak
 
 
 def test_the_search_says_what_a_document_is_about_once_its_map_is_written_and_no_longer_when_the_file_changes(data, ingest, capsys):
-    """The map (rag/maps.py) is written minutes after the document can be asked about, by the app
+    """The map (llm/maps.py) is written minutes after the document can be asked about, by the app
     (llm/reads.py): the search reads it when it is there, without the documents having changed."""
     handbook = put(data, "handbook.txt", HANDBOOK)
     put(data, "notes.txt", PLUMBER)
@@ -627,7 +627,7 @@ def test_it_has_every_call_the_engine_makes_on_the_search():
     assert list(inspect.signature(Search.find).parameters) == ["self", "question", "most", "least_score"]
     assert list(inspect.signature(Search.by_words).parameters) == ["self", "question", "most", "within"]
     assert "from llm.library import Found, Search" in engine
-    assert "rag.search" not in engine and "rag.index" not in engine and "rag.where" not in engine
+    assert not re.search(r"\b(from|import) rag\b", engine), "the search of before was deleted on 19 December"
 
 
 def test_the_sentences_an_answer_rests_on_are_asked_of_the_ingest(data, ingest):

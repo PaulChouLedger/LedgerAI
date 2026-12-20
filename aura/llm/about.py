@@ -1,5 +1,5 @@
 """
-rag.about -- What a document is as a whole, and which documents there are.
+llm.about -- What a document is as a whole, and which documents there are.
 
     about.passages(index.passages, index.files)     a passage of each long document, and one that lists them all
 
@@ -24,7 +24,7 @@ here from what the index has, and finds them as it finds the others:
   the heading it begins with.
 
 **What the code counted of a document when it was read is said in both**
-(`facts` of the index's `files`; rag/chats.py). A conversation exported from
+(`counted` of the ingest's files; llm/chats.py). A conversation exported from
 a messenger has a passage about itself however short it is, which says how
 many messages it has, who wrote how many, from when to when and how many in
 each month, and the list says the first three of those. Asked on the Orin NX
@@ -32,7 +32,7 @@ on 15 December to summarise such a conversation, of about 1,400 messages,
 she was given seven pieces of it and said there were twenty-eight: nothing
 she was given said how many there are, and she counted what she saw.
 
-**What a document is about, where it has a map** (rag/maps.py): the two or
+**What a document is about, where it has a map** (llm/maps.py): the two or
 three sentences a model wrote of the whole when the app read it through
 (llm/reads.py) are said in the passage about it, after what it is. Without
 a map the passage is as it was: how the document begins and its headings
@@ -65,7 +65,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from rag import chats
+from llm import chats
 
 # A document gets a passage about itself from this many passages on: twice what a question is given
 # by meaning (PASSAGES in llm/engine.py), which is about four pages.
@@ -98,7 +98,7 @@ def passages(of_the_documents: list[dict], files: dict = None, maps: dict = None
     "heading", "text", "parts"}): the list first, then one of each long
     document and of each conversation. `files` is the index's: what it keeps
     of each file by name, "facts" among it. `maps` is the map of each
-    document that has one, by name (rag/maps.py). None when there is no document."""
+    document that has one, by name (llm/maps.py). None when there is no document."""
     by_file: dict[str, list[dict]] = {}
     for passage in of_the_documents:
         by_file.setdefault(passage["file"], []).append(passage)

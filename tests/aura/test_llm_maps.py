@@ -1,7 +1,8 @@
-"""Tests for the map of a document (aura/rag/maps.py): which documents have one, how a document is
-cut into parts, where a map is kept and when it is no longer used.
+"""Tests for the map of a document (aura/llm/maps.py): which documents have one, how a document is
+cut into parts, where a map is kept and when it is no longer used. That the listing says how far a
+reading is, is held to the new ingest's listing in tests/aura/test_llm_library.py.
 
-Run:  .venv/bin/python -m pytest tests/aura/test_rag_maps.py -q
+Run:  .venv/bin/python -m pytest tests/aura/test_llm_maps.py -q
 """
 
 import json
@@ -11,8 +12,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
-from rag import about, maps                                                               # noqa: E402
-from rag.index import listing                                                             # noqa: E402
+from llm import about, maps                                                               # noqa: E402
 
 A_CONVERSATION = {"kind": "conversation", "messages": 40, "people": {"Ana": 22, "Ben": 18}}
 
@@ -147,25 +147,6 @@ def test_how_far_a_reading_is_is_noted_for_whoever_lists_the_documents(tmp_path)
     maps.note(tmp_path, None)                                                # no note to remove: nothing happens
     maps.note_file(tmp_path).write_text("[1, 2")
     assert maps.noted(tmp_path) == {}
-
-
-def test_the_listing_says_of_a_document_that_is_read_through_how_far_it_is_and_when_it_is_ready(tmp_path):
-    import numpy as np
-    from rag.index import Index, index_file
-    (tmp_path / "input").mkdir()
-    for name in ("paper.txt", "note.txt"):
-        (tmp_path / "input" / name).write_text("Something.")
-    index = Index()
-    for name in ("paper.txt", "note.txt"):
-        stat = (tmp_path / "input" / name).stat()
-        index.files[name] = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
-        index.add(name, [{"heading": "", "text": "Something.", "parts": []}], np.zeros((1, 384), np.float32))
-    index_file(tmp_path).parent.mkdir(parents=True)
-    index.save(index_file(tmp_path))
-    assert listing(tmp_path) == [{"name": "note.txt", "passages": 1}, {"name": "paper.txt", "passages": 1}]
-    maps.note(tmp_path, {"paper.txt": {"read_through": 0.5, "ready_in_s": 90}})
-    assert listing(tmp_path) == [{"name": "note.txt", "passages": 1},
-                                 {"name": "paper.txt", "passages": 1, "read_through": 0.5, "ready_in_s": 90}]
 
 
 def test_the_passage_about_a_document_says_what_it_is_about_where_it_has_a_map():

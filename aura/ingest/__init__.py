@@ -8,5 +8,5 @@ into passages (chunk.py), what stands in it as written is noted
 that is made is in one database (store/), a job a stage a file (queue.py),
 and the chat side asks for it through one module (api.py).
 
-Nothing here imports aura/rag/, which this takes the place of.
+It took the place of aura/rag/, which was deleted on 19 December.
 """

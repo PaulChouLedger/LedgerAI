@@ -473,7 +473,7 @@ def test_the_lines_that_name_a_document_are_the_ones_the_app_writes():
             _whys_written_in(ast.parse(made_up))
     # Every way the engine says where a passage stands is one this file takes for a place.
     from device.report import _PLACE
-    from rag import where
+    from ingest.api import where
 
     class Passage:
         def __init__(self, *parts):

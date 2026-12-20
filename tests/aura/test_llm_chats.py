@@ -1,0 +1,68 @@
+"""Tests for what was counted of a conversation, said in words (aura/llm/chats.py).
+
+These are the cases of tests/aura/test_rag_chats.py that are of how a count is said, which went with
+the code on 19 December when aura/rag/ was deleted; how a conversation is read and counted is held
+by tests/aura/test_ingest_chat.py.
+
+Every name and word in them is made up.
+
+Run:  .venv/bin/python -m pytest tests/aura/test_llm_chats.py -q
+"""
+
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "aura"))
+
+from llm import chats                                   # noqa: E402
+
+
+def test_what_is_counted_of_a_conversation_is_one_and_nothing_else_is():
+    counted = {"kind": "conversation", "title": "Tobias Renner", "messages": 4,
+               "by": [["Mara Lind", 2], ["Tobias Renner", 2]], "first": "2025-06-14", "last": "2025-07-03",
+               "months": [["2025-06", 3], ["2025-07", 1]]}
+    assert chats.is_one(counted) and not chats.is_one({}) and not chats.is_one(None) and not chats.is_one({"kind": "conversation"})
+
+
+def test_it_is_said_in_words():
+    counted = {"kind": "conversation", "title": "Tobias Renner", "messages": 1430, "by": [["Tobias Renner", 720], ["Mara Lind", 710]],
+               "first": "2025-06-14", "last": "2026-09-26", "months": [["2025-06", 72], ["2026-09", 61]]}
+    assert chats.described(counted) == ('a conversation named "Tobias Renner" of 1,430 messages, from 14 June 2025 to 26 September 2026: '
+                                        '720 from Tobias Renner and 710 from Mara Lind')
+    assert chats.described(counted, whose=False) == \
+        'a conversation named "Tobias Renner" of 1,430 messages, from 14 June 2025 to 26 September 2026'
+    assert chats.by_month(counted) == "June 2025: 72; September 2026: 61"
+    assert chats.described({}) == "" and chats.by_month({}) == "" and chats.described({"kind": "something else", "messages": 3}) == ""
+
+
+@pytest.mark.parametrize("counted, said", [
+    ({"messages": 1, "by": [["Mara Lind", 1]], "first": "2025-06-14", "last": "2025-06-14"},
+     "a conversation of one message, all on 14 June 2025, all from Mara Lind"),
+    ({"messages": 5, "by": [["Mara Lind", 3]]}, "a conversation of 5 messages: 3 from Mara Lind"),
+    ({"messages": 5, "by": []}, "a conversation of 5 messages"),
+    ({"messages": 40, "by": [[name, 5] for name in "ABCDEFGH"]},
+     "a conversation of 40 messages: 5 from A, 5 from B, 5 from C, 5 from D, 5 from E, 5 from F and 10 from 2 others"),
+])
+def test_one_message_one_person_and_many(counted, said):
+    assert chats.described({"kind": "conversation", **counted}) == said
+
+
+def test_what_the_ingest_counts_of_a_conversation_is_said_in_words(tmp_path):
+    from ingest import parse
+    text = tmp_path / "chat.txt"
+    text.write_text("[14/06/2025, 18:02:11] Tobias Renner: It's ours.\n"
+                    "[14/06/2025, 18:03:40] Mara Lind: I can't believe we own a boat.\n"
+                    "[03/07/2025, 09:40:02] Mara Lind: We get berth C17.\n", encoding="utf-8")
+    counted = parse.read(text).counted
+    assert chats.described(counted) == ("a conversation of 3 messages, from 14 June 2025 to 3 July 2025: "
+                                        "2 from Mara Lind and 1 from Tobias Renner")
+    assert chats.by_month(counted) == "June 2025: 2; July 2025: 1"
+
+
+def test_nothing_in_it_is_run_or_fetched():
+    source = (REPO / "aura" / "llm" / "chats.py").read_text()
+    for word in ("urllib", "requests", "socket", "subprocess", "open(", "eval(", "exec("):
+        assert word not in source, word
