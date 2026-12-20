@@ -2293,6 +2293,31 @@ def test_the_ingests_script_becomes_the_ingest_of_its_own_tree(tmp_path):
                           capture_output=True).returncode != 0
 
 
+def test_the_ingests_unit_of_before_starts_the_ingest_of_its_tree(tmp_path):
+    """The Orin NX's unit runs `python3 -u .../aura/rag/ingest.py`, and a pack cannot change a unit. That file
+    becomes boot/start_ingest.sh, as the same process and in the folder systemd gave it, so the ingest the old
+    unit starts is the tree's own, and the app tells which tree it runs from as it does with the new unit."""
+    tree, home = tmp_path / "Any Folder" / "tree", tmp_path / "home of somebody"
+    (tree / "boot").mkdir(parents=True)
+    (tree / "aura" / "rag").mkdir(parents=True)
+    for name in ("start_ingest.sh", "paths.sh"):
+        shutil.copy(REPO / "boot" / name, tree / "boot" / name)
+    shutil.copy(REPO / "aura" / "rag" / "ingest.py", tree / "aura" / "rag" / "ingest.py")
+    python = home / "aura-env" / "bin" / "python3"
+    python.parent.mkdir(parents=True)
+    python.write_text('#!/bin/bash\necho "pid $$"\necho "in $PWD"\nprintf "[%s]\\n" "$@"\n')
+    python.chmod(0o755)
+    started = subprocess.Popen([sys.executable, "-u", str(tree / "aura" / "rag" / "ingest.py")], cwd=tree, text=True,
+                               env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out, err = started.communicate(timeout=20)
+    assert started.returncode == 0, err
+    assert out.splitlines() == [f"pid {started.pid}", f"in {tree}", "[-u]", f"[{tree.resolve()}/aura/ingest/run.py]"]
+    # It is all the file does: nothing of the old ingest came back with it.
+    assert sorted(path.name for path in (REPO / "aura" / "rag").iterdir() if path.name != "__pycache__") == ["ingest.py"]
+    assert "import" not in (REPO / "aura" / "rag" / "ingest.py").read_text().replace("import os", "").replace(
+        "from pathlib import Path", "")
+
+
 def test_no_unit_names_a_file_of_the_app():
     """A unit's file is root's once it is installed: no deploy and no pack of the pucks' update changes it. On
     18 December the ingest's unit named aura/rag/ingest.py and the ingest moved; a board with the new tree and
