@@ -1134,7 +1134,7 @@ def test_the_page_is_made_for_a_phone_first(upload):
     fixed = set(re.findall(r"([^{}]+)\{[^{}]*?(?<![-\w])width: \d+px", phone))
     assert {rule.split("*/")[-1].strip() for rule in fixed} <= {
         ".documents .remove", ".documents .remove::before", ".documents .box",
-        ".tabs i", ".switch", ".switch i", ".reports .locked::before"}, fixed     # a mark, the switch and its knob, an icon
+        ".tabs i, .digests .new", ".switch", ".switch i", ".reports .locked::before"}, fixed     # a mark, the switch and its knob, an icon
     assert '<button type="button" class="choose lit">Choose files</button>' in page.split('id="drop"')[1].split("</div>")[0]
     assert ".choose { display: block; width: 100%;" in phone, "as wide as the column, for a thumb"
     assert ":hover" not in style

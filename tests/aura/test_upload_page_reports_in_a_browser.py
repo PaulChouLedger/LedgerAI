@@ -121,17 +121,18 @@ def device(upload, tmp_path, monkeypatch):
                                  upload.tls_settings(data / "upload_cert.pem", data / "upload_key.pem"),
                                  lambda: [{"name": file.name, "passages": 3} for file in sorted((data / "input").iterdir())], Settings())
     said = []
-    for event in ("digest.now", "digest.remove"):
+    for event in ("digest.now", "digest.remove", "digest.seen"):
         bus.on(event, lambda event=event, **about: said.append((event, about)))
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     documents = lambda: digest.documents_in(data / "input")     # noqa: E731
 
     def ready(when=datetime(2026, 12, 19, 1, 14), **more) -> str:
-        """A summary of the documents as they are, finished half an hour after it was begun."""
+        """A summary of the documents as they are, finished half an hour after it was begun, and opened already
+        unless `seen=False` says it has not been."""
         id = server.digests.begin(documents(), when)
         server.digests.update(id, **{"state": "ready", "made": when.replace(minute=52).isoformat(timespec="minutes"), "kind": KIND,
-                                     "title": TITLE, "sections": SECTIONS, "left_out": 2, **more})
+                                     "title": TITLE, "sections": SECTIONS, "left_out": 2, "seen": True, **more})
         return id
 
     yield types.SimpleNamespace(server=server, input=data / "input", settings=server.settings, store=server.digests, said=said,
@@ -318,7 +319,8 @@ def test_the_rows_follow_the_writing_without_a_tap(page, device):
     device.store.update(writing, step="write", done=71)
     row_says(page, "Being written, 71%")
     device.store.update(writing, state="ready", made="2026-12-20T01:48", title=TITLE, sections=SECTIONS)
-    row_says(page, "Ready to read")
+    row_says(page, "Ready to read, not opened yet")
+    assert page.says()["mark"] is True, "one finished and not opened: the light beside Reports"
     assert page.says()["rows"][0]["link"] == "#reports/" + writing and page.says()["now"] is True
 
 
@@ -438,6 +440,21 @@ def test_a_tap_on_a_summary_that_is_ready_opens_it_as_a_page_to_read(page, devic
     assert read["of"] == "Written from 3 documents"
     assert read["documents"] == ["<b>bank<b>_march.pdf", "invoices_2026.xlsx", "lease_harbour_lane.pdf"]
     assert read["does"] == ["[Print or save]", "[Remove]"] and read["changed"] is False
+
+
+def test_one_not_opened_yet_has_a_light_on_its_row_and_beside_reports_until_it_is_opened(page, device):
+    id = device.ready(seen=False)
+    page.reports()
+    row_says(page, "Ready to read, not opened yet")
+    lights = "[...document.querySelectorAll('#digests .new')].filter(i => i.getClientRects().length).length"
+    assert page.run(lights) == 1 and page.says()["mark"] is True
+    assert page.says()["asks"] is None, "the light beside Reports is for the summary: she asks nothing"
+    page.tap("#digests a")
+    page.opened(id)
+    assert ("digest.seen", {"id": id}) in device.said, "the puck is told it was opened: the face's light goes"
+    page.run("history.back()")
+    row_says(page, "Ready to read")
+    assert page.run(lights) == 0 and page.says()["mark"] is False
 
 
 def test_all_of_a_ready_row_opens_it(page, device):

@@ -516,7 +516,7 @@ __HEAD__
   .tabs button { padding: 14px 2px 12px; color: var(--muted); border: 0; border-bottom: 2px solid transparent; border-radius: 0; }
   .tabs button[aria-selected=true] { color: var(--ink); border-bottom-color: var(--ember); }
   /* Beside "Reports": something there waits for him (she asks whether to write a new one). */
-  .tabs i { display: inline-block; width: 8px; height: 8px; margin-left: 8px; vertical-align: 1px; border-radius: 50%; background: var(--ember); }
+  .tabs i, .digests .new { display: inline-block; width: 8px; height: 8px; margin-left: 8px; vertical-align: 1px; border-radius: 50%; background: var(--ember); }
   .reports { width: 100%; max-width: 560px; margin: 0 auto; padding: 32px 20px 48px; overflow-wrap: anywhere; }
   .reports .about { margin-top: 8px; color: var(--muted); }
   /* She is locked: that, and nothing else. */
@@ -559,6 +559,7 @@ __HEAD__
      opened by a tap anywhere on its row. */
   .digests .bar { height: 4px; margin-top: 8px; }
   .digests a { color: inherit; text-decoration: none; }
+  .digests .new { margin: 0 8px 0 0; }                                  /* before the words, not after */
   .digests a::after { content: ""; position: absolute; inset: 0; }
   .digests a:focus-visible { outline: 2px solid var(--ember); outline-offset: 3px; border-radius: 4px; }
   .digests .ready { cursor: pointer; }
@@ -1234,7 +1235,7 @@ const ofDocuments = n => n === 1 ? '1 document' : n + ' documents';
 const percent = d => Math.floor(Math.min(100, Math.max(0, Number(d.done) || 0)));
 // What a summary's row says of what is becoming of it.
 function stateSays(d) {
-  return d.state === 'ready' ? 'Ready to read'
+  return d.state === 'ready' ? (d.unread === true ? 'Ready to read, not opened yet' : 'Ready to read')
        : d.state === 'writing' ? 'Being written, ' + percent(d) + '%'
        : d.state === 'stopped' ? 'Stopped at ' + percent(d) + '%. She goes on with it the next night.'
        : d.state === 'failed' ? 'Could not be finished' + (d.why ? ': ' + d.why : '')
@@ -1331,7 +1332,8 @@ function drawSummaries() {
   if (sums.now || rows.some(d => d.state === 'writing')) wanted = false;      // she has begun it
   if (!rows.some(d => d.id === sumAsking)) sumAsking = null;
   const asks = sums.asks === true && !wanted && !sums.locked;
-  el('tab-mark').hidden = !asks;
+  const unread = rows.some(d => d.state === 'ready' && d.unread === true);
+  el('tab-mark').hidden = !(asks || unread) || !!sums.locked;     // she asks, or one has not been opened yet
   el('summaries-locked').hidden = !sums.locked;
   el('summaries-open').hidden = el('summaries-about').hidden = !!sums.locked;
   showPart();
@@ -1374,6 +1376,11 @@ function drawSummaries() {
       name.textContent = titleOf(d);
     }
     says.textContent = stateSays(d);
+    if (state === 'ready' && d.unread === true) {
+      const light = document.createElement('i');      // not opened yet: the tab's light, before the words
+      light.className = 'new';
+      says.prepend(light);
+    }
     when.textContent = whenSays(d.made || d.began);
     line.append(name, says, when);
     if (state === 'writing' || state === 'stopped') {

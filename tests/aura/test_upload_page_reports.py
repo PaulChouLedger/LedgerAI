@@ -120,7 +120,7 @@ def test_what_the_view_says_before_anything_is_fetched(page):
 
 def test_what_a_row_says_of_each_state(reports):
     says = reports.split("function stateSays(d) {")[1].split("\n}")[0]
-    for line in ("d.state === 'ready' ? 'Ready to read'", "d.state === 'writing' ? 'Being written, ' + percent(d) + '%'",
+    for line in ("d.state === 'ready' ? (d.unread === true ? 'Ready to read, not opened yet' : 'Ready to read')", "d.state === 'writing' ? 'Being written, ' + percent(d) + '%'",
                  "d.state === 'stopped' ? 'Stopped at ' + percent(d) + '%. She goes on with it the next night.'",
                  "d.state === 'failed' ? 'Could not be finished' + (d.why ? ': ' + d.why : '')"):
         assert line in says, line
