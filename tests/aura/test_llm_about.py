@@ -207,6 +207,29 @@ def test_the_list_says_of_a_workbook_its_sheets():
     assert about.passages(as_text)[0]["text"].splitlines()[1] == "bought.txt: March"
 
 
+BOUGHT = [{"file": "bought.xlsx", "heading": "March", "parts": [],
+           "text": "Item: Kiln element; Qty: 1; Total: 229.49\nItem: Wheel head; Qty: 1; Total: 160.75"},
+          {"file": "bought.xlsx", "heading": "May-June", "parts": [], "text": "Invoice number: 88140277; Cost: 412"}]
+
+
+def test_the_list_says_of_a_workbook_its_columns_after_its_sheets(monkeypatch):
+    """whole 13.1, 19 December: of a workbook of three sheets named for their months, "Summarize all my
+    documents." was answered "an Excel file with monthly summaries", and nothing of what its rows were."""
+    line = about.passages(BOUGHT)[0]["text"].splitlines()[1]
+    assert line == "bought.xlsx: its sheets: March; May-June; its columns: Item, Qty, Total, Invoice number, Cost"
+    assert about.passages(BOUGHT[:1])[0]["text"].splitlines()[1] == "bought.xlsx: March; its columns: Item, Qty, Total"
+    monkeypatch.setattr(about, "WORKBOOK_COLUMNS", False)
+    assert about.passages(BOUGHT)[0]["text"].splitlines()[1] == "bought.xlsx: its sheets: March; May-June"
+
+
+def test_a_workbooks_columns_that_do_not_fit_and_a_texts_are_not_said(monkeypatch):
+    monkeypatch.setattr(about, "TITLE_CHARS", 60)       # the least room a document has in a long list
+    others = [passage for number in range(30) for passage in of(f"note_{number}.txt", 1)]
+    assert about.passages(BOUGHT + others)[0]["text"].splitlines()[1] == "bought.xlsx: its sheets: March; May-June"
+    as_text = [{**passage, "file": "bought.txt"} for passage in BOUGHT]
+    assert about.passages(as_text)[0]["text"].splitlines()[1] == "bought.txt: March"
+
+
 def test_of_many_sheets_it_says_the_first_and_how_many_there_are(monkeypatch):
     its = [{"file": "a_year.xlsx", "heading": f"Month number {number}", "text": "A row.", "parts": []} for number in range(1, 13)]
     others = [passage for number in range(30) for passage in of(f"note_{number}.txt", 1)]

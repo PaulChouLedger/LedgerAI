@@ -79,6 +79,13 @@ HEADINGS_CHARS = 420
 LIST_CHARS = 1600
 TITLE_CHARS = 80
 
+# The list names a workbook's columns after its sheets, where they fit in its room: of three sheets named
+# for their months, "Summarize all my documents." was answered "an Excel file with monthly summaries",
+# and nothing of what the rows were (tools/simulate/whole 13.1, 19 December). A row is read as
+# "Item: ...; Qty: ...; Total: ...". False: its sheets alone.
+WORKBOOK_COLUMNS = True
+_COLUMN = re.compile(r"(?:^|; )([^:;\n]{1,40}): ", re.MULTILINE)
+
 # What the list is found and written under, as a passage is under its file and heading.
 LIST_FILE = "my documents"
 LIST_HEADING = "The list of my documents"
@@ -155,10 +162,18 @@ def _what_it_is(file: str, its: list[dict], counted: dict, its_map: dict, room: 
             if len("; ".join([*shown, heading])) > room - 12:
                 break
             shown.append(heading)
-        return ("its sheets: " if len(shown) == len(headings) else f"the first {len(shown)} of its {len(headings)} sheets: ") \
-            + "; ".join(shown)
+        return _with_columns(("its sheets: " if len(shown) == len(headings) else f"the first {len(shown)} of its {len(headings)} sheets: ")
+                             + "; ".join(shown), its, room)
     begins = its[0]["heading"] or " ".join(its[0]["text"].split())
-    return begins if len(begins) <= TITLE_CHARS else begins[:TITLE_CHARS].rsplit(" ", 1)[0] + " ..."
+    begins = begins if len(begins) <= TITLE_CHARS else begins[:TITLE_CHARS].rsplit(" ", 1)[0] + " ..."
+    return _with_columns(begins, its, room) if Path(file).suffix.lower() == ".xlsx" else begins
+
+
+def _with_columns(what: str, its: list[dict], room: int) -> str:
+    """What the list says of a workbook, and its columns after it where they fit in `room` (WORKBOOK_COLUMNS)."""
+    columns = list(dict.fromkeys(column.strip() for passage in its for column in _COLUMN.findall(passage["text"])))
+    with_them = f"{what}; its columns: {', '.join(columns)}"
+    return with_them if WORKBOOK_COLUMNS and columns and len(with_them) <= room else what
 
 
 _SENTENCE_ENDS = re.compile(r"(?<=[.!?])\s+")
