@@ -203,6 +203,14 @@ def test_the_listing_of_a_folder_that_has_no_files_folder_is_empty(tmp_path):
     assert api.listing(tmp_path / "nothing here yet") == [] and api.settled(tmp_path / "nothing here yet")
 
 
+def test_the_listing_makes_no_database_where_there_is_none(tmp_path):
+    """A new device, or one just reset, before the ingest's process has looked: the upload page and
+    the screen list what is there, and nothing is written for a reset to erase again."""
+    put(tmp_path, "notes.txt", PLUMBER)
+    assert api.listing(tmp_path) == [{"name": "notes.txt"}]
+    assert sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*")) == ["input", "input/notes.txt"]
+
+
 def test_the_listing_says_how_far_a_file_is_while_it_is_read(data):
     """The user at the upload page, 15 December: the bars "should be progressive as ingestion progress is
     made and filled once ingestion is complete"."""

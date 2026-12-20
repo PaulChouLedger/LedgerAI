@@ -2393,8 +2393,6 @@ def test_what_is_not_a_document_is_not_removed_at_the_screen(screen, data, monke
     (data / "input" / ".hidden.txt").write_text("not a document")
     screen.pairing.open()
     screen.pairing.take_key(screen.pairing.shown()["key"])
-    from llm.library import listing
-    listing(data)               # the ingest's database is there, as on a device, where its process made it
     before = files_under(data)
     screen.bus.emit("files.remove", name=name)
     assert answered(screen)["documents"] == [{"name": "notes.txt"}], "the screen is told what there is"

@@ -36,7 +36,7 @@ from ingest.embed import Embedder, as_embedded  # noqa: F401  (and so is `as_emb
 from ingest.memory.thread import Thread, rests_on  # noqa: F401  (what a conversation is about)
 from ingest.records import DONE, ERROR, NEW, READY, RUNNING, Exchange, Found  # noqa: F401  (`Exchange` is for the chat side)
 from ingest.search import Search
-from ingest.store import Store
+from ingest.store import Store, database
 
 
 def input_dir(data_dir: Path) -> Path:
@@ -230,7 +230,12 @@ def listing(data_dir: Path, db: Optional[Store] = None) -> list[dict]:
         {"name": "policy.pdf", "progress": 0.4}     it is being read, and how far that is: from 0 to
                                                     under 1, never smaller than it was for the file as
                                                     it is now (stages.py)
+
+    It only reads: where the ingest has no database yet (a new device, or just after a reset,
+    before its process has looked again) each file has its name alone, and nothing is made.
     """
+    if db is None and not database(data_dir).exists():
+        return [{"name": name} for name in sorted(_files(data_dir))]
     db = db if db is not None else _store(data_dir)
     known = {document.name: document for document in store.documents.every(db)}
     passages = store.passages.how_many(db)
