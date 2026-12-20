@@ -38,6 +38,8 @@ from typing import Optional
 FOLDER = "digests"
 FILE = "digest.json"
 NOT_NOW = "not_now.json"    # the documents he said no new summary was wanted for
+ASKED_ALOUD = "asked_aloud.json"    # the documents she asked him aloud about a new summary for
+WANTED = "wanted.json"      # he asked for a new one (the page, or a spoken yes), and it is not begun yet
 KEPT = 10                   # the newest that are kept; an older one goes when another is ready
 
 WRITING, READY, STOPPED, FAILED = "writing", "ready", "stopped", "failed"
@@ -136,26 +138,85 @@ class Digests:
         are. (The user, 19 December: a summary is not written again by itself when the documents
         change; he is asked.) Before the first summary nothing is asked: the schedule writes it."""
         made_of = self.last_made_of()
-        if made_of is None or self.writing() is not None:
+        if made_of is None or self.writing() is not None or self.wanted():
             return False
         if not changed_since({"documents": made_of}, documents_now):
             return False
-        with self._lock:
-            try:
-                with open(self.at / NOT_NOW) as f:
-                    said_no_to = json.load(f)
-            except (OSError, ValueError):
-                said_no_to = None
+        said_no_to = self._load(NOT_NOW)
         return said_no_to is None or changed_since({"documents": said_no_to}, documents_now)
 
     def not_now(self, documents_now: list[dict]) -> None:
         """He wants no new summary of the documents as they are: he is asked again when they change."""
+        self._save(NOT_NOW, list(documents_now))
+
+    def to_ask(self, documents_now: list[dict]) -> bool:
+        """Whether she is to ask him aloud for a new one: he is to be asked (`asks`), and she has not
+        asked of the documents as they are (`asked_aloud`). Read by the conversation, at a start too."""
+        if not self.asks(documents_now):
+            return False
+        asked = self._load(ASKED_ALOUD)
+        return asked is None or changed_since({"documents": asked}, documents_now)
+
+    def asked_aloud(self, documents_now: list[dict]) -> None:
+        """She asked him aloud of the documents as they are: not again until they change."""
+        self._save(ASKED_ALOUD, list(documents_now))
+
+    def want(self, now: Optional[datetime] = None) -> None:
+        """He asked for a new one: nothing is asked of him until it is begun and done (Aura UI)."""
+        self._save(WANTED, {"at": (now or datetime.now()).isoformat(timespec="seconds")})
+
+    def wanted(self) -> bool:
+        return self._load(WANTED) is not None
+
+    def unwant(self) -> None:
+        with self._lock:
+            try:
+                (self.at / WANTED).unlink()
+            except OSError:
+                pass
+
+    def unopened(self) -> Optional[str]:
+        """The newest summary if it is ready and has not been opened on the page."""
+        newest = next((kept for kept in self.every() if kept.get("state") == READY), None)
+        return newest["id"] if newest and not newest.get("seen") else None
+
+    def to_say(self) -> Optional[str]:
+        """The newest summary if it is ready, not opened and not yet said to be ready aloud: what the
+        conversation says at its next greeting, a start's included, and then marks (`said`)."""
+        id = self.unopened()
+        return id if id and not (self.one(id) or {}).get("said_aloud") else None
+
+    def seen(self, id: str) -> None:
+        """It was opened on the page."""
+        self._mark(id, "seen")
+
+    def said(self, id: str) -> None:
+        """She said aloud that it is ready."""
+        self._mark(id, "said_aloud")
+
+    def _mark(self, id: str, what: str) -> None:
+        try:
+            kept = self.one(id)
+            if kept is not None and kept.get("state") == READY and not kept.get(what):
+                self.update(id, **{what: True})
+        except (KeyError, OSError):
+            pass
+
+    def _load(self, name: str):
+        with self._lock:
+            try:
+                with open(self.at / name) as f:
+                    return json.load(f)
+            except (OSError, ValueError):
+                return None
+
+    def _save(self, name: str, value) -> None:
         with self._lock:
             self.at.mkdir(parents=True, exist_ok=True)
-            being_written = self.at / (NOT_NOW + ".new")
+            being_written = self.at / (name + ".new")
             with open(being_written, "w") as f:
-                json.dump(list(documents_now), f)
-            os.replace(being_written, self.at / NOT_NOW)
+                json.dump(value, f)
+            os.replace(being_written, self.at / name)
 
     def last_made_of(self) -> Optional[list]:
         """The documents the newest finished summary was made of, or None when there is none."""
@@ -228,6 +289,8 @@ def as_row(kept: dict, documents_now: list[dict]) -> dict:
            "made": kept.get("made"), "documents": len(kept.get("documents") or []),
            "changed_since": changed_since(kept, documents_now), "kind": kept.get("kind") or "",
            "title": kept.get("title") or ""}
+    if kept.get("state") == READY and not kept.get("seen"):
+        row["unread"] = True
     if kept.get("state") == FAILED:
         row["why"] = kept.get("why") or ""
     if kept.get("state") in (WRITING, STOPPED):

@@ -2310,6 +2310,9 @@ class _Handler(BaseHTTPRequestHandler):
         if kept is None:
             self._json(404, {"error": "there is no such summary"}, NOT_KEPT)
             return
+        if kept.get("state") == digest.READY and not kept.get("seen"):
+            self.server.digests.seen(id)
+            bus.emit("digest.seen", id=id)      # the face's light goes out
         self._json(200, digest.as_read(kept), NOT_KEPT)
 
     def _digest_asked(self, path: str, id: str) -> None:
@@ -2321,12 +2324,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(423, {"error": "locked"})
             return
         if path == "/digests/now":
+            self.server.digests.want()      # he is asked nothing until it is done
             bus.emit("digest.now")
             print("[upload] A summary report was asked for now")
             self._json(200, {"ok": True})
             return
         if path == "/digests/not_now":
             self.server.digests.not_now(digest.documents_in(self.server.input_dir))
+            bus.emit("digest.not_now")
             print("[upload] No new summary report is wanted of the documents as they are")
             self._json(200, {"ok": True})
             return

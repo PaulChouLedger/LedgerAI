@@ -245,6 +245,50 @@ def test_when_the_documents_change_she_asks_once_and_writes_when_he_says_yes(mod
     assert digest.Digests(digest.folder(data)).one(second)["state"] == digest.READY
 
 
+def test_asked_for_now_it_is_kept_across_a_start_of_the_app(modules, tmp_path):
+    w, digest, bus = modules
+    d, *_ = a_digester(modules, tmp_path, Settings(on=False), hour=14)
+    bus.emit("digest.now")
+    bus.clear()
+    again, *_ = a_digester(modules, tmp_path, Settings(on=False), hour=14)
+    assert again.due() == "", "the app started again in between: he still asked for it"
+    id = again.look()
+    store = digest.Digests(digest.folder(tmp_path / "data"))
+    assert store.one(id)["state"] == digest.READY and not store.wanted()
+
+
+def test_a_spoken_no_and_her_marks_reach_the_store(modules, tmp_path):
+    w, digest, bus = modules
+    d, clock, heard, data, _model = a_digester(modules, tmp_path)
+    id = d.look()
+    store = digest.Digests(digest.folder(data))
+    bus.emit("digest.said", id=id)
+    assert store.one(id)["said_aloud"] is True and store.to_say() is None
+    (data / "input" / "lease.md").write_text("y")
+    now = digest.documents_in(data / "input")
+    bus.emit("digest.asked")
+    assert store.to_ask(now) is False and store.asks(now) is True
+    bus.emit("digest.not_now")
+    assert store.asks(now) is False
+    heard.clear()
+    assert d.look() is None and heard == [], "he said no: nothing is asked and nothing is written"
+
+
+def test_at_a_start_the_face_is_told_of_a_summary_not_yet_opened(modules, tmp_path):
+    w, digest, bus = modules
+    d, clock, heard, data, _model = a_digester(modules, tmp_path)
+    id = d.look()
+    heard.clear()
+    d.start()
+    d.stop()
+    assert heard == [("digest.ready", {"id": id})]
+    digest.Digests(digest.folder(data)).seen(id)
+    heard.clear()
+    d.start()
+    d.stop()
+    assert heard == []
+
+
 def test_she_gives_way_when_spoken_to_and_makes_the_call_again(modules, tmp_path):
     w, digest, bus = modules
     calls = []
@@ -314,6 +358,9 @@ class Completions:
     def __init__(self, *replies):
         self.replies, self.prompts = list(replies), []
 
+    def tokenize(self, text, special=True):
+        return [0] * (len(text) // 4)       # a token every four bytes
+
     def create_completion(self, prompt, max_tokens, temperature, top_p, stop, stream):
         self.prompts.append((prompt, max_tokens, stop))
         pieces, finish = self.replies.pop(0)
@@ -353,7 +400,7 @@ def test_she_thinks_and_only_what_follows_the_thought_is_given_back(engine):
 
 def test_a_thought_that_runs_out_is_ended_for_her_and_she_answers_from_it(engine):
     one = engine((["And then ", "and then"], "length"), (["FINDING: late"], "stop"))
-    assert one.chat_direct("Find.", "Passages.", thinking=10) == "FINDING: late"
+    assert one.chat_direct("Find.", "Passages.", thinking=200) == "FINDING: late"
     second = one._llm.prompts[1][0]
     assert second.endswith("and then" + "\n\nConsidering the limited time by the user, I have to give the solution "
                            "based on the thinking directly now.\n</think>\n\n")
@@ -371,3 +418,27 @@ def test_without_thinking_nothing_changes(engine):
     one._llm.create_chat_completion = lambda **how: calls.append(how) or {"choices": [{"message": {"content": " Hi. "}}]}
     assert one.chat_direct("Greet.", "Go.", thinking=100) == "Hi.", "a model without its own template does not think"
     assert one.chat_direct("Greet.", "Go.") == "Hi." and len(calls) == 2
+
+
+def test_the_thought_is_kept_within_the_context(engine, monkeypatch):
+    import llm.engine as module
+    monkeypatch.setattr(module, "N_CTX", 1000)
+    one = engine((["Hm."], "stop"), (["Yes."], "stop"))
+    one._formatter = lambda messages: type("Made", (), {"prompt": "x" * 2000 + "<think>\n\n</think>\n\n"})()
+    assert one.chat_direct("S.", "U.", max_tokens=100, thinking=2048) == "Yes."
+    (_first, most, _stop), _second = one._llm.prompts
+    assert most == 1000 - len("x" * 2000 + "<think>\n\n</think>\n\n") // 4 - 100 - 48, "it thinks only as far as the context has room"
+
+
+def test_with_too_little_room_she_answers_without_thinking_and_with_none_not_at_all(engine, monkeypatch, capsys):
+    import llm.engine as module
+    monkeypatch.setattr(module, "N_CTX", 1000)
+    one = engine((["Yes."], "stop"))
+    one._formatter = lambda messages: type("Made", (), {"prompt": "x" * 3000 + "<think>\n\n</think>\n\n"})()
+    assert one.chat_direct("S.", "U.", max_tokens=100, thinking=2048) == "Yes."
+    [(prompt, most, _stop)] = one._llm.prompts
+    assert prompt.endswith("<think>\n\n</think>\n\n") and most == 100
+    one = engine()
+    one._formatter = lambda messages: type("Made", (), {"prompt": "x" * 4000 + "<think>\n\n</think>\n\n"})()
+    assert one.chat_direct("S.", "U.", max_tokens=100, thinking=2048) == "" and one._llm.prompts == []
+    assert "a prompt that leaves no room for its answer is not asked" in capsys.readouterr().out

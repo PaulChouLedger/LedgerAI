@@ -46,6 +46,7 @@ LLM_MODEL_FILE = "Qwen3.5-9B-Q4_K_M.gguf"
 # What the template ends a prompt in with the thinking off; and what a thought
 # that ran out of tokens is ended with (Qwen's own words for it).
 _THOUGHT_NOTHING = "<think>\n\n</think>\n\n"
+_THINKS_AT_LEAST = 128      # with less room than this left for a thought, the model is not asked to think
 _OUT_OF_THOUGHT = "\n\nConsidering the limited time by the user, I have to give the solution based on the thinking directly now."
 NOT_THINKING = {"enable_thinking": False, "thinking": False, "reasoning": False, "enable_reasoning": False,
                 "reasoning_effort": "none", "thinking_budget": 0}
@@ -1953,13 +1954,17 @@ class LLMEngine:
 
     def _thought(self, messages: list, max_tokens: int, temperature: float, until, thinking: int) -> str:
         """chat_direct with the model thinking first (Qwen3.5's own way: the prompt ends in an open
-        <think>). A thought that has not ended within `thinking` tokens is ended for it, and the
-        model told to answer from it. With the GPU held."""
-        prompt = self._formatter(messages=messages).prompt
-        if prompt.endswith(_THOUGHT_NOTHING):
-            prompt = prompt[: -len(_THOUGHT_NOTHING)] + "<think>\n"
-        elif not prompt.endswith("<think>\n"):
-            prompt += "<think>\n"
+        <think>). It thinks as far as `thinking` tokens, or as far as the context leaves room for
+        after the answer's `max_tokens`, and with too little room for that it does not think. A
+        thought that has not ended so is ended for it, and the model told to answer from it.
+        With the GPU held."""
+        closed = self._formatter(messages=messages).prompt
+        if not closed.endswith(_THOUGHT_NOTHING):
+            closed = closed.removesuffix("<think>\n") + _THOUGHT_NOTHING
+        room = N_CTX - len(self._llm.tokenize(closed.encode(), special=True)) - max_tokens - 48
+        if room < 0:
+            print(f"[llm_engine] chat_direct: a prompt that leaves no room for its answer is not asked ({-room} tokens over)")
+            return ""
 
         def written(prompt: str, most: int, stop: list) -> tuple:
             text, ended = "", False
@@ -1971,11 +1976,14 @@ class LLMEngine:
                     return text, None
             return text, ended
 
-        thought, ended = written(prompt, thinking, ["</think>", "<|im_end|>"])
-        if ended is None:
-            return ""
-        prompt += thought + ("" if ended else _OUT_OF_THOUGHT) + "\n</think>\n\n"
-        answer, ended = written(prompt, max_tokens, ["<|im_end|>"])
+        thinking = min(thinking, room)
+        if thinking >= _THINKS_AT_LEAST:
+            prompt = closed[: -len(_THOUGHT_NOTHING)] + "<think>\n"
+            thought, ended = written(prompt, thinking, ["</think>", "<|im_end|>"])
+            if ended is None:
+                return ""
+            closed = prompt + thought + ("" if ended else _OUT_OF_THOUGHT) + "\n</think>\n\n"
+        answer, ended = written(closed, max_tokens, ["<|im_end|>"])
         return "" if ended is None else answer.strip()
 
     def _read_the_instructions(self) -> None:

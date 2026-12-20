@@ -164,7 +164,7 @@ def heard(monkeypatch):
     """What the server says on the app's bus."""
     from core.bus import bus
     said = []
-    for event in ("digest.now", "digest.remove"):
+    for event in ("digest.now", "digest.remove", "digest.not_now", "digest.seen"):
         bus.on(event, lambda event=event, **about: said.append((event, about)))
     yield said
     bus.clear()
@@ -333,3 +333,74 @@ def test_while_she_is_locked_nothing_is_asked(server, digest):
 def test_a_request_of_the_summaries_that_is_not_one_is_404(server, digest):
     assert request(server, "POST", "/digests/other")[0] == 404
     assert request(server, "GET", "/digests/other")[0] == 404
+
+
+# --- What the face, the page and her spoken lines are told (Aura UI's and Aura sound's asks, 20 December)
+
+def test_a_ready_summary_is_unread_until_it_is_opened_once(server, digest, heard):
+    id = a_ready_summary(server, digest)
+    [row] = json.loads(request(server, "GET", "/digests")[2])["digests"]
+    assert row["unread"] is True
+    assert request(server, "GET", f"/digests/one?id={id}")[0] == 200
+    assert heard == [("digest.seen", {"id": id})]
+    [row] = json.loads(request(server, "GET", "/digests")[2])["digests"]
+    assert "unread" not in row, "a row that is read has nothing to say of it"
+    request(server, "GET", f"/digests/one?id={id}")
+    assert heard == [("digest.seen", {"id": id})], "opened again, nothing more is said"
+    assert server.digests.unopened() is None
+
+
+def test_a_row_being_written_or_failed_is_never_unread(digest, tmp_path):
+    store = digest.Digests(tmp_path)
+    writing = store.begin([], datetime(2026, 12, 20, 1, 0))
+    failed = store.begin([], datetime(2026, 12, 20, 1, 1))
+    store.update(failed, state=digest.FAILED, why="x")
+    assert [("unread" in digest.as_row(kept, [])) for kept in store.every()] == [False, False]
+    assert store.unopened() is None and writing
+
+
+def test_asked_for_now_nothing_is_asked_of_him_until_it_is_begun(server, digest):
+    (server.input_dir / "notes.txt").write_text("a")
+    a_ready_summary(server, digest)
+    (server.input_dir / "bank.txt").write_text("b")
+    assert asks(server) is True
+    assert request(server, "POST", "/digests/now")[0] == 200
+    assert asks(server) is False and server.digests.wanted()
+    server.digests.unwant()
+    assert asks(server) is True
+
+
+def test_not_now_on_the_page_is_said_on_the_bus_as_a_spoken_no_is(server, digest, heard):
+    assert request(server, "POST", "/digests/not_now")[0] == 200
+    assert heard == [("digest.not_now", {})]
+
+
+def test_she_says_a_summary_is_ready_once_and_not_one_he_has_opened(digest, tmp_path):
+    store = digest.Digests(tmp_path)
+    old = store.begin([], datetime(2026, 12, 19, 1, 0))
+    store.update(old, state=digest.READY)
+    store.said(old)
+    new = store.begin([], datetime(2026, 12, 20, 1, 0))
+    assert store.to_say() is None, "the newest is still being written"
+    store.update(new, state=digest.READY)
+    assert store.to_say() == new and store.unopened() == new
+    store.said(new)
+    assert store.to_say() is None and store.unopened() == new, "said aloud, the face's light stays until it is opened"
+    third = store.begin([], datetime(2026, 12, 21, 1, 0))
+    store.update(third, state=digest.READY)
+    store.seen(third)
+    assert store.to_say() is None, "opened on the page before she said it: nothing to say"
+
+
+def test_she_asks_aloud_once_for_the_documents_as_they_are(digest, tmp_path):
+    store = digest.Digests(tmp_path)
+    id = store.begin([{"name": "a.txt", "size": 1, "time": 1}], datetime(2026, 12, 20, 1, 0))
+    store.update(id, state=digest.READY)
+    now = [{"name": "a.txt", "size": 1, "time": 1}, {"name": "b.txt", "size": 2, "time": 2}]
+    assert store.to_ask(now) is True
+    store.asked_aloud(now)
+    assert store.to_ask(now) is False and store.asks(now) is True, "the page still asks"
+    later = now + [{"name": "c.txt", "size": 3, "time": 3}]
+    assert store.to_ask(later) is True
+    store.not_now(later)
+    assert store.to_ask(later) is False

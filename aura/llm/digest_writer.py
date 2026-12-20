@@ -68,6 +68,7 @@ PASSAGES_A_TOPIC = 10       # the passages a thing to find out is given, closest
 CALL_CHARS = 5000           # the most of the documents one call is given: about two thousand tokens
 ABOUT_CHARS = 4500          # the most of what the documents are about the first call is given
 FINDINGS_CHARS = 4500       # the most of the findings a section is written from
+BEFORE_CHARS = 2000         # the most of the sections already written a section is given, the last of them
 PLAN_TOKENS = 320
 FINDING_TOKENS = 300
 SECTION_TOKENS = 320
@@ -283,7 +284,7 @@ class Writer:
         for n, (title, how) in enumerate(SECTIONS):
             if n < len(sections):
                 continue
-            before = "\n\n".join(f"{done['title']}: {done['text']}" for done in sections) or "(none yet)"
+            before = "\n\n".join(f"{done['title']}: {done['text']}" for done in sections)[-BEFORE_CHARS:] or "(none yet)"
             answer = self._asked(A_SECTION.format(how=how), f"[{kept.get('kind') or 'documents'}]\n\nFindings:\n{findings}"
                                  f"\n\nSections already written:\n{before}", SECTION_TOKENS)
             if answer is None:
@@ -325,7 +326,6 @@ class Digester:
         self._documents_of = documents      # data folder -> ingest.api.Documents
         self._clock, self._now, self._ends, self._after = clock, now, ends, after
         self.writing: Optional[str] = None
-        self._asked_now = False
         self._removed: set = set()
         self._told_asks_for: Optional[list] = None
         self._heard = self._speaking = self._answering = self._at_the_lock = False
@@ -340,7 +340,10 @@ class Digester:
         bus.on("llm.finished", lambda **_kw: self._somebody(answering=False))
         bus.on("lock.state", self._on_lock)
         bus.on("lock.opened", lambda **_kw: self._on_lock(locked=False))
-        bus.on("digest.now", lambda **_kw: setattr(self, "_asked_now", True))
+        bus.on("digest.now", lambda **_kw: self._store().want())
+        bus.on("digest.not_now", lambda **_kw: self._store().not_now(self._documents_now()))
+        bus.on("digest.said", lambda id="", **_kw: self._store().said(id))
+        bus.on("digest.asked", lambda **_kw: self._store().asked_aloud(self._documents_now()))
         bus.on("digest.remove", lambda id="", **_kw: self._removed.add(id))
 
     # ----- Who else is at it -----
@@ -376,7 +379,22 @@ class Digester:
     def _folder(self) -> Path:
         return self._data_dir or Path(config.DATA_DIR)
 
+    def _store(self) -> digest.Digests:
+        return digest.Digests(digest.folder(self._folder()))
+
+    def _documents_now(self) -> list:
+        return digest.documents_in(self._folder() / "input")
+
+    @property
+    def _asked_now(self) -> bool:
+        """He asked for one (the page, or a spoken yes), and it is not begun: kept in the store, so a
+        start of the app in between does not lose it."""
+        return self._store().wanted()
+
     def start(self) -> None:
+        unopened = self._store().unopened()
+        if unopened:
+            bus.emit("digest.ready", id=unopened)       # the face's light, after a start
         if self._thread is None:
             self._stop.clear()
             self._thread = threading.Thread(target=self._watch, daemon=True, name="digest")
@@ -407,13 +425,14 @@ class Digester:
             return "she is locked"
         if not self._loaded():
             return "the model is not loaded"
-        if not self._asked_now:
+        asked_now = self._asked_now
+        if not asked_now:
             if not settings.get("digest_on", False):
                 return "it is switched off"
             hour = self._now().hour
             if not digest.in_hours(hour, settings.get("digest_from", digest.FROM_HOUR), settings.get("digest_to", digest.TO_HOUR)):
                 return "it is not in his hours"
-        if self._busy() or self._clock() - self._somebody_at < (SETTLES_S if self._asked_now else QUIET_S):
+        if self._busy() or self._clock() - self._somebody_at < (SETTLES_S if asked_now else QUIET_S):
             return "somebody spoke to her a while ago"
         if self._reading():
             return "a document is being read through"
@@ -424,21 +443,22 @@ class Digester:
         why_not = self.due()
         if why_not:
             return None
-        store = digest.Digests(digest.folder(self._folder()))
-        input_dir = self._folder() / "input"
-        now_documents = digest.documents_in(input_dir)
+        store = self._store()
+        now_documents = self._documents_now()
         documents = self._documents()
         if not documents.settled():
             return None
+        asked_now = self._asked_now
         cut_short = store.writing()
-        if cut_short and not self._asked_now and not digest.changed_since(cut_short, now_documents):
+        if cut_short and not asked_now and not digest.changed_since(cut_short, now_documents):
             id = cut_short["id"]
         else:
             if cut_short:
                 store.update(cut_short["id"], state=digest.FAILED, why="the documents changed while it was written")
             if not now_documents:
+                store.unwant()
                 return None
-            if store.last_made_of() is not None and not self._asked_now:
+            if store.last_made_of() is not None and not asked_now:
                 if store.asks(now_documents):
                     if self._told_asks_for != now_documents:
                         self._told_asks_for = now_documents
@@ -448,9 +468,9 @@ class Digester:
             id = store.begin(now_documents, self._now())
             bus.emit("digest.begin", id=id)
             print(f"[digest] A summary report of {len(now_documents)} document(s) is begun: {id}")
-        if self._asked_now:
+        if asked_now:
             store.update(id, asked_now=True)
-        self._asked_now = False
+        store.unwant()
         return self._write(store, id, documents)
 
     def _write(self, store: digest.Digests, id: str, documents) -> Optional[str]:
