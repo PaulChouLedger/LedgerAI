@@ -126,6 +126,9 @@ def test_a_run_is_counted_by_how_each_question_asks(measure, tmp_path, capsys):
     # every question of a run counts for its whole set, the measure's or not
     assert score.whole_sets(tmp_path)["household"] == {"questions": 2, "right": 1}
     assert len(score.rows_of(tmp_path, everything=True)[0]) == 8
+    # what was given every document its answer draws on and was not answered right, in every run: the answer
+    # was in front of her and was missed (the compared one was given one of its two, and is not of them)
+    assert score.given_and_missed(tmp_path) == {"household": ["1"]}
     # the words of a passage that the entry names count for "found"
     named = _result("1.1", ["tidewater_joinery_profile.md"], more=[{"what": 'a passage with "Seven people" was found', "ok": False}])
     assert score.row_of("things", named, score.questions_of("things")["1.1"], "lookup", {})["found"] is False
@@ -133,6 +136,7 @@ def test_a_run_is_counted_by_how_each_question_asks(measure, tmp_path, capsys):
     assert score.main([str(tmp_path)]) == 0
     first = capsys.readouterr().out
     assert "follow_household 1.4 [follow_up, notes]  NOT FOUND" in first and "not run: whole, chat, expenses, follow_things, recall_things" in first
+    assert "given the answer, and missed it: 1\n  household                      1\n" in first
     assert json.loads((tmp_path / "measure.json").read_text())["whole sets"]["things"] == {"questions": 3, "right": 2}
     # ... and a later run is shown with these beside it
     later = tmp_path / "later"

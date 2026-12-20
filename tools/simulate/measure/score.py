@@ -129,6 +129,18 @@ def whole_sets(out: Path) -> dict:
     return counted
 
 
+def given_and_missed(out: Path) -> dict:
+    """Of every question of each run that is there, those that were given every document their right
+    answer draws on (and the words of their `passage`) and were not answered right: the answer was in
+    front of her and was missed. By run, the questions' numbers."""
+    rows, _ = rows_of(out, everything=True)
+    missed: dict = {}
+    for row in rows:
+        if row["found"] and not row["right"]:
+            missed.setdefault(row["run"], []).append(row["number"])
+    return missed
+
+
 def line(name: str, now: dict, before=None) -> str:
     def said(one: dict) -> str:
         found = f"{one['found']:>3} of {one['of']:<3}" if one["of"] else " " * 10
@@ -145,7 +157,7 @@ def main(arguments: list) -> int:
     out = Path(arguments[0])
     beside = Path(arguments[arguments.index("--beside") + 1]) if "--beside" in arguments else None
     rows, missing = rows_of(out, everything="--all" in arguments)
-    made = {**figures(rows), "whole sets": whole_sets(out), "not run": missing}
+    made = {**figures(rows), "whole sets": whole_sets(out), "given and missed": given_and_missed(out), "not run": missing}
     before = json.loads((beside / "measure.json").read_text()) if beside else {}
     if "--all" not in arguments:
         (out / "measure.json").write_text(json.dumps(made, indent=1) + "\n")
@@ -160,6 +172,11 @@ def main(arguments: list) -> int:
         print(f"  {run:<30} {now['right']:>4} of {now['questions']}" + (f"      before: {was['right']} of {was['questions']}" if was else ""))
     if missing:
         print("not run: " + ", ".join(missing))
+    was = before.get("given and missed") if before else None
+    print(f"given the answer, and missed it: {sum(len(some) for some in made['given and missed'].values())}"
+          + (f"      before: {sum(len(some) for some in was.values())}" if was is not None else ""))
+    for run, some in made["given and missed"].items():
+        print(f"  {run:<30} {', '.join(some)}")
     print("not right, or not found")
     for row in rows:
         if row["asks"] != "other" and (not row["right"] or row["found"] is False):
