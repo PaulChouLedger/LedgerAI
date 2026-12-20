@@ -147,8 +147,6 @@ RESTART_NOTE = Path("/run/aura-apply/restart")
 SERVICE_WHY = "it needs a part that only a service visit installs"
 # The install script's own making of a tree's Python environment and models, as this account.
 PREPARE = ("setup", "install_board.sh")
-# What the app runs with that the making must not have: it fetches what is not there.
-NOT_FOR_PREPARE = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME")
 
 MANIFEST_MAX_BYTES = 64 * 1024
 SIGNATURE_MAX_BYTES = 1024
@@ -324,9 +322,8 @@ def keep_pack(pack: Path, manifest: bytes, signature: bytes, checksum: str, kept
 def _prepare(tree: Path, models: Path) -> str:
     """Make the Python environment and the models of `tree` (a pack not in place yet) with its own install
     script, as this account, beside what runs. "" when they are whole, or why not."""
-    env = {name: value for name, value in os.environ.items() if name not in NOT_FOR_PREPARE}
-    env["AURA_MODELS_DIR"] = str(models)
-    env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
+    env = {"HOME": str(Path.home()), "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
+           "AURA_MODELS_DIR": str(models)}
     try:
         making = subprocess.Popen(["bash", str(tree.joinpath(*PREPARE)), "--prepare"], env=env, cwd=tree,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
