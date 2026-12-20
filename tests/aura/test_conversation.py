@@ -159,7 +159,8 @@ def app(monkeypatch, tmp_path):
     bus.on("mute.toggled", lambda muted=False, **kw: app.mutes.append(muted))
     monkeypatch.setattr(module, "time", Clock)
     monkeypatch.setattr(module, "LOOKS_EVERY_S", 3600.0)
-    app.conversation = module.Conversation(app.speaker, app.llm)
+    app.data_dir = tmp_path / "data"       # the summary reports (llm/digest.py): none, unless a test writes one
+    app.conversation = module.Conversation(app.speaker, app.llm, data_dir=app.data_dir)
     app.state = module.state
     app.module = module
     yield app
@@ -1439,3 +1440,211 @@ def test_with_no_reading_and_with_a_client_that_has_no_reader_everything_is_as_i
     app.hears("Who signed the lease?")
     assert app.asked_the_llm() == ["Who is the plumber?", "Who signed the lease?"] and app.speaker.said == []
     del app.llm.reader
+
+
+# --- The summary report: her greeting says that one is ready, or asks for a new one ------------------------
+
+@pytest.fixture
+def summary(app):
+    """The store of the summary reports, in the test's data folder, and what the writing does with the
+    conversation's events (llm/digest_writer.py): `said` and `asked` are kept, `now` and `not_now` noted."""
+    digest = importlib.import_module("llm.digest")
+    lines = importlib.import_module("boot.conversation_engine")
+    bus = importlib.import_module("core.bus").bus
+    store = digest.Digests(digest.folder(app.data_dir))
+    inbox = app.data_dir / "input"
+    inbox.mkdir(parents=True)
+
+    class Summary:
+        events = []
+
+        def documents(self):
+            return digest.documents_in(inbox)
+
+        def a_document(self, name):
+            (inbox / name).write_text(name)
+            return self
+
+        def is_ready(self):
+            id = store.begin(self.documents())
+            store.update(id, state=digest.READY)
+            return id
+
+        def kinds(self):
+            """What she said, as the kind of each summary line, or the line itself."""
+            found = []
+            for text in app.speaker.said:
+                kinds = [kind for kind, (pool, _, _) in lines.SUMMARY_LINES.items()
+                         if text in pool or text in {line.replace(", {name}", "") for line in pool}
+                         or any(re.fullmatch(re.escape(line).replace(re.escape("{name}"), ".+"), text) for line in pool)]
+                found.append(kinds[0] if kinds else text)
+            return found
+
+    s = Summary()
+    s.store, s.lines = store, lines
+    bus.on("digest.said", lambda id="", **_kw: (s.events.append(("digest.said", id)), store.said(id)))
+    bus.on("digest.asked", lambda **_kw: (s.events.append(("digest.asked", "")), store.asked_aloud(s.documents())))
+    bus.on("digest.now", lambda **_kw: s.events.append(("digest.now", "")))
+    bus.on("digest.not_now", lambda **_kw: (s.events.append(("digest.not_now", "")), store.not_now(s.documents())))
+    return s
+
+
+def asleep_then_woken(app):
+    app.speaker_speaks().hears("Go to sleep.")
+    app.she_has_said_it()
+    app.taps_the_dark_screen()
+
+
+def test_with_no_summary_ready_her_greeting_is_the_regular_one(app, summary):
+    summary.a_document("lease.pdf")
+    asleep_then_woken(app)
+    assert app.speaker.said[-1] == AWAKE and summary.events == []
+
+
+def test_a_summary_ready_is_her_greeting_once_when_it_has_been_said_to_its_end(app, summary):
+    """The user, 20 December: "If no new summary is available, regular starting greet line. If summary is
+    available, then a line stating so"."""
+    id = summary.a_document("lease.pdf").is_ready()
+    asleep_then_woken(app)
+    assert summary.kinds()[-1] == "summary_ready"
+    assert summary.events == [], "not marked before it has been said"
+    app.she_has_said_it()
+    assert summary.events == [("digest.said", id)]
+    assert app.listens_on, "she listens after it, as after any greeting"
+    app.hears("Go to sleep.")
+    app.she_has_said_it()
+    app.taps_the_dark_screen()
+    assert app.speaker.said[-1] == AWAKE, "said once: the next greeting is the regular one"
+
+
+def test_a_summary_line_cut_short_is_said_again_at_the_next_greeting(app, summary):
+    summary.a_document("lease.pdf").is_ready()
+    asleep_then_woken(app)
+    app.hears("Who is the plumber?")       # before it was over: the next question stops it
+    app.answer_is_written()
+    assert summary.events == []
+    app.speaker.finishes()
+    app.hears("Go to sleep.")
+    app.she_has_said_it()
+    app.taps_the_dark_screen()
+    assert summary.kinds()[-1] == "summary_ready"
+
+
+def test_opened_by_the_lock_she_greets_with_a_hello_by_name_that_says_the_summary_is_ready(app, summary, monkeypatch):
+    summary.a_document("lease.pdf").is_ready()
+    monkeypatch.setattr(app.state, "active_user_name", "Sam")
+    app.speaker_speaks().hears("Go to sleep.")
+    app.she_has_said_it()
+    app.says("lock.state", locked=True)
+    app.taps_the_dark_screen()
+    app.says("lock.state", locked=False)
+    app.says("lock.opened", first=False, greeting="Hello, Sam. I'm listening.")
+    said = app.speaker.said[-1]
+    assert summary.kinds()[-1] == "summary_ready_hello" and said.startswith(("Hello, Sam.", "Hi, Sam.", "Hey, Sam."))
+
+
+def test_locked_no_summary_line_is_said(app, summary):
+    summary.a_document("lease.pdf").is_ready()
+    app.speaker_speaks().hears("Go to sleep.")
+    app.she_has_said_it()
+    app.says("lock.state", locked=True)
+    app.hears_the_wake_phrase()
+    app.taps_the_dark_screen()
+    assert app.speaker.said == [GOING_TO_SLEEP] and summary.events == []
+
+
+def test_while_she_reads_a_document_through_the_readings_line_comes_first(app, summary):
+    summary.a_document("lease.pdf").is_ready()
+    app.llm.reader = type("Reader", (), {"reading": True, "documents": 1, "left_s": 300.0})()
+    asleep_then_woken(app)
+    assert summary.kinds()[-1] not in summary.lines.SUMMARY_LINES
+    app.she_has_said_it()
+    assert summary.events == [], "the summary waits"
+
+
+def documents_changed_since_a_summary(summary):
+    id = summary.a_document("lease.pdf").is_ready()
+    summary.store.said(id)
+    summary.store.seen(id)
+    summary.a_document("insurance.pdf")
+
+
+def test_documents_changed_since_the_last_summary_she_asks_whether_a_new_one_is_wanted_once(app, summary):
+    documents_changed_since_a_summary(summary)
+    asleep_then_woken(app)
+    assert summary.kinds()[-1] == "summary_asks" and app.speaker.said[-1].endswith("?")
+    app.she_has_said_it()
+    assert summary.events == [("digest.asked", "")]
+    app.hears("Who is the plumber?")
+    app.answer_is_written()
+    app.speaker.finishes()
+    app.hears("Go to sleep.")
+    app.she_has_said_it()
+    app.taps_the_dark_screen()
+    assert app.speaker.said[-1] == AWAKE, "asked once of the documents as they are"
+
+
+def test_a_summary_ready_comes_first_and_the_question_at_a_greeting_of_its_own(app, summary):
+    summary.a_document("lease.pdf").is_ready()
+    summary.store.update(summary.store.every()[0]["id"], documents=[])      # made of less than there is now
+    asleep_then_woken(app)
+    assert summary.kinds()[-1] == "summary_ready"
+    app.she_has_said_it()
+    app.hears("Go to sleep.")
+    app.she_has_said_it()
+    app.taps_the_dark_screen()
+    assert summary.kinds()[-1] == "summary_asks"
+
+
+@pytest.mark.parametrize("said, event, kind", [
+    ("Yes.", "digest.now", "summary_will_write"),
+    ("Yes, please.", "digest.now", "summary_will_write"),
+    ("Sure.", "digest.now", "summary_will_write"),
+    ("No, thank you.", "digest.not_now", "summary_not_now"),
+    ("Not now.", "digest.not_now", "summary_not_now"),
+    ("Okay, not now.", "digest.not_now", "summary_not_now"),
+])
+def test_his_yes_or_no_to_the_question_is_what_the_pages_buttons_do(app, summary, said, event, kind):
+    documents_changed_since_a_summary(summary)
+    asleep_then_woken(app)
+    app.she_has_said_it()
+    app.hears(said)
+    assert summary.events[-1] == (event, "")
+    assert summary.kinds()[-1] == kind
+    assert app.asked_the_llm() == [], "the model is not asked"
+
+
+@pytest.mark.parametrize("said", ["Yes, and what does the lease say?", "Who is the plumber?", "Thank you."])
+def test_anything_but_a_short_yes_or_no_to_the_question_is_answered_as_ever(app, summary, said):
+    documents_changed_since_a_summary(summary)
+    asleep_then_woken(app)
+    app.she_has_said_it()
+    app.hears(said)
+    assert app.asked_the_llm() == [said]
+    assert [event for event, _ in summary.events] == ["digest.asked"]
+
+
+def test_a_yes_later_in_the_conversation_is_no_answer_to_the_question(app, summary):
+    documents_changed_since_a_summary(summary)
+    asleep_then_woken(app)
+    app.she_has_said_it()
+    app.hears("Who is the plumber?")
+    app.answer_is_written()
+    app.she_has_said_it()
+    app.hears("Yes.")
+    assert [event for event, _ in summary.events] == ["digest.asked"]
+    assert app.asked_the_llm() == ["Who is the plumber?", "Yes."]
+
+
+def test_the_welcome_after_a_start_that_is_a_summary_line_is_marked_when_it_has_been_said(app, summary):
+    id = summary.a_document("lease.pdf").is_ready()
+    greeting = importlib.import_module("boot.summary").summary_greeting
+    said, event, values = greeting(True, "", app.data_dir)
+    assert summary.lines.says_a_summary_is_ready(said) and said.startswith(("Hello.", "Hi.", "Hey."))
+    app.speaker_speaks()
+    app.speaker.enqueue(said)
+    app.conversation.the_welcome((event, values))
+    assert summary.events == []
+    app.she_has_said_it()
+    assert summary.events == [("digest.said", id)]
+    assert greeting(True, "", app.data_dir) == ("", "", {}), "and not again"

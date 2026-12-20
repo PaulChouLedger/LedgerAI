@@ -198,6 +198,7 @@ def main() -> int:
         def _welcome(**_kw):
             # The welcome the voice made during the boot (no wait for it now)
             welcome_wav = orchestrator._welcome_wav
+            summary = getattr(orchestrator, "_welcome_summary", ())
             if welcome_wav and os.path.isfile(welcome_wav):
                 print(f"[aura] Playing pre-synthesized welcome: {welcome_wav}")
                 speaker.enqueue_wav(welcome_wav)
@@ -209,15 +210,21 @@ def main() -> int:
                 # of the same lists, with the user's name when there is one.
                 # No recording stands in for it.
                 from boot.conversation_engine import write_greeting
+                from boot.summary import summary_greeting
                 print("[aura] The boot made no welcome: the voice makes one now")
-                speaker.enqueue(write_greeting(name=state.active_user_name))
+                said, event, values = summary_greeting(True, state.active_user_name)
+                if said:
+                    summary = (event, values)
+                    speaker.enqueue(said)
+                else:
+                    speaker.enqueue(write_greeting(name=state.active_user_name))
             # The welcome is a greeting: for the listener's five seconds after
             # it she hears a question with no wake phrase. The line while she
             # was still starting is already over, and is not this. What she
             # says of a start without a model is no greeting, and is not
             # replied to.
             if not without:
-                conversation.the_welcome()
+                conversation.the_welcome(summary)
 
         # She starts locked when the user has the lock on: the welcome is
         # said when her owner's voice or the passcode has opened her, and

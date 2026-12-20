@@ -37,6 +37,17 @@ to her she listens as after an answer; after one she says unasked (that
 the reading begins, that it is over) she does not. Shutting down and going to sleep are done as
 ever. Nothing of it is said while she is locked, muted or asleep.
 
+**When a summary report is ready, her greeting says so** (the user, 20
+December: "If no new summary is available, regular starting greet line. If
+summary is available, then a line stating so"): woken, or opened by the
+lock, she says a line of boot/conversation_engine.py's summary lists in
+place of her greeting, once; and when the documents have changed since the
+last summary, she asks at a greeting of its own whether a new one is
+wanted. A short yes or no to that is his answer to it; anything else is
+answered as ever. The store says what is due (boot/summary.py), and keeps
+that it was said when it has been said to its end. The reading's line
+comes first.
+
     listens: "transcript.ready"  text=str
              "mute.toggled"      muted=bool
              "listener.wake"     the wake phrase was heard
@@ -60,6 +71,10 @@ ever. Nothing of it is said while she is locked, muted or asleep.
              "follow_up.open"    since=float     an answer to what asked for something, the greeting, or the boot's welcome
                                  has been said to its end, at `since` by time.monotonic():
                                  what is said next needs no wake phrase
+             "digest.said"       id=str          she has said to its end, as her greeting, that this summary report is ready
+             "digest.asked"      she has asked him, as her greeting, whether a new summary report is wanted
+             "digest.now", "digest.not_now"      his spoken yes or no to that (llm/digest_writer.py), as the page's
+                                 "Write a new one" and "Not now"
 
 Zero Qt imports. Whether she is asleep is kept here; a screen shows it.
 """
@@ -73,6 +88,8 @@ import time
 from core.bus import bus
 from core.config import HOUSEHOLD_CONVERSATION_MODE_S
 from core.state import state
+from boot.conversation_engine import summary_answer, summary_line
+from boot.summary import summary_greeting
 from dialog.intents import detect_intent
 from llm import engine as rule
 from llm import reads
@@ -173,9 +190,10 @@ def asks_for_something(text: str) -> bool:
 class Conversation:
     """Routes each transcript to a voice command or to the LLM, and keeps whether she is asleep."""
 
-    def __init__(self, speaker, llm_client) -> None:
+    def __init__(self, speaker, llm_client, data_dir=None) -> None:
         self._speaker = speaker
         self._llm_client = llm_client
+        self._data_dir = data_dir           # where the summary reports are (llm/digest.py); None: the app's data/
         self._lock = threading.RLock()      # for what follows
         self._asleep = False
         self._last_happened = time.monotonic()      # when somebody was last there
@@ -194,6 +212,8 @@ class Conversation:
         self._muted = False
         self._locked = False            # she is locked: nobody is answered, and she is not woken until she is opened
         self._greets_with = ""          # what she says as she wakes, when the lock has opened her: its greeting
+        self._marks = None              # (event, values, turn): said when her summary line has been said to its end
+        self._asked_in = None           # the turn in which she asked whether a new summary is wanted
         bus.on("lock.state", self._on_lock)
         bus.on("lock.opened", self._on_opened)
         bus.on("mute.toggled", self._on_mute)
@@ -299,12 +319,20 @@ class Conversation:
             self._asleep = False
             self._something_else()
             self._then_listens = True
-            greeting, self._greets_with = self._greets_with or AWAKE, ""
+            opened_with, self._greets_with = self._greets_with, ""
+            greeting = opened_with or AWAKE
             reader = self._reader()
             if reader is not None:
                 # She reads, and what he says next would not be answered: she says so in place of the
-                # greeting, and listens as after it ("Read it later.").
+                # greeting, and listens as after it ("Read it later."). A summary's line waits.
                 greeting = reads.says(reader.documents, reader.left_s)
+            else:
+                # A summary report ready, or the question whether a new one is wanted: in place of the
+                # greeting, as a hello with his name when the lock has opened her.
+                said, event, values = summary_greeting(bool(opened_with), state.active_user_name, self._data_dir)
+                if said:
+                    greeting = said
+                    self._says_of_the_summary(event, values)
             was_muted = self._muted
         if was_muted:
             print("[conversation] The microphone was muted: it is on again, now that she is woken")
@@ -466,18 +494,54 @@ class Conversation:
     def _on_speech_over(self, **_kw) -> None:
         with self._lock:
             self._spoke_at = time.monotonic()
+            marks = None
+            if self._marks and self._marks[2] == self._turn and not self._speaker.is_playing():
+                marks, self._marks = self._marks, None
+        if marks:
+            print("[conversation] " + ("She has said that a summary report is ready" if marks[0] == "digest.said"
+                                       else "She has asked whether a new summary report is wanted"))
+            bus.emit(marks[0], **marks[1])
         self._listen_on()
 
-    def the_welcome(self) -> None:
+    # ----- The summary report -----
+
+    def _says_of_the_summary(self, event: str, values: dict) -> None:
+        """Her greeting in this turn is a summary's line: it is marked when it has been said to its end
+        (`_on_speech_over`), and a question opens his answer to it. Cut short, it is said again."""
+        with self._lock:
+            self._marks = (event, dict(values), self._turn)
+            self._asked_in = self._turn if event == "digest.asked" else None
+        print("[conversation] Her greeting " + ("says that a summary report is ready" if event == "digest.said"
+                                                else "asks whether a new summary report is wanted"))
+
+    def _summary_answered(self, answer: str) -> None:
+        """His yes or no to whether a new summary is wanted: what the page's two buttons do."""
+        self._something_else()
+        if self._speaker.is_playing():
+            self._speaker.interrupt()
+        if answer == "yes":
+            print("[conversation] He wants a new summary report: it is begun")
+            bus.emit("digest.now")
+            self._speaker.enqueue(summary_line("summary_will_write"))
+        else:
+            print("[conversation] He wants no new summary report now")
+            bus.emit("digest.not_now")
+            self._speaker.enqueue(summary_line("summary_not_now"))
+
+    def the_welcome(self, summary: tuple = ()) -> None:
         """The welcome that ends the boot has been given to the speaker.
         When it has been said to its end she listens, as after she is woken,
         so what is said next needs no wake phrase. The line while she is
-        still starting is not this: the listener is not running then."""
+        still starting is not this: the listener is not running then.
+        `summary`: (event, values) when the welcome is a summary's line
+        (`summary_greeting`), marked as at a wake."""
         with self._lock:
             if not self._speaker.is_playing() and not self._sounded:
                 return
             self._then_listens = True
             self._sounded = True
+        if summary:
+            self._says_of_the_summary(*summary)
         self._listen_on()
 
     def _listen_on(self) -> None:
@@ -527,6 +591,17 @@ class Conversation:
         if self._asleep:
             print(f"[conversation] Woken by: \"{text}\"")
             bus.emit("sleep.wake")
+            return
+
+        # Her question whether a new summary is wanted: a short yes or no is
+        # his answer to it, and the window is shut by anything said.
+        with self._lock:
+            asked = self._asked_in is not None and self._asked_in == self._turn and not speaker.is_playing()
+            if asked:
+                self._asked_in = None
+        answer = summary_answer(text) if asked else ""
+        if answer:
+            self._summary_answered(answer)
             return
 
         # Check for local intents (shutdown, etc.) before LLM

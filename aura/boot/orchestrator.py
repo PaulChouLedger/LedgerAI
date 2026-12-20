@@ -709,7 +709,13 @@ class BootOrchestrator:
         #
         # A start without a model has no welcome: what she says first is
         # what is wrong (boot/without.py).
+        #
+        # With a summary report ready, or the question whether a new one is
+        # wanted, the welcome is that line (boot/summary.py), and the
+        # conversation marks it when it has been said (`_welcome_summary`,
+        # handed to it by aura.py).
         self._welcome_wav = None
+        self._welcome_summary = ()
         welcome_text = None
         name = ""
         if self.without:
@@ -717,8 +723,12 @@ class BootOrchestrator:
         else:
             try:
                 from boot.conversation_engine import name_to_say, write_greeting
+                from boot.summary import summary_greeting
                 name = name_to_say(state.active_user_name)
-                welcome_text = write_greeting(name=name)
+                said, event, values = summary_greeting(True, name)
+                if said:
+                    self._welcome_summary = (event, values)
+                welcome_text = said or write_greeting(name=name)
             except Exception as e:
                 print(f"[boot] Greeting was not written: {e}")
         if welcome_text:

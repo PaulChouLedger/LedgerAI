@@ -439,3 +439,179 @@ def line(kind: str, not_these: Iterable[str] = ()) -> str:
     if fresh or good:
         return random.choice(fresh or good)
     return otherwise
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# The summary report (llm/digest.py): her greeting when one is waiting
+# ─────────────────────────────────────────────────────────────────────────
+# The user, 20 December: "Summary line should behave the same way all
+# spoken lines do. ... If no new summary is available, regular starting
+# greet line. If summary is available, then a line stating so". So a line
+# of these lists is said in place of the greeting of that moment (the
+# welcome after a start, the lock's greeting, "I'm here. Go ahead." after
+# sleep), once: the store says whether one is due (boot/summary.py), and the
+# conversation marks it when it has been said to its end. When the
+# documents have changed since the last summary she asks whether a new one
+# is wanted (his word of 19 December), at a greeting of its own.
+#
+# Nothing of his documents is in any of them: the lines are fixed, and the
+# only thing put in is the name. "The upload page, under Reports" is where
+# the page has it (its tabs are "Files" and "Reports").
+
+# Woken from sleep.
+SUMMARY_READY: list[str] = [
+    "I'm here. Your summary report is ready, under Reports on the upload page. Go ahead.",
+    "Your new summary report is ready to read on the upload page, under Reports. Go ahead.",
+    "I'm here. A new summary report is ready for you on the upload page, under Reports. Go ahead.",
+    "Your summary report is done. You'll find it on the upload page, under Reports. I'm listening.",
+]
+
+# The welcome after a start, and the lock's greeting: a hello, with his name
+# when the app has one (", {name}" is left out when it has none).
+SUMMARY_READY_HELLO: list[str] = [
+    "Hello, {name}. Your summary report is ready on the upload page, under Reports. Go ahead.",
+    "Hi, {name}. A new summary report is waiting on the upload page, under Reports. I'm listening.",
+    "Hey, {name}. Your summary report is ready to read on the upload page, under Reports. Go ahead.",
+    "Hello, {name}. Your new summary report is ready, under Reports on the upload page. I'm listening.",
+]
+
+SUMMARY_ASKS: list[str] = [
+    "I'm here. Your documents have changed since my last summary report. Should I write a new one?",
+    "Your documents have changed since your last summary report. Shall I write a new one?",
+    "I'm here. Some of your documents are new since my last summary report. Do you want a new one?",
+    "Some of your documents have changed since my last summary report. Should I write a new one?",
+]
+
+SUMMARY_ASKS_HELLO: list[str] = [
+    "Hello, {name}. Your documents have changed since my last summary report. Shall I write a new one?",
+    "Hi, {name}. Some of your documents have changed since my last summary report. Shall I write a new one?",
+    "Hey, {name}. Some of your documents are new since my last summary report. Should I write a new one?",
+    "Hello, {name}. Your documents have changed since your last summary report. Do you want a new one?",
+]
+
+# His answer: yes, and it is begun at once, as the page's "Write a new one";
+# the writing gives way while she is in use (llm/digest_writer.py).
+SUMMARY_WILL_WRITE: list[str] = [
+    "Okay. I'll write it while you're not using me.",
+    "Good. I'll write a new one when you're not using me.",
+    "Okay. It will be under Reports when it's done.",
+    "All right. I'll write it when you're not using me.",
+]
+
+SUMMARY_NOT_NOW: list[str] = [
+    "Okay.",
+    "All right. I won't.",
+    "Okay, not now.",
+    "Fine. I'll leave it for now.",
+]
+
+
+def spoken(text: str, words_at_most: int = 25, sentences_at_most: int = 3) -> bool:
+    """As `plain`, for a line of up to three sentences: ordinary letters, no
+    figure, nothing a document could have put in."""
+    if not text or text != text.strip() or "\n" in text or len(text) > 140:
+        return False
+    if len(text.split()) > words_at_most or text[-1] not in ".?!":
+        return False
+    if not 1 <= len(re.findall(r"[.?!](?=\s|$)", text)) <= sentences_at_most:
+        return False
+    if any(ord(ch) > 0x2600 for ch in text):
+        return False
+    return not re.search(r"[\[\]{}<>*_#:;\"“”|\\/=]|\d", text)
+
+
+def _last_sentence(text: str) -> str:
+    parts = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text.strip()) if part.strip()]
+    return parts[-1] if parts else ""
+
+
+def says_a_summary_is_ready(text: str) -> bool:
+    """That a summary report is ready, where he reads it, and that it is his turn."""
+    return (spoken(text) and _has(text, "summary report") and _has(text, "ready", "done", "waiting")
+            and _has(text, "upload page") and "Reports" in text
+            and hands_the_turn_over(text) and not like_an_assistant(text))
+
+
+def asks_for_a_new_summary(text: str) -> bool:
+    """That the documents have changed since the last summary report, and a question whether a new one is wanted."""
+    return (spoken(text) and _has(text, "documents") and _has(text, "changed", "new since")
+            and _has(text, "summary report") and _last_sentence(text).endswith("?")
+            and not like_an_assistant(text))
+
+
+def _a_hello(passes: Callable[[str], bool]) -> Callable[[str], bool]:
+    """A line that begins with a hello, and passes `passes` with a name in it and without one."""
+    def test(text: str) -> bool:
+        first = text.split()[0].strip(".,!").lower() if text.split() else ""
+        return (first in ("hello", "hi", "hey") and ", {name}." in text
+                and passes(text.format(name=A_NAME)) and passes(text.replace(", {name}", "")))
+    return test
+
+
+def says_it_will_be_written(text: str) -> bool:
+    return spoken(text, 12, 2) and _has(text, "write", "reports") and "?" not in text
+
+
+def says_not_now(text: str) -> bool:
+    return spoken(text, 8, 2) and "?" not in text and not _has(text, "write", "summary")
+
+
+SUMMARY_LINES: dict[str, tuple[list[str], Callable[[str], bool], str]] = {
+    "summary_ready": (SUMMARY_READY, says_a_summary_is_ready,
+                      "Your summary report is ready on the upload page, under Reports. Go ahead."),
+    "summary_ready_hello": (SUMMARY_READY_HELLO, _a_hello(says_a_summary_is_ready),
+                            "Hello, {name}. Your summary report is ready on the upload page, under Reports. Go ahead."),
+    "summary_asks": (SUMMARY_ASKS, asks_for_a_new_summary,
+                     "Your documents have changed since my last summary report. Shall I write a new one?"),
+    "summary_asks_hello": (SUMMARY_ASKS_HELLO, _a_hello(asks_for_a_new_summary),
+                           "Hello, {name}. Your documents have changed since my last summary report. "
+                           "Shall I write a new one?"),
+    "summary_will_write": (SUMMARY_WILL_WRITE, says_it_will_be_written, "Okay. I'll write it when you're not using me."),
+    "summary_not_now": (SUMMARY_NOT_NOW, says_not_now, "Okay."),
+}
+
+_summary_said: list[str] = []           # the last of these said, so the next is another
+SUMMARY_SAID_KEPT = 2
+
+
+def summary_line(kind: str, name: str = "") -> str:
+    """A line of that kind that passes its test and is not one of the last
+    said, with the name put in (or left out, with none)."""
+    pool, passes, otherwise = SUMMARY_LINES[kind]
+    good = [text for text in pool if passes(text)]
+    fresh = [text for text in good if text not in _summary_said]
+    taken = random.choice(fresh or good) if good else otherwise
+    _summary_said.append(taken)
+    del _summary_said[:-SUMMARY_SAID_KEPT]
+    name = name_to_say(name)
+    return taken.format(name=name) if name else taken.replace(", {name}", "")
+
+
+# His answer to the question, said in a few words; anything longer is a
+# question to be answered ("Yes, and what does the lease say?"). "Okay" alone
+# is a yes, and with a no ("Okay, not now.") it is the no.
+_YES = ("yes please", "please do", "of course", "go ahead", "do it", "write it", "write one", "write a new one",
+        "sounds good", "why not", "yes", "yeah", "yep", "yup", "sure")
+_WEAK_YES = ("all right", "alright", "okay", "ok")
+_NO = ("not right now", "not now", "not yet", "not tonight", "not really", "no need", "maybe later", "leave it",
+       "don't", "do not", "later", "nope", "nah", "no")
+_ANY_WAY = ("thank you", "thanks", "please", "hey aura", "aura")
+
+
+def summary_answer(text: str) -> str:
+    """"yes", "no", or "" when what was said is not a short yes or no."""
+    said = " " + " ".join(re.sub(r"[^a-z' ]+", " ", str(text or "").lower().replace("\u2019", "'")).split()) + " "
+    if not said.strip() or len(said.split()) > 6:
+        return ""
+    found = set()
+    for kind, phrases in (("yes", _YES), ("weak", _WEAK_YES), ("no", _NO), ("", _ANY_WAY)):
+        for phrase in phrases:
+            if f" {phrase} " in said:
+                found.add(kind)
+                while f" {phrase} " in said:
+                    said = said.replace(f" {phrase} ", " ")
+    if said.strip():
+        return ""
+    if "no" in found:
+        return "" if "yes" in found else "no"
+    return "yes" if found & {"yes", "weak"} else ""
