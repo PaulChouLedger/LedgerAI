@@ -1,0 +1,9 @@
+FENWICK LANE CINEMA  Holtby East
+Receipt 00418827
+
+03/03/2026  21:32
+Screen 2  "The Long Harbour"  22:00
+1 x Adult ticket            9.50
+1 x Large popcorn           5.20
+Total                      14.70
+Paid by card  ************4471  contactless

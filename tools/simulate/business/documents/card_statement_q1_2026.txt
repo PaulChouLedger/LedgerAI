@@ -1,0 +1,16 @@
+BUSINESS CARD STATEMENT  ending 2208   Cobble Lane Bakery
+Period: 1 January 2026 to 31 March 2026
+
+Date        Description                              Amount
+05/01/2026  Bakeslot booking (account CL-SHOP)         39.00
+05/01/2026  Bakeslot booking (account CL-ORDERS)       39.00
+09/01/2026  Gridwell Energy                             612.40
+14/01/2026  Tillpoint card terminal fee                  29.00
+05/02/2026  Bakeslot booking (account CL-SHOP)         39.00
+05/02/2026  Bakeslot booking (account CL-ORDERS)       39.00
+09/02/2026  Gridwell Energy                             587.10
+14/02/2026  Tillpoint card terminal fee                  29.00
+05/03/2026  Bakeslot booking (account CL-SHOP)         39.00
+05/03/2026  Bakeslot booking (account CL-ORDERS)       39.00
+09/03/2026  Gridwell Energy                             549.80
+14/03/2026  Tillpoint card terminal fee                  29.00

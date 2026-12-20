@@ -1,0 +1,8 @@
+PAYROLL 2025  Cobble Lane Bakery
+Paid on the 25th of each month.
+
+Full time (5): head baker, two bakers, shop manager, delivery driver
+Part time (3): shop assistants
+
+Monthly payroll, January to June: 13,900
+Monthly payroll, July to December: 14,750 (a baker's new pay, and summer cover)
