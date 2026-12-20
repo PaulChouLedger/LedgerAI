@@ -38,6 +38,7 @@ class _State:
         "puck_name":                       None,       # the name in the address a computer types, "kitchen" of kitchen.local
         "face_turned":                     None,       # how far round the user turned the face, in degrees; None → 0
         "setup_done":                      False,      # the user has gone through the screen's first setup (the name, then Security)
+        "telegram_handle":                 None,       # the Telegram handle typed for the first report; later reports go with it
         "keeps_what_she_is_told":          True,       # she keeps what the user tells her of himself (llm/told.py); the screen's Memory page switches it
         # The summary report (llm/digest.py): written in these hours, by the board's zone, when it is on.
         # Off on a new device, which has nothing to summarise; the upload page's Reports tab sets them.
@@ -190,6 +191,16 @@ class _State:
     @setup_done.setter
     def setup_done(self, done: bool) -> None:
         self.set("setup_done", bool(done))
+
+    # The Telegram handle typed for the first report of a problem, without the
+    # sign; later reports go with it (screen/screen.py sets it). A reset erases it.
+    @property
+    def telegram_handle(self) -> str:
+        return self.get("telegram_handle") or ""
+
+    @telegram_handle.setter
+    def telegram_handle(self, handle: str) -> None:
+        self.set("telegram_handle", handle if handle else None)
 
     # ------------------------------------------------------------------
     # Color scheme

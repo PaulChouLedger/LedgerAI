@@ -232,6 +232,7 @@ class Screen(QObject):
         # Whether the app has a lock at all (VOICE_ENROLLMENT_ENABLED) is what the Security page's
         # switch shows until the lock says how things stand ("security.state").
         self._face = Face(volume=state.volume, puck=state.puck_name or "", user=state.active_user_name or "",
+                          handle=state.telegram_handle,
                           lock=VOICE_ENROLLMENT_ENABLED,
                           setup=not state.setup_done if setup is None else bool(setup))
         self._shown: dict = {}
@@ -280,7 +281,7 @@ class Screen(QObject):
         self._root.resetTapped.connect(lambda: self._turn(lambda: self._face.open("reset")))
         self._root.eraseHeld.connect(lambda: self._turn(self._face.erase))
         self._root.reportTapped.connect(lambda: self._turn(lambda: self._face.open("report")))
-        self._root.handleTapped.connect(lambda handle: self._turn(lambda: self._face.use_handle(handle)))
+        self._root.handleTapped.connect(lambda handle: self._turn(lambda: self._use_handle(handle)))
         self._root.typeTapped.connect(lambda: self._turn(self._face.type_report))
         self._root.wordsTyped.connect(lambda words: self._turn(lambda: self._face.use_words(words)))
         self._root.sendTapped.connect(lambda: self._turn(self._face.send_report))
@@ -421,6 +422,14 @@ class Screen(QObject):
         self._finger()
         to()
         self._show()
+
+    def _use_handle(self, handle: str) -> None:
+        """A Telegram handle was typed for a report. One the face takes is
+        kept, so the next report does not ask for it (one puck, one user).
+        It is never written in the log."""
+        self._face.use_handle(handle)
+        if self._face.kept_handle and self._face.kept_handle != state.telegram_handle:
+            state.telegram_handle = self._face.kept_handle
 
     def _volume_moved(self, level: int) -> None:
         self._finger()

@@ -2227,6 +2227,30 @@ def test_a_pack_that_needs_a_service_visit_is_said_and_offers_nothing_to_tap(tol
     assert (told.face.asks(), told.face.shows()["page"]) == ([], "general")
 
 
+def test_the_telegram_handle_is_asked_for_once_and_later_reports_go_with_it(told):
+    """The user, 20 December: "save telegram username after typing it in the first time when reporting a
+    problem. lets assume its one puck per user"."""
+    told.face.open("report")
+    assert told.face.shows()["report"] == "handle" and told.face.kept_handle == ""
+    told.face.asks()
+    told.face.use_handle("@elena_marsh")
+    assert (told.face.kept_handle, told.face.shows()["handle"], told.face.shows()["report"]) == ("elena_marsh", "elena_marsh", "listening")
+    told.face.back()
+    told.face.asks()
+    told.face.open("report")
+    shown = told.face.shows()
+    assert (shown["report"], shown["handle"]) == ("listening", "elena_marsh"), "straight to what went wrong"
+    assert told.face.asks() == [("report.arm", {})]
+    told.on("reset.done")
+    assert told.face.kept_handle == "", "a reset erases it with the user's other settings"
+
+
+def test_a_handle_kept_from_before_the_start_is_not_asked_for():
+    face = Told(handle="elena_marsh").face
+    face.open("report")
+    assert (face.shows()["report"], face.shows()["handle"]) == ("listening", "elena_marsh")
+
+
 def fetching(told, done=0):
     return told.on("update.status", state="downloading", done=done, of=114_000_000)
 

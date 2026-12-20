@@ -353,7 +353,8 @@ def test_every_file_the_app_keeps_in_data_is_one_the_reset_was_told_about(device
     fields = set(sys.modules["core.state"]._State._FIELDS)
     assert set(a.module.KEPT_SETTINGS) <= fields, "a setting that is kept is one there is"
     assert fields - set(a.module.KEPT_SETTINGS) == {"active_user_id", "active_user_name", "boot_enrollment_done", "setup_done",
-                                                    "keeps_what_she_is_told", "digest_on", "digest_from", "digest_to"}, \
+                                                    "keeps_what_she_is_told", "digest_on", "digest_from", "digest_to",
+                                                    "telegram_handle"}, \
         "a new setting goes back to a new device's at a reset unless it is in KEPT_SETTINGS: say here which it is"
 
 

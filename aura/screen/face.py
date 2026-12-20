@@ -529,10 +529,11 @@ def _without_port(address: str) -> str:
 
 class Face:
     def __init__(self, now=time.monotonic, volume: int = 0, puck: str = "", lock: bool = False, setup: bool = False,
-                 user: str = ""):
+                 user: str = "", handle: str = ""):
         """`volume` is the level the loudspeaker is set to as the screen starts.
         `puck` is the name set for it, the one in the address a computer types.
         `user` is the user's name, as the app has it.
+        `handle`: the Telegram handle kept from the first report, if any.
         `lock`: the Security page's switch, until the app says how things
         stand. `setup`: she has not been set up yet, and is when she has
         started (and been opened, if she starts locked)."""
@@ -586,6 +587,7 @@ class Face:
         self._ended_itself = False  # what was said is with Whisper because the recording ended, not by "Done"
         self.words = ""             # what was said, for the user to send or say again
         self.handle = ""            # the Telegram name that goes with it
+        self.kept_handle = handle   # the one typed for the first report: later reports go with it, and ask for none
         self.summary = False        # a summary report is ready, and has not been opened on the upload page yet
         self._summary_id = ""       # which, as the app named it
         self.update = ""            # the commit of a pack that is ready, or none
@@ -799,6 +801,9 @@ class Face:
                 self._asks.append(("wifi.look", {}))
             elif page == "report":
                 self.report, self.words = "handle", ""
+                if self.kept_handle:            # one puck, one user: the handle is asked for once
+                    self.handle = self.kept_handle
+                    self._arm_report()
             elif page in ("settings", "wifi"):
                 self._look()
             elif page == "security":
@@ -1586,7 +1591,7 @@ class Face:
         if not HANDLE.match(name):
             self.words = "That is not a Telegram handle"
             return
-        self.handle = name
+        self.handle = self.kept_handle = name
         self._arm_report()
 
     def type_report(self) -> None:
@@ -1721,6 +1726,7 @@ class Face:
                 self.summary, self._summary_id = False, ""
         elif event == "reset.done":
             self.summary, self._summary_id = False, ""      # erased with everything else
+            self.kept_handle = ""
         elif event == "mute.toggled":
             self.muted = bool(said.get("muted"))
         elif event == "volume.changed":
