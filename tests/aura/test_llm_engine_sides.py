@@ -70,6 +70,43 @@ def test_the_users_own_set_against_one_thing_is_every_document_that_is_not_that_
     assert engine._thread.side is None, "asked of both, the conversation is asked of neither from here"
 
 
+HIS_NAME = "Ida Brenner"
+HIS_FILES = ("own.md", "contract.md")
+HIS_LEASE = Found("own.md", "The workshop", "Rented on a lease that runs to 31 March 2031.", 0.6, id=12)
+
+
+def test_what_asks_after_his_own_is_given_the_best_of_the_documents_that_name_him(rule, monkeypatch, capsys):
+    monkeypatch.setattr(rule.state, "active_user_name", HIS_NAME)
+    said = "When does the lease on my workshop end?"
+    his = Named(HIS_NAME, HIS_NAME, False, (), (9,), HIS_FILES)
+    engine = engine_of(rule, [ITS_LEASE], {HIS_NAME: [his]}, {(HIS_FILES, False): [ITS_LEASE, HIS_LEASE]})
+    asked(engine, said)
+    assert engine.gave == [ITS_LEASE, HIS_LEASE], "after what was found, and nothing twice"
+    assert engine._search.asked_sides == [(said, HIS_FILES, False)]
+    assert "[llm_engine] It asks after the user's own: 1 more passage(s) of the documents that name him\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name, said, found", [
+    (None, "When does the lease on my workshop end?", [ITS_LEASE]),
+    (HIS_NAME, "When does the lease on the workshop end?", [ITS_LEASE]),
+    (HIS_NAME, "When does the lease on my workshop end?", [])])
+def test_without_his_name_his_own_or_anything_found_it_is_not_looked_for(rule, monkeypatch, name, said, found):
+    monkeypatch.setattr(rule.state, "active_user_name", name)
+    his = Named(HIS_NAME, HIS_NAME, False, (), (9,), HIS_FILES)
+    engine = engine_of(rule, found, {HIS_NAME: [his]}, {(HIS_FILES, False): [HIS_LEASE]})
+    asked(engine, said)
+    assert HIS_LEASE not in engine.gave and engine._search.asked_sides == []
+
+
+def test_switched_off_his_own_is_not_looked_for(rule, monkeypatch):
+    monkeypatch.setattr(rule.state, "active_user_name", HIS_NAME)
+    monkeypatch.setattr(rule, "HIS_OWN_PASSAGES", None)
+    his = Named(HIS_NAME, HIS_NAME, False, (), (9,), HIS_FILES)
+    engine = engine_of(rule, [ITS_LEASE], {HIS_NAME: [his]}, {(HIS_FILES, False): [HIS_LEASE]})
+    asked(engine, "When does the lease on my workshop end?")
+    assert engine._search.asked_sides == []
+
+
 @pytest.mark.parametrize("said", ["What is the turnover of Korda Boatworks?", "Is my firm older than the others here?",
                                   "What is my turnover?"])
 def test_one_thing_or_none_is_no_two_sides(rule, said, capsys):

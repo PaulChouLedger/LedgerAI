@@ -517,6 +517,12 @@ MINE = re.compile(r"\b(mine|ours|my|our)\b", re.IGNORECASE)
 # mine?" after the other firm's lease, MINE_SAID). THERE: what points back at a place, which
 # POINTS_BACK does not have because "Is there a warranty?" points at nothing.
 MINE_SAID = re.compile(r"\b(mine|ours|(my|our) own)\b", re.IGNORECASE)
+# What asks after the user's own (MINE), where his name is known, is given the HIS_OWN_PASSAGES closest of the
+# documents that name him that it was not given anyway: his firm's account has his workshop's lease, and the
+# lease that was closest to "When does the lease on my workshop end?" was the other firm's, which she gave
+# as his (tools/simulate/measure recall_things 11.1, 20 December). A comparison has its sides instead. None:
+# not looked for.
+HIS_OWN_PASSAGES = 2
 THERE = re.compile(r"\bthere\b(?!'s|\s+(is|are|was|were|will|has|have|had|any|a|an|no)\b)", re.IGNORECASE)
 
 # A conversation that has ended is put away, each exchange word for word (ingest/memory/keep.py), in
@@ -1211,6 +1217,10 @@ class LLMEngine:
                 of_the_sides += self._search.of_a_side(sought, files, outside, found + of_the_sides, SIDE_PASSAGES)
         found += of_the_sides
         marks += [""] * len(of_the_sides)
+        # ... and, of what asks after the user's own, the best of the documents that name him
+        his_own = [] if whole or in_short or nearest_only or sides or not found else self._of_his_own(said, asked, found)
+        found += his_own
+        marks += [""] * len(his_own)
         have = {(passage.file, passage.text) for passage in found}
         after = [passage for passage in after if (passage.file, passage.text) not in have][:PASSAGES_FOR_FOLLOW_UP]
         found += after
@@ -1234,12 +1244,23 @@ class LLMEngine:
         if of_the_sides:        # (counts, as above)
             print(f"[llm_engine] It is asked of {len(sides)} thing(s), each with documents of its own: "
                   f"{len(of_the_sides)} more passage(s), the closest of those")
+        if his_own:             # (counts, as above)
+            print(f"[llm_engine] It asks after the user's own: {len(his_own)} more passage(s) of the documents that name him")
         if in_short:
             print("[llm_engine] That is the list alone, for what asks of all the documents"
                   if found[0].heading == about.LIST_HEADING
                   else f"[llm_engine] That is its map in short, in place of its passages ({len(found[0].text)} characters)")
         self.not_sure = self._not_sure(said, found, own, leads, bool(whole or in_short), bool(earlier))
         return found
+
+    def _of_his_own(self, said: str, asked: str, found: list) -> list:
+        """The HIS_OWN_PASSAGES closest to `asked` of the documents that name the user, that it was
+        not given anyway, where `said` asks after his own (MINE) and his name is known."""
+        name = state.active_user_name
+        if not (HIS_OWN_PASSAGES and name and MINE.search(said)):
+            return []
+        files = tuple(dict.fromkeys(file for one in self._search.named(name) if not one.heard for file in one.files))
+        return self._search.of_a_side(asked, files, False, found, HIS_OWN_PASSAGES) if files else []
 
     def _sides(self, said: str, goes_on: bool, aside: bool) -> list[tuple]:
         """What `said` is asked of, when that is one thing of the documents as against the rest, or
