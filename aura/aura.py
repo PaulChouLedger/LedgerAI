@@ -69,6 +69,8 @@ def main() -> int:
     # first line is said as the screen appears, half a second from here.
     from speech.loudspeaker import loudspeaker
     loudspeaker.keep_awake()
+    from speech.chime import chime
+    chime.start()           # a chime when the wake phrase is heard (speech/chime.py)
 
     _watch_the_microphone()
 
