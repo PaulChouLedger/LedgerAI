@@ -39,6 +39,7 @@ class _State:
         "face_turned":                     None,       # how far round the user turned the face, in degrees; None → 0
         "setup_done":                      False,      # the user has gone through the screen's first setup (the name, then Security)
         "telegram_handle":                 None,       # the Telegram handle typed for the first report; later reports go with it
+        "asleep_after_min":                15,         # with nothing happening for this long she sleeps, and the lock locks her; the Security page sets it
         "keeps_what_she_is_told":          True,       # she keeps what the user tells her of himself (llm/told.py); the screen's Memory page switches it
         # The summary report (llm/digest.py): written in these hours, by the board's zone, when it is on.
         # Off on a new device, which has nothing to summarise; the upload page's Reports tab sets them.
@@ -201,6 +202,20 @@ class _State:
     @telegram_handle.setter
     def telegram_handle(self, handle: str) -> None:
         self.set("telegram_handle", handle if handle else None)
+
+    # How long she stays open with nothing happening before she goes to sleep,
+    # which locks her when the lock is on, in minutes (screen/screen.py sets
+    # it from the Security page).
+    @property
+    def asleep_after_min(self) -> int:
+        try:
+            return max(1, int(self.get("asleep_after_min") or 15))
+        except (TypeError, ValueError):
+            return 15
+
+    @asleep_after_min.setter
+    def asleep_after_min(self, minutes: int) -> None:
+        self.set("asleep_after_min", max(1, int(minutes)))
 
     # ------------------------------------------------------------------
     # Color scheme

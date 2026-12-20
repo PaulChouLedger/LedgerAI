@@ -203,7 +203,7 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "choosing": "", "about": "", "joining": "", "refused": "",
                                "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
                                "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck",
-                               "documents": [], "report": "", "words": "", "handle": "", "begun": False, "update": "", "updateSays": "", "fetching": False, "finish": False, "summary": False,
+                               "documents": [], "report": "", "words": "", "handle": "", "begun": False, "update": "", "updateSays": "", "fetching": False, "finish": False, "asleepAfter": "15 minutes", "summary": False,
                                "removing": "", "following": False, "clock": result["clock"][0], "day": result["clock"][1],
                                "picking": False, "picked": [], "many": False, "filesSay": "",
                                "late": False, "sure": False, "trouble": "", "troubleSays": "",
@@ -2268,7 +2268,7 @@ def test_the_settings_say_whether_she_is_locked_at_her_start(security):
 def test_the_security_page_asks_the_app_how_things_stand_and_shows_it(security):
     opened, told = security["the security page"], security["as the app says things stand"]
     assert opened["page"] == "security" and opened["heard"] == [["security.look"]]
-    assert opened["glass"] == ["back", "lock", "passcode", "unlocks", "voice"]
+    assert opened["glass"] == ["back", "lock", "passcode", "timeout", "unlocks", "voice"]
     assert (told["switch"], told["says"]) == (True, {"unlocks": "Passcode", "passcode": "Change", "voice": "Record again"})
 
 
@@ -2305,7 +2305,7 @@ def test_back_from_what_the_app_asks_for_returns_to_the_rows_and_tells_the_app(s
     new, left, again = security["a new passcode"], security["left half typed"], security["asked for it again"]
     assert (new["securing"], new["prompt"], new["heard"]) == ("new", "Six digits", [["security.passcode"]])
     assert (left["page"], left["securing"], left["heard"]) == ("security", "", [["security.cancel"]])
-    assert left["glass"] == ["back", "lock", "passcode", "unlocks", "voice"]
+    assert left["glass"] == ["back", "lock", "passcode", "timeout", "unlocks", "voice"]
     assert again["dots"] == 0, "the two digits are not there when it is asked for again"
 
 

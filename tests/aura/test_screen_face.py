@@ -123,7 +123,7 @@ def starting():
 
 NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking": False, "choosing": "", "about": "",
            "joining": "", "refused": "", "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
-           "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck", "updateSays": "", "fetching": False, "finish": False, "summary": False,
+           "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck", "updateSays": "", "fetching": False, "finish": False, "asleepAfter": "15 minutes", "summary": False,
            "documents": [], "report": "", "words": "",
            "handle": "", "begun": False, "update": "", "removing": "", "following": False,
            "picking": False, "picked": [], "many": False, "filesSay": "",
@@ -2249,6 +2249,34 @@ def test_a_handle_kept_from_before_the_start_is_not_asked_for():
     face = Told(handle="elena_marsh").face
     face.open("report")
     assert (face.shows()["report"], face.shows()["handle"]) == ("listening", "elena_marsh")
+
+
+def test_the_security_page_sets_how_long_she_stays_open_one_choice_a_tap(told):
+    """The user, 20 December: "add timeout lock time period toggle with options under security so that user can
+    set how long aura stays open for before locking and going to sleep". Fifteen minutes is what it was."""
+    assert told.face.shows()["asleepAfter"] == "15 minutes"
+    told.face.choose_asleep_after()
+    assert told.face.asleep_after == 15, "only on the Security page"
+    told.face.open("security")
+    told.face.asks()
+    said = []
+    for _ in range(5):
+        told.face.choose_asleep_after()
+        said.append(told.face.shows()["asleepAfter"])
+    assert said == ["30 minutes", "1 hour", "1 minute", "5 minutes", "15 minutes"]
+    assert told.face.asks() == [], "the screen keeps it itself: the lock is asked nothing"
+    told.face.choose_asleep_after()
+    told.on("reset.done")
+    assert told.face.shows()["asleepAfter"] == "15 minutes", "a reset puts it back with the user's other settings"
+
+
+def test_a_choice_kept_from_before_the_start_is_shown_and_one_that_is_no_choice_goes_on_to_the_next():
+    face = Told(asleep_after=60).face
+    assert face.shows()["asleepAfter"] == "1 hour"
+    face = Told(asleep_after=7).face
+    face.open("security")
+    face.choose_asleep_after()
+    assert face.asleep_after == 15
 
 
 def fetching(told, done=0):

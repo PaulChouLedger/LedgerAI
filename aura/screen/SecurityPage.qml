@@ -31,10 +31,12 @@ Item {
     property bool refused: false             // the prompt says why not
     property int attempt: 0
     property bool setup: false
+    property string asleepAfter: "15 minutes"   // how long she stays open with nothing happening
     readonly property bool first: setup && !coded      // the setup's passcode: not passed over
     property real t: 0
     signal lockTapped()
     signal unlocksTapped()
+    signal asleepAfterTapped()
     signal passcodeTapped()
     signal voiceTapped()
     signal codeEntered(string code)
@@ -69,31 +71,42 @@ Item {
             text: "Security"; display: true; size: Look.head
         }
         Column {
-            anchors.horizontalCenter: parent.horizontalCenter; y: 288; spacing: 10
+            anchors.horizontalCenter: parent.horizontalCenter; y: 268; spacing: 8
             GlassRow {
                 objectName: "lock"
                 backdrop: page.backdrop; icon: "lock"; label: "Lock at start"; switches: true; on: page.lock
-                width: 640; height: 100
+                width: 640; height: 88
                 onTapped: page.lockTapped()
             }
             GlassRow {
                 objectName: "unlocks"
                 backdrop: page.backdrop; icon: "lock-open"; label: "Unlock with"
-                width: 640; height: 100
+                width: 640; height: 88
                 detail: page.unlocks === "passcode" ? "Passcode" : "Voice"
                 onTapped: page.unlocksTapped()
+            }
+            // How long she stays open with nothing happening: then she sleeps, which locks her when the lock is
+            // on. Each tap the next of the choices, as "Unlock with" is the other of its two. Not in the setup,
+            // which keeps to what opens her: fifteen minutes until the settings say otherwise.
+            GlassRow {
+                objectName: "timeout"
+                visible: !page.setup
+                backdrop: page.backdrop; icon: "timer"; label: page.lock ? "Lock after" : "Sleep after"
+                width: 640; height: 88
+                detail: page.asleepAfter
+                onTapped: page.asleepAfterTapped()
             }
             GlassRow {
                 objectName: "passcode"
                 backdrop: page.backdrop; icon: "key-round"; label: "Passcode"; opens: true
-                width: 640; height: 100
+                width: 640; height: 88
                 detail: page.coded ? "Change" : "Not set"
                 onTapped: page.passcodeTapped()
             }
             GlassRow {
                 objectName: "voice"
                 backdrop: page.backdrop; icon: "audio-lines"; label: "Voice"; opens: true
-                width: 640; height: 100
+                width: 640; height: 88
                 detail: !page.coded ? "Passcode first" : page.voiced ? "Record again" : "Not recorded"
                 onTapped: page.voiceTapped()
             }

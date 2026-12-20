@@ -232,7 +232,7 @@ class Screen(QObject):
         # Whether the app has a lock at all (VOICE_ENROLLMENT_ENABLED) is what the Security page's
         # switch shows until the lock says how things stand ("security.state").
         self._face = Face(volume=state.volume, puck=state.puck_name or "", user=state.active_user_name or "",
-                          handle=state.telegram_handle,
+                          handle=state.telegram_handle, asleep_after=state.asleep_after_min,
                           lock=VOICE_ENROLLMENT_ENABLED,
                           setup=not state.setup_done if setup is None else bool(setup))
         self._shown: dict = {}
@@ -268,6 +268,7 @@ class Screen(QObject):
         self._root.powerTapped.connect(lambda: self._turn(lambda: self._face.open("power")))
         self._root.lockTapped.connect(lambda: self._turn(self._face.switch_lock))
         self._root.unlocksTapped.connect(lambda: self._turn(self._face.choose_what_unlocks))
+        self._root.asleepAfterTapped.connect(lambda: self._turn(self._choose_asleep_after))
         self._root.passcodeTapped.connect(lambda: self._turn(self._face.change_passcode))
         self._root.voiceTapped.connect(lambda: self._turn(self._face.record_voice))
         self._root.codeEntered.connect(lambda code: self._turn(lambda: self._face.enter_code(code)))
@@ -422,6 +423,14 @@ class Screen(QObject):
         self._finger()
         to()
         self._show()
+
+    def _choose_asleep_after(self) -> None:
+        """The Security page's row of how long she stays open was tapped: the
+        face takes the next choice, and it is kept, where the conversation
+        reads it (dialog/conversation.py)."""
+        self._face.choose_asleep_after()
+        if self._face.asleep_after != state.asleep_after_min:
+            state.asleep_after_min = self._face.asleep_after
 
     def _use_handle(self, handle: str) -> None:
         """A Telegram handle was typed for a report. One the face takes is

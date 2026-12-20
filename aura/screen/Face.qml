@@ -174,6 +174,7 @@ Item {
     property alias written: reporting.typed  // what has been typed of the handle or of the report; the page's own
     property string update: ""               // the commit of a pack that is ready, or none
     property string updateSays: ""           // how it stands with the update, as General's row says it
+    property string asleepAfter: "15 minutes"   // how long she stays open with nothing happening, as the Security page says it
     property bool finish: false              // what the last pack installed holds from the board's next start
     property bool fetching: false            // a pack is being fetched or put in place, or she is about to start again with it
     property bool summary: false             // a summary report is ready, and has not been opened on the upload page yet
@@ -197,6 +198,7 @@ Item {
     signal reportTapped()                    // on General
     signal lockTapped()                      // on the Security page: locked at the start, or no longer
     signal unlocksTapped()                   // what opens her: the other of the two
+    signal asleepAfterTapped()               // how long she stays open: the next of the choices
     signal passcodeTapped()                  // a new passcode
     signal voiceTapped()                     // the voice, learned anew
     signal codeEntered(string code)          // six digits, there or on the lock's page
@@ -765,9 +767,10 @@ Item {
             enabled: opacity > 0.99
             backdrop: backdrop; lock: face.lock; unlocks: face.unlocks; coded: face.coded; voiced: face.voiced
             phase: face.securing; proves: face.proves; prompt: face.prompt; refused: face.denied; attempt: face.attempt
-            setup: face.setup; t: face.t
+            setup: face.setup; t: face.t; asleepAfter: face.asleepAfter
             onLockTapped: face.lockTapped()
             onUnlocksTapped: face.unlocksTapped()
+            onAsleepAfterTapped: face.asleepAfterTapped()
             onPasscodeTapped: face.passcodeTapped()
             onVoiceTapped: face.voiceTapped()
             onCodeEntered: (code) => face.codeEntered(code)

@@ -225,6 +225,7 @@ def test_the_users_name_and_that_she_was_set_up_go_and_the_devices_settings_stay
     assert a.kept_settings() == {"boot_enrollment_done": False, "setup_done": False,
                                  "keeps_what_she_is_told": True,        # on, as on a new device (llm/told.py)
                                  "digest_on": False, "digest_from": 1, "digest_to": 6,     # off, overnight (llm/digest.py)
+                                 "asleep_after_min": 15,               # asleep, and locked, after fifteen minutes (the Security page)
                                  "volume": 40, "puck_name": "kitchen", "face_turned": 90, "wake_word_enabled": False}
     assert a.settings.active_user_name is None and a.settings.active_user_id is None
     assert a.settings.setup_done is False, "so the screen shows the setup of a new device at her next start"
@@ -354,7 +355,7 @@ def test_every_file_the_app_keeps_in_data_is_one_the_reset_was_told_about(device
     assert set(a.module.KEPT_SETTINGS) <= fields, "a setting that is kept is one there is"
     assert fields - set(a.module.KEPT_SETTINGS) == {"active_user_id", "active_user_name", "boot_enrollment_done", "setup_done",
                                                     "keeps_what_she_is_told", "digest_on", "digest_from", "digest_to",
-                                                    "telegram_handle"}, \
+                                                    "telegram_handle", "asleep_after_min"}, \
         "a new setting goes back to a new device's at a reset unless it is in KEPT_SETTINGS: say here which it is"
 
 

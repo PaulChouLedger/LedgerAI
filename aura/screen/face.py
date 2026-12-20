@@ -371,6 +371,16 @@ forgotten) it says in asks(), for screen.py to put on the bus.
 import re
 import time
 
+# How long she stays open with nothing happening before she sleeps, and is locked if the lock is on: the
+# Security page's row goes to the next of these at each tap, in minutes. Fifteen is what it was before the
+# row (dialog/conversation.py, ASLEEP_AFTER_S).
+ASLEEP_AFTER_CHOICES = (1, 5, 15, 30, 60)
+
+
+def asleep_after_says(minutes: int) -> str:
+    return "1 hour" if minutes == 60 else "1 minute" if minutes == 1 else f"{minutes} minutes"
+
+
 # A Telegram handle: a letter, then letters, digits and underscores, as Telegram spells one.
 HANDLE = re.compile(r"[A-Za-z][A-Za-z0-9_]{4,31}\Z")
 # The puck's name, as a computer types it before ".local": a letter, then letters, digits and
@@ -529,11 +539,12 @@ def _without_port(address: str) -> str:
 
 class Face:
     def __init__(self, now=time.monotonic, volume: int = 0, puck: str = "", lock: bool = False, setup: bool = False,
-                 user: str = "", handle: str = ""):
+                 user: str = "", handle: str = "", asleep_after: int = 15):
         """`volume` is the level the loudspeaker is set to as the screen starts.
         `puck` is the name set for it, the one in the address a computer types.
         `user` is the user's name, as the app has it.
         `handle`: the Telegram handle kept from the first report, if any.
+        `asleep_after`: the minutes the Security page's row was left at.
         `lock`: the Security page's switch, until the app says how things
         stand. `setup`: she has not been set up yet, and is when she has
         started (and been opened, if she starts locked)."""
@@ -588,6 +599,7 @@ class Face:
         self.words = ""             # what was said, for the user to send or say again
         self.handle = ""            # the Telegram name that goes with it
         self.kept_handle = handle   # the one typed for the first report: later reports go with it, and ask for none
+        self.asleep_after = asleep_after    # minutes with nothing happening before she sleeps (and is locked)
         self.summary = False        # a summary report is ready, and has not been opened on the upload page yet
         self._summary_id = ""       # which, as the app named it
         self.update = ""            # the commit of a pack that is ready, or none
@@ -704,6 +716,7 @@ class Face:
                 "summary": self.summary,
                 "report": self.report, "words": self.words, "handle": self.handle, "begun": self.begun,
                 "update": self.update[:8], "fetching": self.updating in UPDATE_BUSY, "finish": self.updating == UPDATE_FINISH,
+                "asleepAfter": asleep_after_says(self.asleep_after),
                 "updateSays": self.update_says or ("Ready to install" if self.update else "")}
 
     @property
@@ -1353,6 +1366,14 @@ class Face:
             self._asks.append(("security.unlocks", {"by": "voice" if self.unlocks == "passcode" else "passcode"}))
             self.touched()
 
+    def choose_asleep_after(self) -> None:
+        """The user tapped the row that says how long she stays open: the next
+        of the choices, and after an hour one minute again."""
+        if self.page == "security" and not self.securing:
+            later = [minutes for minutes in ASLEEP_AFTER_CHOICES if minutes > self.asleep_after]
+            self.asleep_after = later[0] if later else ASLEEP_AFTER_CHOICES[0]
+            self.touched()
+
     def change_passcode(self) -> None:
         """The user tapped the passcode's row: a new one, or a first."""
         if self.page == "security" and not self.securing:
@@ -1727,6 +1748,7 @@ class Face:
         elif event == "reset.done":
             self.summary, self._summary_id = False, ""      # erased with everything else
             self.kept_handle = ""
+            self.asleep_after = 15
         elif event == "mute.toggled":
             self.muted = bool(said.get("muted"))
         elif event == "volume.changed":

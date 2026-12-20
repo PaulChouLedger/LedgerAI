@@ -165,7 +165,7 @@ HEARD = "She stopped halfway through the answer."      # what was said on the re
 CONTROLS = {"files", "sound", "mute", "settings"}
 SETTINGS = {"general", "wifi", "security", "power", "back"}     # the glass of the settings: a row for each page they open
 GENERAL = {"name", "user", "update", "report", "back"}
-SECURITY = {"lock", "unlocks", "passcode", "voice", "back"}
+SECURITY = {"lock", "unlocks", "timeout", "passcode", "voice", "back"}
 POWER = {"sleep", "restart", "shutdown", "reset", "back"}
 RESET = {"hold", "back"}                                # the page that erases everything: one control, which is held
 SOUND = {"volume", "back"}
@@ -369,7 +369,7 @@ STATES = {
     "the first setup, a passcode to choose": ({"page": "security", "setup": "true", "securing": "new"}, set()),
     "the first setup, the passcode once more": ({"page": "security", "setup": "true", "securing": "again"}, set()),
     "the first setup, a passcode that came to nothing": ({"page": "security", "setup": "true"}, {"first"}),
-    "the first setup, Security": ({"page": "security", "setup": "true", "lock": "true", "coded": "true", "voiced": "true"}, SECURITY - {"back"} | {"next"}),
+    "the first setup, Security": ({"page": "security", "setup": "true", "lock": "true", "coded": "true", "voiced": "true"}, SECURITY - {"back", "timeout"} | {"next"}),       # how long she stays open: the settings'
     "the first setup, something asked for on its rows": ({"page": "security", "setup": "true", "coded": "true", "securing": "prove", "proves": "passcode"}, {"back"}),
     "the Security page of a device with no passcode": ({"page": "security"}, SECURITY),
     "the Security page, a first passcode": ({"page": "security", "securing": "new"}, {"back"}),
