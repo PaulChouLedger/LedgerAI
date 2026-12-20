@@ -107,6 +107,38 @@ def test_switched_off_his_own_is_not_looked_for(rule, monkeypatch):
     assert engine._search.asked_sides == []
 
 
+ROW = Found("activities.xlsx", "Costs", "Yoga | Ida | 12 dollars a class | On the day", 0.6, id=20)
+RUNS = Found("own.md", "Who we are", "Founded by Ida Brenner, who runs the workshop.", 0.6, id=21)
+FOR_HER = Found("overview.md", "", "An overview for Ida. The workshop is leased to 2028.", 0.6, id=22)
+
+
+@pytest.mark.parametrize("passages, note", [
+    ([ROW], '[Where my documents say "Ida", that is me.]'),
+    ([RUNS], '[Where my documents say "Ida Brenner", that is me.]'),
+    ([RUNS, FOR_HER], '[Where my documents say "Ida Brenner" or "Ida", that is me.]'),
+    ([OWN], "")])
+def test_what_asks_after_his_own_is_told_how_the_passages_write_his_name(rule, passages, note):
+    assert rule.you_are("What does my class cost?", passages, HIS_NAME) == note
+
+
+@pytest.mark.parametrize("said, name", [("What does the class cost?", HIS_NAME), ("What does my class cost?", None),
+                                        ("What does my class cost?", "")])
+def test_without_his_own_or_his_name_she_is_told_nothing_of_it(rule, said, name):
+    assert rule.you_are(said, [ROW, RUNS], name) == ""
+
+
+def test_the_note_of_his_name_comes_after_the_passages_and_says_nothing_in_the_log(rule, monkeypatch, capsys):
+    monkeypatch.setattr(rule.state, "active_user_name", HIS_NAME)
+    said = last_of(asked(engine_of(rule, [ROW], {}, {}), "What does my class cost?"))
+    note = '[Where my documents say "Ida", that is me.]'
+    assert said.index(ROW.text) < said.index(note) < said.rindex("What does my class cost?")
+    printed = capsys.readouterr().out
+    assert "[llm_engine] She was told how they write the user's name\n" in printed
+    assert "Ida" not in printed, "the name is the user's own, and is in no log"
+    monkeypatch.setattr(rule, "YOU_ARE", None)
+    assert "that is me" not in last_of(asked(engine_of(rule, [ROW], {}, {}), "What does my class cost?"))
+
+
 @pytest.mark.parametrize("said", ["What is the turnover of Korda Boatworks?", "Is my firm older than the others here?",
                                   "What is my turnover?"])
 def test_one_thing_or_none_is_no_two_sides(rule, said, capsys):

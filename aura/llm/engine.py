@@ -523,6 +523,12 @@ MINE_SAID = re.compile(r"\b(mine|ours|(my|our) own)\b", re.IGNORECASE)
 # as his (tools/simulate/measure recall_things 11.1, 20 December). A comparison has its sides instead. None:
 # not looked for.
 HIS_OWN_PASSAGES = 2
+# ... and with the passages she is told which of the ways they write his name are he: his whole name, and his
+# first name standing by itself. The row of a sheet that has "Elena" and "12 dollars a class" was there for
+# "What does my class cost?", asked as Elena Marsh, and she said there was no class of hers; the joinery that
+# "Hester" runs was there beside the other firm's overview "for Hester", and she gave the other firm's lease
+# as his (tools/simulate/household 187, measure recall_things 11.1, 20 December). None: she is not told.
+YOU_ARE = "[Where my documents say {names}, that is me.]"
 THERE = re.compile(r"\bthere\b(?!'s|\s+(is|are|was|were|will|has|have|had|any|a|an|no)\b)", re.IGNORECASE)
 
 # A conversation that has ended is put away, each exchange word for word (ingest/memory/keep.py), in
@@ -924,6 +930,19 @@ def _as_passages(found: list[Found]) -> str:
             before = sentence
         written.append("\n".join(lines))
     return "\n\n".join(written)
+
+
+def you_are(prompt: str, passages: list, name: Optional[str]) -> str:
+    """YOU_ARE of `passages`, where `prompt` asks after the user's own (MINE) and his `name` is known:
+    his whole name and his first name, as each stands in them by itself; or "" when neither does."""
+    if YOU_ARE is None or not name or not MINE.search(prompt):
+        return ""
+    text = "\n".join(passage.text for passage in passages)
+    words = name.split()
+    written = [name] if re.search(rf"\b{re.escape(name)}\b", text) else []
+    if len(words) > 1 and re.search(rf"\b{re.escape(words[0])}\b(?!\s+{re.escape(words[1])}\b)", text):
+        written.append(words[0])
+    return YOU_ARE.format(names=" or ".join(f'"{one}"' for one in written)) if written else ""
 
 
 def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: str = "", again: str = "") -> list:
@@ -1636,13 +1655,14 @@ class LLMEngine:
             names_are = NAMES_ARE.format(names="; ".join(f'"{written}" {"is" if same else "may be"} {name}'
                                                          for written, name, same in names)) if names else ""
             goes_on_from = self._goes_on_from(prompt, own)
-            return _build_messages("\n\n".join(part for part in (of_earlier, _as_passages(passages), days_are, names_are, heard,
-                                                                 worked_out, counted, broad, no_such_time, its_month,
+            yours = you_are(prompt, own, state.active_user_name)
+            return _build_messages("\n\n".join(part for part in (of_earlier, _as_passages(passages), days_are, names_are, yours,
+                                                                 heard, worked_out, counted, broad, no_such_time, its_month,
                                                                  goes_on_from) if part),
-                                   turn_history, prompt, of_himself, again), len(days), len(names), bool(goes_on_from)
+                                   turn_history, prompt, of_himself, again), len(days), len(names), bool(goes_on_from), bool(yours)
 
         # ... as many of them as the model has room for beside its answer: the last ones are left out
-        (messages, days_told, names_told, goes_on_from), found = self._that_fit(found, with_the)
+        (messages, days_told, names_told, goes_on_from, yours_told), found = self._that_fit(found, with_the)
         of_documents = [passage for passage in of_documents if passage in found]
         if days_told:
             print(f"[llm_engine] She was told which day {days_told} date(s) in them are")
@@ -1650,6 +1670,8 @@ class LLMEngine:
             print(f"[llm_engine] She was told of {names_told} name(s) in them that are, or may be, what was asked for")
         if goes_on_from:
             print("[llm_engine] She was told where her last answer was read from")
+        if yours_told:          # (not which: the name is the user's own, and is in no log)
+            print("[llm_engine] She was told how they write the user's name")
         if self._gives(found):
             self._read_for.append(prompt)
         if given is not None:
