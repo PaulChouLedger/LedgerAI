@@ -123,7 +123,7 @@ def starting():
 
 NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking": False, "choosing": "", "about": "",
            "joining": "", "refused": "", "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
-           "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck", "updateSays": "", "fetching": False, "summary": False,
+           "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck", "updateSays": "", "fetching": False, "finish": False, "summary": False,
            "documents": [], "report": "", "words": "",
            "handle": "", "begun": False, "update": "", "removing": "", "following": False,
            "picking": False, "picked": [], "many": False, "filesSay": "",
@@ -2185,6 +2185,46 @@ def test_the_update_row_says_of_a_pack_that_was_put_back_that_it_was(told):
     told.face.apply_update()
     assert told.face.asks() == [], "and there is nothing to tap for"
     assert says_of_the_update(told.on("update.status", state="refused", why="it is not signed by us")) == "Not taken"
+
+
+def test_while_the_new_packs_environment_is_made_the_row_says_so_and_takes_no_tap(told):
+    """Since 20 December a tap makes the pack's environment and models beside what runs before it is started
+    (aura/device/update.py, "preparing"): busy, as installing is."""
+    told.on("update.status", state="ready", commit="abcdef1234567890", size=48_000_000).on("update.ready", commit="abcdef1234567890")
+    told.face.apply_update()
+    assert told.face.asks() == [("update.apply", {})]
+    told.on("update.status", state="installing").on("update.status", state="preparing", minutes=12)
+    assert (says_of_the_update(told), told.face.shows()["fetching"]) == ("Getting ready", True)
+    told.face.apply_update()
+    assert told.face.asks() == [], "a tap while it is made asks for nothing"
+
+
+def test_what_holds_from_the_next_start_says_restart_to_finish_and_the_row_opens_the_power_page(told):
+    """A pack that changed the kernel's command line holds from the board's next start, and nothing restarts the
+    board by itself (the user, 20 December: "Restart to finish"). The row is lit and opens the Power page,
+    whose Restart finishes it; the settings' General row says it too."""
+    told.face.open("general")
+    told.face.asks()                                # what General asks for when it opens
+    told.on("update.status", state="restart")
+    shown = told.face.shows()
+    assert (shown["updateSays"], shown["finish"], shown["update"], shown["fetching"]) == ("Restart to finish", True, "", False)
+    told.face.apply_update()
+    assert (told.face.asks(), told.face.shows()["page"]) == ([], "power"), "it opens the page with Restart on it; it restarts nothing"
+    told.face.restart()
+    assert told.face.asks() == [("restart.begin", {})]
+    told.on("update.status", state="ready", commit="fedcba9876543210", size=1).on("update.ready", commit="fedcba9876543210")
+    assert told.face.shows()["finish"] is False, "a newer pack is offered: Update is the thing to do"
+
+
+def test_a_pack_that_needs_a_service_visit_is_said_and_offers_nothing_to_tap(told):
+    told.on("update.status", state="ready", commit="abcdef1234567890", size=48_000_000).on("update.ready", commit="abcdef1234567890")
+    told.face.open("general")
+    told.face.asks()
+    told.on("update.status", state="service", why="it needs a part that only a service visit installs", commit="fedcba9876543210")
+    shown = told.face.shows()
+    assert (shown["updateSays"], shown["update"], shown["finish"]) == ("Needs a service visit", "", False)
+    told.face.apply_update()
+    assert (told.face.asks(), told.face.shows()["page"]) == ([], "general")
 
 
 def fetching(told, done=0):

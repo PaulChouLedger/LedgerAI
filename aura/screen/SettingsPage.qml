@@ -20,6 +20,7 @@ Item {
     property bool looking: false             // which one is not known yet
     property bool radio: true                // the Wi-Fi is switched on
     property string update: ""               // the commit of a pack that is ready, or none
+    property bool finish: false              // the last pack holds from the board's next start
     property bool lock: false                // she is locked when she starts
     property bool remembers: false           // the app has said what she keeps of what she is told
     property bool keeping: true              // she keeps it (the setting)
@@ -44,7 +45,7 @@ Item {
             objectName: "general"
             backdrop: page.backdrop; icon: "sliders-horizontal"; label: "General"; opens: true
             width: 640; height: page.tall
-            detail: page.update !== "" ? "Update ready" : ""
+            detail: page.update !== "" ? "Update ready" : page.finish ? "Restart to finish" : ""
             onTapped: page.generalTapped()
         }
         GlassRow {

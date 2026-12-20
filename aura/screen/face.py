@@ -508,13 +508,18 @@ USER_NAME_CHARS = 60
 # What the General page's Update row says for each thing the update says of itself ("update.status").
 UPDATE_SAYS = {"off": "Not set up", "looking": "Looking", "current": "Up to date", "ready": "Ready to install",
                "unreachable": "Could not look", "refused": "Not taken", "installing": "Installing",
-               "restarting": "Restarting", "failed": "Did not install"}
+               "restarting": "Restarting", "failed": "Did not install", "preparing": "Getting ready",
+               "restart": "Restart to finish", "service": "Needs a service visit"}
 # Of a pack that was put in place here, did not start and was taken out again ("refused" with `put_back`).
 UPDATE_PUT_BACK = "Did not start, put back"
 # While a pack is being put in place a tap on the row does nothing, the page that is open stays, and the
 # settings control on the face has a small light on it (`fetching`): with no page open nothing else says
 # that the puck is about to start again.
-UPDATE_BUSY = ("downloading", "installing", "restarting")
+UPDATE_BUSY = ("downloading", "installing", "preparing", "restarting")
+# What the last pack installed holds from the board's next start ("restart"): the row is lit, and a tap on it
+# opens the Power page, whose Restart finishes it. A pack that needs a service visit ("service") is not offered:
+# the row says so, and a tap does nothing.
+UPDATE_FINISH = "restart"
 
 
 def _without_port(address: str) -> str:
@@ -696,7 +701,7 @@ class Face:
                 "readEnding": self.read_ending,
                 "summary": self.summary,
                 "report": self.report, "words": self.words, "handle": self.handle, "begun": self.begun,
-                "update": self.update[:8], "fetching": self.updating in UPDATE_BUSY,
+                "update": self.update[:8], "fetching": self.updating in UPDATE_BUSY, "finish": self.updating == UPDATE_FINISH,
                 "updateSays": self.update_says or ("Ready to install" if self.update else "")}
 
     @property
@@ -1620,7 +1625,12 @@ class Face:
 
     def apply_update(self) -> None:
         """The user tapped Update. Not while she is listening or speaking,
-        and not a second time while a pack is being put in place."""
+        and not a second time while a pack is being put in place. When what
+        the last pack installed holds from the board's next start, the row
+        opens the Power page, where Restart is."""
+        if self.updating == UPDATE_FINISH and not self.update:
+            self.open("power")
+            return
         if self.update and self.updating not in UPDATE_BUSY and self.mode not in ("listening", "thinking", "speaking"):
             self._asks.append(("update.apply", {}))
 
@@ -1804,7 +1814,7 @@ class Face:
                 self.update_says = UPDATE_SAYS.get(self.updating, "")
             if self.updating == "ready":
                 self.update = said.get("commit", "") or self.update
-            elif self.updating in ("off", "current", "unreachable", "refused"):
+            elif self.updating in ("off", "current", "unreachable", "refused", "restart", "service"):
                 self.update = ""
         elif event == "zone.zones":
             self._zones(said)

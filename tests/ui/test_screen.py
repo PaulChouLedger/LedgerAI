@@ -203,7 +203,7 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "choosing": "", "about": "", "joining": "", "refused": "",
                                "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
                                "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck",
-                               "documents": [], "report": "", "words": "", "handle": "", "begun": False, "update": "", "updateSays": "", "fetching": False, "summary": False,
+                               "documents": [], "report": "", "words": "", "handle": "", "begun": False, "update": "", "updateSays": "", "fetching": False, "finish": False, "summary": False,
                                "removing": "", "following": False, "clock": result["clock"][0], "day": result["clock"][1],
                                "picking": False, "picked": [], "many": False, "filesSay": "",
                                "late": False, "sure": False, "trouble": "", "troubleSays": "",

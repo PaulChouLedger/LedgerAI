@@ -31,6 +31,7 @@ Item {
     property Item backdrop                   // what its glass bends: the face's colour
     property string update: ""               // the commit of a pack that is ready, or none
     property string updateSays: ""           // how it stands with the update, in a word or two
+    property bool finish: false              // the last pack holds from the next start: the row opens the Power page
     property string puck: ""                 // the name; "" until one is set
     property string user: ""                 // the user's name; "" until one is set
     property bool naming: false              // the keys are up, for a name
@@ -182,7 +183,7 @@ Item {
             objectName: "update"
             backdrop: page.backdrop; icon: "upload"; label: "Update"
             y: (page.rows - 2) * page.apart; width: 640; height: page.tall
-            lit: page.update !== ""
+            lit: page.update !== "" || page.finish; opens: page.finish
             detail: page.updateSays
             onTapped: page.updateTapped()
         }

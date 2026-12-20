@@ -259,6 +259,15 @@ STATES = {
     "General, with the user's name and the update looked for": (
         {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Up to date"}, GENERAL),
     "General, a pack being fetched": ({"page": "general", "update": "c9ac689e", "updateSays": "Downloading 42%"}, GENERAL),
+    # Since 20 December: the new pack's environment being made, what holds from the next start, and a pack
+    # that needs a service visit.
+    "General, a pack being made ready": ({"page": "general", "updateSays": "Getting ready"}, GENERAL),
+    "General, restart to finish": (
+        {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Restart to finish", "finish": "true"}, GENERAL),
+    "the settings, restart to finish": (
+        {"page": "settings", "lock": "true", "network": "Alder Home", "finish": "true"}, SETTINGS),
+    "General, a pack that needs a service visit": (
+        {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Needs a service visit"}, GENERAL),
     "General, a pack that was put back": (
         {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Did not start, put back"}, GENERAL),
     "General, naming the puck": ({"page": "general", "naming": "true", "puck": "kitchen"}, {"back"}),

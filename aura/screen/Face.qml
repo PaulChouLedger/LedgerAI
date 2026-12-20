@@ -174,6 +174,7 @@ Item {
     property alias written: reporting.typed  // what has been typed of the handle or of the report; the page's own
     property string update: ""               // the commit of a pack that is ready, or none
     property string updateSays: ""           // how it stands with the update, as General's row says it
+    property bool finish: false              // what the last pack installed holds from the board's next start
     property bool fetching: false            // a pack is being fetched or put in place, or she is about to start again with it
     property bool summary: false             // a summary report is ready, and has not been opened on the upload page yet
     property string clock: "9:41"
@@ -713,7 +714,7 @@ Item {
             visible: opacity > 0.01; opacity: face.page === "settings" ? face.paging : 0
             enabled: opacity > 0.99
             backdrop: backdrop; network: face.network; looking: face.looking; radio: face.radio
-            update: face.update; lock: face.lock
+            update: face.update; finish: face.finish; lock: face.lock
             remembers: face.remembers; keeping: face.keeping; told: face.told
             onGeneralTapped: face.generalTapped()
             onWifiTapped: face.wifiTapped()
@@ -727,7 +728,7 @@ Item {
             visible: opacity > 0.01; opacity: face.page === "general" ? face.paging : 0
             enabled: opacity > 0.99
             backdrop: backdrop; update: face.update; puck: face.puck; naming: face.naming; nameWhy: face.nameWhy
-            updateSays: face.updateSays; user: face.user; whose: face.whose
+            updateSays: face.updateSays; finish: face.finish; user: face.user; whose: face.whose
             setup: face.setup; zone: face.zoneIs
             gated: face.gated; ownerOnly: face.ownerOnly; voiced: face.voiced; ownerWhy: face.ownerWhy
             onOwnerOnlyTapped: face.ownerOnlyTapped()
