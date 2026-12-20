@@ -74,9 +74,11 @@ def figures(text: str) -> list:
 
 
 def named(text: str, planted: list) -> list:
-    """The ids of the planted things the text names."""
-    low = text.lower()
-    return [thing["id"] for thing in planted if all(any(word in low for word in group) for group in thing["groups"])]
+    """The ids of the planted things the text names: every group's words in one sentence, so that
+    words of two sentences about other things do not name it together."""
+    sentences = [s.lower() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
+    return [thing["id"] for thing in planted
+            if any(all(any(word in one for word in group) for group in thing["groups"]) for one in sentences)]
 
 
 def _key(number: str) -> str:

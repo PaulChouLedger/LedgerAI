@@ -43,6 +43,10 @@ LLM_MODEL_FILE = "Qwen3.5-9B-Q4_K_M.gguf"
 # enable_thinking); a name a template does not use does nothing. A file with
 # no template is given its chat as "qwen" (ChatML), as every model was until
 # 17 December.
+# What the template ends a prompt in with the thinking off; and what a thought
+# that ran out of tokens is ended with (Qwen's own words for it).
+_THOUGHT_NOTHING = "<think>\n\n</think>\n\n"
+_OUT_OF_THOUGHT = "\n\nConsidering the limited time by the user, I have to give the solution based on the thinking directly now."
 NOT_THINKING = {"enable_thinking": False, "thinking": False, "reasoning": False, "enable_reasoning": False,
                 "reasoning_effort": "none", "thinking_budget": 0}
 
@@ -1888,6 +1892,7 @@ class LLMEngine:
         examples: tuple = (),
         again: bool = True,
         until=None,
+        thinking: int = 0,
     ) -> str:
         """One reply, whole, to a prompt of the caller's own: no instructions,
         no passages, no history. For the lines the boot conversation and the
@@ -1900,6 +1905,10 @@ class LLMEngine:
         back as it stands once it says yes: the keeping gives the model up
         so when a question has come, which would else wait for all it has
         to write (seconds, on a board).
+        With `thinking` the model thinks first, as far as that many tokens,
+        and only what it writes after is given back: for the summary report,
+        written by night with nobody waiting (llm/digest_writer.py). Only for
+        a model given its chat as its own file says; else it is not asked to.
         "" if the model is not loaded or fails.
         """
         if not self._loaded or self._llm is None:
@@ -1914,6 +1923,8 @@ class LLMEngine:
             self._direct += 1
         try:
             with gpu_lock:
+                if thinking and self._formatter is not None:
+                    return self._thought(messages, max_tokens, temperature, until, thinking)
                 if until is not None:
                     text = ""
                     for chunk in self._llm.create_chat_completion(messages=messages, max_tokens=max_tokens,
@@ -1939,6 +1950,33 @@ class LLMEngine:
             return resp["choices"][0]["message"]["content"].strip()
         except Exception:
             return ""
+
+    def _thought(self, messages: list, max_tokens: int, temperature: float, until, thinking: int) -> str:
+        """chat_direct with the model thinking first (Qwen3.5's own way: the prompt ends in an open
+        <think>). A thought that has not ended within `thinking` tokens is ended for it, and the
+        model told to answer from it. With the GPU held."""
+        prompt = self._formatter(messages=messages).prompt
+        if prompt.endswith(_THOUGHT_NOTHING):
+            prompt = prompt[: -len(_THOUGHT_NOTHING)] + "<think>\n"
+        elif not prompt.endswith("<think>\n"):
+            prompt += "<think>\n"
+
+        def written(prompt: str, most: int, stop: list) -> tuple:
+            text, ended = "", False
+            for chunk in self._llm.create_completion(prompt, max_tokens=most, temperature=temperature, top_p=TOP_P,
+                                                     stop=stop, stream=True):
+                text += chunk["choices"][0].get("text") or ""
+                ended = chunk["choices"][0].get("finish_reason") == "stop"
+                if until is not None and until():
+                    return text, None
+            return text, ended
+
+        thought, ended = written(prompt, thinking, ["</think>", "<|im_end|>"])
+        if ended is None:
+            return ""
+        prompt += thought + ("" if ended else _OUT_OF_THOUGHT) + "\n</think>\n\n"
+        answer, ended = written(prompt, max_tokens, ["<|im_end|>"])
+        return "" if ended is None else answer.strip()
 
     def _read_the_instructions(self) -> None:
         """Have the model read the instructions, which every question's

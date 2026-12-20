@@ -11,7 +11,7 @@ service (aura-ingest) picks it up. Under the drop area the page lists every
 document on the device and what became of it: being read, ready to be asked
 about, or that it cannot be used and why (it needs a password, say). What
 became of them is the ingest's to know; the page is given a function that
-tells it (rag.index.listing, by aura.py). Each has a control that removes
+tells it (llm.library.listing, by aura.py). Each has a control that removes
 it, which asks "Remove?" first: the file is deleted from data/input/, and
 the ingest forgets what it said within two seconds. "Select" beside the
 list's name has several chosen, or all, and removed after one question that
@@ -189,7 +189,7 @@ KEY_FILE = DATA_DIR / "upload_key.pem"
 SESSIONS_FILE = DATA_DIR / "upload_sessions.json"
 CERT_DAYS = 3650                # how long a new certificate is valid
 
-# The file types the ingest reads (FILE_TYPES in rag/documents.py; a test keeps the two in step).
+# The file types the ingest reads (FILE_TYPES in ingest/parse/__init__.py; a test keeps the two in step).
 # The page shows this list and the size limit below.
 ALLOWED_SUFFIXES = {".pdf", ".txt", ".md", ".docx", ".xlsx", ".html", ".htm"}
 # A web page's other ending is taken as .html is, and the page's line of types says "html" for the two.
@@ -1957,7 +1957,7 @@ class UploadServer(socketserver.ThreadingTCPServer):
         self.input_dir = input_dir
         self.temp_dir = temp_dir
         self.tls = tls
-        self.listing = listing      # the documents and what became of each, as rag.index.listing gives them
+        self.listing = listing      # the documents and what became of each, as llm.library.listing gives them
         self.settings = settings    # the app's settings (core.state); the user's name is one of them
         # The phones and computers that were let in, and the key and the code that let one in.
         self.pairing = pairing or Pairing(temp_dir / SESSIONS_FILE.name)

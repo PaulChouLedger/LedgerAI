@@ -1,0 +1,373 @@
+"""She writes the summary report: what she is asked step by step, what is kept of it, and when she begins.
+
+aura/llm/digest_writer.py is run as it is, with a stand-in for the model (it answers each kind of
+call as the model might, a made-up figure among them) and for the ingest's documents. Whether the
+9B's summaries are any good is not shown here: tools/simulate/digest_score.py counts that, on the two
+sets made for it.
+"""
+
+import importlib
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+
+PASSAGES = {
+    "invoices.md": ["Harlow & Pike Café, invoice 102 of 1,240.00, due 2025-01-31, paid 2025-03-13.",
+                    "Ferncastle Hotels pays on the 28th of each month."],
+    "figures.md": ["Turnover 2024: 412,600. Turnover 2025: 462,100."],
+    "prices.md": ["Strong white flour: 0.80 per kg in 2025, 0.96 per kg in 2026."],
+}
+
+PLAN = """KIND: a small bakery's accounts
+TOPIC: who pays late | invoices.md
+TOPIC: what flour costs | prices.md
+TOPIC: how turnover changed | figures.md; nothing.md"""
+
+
+@pytest.fixture
+def modules(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    for name in ("llm.digest_writer",):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    from core.bus import bus
+    bus.clear()
+    writer = importlib.import_module("llm.digest_writer")
+    from llm import digest
+    yield writer, digest, bus
+    bus.clear()
+
+
+class Documents:
+    """The ingest's documents as the writer asks for them."""
+
+    def __init__(self, passages=PASSAGES):
+        from ingest.records import Found
+        self.found = {name: [Found(name, "", text, 0.0, (), n) for n, text in enumerate(texts)]
+                      for name, texts in passages.items()}
+        self.within_asked = []
+
+    def files(self):
+        return {name: {"size": 10, "mtime_ns": 1, "counted": {}} for name in self.found}
+
+    def every(self):
+        return [p for name in sorted(self.found) for p in self.found[name]]
+
+    def within(self, question, files, most):
+        self.within_asked.append((question, files))
+        return [p for name in files for p in self.found.get(name, [])][:most]
+
+    def settled(self):
+        return True
+
+
+class Model:
+    """Answers each kind of call; notes what it was asked."""
+
+    def __init__(self, writer, plan=PLAN):
+        self.w, self.plan, self.asked = writer, plan, []
+
+    def __call__(self, system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0):
+        self.asked.append(system)
+        self.thinking = thinking
+        if system == self.w.WHAT_THEY_ARE:
+            return self.plan
+        if system == self.w.FINDINGS:
+            if "invoices.md" in user:
+                return ("FINDING: Harlow & Pike Café paid invoice 102 of 1,240.00 on 2025-03-13, due 2025-01-31. | invoices.md\n"
+                        "FINDING: Harlow & Pike Café owes 9,870.00 in all. | invoices.md")      # a figure no passage has
+            if "prices.md" in user:
+                return "FINDING: Flour went from 0.80 to 0.96 per kg. | prices.md"
+            return "FINDING: Turnover went from 412,600 to 462,100. | figures.md"
+        return ("Turnover went from 412,600 to 462,100, up 12%. Flour rose to 0.96 per kg. "
+                "A loss of 7,450 was made in the summer.")     # the last sentence has a figure of nothing
+
+
+def a_writer(modules, tmp_path, ask=None):
+    w, digest, _bus = modules
+    model = ask or Model(w)
+    said = []
+    writer = w.Writer(lambda system, user, tokens: model(system, user, tokens), Documents(), tmp_path, lambda s, d: said.append((s, d)))
+    return writer, model, said
+
+
+# --- The writing -------------------------------------------------------------------------
+
+def test_a_summary_is_planned_gathered_worked_out_written_and_checked(modules, tmp_path):
+    w, digest, _bus = modules
+    writer, model, said = a_writer(modules, tmp_path)
+    kept = writer.write({"state": digest.WRITING})
+    assert kept["state"] == digest.READY and kept["kind"] == "a small bakery's accounts"
+    assert [t["what"] for t in kept["topics"]] == ["who pays late", "what flour costs", "how turnover changed"]
+    assert kept["topics"][2]["documents"] == ["figures.md"], "a document that is not there is left out"
+    says = [f["says"] for f in kept["findings"]]
+    assert not any("9,870" in s for s in says), "a finding with a figure its passages do not have is thrown away"
+    assert any("1,240.00" in s for s in says)
+    assert "12%" in kept["worked_out"] and "20%" in kept["worked_out"]
+    assert [s["title"] for s in kept["sections"]] == [title for title, _how in w.SECTIONS]
+    first = kept["sections"][0]["text"]
+    assert "up 12%" in first and "7,450" not in first
+    assert kept["left_out"] == len(w.SECTIONS), "one sentence of each section had a figure of nothing"
+    assert "given" not in kept, "what she was given of the documents is not kept"
+    assert said[-1] == ("writing", 100) and [d for _s, d in said] == sorted(d for _s, d in said)
+    assert model.asked.count(w.WHAT_THEY_ARE) == 1 and model.asked.count(w.FINDINGS) == 3
+
+
+def test_a_summary_that_gives_way_goes_on_from_where_it_was(modules, tmp_path):
+    w, digest, _bus = modules
+    model, calls = Model(w), []
+
+    def stops_at_the_third(system, user, tokens):
+        calls.append(system)
+        return None if len(calls) == 3 else model(system, user, tokens)
+
+    writer = w.Writer(stops_at_the_third, Documents(), tmp_path)
+    assert writer.write({"state": digest.WRITING}) is None
+    so_far = writer.kept
+    assert [t["done"] for t in so_far["topics"]] == [True, False, False]
+    again = w.Writer(lambda s, u, t: (calls.append(s), model(s, u, t))[1], Documents(), tmp_path)
+    kept = again.write(so_far)
+    assert kept["state"] == digest.READY
+    assert calls.count(w.WHAT_THEY_ARE) == 1, "what the documents are is not asked again"
+    assert calls.count(w.FINDINGS) == 4, "the first thing is not gathered again; the one that gave way is"
+
+
+def test_documents_she_cannot_tell_what_to_look_into_fail_with_why(modules, tmp_path):
+    w, digest, _bus = modules
+    writer = w.Writer(lambda s, u, t: Model(w, plan="KIND: papers\nTOPIC: one thing | invoices.md")(s, u, t), Documents(), tmp_path)
+    kept = writer.write({})
+    assert kept["state"] == digest.FAILED and kept["why"] == "she could not tell what to look into"
+
+
+def test_no_documents_fail_with_why(modules, tmp_path):
+    w, digest, _bus = modules
+    kept = w.Writer(lambda s, u, t: "", Documents({}), tmp_path).write({})
+    assert kept["state"] == digest.FAILED and "no documents" in kept["why"]
+
+
+def test_figures_are_compared_as_numbers(modules):
+    w, _digest, _bus = modules
+    assert w.grounded("It cost 4,820 and 0.8 per kg.", "4,820.00 and 0.80")
+    assert not w.grounded("Up 12%.", "12 months")
+    assert w.figures("3 days, 28th, 1,240.00, 12%, 2025") == ["1240", "12%", "2025"]
+    assert w.checked("It was 1,240.00. It was 9,999. It was late.", "1,240.00")[1] == 1
+
+
+# --- When she begins ---------------------------------------------------------------------
+
+class Settings:
+    def __init__(self, on=True, from_hour=1, to_hour=6):
+        self.values = {"digest_on": on, "digest_from": from_hour, "digest_to": to_hour}
+
+    def get(self, key, default=None):
+        return self.values.get(key, default)
+
+
+class Clock:
+    def __init__(self):
+        self.t = 10_000.0
+
+    def __call__(self):
+        return self.t
+
+
+def a_digester(modules, tmp_path, settings=None, hour=2, reading=False, model=None, documents=None):
+    w, digest, bus = modules
+    data = tmp_path / "data"
+    (data / "input").mkdir(parents=True, exist_ok=True)
+    for name in PASSAGES:
+        (data / "input" / name).write_text("x")
+    clock = Clock()
+    model = model or Model(w)
+    heard = []
+    for event in ("digest.begin", "digest.ready", "digest.asks", "digest.end", "digest.progress"):
+        bus.on(event, lambda event=event, **about: heard.append((event, about)))
+    d = w.Digester(model, data, settings=settings or Settings(), reading=lambda: reading,
+                   documents=lambda folder: documents or Documents(), clock=clock,
+                   now=lambda: datetime(2026, 12, 20, hour, 14))
+    clock.t += w.QUIET_S + 1
+    return d, clock, heard, data, model
+
+
+def test_it_is_begun_only_when_on_in_his_hours_quiet_open_and_nothing_is_read_through(modules, tmp_path):
+    w, digest, bus = modules
+    assert a_digester(modules, tmp_path / "a", Settings(on=False))[0].due() == "it is switched off"
+    assert a_digester(modules, tmp_path / "b", hour=12)[0].due() == "it is not in his hours"
+    assert a_digester(modules, tmp_path / "c", Settings(from_hour=22, to_hour=6), hour=23)[0].due() == ""
+    assert a_digester(modules, tmp_path / "d", reading=True)[0].due() == "a document is being read through"
+    d, clock, *_ = a_digester(modules, tmp_path / "e")
+    assert d.due() == ""
+    bus.emit("listener.state", state="listening")
+    bus.emit("listener.state", state="waiting")
+    assert d.due() == "somebody spoke to her a while ago"
+    clock.t += w.QUIET_S + 1
+    assert d.due() == ""
+    bus.emit("lock.state", locked=True)
+    assert d.due() == "she is locked"
+
+
+def test_asked_for_now_it_is_begun_outside_his_hours_and_switched_off(modules, tmp_path):
+    w, digest, bus = modules
+    d, *_ = a_digester(modules, tmp_path, Settings(on=False), hour=14)
+    bus.emit("digest.now")
+    assert d.due() == ""
+
+
+def test_the_first_is_written_and_said_to_be_ready(modules, tmp_path, capsys):
+    w, digest, bus = modules
+    d, clock, heard, data, _model = a_digester(modules, tmp_path)
+    id = d.look()
+    kept = digest.Digests(digest.folder(data)).one(id)
+    assert kept["state"] == digest.READY and kept["title"] == "What your documents say, 20 December"
+    assert [e for e, _a in heard if e != "digest.progress"] == ["digest.begin", "digest.ready", "digest.end"]
+    assert _model.thinking == w.THINKS_TOKENS > 0, "she thinks before each call"
+    out = capsys.readouterr().out
+    assert f"[digest] The summary report {id} is ready" in out
+    for words in ("Harlow", "Turnover", "flour", "invoices.md"):
+        assert words not in out, "the log has no word of the documents"
+
+
+def test_when_the_documents_change_she_asks_once_and_writes_when_he_says_yes(modules, tmp_path):
+    w, digest, bus = modules
+    d, clock, heard, data, _model = a_digester(modules, tmp_path)
+    first = d.look()
+    heard.clear()
+    assert d.look() is None, "the documents are as they were: nothing"
+    (data / "input" / "lease.md").write_text("y")
+    assert d.look() is None and d.look() is None
+    assert [e for e, _a in heard] == ["digest.asks"], "asked once, not at every look"
+    bus.emit("digest.now")
+    second = d.look()
+    assert second and second != first
+    assert digest.Digests(digest.folder(data)).one(second)["state"] == digest.READY
+
+
+def test_she_gives_way_when_spoken_to_and_makes_the_call_again(modules, tmp_path):
+    w, digest, bus = modules
+    calls = []
+
+    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0):
+        calls.append(system)
+        if len(calls) == 2:
+            bus.emit("listener.state", state="listening")     # he speaks to her while she gathers
+            assert until(), "the model is given up at its next token"
+            bus.emit("listener.state", state="waiting")
+        return Model(w)(system, user, max_tokens)
+
+    d, clock, heard, data, _model = a_digester(modules, tmp_path, model=model)
+    original = w.SETTLES_S
+    w.SETTLES_S = -1.0
+    try:
+        id = d.look()
+    finally:
+        w.SETTLES_S = original
+    assert digest.Digests(digest.folder(data)).one(id)["state"] == digest.READY
+    assert calls.count(w.FINDINGS) == 4, "the call that gave way was made again"
+
+
+def test_locked_while_she_writes_it_stops_and_keeps_what_it_has(modules, tmp_path):
+    w, digest, bus = modules
+    calls = []
+
+    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0):
+        calls.append(system)
+        if len(calls) == 3:
+            bus.emit("lock.state", locked=True)
+        return Model(w)(system, user, max_tokens)
+
+    d, clock, heard, data, _model = a_digester(modules, tmp_path, model=model)
+    assert d.look() is None
+    kept = digest.Digests(digest.folder(data)).every()[0]
+    assert kept["state"] == digest.STOPPED and kept["topics"][0]["done"] is True
+    bus.emit("lock.opened")
+    clock.t += w.QUIET_S + 1
+    assert d.look() == kept["id"], "it goes on with the same summary"
+    assert digest.Digests(digest.folder(data)).one(kept["id"])["state"] == digest.READY
+    assert calls.count(w.WHAT_THEY_ARE) == 1
+
+
+def test_one_removed_while_it_is_written_is_not_said_to_be_ready(modules, tmp_path):
+    w, digest, bus = modules
+    calls = []
+
+    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0):
+        calls.append(system)
+        if len(calls) == 2:
+            bus.emit("digest.remove", id=d.writing)
+            digest.Digests(digest.folder(data)).remove(d.writing)
+        return Model(w)(system, user, max_tokens)
+
+    d, clock, heard, data, _model = a_digester(modules, tmp_path, model=model)
+    assert d.look() is None
+    assert "digest.ready" not in [e for e, _a in heard]
+    assert digest.Digests(digest.folder(data)).every() == []
+
+
+# --- The model thinks first (llm/engine.py, chat_direct's `thinking`) ----------------------
+
+class Completions:
+    """llama-cpp-python's model as chat_direct's thinking uses it: a prompt in, text streamed out."""
+
+    def __init__(self, *replies):
+        self.replies, self.prompts = list(replies), []
+
+    def create_completion(self, prompt, max_tokens, temperature, top_p, stop, stream):
+        self.prompts.append((prompt, max_tokens, stop))
+        pieces, finish = self.replies.pop(0)
+        for n, piece in enumerate(pieces):
+            yield {"choices": [{"text": piece, "finish_reason": finish if n == len(pieces) - 1 else None}]}
+
+
+class Formatter:
+    def __call__(self, messages):
+        return type("Made", (), {"prompt": f"<|im_start|>user\n{messages[-1]['content']}<|im_end|>\n"
+                                           "<|im_start|>assistant\n<think>\n\n</think>\n\n"})()
+
+
+@pytest.fixture
+def engine(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    monkeypatch.delitem(sys.modules, "llm.engine", raising=False)
+    module = importlib.import_module("llm.engine")
+
+    def made(*replies, formatter=True):
+        one = module.LLMEngine()
+        one._llm, one._loaded = Completions(*replies), True
+        one._formatter = Formatter() if formatter else None
+        one._instructions_again = lambda: None
+        return one
+    return made
+
+
+def test_she_thinks_and_only_what_follows_the_thought_is_given_back(engine):
+    one = engine((["Two documents ", "disagree."], "stop"), (["TOPIC: the times"], "stop"))
+    assert one.chat_direct("Plan.", "The list.", max_tokens=50, thinking=900) == "TOPIC: the times"
+    (first, most, stop), (second, then_most, _stop) = one._llm.prompts
+    assert first.endswith("assistant\n<think>\n") and "</think>" not in first, "the thought is left open"
+    assert most == 900 and "</think>" in stop
+    assert second == first + "Two documents disagree.\n</think>\n\n" and then_most == 50
+
+
+def test_a_thought_that_runs_out_is_ended_for_her_and_she_answers_from_it(engine):
+    one = engine((["And then ", "and then"], "length"), (["FINDING: late"], "stop"))
+    assert one.chat_direct("Find.", "Passages.", thinking=10) == "FINDING: late"
+    second = one._llm.prompts[1][0]
+    assert second.endswith("and then" + "\n\nConsidering the limited time by the user, I have to give the solution "
+                           "based on the thinking directly now.\n</think>\n\n")
+
+
+def test_a_thought_given_up_gives_nothing(engine):
+    one = engine((["Hm", "m"], "stop"))
+    assert one.chat_direct("Find.", "Passages.", thinking=100, until=lambda: True) == ""
+    assert len(one._llm.prompts) == 1
+
+
+def test_without_thinking_nothing_changes(engine):
+    one = engine(formatter=False)
+    calls = []
+    one._llm.create_chat_completion = lambda **how: calls.append(how) or {"choices": [{"message": {"content": " Hi. "}}]}
+    assert one.chat_direct("Greet.", "Go.", thinking=100) == "Hi.", "a model without its own template does not think"
+    assert one.chat_direct("Greet.", "Go.") == "Hi." and len(calls) == 2
