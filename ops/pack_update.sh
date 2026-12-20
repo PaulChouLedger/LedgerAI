@@ -108,8 +108,14 @@ COPYFILE_DISABLE=1 tar --no-xattrs -C "$work/pack" -cf "$out/$tar_name" "${names
 size="$(wc -c < "$out/$tar_name" | tr -d ' ')"
 checksum="$(openssl dgst -sha256 -r "$out/$tar_name" | awk '{print $1}')"
 made="$(date +%s)"
-printf '{"commit": "%s", "made": %s, "sha256": "%s", "size": %s, "url": "%s/%s"}\n' \
-    "$commit" "$made" "$checksum" "$size" "$address" "$tar_name" > "$out/manifest.json"
+# The version of apply (setup/apply.sh) the commit's install script is written for: a puck whose
+# apply is older does not take the pack. 0 for a commit of before apply.
+needs_apply=0
+if [ -f "$work/commit/setup/apply.sh" ]; then
+    needs_apply="$(sed -n 's/^APPLY_VERSION=\([0-9][0-9]*\)$/\1/p' "$work/commit/setup/apply.sh" | head -1)"
+fi
+printf '{"commit": "%s", "made": %s, "sha256": "%s", "size": %s, "url": "%s/%s", "needs_apply": %s}\n' \
+    "$commit" "$made" "$checksum" "$size" "$address" "$tar_name" "${needs_apply:-0}" > "$out/manifest.json"
 openssl dgst -sha256 -sign "$key" -out "$out/manifest.json.sig" "$out/manifest.json"
 # The key that signed has to be the one this commit's pucks will check the next pack with.
 if ! openssl dgst -sha256 -verify "$work/pack/$public" -signature "$out/manifest.json.sig" "$out/manifest.json" > /dev/null 2>&1; then

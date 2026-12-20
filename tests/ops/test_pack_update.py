@@ -127,7 +127,8 @@ def test_the_manifest_says_what_the_pack_is_and_is_signed_with_the_key(repo):
     manifest = (repo.out / "manifest.json").read_bytes()
     pack = tar_in(repo.out).read_bytes()
     told = json.loads(manifest)
-    assert sorted(told) == ["commit", "made", "sha256", "size", "url"]
+    assert sorted(told) == ["commit", "made", "needs_apply", "sha256", "size", "url"]
+    assert told["needs_apply"] == 0, "a commit with no setup/apply.sh asks for none"
     assert told["commit"] == repo.head and told["url"] == f"{ADDRESS}/pack-{repo.head[:12]}.tar"
     assert tar_in(repo.out).name == f"pack-{repo.head[:12]}.tar"
     assert told["size"] == len(pack) and told["sha256"] == hashlib.sha256(pack).hexdigest()
@@ -182,14 +183,17 @@ def test_a_puck_that_looks_at_the_folder_takes_the_pack(repo, tmp_path):
     updater = Updater(root=root, url_file=tmp_path / "url", key=repo.path / PUBLIC,
                       fetch=lambda url, limit: served[url].read_bytes(),
                       download=lambda url, dest, limit, told: shutil.copy(served[url], dest),
-                      restart=lambda: heard.append("the app is started again"))
+                      restart=lambda: heard.append("the app is started again"),
+                      prepare=lambda tree, models: "", apply_file=tmp_path / "apply",
+                      restart_note=tmp_path / "restart")
     try:
         updater._look()
         updater._apply()
     finally:
         updater.close()
         bus.clear()
-    assert heard == ["looking", "ready", "downloading", "installing", "restarting", "the app is started again"]
+    assert heard == ["looking", "ready", "downloading", "installing", "preparing", "restarting",
+                     "the app is started again"]
     assert (root / "aura" / "marker.txt").read_text() == "second"
     assert commit_of((root / ".deploy_stamp").read_text()) == repo.head
 

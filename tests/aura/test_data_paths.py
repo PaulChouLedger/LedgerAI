@@ -103,7 +103,31 @@ def test_boot_paths_follow_the_repo_folder_and_the_account(tmp_path):
     )
     repo_dir, venv_dir = result.stdout.splitlines()
     assert Path(repo_dir).resolve() == repo.resolve()
-    assert venv_dir == "/home/someone/aura-env"
+    assert re.fullmatch(r"/home/someone/aura-env-[0-9a-f]{12}", venv_dir), venv_dir
+
+
+def test_the_environment_is_named_by_what_is_in_it(tmp_path):
+    """Two trees with the same list share an environment; a changed list, or a changed setting of a package
+    that does not come from PyPI, has one of its own. Anything else of the install script changes nothing."""
+    def name_of(tree):
+        return subprocess.run(["bash", "-c", f'source "{REPO}/boot/paths.sh"; aura_environment_name "{tree}"'],
+                              env={"HOME": "/home/someone", "PATH": "/usr/bin:/bin"},
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def tree(name, change=lambda script, listed: (script, listed)):
+        (tmp_path / name / "setup").mkdir(parents=True)
+        script, listed = change((REPO / "setup" / "install_board.sh").read_text(),
+                                (REPO / "setup" / "requirements-board.txt").read_text())
+        (tmp_path / name / "setup" / "install_board.sh").write_text(script)
+        (tmp_path / name / "setup" / "requirements-board.txt").write_text(listed)
+        return name_of(tmp_path / name)
+
+    same = tree("a")
+    assert same == tree("b") == name_of(REPO)
+    assert tree("listed", lambda script, listed: (script, listed + "something-new==1.0\n")) != same
+    assert tree("torch", lambda script, listed: (script.replace('TORCH_PACKAGE="torch==', 'TORCH_PACKAGE="torch==9'), listed)) != same
+    assert tree("engine", lambda script, listed: (script.replace('LLM_ENGINE_PACKAGE="', 'LLM_ENGINE_PACKAGE="x'), listed)) != same
+    assert tree("other", lambda script, listed: (script.replace("MIN_FREE_GB=20", "MIN_FREE_GB=30"), listed)) == same
 
 
 def test_boot_script_takes_its_paths_from_paths_sh():

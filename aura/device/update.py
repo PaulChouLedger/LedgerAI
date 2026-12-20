@@ -49,6 +49,17 @@ back; it is ended as systemd ends it, and its unit starts it again
 start that does this, so the pack that brings a change is the one it holds
 for, and a tree that was put back has its ingest put back with it.
 
+**A tap leaves the puck updated whole, not only its code** (20 December).
+Before the swap the pack's own install script makes its Python environment
+(named by its list, so the one that runs is not touched) and its models, as
+this account, while the face says "preparing"; a making that fails fails the
+tap and leaves the tree as it was. The pack and its signed manifest are kept
+in data/update/, and at the next start setup/apply.sh, root's, checks them
+with a key of its own and installs from them what is root's: units, rules,
+packages, the kernel's command line ("restart" until the board is started
+again). A pack that needs a newer apply than the puck has is not taken
+("service").
+
 **A pack that was put back is not taken again**, by a look or a tap: the
 script writes its checksum to data/update_put_back, and the group is told
 (device/report.py). One reason is forgiven three times: that it could not
@@ -65,8 +76,14 @@ look for an update, which a Wi-Fi that was down does to a good pack too.
                  "refused"       why: what is there is not taken (not signed by us, say).
                                  With put_back (True), commit and when: it is a pack
                                  that was put back here, and when that was
+                 "service"       why, commit: a newer pack is there, and it needs a part of
+                                 the puck (setup/apply.sh) that only a service visit installs
+                 "restart"       nothing newer is published, and what the last pack installed
+                                 holds from the board's next start (the kernel's command line)
                  "downloading"   done, of: bytes of the pack so far
                  "installing"
+                 "preparing"     the pack's Python environment and models are being made, beside
+                                 what runs: minutes, when its list of packages changed
                  "restarting"
                  "failed"        why: a tap did not end with the pack in place
              "update.ready"  commit    the commit of a pack that is ready, or "" (as before)
@@ -120,6 +137,18 @@ KEPT = (".env", "data", "models")
 # What runs from the tree beside the app, in a unit of its own that a pack does not end.
 RUN_BESIDE = ("aura-ingest.service",)
 SYSTEMD_ANSWERS_S = 10
+# What brings what is installed in line with a pack, root's, outside the tree (setup/apply.sh). It reads the
+# pack a tree came by, and its signed manifest, from data/update/, named by the pack's checksum.
+APPLY_FILE = Path("/usr/local/lib/aura/apply")
+KEPT_PACKS = "update"           # in the tree's data/
+# apply's note that the kernel's command line changed, which holds from the board's next start; /run is new at each.
+RESTART_NOTE = Path("/run/aura-apply/restart")
+# What the screen and the log are told of a pack that needs a newer apply than this puck has.
+SERVICE_WHY = "it needs a part that only a service visit installs"
+# The install script's own making of a tree's Python environment and models, as this account.
+PREPARE = ("setup", "install_board.sh")
+# What the app runs with that the making must not have: it fetches what is not there.
+NOT_FOR_PREPARE = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "VIRTUAL_ENV", "PYTHONPATH", "PYTHONHOME")
 
 MANIFEST_MAX_BYTES = 64 * 1024
 SIGNATURE_MAX_BYTES = 1024
@@ -167,6 +196,7 @@ class Offer:
     sha256: str
     size: int
     url: str
+    needs_apply: int = 0    # the version of setup/apply.sh the pack needs on the puck; 0 for a pack of before
 
 
 def url_in(path: Path) -> str:
@@ -233,8 +263,8 @@ def offer_in(manifest: bytes) -> Offer:
     try:
         said = json.loads(manifest)
         offer = Offer(commit=str(said["commit"]), made=int(said["made"]), sha256=str(said["sha256"]),
-                      size=int(said["size"]), url=str(said["url"]))
-    except (ValueError, KeyError, TypeError):
+                      size=int(said["size"]), url=str(said["url"]), needs_apply=int(said.get("needs_apply", 0)))
+    except (ValueError, KeyError, TypeError, AttributeError):
         raise Refused("the update file cannot be read") from None
     if not re.fullmatch(r"[0-9a-f]{40}", offer.commit) or not re.fullmatch(r"[0-9a-f]{64}", offer.sha256):
         raise Refused("the update file names no commit or no checksum")
@@ -266,6 +296,51 @@ def _safe_members(pack: tarfile.TarFile):
             yield member
 
 
+def apply_version(path: Path = APPLY_FILE) -> int:
+    """The version of the apply installed on this puck (APPLY_VERSION=N in it), or 0 when there is none."""
+    try:
+        found = re.search(r"^APPLY_VERSION=(\d+)$", path.read_text(errors="replace"), re.M)
+    except OSError:
+        return 0
+    return int(found.group(1)) if found else 0
+
+
+def keep_pack(pack: Path, manifest: bytes, signature: bytes, checksum: str, kept: Path, also: str = "") -> None:
+    """Keep a pack and its signed manifest in `kept`, by its checksum, for apply. The pack of the tree
+    that runs (`also`) stays beside it, for when this one is put back; any other is let go."""
+    kept.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(pack, kept / f"{checksum}.tar.part")
+    (kept / f"{checksum}.tar.part").rename(kept / f"{checksum}.tar")
+    (kept / f"{checksum}.json").write_bytes(manifest)
+    (kept / f"{checksum}.json{SIGNATURE_SUFFIX}").write_bytes(signature)
+    for path in kept.iterdir():
+        if path.name.split(".", 1)[0] not in (checksum, also):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def _prepare(tree: Path, models: Path) -> str:
+    """Make the Python environment and the models of `tree` (a pack not in place yet) with its own install
+    script, as this account, beside what runs. "" when they are whole, or why not."""
+    env = {name: value for name, value in os.environ.items() if name not in NOT_FOR_PREPARE}
+    env["AURA_MODELS_DIR"] = str(models)
+    env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
+    try:
+        making = subprocess.Popen(["bash", str(tree.joinpath(*PREPARE)), "--prepare"], env=env, cwd=tree,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, errors="replace")
+    except OSError as error:
+        return f"its environment and models could not be made ({type(error).__name__})"
+    for line in making.stdout:
+        if line.strip():
+            print(f"[update] {line.rstrip()}")
+    if making.wait() != 0:
+        return "its environment or its models could not be made"
+    return ""
+
+
 def take_kept(leaving: Path, staying: Path) -> None:
     """Move .env, data and models from `leaving` onto `staying` when staying has none."""
     for name in KEPT:
@@ -275,9 +350,11 @@ def take_kept(leaving: Path, staying: Path) -> None:
             shutil.move(str(source), str(dest))
 
 
-def install(pack: Path, root: Path, checksum: str, commit: str = "", made: int = 0) -> None:
+def install(pack: Path, root: Path, checksum: str, commit: str = "", made: int = 0,
+            prepare: Callable[[Path], str] | None = None) -> None:
     """Put the pack in `root`'s place. `root` is renamed beside it, so it can be put back.
-    Raises when the checksum does not match: `root` is left as it was."""
+    Raises when the checksum does not match, or when `prepare` says what the unpacked tree
+    lacks could not be made: `root` is left as it was."""
     if digest_of(pack) != checksum:
         raise ValueError("the pack does not match")
     parent = root.parent
@@ -288,9 +365,14 @@ def install(pack: Path, root: Path, checksum: str, commit: str = "", made: int =
     nxt.mkdir(parents=True)
     with tarfile.open(pack) as archive:
         archive.extractall(nxt, members=_safe_members(archive))
+    why = prepare(nxt) if prepare else ""
+    if why:
+        shutil.rmtree(nxt, ignore_errors=True)
+        raise ValueError(why)
     (nxt / PENDING).write_text(checksum + "\n")
     if commit:
-        (nxt / ".deploy_stamp").write_text(f"commit: {commit}\nmade: {made}\nput_here_by: a pack the device fetched\n")
+        (nxt / ".deploy_stamp").write_text(f"commit: {commit}\nmade: {made}\nsha256: {checksum}\n"
+                                           "put_here_by: a pack the device fetched\n")
     if previous.exists():
         shutil.rmtree(previous)
     root.rename(previous)
@@ -420,8 +502,13 @@ class Updater:
                  restart: Callable[[], None] | None = None, key: Path = PUBLIC_KEY,
                  put_back: Path | None = None, wait: Callable[[float], object] | None = None,
                  lacks: Callable[[], str] | None = None,
-                 beside: Callable[[Path], object] | None = None) -> None:
+                 beside: Callable[[Path], object] | None = None,
+                 prepare: Callable[[Path, Path], str] | None = None,
+                 apply_file: Path = APPLY_FILE, restart_note: Path = RESTART_NOTE) -> None:
         self._root = root
+        self._prepare = prepare or _prepare
+        self._apply_file = apply_file
+        self._restart_note = restart_note
         self._url_file = url_file
         self._fetch = fetch or _fetch
         self._download = download or _download
@@ -489,6 +576,10 @@ class Updater:
 
     def _offered(self) -> Offer:
         """The pack that is published, as its signed manifest says."""
+        return self._published()[0]
+
+    def _published(self) -> tuple[Offer, bytes, bytes]:
+        """The pack that is published, and the manifest and signature it was read from."""
         url = url_in(self._url_file)
         if not url:
             # Nothing to look at, so nothing to be proven by: the address was there when the pack was fetched.
@@ -503,7 +594,11 @@ class Updater:
         if not signed(manifest, signature, self._key):
             raise Refused("the update file is not signed by us")
         self._proven("it fetched the update file and checked its signature")
-        return offer_in(manifest)
+        return offer_in(manifest), manifest, signature
+
+    def _needs_service(self, offer: Offer) -> bool:
+        """The pack needs more of apply than this puck has: only a hand at the board installs that."""
+        return offer.needs_apply > apply_version(self._apply_file)
 
     def _not_again(self, offer: Offer) -> PutBack | None:
         return not_again(offer.sha256, put_back_in(self._put_back))
@@ -515,6 +610,13 @@ class Updater:
         except OSError:
             return "", 0
         return commit_of(stamp), since_of(stamp)
+
+    def _running_pack(self) -> str:
+        """The checksum of the pack the tree that runs came by, or "" when it came by none."""
+        try:
+            return _line_of((self._root / ".deploy_stamp").read_text(), "sha256")
+        except OSError:
+            return ""
 
     def _look(self) -> None:
         if self._busy.locked():
@@ -535,7 +637,15 @@ class Updater:
             self._nothing("refused", why=str(why))
             return
         if not is_newer(*self._running(), offer.commit, offer.made):
-            self._nothing("current")
+            if self._restart_note.exists():
+                self._nothing("restart")        # what the last pack installed holds from the board's next start
+            else:
+                self._nothing("current")
+            return
+        if self._needs_service(offer):
+            print(f"[update] The pack that is published ({offer.commit[:8]}) needs apply version {offer.needs_apply}, "
+                  f"and this puck has {apply_version(self._apply_file)}: it is not taken")
+            self._nothing("service", why=SERVICE_WHY, commit=offer.commit)
             return
         back = self._not_again(offer)
         if back is not None:
@@ -577,9 +687,11 @@ class Updater:
         dest = self._root.parent / f"{self._root.name}.pack"
         try:
             # Read anew, and checked anew: what was looked at when Settings opened may be gone.
-            offer = self._offered()
+            offer, manifest, signature = self._published()
             if not is_newer(*self._running(), offer.commit, offer.made):
                 return "what is published is not newer than what runs"
+            if self._needs_service(offer):
+                return SERVICE_WHY
             if self._not_again(offer) is not None:
                 return PUT_BACK_WHY
             shown = -1
@@ -595,7 +707,20 @@ class Updater:
             if dest.stat().st_size != offer.size:
                 return "the pack is not the size the update file says"
             _say("installing")
-            install(dest, self._root, offer.sha256, commit=offer.commit, made=offer.made)
+            running = self._running_pack()
+
+            def prepared(tree: Path) -> str:
+                _say("preparing")
+                return self._prepare(tree, self._root / "models")
+
+            install(dest, self._root, offer.sha256, commit=offer.commit, made=offer.made, prepare=prepared)
+            # Kept for apply, which brings what is installed in line with it at the next start. The pack is in
+            # place by now: one that could not be kept is started all the same, and apply, finding none, leaves
+            # it unproven for the guard to put back.
+            try:
+                keep_pack(dest, manifest, signature, offer.sha256, self._root / "data" / KEPT_PACKS, also=running)
+            except OSError as error:
+                print(f"[update] The pack could not be kept for apply ({type(error).__name__}): what is installed stays as it is")
         except Off:
             return "this device has no address to look for an update at"
         except Unreachable as why:

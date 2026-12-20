@@ -200,9 +200,12 @@ printf 'install ok installed'
 echo "usermod $*" >> "$FAKE_STATE/calls.log"
 echo "$2" >> "$FAKE_STATE/added_groups"
 """,
+    # As root, when a test says so: the process is root (`id -u`) and every other answer is the machine's.
     "id": """
 if [ "$1" = "-nG" ] && [ $# -eq 2 ]; then
-  echo "$(/usr/bin/id -nG "$2") $(tr '\\n' ' ' < "$FAKE_STATE/added_groups" 2>/dev/null)"
+  echo "$(/usr/bin/id -nG "$2") $(cat "$FAKE_STATE/added_groups" 2>/dev/null | tr '\\n' ' ')"
+elif [ "$*" = "-u" ] && [ -e "$FAKE_STATE/as_root" ]; then
+  echo 0
 else
   exec /usr/bin/id "$@"
 fi
@@ -374,6 +377,8 @@ class Board:
         (self.repo / "boot").mkdir()
         shutil.copy(REPO / "boot" / "paths.sh", self.repo / "boot" / "paths.sh")
         shutil.copy(REPO / "boot" / "aura_session.sh", self.repo / "boot" / "aura_session.sh")
+        (self.repo / "aura" / "device").mkdir(parents=True)
+        shutil.copy(REPO / "aura" / "device" / "update_key.pub", self.repo / "aura" / "device" / "update_key.pub")
 
         for name, body in FAKES.items():
             path = self.bin / name
@@ -407,9 +412,11 @@ class Board:
         (self.cpu / "present").write_text("0-5\n")
         (self.cpu / "online").write_text("0-5\n")
 
-        self.venv = self.home / "aura-env"
+        self.venv = self.home / environment_name(self.repo)
         self.units_dir = self.etc / "systemd"
         self.guard = self.etc / "usr-local-lib-aura" / "update_guard"       # the update's way back, outside the tree
+        self.apply = self.etc / "usr-local-lib-aura" / "apply"              # brings what is installed in line with a pack, as root
+        self.apply_key = self.etc / "usr-local-lib-aura" / "update_key.pub"
         self.guard_owner = getpass.getuser()        # root on a board; the stand-in's copy is the test's own account's
         self.panel_light = self.etc / "usr-local-lib-aura" / "panel_light"      # makes header pin 7 an output, as root
         self.panel_note = self.etc / "run" / "aura-panel-light"     # what it found at this start of the board
@@ -471,7 +478,7 @@ class Board:
     def flag(self, name: str, text: str = "") -> None:
         (self.state / name).write_text(text)
 
-    def run(self, *args: str) -> subprocess.CompletedProcess:
+    def run(self, *args: str, more: dict | None = None) -> subprocess.CompletedProcess:
         # The script's settings are plain shell variables, so the stand-in
         # locations are set after sourcing it, the way the script itself would.
         program = f"""
@@ -482,6 +489,8 @@ class Board:
             SYSTEMD_DIR="{self.units_dir}"
             GUARD_FILE="{self.guard}"
             GUARD_OWNER="{self.guard_owner}"
+            APPLY_FILE="{self.apply}"
+            APPLY_KEY_FILE="{self.apply_key}"
             PANEL_LIGHT_FILE="{self.panel_light}"
             PANEL_LIGHT_NOTE="{self.panel_note}"
             SUDOERS_FILE="{self.sudoers}"
@@ -528,6 +537,7 @@ class Board:
             "FAKE_FAN_CONFIG": str(self.fan_config),
             "FAKE_FAN_STATUS": str(self.fan_status),
             "FAKE_PANEL_NOTE": str(self.panel_note),
+            **(more or {}),
         }
         return subprocess.run(["bash", "-c", program, "install_board.sh", *args],
                               env=env, capture_output=True, text=True, timeout=120)
@@ -572,6 +582,12 @@ class Board:
 
     def downloads(self, url: str) -> list[str]:
         return [call for call in self.calls() if call.startswith("curl ") and call.endswith(url)]
+
+
+def environment_name(tree: Path) -> str:
+    """The name boot/paths.sh gives the Python environment of `tree`."""
+    return subprocess.run(["bash", "-c", f'source "{REPO}/boot/paths.sh"; aura_environment_name "{tree}"'],
+                          capture_output=True, text=True, check=True, env={"HOME": "/nowhere", "PATH": "/usr/bin:/bin"}).stdout.strip()
 
 
 def setting(name: str) -> str:
@@ -622,7 +638,9 @@ def test_full_install_on_a_new_board(board):
     assert sorted(str(path.relative_to(board.model.parent)) for path in board.model.parent.rglob("*") if path.is_file()) == \
         sorted([board.model.name, board.filler_model.name, board.lock_voice_model.name, setting("OCR_DATA_FILE"),
                 f"{voice}/{setting('VOICE_PROGRAM_FILE')}", f"{voice}/LICENSE", f"{voice}/{setting('VOICE_MODEL_FILE')}",
-                f"{voice}/{setting('VOICE_TOKENIZER_FILE')}"])
+                f"{voice}/{setting('VOICE_TOKENIZER_FILE')}", setting("MODELS_READY")])
+    # What says the models are whole for this list of them, so --prepare asks nothing of the network.
+    assert re.fullmatch(r"[0-9a-f]{64}\n", (board.model.parent / setting("MODELS_READY")).read_text())
 
     # The voice: the program out of its archive, with its licence, and the model's two files.
     assert board.voice_program.read_bytes() == VOICE_PROGRAM_BYTES and os.access(board.voice_program, os.X_OK)
@@ -2269,7 +2287,7 @@ def test_the_ingests_script_becomes_the_ingest_of_its_own_tree(tmp_path):
     (tree / "boot").mkdir(parents=True)
     for name in ("start_ingest.sh", "paths.sh"):
         shutil.copy(REPO / "boot" / name, tree / "boot" / name)
-    python = home / "aura-env" / "bin" / "python3"
+    python = home / environment_name(tree) / "bin" / "python3"
     python.parent.mkdir(parents=True)
     python.write_text('#!/bin/bash\necho "pid $$"\nprintf "[%s]\\n" "$@"\n')
     python.chmod(0o755)
@@ -2303,7 +2321,7 @@ def test_the_ingests_unit_of_before_starts_the_ingest_of_its_tree(tmp_path):
     for name in ("start_ingest.sh", "paths.sh"):
         shutil.copy(REPO / "boot" / name, tree / "boot" / name)
     shutil.copy(REPO / "aura" / "rag" / "ingest.py", tree / "aura" / "rag" / "ingest.py")
-    python = home / "aura-env" / "bin" / "python3"
+    python = home / environment_name(tree) / "bin" / "python3"
     python.parent.mkdir(parents=True)
     python.write_text('#!/bin/bash\necho "pid $$"\necho "in $PWD"\nprintf "[%s]\\n" "$@"\n')
     python.chmod(0o755)
@@ -2316,6 +2334,116 @@ def test_the_ingests_unit_of_before_starts_the_ingest_of_its_tree(tmp_path):
     assert sorted(path.name for path in (REPO / "aura" / "rag").iterdir() if path.name != "__pycache__") == ["ingest.py"]
     assert "import" not in (REPO / "aura" / "rag" / "ingest.py").read_text().replace("import os", "").replace(
         "from pathlib import Path", "")
+
+
+# --- what a pack brings: --from-pack and --prepare -------------------------------------------
+
+def for_a_pack(board, tmp_path):
+    """The tree a pack is in, beside the copy of the script apply runs (board.repo), and the way back as a
+    hand installed it: what --from-pack must leave as it is."""
+    tree = tmp_path / "LedgerAI"
+    (tree / "aura").mkdir(parents=True)
+    for path, text in ((board.guard, "the guard a hand installed\n"), (board.apply, "APPLY_VERSION=1\n"),
+                       (board.apply_key, "the key a hand installed\n")):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    board.flag("as_root")
+    for package in setting("APT_PACKAGES").split():
+        with (board.state / "apt_installed").open("a") as listed:
+            listed.write(package + "\n")
+    return tree, {"AURA_TREE": str(tree), "AURA_ACCOUNT": getpass.getuser()}
+
+
+def test_a_pack_installs_what_is_roots_from_its_own_copy_for_the_tree_in_place(board, tmp_path):
+    """apply runs the pack's copy of the script as root: the stages system and units, asking nothing, for the
+    account and the tree it names. The units name the tree, never the copy; the way back is left as it is."""
+    tree, more = for_a_pack(board, tmp_path)
+    result = board.run("--from-pack", more=more)
+    assert result.returncode == 0, result.stdout + result.stderr
+    app = (board.units_dir / "aura4.service").read_text()
+    assert f"WorkingDirectory=-{tree}\n" in app and str(board.repo) not in app
+    assert f"ExecStartPre=+{board.apply} {tree} {getpass.getuser()}\n" in app
+    assert f"ExecStart={tree}/boot/start_ingest.sh\n" in (board.units_dir / "aura-ingest.service").read_text()
+    assert board.guard.read_text() == "the guard a hand installed\n"
+    assert board.apply.read_text() == "APPLY_VERSION=1\n" and board.apply_key.read_text() == "the key a hand installed\n"
+    assert "Every system package is in place" in result.stdout
+    assert not [call for call in board.calls() if call.startswith(("apt-get", "venv-python", "python3 -m venv", "curl -L --fail --retry 3 -C - -o " + str(board.model)))]
+    assert not board.venv.exists(), "the environment is the account's, made by --prepare"
+    # What runs beside the app is started again when its unit changed, and only then; the app's own unit is the one starting.
+    assert "systemctl try-restart aura-ingest.service" in board.calls()
+    assert "systemctl try-restart aura4.service" not in board.calls()
+    (board.state / "calls.log").unlink()
+    assert board.run("--from-pack", more=more).returncode == 0
+    assert not [call for call in board.calls() if "try-restart" in call]
+
+
+def test_a_pack_installs_only_the_system_packages_that_are_missing(board, tmp_path):
+    tree, more = for_a_pack(board, tmp_path)
+    listed = (board.state / "apt_installed").read_text().splitlines()
+    (board.state / "apt_installed").write_text("\n".join(name for name in listed if name != "xloadimage") + "\n")
+    assert board.run("--from-pack", more=more).returncode == 0
+    assert "apt-get update" in board.calls()
+    assert [call for call in board.calls() if call.startswith("apt-get install")] == ["apt-get install -y xloadimage"]
+
+
+def test_from_pack_is_roots_and_apply_names_the_tree_and_the_account(board, tmp_path):
+    tree, more = for_a_pack(board, tmp_path)
+    assert board.run("--from-pack", more={"AURA_TREE": str(tree)}).returncode == 64
+    (board.state / "as_root").unlink()
+    result = board.run("--from-pack", more=more)
+    assert result.returncode == 1 and "--from-pack is root's" in result.stderr
+    assert board.changes() == []
+
+
+def test_prepare_makes_the_environment_and_the_models_once(board):
+    """The updater makes a pack's environment and models before the pack is put in place, as the account;
+    apply asks again at the start, where they are whole and nothing is fetched."""
+    result = board.run("--prepare")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (board.venv / "installed-versions.txt").read_text() == "stand-in==1.0\n"
+    assert board.model.read_bytes() == MODEL_BYTES and board.voice_model.read_bytes() == VOICE_MODEL_BYTES
+    assert not [call for call in board.calls() if call.startswith(("sudo", "apt-get", "systemctl"))], "nothing of root's"
+    (board.state / "calls.log").unlink()
+    board.flag("offline")
+    result = board.run("--prepare")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "The Python environment for this tree is whole" in result.stdout and "The models for this tree are whole" in result.stdout
+    assert not [call for call in board.calls() if call.startswith(("curl", "venv-python -m pip", "python3 -m venv"))]
+
+
+def test_prepare_puts_the_models_where_it_is_told_and_takes_none_away(board, tmp_path):
+    """Made for a pack that is not in place yet: the models go where the running tree's are, and a model only
+    the running tree loads stays, for it and for the pack's being put back."""
+    models = tmp_path / "running" / "models"
+    models.mkdir(parents=True)
+    old = models / setting("LLM_MODELS_NO_LONGER_USED").split()[0]
+    old.write_text("the running tree's model\n")
+    assert board.run("--prepare", more={"AURA_MODELS_DIR": str(models)}).returncode == 0
+    assert (models / setting("LLM_MODEL_FILE")).read_bytes() == MODEL_BYTES and old.exists()
+    assert not board.model.exists()
+
+
+def test_an_environment_whose_check_fails_is_not_taken_for_whole(board):
+    board.flag("env_broken")
+    assert board.run("--prepare").returncode != 0
+    assert not (board.venv / "installed-versions.txt").exists()
+
+
+def test_the_stage_units_installs_apply_and_its_key_and_the_check_holds_them(board):
+    assert board.run("--stage", "units").returncode == 0
+    assert board.apply.read_bytes() == (REPO / "setup" / "apply.sh").read_bytes()
+    assert board.apply_key.read_bytes() == (REPO / "aura" / "device" / "update_key.pub").read_bytes()
+    assert os.access(REPO / "setup" / "apply.sh", os.X_OK)
+    if (REPO / ".git").exists():
+        listed = subprocess.run(["git", "ls-files", "-s", "setup/apply.sh"], cwd=REPO, capture_output=True, text=True).stdout
+        assert listed.startswith("100755 ") or not listed, listed
+    said = board.run("--check").stdout
+    assert re.search(r"^ok +\S+apply \(version 1\) and its key", said, re.M), said
+    board.apply.write_text("APPLY_VERSION=0\n")
+    said = board.run("--check").stdout
+    assert re.search(r"^MISSING .*apply \(version 0\) or its key differs from the tree's setup/apply.sh \(version 1\)", said, re.M), said
+    board.apply.unlink()
+    assert re.search(r"^MISSING .*apply or its key .*run --stage units", board.run("--check").stdout, re.M)
 
 
 def test_no_unit_names_a_file_of_the_app():

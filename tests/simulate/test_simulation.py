@@ -962,8 +962,11 @@ class Board:
         for path in ("tools/simulate/on_board.sh", "boot/paths.sh"):
             (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / path).write_bytes((REPO / path).read_bytes())
-        self.program(self.home / "aura-env" / "bin" / "python", BOARD_PYTHON)
-        (self.home / "aura-env" / "bin" / "activate").write_text(f'PATH="{self.home}/aura-env/bin:$PATH"\n')
+        environment = self.home / subprocess.run(       # named by boot/paths.sh, by what is in it
+            ["bash", "-c", f'source "{self.repo}/boot/paths.sh"; aura_environment_name "{self.repo}"'],
+            capture_output=True, text=True, check=True, env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"}).stdout.strip()
+        self.program(environment / "bin" / "python", BOARD_PYTHON)
+        (environment / "bin" / "activate").write_text(f'PATH="{environment}/bin:$PATH"\n')
         self.program(folder / "bin" / "systemctl", f'#!/bin/sh\n[ "$1 $2 $3" = "is-active --quiet aura4.service" ] && [ {app} = active ]\n')
         self.program(folder / "bin" / "tegrastats", '#!/bin/sh\necho "$*" >> "$HOME/tegrastats.ran"\n'
                      'while [ $# -gt 0 ]; do [ "$1" = "--logfile" ] && echo "RAM 5000/15656MB" > "$2"; shift; done\n')

@@ -41,6 +41,17 @@ Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@AURA_UID@/bus"
 # no pack can change it or leave it out (setup/update_guard.sh says what it
 # does). It runs before the tree's own script and never fails a start.
 ExecStartPre=-@AURA_GUARD@ start @AURA_REPO_DIR@
+# What is installed (units, rules, packages, the Python environment, the
+# models) brought in line with the tree in place, from the signed pack it came
+# by (setup/apply.sh says how). "+" runs it as root, and only here: the app's
+# account cannot run it. It comes after the guard, so a tree that was put back
+# is what it brings things in line with. It fails the start only for a pack
+# that is not proven yet, which the guard then puts back.
+ExecStartPre=+@AURA_APPLY@ @AURA_REPO_DIR@ @AURA_USER@
+# A pack whose list of packages changed has its environment made here when the
+# updater could not make it before (a deploy, or a making that was cut off):
+# minutes, and half an hour when the LLM's engine is built anew.
+TimeoutStartSec=75min
 # The panel's light, a line the app's account drives (setup/panel_light.py):
 # put high before every start, and below after every end, however she ended.
 # The screen puts it out while she sleeps; a puck must never be left dark

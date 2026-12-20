@@ -144,9 +144,19 @@ def puck(tmp_path, ours):
     bus.on("update.ready", lambda commit="", **_kw: heard.append(("update.ready", commit)))
     bus.on("update.failed", lambda **_kw: heard.append(("update.failed", "")))
     bus.on("update.installed", lambda commit="", **_kw: heard.append(("update.installed", commit)))
+    prepared = []       # each tree the install script was asked to make ready, what it had in it then, and the models' folder
+    making = {"why": ""}
+
+    def prepare(tree, models):
+        prepared.append((tree, (tree / "aura" / "marker.txt").read_text(), models))
+        return making["why"]
+
     updater = Updater(root=root, url_file=tmp_path / "url", fetch=published.fetch, download=published.download,
-                      restart=lambda: heard.append(("restart", "")), key=ours[1])
+                      restart=lambda: heard.append(("restart", "")), key=ours[1], prepare=prepare,
+                      apply_file=tmp_path / "apply", restart_note=tmp_path / "run" / "restart")
     yield type("Puck", (), {"root": root, "published": published, "heard": heard, "updater": updater,
+                            "prepared": prepared, "making": making, "apply_file": tmp_path / "apply",
+                            "restart_note": tmp_path / "run" / "restart",
                             "url": tmp_path / "url", "states": lambda self: [state for state, _ in heard]})()
     updater.close()
     bus.clear()
@@ -407,7 +417,7 @@ def test_a_pack_that_is_proven_is_never_put_back(tmp_path, ours):
     bus.clear()
     bus.on("update.installed", lambda commit="", **_kw: heard.append(commit))
     updater = Updater(root=root, url_file=tmp_path / "url", fetch=published.fetch, download=published.download,
-                      restart=lambda: None, key=ours[1])
+                      restart=lambda: None, key=ours[1], prepare=lambda tree, models: "", apply_file=tmp_path / "apply")
     try:
         updater._apply()
         assert runs(root) == "new" and (root / ".update_pending").read_text() == checksum + "\n"
@@ -994,11 +1004,21 @@ def test_a_tap_fetches_the_pack_puts_it_in_place_and_starts_the_app_again(puck):
     puck.updater._apply()
     size = puck.published.says["size"]
     assert puck.heard == [("downloading", {"done": 0, "of": size}), ("downloading", {"done": size // 2, "of": size}),
-                          ("downloading", {"done": size, "of": size}), ("installing", {}), ("restarting", {}),
-                          ("restart", "")]
+                          ("downloading", {"done": size, "of": size}), ("installing", {}), ("preparing", {}),
+                          ("restarting", {}), ("restart", "")]
     assert runs(puck.root) == "new"
     stamp = (puck.root / ".deploy_stamp").read_text()
     assert (commit_of(stamp), since_of(stamp)) == (NEW, 2000)
+    # The pack's tree was made ready before it was put in place, with the models where the running tree's are.
+    assert [(tree.name, marker, models) for tree, marker, models in puck.prepared] == \
+        [("LedgerAI.next", "new", puck.root / "models")]
+    # And it is kept for apply, by its checksum, with the manifest and signature it was taken by.
+    checksum = puck.published.says["sha256"]
+    assert f"sha256: {checksum}" in stamp.splitlines()
+    kept = puck.root / "data" / "update"
+    assert sorted(path.name for path in kept.iterdir()) == [f"{checksum}.json", f"{checksum}.json.sig", f"{checksum}.tar"]
+    assert update.digest_of(kept / f"{checksum}.tar") == checksum
+    assert update.signed((kept / f"{checksum}.json").read_bytes(), (kept / f"{checksum}.json.sig").read_bytes(), puck.updater._key)
     assert (puck.root / ".env").read_text().startswith("TELEGRAM_BOT_TOKEN="), "what the pack does not carry"
     assert (puck.root / ".update_pending").is_file()
     assert (puck.root.parent / "LedgerAI.previous" / "aura" / "marker.txt").read_text() == "old"
@@ -1007,6 +1027,75 @@ def test_a_tap_fetches_the_pack_puts_it_in_place_and_starts_the_app_again(puck):
     puck.heard.clear()
     puck.updater._look()
     assert puck.states() == ["looking", "current", "update.ready"]
+
+
+def test_a_pack_whose_environment_or_models_cannot_be_made_is_not_put_in_place(puck):
+    """The making is done before the swap, so a puck without the network for it goes on as it was,
+    and the pack is not burnt: nothing was put back, and a tap later takes it."""
+    puck.making["why"] = "its environment or its models could not be made"
+    puck.updater._apply()
+    assert puck.heard[-2:] == [("failed", {"why": "its environment or its models could not be made"}), ("update.failed", "")]
+    assert runs(puck.root) == "old" and not (puck.root / ".update_pending").exists()
+    assert not (puck.root.parent / "LedgerAI.next").exists() and not (puck.root.parent / "LedgerAI.previous").exists()
+    assert not (puck.root / "data" / "update").exists() and put_back_lines(puck.root) == []
+    puck.making["why"] = ""
+    puck.updater._apply()
+    assert runs(puck.root) == "new"
+
+
+def test_a_pack_that_needs_a_newer_apply_needs_a_service_visit(puck):
+    """A pack says which version of setup/apply.sh it needs; a puck whose own is older (or has none,
+    as the Orin NX before its one password) does not take it, by a look or by a tap."""
+    puck.published.says["needs_apply"] = 1
+    puck.published.sign()
+    puck.updater._look()
+    assert puck.heard[-2:] == [("service", {"why": update.SERVICE_WHY, "commit": NEW}), ("update.ready", "")]
+    puck.updater._apply()
+    assert puck.heard[-2:] == [("failed", {"why": update.SERVICE_WHY}), ("update.failed", "")]
+    assert runs(puck.root) == "old"
+    puck.apply_file.write_text("#!/bin/bash\nset -u\nAPPLY_VERSION=1\n")
+    puck.heard.clear()
+    puck.updater._look()
+    assert puck.states()[-2:] == ["ready", "update.ready"]
+
+
+def test_the_version_of_apply_is_read_from_the_file_the_install_puts_there(tmp_path):
+    assert update.apply_version(tmp_path / "none") == 0
+    assert update.apply_version(REPO / "setup" / "apply.sh") >= 1
+    (tmp_path / "other").write_text("APPLY_VERSION=x\n")
+    assert update.apply_version(tmp_path / "other") == 0
+
+
+def test_a_manifest_of_before_needs_no_apply(ours):
+    said = {"commit": NEW, "made": 2000, "sha256": "a" * 64, "size": 10, "url": "https://example.org/p.tar"}
+    assert update.offer_in(json.dumps(said).encode()).needs_apply == 0
+    assert update.offer_in(json.dumps(dict(said, needs_apply=2)).encode()).needs_apply == 2
+    with pytest.raises(update.Refused):
+        update.offer_in(json.dumps(dict(said, needs_apply="two")).encode())
+
+
+def test_restart_to_finish_is_said_until_the_board_is_started_again(puck):
+    """apply leaves a note in /run when the kernel's command line changed; /run is new at each start of the board."""
+    puck.published.says["made"] = 1000
+    puck.published.sign()
+    puck.updater._look()
+    assert puck.states()[-2:] == ["current", "update.ready"]
+    puck.restart_note.parent.mkdir(parents=True)
+    puck.restart_note.write_text("the kernel's command line changed\n")
+    puck.heard.clear()
+    puck.updater._look()
+    assert puck.states() == ["looking", "restart", "update.ready"]
+
+
+def test_the_pack_that_runs_is_kept_beside_the_new_one_and_no_other(tmp_path):
+    kept = tmp_path / "data" / "update"
+    pack = tmp_path / "pack.tar"
+    for checksum in ("a" * 64, "b" * 64, "c" * 64):
+        pack.write_bytes(checksum.encode())
+        update.keep_pack(pack, b"{}", b"sig", checksum, kept, also="b" * 64 if checksum == "c" * 64 else "")
+    assert sorted(path.name for path in kept.iterdir()) == sorted(
+        f"{checksum}{end}" for checksum in ("b" * 64, "c" * 64) for end in (".tar", ".json", ".json.sig"))
+    assert (kept / f"{'c' * 64}.tar").read_bytes() == b"c" * 64
 
 
 @pytest.mark.parametrize("changed, why", [
@@ -1142,7 +1231,8 @@ def test_a_pack_larger_than_its_signed_size_is_not_put_in_place(puck, trusted, t
     puck.published.says.update(url=trusted + "/large", size=4000)
     puck.published.sign()
     updater = Updater(root=puck.root, url_file=puck.url, fetch=puck.published.fetch,
-                      restart=lambda: puck.heard.append(("restart", "")), key=puck.updater._key)
+                      restart=lambda: puck.heard.append(("restart", "")), key=puck.updater._key,
+                      prepare=lambda tree, models: "", apply_file=puck.apply_file)
     try:
         updater._apply()
     finally:

@@ -41,6 +41,15 @@ else
     xdotool mousemove 9999 9999 2>/dev/null || true
 fi
 
+# A tree whose Python environment is not made yet makes it here, as the app's
+# account, before she starts: a deploy, or a pack on a puck whose unit has no
+# apply (setup/apply.sh) yet. Minutes; half an hour if the LLM's engine has
+# to be built. Where it is whole, nothing is done.
+if [ ! -s "$AURA_VENV_DIR/installed-versions.txt" ]; then
+    echo "[boot] The Python environment for this tree is not made yet: $AURA_VENV_DIR"
+    bash "$AURA_REPO_DIR/setup/install_board.sh" --prepare
+fi
+
 # Activate virtualenv
 source "$AURA_VENV_DIR/bin/activate"
 

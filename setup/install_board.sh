@@ -12,6 +12,10 @@
 #   setup/install_board.sh --stage NAME        run one stage: system, python, models or units
 #   setup/install_board.sh --render-units DIR  write the filled-in unit files to DIR; installs nothing
 #
+# Two more are for a pack of the pucks' update, and nobody runs them by hand:
+#   --prepare     the Python environment and the models, where not whole (the app's account)
+#   --from-pack   the stages system and units, as root, by setup/apply.sh, asking nothing
+#
 # Run it as the account the app will run under, not as root. It asks for the
 # sudo password (stages system and units). The language model is Qwen3.5-9B,
 # for an Orin NX 16 GB, and there is no other. It is safe to run again: a
@@ -187,6 +191,7 @@ ACCOUNT_GROUPS="audio video render systemd-journal gpio"
 SYSTEMD_DIR="/etc/systemd/system"
 SUDOERS_FILE="/etc/sudoers.d/ledgerai-ops"
 UNITS="aura4.service:setup/units/aura4.service.in aura-ingest.service:setup/units/aura-ingest.service.in"
+APP_UNIT="aura4.service"            # the app's own, which runs apply before every start
 # BOOT_UNITS run once at boot and exit. They are installed and enabled the
 # same way, but nothing restarts them.
 BOOT_UNITS="xvf3800-tuning.service:setup/units/xvf3800-tuning.service.in aura-clocks.service:setup/units/aura-clocks.service.in aura-panel-light.service:setup/units/aura-panel-light.service.in"
@@ -204,6 +209,19 @@ TIMED_UNITS="aura-update-guard.timer:setup/units/aura-update-guard.timer.in aura
 GUARD_SOURCE="setup/update_guard.sh"
 GUARD_FILE="/usr/local/lib/aura/update_guard"
 GUARD_OWNER="root"
+
+# What brings what is installed in line with the tree a pack brought
+# (setup/apply.sh says what it does). The app's unit runs it as root before
+# every start, with a copy of the key packs are signed with that is its own:
+# the tree's (aura/device/update_key.pub) is the app's account's to write. A
+# pack never changes either, nor the guard: they are the way a pack is
+# trusted and the way back. A pack that needs a newer apply says so
+# (needs_apply in its manifest), and a puck whose apply is older does not
+# take it. Like the guard, it has to be on a puck before the puck leaves.
+APPLY_SOURCE="setup/apply.sh"
+APPLY_FILE="/usr/local/lib/aura/apply"
+APPLY_KEY_SOURCE="aura/device/update_key.pub"
+APPLY_KEY_FILE="/usr/local/lib/aura/update_key.pub"
 
 # The panel's light (setup/panel_light.py says what it is and does): header
 # pin 7 is made an output once at every start, as root, by
@@ -394,9 +412,28 @@ MIN_FREE_GB=20
 # AURA_REPO_DIR and AURA_VENV_DIR
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/boot/paths.sh"
 
+# Where this script's own files are read from (its templates, lists and the
+# files it copies out as root), and the tree the units name. They are one
+# folder but when setup/apply.sh runs this script as root for a pack
+# (--from-pack): then this script is a copy it took out of the signed pack,
+# into a folder of root's, and AURA_TREE is the tree, which the app's account
+# can write and nothing is read from as root.
+SOURCE_DIR="$AURA_REPO_DIR"
+AURA_REPO_DIR="${AURA_TREE:-$AURA_REPO_DIR}"
+# Whose the app is: the account that runs this script, or the one apply names
+# when it runs it as root. HOME is that account's home either way.
+ACCOUNT="${AURA_ACCOUNT:-$(id -un)}"
+# 1 while apply runs it for a pack (--from-pack): it asks nothing and is root.
+FROM_PACK=0
+# 1 while --prepare makes the models ready for a tree that may not be in place yet.
+PREPARING=0
+
 VENV_PYTHON="$AURA_VENV_DIR/bin/python"
-MODELS_DIR="$AURA_REPO_DIR/models"
-LOG_FILE="$HOME/aura-install.log"
+# The models are the tree's, but for --prepare, which makes ready a pack that
+# is not in place yet: its models go where the running tree's are, which the
+# pack's tree takes over when it is put in place.
+MODELS_DIR="${AURA_MODELS_DIR:-$AURA_REPO_DIR/models}"
+LOG_FILE="${AURA_INSTALL_LOG:-$HOME/aura-install.log}"
 
 venv_pip() { "$VENV_PYTHON" -m pip "$@"; }
 
@@ -450,20 +487,21 @@ fetch_verified() {
 # Fill in one unit template and print the result.
 render_unit() {
     local template="$1" value
-    for value in "$(id -un)" "$(id -gn)" "$HOME" "$AURA_REPO_DIR" "$AURA_VENV_DIR" "$GUARD_FILE" "$PANEL_LIGHT_FILE"; do
+    for value in "$ACCOUNT" "$(id -gn "$ACCOUNT")" "$HOME" "$AURA_REPO_DIR" "$AURA_VENV_DIR" "$GUARD_FILE" "$PANEL_LIGHT_FILE" "$APPLY_FILE"; do
         if printf '%s' "$value" | grep -q '[[:space:]|&\\]'; then
             die "'$value' contains a space, '|', '&' or a backslash, which cannot be written into a unit file"
         fi
     done
-    sed -e "s|@AURA_USER@|$(id -un)|g" \
-        -e "s|@AURA_GROUP@|$(id -gn)|g" \
-        -e "s|@AURA_UID@|$(id -u)|g" \
+    sed -e "s|@AURA_USER@|$ACCOUNT|g" \
+        -e "s|@AURA_GROUP@|$(id -gn "$ACCOUNT")|g" \
+        -e "s|@AURA_UID@|$(id -u "$ACCOUNT")|g" \
         -e "s|@AURA_HOME@|$HOME|g" \
         -e "s|@AURA_REPO_DIR@|$AURA_REPO_DIR|g" \
         -e "s|@AURA_VENV_DIR@|$AURA_VENV_DIR|g" \
         -e "s|@AURA_GUARD@|$GUARD_FILE|g" \
         -e "s|@AURA_PANEL_LIGHT@|$PANEL_LIGHT_FILE|g" \
-        "$AURA_REPO_DIR/$template"
+        -e "s|@AURA_APPLY@|$APPLY_FILE|g" \
+        "$SOURCE_DIR/$template"
 }
 
 # Write every filled-in unit file into a folder.
@@ -484,7 +522,7 @@ render_units_into() {
 enabled_unit_names() {
     local pair
     for pair in $UNITS $BOOT_UNITS $TIMED_UNITS; do
-        if grep -q '^\[Install\]' "$AURA_REPO_DIR/${pair#*:}"; then echo "${pair%%:*}"; fi
+        if grep -q '^\[Install\]' "$SOURCE_DIR/${pair#*:}"; then echo "${pair%%:*}"; fi
     done
 }
 
@@ -495,13 +533,28 @@ owner_of() {
 
 # True if the update's way back is installed outside the tree, is the tree's own and is its owner's alone to change.
 guard_is_installed() {
-    [ -f "$GUARD_FILE" ] && [ -x "$GUARD_FILE" ] && cmp -s "$AURA_REPO_DIR/$GUARD_SOURCE" "$GUARD_FILE" \
+    [ -f "$GUARD_FILE" ] && [ -x "$GUARD_FILE" ] && cmp -s "$SOURCE_DIR/$GUARD_SOURCE" "$GUARD_FILE" \
         && [ "$(owner_of "$GUARD_FILE")" = "$GUARD_OWNER" ]
+}
+
+# The same of what brings what is installed in line with a pack, and its key.
+apply_is_installed() {
+    [ -f "$APPLY_FILE" ] && [ -x "$APPLY_FILE" ] && cmp -s "$SOURCE_DIR/$APPLY_SOURCE" "$APPLY_FILE" \
+        && [ "$(owner_of "$APPLY_FILE")" = "$GUARD_OWNER" ] \
+        && [ -f "$APPLY_KEY_FILE" ] && cmp -s "$SOURCE_DIR/$APPLY_KEY_SOURCE" "$APPLY_KEY_FILE" \
+        && [ "$(owner_of "$APPLY_KEY_FILE")" = "$GUARD_OWNER" ]
+}
+
+# The version an apply file says it is (APPLY_VERSION=N in it), or 0.
+apply_version_of() {
+    local version
+    version="$(sed -n 's/^APPLY_VERSION=\([0-9][0-9]*\)$/\1/p' "$1" 2>/dev/null | head -1)"
+    echo "${version:-0}"
 }
 
 # The same of what makes the panel's pin an output.
 panel_light_is_installed() {
-    [ -f "$PANEL_LIGHT_FILE" ] && [ -x "$PANEL_LIGHT_FILE" ] && cmp -s "$AURA_REPO_DIR/$PANEL_LIGHT_SOURCE" "$PANEL_LIGHT_FILE" \
+    [ -f "$PANEL_LIGHT_FILE" ] && [ -x "$PANEL_LIGHT_FILE" ] && cmp -s "$SOURCE_DIR/$PANEL_LIGHT_SOURCE" "$PANEL_LIGHT_FILE" \
         && [ "$(owner_of "$PANEL_LIGHT_FILE")" = "$GUARD_OWNER" ]
 }
 
@@ -528,13 +581,13 @@ sudoers_rule() {
         done
     done
     echo "# Written by setup/install_board.sh. Lets ops/deploy.sh --restart work over SSH."
-    echo "$(id -un) ALL=(root) NOPASSWD: $commands"
+    echo "$ACCOUNT ALL=(root) NOPASSWD: $commands"
     commands=""
     for action in $APP_SYSTEMCTL_COMMANDS; do
         commands="$commands${commands:+, }$systemctl $action"
     done
     echo "# Lets the app run these itself (see APP_SYSTEMCTL_COMMANDS in setup/install_board.sh)."
-    echo "$(id -un) ALL=(root) NOPASSWD: $commands"
+    echo "$ACCOUNT ALL=(root) NOPASSWD: $commands"
 }
 
 # The polkit rule that lets the app's Wi-Fi page change network settings,
@@ -543,14 +596,14 @@ polkit_rule() {
     echo "# Written by setup/install_board.sh. Lets the app's Wi-Fi page scan and join networks,"
     echo "# and its Time zone page set the board's time zone."
     echo "[LedgerAI Wi-Fi page]"
-    echo "Identity=unix-user:$(id -un)"
+    echo "Identity=unix-user:$ACCOUNT"
     echo "Action=$POLKIT_ACTIONS"
     echo "ResultAny=yes"
     echo "ResultInactive=yes"
     echo "ResultActive=yes"
     echo
     echo "[LedgerAI Time zone page]"
-    echo "Identity=unix-user:$(id -un)"
+    echo "Identity=unix-user:$ACCOUNT"
     echo "Action=$POLKIT_ZONE_ACTION"
     echo "ResultAny=yes"
     echo "ResultInactive=yes"
@@ -724,14 +777,14 @@ sudo_allows_systemctl() {
 # True if the display manager logs this account in at boot.
 automatic_login_is_on() {
     grep -Eqi '^[[:space:]]*AutomaticLoginEnable[[:space:]]*=[[:space:]]*true' "$GDM_CONFIG" 2>/dev/null \
-        && grep -Eq "^[[:space:]]*AutomaticLogin[[:space:]]*=[[:space:]]*$(id -un)[[:space:]]*\$" "$GDM_CONFIG" 2>/dev/null
+        && grep -Eq "^[[:space:]]*AutomaticLogin[[:space:]]*=[[:space:]]*$ACCOUNT[[:space:]]*\$" "$GDM_CONFIG" 2>/dev/null
 }
 
 # Log this account in at boot. Other lines in the display manager's file,
 # including a Wayland setting and its comments, are left as they are.
 enable_automatic_login() {
     local account src tmp
-    account="$(id -un)"
+    account="$ACCOUNT"
     if automatic_login_is_on; then
         note "$account is already logged in to the desktop at boot"
         return 0
@@ -784,7 +837,7 @@ render_session() {
 # The session the display manager starts for this account; empty means the
 # Ubuntu desktop. The accounts service keeps it and answers anyone.
 account_session() {
-    busctl get-property org.freedesktop.Accounts "/org/freedesktop/Accounts/User$(id -u)" \
+    busctl get-property org.freedesktop.Accounts "/org/freedesktop/Accounts/User$(id -u "$ACCOUNT")" \
         org.freedesktop.Accounts.User Session 2>/dev/null | sed -n 's/^s "\(.*\)"$/\1/p'
 }
 
@@ -809,12 +862,12 @@ install_session() {
     rm -f "$rendered"
 
     if [ "$(account_session)" = "$SESSION_NAME" ]; then
-        note "$(id -un) is already logged in to Aura's session"
+        note "$ACCOUNT is already logged in to Aura's session"
     else
-        user="/org/freedesktop/Accounts/User$(id -u)"
+        user="/org/freedesktop/Accounts/User$(id -u "$ACCOUNT")"
         sudo busctl call org.freedesktop.Accounts "$user" org.freedesktop.Accounts.User SetSession s "$SESSION_NAME"
         sudo busctl call org.freedesktop.Accounts "$user" org.freedesktop.Accounts.User SetXSession s "$SESSION_NAME"
-        note "$(id -un) is logged in to Aura's session, not the Ubuntu desktop, from the next boot"
+        note "$ACCOUNT is logged in to Aura's session, not the Ubuntu desktop, from the next boot"
     fi
 
     rc="$HOME/$SESSION_RC_NAME"
@@ -983,7 +1036,12 @@ power_mode() {
 
 # Print one line per problem that makes this machine unsuitable. Prints nothing when all is well.
 preflight_problems() {
-    [ "$(id -u)" -ne 0 ] || echo "running as root; run it as the account the app will run under"
+    if [ "$FROM_PACK" = 1 ]; then
+        [ "$(id -u)" -eq 0 ] || echo "--from-pack is root's (setup/apply.sh runs it)"
+        [ "$(id -u "$ACCOUNT" 2>/dev/null || echo 0)" -ne 0 ] || echo "--from-pack is run for the app's account (AURA_ACCOUNT), and '$ACCOUNT' is not one"
+    else
+        [ "$(id -u)" -ne 0 ] || echo "running as root; run it as the account the app will run under"
+    fi
     [ "$(uname -m)" = aarch64 ] || echo "this machine is $(uname -m), not a Jetson (aarch64)"
     local l4t py free
     l4t="$(l4t_major)"
@@ -997,7 +1055,7 @@ preflight_problems() {
     py="$(python_version)"
     [ "$py" = "$SUPPORTED_PYTHON" ] || echo "python3 is ${py:-not installed}; the Jetson packages need Python $SUPPORTED_PYTHON"
     free="$(free_gb)"
-    [ "${free:-0}" -ge "$MIN_FREE_GB" ] || echo "only ${free:-0} GB free in $HOME; at least $MIN_FREE_GB GB is needed"
+    [ "${free:-0}" -ge "$MIN_FREE_GB" ] || [ "$FROM_PACK" = 1 ] || echo "only ${free:-0} GB free in $HOME; at least $MIN_FREE_GB GB is needed"
     local present on mode
     present="$(cores_in "$CPU_DIR/present")"
     on="$(cores_in "$CPU_DIR/online")"
@@ -1219,9 +1277,21 @@ install_voice() {
 
 stage_system() {
     say "Stage system: packages, Whisper's GPU library, the microphone's tuning tool, groups, the sudo, polkit and udev rules, automatic login to Aura's session, a boot without text, and the fan's profile (asks for the sudo password)"
-    sudo apt-get update
-    # shellcheck disable=SC2086
-    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_PACKAGES
+    local packages="$APT_PACKAGES" package
+    if [ "$FROM_PACK" = 1 ]; then
+        # For a pack, only what is not there: a start of the app with the network down is not failed for nothing.
+        packages=""
+        for package in $APT_PACKAGES; do
+            dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q "install ok installed" || packages="$packages $package"
+        done
+    fi
+    if [ -n "${packages// /}" ]; then
+        sudo apt-get update
+        # shellcheck disable=SC2086
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $packages
+    else
+        note "Every system package is in place"
+    fi
 
     install_whisper_library
     install_mic_tool
@@ -1229,13 +1299,13 @@ stage_system() {
 
     local group added=""
     for group in $ACCOUNT_GROUPS; do
-        if getent group "$group" >/dev/null && ! id -nG | tr ' ' '\n' | grep -qx "$group"; then
-            sudo usermod -aG "$group" "$(id -un)"
+        if getent group "$group" >/dev/null && ! id -nG "$ACCOUNT" | tr ' ' '\n' | grep -qx "$group"; then
+            sudo usermod -aG "$group" "$ACCOUNT"
             added="$added $group"
         fi
     done
     if [ -n "$added" ]; then
-        note "Added $(id -un) to:$added. This takes effect at the next login or reboot."
+        note "Added $ACCOUNT to:$added. This takes effect at the next login or reboot."
     fi
 
     # A sudoers file with a mistake in it can lock sudo, so it is checked before it is installed.
@@ -1323,7 +1393,7 @@ stage_python() {
     install_llm_engine "$constraints"
 
     say "Packages from PyPI"
-    venv_pip install -c "$constraints" -r "$AURA_REPO_DIR/setup/requirements-board.txt"
+    venv_pip install -c "$constraints" -r "$SOURCE_DIR/setup/requirements-board.txt"
     # shellcheck disable=SC2086
     venv_pip install -c "$constraints" --no-deps $NO_DEPS_PACKAGES
 
@@ -1337,11 +1407,12 @@ stage_python() {
         venv_pip install --index-url "$JETSON_INDEX" --force-reinstall --no-deps $(echo $JETSON_PACKAGES | tr ' ' '\n' | grep '^onnxruntime-gpu')
     fi
 
+    rm -f "$AURA_VENV_DIR/installed-versions.txt"
+    say "Checking the environment"
+    "$VENV_PYTHON" "$SOURCE_DIR/setup/check_board_env.py"
+    # Written last: an environment that has it was built whole for its list (--prepare goes by it).
     venv_pip freeze > "$AURA_VENV_DIR/installed-versions.txt"
     note "Exact versions recorded in $AURA_VENV_DIR/installed-versions.txt"
-
-    say "Checking the environment"
-    "$VENV_PYTHON" "$AURA_REPO_DIR/setup/check_board_env.py"
 }
 
 # ----------------------------------------------------------------------------
@@ -1372,7 +1443,11 @@ stage_models() {
         note "Downloading the LLM model (about 5.7 GB) to $target"
         fetch_verified "$LLM_MODEL_URL" "$LLM_MODEL_SHA256" "$target"
     fi
-    remove_models_no_longer_used
+    if [ "$PREPARING" = 1 ]; then
+        note "Models the app no longer loads are left: the tree that runs may load them, and a pack that is put back does"
+    else
+        remove_models_no_longer_used
+    fi
 
     note "The small model, for the phrase said while an answer is worked out: $FILLER_MODEL_FILE"
     fetch_verified "$FILLER_MODEL_URL" "$FILLER_MODEL_SHA256" "$MODELS_DIR/$FILLER_MODEL_FILE"
@@ -1413,6 +1488,7 @@ torch.hub.load("snakers4/silero-vad", "silero_vad", onnx=False, trust_repo=True)
     fetch_verified "$OCR_DATA_URL" "$OCR_DATA_SHA256" "$MODELS_DIR/$OCR_DATA_FILE"
 
     install_voice
+    models_fingerprint > "$MODELS_DIR/$MODELS_READY"
 }
 
 # ----------------------------------------------------------------------------
@@ -1421,15 +1497,23 @@ torch.hub.load("snakers4/silero-vad", "silero_vad", onnx=False, trust_repo=True)
 
 stage_units() {
     say "Stage units: install and enable the systemd units (asks for the sudo password)"
-    local rendered name timer
+    local rendered name timer changed=""
     rendered="$(mktemp -d)"
     render_units_into "$rendered"
-    # The update's way back first: the app's unit names it, and must not be installed without it.
-    sudo install -D -m 755 -o root -g root "$AURA_REPO_DIR/$GUARD_SOURCE" "$GUARD_FILE"
-    note "Installed $GUARD_FILE (puts a pack of the update back that did not start; outside the tree, root's)"
-    sudo install -D -m 755 -o root -g root "$AURA_REPO_DIR/$PANEL_LIGHT_SOURCE" "$PANEL_LIGHT_FILE"
+    if [ "$FROM_PACK" = 1 ]; then
+        note "The update's way back ($GUARD_FILE, $APPLY_FILE and its key) is left as it is: a pack does not change it"
+    else
+        # The update's way back first: the app's unit names it, and must not be installed without it.
+        sudo install -D -m 755 -o root -g root "$SOURCE_DIR/$GUARD_SOURCE" "$GUARD_FILE"
+        note "Installed $GUARD_FILE (puts a pack of the update back that did not start; outside the tree, root's)"
+        sudo install -D -m 755 -o root -g root "$SOURCE_DIR/$APPLY_SOURCE" "$APPLY_FILE"
+        sudo install -D -m 644 -o root -g root "$SOURCE_DIR/$APPLY_KEY_SOURCE" "$APPLY_KEY_FILE"
+        note "Installed $APPLY_FILE, version $(apply_version_of "$APPLY_FILE"), and $APPLY_KEY_FILE (bring what is installed in line with a pack at the app's start; root's)"
+    fi
+    sudo install -D -m 755 -o root -g root "$SOURCE_DIR/$PANEL_LIGHT_SOURCE" "$PANEL_LIGHT_FILE"
     note "Installed $PANEL_LIGHT_FILE (makes header pin 7 an output at every start, for the panel's light; root's)"
     for name in $(unit_names); do
+        cmp -s "$rendered/$name" "$SYSTEMD_DIR/$name" || changed="$changed $name"
         sudo install -m 644 -o root -g root "$rendered/$name" "$SYSTEMD_DIR/$name"
         note "Installed $SYSTEMD_DIR/$name"
     done
@@ -1437,6 +1521,16 @@ stage_units() {
     sudo systemctl daemon-reload
     # shellcheck disable=SC2046
     sudo systemctl enable $(enabled_unit_names)
+    if [ "$FROM_PACK" = 1 ]; then
+        # What runs beside the app with a unit the pack changed runs as that unit now says. The app's own
+        # unit holds from its next start; it is the one being started.
+        for name in $changed; do
+            if app_unit_names | grep -qx "$name" && [ "$name" != "$APP_UNIT" ]; then
+                sudo systemctl try-restart "$name"
+                note "$name is started again, with its unit as the pack has it"
+            fi
+        done
+    fi
     # A timer counts from when it is started; the app's units wait for the next boot.
     for timer in $(unit_names | grep '\.timer$'); do
         sudo systemctl start "$timer"
@@ -1468,7 +1562,7 @@ run_check() {
     else
         echo "ok       Jetson with L4T R$SUPPORTED_L4T_MAJOR, Python $SUPPORTED_PYTHON, every processor core on, $(free_gb) GB free"
     fi
-    echo "         account $(id -un), repo $AURA_REPO_DIR, environment $AURA_VENV_DIR"
+    echo "         account $ACCOUNT, repo $AURA_REPO_DIR, environment $AURA_VENV_DIR"
 
     say "Check: system packages"
     if command -v dpkg-query >/dev/null 2>&1; then
@@ -1510,10 +1604,10 @@ run_check() {
     fi
     # Asked by name, id answers from the account database, so this is right
     # even before the login that makes a new group take effect.
-    if id -nG "$(id -un)" | tr ' ' '\n' | grep -qx "$MIC_GROUP"; then
-        echo "ok       $(id -un) is in the $MIC_GROUP group"
+    if id -nG "$ACCOUNT" | tr ' ' '\n' | grep -qx "$MIC_GROUP"; then
+        echo "ok       $ACCOUNT is in the $MIC_GROUP group"
     else
-        echo "MISSING  $(id -un) is not in the $MIC_GROUP group; run --stage system"
+        echo "MISSING  $ACCOUNT is not in the $MIC_GROUP group; run --stage system"
         missing=1
     fi
     if lsusb -d "$MIC_USB_VENDOR:" >/dev/null 2>&1; then
@@ -1552,7 +1646,7 @@ run_check() {
                 echo "warn     $MODELS_DIR/$unused is not used any more; --stage models removes it"
             fi
         done
-        "$VENV_PYTHON" "$AURA_REPO_DIR/setup/check_board_env.py" --models \
+        "$VENV_PYTHON" "$SOURCE_DIR/setup/check_board_env.py" --models \
             --llm-file "$MODELS_DIR/$LLM_MODEL_FILE" --llm-sha256 "$LLM_MODEL_SHA256" \
             --filler-file "$MODELS_DIR/$FILLER_MODEL_FILE" --filler-sha256 "$FILLER_MODEL_SHA256" \
             --lock-voice-file "$MODELS_DIR/$LOCK_VOICE_MODEL_FILE" --lock-voice-sha256 "$LOCK_VOICE_MODEL_SHA256" \
@@ -1573,11 +1667,23 @@ run_check() {
     elif [ ! -f "$GUARD_FILE" ]; then
         echo "MISSING  $GUARD_FILE (puts a pack of the update back that did not start; without it the tree's own copy does, which a pack can break); run --stage units"
         missing=1
-    elif ! cmp -s "$AURA_REPO_DIR/$GUARD_SOURCE" "$GUARD_FILE"; then
+    elif ! cmp -s "$SOURCE_DIR/$GUARD_SOURCE" "$GUARD_FILE"; then
         echo "MISSING  $GUARD_FILE differs from the tree's $GUARD_SOURCE; run --stage units"
         missing=1
     else
         echo "MISSING  $GUARD_FILE is $(owner_of "$GUARD_FILE")'s and not $GUARD_OWNER's, or cannot be run: a pack could change it; run --stage units"
+        missing=1
+    fi
+    if apply_is_installed; then
+        echo "ok       $APPLY_FILE (version $(apply_version_of "$APPLY_FILE")) and its key $APPLY_KEY_FILE are the tree's, and $GUARD_OWNER's"
+    elif [ ! -f "$APPLY_FILE" ] || [ ! -f "$APPLY_KEY_FILE" ]; then
+        echo "MISSING  $APPLY_FILE or its key $APPLY_KEY_FILE (brings what is installed in line with a pack at the app's start; without it a tap on Update brings only the code); run --stage units"
+        missing=1
+    elif ! cmp -s "$SOURCE_DIR/$APPLY_SOURCE" "$APPLY_FILE" || ! cmp -s "$SOURCE_DIR/$APPLY_KEY_SOURCE" "$APPLY_KEY_FILE"; then
+        echo "MISSING  $APPLY_FILE (version $(apply_version_of "$APPLY_FILE")) or its key differs from the tree's $APPLY_SOURCE (version $(apply_version_of "$SOURCE_DIR/$APPLY_SOURCE")) or $APPLY_KEY_SOURCE; a pack cannot change them: run --stage units"
+        missing=1
+    else
+        echo "MISSING  $APPLY_FILE or $APPLY_KEY_FILE is not $GUARD_OWNER's, or cannot be run: a pack could change it; run --stage units"
         missing=1
     fi
 
@@ -1587,7 +1693,7 @@ run_check() {
     elif [ ! -f "$PANEL_LIGHT_FILE" ]; then
         echo "MISSING  $PANEL_LIGHT_FILE (makes header pin 7 an output at every start; without it a panel whose light is wired to that pin is black); run --stage units"
         missing=1
-    elif ! cmp -s "$AURA_REPO_DIR/$PANEL_LIGHT_SOURCE" "$PANEL_LIGHT_FILE"; then
+    elif ! cmp -s "$SOURCE_DIR/$PANEL_LIGHT_SOURCE" "$PANEL_LIGHT_FILE"; then
         echo "MISSING  $PANEL_LIGHT_FILE differs from the tree's $PANEL_LIGHT_SOURCE; run --stage units"
         missing=1
     else
@@ -1614,10 +1720,10 @@ run_check() {
     esac
     # The app's account drives the line once it is an output: the unit before each start and
     # after each end, and the screen while she runs. Asked by name, as for the microphone's group.
-    if id -nG "$(id -un)" | tr ' ' '\n' | grep -qx "$PANEL_LIGHT_GROUP"; then
-        echo "ok       $(id -un) is in the $PANEL_LIGHT_GROUP group (the header's lines)"
+    if id -nG "$ACCOUNT" | tr ' ' '\n' | grep -qx "$PANEL_LIGHT_GROUP"; then
+        echo "ok       $ACCOUNT is in the $PANEL_LIGHT_GROUP group (the header's lines)"
     else
-        echo "MISSING  $(id -un) is not in the $PANEL_LIGHT_GROUP group, so the app cannot put the panel's light out or on; run --stage system"
+        echo "MISSING  $ACCOUNT is not in the $PANEL_LIGHT_GROUP group, so the app cannot put the panel's light out or on; run --stage system"
         missing=1
     fi
     name="$(l4t_revision)"
@@ -1683,9 +1789,9 @@ run_check() {
         missing=1
     fi
     if automatic_login_is_on; then
-        echo "ok       $(id -un) is logged in to the desktop at boot"
+        echo "ok       $ACCOUNT is logged in to the desktop at boot"
     else
-        echo "MISSING  $GDM_CONFIG does not log $(id -un) in at boot; run --stage system"
+        echo "MISSING  $GDM_CONFIG does not log $ACCOUNT in at boot; run --stage system"
         missing=1
     fi
 
@@ -1696,10 +1802,10 @@ run_check() {
         echo "MISSING  $XSESSIONS_DIR/$SESSION_NAME.desktop (Aura's session) is not installed or differs from the repo's; run --stage system"
         missing=1
     elif [ "$(account_session)" != "$SESSION_NAME" ]; then
-        echo "MISSING  $(id -un) is logged in to the Ubuntu desktop, not Aura's session; run --stage system"
+        echo "MISSING  $ACCOUNT is logged in to the Ubuntu desktop, not Aura's session; run --stage system"
         missing=1
     else
-        echo "ok       $(id -un) is logged in to Aura's session, with no desktop behind the app"
+        echo "ok       $ACCOUNT is logged in to Aura's session, with no desktop behind the app"
     fi
     rm -f "$rendered"
     if session_shows_a_logo; then
@@ -1801,7 +1907,7 @@ run_check() {
 run_stages() {
     local only="$1" name
     echo
-    echo "#### install_board.sh ${only:+--stage $only }started $(date -u +%Y-%m-%dT%H:%M:%SZ) by $(id -un) in $AURA_REPO_DIR"
+    echo "#### install_board.sh ${only:+--stage $only }started $(date -u +%Y-%m-%dT%H:%M:%SZ) by $ACCOUNT in $AURA_REPO_DIR"
 
     current_stage=""
     trap 'if [ $? -ne 0 ] && [ -n "$current_stage" ]; then
@@ -1827,6 +1933,48 @@ run_stages() {
     fi
 }
 
+# What is installed as root for a pack: the stages system and units, from this
+# copy of the script, which setup/apply.sh took out of the signed pack. Asks
+# nothing; leaves the update's way back as it is.
+run_for_a_pack() {
+    echo
+    echo "#### install_board.sh --from-pack started $(date -u +%Y-%m-%dT%H:%M:%SZ) for $ACCOUNT in $AURA_REPO_DIR, from $SOURCE_DIR"
+    stage_system
+    stage_units
+}
+
+# The settings the models are fetched by, as one line: the models are whole
+# for this tree when MODELS_READY in the models' folder has it.
+MODELS_READY=".ready"
+models_fingerprint() {
+    grep -E '^(LLM_MODEL|FILLER_MODEL|LOCK_VOICE_MODEL|WHISPER_MODEL|EMBEDDING_MODEL|WAKE_WORD_MODEL|OCR_DATA|VOICE)[A-Z_]*=' \
+        "$SOURCE_DIR/setup/install_board.sh" | sha256sum | awk '{print $1}'
+}
+
+# What a tree needs that is the app's account's: its Python environment
+# (named by what is in it, boot/paths.sh) and its models. Each is made only
+# when it is not whole, so where nothing is missing it asks nothing of the
+# network. The updater runs it for a pack before the pack is put in place, so
+# the tree that runs goes on running while it is made; setup/apply.sh runs it
+# again at the app's start, for a pack whose making was cut off and for a
+# tree a deploy put here.
+prepare() {
+    echo
+    echo "#### install_board.sh --prepare started $(date -u +%Y-%m-%dT%H:%M:%SZ) by $ACCOUNT for $AURA_REPO_DIR"
+    if [ -s "$AURA_VENV_DIR/installed-versions.txt" ]; then
+        note "The Python environment for this tree is whole: $AURA_VENV_DIR"
+    else
+        stage_python
+    fi
+    if [ "$(cat "$MODELS_DIR/$MODELS_READY" 2>/dev/null)" = "$(models_fingerprint)" ]; then
+        note "The models for this tree are whole: $MODELS_DIR"
+    else
+        PREPARING=1
+        stage_models
+    fi
+    echo "Prepared."
+}
+
 main() {
     local mode=install stage="" render_dir="" status
     while [ $# -gt 0 ]; do
@@ -1844,6 +1992,8 @@ main() {
                 render_dir="$2"
                 shift
                 ;;
+            --from-pack) mode=from_pack ;;
+            --prepare) mode=prepare ;;
             -h|--help) usage 0 ;;
             *) echo "unknown option '$1'" >&2; usage ;;
         esac
@@ -1860,6 +2010,12 @@ main() {
             run_check
             return
             ;;
+        from_pack)
+            FROM_PACK=1
+            [ -n "${AURA_TREE:-}" ] && [ -n "${AURA_ACCOUNT:-}" ] \
+                || { echo "--from-pack is setup/apply.sh's, which names the tree (AURA_TREE) and the account (AURA_ACCOUNT)" >&2; exit 64; }
+            ;;
+        prepare) ;;
         stage)
             case "$stage" in
                 system|python|models|units) ;;
@@ -1874,7 +2030,11 @@ main() {
     # before the last lines are written. `|| status=$?` would switch off
     # `set -e` inside the subshell, hence set +e around it instead.
     set +e
-    ( set -e; run_stages "$stage" ) 2>&1 | tee -a "$LOG_FILE"
+    case "$mode" in
+        from_pack) ( set -e; run_for_a_pack ) 2>&1 | tee -a "$LOG_FILE" ;;
+        prepare) ( set -e; prepare ) 2>&1 | tee -a "$LOG_FILE" ;;
+        *) ( set -e; run_stages "$stage" ) 2>&1 | tee -a "$LOG_FILE" ;;
+    esac
     status="${PIPESTATUS[0]}"
     set -e
     return "$status"
