@@ -447,3 +447,33 @@ def test_with_too_little_room_she_answers_without_thinking_and_with_none_not_at_
 def test_a_sentence_cut_off_by_the_token_limit_is_not_shown(modules):
     w, _digest, _bus = modules
     assert w.checked("It was late. Suggestion 1: ask the", "") == ("It was late.", 0)
+
+
+def test_the_times_of_the_findings_are_put_in_the_order_of_the_clock_by_code(modules):
+    w, _digest, _bus = modules
+    [line] = w.times_in_order([{"says": "Rosa Delgado saw him at 10.05 in the evening."},
+                               {"says": "The receipt is timed 21:32, for 12.50."},
+                               {"says": "Colin Ashby saw him at about 9.15 in the evening."},
+                               {"says": "The shop opens at 7.30 am."}])
+    said = line["says"]
+    assert [said.index(at) for at in ("07:30", "21:15", "21:32", "22:05")] == \
+        sorted(said.index(at) for at in ("07:30", "21:15", "21:32", "22:05"))
+    assert "12:50" not in said, "a price is not a time"
+    assert w.times_in_order([{"says": "It was paid at 9.15 pm."}]) == [], "one time has no order"
+
+
+def test_the_order_of_the_clock_is_given_to_the_sections(modules, tmp_path):
+    w, digest, _bus = modules
+    user_of = []
+
+    def model(system, user, tokens):
+        if system == w.FINDINGS and "invoices.md" in user:
+            return ("FINDING: Ferncastle pays at 22:05. | invoices.md\n"
+                    "FINDING: Harlow & Pike Café paid invoice 102 of 1,240.00 at 21:15. | invoices.md")
+        if system not in (w.WHAT_THEY_ARE, w.FINDINGS):
+            user_of.append(user)
+        return Model(w)(system, user, tokens)
+
+    kept = w.Writer(model, Documents(), tmp_path).write({})
+    assert kept["state"] == digest.READY
+    assert "in the order of the clock (worked out): 21:15" in user_of[0]

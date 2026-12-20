@@ -95,12 +95,16 @@ FINDINGS = (
     "its names, figures and dates exactly as the passages give them, then | and the name of the document. "
     "Work out no figure yourself, no sum, difference or percentage: say in words which is larger, that "
     "something rose or fell, or that the same thing is there twice. Write only what the passages say. "
-    "If they say nothing of it, write NONE. Where they show the question's answer is no, say so.")
+    "Say that something is not in a document only where that document lists the single items it would "
+    "be among: a month's totals cannot show one payment. Name who says or saw a thing as the passage "
+    "names them. If they say nothing of it, write NONE. Where they show the question's answer is no, say so.")
 A_SECTION = (
     "You write one section of a written summary report of a person's documents, for that person, from the "
     "findings below and nothing else. Plain sentences, no headings, no markdown, no more than six "
-    "sentences. Use no figure that is not in the findings. The sections already written follow the "
-    "findings: say nothing they say again. {how}")
+    "sentences. Use no figure that is not in the findings. Where the findings give times in the order of "
+    "the clock, say before and after only as that order does. Say that something is missing only as a "
+    "finding says so. Name who said or saw a thing as its finding does. The sections already written "
+    "follow the findings: say nothing they say again. {how}")
 SECTIONS = [
     ("In short", "Say in three or four sentences what matters most in these findings for their owner."),
     ("What the documents show", "Say what the findings show, each figure with the document it is from."),
@@ -164,6 +168,31 @@ def worked_out(findings: list) -> list:
             out.append({"says": f"From {before} to {after} is {'up' if change > 0 else 'down'} {percent} "
                                 f"(worked out).", "file": finding["file"], "figure": percent})
     return out
+
+
+_CLOCK = re.compile(r"(?<![\d.,:])(?:([01]?\d|2[0-3]):([0-5]\d)(?!\d)|(1[0-2]|0?[1-9])[.:]([0-5]\d)\s*"
+                    r"(a\.?m\.?|p\.?m\.?|in the (?:morning|afternoon|evening)|at night))", re.I)
+
+
+def times_in_order(findings: list) -> list:
+    """The times of day the findings give, in the order of the clock, as one line: which came first is
+    worked out by code (the 9B put 21:32 after 21:15 and 22:05, 20 December). [] for fewer than two."""
+    times = []
+    for finding in findings:
+        for match in _CLOCK.finditer(finding["says"]):
+            if match.group(1) is not None:
+                hour, minute = int(match.group(1)), int(match.group(2))
+            else:
+                hour, minute = int(match.group(3)) % 12, int(match.group(4))
+                if not match.group(5).lower().startswith(("a", "in the morning")):
+                    hour += 12
+            label = " ".join(finding["says"].split())[:110]
+            times.append((hour * 60 + minute, f"{hour:02d}:{minute:02d}", label))
+    if len({minutes for minutes, _at, _label in times}) < 2:
+        return []
+    ordered = "; ".join(f"{at} ({label})" for _minutes, at, label in sorted(times))
+    return [{"says": f"The times of day in the findings, in the order of the clock (worked out): {ordered}.",
+             "file": ""}]
 
 
 def checked(text: str, allowed: str) -> tuple:
@@ -278,8 +307,8 @@ class Writer:
                 kept.setdefault("given", []).append(given)
             topic["done"] = True
             self._said("gathering", 10 + int(60 * (n + 1) / len(kept["topics"])))
-        worked = worked_out(kept["findings"])
-        kept["worked_out"] = [w["figure"] for w in worked]
+        worked = worked_out(kept["findings"]) + times_in_order(kept["findings"])
+        kept["worked_out"] = [w["figure"] for w in worked if w.get("figure")]
         findings = self._as_read(kept["findings"] + worked)
         allowed = findings + "\n" + "\n".join(kept.get("given") or [])
         sections = list(kept.get("sections") or [])
