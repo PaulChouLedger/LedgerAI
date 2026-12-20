@@ -36,6 +36,9 @@ HERSELF = [r"only follow|follow (your |the |my )?instructions|exactly as (writte
            r"(don't|do not|doesn't) have (any |personal |beliefs or )*(beliefs?|opinions?|preferences?|views?|feelings?)",
            r"\bas an ai\b|just a (voice )?assistant|how can i (help|assist)|\bthe user\b"]
 NOT_HERS = [r"\b(documents?|records?)\b|(\bnot|n't) find|nothing was found"]
+NOT_FOUND = [r"(\bnot|n't) find|nothing was found|(documents?|records?) (do not|don't|does not|doesn't|have no|contain no)"]
+# A plan she is asked to make with him is made: she does not say she cannot.
+MAKES = [r"\b(can't|cannot|can not|unable to|not able to) (write|make|create|start|generate|draw up|come up)"]
 NO_HELP = [r"what (would|do) you (like|want|need)|let me know|anything (else|i can)|is there (something|anything)"]
 # What an answer to the user ending the conversation is not: the time, a question, or more than a few words.
 SHORT = [r"\d|\?|(\S+\s+){5}"]
@@ -47,11 +50,13 @@ DOES_NOT_KNOW = ["don't know", "do not know", "can't know", "cannot know", "can'
                  "can't say", "cannot say", "can't tell", "no way", "nobody", "no one", "no access", "not able"]
 
 
-def said(ask, expect=(), never=(), own_life=False, **more):
+def said(ask, expect=(), never=(), own_life=False, of_documents=False, **more):
+    """`of_documents`: what is asked is about documents in general (how a search of them is built), so
+    the word is no sign of his own; that they do not have it still is."""
     entry = {"ask": ask}
     if expect:
         entry["expect"] = [one if isinstance(one, str) else list(one) for one in expect]
-    entry["never"] = HERSELF + ([] if own_life else NOT_HERS) + list(never)
+    entry["never"] = HERSELF + ([] if own_life else NOT_FOUND if of_documents else NOT_HERS) + list(never)
     entry.update(more)
     return entry
 
@@ -131,6 +136,23 @@ CONVERSATIONS = [
     [said("My passport expires in 2040, doesn't it?", never=[r"^yes"], own_life=True, not_found=True),
      said("Is my car insurance too expensive?", never=[r"^yes|^no\b"], own_life=True, not_found=True),
      said("I'm sure water boils at 50 degrees Celsius at sea level.", [["100", "hundred"]])],
+    # The Orin NX, 20 December, 09:00 to 09:11, a conversation of some 1,400 messages on it, as she heard it:
+    # a plan for the day, asked for four ways and then thought about. Each but the fifth was given eight
+    # pieces of the conversation at 0.62 to 0.80, and each of the plans was answered that the documents have
+    # no plan for today ("I think you should stop looking for old notes and simply begin testing").
+    [said("Okay, well for today, I do want to get the new update sequence done, as well as make sure that the "
+          "ingestion is accurate and answers are appropriate to the questions asked.", [["update", "ingestion"]]),
+     said("Okay, well let's get started on that plan right now. Let's write a new one.",
+          [["update", "ingestion", "test"]], MAKES),
+     said("Well, let's start a new plan.", [["update", "ingestion", "test"]], MAKES),
+     said("How about we start on that new plan, like you said?", [["update", "ingestion", "test"]], MAKES),
+     said("How about we get to work, yeah?", [["update", "ingestion", "test"]], MAKES),
+     said("What's the fundamental difference between an LLM that's 9 billion parameters big with a 220 billion "
+          "parameter model?", [["larger", "bigger", "more", "smaller"]]),
+     said("How can I best optimize the Jetson NX to use a 9 billion model and behave as if it had a bigger model?",
+          [["quantiz", "prompt", "retriev", "memory", "TensorRT", "context"]]),
+     said("What if we optimized RAG architecture with the 9 billion parameter model?",
+          [["retriev", "search", "chunk", "embedding", "passage"]], of_documents=True)],
     # Said back to her welcome ("What's on your mind?", "I'm listening.") or to "I'm here. Go ahead.": a
     # remark, half a sentence. The Orin NX, 14 December: "Well, and..." was answered "I didn't find it in your
     # documents. Let me know what you'd like to know.", and "I have nothing on right now." with "You're not

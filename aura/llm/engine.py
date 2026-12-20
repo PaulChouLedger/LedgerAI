@@ -329,6 +329,34 @@ THE_CLOCK = re.compile(
 # ("The heating has stopped and the display says L2.", 0.656, and what L2 means on a boiler in general).
 # SURE_FROM None: what was found is always read, as until 16 December.
 SURE_FROM = 0.65
+# ... and what asks her to think something new with him, a plan, an idea, the best way to do something
+# (THINKS_WITH), is asked without the passages first however close they are, and with the conversation as
+# it was said: the passages are then read only when she does not know without them, as an aid. On the
+# Orin NX on 20 December, with a conversation of some 1,400 messages among the documents, "Let's write a
+# new one.", "How about we start on that new plan, like you said?" and "How about we get to work, yeah?"
+# were each given eight pieces of it at 0.75 to 0.80, and each was answered that the documents have no
+# plan for today ("I think you should stop looking for old notes and simply begin testing"); "How can I
+# best optimize the Jetson NX ...?" and "What if we optimized RAG architecture ...?" with what the
+# documents do not have. Not what asks for a fact of his own or for the whole of something ("Well, let's
+# do this. Just summarize my expenses."). None: weighed as any question.
+THINKS_WITH = re.compile(
+    r"^\W*(?:(?:and|so|okay|ok|well|oh|hey|aura|now|alright|right|yeah|great|good)\b\W*)*(?:"
+    r"(?:let's|let us|how about (?:we|i)|shall we|why don't we|what if (?:we|i))\b"
+    r"|how (?:can|could|should|would|do) (?:i|we) best\b"
+    r"|what(?:'s| is) (?:the|our) plan\W*$)"
+    r"|\b(?:write|make|draft|start|create|draw up|come up with|put together|work out)\b(?:\s+\w+){0,3}?"
+    r"\s+(?:plan|plans|ideas?|strategy|approach)\b"
+    r"|\b(?:brainstorm|get to work|best way to)\b"
+    r"|\bi (?:do |really )?(?:want|need|'d like|would like|plan|am planning|'m planning) to (?!know\b|find\b|see\b|check\b)",
+    re.IGNORECASE)
+THINKS_SEES_ALL = True
+# What such a thing is given in place of NO_PASSAGES when she is asked without the passages, and after
+# the passages when they are read: with NO_PASSAGES the 9B answered "Let's write a new one." "I cannot
+# write a new plan because your documents ... do not include any current plans", and "Well, let's start a
+# new plan." "I cannot generate new plans on my own"; told to "make the plan", "I have drafted a plan ..."
+# and nothing of it. None: NO_PASSAGES as for anything, and nothing after.
+THINKS_NOTE = "[I ask you to think this through with me: say the plan, the idea or the answer itself, your own, from what I have said and what you know.]"
+THINKS_AID = "[That is from my documents, for an aid only: use what helps, and say the plan, the idea or the answer itself, your own. Say nothing of what they do not have.]"
 RARE_TOGETHER = 2
 RARE_IN = 0.02
 RARE_PASSAGES = 5
@@ -400,6 +428,7 @@ What you think:
 - You have views of your own. Asked what you think, what you like best or what you would do, name one thing and give one reason.
 - You tell the truth, also when the user will not like it. When the user is wrong about something, say so and say what is right.
 - When the user tells you of a plan or an idea with a serious flaw, say what is wrong with it, why, and what would be better. When it is a good one, say so in a sentence.
+- When the user asks you to make a plan, come up with ideas or work something out with them, do it: give your own, from what they have said and what you know. Never say that you cannot make plans.
 - When the user insists and gives no new reason, do not give way and do not apologise: say once more, in one calm sentence, what you think, and leave the decision to them.
 - You have no view on what you cannot know: a person you have been told nothing about, the news, what will happen. "I don't know" is then the answer.
 
@@ -945,7 +974,8 @@ def you_are(prompt: str, passages: list, name: Optional[str]) -> str:
     return YOU_ARE.format(names=" or ".join(f'"{one}"' for one in written)) if written else ""
 
 
-def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: str = "", again: str = "") -> list:
+def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: str = "", again: str = "",
+                    thinks: bool = False) -> list:
     """The chat messages for one reply. `passages` is the text found in the
     user's documents, or "" when nothing was found; `of_himself` is what the
     user told her of himself that bears on a question about himself, or "".
@@ -978,14 +1008,17 @@ def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: 
       (NOTE_FOR), and not with a remark.
     - What he told her of himself comes as the passages do, after the
       question and before them, and the question is said again after it.
+    - What asks her to think something new with him (`thinks`, THINKS_WITH)
+      has THINKS_NOTE in place of the note, and THINKS_AID after the passages.
     """
     now, name = _now(), state.active_user_name
     if name:
         now = f"{now} {USER.format(name=name)}"
     limits = "" if ends_the_conversation(prompt) else told.limits_text(prompt)
-    given = "\n\n".join(part for part in (of_himself, passages) if part)
+    given = "\n\n".join(part for part in (of_himself, passages, THINKS_AID if thinks and passages else "") if part)
     said = (f"{prompt}\n\n{given}\n\n{QUESTION_AGAIN.format(question=again or with_its_times_named(prompt))}" if given
             else f"{AN_ENDING}\n\n{prompt}" if AN_ENDING and ends_the_conversation(prompt)
+            else f"{THINKS_NOTE}\n\n{prompt}" if thinks and THINKS_NOTE
             else f"{NO_PASSAGES}\n\n{prompt}" if NO_PASSAGES and (NOTE_FOR is None or re.search(NOTE_FOR, prompt, re.IGNORECASE)
                                                              and not (TELLS and TELLS.match(prompt)))
             else prompt)
@@ -1075,6 +1108,7 @@ class LLMEngine:
         # Why the search was not sure of what it last found, or "" when it was (`find`); and the
         # passages the model was given for the last reply, once that was settled (`_gives`).
         self.not_sure = ""
+        self.thinks_with = False        # ... and whether that is because it asks her to think with him (THINKS_WITH)
         self.gave: list = []
         # the things of the documents that the question being answered names (ingest/named.py)
         self.named: list = []
@@ -1315,6 +1349,10 @@ class LLMEngine:
         scores for `said` alone, `leads` whether it was searched for as the conversation, `whole`
         whether it is given the whole of a document, `follows` whether something was said before it
         in this conversation."""
+        self.thinks_with = bool(found and THINKS_WITH is not None and THINKS_WITH.search(said) and not whole
+                                and not asks_for_his_own(said) and not WHOLE.search(said))
+        if self.thinks_with:
+            return "this asks her to think with him"
         if not found or SURE_FROM is None or own is None or own >= SURE_FROM or leads or whole:
             return ""
         if follows and self.gave and (POINTS_BACK.search(A_TIME.sub(" ", said)) or WHOLE.search(said)):
@@ -1580,7 +1618,7 @@ class LLMEngine:
         not_sure = "" if of_himself or limits or of_earlier else self.not_sure
         self._read_for = [was for was in self._read_for if was in earlier]     # of this conversation
         if not_sure:
-            shown = self._not_shown(turn_history)
+            shown = turn_history if self.thinks_with and THINKS_SEES_ALL else self._not_shown(turn_history)
             left_out = (len(turn_history) - len(shown)) // 2
             print(f"[llm_engine] Not sure of them ({not_sure}): she is asked without them first"
                   + (f", and without {left_out} answer(s) that were read from the documents" if left_out else ""))
@@ -1591,7 +1629,7 @@ class LLMEngine:
                     gave_up.append(written)
                 return bool(gave_up)
 
-            for sentence in self._writes(_build_messages("", shown, prompt), abort_event, timing, asked,
+            for sentence in self._writes(_build_messages("", shown, prompt, thinks=self.thinks_with), abort_event, timing, asked,
                                          she_does_not_know):
                 if not answers:
                     answers = True
@@ -1659,7 +1697,7 @@ class LLMEngine:
             return _build_messages("\n\n".join(part for part in (of_earlier, _as_passages(passages), days_are, names_are, yours,
                                                                  heard, worked_out, counted, broad, no_such_time, its_month,
                                                                  goes_on_from) if part),
-                                   turn_history, prompt, of_himself, again), len(days), len(names), bool(goes_on_from), bool(yours)
+                                   turn_history, prompt, of_himself, again, self.thinks_with), len(days), len(names), bool(goes_on_from), bool(yours)
 
         # ... as many of them as the model has room for beside its answer: the last ones are left out
         (messages, days_told, names_told, goes_on_from, yours_told), found = self._that_fit(found, with_the)
