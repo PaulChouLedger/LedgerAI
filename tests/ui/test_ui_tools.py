@@ -432,6 +432,14 @@ STATES = {
     "the files page when the QR code has been used": (
         {"page": "files", "files": "connect", "way": "phone", "where": "kitchen.local", "code": "418 205"}, {"back"}),
     "the files page on no network": ({"page": "files", "files": "connect", "code": "418 205"}, {"list", "back"}),
+    # A summary report of the documents is ready: a light on the files control, and the page says what for.
+    "at rest, with a summary report ready": ({"summary": "true"}, CONTROLS),
+    "the files page, with a summary report ready": (
+        {"page": "files", "files": "connect", "where": "192.168.1.20", "qr": QR, "code": "418 205", "network": "Alder Home",
+         "summary": "true"}, {"phone", "computer", "list", "back"}),
+    "the documents, with a summary report ready": (
+        {"page": "files", "files": "documents", "where": "192.168.1.20", "paired": 2, "documents": DOCUMENTS, "summary": "true"},
+        {"documents", "select", "forget", "connect", "back"}),
     "the files page with a phone let in": (
         {"page": "files", "files": "documents", "where": "192.168.1.20", "connected": "phone", "paired": 2, "documents": DOCUMENTS},
         {"documents", "select", "forget", "connect", "back"}),

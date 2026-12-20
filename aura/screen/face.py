@@ -499,7 +499,8 @@ EVENTS = ("boot.service_up", "boot.late", "boot.complete", "lock.state",
           "report.heard", "report.missed", "report.sent", "report.saved",
           "update.ready", "update.failed", "update.status", "state.active_user_name",
           "zone.zones", "zone.changed", "zone.refused", "told.listed",
-          "reading.begin", "reading.progress", "reading.end")
+          "reading.begin", "reading.progress", "reading.end",
+          "digest.ready", "digest.seen", "digest.remove")
 
 # The user's name: as many characters at the most (the lock keeps as many, boot/lock.py).
 USER_NAME_CHARS = 60
@@ -580,6 +581,8 @@ class Face:
         self._ended_itself = False  # what was said is with Whisper because the recording ended, not by "Done"
         self.words = ""             # what was said, for the user to send or say again
         self.handle = ""            # the Telegram name that goes with it
+        self.summary = False        # a summary report is ready, and has not been opened on the upload page yet
+        self._summary_id = ""       # which, as the app named it
         self.update = ""            # the commit of a pack that is ready, or none
         self.updating = ""          # where the update stands, as the app last said ("update.status")
         self.update_says = ""       # and what the row says of it
@@ -691,6 +694,7 @@ class Face:
                 "readFar": round(self._read_far, 3) if self.reading else 0.0,
                 "readLater": ("Read it later" if self._read_documents == 1 else "Read them later") if self.reading else "",
                 "readEnding": self.read_ending,
+                "summary": self.summary,
                 "report": self.report, "words": self.words, "handle": self.handle, "begun": self.begun,
                 "update": self.update[:8], "fetching": self.updating in UPDATE_BUSY,
                 "updateSays": self.update_says or ("Ready to install" if self.update else "")}
@@ -1694,6 +1698,19 @@ class Face:
             self._read_left, self._read_said_at = float(said.get("left_s") or 0.0), self._now()
         elif event == "reading.end":
             self.reading = self.read_ending = False
+        elif event == "digest.ready":
+            # A summary report of the documents has been written (the user, 19 December: she says that it
+            # is ready, "and the page and the face show it"). It is read on the upload page, so what the
+            # face has is a small light on the control that leads there, and a line on the files page,
+            # until it has been opened on a phone or a computer. No word of it comes here, only its name.
+            self.summary, self._summary_id = True, str(said.get("id") or "")
+        elif event in ("digest.seen", "digest.remove"):
+            # It was opened, or removed unread. One that names another summary (an older one was opened,
+            # or removed) leaves the light on.
+            if not said.get("id") or not self._summary_id or str(said["id"]) == self._summary_id:
+                self.summary, self._summary_id = False, ""
+        elif event == "reset.done":
+            self.summary, self._summary_id = False, ""      # erased with everything else
         elif event == "mute.toggled":
             self.muted = bool(said.get("muted"))
         elif event == "volume.changed":

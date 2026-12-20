@@ -919,7 +919,7 @@ def test_the_page_has_a_control_on_each_document_that_asks_before_it_removes(upl
     assert "button('Keep', '', () => { asking = null; draw(); })" in script
     assert script.count("removeIt(") == 2, "what removes is called from that one place"
     assert "fetch(location.origin + '/remove?name=' + encodeURIComponent(name), { method: 'POST' })" in script
-    assert script.count("/remove") == 1
+    assert script.count("'/remove") == 1
     # While the puck is asked the row has nothing to tap, and what the puck answered when it was not
     # removed is said in the row.
     assert "asking = null; going = name;\n  draw();" in script and "says.textContent = 'Being removed';" in script
@@ -1140,7 +1140,9 @@ def test_the_page_is_made_for_a_phone_first(upload):
     assert "width: 100%; max-width: 560px;" in sheet
     # Nothing that holds words is a fixed number of pixels wide: the mark, an icon and the bin are.
     fixed = set(re.findall(r"([^{}]+)\{[^{}]*?(?<![-\w])width: \d+px", phone))
-    assert {rule.split("*/")[-1].strip() for rule in fixed} <= {".documents .remove", ".documents .remove::before", ".documents .box"}, fixed
+    assert {rule.split("*/")[-1].strip() for rule in fixed} <= {
+        ".documents .remove", ".documents .remove::before", ".documents .box",
+        ".tabs i", ".switch", ".switch i", ".reports .locked::before"}, fixed     # a mark, the switch and its knob, an icon
     assert '<button type="button" class="choose lit">Choose files</button>' in page.split('id="drop"')[1].split("</div>")[0]
     assert ".choose { display: block; width: 100%;" in phone, "as wide as the column, for a thumb"
     assert ":hover" not in style

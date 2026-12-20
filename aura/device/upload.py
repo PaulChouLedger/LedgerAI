@@ -233,6 +233,9 @@ LISTING_EVERY_MS = 2000
 # begins to read a long document through some seconds after the ingest has read it (QUIET_BEFORE_S in
 # llm/reads.py, and longer while somebody speaks to her), and until then it is listed as ready.
 ASKS_ON_MS = 30000
+# How often the page asks what has become of the summary reports while they are shown, in milliseconds:
+# one is being written, or she is locked or opened meanwhile. A summary takes her a good part of an hour.
+DIGESTS_EVERY_MS = 5000
 # How often the page asks whether it is still let in, in milliseconds.
 STAY_ASKED_EVERY_MS = 30000
 
@@ -314,6 +317,8 @@ _LOOK_CSS = """\
     --file-refused: __ICON_FILE_REFUSED__;
     --trash: __ICON_TRASH__;
     --check: __ICON_CHECK__;
+    --back: __ICON_BACK__;
+    --lock: __ICON_LOCK__;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html { background: #08070a; }
@@ -362,7 +367,8 @@ def _drawn(page: str) -> str:
     return (page.replace("__HEAD__", _HEAD_HTML).replace("__LOOK__", _LOOK_CSS).replace("__BRAND__", _BRAND_HTML)
             .replace("__ICON_UPLOAD__", _icon("upload")).replace("__ICON_FILE__", _icon("file-text"))
             .replace("__ICON_FILE_REFUSED__", _icon("file-x")).replace("__ICON_TRASH__", _icon("trash"))
-            .replace("__ICON_CHECK__", _icon("check")))
+            .replace("__ICON_CHECK__", _icon("check")).replace("__ICON_BACK__", _icon("chevron-left"))
+            .replace("__ICON_LOCK__", _icon("lock")))
 
 
 _UPLOAD_HTML = _drawn("""\
@@ -492,7 +498,8 @@ __HEAD__
   .documents .pick:focus-visible { outline: 2px solid var(--ember); outline-offset: -2px; }
   .documents .err { color: var(--warm); }
   .documents footer { display: flex; gap: 8px; margin-top: 10px; }
-  .documents footer button { padding: 13px 22px; }                         /* as tall as a finger */
+  /* As tall as a finger, and both on one line of a phone's row: words on what is tapped are not broken. */
+  .documents footer button { padding: 13px 18px; white-space: nowrap; }
   .documents p { padding: 40px 20px; text-align: center; color: var(--muted); }
   .who { font-size: 16px; color: var(--muted); }
   .who .label { margin-bottom: 12px; }
@@ -502,6 +509,93 @@ __HEAD__
   .who button { padding: 14px 24px; }
   .who span { display: block; margin-top: 8px; min-height: 24px; }
   input[type=file] { display: none; }
+  /* Two views of the one page, chosen at the top: the files, and the summary reports Aura writes of them
+     (the user, 19 December: "Report would be visible in file upload dashboard so separate view or tab is
+     needed"). The one that is shown has the ember under its name. */
+  .tabs { display: flex; gap: 28px; max-width: 520px; margin: 6px auto -13px; }
+  .tabs button { padding: 14px 2px 12px; color: var(--muted); border: 0; border-bottom: 2px solid transparent; border-radius: 0; }
+  .tabs button[aria-selected=true] { color: var(--ink); border-bottom-color: var(--ember); }
+  /* Beside "Reports": something there waits for him (she asks whether to write a new one). */
+  .tabs i { display: inline-block; width: 8px; height: 8px; margin-left: 8px; vertical-align: 1px; border-radius: 50%; background: var(--ember); }
+  .reports { width: 100%; max-width: 560px; margin: 0 auto; padding: 32px 20px 48px; overflow-wrap: anywhere; }
+  .reports .about { margin-top: 8px; color: var(--muted); }
+  /* She is locked: that, and nothing else. */
+  .reports .locked { margin-top: 24px; padding: 40px 20px; text-align: center; color: var(--muted);
+    background: var(--panel); border: 1px solid var(--rule); border-radius: var(--round); }
+  .reports .locked::before {
+    content: ""; display: block; width: 28px; height: 28px; margin: 0 auto 12px; background: var(--muted);
+    -webkit-mask: var(--lock) center / contain no-repeat; mask: var(--lock) center / contain no-repeat;
+  }
+  /* Whether she writes one by herself, and in which hours. */
+  .schedule { margin-top: 24px; padding: 0 20px; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--round); }
+  .schedule .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 64px; padding: 8px 0; }
+  .schedule .row + .row { border-top: 1px solid var(--rule); }
+  .schedule .row > span:first-child { flex: 1; }
+  .schedule .hours.off { color: var(--muted); }
+  .schedule p { padding: 0 0 16px; font-size: 14px; line-height: 1.4; color: var(--muted); }
+  .schedule p.err { color: var(--warm); }
+  .schedule p:empty { display: none; }
+  select {
+    font: inherit; color: var(--ink); background: #08070a; border: 1px solid var(--rule); border-radius: var(--control);
+    padding: 11px 14px; -webkit-appearance: none; appearance: none; cursor: pointer;
+  }
+  select:focus-visible { border-color: var(--ember); outline: none; }
+  .switch { position: relative; flex: none; width: 58px; height: 34px; background: var(--rule); transition: background-color 0.2s var(--settles), border-color 0.2s var(--settles); }
+  .switch::after { content: ""; position: absolute; inset: -8px; }          /* as large as a finger */
+  .switch i { position: absolute; left: 3px; top: 3px; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); transition: transform 0.2s var(--settles), background-color 0.2s var(--settles); }
+  .switch[aria-checked=true] { background: var(--ember); border-color: var(--ember); }
+  .switch[aria-checked=true] i { transform: translateX(24px); background: var(--on-ember); }
+  @media (prefers-reduced-motion: reduce) { .switch, .switch i { transition: none; } }
+  /* She asks whether a new one is wanted: the documents have changed since the last. */
+  .asks { margin-top: 16px; padding: 16px; background: var(--ember-glow); border: 1px solid var(--ember); border-radius: var(--round); }
+  .asks footer, .does { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  /* On a phone her two answers do not fit on one line: each has a line, as wide as the thumb's reach. */
+  .asks button { flex: 1 0 auto; padding: 13px 22px; white-space: nowrap; }
+  .does button, .reports .tools button { padding: 13px 22px; }
+  .reports .head { margin: 36px 0 14px; min-height: 48px; }
+  .reports .tools { min-height: 0; }
+  .reports .tools span:empty { display: none; }
+  /* A row a summary, as a document's: what it is, what is becoming of it, and when. One that is ready is
+     opened by a tap anywhere on its row. */
+  .digests .bar { height: 4px; margin-top: 8px; }
+  .digests a { color: inherit; text-decoration: none; }
+  .digests a::after { content: ""; position: absolute; inset: 0; }
+  .digests a:focus-visible { outline: 2px solid var(--ember); outline-offset: 3px; border-radius: 4px; }
+  .digests .ready { cursor: pointer; }
+  .digests .ready span:first-of-type { color: var(--ink); }
+  .digests .failed::before { background: var(--warm); -webkit-mask-image: var(--file-refused); mask-image: var(--file-refused); }
+  .digests .failed span:first-of-type { color: var(--warm); }
+  .digests .writing::before, .digests .stopped::before { opacity: 0.5; }
+  .digests footer { position: relative; }                                 /* over the link, as the bin is: its answers are tapped */
+  /* One of them, to be read: her words, as a page. */
+  .back { padding: 13px 20px 13px 14px; }
+  .back::before {
+    content: ""; display: inline-block; width: 1.2em; height: 1.2em; margin-right: 0.3em; vertical-align: -0.25em; background: currentColor;
+    -webkit-mask: var(--back) center / contain no-repeat; mask: var(--back) center / contain no-repeat;
+  }
+  .summary h1 { margin-top: 24px; }
+  .summary h2 { margin-top: 36px; }
+  .summary .text p { margin-top: 12px; white-space: pre-wrap; }
+  .summary .note { margin-top: 28px; font-size: 14px; line-height: 1.4; color: var(--muted); }
+  .summary .note:empty { display: none; }
+  .summary .reads { margin: 20px 0 0; }
+  .summary details { margin-top: 28px; font-size: 14px; color: var(--muted); }
+  .summary summary { padding: 12px 0; cursor: pointer; }
+  .summary ul { list-style: none; }
+  .summary li { padding: 3px 0; white-space: pre-wrap; }
+  .does { margin-top: 32px; align-items: center; }
+  .does span { flex: 1 0 100%; font-size: 14px; }
+  .does span:empty { display: none; }
+  /* On paper, or saved as a PDF by the browser: her words in black on white, and nothing that is tapped.
+     Paper is not the room at night, so the page's colours are given others here, by their names. */
+  @media print {
+    :root { color-scheme: light; --ink: black; --muted: dimgray; --panel: white; --rule: silver; --ember: black; --ember-glow: white; }
+    html, body { background: white; }
+    .top, .does, .back, #files, #summaries { display: none !important; }
+    .reports { max-width: none; padding: 0; }
+    .summary summary { list-style: none; }
+    .summary summary::-webkit-details-marker { display: none; }
+  }
   /* In a computer's window: AuraVision's name across the top, sending on the left with a wide place to
      drop on, and the documents the device has beside it, as wide as the website. */
   @media (min-width: 900px) {
@@ -520,6 +614,10 @@ __HEAD__
     .tools:has(span), .tools span { flex: none; }
     .tools span { margin-right: 4px; }
     .documents p { padding: 96px 20px; }
+    .tabs { max-width: 1120px; margin-bottom: -17px; }
+    .reports { max-width: 800px; padding: 64px 40px 80px; }
+    .reports .about, .summary .text p { font-size: 18px; }
+    .asks button { flex: none; }
   }
 </style>
 </head>
@@ -531,8 +629,12 @@ __HEAD__
   <footer><button type="button" class="err" id="leave">Sign out</button><button type="button" id="stay">Stay</button></footer>
   <span class="err" id="left"></span>
 </div>
+<nav class="tabs" role="tablist" aria-label="What is shown">
+  <button type="button" role="tab" id="tab-files" aria-selected="true" aria-controls="files">Files</button>
+  <button type="button" role="tab" id="tab-reports" aria-selected="false" aria-controls="reports">Reports<i id="tab-mark" hidden></i></button>
+</nav>
 </header>
-<main class="sheet">
+<main class="sheet" id="files">
 <section class="send">
 <h1>Send documents</h1>
 <p>Aura reads each one, and can then be asked about it.</p>
@@ -560,6 +662,37 @@ __HEAD__
   <span id="saved"></span>
   <p>As your documents have it. Aura takes "I" and "my" in a question to mean this person.</p>
 </form>
+</main>
+<main class="reports" id="reports" hidden>
+<section id="summaries">
+<h1>Summary reports</h1>
+<p class="about" id="summaries-about">Aura reads all your documents and writes what they show as a whole: what stands out, what is missing, what she suggests and what she would ask you.</p>
+<p class="locked" id="summaries-locked" hidden>Aura is locked. Open her at her screen to see the summary reports.</p>
+<div id="summaries-open" hidden>
+<div class="schedule">
+  <div class="row"><span id="summary-on-says">Write a summary overnight</span><button type="button" class="switch" role="switch" id="summary-on" aria-checked="false" aria-labelledby="summary-on-says"><i></i></button></div>
+  <div class="row hours" id="summary-hours"><label for="summary-from">From</label><select id="summary-from"></select><label for="summary-to">to</label><select id="summary-to"></select></div>
+  <p id="summary-when"></p>
+  <p class="err" id="summary-set"></p>
+</div>
+<div class="asks" id="summary-asks" hidden>
+  <p>Your documents have changed since the last summary report. Write a new one?</p>
+  <footer><button type="button" class="lit" id="summary-yes">Write a new one</button><button type="button" id="summary-no">Not now</button></footer>
+</div>
+<div class="head"><h2>Reports</h2><div class="tools"><span id="summary-said"></span><button type="button" id="summary-now">Write one now</button></div></div>
+<div class="documents digests" id="digests"></div>
+</div>
+</section>
+<article class="summary" id="summary" hidden>
+  <button type="button" class="back" id="summary-back">Reports</button>
+  <h1 id="summary-title"></h1>
+  <p class="about" id="summary-about"></p>
+  <p class="reads" id="summary-changed" hidden>Documents were added, removed or changed after this was written.</p>
+  <div class="text" id="summary-text"></div>
+  <p class="note" id="summary-left-out"></p>
+  <details id="summary-of"><summary id="summary-of-says"></summary><ul id="summary-documents"></ul></details>
+  <footer class="does" id="summary-does"></footer>
+</article>
 </main>
 <input type="file" id="file" multiple
        accept="__TYPES_ACCEPTED__">
@@ -888,6 +1021,7 @@ async function showDocuments() {
   const anew = rowsOf(listed) !== drawn;
   if (anew) asksOnUntil = Date.now() + __ASKS_ON_MS__;
   if (said || anew) draw();
+  if (anew) showSummaries();        // she may now ask whether a new summary report is wanted: the mark beside "Reports"
   // Asked again while a file is still to be read, or is read through; and for a while after anything
   // changed: Aura begins to read a long document through some seconds after the puck has read it (when
   // nobody has spoken to her for eight), and until then the puck lists it as ready.
@@ -1056,6 +1190,337 @@ document.getElementById('who').addEventListener('submit', async e => {
     say('connection error', 'err');
   }
 });
+
+// --- The summary reports ---------------------------------------------------------------------------
+// Files and Reports are two views of this one page, and which is shown is in the address, after the
+// `#`: `#reports` is the list of summaries and `#reports/ID` is one of them, to be read. So the
+// browser's own way back goes from a summary to the list and from the list to the files.
+// What Aura wrote is her words about his documents, and every character of it, and of what the puck
+// says about it, is put into the page as text (textContent): nothing of it is ever read as markup.
+const el = id => document.getElementById(id);
+const tabFiles = el('tab-files'), tabReports = el('tab-reports');
+let sums = null;          // what the puck last said of the summaries (GET /digests),
+let sumsDrawn = null;     // and what the rows were last made from
+let sumsAsked = 0, sumsAgain = null;
+let sumAsking = null;     // the id of the one whose row asks "Remove?",
+let sumGoing = null;      // and of the one the puck is being asked to remove
+let sumFailed = {};       // id -> why it could not be removed, until the puck is asked again
+let wanted = false;       // he asked for one here, and she has not begun it yet
+let sumSaid = '';         // beside "Reports": what came of asking for one, when it did not reach her
+let opened = null;        // the id of the summary that is read, or null
+let openedSure = false;   // its "Remove?" is asked
+
+const shown = () => {     // { reports, id } from the address
+  const at = location.hash.slice(1).split('/');
+  let id = null;
+  if (at[0] === 'reports' && at.length > 1) { try { id = decodeURIComponent(at.slice(1).join('/')); } catch(e) {} }
+  return { reports: at[0] === 'reports', id: id || null };
+};
+tabFiles.addEventListener('click', () => { location.hash = ''; });
+tabReports.addEventListener('click', () => { location.hash = 'reports'; });
+el('summary-back').addEventListener('click', () => { location.hash = 'reports'; });
+
+// An hour of the day as the puck's face says the time, with which half of the day: "1:00 AM".
+const hourSays = (hour, minute) => (hour % 12 || 12) + ':' + String(minute || 0).padStart(2, '0') + (hour < 12 ? ' AM' : ' PM');
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+// When a summary was written, as the puck's clock had it: "Sunday 20 December, 1:14 AM". '' for what is no time.
+function whenSays(iso) {
+  const t = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})/.exec(String(iso || ''));
+  if (!t || +t[2] < 1 || +t[2] > 12 || +t[4] > 23) return '';
+  return DAYS[new Date(+t[1], +t[2] - 1, +t[3]).getDay()] + ' ' + (+t[3]) + ' ' + MONTHS[+t[2] - 1] + ', ' + hourSays(+t[4], +t[5]);
+}
+const ofDocuments = n => n === 1 ? '1 document' : n + ' documents';
+const percent = d => Math.floor(Math.min(100, Math.max(0, Number(d.done) || 0)));
+// What a summary's row says of what is becoming of it.
+function stateSays(d) {
+  return d.state === 'ready' ? 'Ready to read'
+       : d.state === 'writing' ? 'Being written, ' + percent(d) + '%'
+       : d.state === 'stopped' ? 'Stopped at ' + percent(d) + '%. She goes on with it the next night.'
+       : d.state === 'failed' ? 'Could not be finished' + (d.why ? ': ' + d.why : '')
+       : '';
+}
+const titleOf = d => String(d.title || '').trim() || 'Summary report';
+// Her text in paragraphs: the runs of lines between empty ones, each with its lines as she broke them.
+const LINE = String.fromCharCode(10);
+function paragraphsOf(text) {
+  const runs = [[]];
+  for (const line of String(text || '').split(LINE)) {
+    if (line.trim()) runs[runs.length - 1].push(line.trimEnd());
+    else if (runs[runs.length - 1].length) runs.push([]);
+  }
+  return runs.filter(run => run.length).map(run => run.join(LINE));
+}
+
+for (const which of ['summary-from', 'summary-to']) {
+  for (let hour = 0; hour < 24; hour++) {
+    const o = document.createElement('option');
+    o.value = hour; o.textContent = hourSays(hour);
+    el(which).append(o);
+  }
+  el(which).addEventListener('change', () => setSummaries({ [which === 'summary-from' ? 'from' : 'to']: Number(el(which).value) }));
+}
+el('summary-on').addEventListener('click', () => { if (sums) setSummaries({ on: !sums.on }); });
+
+// Says to the puck and gives { ok, said }: what it answered, or why it did not take it.
+async function tell(path, body) {
+  try {
+    const r = await fetch(location.origin + path, body === undefined ? { method: 'POST' } : { method: 'POST', body: JSON.stringify(body) });
+    const said = await r.json();
+    return r.ok ? { ok: true, said: said } : { ok: false, said: r.status === 423 ? 'Aura is locked' : String(said.error || 'refused') };
+  } catch(e) {
+    return { ok: false, said: 'connection error' };
+  }
+}
+
+// The switch, or one of the two hours. The puck answers with the whole of what it has, which is shown.
+async function setSummaries(what) {
+  const mine = ++sumsAsked;
+  const answer = await tell('/digests/settings', what);
+  if (mine !== sumsAsked) return;
+  el('summary-set').textContent = answer.ok ? '' : 'Not changed: ' + answer.said;
+  if (answer.ok && Array.isArray(answer.said.digests)) { sums = answer.said; drawSummaries(); }
+  else showSummaries();
+}
+
+// One is wanted: "Write a new one" to her question, and "Write one now". She begins it when nobody is
+// using her, so nothing in the list changes at once, and the page says that she will.
+async function writeOne() {
+  const answer = await tell('/digests/now');
+  wanted = answer.ok;
+  sumSaid = answer.ok ? '' : 'Not asked for: ' + answer.said;
+  await showSummaries();
+  drawSummaries();
+}
+el('summary-now').addEventListener('click', writeOne);
+el('summary-yes').addEventListener('click', writeOne);
+el('summary-no').addEventListener('click', async () => {
+  const answer = await tell('/digests/not_now');
+  sumSaid = answer.ok ? '' : 'Not taken: ' + answer.said;
+  await showSummaries();
+  drawSummaries();
+});
+
+// What the puck has of the summaries. Asked whenever the documents that are listed have changed, the
+// first time among them (for the mark beside "Reports": she asks whether a new one is wanted), and again
+// and again while the reports are shown: one is written, or stopped, or ready, or she is locked or
+// opened, and the page follows. Asking is not doing something: it keeps no stay alive.
+async function showSummaries() {
+  const mine = ++sumsAsked;
+  clearTimeout(sumsAgain);
+  let found = null;
+  try {
+    found = await (await fetch(location.origin + '/digests', { cache: 'no-store' })).json();
+  } catch(e) {}
+  if (mine !== sumsAsked) return;
+  if (shown().reports && !document.hidden) sumsAgain = setTimeout(showSummaries, __DIGESTS_EVERY_MS__);
+  // An answer that is no list (the puck is not reached, or this browser's stay is over): what is shown stays.
+  if (!found || !Array.isArray(found.digests)) return;
+  const said = Object.keys(sumFailed).length > 0;
+  sums = found;
+  sumFailed = {};
+  if (said || JSON.stringify(sums) !== sumsDrawn) drawSummaries();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) showSummaries(); });
+
+// The reports' view, from what the puck last said. Drawn anew only when that changed, as the files are.
+function drawSummaries() {
+  if (!sums) return;
+  sumsDrawn = JSON.stringify(sums);
+  const rows = sums.digests.filter(d => d && typeof d.id === 'string');
+  if (sums.now || rows.some(d => d.state === 'writing')) wanted = false;      // she has begun it
+  if (!rows.some(d => d.id === sumAsking)) sumAsking = null;
+  const asks = sums.asks === true && !wanted && !sums.locked;
+  el('tab-mark').hidden = !asks;
+  el('summaries-locked').hidden = !sums.locked;
+  el('summaries-open').hidden = el('summaries-about').hidden = !!sums.locked;
+  showPart();
+  // She is locked: that, and nothing of what she wrote. One that was being read is put away, and is
+  // fetched again when she has been opened.
+  if (sums.locked) {
+    el('digests').replaceChildren();
+    return;
+  }
+  const on = sums.on === true, toggle = el('summary-on');
+  toggle.setAttribute('aria-checked', on ? 'true' : 'false');
+  el('summary-hours').classList.toggle('off', !on);
+  for (const [which, hour] of [['summary-from', sums.from], ['summary-to', sums.to]]) {
+    if (document.activeElement !== el(which)) el(which).value = String(hour);   // not under a finger
+  }
+  el('summary-when').textContent = on
+      ? 'She writes it in these hours, while nobody is using her. When your documents change after that, she asks you before she writes a new one.'
+      : 'Off. She writes one only when you ask for it here.';
+  el('summary-asks').hidden = !asks;
+  el('summary-said').textContent = sumSaid || (wanted ? 'Asked for. She begins when nobody has used her for a while.' : '');
+  el('summary-said').className = sumSaid ? 'err' : '';
+  el('summary-now').hidden = wanted || asks || !!sums.now;
+  const button = (words, kind, tapped) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = kind; b.textContent = words;
+    b.addEventListener('click', tapped);
+    return b;
+  };
+  el('digests').replaceChildren(...rows.map(d => {
+    const line = document.createElement('div'), name = document.createElement('b'), says = document.createElement('span'), when = document.createElement('span');
+    const state = ['ready', 'writing', 'stopped', 'failed'].includes(d.state) ? d.state : 'failed';
+    line.className = state;
+    if (state === 'ready') {
+      // All of the row opens it: the link is its name, and lies over the row.
+      const link = document.createElement('a');
+      link.href = '#reports/' + encodeURIComponent(d.id);
+      link.textContent = titleOf(d);
+      name.append(link);
+    } else {
+      name.textContent = titleOf(d);
+    }
+    says.textContent = stateSays(d);
+    when.textContent = whenSays(d.made || d.began);
+    line.append(name, says, when);
+    if (state === 'writing' || state === 'stopped') {
+      const bar = document.createElement('div');
+      bar.className = 'bar';
+      bar.append(document.createElement('i'));
+      bar.firstChild.style.width = percent(d) + '%';
+      line.append(bar);
+    }
+    if (d.changed_since === true && state === 'ready') {
+      const since = document.createElement('span');
+      since.className = 'since';
+      since.textContent = 'Your documents have changed since.';
+      line.append(since);
+    }
+    if (d.id === sumAsking) {
+      const answers = document.createElement('footer');
+      says.textContent = 'Remove?';
+      line.className += ' asking';
+      answers.append(button('Remove', 'err', () => removeSummary(d.id)),
+                     button('Keep', '', () => { sumAsking = null; drawSummaries(); }));
+      line.append(answers);
+    } else if (d.id === sumGoing) {
+      says.textContent = 'Being removed';
+    } else {
+      if (d.id in sumFailed) { says.textContent = 'Not removed: ' + sumFailed[d.id]; says.className = 'err'; }
+      const bin = button('', 'remove', () => { sumAsking = d.id; drawSummaries(); });
+      bin.setAttribute('aria-label', 'Remove ' + titleOf(d));
+      line.append(bin);
+    }
+    return line;
+  }));
+  if (!rows.length) {
+    const none = document.createElement('p');
+    none.textContent = 'No summary report yet';
+    el('digests').append(none);
+  }
+}
+
+// The puck forgets the summary. Gives why it was not removed, or null.
+async function removeSummary(id) {
+  sumAsking = null; sumGoing = id;
+  drawSummaries();
+  const answer = await tell('/digests/remove?id=' + encodeURIComponent(id));
+  await showSummaries();
+  sumGoing = null;
+  if (!answer.ok && sums && sums.digests.some(d => d.id === id)) sumFailed[id] = answer.said;
+  drawSummaries();
+  return answer.ok ? null : answer.said;
+}
+
+// One summary, to be read: `one` is what the puck gave of it, `null` puts the page away, and a string
+// is why it is not shown. Her words are set as text, a paragraph for each run of lines.
+function showSummary(one) {
+  const text = el('summary-text'), does = el('summary-does');
+  const button = (words, kind, tapped) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = kind; b.textContent = words;
+    b.addEventListener('click', tapped);
+    return b;
+  };
+  text.replaceChildren(); does.replaceChildren(); el('summary-documents').replaceChildren();
+  el('summary-left-out').textContent = ''; el('summary-about').textContent = '';
+  el('summary-changed').hidden = true; el('summary-of').hidden = true; el('summary-of').open = false;
+  el('summary-title').textContent = one === null ? '' : typeof one === 'string' ? 'Summary report' : titleOf(one);
+  if (one === null) return;
+  if (typeof one === 'string') { el('summary-about').textContent = one; return; }
+  const row = sums && sums.digests.find(d => d.id === one.id);
+  const names = Array.isArray(one.documents) ? one.documents.map(String) : [];
+  el('summary-about').textContent = [String(one.kind || '').trim(), whenSays(one.made), ofDocuments(names.length)].filter(Boolean).join(' · ');
+  el('summary-changed').hidden = !(row && row.changed_since === true);
+  for (const section of Array.isArray(one.sections) ? one.sections : []) {
+    if (String(section.title || '').trim()) {
+      const h = document.createElement('h2');
+      h.textContent = String(section.title).trim();
+      text.append(h);
+    }
+    for (const lines of paragraphsOf(section.text)) {
+      const p = document.createElement('p');
+      p.textContent = lines;
+      text.append(p);
+    }
+  }
+  const out = Number(one.left_out) || 0;
+  el('summary-left-out').textContent = !out ? ''
+      : (out === 1 ? 'One sentence was left out: it had a figure' : out + ' sentences were left out: they had figures') + ' that Aura did not find in your documents.';
+  el('summary-of').hidden = !names.length;
+  el('summary-of-says').textContent = 'Written from ' + ofDocuments(names.length);
+  el('summary-documents').replaceChildren(...names.map(name => { const li = document.createElement('li'); li.textContent = name; return li; }));
+  // Kept as a file by the browser's own printing, which saves a PDF.
+  if (openedSure) {
+    const ask = document.createElement('span');
+    ask.textContent = 'Remove this summary report?';
+    does.append(ask, button('Remove', 'err', async () => {
+      const why = await removeSummary(one.id);
+      openedSure = false;
+      if (why === null) { location.hash = 'reports'; return; }
+      showSummary(one);
+      const not = document.createElement('span');
+      not.className = 'err'; not.textContent = 'Not removed: ' + why;
+      does.prepend(not);
+    }), button('Keep', '', () => { openedSure = false; showSummary(one); }));
+  } else {
+    does.append(button('Print or save', 'lit', () => window.print()),
+                button('Remove', '', () => { openedSure = true; showSummary(one); }));
+  }
+}
+
+async function openSummary(id) {
+  opened = id; openedSure = false;
+  showSummary('');
+  let r = null, one = null;
+  try {
+    r = await fetch(location.origin + '/digests/one?id=' + encodeURIComponent(id), { cache: 'no-store' });
+    one = await r.json();
+  } catch(e) {}
+  if (opened !== id) return;                // another was opened, or the list, meanwhile
+  if (r && r.status === 423) { showSummary('Aura is locked.'); showSummaries(); return; }     // locked meanwhile: the list's part says so
+  if (!r || !one) showSummary('It could not be fetched: connection error.');
+  else if (!r.ok) showSummary(r.status === 404 ? 'This summary report is no longer kept.' : 'It could not be fetched: ' + String(one.error || 'refused') + '.');
+  else showSummary(one);
+}
+
+// Which part of the reports is shown, from the address: the list, or one summary. While she is locked
+// it is the list's part, which says that she is, whatever the address: nothing of what she wrote is shown.
+function showPart() {
+  const at = shown(), one = at.id !== null && !(sums && sums.locked);
+  el('summaries').hidden = one;
+  el('summary').hidden = !one;
+  if (!one) { opened = null; showSummary(null); }
+  else if (at.id !== opened) openSummary(at.id);
+}
+
+// Which of the views is shown, from the address.
+function showView() {
+  const at = shown();
+  el('files').hidden = at.reports;
+  el('reports').hidden = !at.reports;
+  tabFiles.setAttribute('aria-selected', at.reports ? 'false' : 'true');
+  tabReports.setAttribute('aria-selected', at.reports ? 'true' : 'false');
+  showPart();
+  if (at.reports) showSummaries(); else clearTimeout(sumsAgain);
+  window.scrollTo(0, 0);
+}
+window.addEventListener('hashchange', showView);
+window.addEventListener('beforeprint', () => { el('summary-of').open = true; });     // on paper with what it was written from
+showView();
 </script>
 </body>
 </html>
@@ -1544,6 +2009,7 @@ def page_html() -> str:
             .replace("__MAX_USER_NAME_CHARS__", str(MAX_USER_NAME_CHARS))
             .replace("__LISTING_EVERY_MS__", str(LISTING_EVERY_MS))
             .replace("__ASKS_ON_MS__", str(ASKS_ON_MS))
+            .replace("__DIGESTS_EVERY_MS__", str(DIGESTS_EVERY_MS))
             .replace("__STAY_ASKED_EVERY_MS__", str(STAY_ASKED_EVERY_MS)))
 
 

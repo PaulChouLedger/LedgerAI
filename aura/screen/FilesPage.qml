@@ -41,6 +41,7 @@ Item {
     property var picked: []                  // the names of the ones that are chosen
     property bool many: false                // the page asks whether the chosen ones are to be removed
     property string says: ""                 // over the list, in place of what is let in: how many are chosen, what came of it
+    property bool summary: false             // a summary report is ready, and has not been opened on a phone or a computer yet
     property bool reveal: false              // a picture shows the code; the slide decides on the device
     property bool room: false                // the room was confirmed here: the code may be shown
     readonly property bool open: room || reveal
@@ -405,6 +406,15 @@ Item {
                 code: page.code
             }
         }
+        // A summary report is ready. It is read where the documents are sent from, so this is said where
+        // the page asks which of the two that is to be, under them; and over the documents (below).
+        Type {
+            objectName: "summary"
+            visible: page.summary && ways.onANetwork && page.way === ""
+            anchors.horizontalCenter: parent.horizontalCenter; y: 676
+            width: 560; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+            text: "A summary report is ready to read on your phone or computer"; size: Look.note; color: Look.light
+        }
         GlassButton {
             objectName: "list"
             visible: page.way === ""
@@ -424,10 +434,12 @@ Item {
             text: page.says !== "" ? page.says
                 : page.connected === "phone" ? "A phone is connected"
                 : page.connected === "computer" ? "A computer is connected"
+                : page.summary ? "A summary report is ready to read"
                 : page.paired === 0 ? "No phone or computer is connected"
                 : page.paired === 1 ? "1 phone or computer can send documents"
                 : page.paired + " phones and computers can send documents"
-            size: Look.note; color: page.says !== "" || page.connected !== "" ? Look.ink : Look.dim
+            size: Look.note
+            color: page.says !== "" || page.connected !== "" ? Look.ink : page.summary ? Look.light : Look.dim
         }
         GlassSurface {
             objectName: "documents"

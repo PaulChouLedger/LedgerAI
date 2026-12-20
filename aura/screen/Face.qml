@@ -175,6 +175,7 @@ Item {
     property string update: ""               // the commit of a pack that is ready, or none
     property string updateSays: ""           // how it stands with the update, as General's row says it
     property bool fetching: false            // a pack is being fetched or put in place, or she is about to start again with it
+    property bool summary: false             // a summary report is ready, and has not been opened on the upload page yet
     property string clock: "9:41"
     property string day: "Thursday 10 December"
     // How far round the face is turned, in degrees, clockwise: where its top is. A finger on the ring turns
@@ -686,6 +687,7 @@ Item {
             GlassButton {
                 objectName: "files"; anchors.verticalCenter: parent.verticalCenter
                 backdrop: backdrop; icon: "folder-open"; size: Look.control
+                mark: face.summary           // a summary report is ready: the way to it is in there
                 onTapped: face.filesTapped()
             }
             GlassButton {
@@ -854,7 +856,7 @@ Item {
             backdrop: backdrop; view: face.files; way: face.way; where: face.where; qr: face.qr; code: face.code
             reveal: face.room
             connected: face.connected; paired: face.paired; network: face.network; documents: face.documents
-            removing: face.removing
+            removing: face.removing; summary: face.summary
             picking: face.picking; picked: face.picked; many: face.many; says: face.filesSay
             onSelectTapped: face.selectTapped()
             onPickTapped: (name) => face.pickTapped(name)

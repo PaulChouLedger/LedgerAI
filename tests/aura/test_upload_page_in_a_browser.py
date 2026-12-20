@@ -214,7 +214,9 @@ which a test can have refused."""
     upload.create_certificate(data / "upload_cert.pem", data / "upload_key.pem")
     server = upload.UploadServer(("127.0.0.1", 0), "correct-horse-battery", data / "input", data,
                                  upload.tls_settings(data / "upload_cert.pem", data / "upload_key.pem"),
-                                 lambda: listing(data), types.SimpleNamespace(active_user_name=None))
+                                 lambda: listing(data),
+                                 # The settings, as far as the page asks for them: nothing is set (the summary reports' schedule).
+                                 types.SimpleNamespace(active_user_name=None, get=lambda name, otherwise=None: otherwise))
 
     class Embedder:
         def __call__(self, texts):
