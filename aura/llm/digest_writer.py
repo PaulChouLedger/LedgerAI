@@ -348,7 +348,8 @@ class Digester:
                  loaded: Callable[[], bool] = lambda: True, reading: Callable[[], bool] = lambda: False,
                  settings=None, documents: Optional[Callable] = None,
                  clock: Callable[[], float] = time.monotonic, now: Callable[[], datetime] = datetime.now,
-                 ends: Callable[[], bool] = lambda: False, after: Optional[Callable[[], None]] = None) -> None:
+                 ends: Callable[[], bool] = lambda: False, after: Optional[Callable[[], None]] = None,
+                 listens: bool = True) -> None:
         self._ask = ask
         self._data_dir = Path(data_dir) if data_dir else None
         self._loaded = loaded
@@ -364,6 +365,17 @@ class Digester:
         self._somebody_at = clock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._listening = False
+        if listens:
+            self.listen()
+
+    def listen(self) -> None:
+        """Hear the bus: who else is at her, the lock, and what is asked of the summaries. The app's own
+        does from its start and not from being imported, so a process that only imports this module
+        (a test, a tool) has nothing written to its data folder by what is said on its bus."""
+        if self._listening:
+            return
+        self._listening = True
         bus.on("listener.state", lambda state="", **_kw: self._somebody(heard=state != "waiting"))
         bus.on("tts.started", lambda **_kw: self._somebody(speaking=True))
         bus.on("tts.finished", lambda **_kw: self._somebody(speaking=False))
@@ -423,6 +435,7 @@ class Digester:
         return self._store().wanted()
 
     def start(self) -> None:
+        self.listen()
         unopened = self._store().unopened()
         if unopened:
             bus.emit("digest.ready", id=unopened)       # the face's light, after a start
@@ -588,4 +601,4 @@ def _reading() -> bool:
 digester = Digester(lambda *asked, **how: _engine().chat_direct(*asked, **how),
                     loaded=lambda: _engine().loaded, reading=_reading,
                     after=lambda: _engine().instructions_again(),
-                    ends=lambda: state.shutdown_requested)
+                    ends=lambda: state.shutdown_requested, listens=False)

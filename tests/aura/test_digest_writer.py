@@ -477,3 +477,18 @@ def test_the_order_of_the_clock_is_given_to_the_sections(modules, tmp_path):
     kept = w.Writer(model, Documents(), tmp_path).write({})
     assert kept["state"] == digest.READY
     assert "in the order of the clock (worked out): 21:15" in user_of[0]
+
+
+def test_importing_the_writer_writes_nothing_whatever_is_said_on_the_bus(modules, tmp_path, monkeypatch):
+    """The app's own writer hears the bus from its start (aura.py), not from being imported: these
+    tests once left not_now.json, wanted.json and asked_aloud.json in the checkout's data/digests/."""
+    w, digest, bus = modules
+    from core import config
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
+    for event in ("digest.now", "digest.not_now", "digest.asked"):
+        bus.emit(event)
+    bus.emit("digest.said", id="2026-12-20_0114")
+    assert not (tmp_path / "data").exists()
+    w.digester.listen()
+    bus.emit("digest.now")
+    assert (tmp_path / "data" / "digests" / "wanted.json").exists(), "started, it does hear"

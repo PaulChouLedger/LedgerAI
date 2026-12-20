@@ -47,6 +47,7 @@ data/qa_logs/
 
 .claude/scheduled_tasks.lock
 data/voice_profiles/
+data/digests/
 data/app_settings.json
 
 # Each device's password for the upload page (aura/device/upload.py).
