@@ -161,6 +161,7 @@ def app(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "LOOKS_EVERY_S", 3600.0)
     app.data_dir = tmp_path / "data"       # the summary reports (llm/digest.py): none, unless a test writes one
     app.conversation = module.Conversation(app.speaker, app.llm, data_dir=app.data_dir)
+    app.conversation.greets_with_the_summary(importlib.import_module("boot.summary"))
     app.state = module.state
     app.module = module
     yield app
@@ -1634,6 +1635,16 @@ def test_a_yes_later_in_the_conversation_is_no_answer_to_the_question(app, summa
     app.hears("Yes.")
     assert [event for event, _ in summary.events] == ["digest.asked"]
     assert app.asked_the_llm() == ["Who is the plumber?", "Yes."]
+
+
+def test_without_the_summary_from_aura_py_her_greeting_is_the_regular_one(app, summary):
+    """dialog may not reach into boot (tests/aura/test_structure.py): the app hands the lines over."""
+    summary.a_document("lease.pdf").is_ready()
+    app.conversation.greets_with_the_summary(None)
+    asleep_then_woken(app)
+    assert app.speaker.said[-1] == AWAKE
+    source = (REPO / "aura" / "aura.py").read_text()
+    assert "conversation.greets_with_the_summary(summary)" in source
 
 
 def test_the_welcome_after_a_start_that_is_a_summary_line_is_marked_when_it_has_been_said(app, summary):

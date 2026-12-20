@@ -44,9 +44,10 @@ lock, she says a line of boot/conversation_engine.py's summary lists in
 place of her greeting, once; and when the documents have changed since the
 last summary, she asks at a greeting of its own whether a new one is
 wanted. A short yes or no to that is his answer to it; anything else is
-answered as ever. The store says what is due (boot/summary.py), and keeps
-that it was said when it has been said to its end. The reading's line
-comes first.
+answered as ever. The store says what is due, and keeps that it was said
+when it has been said to its end; the lines and the store's reading are
+boot/summary.py's, which aura.py hands her (`greets_with_the_summary`):
+dialog does not reach into boot. The reading's line comes first.
 
     listens: "transcript.ready"  text=str
              "mute.toggled"      muted=bool
@@ -88,8 +89,6 @@ import time
 from core.bus import bus
 from core.config import HOUSEHOLD_CONVERSATION_MODE_S
 from core.state import state
-from boot.conversation_engine import summary_answer, summary_line
-from boot.summary import summary_greeting
 from dialog.intents import detect_intent
 from llm import engine as rule
 from llm import reads
@@ -212,6 +211,7 @@ class Conversation:
         self._muted = False
         self._locked = False            # she is locked: nobody is answered, and she is not woken until she is opened
         self._greets_with = ""          # what she says as she wakes, when the lock has opened her: its greeting
+        self._summary = None            # boot/summary.py, from aura.py: None, and no summary line is said
         self._marks = None              # (event, values, turn): said when her summary line has been said to its end
         self._asked_in = None           # the turn in which she asked whether a new summary is wanted
         bus.on("lock.state", self._on_lock)
@@ -326,10 +326,11 @@ class Conversation:
                 # She reads, and what he says next would not be answered: she says so in place of the
                 # greeting, and listens as after it ("Read it later."). A summary's line waits.
                 greeting = reads.says(reader.documents, reader.left_s)
-            else:
+            elif self._summary is not None:
                 # A summary report ready, or the question whether a new one is wanted: in place of the
                 # greeting, as a hello with his name when the lock has opened her.
-                said, event, values = summary_greeting(bool(opened_with), state.active_user_name, self._data_dir)
+                said, event, values = self._summary.summary_greeting(bool(opened_with), state.active_user_name,
+                                                                     self._data_dir)
                 if said:
                     greeting = said
                     self._says_of_the_summary(event, values)
@@ -505,6 +506,10 @@ class Conversation:
 
     # ----- The summary report -----
 
+    def greets_with_the_summary(self, summary) -> None:
+        """`summary`: boot/summary.py (`summary_greeting`, `summary_answer`, `summary_line`)."""
+        self._summary = summary
+
     def _says_of_the_summary(self, event: str, values: dict) -> None:
         """Her greeting in this turn is a summary's line: it is marked when it has been said to its end
         (`_on_speech_over`), and a question opens his answer to it. Cut short, it is said again."""
@@ -522,11 +527,11 @@ class Conversation:
         if answer == "yes":
             print("[conversation] He wants a new summary report: it is begun")
             bus.emit("digest.now")
-            self._speaker.enqueue(summary_line("summary_will_write"))
+            self._speaker.enqueue(self._summary.summary_line("summary_will_write"))
         else:
             print("[conversation] He wants no new summary report now")
             bus.emit("digest.not_now")
-            self._speaker.enqueue(summary_line("summary_not_now"))
+            self._speaker.enqueue(self._summary.summary_line("summary_not_now"))
 
     def the_welcome(self, summary: tuple = ()) -> None:
         """The welcome that ends the boot has been given to the speaker.
@@ -534,7 +539,7 @@ class Conversation:
         so what is said next needs no wake phrase. The line while she is
         still starting is not this: the listener is not running then.
         `summary`: (event, values) when the welcome is a summary's line
-        (`summary_greeting`), marked as at a wake."""
+        (boot/summary.py's `summary_greeting`), marked as at a wake."""
         with self._lock:
             if not self._speaker.is_playing() and not self._sounded:
                 return
@@ -599,7 +604,7 @@ class Conversation:
             asked = self._asked_in is not None and self._asked_in == self._turn and not speaker.is_playing()
             if asked:
                 self._asked_in = None
-        answer = summary_answer(text) if asked else ""
+        answer = self._summary.summary_answer(text) if asked and self._summary is not None else ""
         if answer:
             self._summary_answered(answer)
             return

@@ -8,6 +8,10 @@ sleep), so a summary written while the app was down is said too, and said
 once: the conversation says "digest.said" or "digest.asked" when the line
 has been said to its end, and the writing keeps that in the store.
 
+aura.py hands this module to the conversation (dialog/conversation.py's
+`greets_with_the_summary`), which may not reach into boot itself: what it
+says of a summary and how it hears his yes or no are all here.
+
 Nothing here asks the model; the lines are said by the voice as they are.
 """
 
@@ -15,7 +19,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from boot.conversation_engine import summary_line
+from boot.conversation_engine import summary_answer, summary_line  # noqa: F401  (the conversation's, by aura.py)
 
 
 def summary_due(data_dir=None) -> tuple[str, str]:

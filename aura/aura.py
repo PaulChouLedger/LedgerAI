@@ -151,6 +151,8 @@ def main() -> int:
         from dialog.conversation import Conversation
         from dialog.shutdown import Shutdown
         conversation = Conversation(speaker, llm_client)
+        from boot import summary
+        conversation.greets_with_the_summary(summary)   # her greeting says a summary report is ready (boot/summary.py)
         Shutdown(speaker)
         # Spoken to while she cannot hear or cannot answer, she says which (boot/without.py).
         from boot.without import Without, said_of
