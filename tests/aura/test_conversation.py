@@ -337,11 +337,28 @@ def test_once_awake_she_answers_again_and_is_not_woken_twice(app, woken_by):
 def test_left_alone_for_fifteen_minutes_she_goes_to_sleep_and_says_nothing(app):
     """Nobody is there: a voice in an empty room at night would be a fault. The screen is told what it
     is told when she is sent to sleep."""
-    assert app.module.ASLEEP_AFTER_S == 15 * 60
+    assert app.module.asleep_after_s() == 15 * 60, "a new device's"
     assert app.minutes_pass(14.9).events == []
     assert app.minutes_pass(0.1).events == ["sleep.begin"]
     assert app.minutes_pass(60).events == ["sleep.begin"], "once"
     assert app.speaker.said == [] and app.speaker.played == [] and app.asked_the_llm() == []
+
+
+def test_she_is_left_alone_for_as_long_as_the_security_page_says_and_a_change_holds_at_once(app, monkeypatch):
+    """The Security page keeps it (state.asleep_after_min); she is not started again for it."""
+    monkeypatch.setattr(app.state, "_save", lambda: None)       # (the test's state is not kept in the tree's data/)
+    app.state.asleep_after_min = 5
+    assert app.minutes_pass(4.9).events == []
+    assert app.minutes_pass(0.1).events == ["sleep.begin"]
+    app.taps_the_dark_screen()
+    app.state.asleep_after_min = 30         # changed while she is awake: from the next look
+    assert app.minutes_pass(29.9).events == ["sleep.begin", "sleep.wake"]
+    assert app.minutes_pass(0.1).events == ["sleep.begin", "sleep.wake", "sleep.begin"]
+    app.taps_the_dark_screen()
+    app.state.asleep_after_min = 60
+    app.minutes_pass(45)
+    app.state.asleep_after_min = 15         # shortened after longer than that: at the next look
+    assert app.minutes_pass(1 / 60).events[-1] == "sleep.begin"
 
 
 SOMEBODY_IS_THERE = [
@@ -490,7 +507,7 @@ def test_it_is_looked_at_every_second_whether_she_has_been_left_alone(monkeypatc
     bus = importlib.import_module("core.bus").bus
     assert module.LOOKS_EVERY_S == 1.0
     monkeypatch.setattr(module, "LOOKS_EVERY_S", 0.01)
-    monkeypatch.setattr(module, "ASLEEP_AFTER_S", 0.05)
+    monkeypatch.setattr(module, "asleep_after_s", lambda: 0.05)
     asleep = threading.Event()
     bus.on("sleep.begin", lambda **_: asleep.set())
     conversation = module.Conversation(Speaker(), LLMClient())

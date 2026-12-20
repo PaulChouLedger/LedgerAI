@@ -6,8 +6,9 @@ stop), which is carried out here, or anything else, which goes to the LLM;
 the speaker reads the reply out.
 
 She is asleep when she was told to sleep, or when nothing has happened for
-ASLEEP_AFTER_S. The wake phrase wakes her, at the moment it is heard, and so
-does a tap on the screen; she then says AWAKE.
+as long as the Security page says (`asleep_after_s`). The wake phrase wakes
+her, at the moment it is heard, and so does a tap on the screen; she then
+says AWAKE.
 
 After an answer to something that asked her for something, after that
 greeting, and after the welcome that ends the boot, the user may go on
@@ -95,10 +96,9 @@ from llm import reads
 from llm.said import ends_the_conversation
 from llm.told import NOTHING_TO_FORGET, SHE_FORGOT, asks_to_forget, told
 
-# With nothing happening for this long she goes to sleep by herself: the
-# screen goes dark, as when she is told to, and she says nothing, because
-# nobody is there to hear it.
-ASLEEP_AFTER_S = 15 * 60.0
+# With nothing happening for as long as the Security page says she goes to
+# sleep by herself (`asleep_after_s`): the screen goes dark, as when she is
+# told to, and she says nothing, because nobody is there to hear it.
 LOOKS_EVERY_S = 1.0         # how often it is looked at whether that long has passed
 # Something happens when the wake phrase is heard, something is said to her
 # (a transcript, below), she works out an answer or speaks, or a finger is on
@@ -164,6 +164,14 @@ LISTENS_ONLY_AFTER_WHAT_WAS_ASKED = True
 LISTENS_AFTER_HER_QUESTION = True
 HER_QUESTIONS_IN_A_ROW = 2
 AN_OFFER_OF_HELP = re.compile(r"\b(help|assist(ance)?)\b|\banything else\b|\bwhat (else )?can i do\b", re.IGNORECASE)
+
+
+def asleep_after_s() -> float:
+    """How long she is left alone before she sleeps, and is locked if the
+    lock is on: what the Security page has now (state.asleep_after_min,
+    fifteen minutes on a new device). Read at each look, so a change holds
+    from the next one."""
+    return state.asleep_after_min * 60.0
 
 
 def she_asks(sentence: str) -> bool:
@@ -252,14 +260,14 @@ class Conversation:
             self._look()
 
     def _look(self) -> None:
-        """Asleep by herself, if nothing has happened for ASLEEP_AFTER_S and
+        """Asleep by herself, if nothing has happened for `asleep_after_s` and
         she is not in the middle of something. Muted makes no difference:
         the screen goes dark, and a tap wakes her (and ends the mute:
         `_on_wake`). The mute is not ended here: the microphone would come on
         by itself a quarter of an hour after somebody switched it off."""
         with self._lock:
             left_alone_s = time.monotonic() - self._last_happened
-            if self._asleep or left_alone_s < ASLEEP_AFTER_S or self._in_the_middle_of or self._speaker.is_playing():
+            if self._asleep or left_alone_s < asleep_after_s() or self._in_the_middle_of or self._speaker.is_playing():
                 return
             self._asleep = True
             self._something_else()

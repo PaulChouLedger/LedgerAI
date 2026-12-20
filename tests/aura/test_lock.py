@@ -539,7 +539,7 @@ def test_with_the_conversation_and_the_face_a_muted_device_that_fell_asleep_is_o
     she = conversation.Conversation(a.speaker, types.SimpleNamespace(abort=lambda: False))
     try:
         a.says("mute.toggled", muted=True)
-        a.clock.now += conversation.ASLEEP_AFTER_S + 1
+        a.clock.now += conversation.asleep_after_s() + 1
         she._look()
         shown = face.shows()
         assert (shown["mode"], shown["asked"], shown["muted"]) == ("locked", False, True), "dark, locked, and still muted"
@@ -644,7 +644,7 @@ def test_with_the_conversation_a_wake_phrase_nobody_followed_leaves_her_asleep_a
             (event, said["locked"], said["asked"]) if event == "lock.state" else event))
     she = conversation.Conversation(a.speaker, types.SimpleNamespace(abort=lambda: False))
     try:
-        a.clock.now += conversation.ASLEEP_AFTER_S + 1
+        a.clock.now += conversation.asleep_after_s() + 1
         she._look()
         # Which of the two a screen hears first is a matter of who asked the bus first: dark after either.
         assert sorted(told, key=str) == [("lock.state", True, False), "sleep.begin"], "asleep, locked, the page down: dark"
