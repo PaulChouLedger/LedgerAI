@@ -80,7 +80,7 @@ All services run natively via Python virtualenv (`~/aura-env`). No containers. O
 
 **Persistent systemd units on each puck:**
 - `aura4.service` — runs `boot/start_aura.sh` → `aura.py` (Whisper + LLM in-process; the app starts the voice's program beside itself, see "Speech out")
-- `aura-ingest.service` — runs `boot/start_ingest.sh`, which starts `aura/ingest/run.py` (`aura/rag/ingest.py` until 18 December), which keeps what is made of the user's documents (`data/embeddings/ingest.db`) in step with `data/input/`, whether or not `aura.py` is running
+- `aura-ingest.service` — runs `boot/start_ingest.sh`, which starts `aura/ingest/run.py` (`aura/rag/ingest.py` until 18 December), which keeps what is made of the user's documents (`data/embeddings/ingest.db`) in step with `data/input/`, whether or not `aura.py` is running. **`aura/rag/ingest.py` is a stand-in of a few lines, since 20 December**: a unit installed before 18 December (the Orin NX's) runs that file, a pack cannot change a unit, and the file becomes `boot/start_ingest.sh` (`exec`, same process and folder). It is no part of the ingest, and it goes when no puck has a unit that names it
 
 A third unit, `xvf3800-tuning.service`, runs once at each boot before `aura4.service` and exits: `boot/tune_xvf3800.py` sends the XVF3800 its settings (automatic gain control, echo cancellation, LEDs off), which the microphone forgets when it loses power. It uses Seeed's `xvf_host` tool in `/opt/xvf_host` and runs as the app's account, not root.
 
