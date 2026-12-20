@@ -71,7 +71,7 @@ FINDINGS_CHARS = 4500       # the most of the findings a section is written from
 BEFORE_CHARS = 2000         # the most of the sections already written a section is given, the last of them
 PLAN_TOKENS = 320
 FINDING_TOKENS = 300
-SECTION_TOKENS = 320
+SECTION_TOKENS = 480          # six sentences and room to end the last: at 320 a section was cut off mid-sentence
 # She thinks before each call, as far as this many tokens: nobody waits by night, and the 9B
 # reasons better so (the user, 20 December). Thinking is not done greedily (Qwen's advice).
 THINKS_TOKENS = 2048
@@ -169,6 +169,8 @@ def worked_out(findings: list) -> list:
 def checked(text: str, allowed: str) -> tuple:
     """The section with every sentence whose figure is not in `allowed` left out; and how many were."""
     sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+    if sentences and not sentences[-1].rstrip().endswith((".", "!", "?")):
+        sentences = sentences[:-1]      # cut off by the token limit: not shown half
     kept = [s for s in sentences if s and grounded(s, allowed)]
     return " ".join(kept), sum(1 for s in sentences if s) - len(kept)
 

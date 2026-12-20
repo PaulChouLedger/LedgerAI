@@ -442,3 +442,8 @@ def test_with_too_little_room_she_answers_without_thinking_and_with_none_not_at_
     one._formatter = lambda messages: type("Made", (), {"prompt": "x" * 4000 + "<think>\n\n</think>\n\n"})()
     assert one.chat_direct("S.", "U.", max_tokens=100, thinking=2048) == "" and one._llm.prompts == []
     assert "a prompt that leaves no room for its answer is not asked" in capsys.readouterr().out
+
+
+def test_a_sentence_cut_off_by_the_token_limit_is_not_shown(modules):
+    w, _digest, _bus = modules
+    assert w.checked("It was late. Suggestion 1: ask the", "") == ("It was late.", 0)
