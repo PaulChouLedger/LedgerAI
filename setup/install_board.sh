@@ -385,16 +385,20 @@ BLOCK_DIR="/sys/block"
 # So the install adds a profile of its own to that file and makes it the one
 # the daemon follows. Each row is MARGIN:PWM:RPM, and the margin is how far
 # the board is under FAN_MARGIN_UNDER_C (NVIDIA's "TMARGIN"):
-#   - from a margin of 31 up (74 C and cooler) the rows are NVIDIA's own, so
-#     at rest and in a conversation the fan turns, and sounds, as it did;
-#   - from 74 C to FAN_FULL_FROM_C it goes from 4000 rpm to all it has, where
-#     NVIDIA's holds 4000.
+#   - up to FAN_RISES_FROM_C (a margin of 25) the speeds are NVIDIA's own, so
+#     at rest and in a conversation the fan turns, and sounds, as it did, and a
+#     long read holds it at NVIDIA's 4000 rpm while the board is under 80 C;
+#   - from FAN_RISES_FROM_C to FAN_FULL_FROM_C it goes from 4000 rpm to all it
+#     has, where NVIDIA's holds 4000.
 # The temperature the daemon goes by is not the junction's: it is the mean of
 # five places (the processor, the GPU and three of the chip), and under that
 # load the junction, the hottest of them, was 3.5 C above the mean (4.3 at the
-# most). Full speed from a mean of 80 C is full speed with the junction at 84:
-# eight under the 92 he named, for what the fan can then no longer do.
-# Not known: what the board settles at with the fan at 6000 rpm.
+# most). Full speed from a mean of 86 C is full speed with the junction at
+# about 89.5, under the 92 he named.
+# Until 20 December it rose from 74 C and was full from 80 C: on that evening's
+# long read the fan turned at 5258 to 5605 rpm with the junction at 81 C, and
+# the user, at the puck: "fan profile might be too aggressive. very loud".
+# Not known: where the board settles under a long read with these rows.
 FAN_CONFIG="/etc/nvfancontrol.conf"
 FAN_UNIT="nvfancontrol.service"
 # The daemon keeps the profile it follows here, across starts of the board,
@@ -403,9 +407,10 @@ FAN_STATUS="/var/lib/nvfancontrol/status"
 FAN_PROFILE_NAME="aura"
 FAN_MARGIN_UNDER_C=105
 FAN_FULL_RPM=6000
-FAN_PROFILE_ROWS="0:255:$FAN_FULL_RPM 25:255:$FAN_FULL_RPM 31:187:4000 70:0:0 105:0:0"
-FAN_FULL_FROM_C=80
-FAN_AS_NVIDIAS_TO_C=74
+FAN_PROFILE_ROWS="0:255:$FAN_FULL_RPM 19:255:$FAN_FULL_RPM 25:187:4000 31:187:4000 70:0:0 105:0:0"
+FAN_FULL_FROM_C=86
+FAN_RISES_FROM_C=80
+FAN_AS_NVIDIAS_TO_C=$FAN_RISES_FROM_C
 # How long the daemon is given to be up, or gone, after it is started with the new file.
 FAN_SETTLES_S=3
 
@@ -1880,9 +1885,9 @@ run_check() {
         echo "MISSING  no $FAN_CONFIG, which NVIDIA's fan control goes by, so what the fan does as the board gets hot is not known"
         missing=1
     elif fan_profile_is_ours; then
-        echo "ok       $FAN_CONFIG: the fan is at full speed from $FAN_FULL_FROM_C C (the profile '$FAN_PROFILE_NAME'; up to $FAN_AS_NVIDIAS_TO_C C it turns as NVIDIA has it)"
+        echo "ok       $FAN_CONFIG: the fan is at full speed from $FAN_FULL_FROM_C C (the profile '$FAN_PROFILE_NAME'; up to $FAN_AS_NVIDIAS_TO_C C it turns as NVIDIA has it; rows $FAN_PROFILE_ROWS)"
     elif [ "$(fan_file_says "$FAN_CONFIG" default)" = "$FAN_PROFILE_NAME" ]; then
-        echo "MISSING  $FAN_CONFIG: its profile '$FAN_PROFILE_NAME' is not the install's, row for row (full speed from $FAN_FULL_FROM_C C); run --stage system"
+        echo "MISSING  $FAN_CONFIG: its profile '$FAN_PROFILE_NAME' is not the install's, row for row (full speed from $FAN_FULL_FROM_C C; rows $FAN_PROFILE_ROWS); run --stage system"
         missing=1
     else
         echo "MISSING  $FAN_CONFIG: the fan's profile is '$(fan_file_says "$FAN_CONFIG" default | tr '\n' ' ' | sed 's/ $//')', not the install's ('$FAN_PROFILE_NAME': full speed from $FAN_FULL_FROM_C C). NVIDIA's holds the fan at 4000 rpm of its $FAN_FULL_RPM until the board is at 94 C; run --stage system"

@@ -1367,7 +1367,7 @@ def test_check_on_a_new_board_lists_what_is_missing_and_changes_nothing(board):
                  "run --stage system",
                  "MISSING  the disk nvme0n1 waits 30000 ms for a read it is not answered, and the app stands still that long; "
                  "run --stage system",
-                 f"MISSING  {board.fan_config}: the fan's profile is 'quiet', not the install's ('aura': full speed from 80 C). "
+                 f"MISSING  {board.fan_config}: the fan's profile is 'quiet', not the install's ('aura': full speed from 86 C). "
                  "NVIDIA's holds the fan at 4000 rpm of its 6000 until the board is at 94 C; run --stage system",
                  "MISSING  systemctl poweroff without a password",
                  "MISSING  systemctl reboot without a password",
@@ -1966,7 +1966,8 @@ def test_system_stage_gives_the_fan_the_installs_profile_and_starts_its_daemon_a
     assert ("\tFAN_PROFILE aura {\n"
             "\t\t#TEMP \tHYST\tPWM\tRPM\n"
             "\t\t0\t0\t255\t6000\n"
-            "\t\t25\t0\t255\t6000\n"
+            "\t\t19\t0\t255\t6000\n"
+            "\t\t25\t0\t187\t4000\n"
             "\t\t31\t0\t187\t4000\n"
             "\t\t70\t0\t0\t0\n"
             "\t\t105\t0\t0\t0\n"
@@ -2003,23 +2004,26 @@ def test_the_fans_profile_is_nvidias_at_rest_and_at_full_speed_well_under_the_us
     quiet = fan_rows(NVIDIAS_FAN_FILE, "quiet")
     assert [row[0] for row in ours] == sorted(row[0] for row in ours) and ours[0][0] == 0 and ours[-1][0] == 105
 
-    # At 74 C and under, where the board is at rest and in a conversation, the fan turns as it did.
-    for mean in (40, 55, 62.4, 66, 72.6, 74):
+    # At 80 C and under, where the board is at rest, in a conversation and in a long read, the fan turns as it did.
+    for mean in (40, 55, 62.4, 66, 72.6, 74, 77, 80):
         assert fan_rpm(ours, mean) == fan_rpm(quiet, mean), mean
     assert round(fan_rpm(ours, 72.6)) == 3856, "what the Orin NX's fan was read at with that mean: 3914 rpm"
+    # 20 December, 18:31: a long read, a mean of 77.1 to 78.0 and the junction at 81 C, with the fan at 5258 to
+    # 5605 rpm by the rows of before; "very loud". Now NVIDIA's 4000.
+    assert [fan_rpm(ours, mean) for mean in (77.1, 77.7, 78.0)] == [4000] * 3
 
-    # Over it NVIDIA's holds 4000 rpm until 94 C; the install's goes to all the fan has by 80 C.
+    # Over it NVIDIA's holds 4000 rpm until 94 C; the install's goes to all the fan has by 86 C.
     assert [fan_rpm(quiet, mean) for mean in (75, 80, 87.4, 94)] == [4000] * 4 and fan_rpm(quiet, 95) == 6000
-    assert [round(fan_rpm(ours, mean)) for mean in (75, 77, 79, 80, 87.4, 100)] == [4333, 5000, 5667, 6000, 6000, 6000]
+    assert [round(fan_rpm(ours, mean)) for mean in (75, 80, 83, 86, 87.4, 100)] == [4000, 4000, 5000, 6000, 6000, 6000]
     for cooler, hotter in zip(range(35, 105), range(36, 106)):
         assert fan_rpm(ours, cooler) <= fan_rpm(ours, hotter), "never slower as it gets hotter"
         assert fan_rpm(ours, cooler) >= fan_rpm(quiet, cooler), "and never slower than NVIDIA's"
 
-    # Full speed is reached with the junction eight under what the user named, counted with the most it was above the mean.
+    # Full speed is reached before the junction is at the 92 the user named, counted with the most it was above the mean.
     full_from = next(mean for mean in range(60, 106) if fan_rpm(ours, mean) == 6000)
-    assert full_from == 80 and full_from + 4.3 <= 92 - 7
+    assert full_from == 86 and full_from + 4.3 < 92
     # What the script says of it, to the user and in the file, is what the rows are.
-    assert setting("FAN_FULL_FROM_C") == str(full_from) and setting("FAN_AS_NVIDIAS_TO_C") == "74"
+    assert setting("FAN_FULL_FROM_C") == str(full_from) and setting("FAN_AS_NVIDIAS_TO_C") == "80"
     assert setting("FAN_MARGIN_UNDER_C") == "105" and setting("FAN_FULL_RPM") == "6000"
     assert setting("FAN_PROFILE_ROWS").split() == [f"{margin}:{pwm}:{rpm}" for margin, _, pwm, rpm in ours]
     assert all(hysteresis == 0 for _, hysteresis, _, _ in ours + quiet)
@@ -2036,8 +2040,8 @@ def test_check_says_which_profile_the_fan_has_and_changes_nothing(board):
     assert board.run().returncode == 0
     result = board.run("--check")
     assert result.returncode == 0, result.stdout
-    assert (f"ok       {board.fan_config}: the fan is at full speed from 80 C "
-            "(the profile 'aura'; up to 74 C it turns as NVIDIA has it)") in result.stdout
+    assert (f"ok       {board.fan_config}: the fan is at full speed from 86 C "
+            "(the profile 'aura'; up to 80 C it turns as NVIDIA has it; rows 0:255:6000 19:255:6000 25:187:4000 31:187:4000 70:0:0 105:0:0)") in result.stdout
     assert "ok       nvfancontrol.service runs (which profile it follows is root's to ask: sudo nvfancontrol -q)" in result.stdout
 
     # NVIDIA's link is put back (its package set up anew, or somebody's hand), or a row is another.
@@ -2047,11 +2051,11 @@ def test_check_says_which_profile_the_fan_has_and_changes_nothing(board):
     result = board.run("--check")
     assert result.returncode == 1 and "the fan's profile is 'quiet', not the install's" in result.stdout
     board.fan_config.unlink()
-    board.fan_config.write_text(ours.replace("\t\t25\t0\t255\t6000\n", "\t\t20\t0\t255\t6000\n"))
+    board.fan_config.write_text(ours.replace("\t\t19\t0\t255\t6000\n", "\t\t20\t0\t255\t6000\n"))
     result = board.run("--check")
     assert result.returncode == 1
     assert (f"MISSING  {board.fan_config}: its profile 'aura' is not the install's, row for row "
-            "(full speed from 80 C); run --stage system") in result.stdout
+            "(full speed from 86 C; rows 0:255:6000 19:255:6000 25:187:4000 31:187:4000 70:0:0 105:0:0); run --stage system") in result.stdout
     # The profile is there and the file does not name it; or it is there twice.
     board.fan_config.write_text(ours.replace("FAN_DEFAULT_PROFILE aura", "FAN_DEFAULT_PROFILE cool"))
     result = board.run("--check")
@@ -2065,7 +2069,7 @@ def test_check_says_which_profile_the_fan_has_and_changes_nothing(board):
     assert result.returncode == 1 and "its profile 'aura' is not the install's, row for row" in result.stdout
     assert board.run("--stage", "system").returncode == 0 and board.fan_config.read_text() == ours
     # A row that is a comment is no row.
-    board.fan_config.write_text(ours.replace("\t\t25\t0\t255\t6000\n", "\t\t#25\t0\t255\t6000\n"))
+    board.fan_config.write_text(ours.replace("\t\t19\t0\t255\t6000\n", "\t\t#19\t0\t255\t6000\n"))
     assert board.run("--check").returncode == 1
 
     assert board.run("--stage", "system").returncode == 0 and board.run("--check").returncode == 0
@@ -2078,7 +2082,7 @@ def test_check_says_when_the_fans_daemon_does_not_run(board):
     result = board.run("--check")
     assert result.returncode == 1
     assert "MISSING  nvfancontrol.service does not run, so nothing sets the fan by the temperature" in result.stdout
-    assert f"ok       {board.fan_config}: the fan is at full speed from 80 C" in result.stdout
+    assert f"ok       {board.fan_config}: the fan is at full speed from 86 C" in result.stdout
 
 
 def test_a_daemon_that_does_not_say_it_follows_the_profile_is_named_in_the_stage(board):
@@ -2098,7 +2102,7 @@ def test_a_stage_run_again_leaves_the_fan_and_its_daemon_alone(board):
     assert board.run("--stage", "system").returncode == 0
     text, calls = board.fan_config.read_text(), len(board.calls())
     result = board.run("--stage", "system")
-    assert result.returncode == 0 and "The fan's profile is 'aura' already (full speed from 80 C)" in result.stdout
+    assert result.returncode == 0 and "The fan's profile is 'aura' already (full speed from 86 C)" in result.stdout
     again = board.calls()[calls:]
     assert not [call for call in again if "nvfancontrol" in call], "the fan is not left to itself for a moment for nothing"
     assert board.fan_config.read_text() == text and board.fan_kept.is_symlink()
@@ -2127,11 +2131,11 @@ def test_a_board_given_a_profile_by_hand_gets_the_installs(board):
     result = board.run("--stage", "system")
     assert result.returncode == 0, result.stdout + result.stderr
     text = board.fan_config.read_text()
-    assert text.count("FAN_PROFILE aura {") == 1 and fan_rows(text, "aura")[1] == (25, 0, 255, 6000)
+    assert text.count("FAN_PROFILE aura {") == 1 and fan_rows(text, "aura")[1] == (19, 0, 255, 6000)
     assert text.count("\t}\n") == NVIDIAS_FAN_FILE.count("\t}\n") + 1, "the profile of before is gone whole"
     assert board.fan_kept.read_text() == NVIDIAS_FAN_FILE and not board.fan_kept.is_symlink(), "what was kept first stays"
     assert "sudo systemctl start nvfancontrol.service" in board.calls(), "the daemon reads its file when it starts"
-    assert f"ok       {board.fan_config}: the fan is at full speed from 80 C" in board.run("--check").stdout
+    assert f"ok       {board.fan_config}: the fan is at full speed from 86 C" in board.run("--check").stdout
 
 
 @pytest.mark.parametrize("ends", ["at once", "again and again"])
