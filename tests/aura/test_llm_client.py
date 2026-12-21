@@ -88,6 +88,7 @@ def llm(monkeypatch):
         monkeypatch.setattr(package, name, stand_in, raising=False)
     module = importlib.import_module("llm.client")
     bus = importlib.import_module("core.bus").bus
+    monkeypatch.setattr(module, "PHRASE_NOT_BEFORE_S", 0)    # held: the tests of the delay set it
 
     clock = types.SimpleNamespace(now=1000.0)
     monkeypatch.setattr(module.time, "monotonic", lambda: clock.now)
@@ -634,6 +635,94 @@ def test_the_phrase_of_the_question_before_is_not_said_for_the_next(llm):
     go_on.set()
     first.join(5)
     assert "llm.filler" not in llm.names()
+
+
+def held_for(llm, monkeypatch, seconds):
+    monkeypatch.setattr(sys.modules["llm.client"], "PHRASE_NOT_BEFORE_S", seconds)
+
+
+def until(happened, within=3.0):
+    deadline = time.perf_counter() + within         # (time.monotonic is the test's clock, which stands still)
+    while not happened():
+        assert time.perf_counter() < deadline
+        time.sleep(0.01)
+
+
+def test_a_phrase_written_at_once_waits_until_it_is_time_and_is_said_before_the_answer(llm, monkeypatch, capsys):
+    """The user, 20 December: the phrase came the instant he stopped talking, and the silence was all after it."""
+    held_for(llm, monkeypatch, 0.3)
+    tokens, reading, go_on = a_reply_that_reads_first(["Mara Voss signed it."])
+    llm.replies("Who signed the lease?", tokens)
+    llm.engine.passages["Who signed the lease?"] = PASSAGES
+    asking = llm.ask_in_the_background("Who signed the lease?")
+    assert reading.wait(5)
+    llm.filler.writes("Let me check the lease.")
+    assert "llm.filler" not in llm.names(), "not yet"
+    until(lambda: "llm.filler" in llm.names())
+    go_on.set()
+    asking.join(5)
+    assert llm.names() == ["llm.started", "llm.filler", "llm.sentence", "llm.finished"]
+    assert '"Let me check the lease." (written in 0.70 s; held 0.30 s)' in capsys.readouterr().out
+
+
+def test_a_phrase_still_held_when_the_answer_begins_is_not_said(llm, monkeypatch, capsys):
+    held_for(llm, monkeypatch, 0.3)
+    tokens, reading, go_on = a_reply_that_reads_first(["Mara Voss signed it."])
+    llm.replies("Who signed the lease?", tokens)
+    llm.engine.passages["Who signed the lease?"] = PASSAGES
+    asking = llm.ask_in_the_background("Who signed the lease?")
+    assert reading.wait(5)
+    llm.filler.writes("Let me check the lease.")
+    go_on.set()
+    asking.join(5)
+    until(lambda: "was held 0.30 s, and the answer was there first" in capsys.readouterr().out)
+    assert llm.names() == ["llm.started", "llm.sentence", "llm.finished"]
+
+
+def test_a_phrase_held_for_a_reply_that_is_called_off_is_not_said(llm, monkeypatch):
+    held_for(llm, monkeypatch, 0.3)
+    tokens, reading, go_on = a_reply_that_reads_first(["Mara Voss signed it."])
+    llm.replies("Who signed the lease?", tokens)
+    llm.engine.passages["Who signed the lease?"] = PASSAGES
+    asking = llm.ask_in_the_background("Who signed the lease?")
+    assert reading.wait(5)
+    llm.filler.writes("Let me check the lease.")
+    assert llm.client.abort()
+    time.sleep(0.5)
+    go_on.set()
+    asking.join(5)
+    assert "llm.filler" not in llm.names()
+
+
+def test_a_phrase_written_when_it_is_time_already_is_said_at_once(llm, monkeypatch):
+    """The time is counted from the question: what waited for her answer without the passages first
+    (llm/engine.py, SURE_FROM) waits no longer for its phrase."""
+    held_for(llm, monkeypatch, 1.2)
+    tokens, reading, go_on = a_reply_that_reads_first(["Mara Voss signed it."])
+    llm.replies("Who signed the lease?", tokens)
+    llm.engine.passages["Who signed the lease?"] = PASSAGES
+    asking = llm.ask_in_the_background("Who signed the lease?")
+    assert reading.wait(5)
+    llm.later(1.5)
+    llm.filler.writes("Let me check the lease.")
+    assert llm.names() == ["llm.started", "llm.filler"]
+    go_on.set()
+    asking.join(5)
+
+
+def test_the_plain_phrase_waits_as_the_small_models_does(llm, monkeypatch):
+    held_for(llm, monkeypatch, 0.3)
+    llm.filler.there = False
+    tokens, reading, go_on = a_reply_that_reads_first(["Mara Voss signed it."])
+    llm.replies("Who signed the lease?", tokens)
+    llm.engine.passages["Who signed the lease?"] = PASSAGES
+    asking = llm.ask_in_the_background("Who signed the lease?")
+    assert reading.wait(5)
+    assert "llm.filler" not in llm.names()
+    until(lambda: "llm.filler" in llm.names())
+    go_on.set()
+    asking.join(5)
+    assert llm.names() == ["llm.started", "llm.filler", "llm.sentence", "llm.finished"]
 
 
 def test_the_phrase_is_no_part_of_the_turn_the_model_is_shown(llm):

@@ -15,7 +15,8 @@ read them. For such a question, and for no other, a phrase is said meanwhile
 model to ask, a plain one is said in its place ("Let me look into that."):
 the user's rule of 16 December is that she says something whenever the
 documents are read for what was said. It is said before the answer's first
-sentence or not at all, the speaker says the answer after it, and it is no
+sentence or not at all, and not before PHRASE_NOT_BEFORE_S after the
+question; the speaker says the answer after it, and it is no
 part of the turn the model is shown later: it is not the model's own.
 
 What the user said waits with the keeper (llm/keeps.py) until the
@@ -56,6 +57,16 @@ MAX_TURNS = 4
 # electrician's number; not so long that the evening's questions are answered
 # with the morning's in mind.
 CONVERSATION_ENDS_AFTER_S = 300
+
+# The phrase said while the answer is worked out is not said before this many seconds after what the user
+# said reached the model: when it is written sooner, it waits; when the answer's first sentence comes first,
+# it is not said. The user, 20 December, of the Orin NX: the phrase came the instant he stopped talking,
+# 0.3 s after the passages were settled, and the silence was all after it; he took the delay over a larger
+# model for the phrase (Qwen2.5-1.5B, on the Mac: no richer, refused by the phrase's test twice as often,
+# twice as slow). Counted from the question and not from the passages, so what the search was not sure of,
+# which waits for her answer without them first (llm/engine.py, SURE_FROM), waits no longer for it.
+# 0: as soon as it is written, as until then.
+PHRASE_NOT_BEFORE_S = 1.2
 
 
 class LLMClient:
@@ -184,6 +195,28 @@ class LLMClient:
         # the way for the other, under this lock.
         order = threading.Lock()
         too_late = threading.Event()                # the answer has begun, or there will be none
+        began = time.monotonic()
+
+        def say(phrase: str, why: str) -> None:
+            """Under `order`: `phrase` to the speaker now, or when PHRASE_NOT_BEFORE_S has passed if the
+            answer has not begun by then."""
+            wait = began + PHRASE_NOT_BEFORE_S - time.monotonic()
+            if wait <= 0:
+                print(f"[llm_client] While the answer is worked out: \"{phrase}\" ({why})")
+                bus.emit("llm.filler", text=phrase)
+                return
+
+            def when_it_is_time() -> None:
+                with order:
+                    if cancelled.is_set() or too_late.is_set():
+                        print(f"[llm_client] No phrase while the answer is worked out: \"{phrase}\" ({why}) was "
+                              f"held {wait:.2f} s, and the answer was there first or was called off")
+                    else:
+                        print(f"[llm_client] While the answer is worked out: \"{phrase}\" ({why}; held {wait:.2f} s)")
+                        bus.emit("llm.filler", text=phrase)
+            held = threading.Timer(wait, when_it_is_time)
+            held.daemon = True
+            held.start()
 
         def the_passages(found: list) -> None:
             """It is settled what the model is given: the search is back, or,
@@ -199,8 +232,7 @@ class LLMClient:
             """Under `order`, or before anything else can be said."""
             phrase = "" if cancelled.is_set() or too_late.is_set() else filler.plain()
             if phrase:
-                print(f"[llm_client] While the answer is worked out: \"{phrase}\" ({why})")
-                bus.emit("llm.filler", text=phrase)
+                say(phrase, why)
 
         def the_phrase(phrase: str, why: str, took_s: float) -> None:
             with order:
@@ -212,8 +244,7 @@ class LLMClient:
                     print(f"[llm_client] No phrase while the answer is worked out: it was written in {took_s:.2f} s, "
                           "and the answer was there first or was called off")
                 else:
-                    print(f"[llm_client] While the answer is worked out: \"{phrase}\" (written in {took_s:.2f} s)")
-                    bus.emit("llm.filler", text=phrase)
+                    say(phrase, f"written in {took_s:.2f} s")
 
         try:
             for sentence in llm_engine.reply(text, history, cancelled, the_passages):
