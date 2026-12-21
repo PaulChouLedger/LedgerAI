@@ -176,6 +176,11 @@ class Search:
     def close_to(self, text, found):
         return list(self.close.get(text, [passage.score for passage in found]))
 
+    def files(self):
+        """The documents' names: those with a map, those given whole, and those of what is found."""
+        found = self.found if isinstance(self.found, list) else [one for many in self.found.values() for one in many]
+        return list(dict.fromkeys([*self.maps, *getattr(self, "documents", {}), *(one.file for one in found)]))
+
     def by_words(self, question, most, within, files=()):
         if files:       # within some documents: their own passages that have the words (`has_the_words_in`)
             self.asked_by_words_in.append((question, tuple(files)))
@@ -2326,6 +2331,40 @@ IN_SHORT = ("What it is about: Two people write to each other about a boat they 
             "June 2025: They buy the boat for 6,400.\nMay 2026: She is launched on 9 May.")
 
 
+BOARDS = ["LedgerAI QC Investor Whitepaper v08.2025.pdf", "messages.html", "Third Life Player Guide.pdf", "Updated_Invoice_Summary.xlsx"]
+HOUSEHOLD = ["car_insurance.pdf", "home_insurance.txt", "garden_notes.txt", "household_notes.txt", "boiler_manual.pdf"]
+
+
+@pytest.mark.parametrize("said, files, named", [
+    ("summarize the white paper for me", BOARDS, BOARDS[0]), ("Summarize the investor white paper.", BOARDS, BOARDS[0]),
+    ("Give me an overview of the whitepaper.", BOARDS, BOARDS[0]), ("What is the Ledger AI paper about?", BOARDS, BOARDS[0]),
+    ("Summarize my messages.", BOARDS, "messages.html"), ("Summarize the player guide.", BOARDS, BOARDS[2]),
+    ("Give me a summary of the invoices.", BOARDS, BOARDS[3]),
+    ("Summarize my car insurance.", HOUSEHOLD, "car_insurance.pdf"), ("Summarize the garden notes.", HOUSEHOLD, "garden_notes.txt"),
+    # a tie, or nothing of a name, or only what any name or asking has, names none
+    ("Summarize my insurance.", HOUSEHOLD, None), ("Summarize my notes.", HOUSEHOLD, None),
+    ("Summarize the conversation with Tobias.", BOARDS, None), ("Give me a summary of my documents.", BOARDS, None),
+    ("Summarize the PDF.", BOARDS, None), ("summarize the white paper for me", [], None)])
+def test_what_names_a_document_by_its_files_name_is_told(rule, said, files, named):
+    assert rule.named_document(said, files) == named
+
+
+def test_what_asks_for_the_whole_of_a_document_it_names_is_given_that_ones_map_whatever_was_found_first(rule, capsys, monkeypatch):
+    """The Orin NX, 21 December: "summarize the white paper for me" found a conversation of his first
+    (0.68), was given that conversation's map, and was answered that it was not found."""
+    engine, about = with_a_map(rule)
+    paper = "LedgerAI QC Investor Whitepaper v08.2025.pdf"
+    engine._search.maps[paper] = "1. What the paper is. 2. Who made it."
+    list(engine.reply("summarize the white paper for me", []))
+    assert [(found.file, found.heading) for found in engine.gave] == [(paper, about.WHOLE_HEADING)]
+    assert "It names a document by its file's name" in capsys.readouterr().out
+    monkeypatch.setattr(rule, "BY_ITS_NAME", False)
+    engine, about = with_a_map(rule)
+    engine._search.maps[paper] = "1. What the paper is."
+    list(engine.reply("summarize the white paper for me", []))
+    assert [found.file for found in engine.gave] == ["messages.html"], "switched off: the best passage's, as it was"
+
+
 def with_a_map(rule, found=None, model=None):
     from llm import about
     found = of_the_conversation() if found is None else found
@@ -2462,7 +2501,8 @@ def test_what_names_only_the_documents_is_given_their_list_whatever_was_found(ru
     and spoke of it as all there is."""
     of_a_workbook = [passage(f"Row {number}.", file="bought.xlsx", heading="March", score=0.56 - number / 100) for number in range(3)]
     for asked in ("Summarize all my documents.", "What are my documents about?", "Can you give me an overview of the files I uploaded?",
-                  "Which documents do I have?", "So, what papers are on this device?"):
+                  "Which documents do I have?", "So, what papers are on this device?",
+                  "Well, tell me what documents I have available for me today."):
         engine, about = with_a_map(rule, of_a_workbook)
         engine._search.the_list = about_the_documents(rule, 0.41)
         engine._search.documents = {"bought.xlsx": of_a_workbook}
@@ -2487,6 +2527,8 @@ def test_what_names_only_the_documents_is_given_their_list_whatever_was_found(ru
 @pytest.mark.parametrize("said, only", [
     ("Summarize all my documents.", True), ("What are my documents about?", True), ("Which files do I have?", True),
     ("Okay, so give me a quick overview of everything in my papers.", True),
+    ("Well, tell me what documents I have available for me today.", True), ("What files are currently loaded?", True),
+    ("Which documents do you have access to right now?", True),
     ("Summarize what my documents say about the roof.", False), ("Summarize my expenses.", False),
     ("What does the lease say about pets?", False), ("Summarize all of it.", False), ("Which documents mention Tobias?", False)])
 def test_what_speaks_of_the_documents_and_of_nothing_else_is_told_by_its_words(rule, said, only):

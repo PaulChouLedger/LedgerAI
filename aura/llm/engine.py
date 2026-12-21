@@ -11,6 +11,7 @@ Whisper and the model share the GPU; core.gpu.gpu_lock keeps them apart.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import threading
 import time
@@ -806,12 +807,16 @@ WHICH_THERE_ARE = re.compile(r"\b(which|what|how many)\b[^.?!]{0,20}\b(documents
 # What asks of all the documents and names nothing else is made of these words and "documents" (or
 # "files", "papers"): it is given their list whatever else was found. "Summarize what my documents
 # say about the roof." names the roof, and is given what was found.
+# ... and of the words that say when or where they are to be had: on the Orin NX on 21 December "Well,
+# tell me what documents I have available for me today." was given passages of a conversation for
+# "available" and "today", and answered that it was not found.
 THE_ASKINGS_OWN = frozenset("""
     a an the of my our all every each both me you i we us can could would will please give tell show summarize
     summarise summary overview recap rundown sum up go over through walk run what which how many is are do does did
     have has got in on at about and so now then well okay just let's short brief briefly quick quickly this that
     these those device here it them uploaded sent gave given there whole everything for to with by documents
-    document files file papers""".split())
+    document files file papers available today currently current right moment loaded stored saved kept access
+    any list""".split())
 
 
 def names_only_the_documents(said: str) -> bool:
@@ -821,6 +826,32 @@ def names_only_the_documents(said: str) -> bool:
 
 
 MAP_CHARS = 6000
+# ... and the document is the one it names by its file's name, when it names one and only one so: on the
+# Orin NX on 21 December "summarize the white paper for me" found a conversation of his first (0.68), was
+# given that conversation's map, and was answered that it was not found, with a file named "... Investor
+# Whitepaper ..." on the device. A word of a name counts when the question has it, or has it as two words
+# ("white paper"), and is not one of the asking's own words, a file's type or a word any file may be
+# called; the document whose name has most of the question's words is the one, and a tie names none.
+# False: the best passage's, as until then.
+BY_ITS_NAME = True
+NOT_A_NAME = frozenset("pdf docx doc xlsx xls csv html htm txt md copy final draft new version scan scanned".split())
+
+
+def named_document(said: str, files: list) -> Optional[str]:
+    """The one of `files` that `said` names by the words of its name, or None."""
+    def words_of(text):
+        return [word[:-1] if len(word) > 3 and word.endswith("s") else word for word in re.findall(r"[a-z]+", text.lower())]
+    asked = words_of(said)
+    asked = set(asked) | {first + second for first, second in zip(asked, asked[1:])}
+    named = {}
+    for file in files:
+        name = {word for word in words_of(re.sub(r"\.[^.]*$", "", file))
+                if len(word) >= 3 and word not in THE_ASKINGS_OWN and word not in NOT_A_NAME}
+        if name & asked:
+            named[file] = len(name & asked)
+    most = max(named.values(), default=0)
+    best = [file for file, count in named.items() if count == most]
+    return best[0] if most and len(best) == 1 else None
 
 NOT_OF_THAT_TIME = ('[Not one of these passages names {time}. So do not answer "I did not find it": say that you have '
                     'nothing for {time}, and say which times these passages are for.]')
@@ -1461,7 +1492,17 @@ class LLMEngine:
         if not WHOLE_UP_TO or not WHOLE.search(said):
             return []
         of_a_document = [passage for passage in found if passage.heading not in (about.LIST_HEADING, about.ABOUT_HEADING)]
-        return self._search.all_of(of_a_document[0].file, asked, WHOLE_UP_TO) if of_a_document else []
+        file = self._named_document(said) or (of_a_document[0].file if of_a_document else None)
+        return self._search.all_of(file, asked, WHOLE_UP_TO) if file else []
+
+    def _named_document(self, said: str) -> Optional[str]:
+        """The document `said` names by its file's name (BY_ITS_NAME, named_document), or None."""
+        if not BY_ITS_NAME:
+            return None
+        file = named_document(said, self._search.files())
+        if file:
+            print("[llm_engine] It names a document by its file's name: that one is the one asked about")
+        return file
 
     def _their_list(self, said: str, found: list[Found]) -> list[Found]:
         """For what asks what all the documents are, or which there are: their list (llm/about.py),
@@ -1490,6 +1531,9 @@ class LLMEngine:
         if first is None or not (THE_WHOLE_OF_IT.search(said)
                                  or (first.heading == about.ABOUT_HEADING and TELLS_OF_IT.search(said))):
             return []
+        named = self._named_document(said)
+        if named and named != first.file:
+            first = next((passage for passage in found if passage.file == named), None) or dataclasses.replace(first, file=named)
         in_short = self._search.in_short(first.file, MAP_CHARS, with_its_times_named(said), first.score)
         return [in_short] if in_short else []
 

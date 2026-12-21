@@ -106,6 +106,11 @@ class Search:
         self._current()
         return self._facts.get(file, {})
 
+    def files(self) -> list[str]:
+        """The documents' files' names, in their order."""
+        self._current()
+        return list(self._of)
+
     def map_of(self, file: str) -> dict:
         """The map of the document `file` (llm/maps.py): its parts, what each is about, what the
         whole is about and where it is filed; {} of a document that has none that is written."""
