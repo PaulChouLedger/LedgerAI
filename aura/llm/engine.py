@@ -122,11 +122,11 @@ BY_WORDS_SCORE_SPAN = 0.15
 # the Mac, searched for with "Summarize the investor white paper.", it lost it too. So is a question that
 # names a document by its file's name (named_document), within that document: on the Orin NX on 21
 # December "Do you happen to know who the CEO is from the white paper?", which points back at nothing,
-# was given the messages of another document, and answered that the paper names no CEO. 0: none.
-SUBJECT_BY_ITS_WORDS = 2
-# ... of a document named by its file's name, this many: of the four paragraphs of the paper that have "CEO",
-# which fit its words alike, the one that names the CEO was the third by meaning.
-NAMED_BY_ITS_WORDS = 4
+# was given the messages of another document, and answered that the paper names no CEO. 0: none. Four:
+# of the four paragraphs of the paper that have "CEO", which fit its words alike, the one that names the CEO
+# was the third by meaning, and with two "Does this document happen to mention who the CEO is?" was still
+# answered that it names none (the Orin NX, 21 December, 16:01).
+SUBJECT_BY_ITS_WORDS = 4
 # ... and what points back so at the document itself is given its passages alone, when it has any among them: on the
 # Mac with the Orin NX's index on 21 December "What are the biggest gaps or risks in this business plan?",
 # after a summary of an investor paper, was given the paper's passages and two of a conversation about
@@ -1350,7 +1350,7 @@ class LLMEngine:
             in_files = subject.files if subject is not None and goes_on else (named_file,) if named_file else ()
             if SUBJECT_BY_ITS_WORDS and in_files:
                 have |= {(passage.file, passage.text) for passage in by_words}
-                of_it = SUBJECT_BY_ITS_WORDS if subject is not None and goes_on else NAMED_BY_ITS_WORDS
+                of_it = SUBJECT_BY_ITS_WORDS
                 in_it = [passage for passage in self._search.by_words(question if subject is not None and goes_on
                                                                     else without_its_name(question, named_file),
                                                                     of_it + len(have), BY_WORDS_WITHIN, in_files)

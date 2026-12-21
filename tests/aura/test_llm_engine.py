@@ -2448,6 +2448,22 @@ def test_after_a_summary_from_its_map_the_conversation_is_about_that_document(ru
     assert "messages.html 0.31 by its words" in capsys.readouterr().out
 
 
+def test_what_goes_on_about_a_document_is_given_as_many_of_its_own_by_its_words_as_what_names_it(rule, monkeypatch):
+    """The Orin NX, 21 December, 16:01: "Does this document happen to mention who the CEO is?", after the
+    conversation was about an investor paper, was given two of the paper's four paragraphs with "CEO" by its
+    words, the CFO's and the CMO's, and not the third, which names the CEO."""
+    engine, about = with_a_map(rule)
+    list(engine.reply("Summarize the conversation with Tobias.", []))
+    monkeypatch.setattr(rule, "SURE_FROM", 0.65)
+    alike = [passage(f"{role}, co-founder.", "messages.html", 0.3, "Founders")
+             for role in ("Ann Reed, CFO", "Bo Lund, CMO", "Tobias Brandt, CEO", "Cy Hale, former CEO")]
+    engine._search.has_the_words_in = alike
+    list(engine.reply("Does this document happen to mention who the CEO is?",
+                      [{"role": "user", "content": "Summarize the conversation with Tobias."},
+                       {"role": "assistant", "content": "It is about a boat."}]))
+    assert alike[2] in engine.gave
+
+
 @pytest.mark.parametrize("asked", ["What is the mooring fee?", "When was the boat launched?", "What did the boat cost in total?",
                                    "Tell me about the mooring.", "What does Tobias say about the surveyor?",
                                    "How many messages are there?"])
