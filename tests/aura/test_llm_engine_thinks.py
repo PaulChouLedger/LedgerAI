@@ -40,6 +40,16 @@ def test_what_asks_her_to_think_with_him_is_asked_without_them_however_close(ask
     assert "Not sure of them (this asks her to think with him)" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("said", ["Well, let's develop a plan to improve rag efficiency in the Jetson MX board."] + THINKS)
+def test_what_asks_her_to_think_with_him_has_her_note_also_when_nothing_is_close(asks_first, said):
+    """The Orin NX, 20 December: "Well, let's develop a plan to ..." found nothing close, was given her
+    words without the note, and was answered in two sentences with no plan."""
+    engine = engine_with(asks_first, Models(("We ", "start ", "with ", "the ", "update.")), scored(0.3))
+    assert list(engine.reply(said, [])) == ["We start with the update."]
+    assert len(engine._llm.asked) == 1 and engine.gave == [] and engine.thinks_with
+    assert last_of(engine._llm.asked[0][0]).startswith(f"{asks_first.THINKS_NOTE}\n\n")
+
+
 @pytest.mark.parametrize("said", NOT)
 def test_what_does_not_is_weighed_as_any_question(asks_first, said):
     engine = engine_with(asks_first, Models(("It ", "is ", "on ", "12 ", "June.")), scored(0.8, 0.75))
@@ -80,7 +90,8 @@ def test_switched_off_it_is_weighed_as_any_question(asks_first, monkeypatch):
     assert asks_first.THINKS_AID not in last_of(engine._llm.asked[0][0])
 
 
-def test_nothing_found_is_nothing_to_think_with(asks_first):
+def test_on_a_device_with_nothing_found_she_is_asked_once_with_her_note(asks_first):
     engine = engine_with(asks_first, Models(("Okay.",)), [])
     list(engine.reply("Let's write a new plan.", []))
-    assert not engine.thinks_with
+    assert engine.thinks_with and engine.not_sure == "" and len(engine._llm.asked) == 1
+    assert last_of(engine._llm.asked[0][0]) == f"{asks_first.THINKS_NOTE}\n\nLet's write a new plan."

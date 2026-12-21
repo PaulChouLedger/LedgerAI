@@ -134,8 +134,11 @@ AWAKE = "I'm here. Go ahead."
 # something that asked her for something: a question or a request (by its
 # words, as the engine tells one: a question mark, the way it begins, "my"
 # and "our"), or anything she answered from the user's documents ("The boiler
-# says F2."). A remark she only acknowledges is answered and not listened
-# after. Until 15 December every answer was: on the Orin NX that morning,
+# says F2."), or what asks her to think something through with him (the
+# engine's THINKS_WITH, since 20 December: "Well, let's develop a plan to
+# improve rag efficiency." was answered without the documents and not listened
+# after, and his next words wanted the wake phrase). A remark she only
+# acknowledges is answered and not listened after. Until 15 December every answer was: on the Orin NX that morning,
 # opened by the passcode with friends in the room, their talk was taken for
 # replies for four minutes, each "Okay.", "Good to know." and "How can I
 # assist you now?" opening five seconds more ("We're not starting, we're done
@@ -187,10 +190,12 @@ _PARTS = re.compile(r"[,;:.!…]+|\s+(?:and|but|so)\s+", re.IGNORECASE)
 def asks_for_something(text: str) -> bool:
     """Whether what was said asks her for something, by its words: all of
     it, or a part of it that begins as a question or a request does ("Not
-    now, tell me about the lease")."""
+    now, tell me about the lease"), or asks her to think something through
+    with him ("Well, let's develop a plan")."""
     if not LISTENS_ONLY_AFTER_WHAT_WAS_ASKED or rule.ASKS is None:
         return True
-    return any(rule.ASKS.search(part) or rule.REQUEST.search(part)
+    thinks = getattr(rule, "THINKS_WITH", None)
+    return any(rule.ASKS.search(part) or rule.REQUEST.search(part) or (thinks is not None and thinks.search(part))
                for part in (text, *_PARTS.split(text)) if part.strip())
 
 

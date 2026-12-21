@@ -81,6 +81,8 @@ class Search:
         self.found, self.queries = found, []
         # what it finds by a question's words (`by_words`), and what was asked for that way
         self.has_the_words, self.asked_by_words = [], []
+        # ... and within some documents alone, and what was asked for so
+        self.has_the_words_in, self.asked_by_words_in = [], []
         # how the paragraphs under a heading begin (`begins`): (file, heading) -> [(page, paragraph, first sentence)]
         self.paragraphs = {}
         # how much of what is searched for the documents have in one passage (`has_of_its_words`):
@@ -174,7 +176,10 @@ class Search:
     def close_to(self, text, found):
         return list(self.close.get(text, [passage.score for passage in found]))
 
-    def by_words(self, question, most, within):
+    def by_words(self, question, most, within, files=()):
+        if files:       # within some documents: their own passages that have the words (`has_the_words_in`)
+            self.asked_by_words_in.append((question, tuple(files)))
+            return [passage for passage in self.has_the_words_in if passage.file in files][:most]
         self.asked_by_words.append((question, most, within))
         return list(self.has_the_words)[:most]
 
@@ -2358,6 +2363,27 @@ def test_what_asks_what_a_document_is_as_a_whole_is_given_its_map_in_short_and_n
     assert ("[llm_engine] Passages: messages.html 0.70\n"
             f"[llm_engine] That is its map in short, in place of its passages ({len(IN_SHORT)} characters)") in out
     assert "boat" not in out and "6,400" not in out, "nothing of the notes is in the log"
+
+
+def test_after_a_summary_from_its_map_the_conversation_is_about_that_document(rule, capsys, monkeypatch):
+    """The Orin NX, 20 December: "Does it mention who's the CEO in that paper?", asked after a summary of
+    an investor paper made from its map, was searched for by itself, as after an aside, and answered that
+    the paper does not say: the map had been given, and the conversation was about nothing from it."""
+    engine, about = with_a_map(rule)
+    list(engine.reply("Summarize the conversation with Tobias.", []))
+    assert engine._thread.subject.files == ("messages.html",) and not engine._thread.aside
+    assert engine._thread.subject.questions == ["Summarize the conversation with Tobias."]
+    assert ("[llm_engine] The conversation is about 1 document(s) from here: the answer rests on passage(s) of its map"
+            in capsys.readouterr().out)
+    # ... and what goes on about it is looked up by its own words in it too, however low the model puts that
+    title = passage("Tobias Brandt, CEO of the yard.", "messages.html", 0.31, "Founders")
+    engine._search.has_the_words_in = [passage("The CEO of the club.", "notes.txt", 0.5, "Founders"), title]
+    monkeypatch.setattr(rule, "SURE_FROM", 0.65)        # (as the app has it: what was found is weighed after)
+    list(engine.reply("Does it say who the CEO is?", [{"role": "user", "content": "Summarize the conversation with Tobias."},
+                                                      {"role": "assistant", "content": "It is about a boat."}]))
+    assert engine._search.asked_by_words_in == [("Does it say who the CEO is?", ("messages.html",))]
+    assert title in engine.gave and all(found.file == "messages.html" for found in engine.gave)
+    assert "messages.html 0.31 by its words" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("asked", ["What is the mooring fee?", "When was the boat launched?", "What did the boat cost in total?",

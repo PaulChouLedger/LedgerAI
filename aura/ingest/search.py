@@ -114,15 +114,19 @@ class Search:
         rows = [row for row in np.argsort(-near, kind="stable") if (self._ids[row] in theirs) != outside][:most]
         return self.found([(self._ids[row], float(near[row])) for row in rows])
 
-    def by_words(self, question: str, most: int, within: float) -> list[Found]:
+    def by_words(self, question: str, most: int, within: float, files: tuple = ()) -> list[Found]:
         """The passages that have the words of `question` in one sentence, the one with most of
         them first: `most` at the most, and only those that fit `within` of the best one or
         more, so one passage when one stands out and several when several say it alike. Of two
         that fit the same, the one closer to the question for the embedding model comes first.
-        Each has that model's score, as those of `by_meaning` have."""
+        Each has that model's score, as those of `by_meaning` have. With `files`, of those
+        documents' passages alone, the best of them included."""
         if not self._current():
             return []
         fit = self._fit(question)
+        if files:
+            theirs = set(store.passages.of_files(self._db, tuple(files)))
+            fit = {passage: how_well for passage, how_well in fit.items() if passage in theirs}
         best = max(fit.values(), default=0.0)
         if best <= 0:
             return []

@@ -113,6 +113,13 @@ FOLLOW_UP_WITHIN = 0.05
 PASSAGES_BY_WORDS = 4
 BY_WORDS_WITHIN = 0.8
 BY_WORDS_SCORE_SPAN = 0.15
+# A question that points back while the conversation is about a document (FOLLOWS_THE_SUBJECT) is looked up
+# by the words of the conversation, and its own few are lost in them. The best SUBJECT_BY_ITS_WORDS by its
+# own words within that document alone come after, whatever the model scores them: on the Orin NX on 20
+# December "Does it mention who's the CEO in that paper?", after a summary of an investor paper, was not
+# given the paper's one passage with "CEO" in it, which messages of another document crowded out, and on
+# the Mac, searched for with "Summarize the investor white paper.", it lost it too. 0: none.
+SUBJECT_BY_ITS_WORDS = 2
 # A follow-up that says little by itself ("And what does each of them do there?", "What did he do before
 # that?") is searched for as the conversation. When it points back at what was said (POINTS_BACK) and the
 # search with the earlier questions scores FOLLOW_UP_LEADS or more over its own, the passages of that
@@ -354,8 +361,15 @@ THINKS_SEES_ALL = True
 # the passages when they are read: with NO_PASSAGES the 9B answered "Let's write a new one." "I cannot
 # write a new plan because your documents ... do not include any current plans", and "Well, let's start a
 # new plan." "I cannot generate new plans on my own"; told to "make the plan", "I have drafted a plan ..."
-# and nothing of it. None: NO_PASSAGES as for anything, and nothing after.
-THINKS_NOTE = "[I ask you to think this through with me: say the plan, the idea or the answer itself, your own, from what I have said and what you know.]"
+# and nothing of it. It is given also when nothing close was found (`_not_sure`), and says what a plan is:
+# on the Orin NX on 20 December, at 18:58, "Well, let's develop a plan to improve rag efficiency in the
+# Jetson MX board." found nothing close, was given no note, and was answered in two sentences of advice
+# with nothing to take up ("didnt really start sketching out a plan"); with the note, three steps in order
+# and which he wants to begin with (the Mac, the 9B). None: NO_PASSAGES as for anything, and nothing after.
+THINKS_NOTE = ("[I ask you to think this through with me: say the plan, the idea or the answer itself, your own, from what I have "
+               "said and what you know. A new plan is sketched as three or four short steps I can take, in order, and you end by "
+               "asking which I want to begin with. When I take up one of its steps, work that step out: what I do first in it, "
+               "in two or three short steps.]")
 THINKS_AID = "[That is from my documents, for an aid only: use what helps, and say the plan, the idea or the answer itself, your own. Say nothing of what they do not have.]"
 RARE_TOGETHER = 2
 RARE_IN = 0.02
@@ -1252,6 +1266,14 @@ class LLMEngine:
                         and passage.score >= found[0].score - BY_WORDS_SCORE_SPAN][:PASSAGES_BY_WORDS]
             found += by_words
             marks += [" by its words"] * len(by_words)
+            # ... and what goes on about the document the conversation is about, the best by its own words there
+            if SUBJECT_BY_ITS_WORDS and subject is not None and goes_on:
+                have |= {(passage.file, passage.text) for passage in by_words}
+                in_it = [passage for passage in self._search.by_words(question, SUBJECT_BY_ITS_WORDS + len(have), BY_WORDS_WITHIN,
+                                                                    subject.files)
+                       if (passage.file, passage.text) not in have][:SUBJECT_BY_ITS_WORDS]
+                found += in_it
+                marks += [" by its words"] * len(in_it)
         # ... and those that have what it names, under this name or another (NAMED_PASSAGES)
         of_the_named = [] if whole or in_short or nearest_only or not self.named else \
             self._search.of_the_named(self.named, asked, found, NAMED_PASSAGES, NAMED_IN)
@@ -1349,9 +1371,11 @@ class LLMEngine:
         scores for `said` alone, `leads` whether it was searched for as the conversation, `whole`
         whether it is given the whole of a document, `follows` whether something was said before it
         in this conversation."""
-        self.thinks_with = bool(found and THINKS_WITH is not None and THINKS_WITH.search(said) and not whole
+        # ... also when nothing was found, so that what she is given then has the note: on the Orin NX on 20 December
+        # "Well, let's develop a plan to ..." found nothing close, and was answered in two sentences with no plan
+        self.thinks_with = bool(THINKS_WITH is not None and THINKS_WITH.search(said) and not whole
                                 and not asks_for_his_own(said) and not WHOLE.search(said))
-        if self.thinks_with:
+        if self.thinks_with and found:
             return "this asks her to think with him"
         if not found or SURE_FROM is None or own is None or own >= SURE_FROM or leads or whole:
             return ""
@@ -1721,7 +1745,12 @@ class LLMEngine:
             written.append(sentence)
             yield sentence
         if written:
-            self._was_answered(prompt, " ".join(written), of_documents)
+            # ... and what was answered from a document's map is about that document, as what was read from its
+            # passages is: on the Orin NX on 20 December "Does it mention who's the CEO in that paper?", asked after
+            # a summary of an investor paper made from its map, was searched for by itself, as after an aside,
+            # given none of that paper's page of founders, and answered that the paper does not say
+            maps = [passage for passage in found if passage.heading == about.WHOLE_HEADING]
+            self._was_answered(prompt, " ".join(written), of_documents or maps)
             self._exchanged(prompt, " ".join(written), of_documents)
         self._embeds_talk()
 

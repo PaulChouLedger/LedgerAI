@@ -182,6 +182,8 @@ def test_the_words_of_a_question_are_asked_of_the_documents_passages(data, inges
     ingest.sync()
     search = search_of(data)
     assert [passage.heading for passage in search.by_words(ALARM_CODE, most=4, within=0.8)] == ["Alarm"]
+    assert [passage.heading for passage in search.by_words(ALARM_CODE, 4, 0.8, ("household_notes.txt",))] == ["Alarm"]
+    assert search.by_words(ALARM_CODE, 4, 0.8, ("another.txt",)) == [], "within a document it is not in, nothing"
     assert search.has_of_its_words(ALARM_CODE) == pytest.approx(1.0)
     assert 0 < search.has_of_its_words("What is the code of the safe at the bank?") < 1, "the code, and no safe or bank"
     assert search.has_of_its_words("Thank you.") == 0.0
@@ -625,7 +627,7 @@ def test_it_has_every_call_the_engine_makes_on_the_search():
     for name in called | {"map_of"}:
         assert callable(getattr(Search, name)), name
     assert list(inspect.signature(Search.find).parameters) == ["self", "question", "most", "least_score"]
-    assert list(inspect.signature(Search.by_words).parameters) == ["self", "question", "most", "within"]
+    assert list(inspect.signature(Search.by_words).parameters) == ["self", "question", "most", "within", "files"]
     assert "from llm.library import Found, Search" in engine
     assert not re.search(r"\b(from|import) rag\b", engine), "the search of before was deleted on 19 December"
 

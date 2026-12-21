@@ -135,6 +135,14 @@ def test_the_passage_that_has_the_questions_words_in_one_sentence_is_first(searc
     assert texts(search.by_words("What is the plumber's number?", 4, 0.8)) == ["The plumber is Gareth Pike"]
 
 
+def test_within_some_documents_the_best_of_theirs_is_found_whatever_fits_better_elsewhere(search, data, ingest):
+    put(data, "club.md", "The plumber's number is in the club's book, and the plumber's number is 0161 555 0101.")
+    ingest.sync()
+    assert texts(search.by_words("What is the plumber's number?", 4, 0.8))[0].startswith("The plumber's number is in")
+    within = search.by_words("What is the plumber's number?", 4, 0.8, ("house_notes.md",))
+    assert [found.file for found in within] == ["house_notes.md"] and texts(within) == ["The plumber is Gareth Pike"]
+
+
 def test_one_sentence_with_both_words_beats_two_sentences_with_one_each(search, data, ingest):
     put(data, "spread.md", "The boiler is old.\n\nNothing here was fitted well.")
     ingest.sync()

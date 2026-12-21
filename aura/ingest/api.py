@@ -107,8 +107,8 @@ class Documents:
     def by_meaning(self, question: str, most: int, least: float) -> list[Found]:
         return self._search.by_meaning(question, most, least)
 
-    def by_words(self, question: str, most: int, within: float) -> list[Found]:
-        return self._search.by_words(question, most, within)
+    def by_words(self, question: str, most: int, within: float, files: tuple = ()) -> list[Found]:
+        return self._search.by_words(question, most, within, files)
 
     def within(self, question: str, files: tuple, most: int, outside: bool = False) -> list[Found]:
         """The `most` passages closest to `question` among those of the documents `files`, or,

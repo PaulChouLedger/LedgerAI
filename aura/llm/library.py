@@ -230,16 +230,16 @@ class Search:
         name asked for, whether the two are one thing for sure, or only may be)."""
         return self._documents.written_as(found, named)
 
-    def by_words(self, question: str, most: int, within: float) -> list[Found]:
+    def by_words(self, question: str, most: int, within: float, files: tuple = ()) -> list[Found]:
         """The passages that have the words of `question` in one sentence, the one with most of
         them first: `most` at the most, and only those that fit `within` of the best one or more,
         so one passage when one stands out and several when several say it alike. Of two that fit
         the same, the one closer to the question for the embedding model comes first. Each has
         that model's score, as those of `find` have. They are passages of the documents: what
-        llm/about.py writes is not looked up by its words."""
+        llm/about.py writes is not looked up by its words. With `files`, of those documents alone."""
         if not self._current():
             return []
-        return self._documents.by_words(question, most, within)
+        return self._documents.by_words(question, most, within, files)
 
     def has_of_its_words(self, question: str) -> float:
         """How much of what `question` is asked with the documents have in one passage, at the

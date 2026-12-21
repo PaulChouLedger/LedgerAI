@@ -877,6 +877,9 @@ ASKS_FOR_SOMETHING = [
     "Tell me about the lease.", "Summarize the lease for me.", "Can you check the lease", "Is that all?",
     "Not now, tell me about the lease", "I'm done with the report, what is next", "No thanks, but what time is it?",
     "Thank you, and what about the boiler", "I want to put all my savings into one stock.",
+    # what asks her to think something through with him (the Orin NX, 20 December, 18:56: not listened after)
+    "Well, let's develop a plan to improve rag efficiency in the Jetson MX board.", "How about we get to work, yeah?",
+    "Okay, well let's get started on that plan right now. Let's write a new one.",
 ]
 
 
