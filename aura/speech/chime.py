@@ -5,9 +5,11 @@ The user, 20 December: "saying hey aura activates listning which is
 noticebale by flashing ring and chat bubble but no auditory signal is
 present. We need a sound that plays when listening is activated simialr to
 sound iphine makes after saying hey siri". So when the listener says it has
-heard the phrase ("listener.wake": awake, asleep and locked alike), two short
-rising notes are played, about a third of a second, and what he says next is
-recorded as before.
+heard the phrase ("listener.wake": awake, asleep and locked alike), two soft
+rising notes are played, and what he says next is recorded as before. Which
+two is his choice of the evening, heard on the Mac beside eleven others: low
+and round, a fifth apart, "slightly louder" than they were first made, and
+four notes higher than he first heard it (below).
 
 It is made here, in numbers, and no recording comes with the device. It is
 played by an aplay of its own beside whatever else plays (the loudspeaker's
@@ -38,27 +40,28 @@ from speech import volume
 
 RATE = 48000                # what the loudspeaker's card takes (speech/loudspeaker.py)
 CHANNELS = 2
-# Two notes, the second a fourth above the first and begun as the first dies
-# away: E6, then A6. A note is the tone with a little of its second and third
-# harmonics, which makes it a bell and not a beep.
-NOTES = ((1318.5, 0.0), (1760.0, 0.10))     # (Hz, when it begins, s)
-HARMONICS = ((1, 1.0), (2, 0.18), (3, 0.06))
-ATTACK_S = 0.004            # a click with none, a swell with more
-DIES_S = 0.09               # the time a note takes to fall to a third of itself
-LASTS_S = 0.40
-LOUDEST = 0.30              # its loudest sample, at full volume; her voice's are 0.7 to 0.95
+# Two pure tones, the second a fifth above the first and begun while the
+# first still sounds: F5, then C6. Each swells in over 30 ms, which keeps it
+# soft, and falls to a third of itself in the time beside it. Not lower: as
+# C5 and G5 the speech detector took it for a voice (0.61, three frames in a
+# row over VAD_START_THRESH, which begins a recording), and "Hey Aura", a
+# pause, and the question was recorded as the chime alone and ended before the
+# question. As F5 and C6 it scores 0.23 at the most, at any level.
+NOTES = ((698.5, 0.0, 0.20), (1046.5, 0.09, 0.26))  # (Hz, when it begins, s; how quickly it dies, s)
+ATTACK_S = 0.03
+LASTS_S = 0.80
+LOUDEST = 0.38              # its loudest sample, at full volume; her voice's are 0.7 to 0.95
 
 
 def sound() -> np.ndarray:
     """The chime at full volume, mono, -1 to 1."""
     t = np.arange(int(LASTS_S * RATE)) / RATE
     out = np.zeros_like(t)
-    for hz, begins in NOTES:
-        since = t - begins
-        on = since >= 0
-        envelope = np.where(on, np.minimum(since / ATTACK_S, 1.0) * np.exp(-np.clip(since, 0, None) / DIES_S), 0.0)
-        out += envelope * sum(weight * np.sin(2 * np.pi * hz * n * np.clip(since, 0, None)) for n, weight in HARMONICS)
-    fade = int(0.01 * RATE)
+    for hz, begins, dies in NOTES:
+        since = np.clip(t - begins, 0, None)
+        envelope = np.where(t >= begins, np.minimum(since / ATTACK_S, 1.0) * np.exp(-since / dies), 0.0)
+        out += envelope * np.sin(2 * np.pi * hz * since)
+    fade = int(0.015 * RATE)
     out[-fade:] *= np.linspace(1.0, 0.0, fade)
     return out / np.abs(out).max() * LOUDEST
 

@@ -39,10 +39,10 @@ def chime(monkeypatch):
     bus.clear()
 
 
-def test_it_is_two_rising_notes_short_and_soft_against_her_voice(chime):
+def test_it_is_two_rising_notes_short_and_softer_than_her_voice(chime):
     sound = chime.sound()
-    assert len(sound) / chime.RATE <= 0.45
-    assert 0.2 <= np.abs(sound).max() <= 0.35, "her voice's loudest samples are 0.7 to 0.95"
+    assert len(sound) / chime.RATE <= 0.85
+    assert 0.2 <= np.abs(sound).max() <= 0.45, "her voice's loudest samples are 0.7 to 0.95"
     third = len(sound) // 3
 
     def pitch(part):
@@ -50,9 +50,14 @@ def test_it_is_two_rising_notes_short_and_soft_against_her_voice(chime):
         return np.fft.rfftfreq(len(part), 1 / chime.RATE)[spectrum.argmax()]
 
     assert pitch(sound[:int(0.09 * chime.RATE)]) < pitch(sound[third:2 * third]), "the second note is higher"
-    assert np.abs(sound[:int(0.006 * chime.RATE)]).max() > 0.05, "it begins at once, with no silence before it"
+    assert np.abs(sound[:int(0.03 * chime.RATE)]).max() > 0.05, "it begins at once, with no silence before it"
     assert abs(sound[-1]) < 1e-3, "and ends without a click"
 
+
+def test_it_is_no_lower_than_the_speech_detector_leaves_alone(chime):
+    """As C5 and G5 Silero scored it 0.61, three frames in a row: a recording began at the chime and ended
+    in the pause before the question (the hearing set's 14). As F5 and C6, 0.23 at the most."""
+    assert min(hz for hz, _begins, _dies in chime.NOTES) >= 690
 
 def test_it_is_made_in_numbers_and_no_recording_comes_with_it():
     source = (REPO / "aura" / "speech" / "chime.py").read_text()
