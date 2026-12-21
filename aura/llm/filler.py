@@ -116,9 +116,17 @@ MINE_TO_YOURS = {"my": "your", "our": "your", "mine": "yours", "ours": "yours", 
 ASSISTANT = r"\b(help|assist|happy|glad|sure|certainly|of course|please|sorry|great|question)\b"
 MOST_WORDS = 12
 # What she says when the small model's phrase may not be said, and when there is no small model to ask: one
-# after another, so that two questions in a row do not hear the same. Every word of them is a small one
+# after another, so that two questions in a row do not hear the same, each with the next opening (OPENINGS) in
+# place of its "Let me". Every word of them is a small one
 # (tests/aura/test_llm_filler.py). (): nothing is said then, as until 16 December.
 PLAIN = ("Let me look into that.", "Let me check on that.", "Let me have a look.")
+# How what is said begins, one after another, in place of the "Let me" the phrase is written and tested
+# with: every phrase that passes is "Let me" and a verb as it is (to check, to go through), and each of
+# these takes that verb as it is, so nothing but the opening changes. The user, at the puck, 21 December:
+# "i dont want fillerts to always start with let me. idea is for conversation to be more natural". Short,
+# since a phrase that is still being said holds the answer's first sentence back (llm/client.py).
+# ("Let me",): as until then.
+OPENINGS = ("Let me", "I'll", "Okay, let me", "Give me a moment to", "One moment, I'll", "Let me just")
 ENDINGS = ("ies", "es", "s", "ed", "ing", "al", "e")    # a word of the question's in another form is the question's
 # The forms no ending makes: asked "How much did I spend in September?" the small model writes "how much you
 # spent". English's, and nothing of anybody's documents.
@@ -172,6 +180,14 @@ def said_to_the_user(phrase: str) -> str:
                   lambda word: word.group() if word.group().lower() == "am"
                   else MINE_TO_YOURS.get(word.group().lower(), word.group()), rest)
     return begins + re.sub(r"\byou (am|was)\b", lambda verb: "you are" if verb.group(1) == "am" else "you were", rest)
+
+
+def opened(phrase: str, turn: int) -> str:
+    """`phrase`, which begins "Let me", with the opening of `turn` (OPENINGS, one after another) in its place:
+    "Let me check the lease." as "I'll check the lease.", "Give me a moment to check the lease."."""
+    if not OPENINGS or not phrase.startswith(BEGINS + " "):
+        return phrase
+    return OPENINGS[turn % len(OPENINGS)] + phrase[len(BEGINS):]
 
 
 def fit(question: str, phrase: str) -> str:
@@ -230,6 +246,7 @@ class Filler:
         # "took_s" from when it was asked for.
         self.wrote: dict = {}
         self._plain = 0                             # how many plain phrases have been said
+        self._opened = 0                            # how many phrases have been given an opening (OPENINGS)
 
     def plain(self) -> str:
         """What is said in place of a phrase of the small model's that may
@@ -239,7 +256,12 @@ class Filler:
             return ""
         with self._lock:
             self._plain += 1
-            return PLAIN[(self._plain - 1) % len(PLAIN)]
+            return self._open(PLAIN[(self._plain - 1) % len(PLAIN)])
+
+    def _open(self, phrase: str) -> str:
+        """`phrase` with the next opening (OPENINGS); with the lock held."""
+        self._opened += 1
+        return opened(phrase, self._opened - 1)
 
     def is_running(self) -> bool:
         program = self._program
@@ -361,7 +383,11 @@ class Filler:
                 phrase = said_to_the_user(str(said.get("text", "")).strip())
                 why = f"the small model failed: {said['error']}" if said.get("error") else fit(question, phrase)
                 took = time.monotonic() - when
-                self.wrote = {"question": question, "phrase": phrase, "why": why, "took_s": took}
+                written = phrase
+                if not why:                         # tested as it was written, and then given its opening
+                    with self._lock:
+                        phrase = self._open(phrase)
+                self.wrote = {"question": question, "phrase": phrase, "written": written, "why": why, "took_s": took}
                 try:
                     then(phrase, why, took)
                 except Exception as e:

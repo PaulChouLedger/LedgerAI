@@ -20,6 +20,8 @@ import threading
 import time
 from pathlib import Path
 
+import re
+
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
@@ -223,10 +225,34 @@ def test_the_plain_phrases_name_nothing_and_have_the_shape_of_a_phrase(small):
         assert len(phrase.split()) <= 6, phrase
 
 
-def test_the_plain_phrases_are_given_one_after_another(small):
+def test_the_plain_phrases_are_given_one_after_another(small, monkeypatch):
+    monkeypatch.setattr(small.module, "OPENINGS", ("Let me",))
     filler = small.filler()
     plain = small.module.PLAIN
     assert [filler.plain() for _ in range(len(plain) + 1)] == [*plain, plain[0]]
+
+
+def test_what_is_said_does_not_always_begin_with_let_me(small):
+    """The user, 21 December: "i dont want fillerts to always start with let me"."""
+    module = small.module
+    said = [module.opened("Let me check the lease.", turn) for turn in range(len(module.OPENINGS))]
+    assert said == ["Let me check the lease.", "I'll check the lease.", "Okay, let me check the lease.",
+                    "Give me a moment to check the lease.", "One moment, I'll check the lease.", "Let me just check the lease."]
+    assert len({phrase.split(" check")[0] for phrase in said}) == len(said), "no two openings alike"
+    assert module.opened("You are Elena Marsh.", 1) == "You are Elena Marsh.", "only what begins as it is tested"
+    for opening in module.OPENINGS:                 # nothing an assistant says, and nothing of the user's
+        assert not re.search(module.ASSISTANT, opening, re.IGNORECASE) and len(opening.split()) <= 5, opening
+
+
+def test_the_openings_go_on_from_one_phrase_to_the_next_written_or_plain(small):
+    filler = small.filler()
+    assert filler.start()
+    first = small.phrase_for(filler, "What is the lease?")
+    assert first[:2] == ("Let me check the lease.", "") and filler.wrote["written"] == "Let me check the lease."
+    assert filler.plain() == "I'll look into that."
+    assert small.phrase_for(filler, "What is the lease?")[0] == "Okay, let me check the lease."
+    assert small.phrase_for(filler, "Who am I?")[:2] == ("You are Elena Marsh.", "not the shape"), "refused: as written"
+    assert filler.plain() == "Give me a moment to check on that."
 
 
 @pytest.mark.parametrize("name, value", [("ENABLED", False), ("PLAIN", ())])
@@ -255,8 +281,8 @@ def test_the_process_writes_a_phrase_for_a_question(small, capsys):
     assert filler.start() and filler.ready.wait(10)
     phrase, why, took_s = small.phrase_for(filler, "What is the lease?")
     assert (phrase, why) == ("Let me check the lease.", "") and 0 <= took_s < 5
-    assert filler.wrote == {"question": "What is the lease?", "phrase": "Let me check the lease.", "why": "",
-                            "took_s": took_s}
+    assert filler.wrote == {"question": "What is the lease?", "phrase": "Let me check the lease.",
+                            "written": "Let me check the lease.", "why": "", "took_s": took_s}
     assert f"[filler] The small model is loaded (0.0 s) and has read its instructions (0.00 s): " \
            f"{small.module.FILLER_MODEL_FILE} on the CPU, {small.module.THREADS} threads, process " in capsys.readouterr().out
 
