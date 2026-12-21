@@ -33,7 +33,10 @@ from pathlib import Path
 from typing import Callable, Optional
 
 if __name__ == "__main__":      # run as a script: make the package importable, as aura.py does
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    # ... and take this folder off the path, where Python put it ahead of the standard library: its
+    # queue.py is then the "queue" torch imports (on the Orin NX on 20 December every embed ended so)
+    here = Path(__file__).resolve().parent
+    sys.path[:] = [str(here.parent)] + [path for path in sys.path if Path(path or os.curdir).resolve() != here]
 
 from ingest import config, queue, stages, store
 from ingest.embed import Embedder

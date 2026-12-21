@@ -156,13 +156,18 @@ class Service:
         stand_ins = tmp_path / "stand_ins"
         stand_ins.mkdir()
         (stand_ins / "sentence_transformers.py").write_text(textwrap.dedent("""
+            import pathlib
+            import queue
+            from queue import Queue                     # as torch does, which the real one imports
             import numpy
+            (pathlib.Path(__file__).parent / "queue_was").write_text(queue.__file__)
             class SentenceTransformer:
                 def __init__(self, name, **how):
                     print(f"stand-in model {name} {sorted(how.items())}", flush=True)
                 def encode(self, texts, **how):
                     return numpy.ones((len(texts), 4), numpy.float32) / 2
         """))
+        self.queue_was = stand_ins / "queue_was"
         self.data = tmp_path / "repo" / "data"
         self.log = tmp_path / "service.log"
         with open(self.log, "w") as log:
@@ -216,6 +221,17 @@ def test_the_process_takes_in_what_arrives_until_it_is_told_to_stop(service):
     assert lines[2].startswith("[ingest] Document 1 is read: 1 passages, in ")
     assert lines[3:5] == [LOADED, "[ingest] Document 1 can be asked about"]
     assert AGAIN not in lines, "the model is kept for a minute"
+
+
+def test_started_as_the_unit_starts_it_the_standard_librarys_queue_is_not_hidden_by_the_packages(service):
+    """Started as a script, Python puts the script's folder ahead of the standard library, and
+    ingest/queue.py was then the "queue" torch imports: on the Orin NX on 20 December every embed
+    ended in ImportError, and no document could be asked about."""
+    put(service.data, "notes.txt", PLUMBER)
+    service.until(lambda: service.ready() == {"notes.txt"})
+    import queue
+    assert service.queue_was.read_text() == queue.__file__
+    assert "ingest" not in Path(service.queue_was.read_text()).parts
 
 
 def test_the_process_can_be_stopped_as_soon_as_it_says_it_is_watching(tmp_path):
