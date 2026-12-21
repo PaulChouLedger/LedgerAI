@@ -38,6 +38,10 @@ set -euo pipefail
 SUPPORTED_L4T_MAJOR=36            # JetPack 6
 L4T_RELEASE_FILE="/etc/nv_tegra_release"
 SUPPORTED_PYTHON=3.10
+# The board's own Python, which an environment is made from: never the first
+# python3 on PATH, which under the app's unit is an environment's (20 December:
+# one made so had its python3 a link into ~/aura-env, and lost it when that went).
+SYSTEM_PYTHON="/usr/bin/python3"
 # The Jetson packages are built for CUDA 12.6 and cuDNN 9 (JetPack 6.1 and
 # 6.2). Both are part of the JetPack components, which a bare flash does not
 # always include.
@@ -1013,7 +1017,7 @@ l4t_major() {
 }
 
 python_version() {
-    python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true
+    "$SYSTEM_PYTHON" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true
 }
 
 free_gb() {
@@ -1371,7 +1375,8 @@ stage_python() {
     if [ ! -x "$VENV_PYTHON" ]; then
         # The environment sees the system's packages, as it did when the screen's Qt came
         # from apt. Whether anything still needs them has not been tried.
-        python3 -m venv --system-site-packages "$AURA_VENV_DIR"
+        # --clear: what is there has no Python that runs (a link into an environment that is gone).
+        "$SYSTEM_PYTHON" -m venv --clear --system-site-packages "$AURA_VENV_DIR"
     fi
     venv_pip install --upgrade pip setuptools wheel
 
@@ -1966,6 +1971,15 @@ tidy_environments() {
     fi
     for path in $(grep -ho "$HOME/$AURA_ENVIRONMENT_PATTERN" "$SYSTEMD_DIR"/*.service 2>/dev/null | sort -u); do
         keep="$keep$path "
+    done
+    # And one whose Python a kept one runs: an environment made from another's python3.
+    local target other
+    for path in $keep; do
+        target="$(readlink -f "$path/bin/python3" 2>/dev/null || true)"
+        [ -n "$target" ] || continue
+        for other in $(aura_environments); do
+            case "$target" in "$(readlink -f "$other")"/*) keep="$keep$other " ;; esac
+        done
     done
     for path in $(aura_environments); do
         case "$keep" in *" $path "*) continue ;; esac

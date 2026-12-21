@@ -47,7 +47,9 @@ fi
 # to be built. Where it is whole, nothing is done.
 if [ ! -s "$AURA_VENV_DIR/installed-versions.txt" ]; then
     echo "[boot] The Python environment for this tree is not made yet: $AURA_VENV_DIR"
-    bash "$AURA_REPO_DIR/setup/install_board.sh" --prepare
+    # Not under the unit's PATH, which names an environment that a later --tidy may remove.
+    env -u VIRTUAL_ENV -u PYTHONHOME -u PYTHONPATH PATH=/usr/local/bin:/usr/bin:/bin \
+        bash "$AURA_REPO_DIR/setup/install_board.sh" --prepare
 fi
 
 # Activate virtualenv

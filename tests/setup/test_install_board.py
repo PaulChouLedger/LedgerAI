@@ -514,6 +514,7 @@ class Board:
             NATIVE_LIB_DIR="{self.lib_dir}"
             CTRANSLATE2_LIB_SHA256="{hashlib.sha256(self.tarball).hexdigest()}"
             MIN_FREE_GB=0
+            SYSTEM_PYTHON="{self.bin}/python3"
             LLM_MODEL_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
             FILLER_MODEL_SHA256="{hashlib.sha256(FILLER_BYTES).hexdigest()}"
             LOCK_VOICE_MODEL_SHA256="{hashlib.sha256(LOCK_VOICE_BYTES).hexdigest()}"
@@ -620,7 +621,7 @@ def test_full_install_on_a_new_board(board):
     # Stages ran in the order each needs: system packages, environment, models, units.
     calls = board.calls()
     order = [index_of(calls, start) for start in (
-        "apt-get install", "ldconfig", "python3 -m venv --system-site-packages",
+        "apt-get install", "ldconfig", "python3 -m venv --clear --system-site-packages",
         "venv-python -m pip install --index-url", f"curl -L --fail --retry 3 -C - -o {board.model}.part",
         "systemctl daemon-reload", "systemctl enable")]
     assert order == sorted(order), calls
@@ -896,7 +897,9 @@ def test_refuses_on_this_machine_without_any_stand_in(tmp_path):
                             capture_output=True, text=True, timeout=60)
     assert result.returncode == 1
     assert "Nothing was changed." in result.stderr
-    assert list(tmp_path.iterdir()) == []
+    # macOS's /usr/bin/python3 (SYSTEM_PYTHON), the developer tools' stand-in, keeps a cache in ~/Library.
+    left = [path.name for path in tmp_path.iterdir()]
+    assert left == [] or (sys.platform == "darwin" and left == ["Library"]), left
 
 
 def test_a_failed_stage_stops_the_install_and_says_how_to_repeat_it(board):
@@ -2469,6 +2472,47 @@ def test_the_tree_a_pack_not_yet_proven_is_put_back_to_keeps_its_environment(boa
     shutil.copytree(board.repo / "assets", tmp_path / "LedgerAI" / "assets")
     assert board.run("--prepare", more={"AURA_TREE": str(tmp_path / "LedgerAI"), "AURA_MODELS_DIR": str(board.repo / "models")}).returncode == 0
     assert environments(board) == sorted([running, previous, board.venv.name])
+
+
+def test_an_environment_is_made_from_the_boards_python_not_from_an_environment_on_the_path(board, tmp_path):
+    """20 December, the Orin NX: start_aura.sh made a pack's environment under the unit's PATH, whose first
+    python3 was ~/aura-env's; the new one's python3 was a link into it, and --tidy then removed ~/aura-env."""
+    assert setting("SYSTEM_PYTHON") == "/usr/bin/python3"
+    other = tmp_path / "an-environment" / "bin"
+    other.mkdir(parents=True)
+    (other / "python3").write_text(f'#!/bin/sh\necho "the environment\'s python3 $*" >> "{board.state}/calls.log"\nexit 1\n')
+    (other / "python3").chmod(0o755)
+    result = board.run("--prepare", more={"PATH": f"{other}:{board.bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+                                          "VIRTUAL_ENV": str(other.parent)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"python3 -m venv --clear --system-site-packages {board.venv}" in board.calls()
+    assert not [call for call in board.calls() if call.startswith("the environment's python3")]
+    script = SCRIPT.read_text()
+    assert not re.search(r"^[^#]*(?<![\w/$\"])python3 -m venv", script, re.M), "only $SYSTEM_PYTHON makes an environment"
+
+
+def test_start_aura_makes_the_environment_with_a_path_that_names_no_environment():
+    text = (REPO / "boot" / "start_aura.sh").read_text()
+    line = text[text.index("--prepare") - 200:text.index("--prepare")]
+    assert "env -u VIRTUAL_ENV -u PYTHONHOME -u PYTHONPATH PATH=/usr/local/bin:/usr/bin:/bin" in line
+
+
+def test_the_units_path_names_the_trees_own_environment(board):
+    assert board.run("--stage", "units").returncode == 0
+    for name in ("aura4.service", "aura-ingest.service"):
+        assert f'Environment="PATH={board.venv}/bin:/usr/local/bin:/usr/bin:/bin"\n' in (board.units_dir / name).read_text()
+
+
+def test_tidy_keeps_an_environment_whose_python_a_kept_one_runs(board):
+    """What the Orin NX had after 18:06 on 20 December: the new environment's python3 a link into ~/aura-env.
+    Removing ~/aura-env would leave it with no Python, so it stays."""
+    (board.home / "aura-env" / "bin").mkdir(parents=True)
+    (board.home / "aura-env" / "bin" / "python3").write_text("#!/bin/sh\n")
+    (board.venv / "bin").mkdir(parents=True)
+    (board.venv / "bin" / "python3").symlink_to(board.home / "aura-env" / "bin" / "python3")
+    (board.home / "aura-env-000000000000").mkdir()
+    assert board.run("--tidy").returncode == 0
+    assert environments(board) == sorted([board.venv.name, "aura-env"])
 
 
 def test_once_a_pack_is_proven_one_environment_is_left_and_the_old_models_go(board):
