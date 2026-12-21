@@ -44,6 +44,17 @@ ROWS_FROM = 2
 WORKED_OUT = "[Worked out for you: the totals of {parts} add up to {whole}.]"
 
 
+# What asks how much something came to; its rows that have a word of it are added up (of_rows).
+HOW_MUCH = re.compile(r"\b(how much|costs?|cost us|spen[dt]|paid|pay|total|sum|add(?:s|ed)? up|price)\b", re.IGNORECASE)
+# A word of it that is this long and not one of these picks the rows out.
+ROW_WORDS_FROM = 4
+NOT_OF_A_ROW = frozenset("""what much cost costs cost did does have spend spent paid total totals price sum
+    they their them there were with that this these those from about item items many come came altogether
+    together when which where would could should please tell know""".split())
+
+OF_ROWS = "[Worked out for you: the {count} rows that have \"{words}\" are {parts}, and they add up to {whole}.]"
+
+
 def _number(cell: str):
     found = _NUMBER.match(cell.strip())
     return float(found.group(1).replace(",", "")) if found else None
@@ -100,3 +111,44 @@ def line(found: list) -> str:
     named = [f"{heading or 'one table'} ({written})" for heading, written, _total in parts]
     return WORKED_OUT.format(parts=", ".join(named[:-1]) + " and " + named[-1],
                              whole=f"{whole:.2f}" if cents else f"{whole:.0f}")
+
+
+def _stems(text: str) -> set:
+    return {word[:-1] if len(word) > ROW_WORDS_FROM and word.endswith("s") else word
+            for word in re.findall(r"[a-z0-9]+", text.lower())}
+
+
+def of_rows(said: str, found: list) -> str:
+    """What the model is told of the rows of the tables in `found` that have every word of `said` that
+    two rows or more have, when `said` asks how much (HOW_MUCH) and they are two or more but not all:
+    each by its first cell that is not a number, with its heading and its last number, and their sum.
+    Or "". On the Orin NX on 21 December "How much did the Jetson boards cost?" was answered with the
+    sum of three rows, of two sheets, and the names of two."""
+    if not HOW_MUCH.search(said):
+        return ""
+    asked = {word for word in _stems(said) if len(word) >= ROW_WORDS_FROM and not word.isdigit()} - NOT_OF_A_ROW
+    if not asked:
+        return ""
+    if all(getattr(passage, "parts", ()) for passage in found):
+        found = sorted(found, key=lambda passage: (passage.parts[0][1] or 0, passage.parts[0][2]))
+    lines: list = []
+    for passage in found:
+        lines += [(passage.heading, line) for line in passage.text.split("\n")
+                  if line.strip() and not line.endswith("...") and (passage.heading, line) not in lines]
+    rows = []
+    for heading, line in lines:
+        cells = [cell.rpartition(": ")[2].strip() for cell in line.split("; ")]
+        numbers = [cell for cell in cells if _number(cell) is not None]
+        names = [cell for cell in cells if _number(cell) is None and cell]
+        if numbers and names:
+            rows.append((heading, names[0], numbers[-1], _stems(line)))
+    words = {word for word in asked if sum(word in row[3] for row in rows) >= 2}
+    chosen = [row for row in rows if words and words <= row[3]]
+    if len(chosen) < 2 or len(chosen) == len(rows):
+        return ""
+    whole = sum(_number(written) for _heading, _name, written, _stems_of in chosen)
+    cents = any("." in written for _heading, _name, written, _stems_of in chosen)
+    named = [f"{name} ({f'{heading}, ' if heading else ''}{written})" for heading, name, written, _stems_of in chosen]
+    return OF_ROWS.format(count=len(chosen), words=" ".join(sorted(words)),
+                          parts=", ".join(named[:-1]) + " and " + named[-1],
+                          whole=f"{whole:.2f}" if cents else f"{whole:.0f}")

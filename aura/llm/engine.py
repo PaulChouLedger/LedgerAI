@@ -119,8 +119,34 @@ BY_WORDS_SCORE_SPAN = 0.15
 # own words within that document alone come after, whatever the model scores them: on the Orin NX on 20
 # December "Does it mention who's the CEO in that paper?", after a summary of an investor paper, was not
 # given the paper's one passage with "CEO" in it, which messages of another document crowded out, and on
-# the Mac, searched for with "Summarize the investor white paper.", it lost it too. 0: none.
+# the Mac, searched for with "Summarize the investor white paper.", it lost it too. So is a question that
+# names a document by its file's name (named_document), within that document: on the Orin NX on 21
+# December "Do you happen to know who the CEO is from the white paper?", which points back at nothing,
+# was given the messages of another document, and answered that the paper names no CEO. 0: none.
 SUBJECT_BY_ITS_WORDS = 2
+# ... of a document named by its file's name, this many: of the four paragraphs of the paper that have "CEO",
+# which fit its words alike, the one that names the CEO was the third by meaning.
+NAMED_BY_ITS_WORDS = 4
+# ... and what points back so at the document itself is given its passages alone, when it has any among them: on the
+# Mac with the Orin NX's index on 21 December "What are the biggest gaps or risks in this business plan?",
+# after a summary of an investor paper, was given the paper's passages and two of a conversation about
+# plans of his, and answered of the conversation's plan. Not what sets two things side by side, or names a
+# thing of the documents (that may be of another). False: what was found, as until then.
+SUBJECT_ALONE = True
+# ... which is what points back at the document itself ("this business plan", "the paper argues"), and not
+# what points back at a thing of it: "What does she charge for the annual accounts?" after who the accountant
+# is, kept to that document, lost the letter that has her fee, and "What about the car insurance?" after the
+# home insurance lost the car's (the things' and the household's follow-ups, the Mac, 21 December).
+THE_DOCUMENT_ITSELF = re.compile(
+    r"\b(?:this|that|the|its|your|my|our)\s+(?:\w+\s+)?(?:plan|paper|white ?paper|document|report|proposal|deck|pitch"
+    r"|argument|thesis|strategy|business model|letter|contract|agreement|guide|book|article|presentation)s?\b",
+    re.IGNORECASE)
+# What asks her to think with him (THINKS_WITH) and is answered without the passages leaves what the
+# conversation is about as it was, and is no aside: on the Mac with the Orin NX's index on 21 December
+# "What would you change to make the plan stronger?", after a summary of an investor paper, made the
+# paper an aside, and "The paper argues that a token is needed. Is that argument convincing?" after it
+# was searched for alone and given a conversation's messages. False: an aside, as until then.
+THINKING_KEEPS_THE_SUBJECT = True
 # A follow-up that says little by itself ("And what does each of them do there?", "What did he do before
 # that?") is searched for as the conversation. When it points back at what was said (POINTS_BACK) and the
 # search with the earlier questions scores FOLLOW_UP_LEADS or more over its own, the passages of that
@@ -853,6 +879,27 @@ def named_document(said: str, files: list) -> Optional[str]:
     best = [file for file, count in named.items() if count == most]
     return best[0] if most and len(best) == 1 else None
 
+
+def without_its_name(said: str, file: str) -> str:
+    """`said` without the words, and the two words written as one, that are of `file`'s name: "who the
+    CEO is from the white paper" of "Investor Whitepaper v08.pdf" is "who the CEO is from the", which
+    its own words are looked up by in that document (the paper's name is in many of its paragraphs)."""
+    def stem(word):
+        return word[:-1] if len(word) > 3 and word.endswith("s") else word
+    name = {stem(word) for word in re.findall(r"[a-z]+", re.sub(r"\.[^.]*$", "", file).lower()) if len(word) >= 3}
+    words = re.findall(r"[A-Za-z0-9']+", said)
+    kept, at = [], 0
+    while at < len(words):
+        if at + 1 < len(words) and stem((words[at] + words[at + 1]).lower()) in name:
+            at += 2
+        elif stem(words[at].lower()) in name:
+            at += 1
+        else:
+            kept.append(words[at])
+            at += 1
+    return " ".join(kept)
+
+
 NOT_OF_THAT_TIME = ('[Not one of these passages names {time}. So do not answer "I did not find it": say that you have '
                     'nothing for {time}, and say which times these passages are for.]')
 
@@ -1281,6 +1328,7 @@ class LLMEngine:
         their_list = self._their_list(said, found)
         whole = [] if their_list else self._the_whole(said, asked, found)
         in_short = their_list or ([] if whole else self._in_short(said, found))
+        named_file = self._named_document(said) if SUBJECT_BY_ITS_WORDS and not (whole or in_short) else None
         if whole:
             found, marks, after = whole, [" as the whole of it"] * len(whole), []
         elif in_short:
@@ -1297,12 +1345,16 @@ class LLMEngine:
                         and passage.score >= found[0].score - BY_WORDS_SCORE_SPAN][:PASSAGES_BY_WORDS]
             found += by_words
             marks += [" by its words"] * len(by_words)
-            # ... and what goes on about the document the conversation is about, the best by its own words there
-            if SUBJECT_BY_ITS_WORDS and subject is not None and goes_on:
+            # ... and what goes on about the document the conversation is about, or names one by its file's name, the
+            # best by its own words there
+            in_files = subject.files if subject is not None and goes_on else (named_file,) if named_file else ()
+            if SUBJECT_BY_ITS_WORDS and in_files:
                 have |= {(passage.file, passage.text) for passage in by_words}
-                in_it = [passage for passage in self._search.by_words(question, SUBJECT_BY_ITS_WORDS + len(have), BY_WORDS_WITHIN,
-                                                                    subject.files)
-                       if (passage.file, passage.text) not in have][:SUBJECT_BY_ITS_WORDS]
+                of_it = SUBJECT_BY_ITS_WORDS if subject is not None and goes_on else NAMED_BY_ITS_WORDS
+                in_it = [passage for passage in self._search.by_words(question if subject is not None and goes_on
+                                                                    else without_its_name(question, named_file),
+                                                                    of_it + len(have), BY_WORDS_WITHIN, in_files)
+                       if (passage.file, passage.text) not in have][:of_it]
                 found += in_it
                 marks += [" by its words"] * len(in_it)
         # ... and those that have what it names, under this name or another (NAMED_PASSAGES)
@@ -1331,6 +1383,17 @@ class LLMEngine:
         after = [passage for passage in after if (passage.file, passage.text) not in have][:PASSAGES_FOR_FOLLOW_UP]
         found += after
         marks += [""] * len(after)
+        # ... and what points back while the conversation is about a document has that document's passages alone,
+        # when it has any among them (SUBJECT_ALONE)
+        alone_of = 0
+        alone_in = subject.files if (subject is not None and goes_on and not aside and THE_DOCUMENT_ITSELF.search(said)
+                                     and (named_file is None or named_file in subject.files)) else ()
+        if SUBJECT_ALONE and alone_in and not sides and not self.named and not (whole or in_short or nearest_only):
+            if any(passage.file in alone_in for passage in found):
+                for at in reversed(range(len(found))):
+                    if found[at].file not in alone_in:
+                        del found[at], marks[at]
+                        alone_of += 1
         begun = self._as_the_others_begin(question, found)
         found += begun
         marks += [" as its other paragraphs begin"] * len(begun)
@@ -1350,6 +1413,8 @@ class LLMEngine:
         if of_the_sides:        # (counts, as above)
             print(f"[llm_engine] It is asked of {len(sides)} thing(s), each with documents of its own: "
                   f"{len(of_the_sides)} more passage(s), the closest of those")
+        if alone_of:            # (counts, as above)
+            print(f"[llm_engine] It points back at what the conversation is about: {alone_of} passage(s) of other documents are left out")
         if his_own:             # (counts, as above)
             print(f"[llm_engine] It asks after the user's own: {len(his_own)} more passage(s) of the documents that name him")
         if in_short:
@@ -1726,8 +1791,12 @@ class LLMEngine:
         worked_out = ""
         if SUMS_ARE_WORKED_OUT and of_the_first and len(of_the_first) == self._search.how_many_of(of_the_first[0].file):
             worked_out = sums.line(of_the_first)
-        if worked_out:
-            print(f"[llm_engine] The sum of {len(sums.totals(of_the_first))} totals in them was worked out for her")
+            if worked_out:
+                print(f"[llm_engine] The sum of {len(sums.totals(of_the_first))} totals in them was worked out for her")
+            rows = sums.of_rows(prompt, of_the_first)
+            if rows:
+                worked_out = f"{worked_out} {rows}".strip()
+                print("[llm_engine] The sum of the rows it asks how much of was worked out for her, each named")
         counted = self._counted(found)
         if counted:
             print(f"[llm_engine] What was counted of {counted.count(chr(10)) + 1} conversation(s) is given with them")
@@ -1948,6 +2017,8 @@ class LLMEngine:
             if rested:
                 print(f"[llm_engine] The conversation is about {len(self._thread.subject.files)} document(s) from here: "
                       f"the answer rests on passage(s) {', '.join(str(passage.id) for passage in rested if passage.id) or 'of its map'}")
+        elif self.thinks_with and THINKING_KEEPS_THE_SUBJECT:
+            pass
         elif (ASKS is None or ASKS.search(said) or REQUEST.search(said)) and not ends_the_conversation(said):
             self._thread.apart(said)
 

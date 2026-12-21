@@ -93,3 +93,37 @@ def test_what_is_no_table_with_a_total_has_none(sums, text):
 
 def test_nothing_found_is_nothing(sums):
     assert sums.totals([]) == [] and sums.line([]) == ""
+
+
+ORDERS = ("Item: Acme Kestrel Board 16GB; Qty: 4; Total: 4884.2\n"
+          "Item: Cable set; Qty: 2; Total: 31.5\n"
+          "Item: Brand Kestrel Dev Kit 64GB; Qty: 1; Total: 2163.92\n"
+          "Item: Waveline Kestrel Kit; Qty: 1; Total: 1199.4\n"
+          "Item: Power supply; Qty: 1; Total: 40\n"
+          "Qty: 9; Total: 8319.02")
+
+
+def test_the_rows_it_asks_how_much_of_are_named_and_added_up(sums):
+    """The Orin NX, 21 December: "How much did the Jetson boards cost?" was answered with the sum of
+    three rows and the names of two."""
+    said = sums.of_rows("How much did the Kestrel boards cost?", [under("Orders", ORDERS)])
+    assert said == ('[Worked out for you: the 3 rows that have "kestrel" are Acme Kestrel Board 16GB (Orders, 4884.2), '
+                    'Brand Kestrel Dev Kit 64GB (Orders, 2163.92) and Waveline Kestrel Kit (Orders, 1199.4), and they add up to 8247.52.]')
+
+
+def test_they_are_added_up_from_every_sheet(sums):
+    """The board's three were on two sheets, and the first sheet's two were all that were added."""
+    august = under("August", "Item: Brand Kestrel Dev Kit; Total: 2163.92\nItem: Cable set; Total: 31.5\n"
+                             "Item: Waveline Kestrel Kit; Total: 1199.4\nTotal: 3394.82", 1)
+    september = under("September", "Item: Acme Kestrel Board; Total: 4884.2\nItem: Power supply; Total: 40\nTotal: 4924.2", 5)
+    said = sums.of_rows("How much did the Kestrel boards cost?", [september, august])
+    assert said == ('[Worked out for you: the 3 rows that have "kestrel" are Brand Kestrel Dev Kit (August, 2163.92), '
+                    'Waveline Kestrel Kit (August, 1199.4) and Acme Kestrel Board (September, 4884.2), and they add up to 8247.52.]')
+
+
+@pytest.mark.parametrize("asked", ["Who sold the Kestrel boards?",                 # not how much
+                                   "How much did the power supply cost?",          # one row: it is written
+                                   "How much did I spend on everything?",          # no word picks rows out
+                                   "How much did the Falcon boards cost?"])        # no row has it
+def test_nothing_is_added_up_that_is_not_asked_or_is_one_row(sums, asked):
+    assert sums.of_rows(asked, [under("Orders", ORDERS)]) == ""

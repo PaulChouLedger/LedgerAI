@@ -295,7 +295,7 @@ def test_two_things_near_a_name_that_was_heard_are_both_given(tmp_path):
     ("Lindquist", "Lindqvist", True), ("Oyeleran", "Oyelaran", True), ("Eleanor", "Elena", True), ("Martha", "Marta", True),
     ("Corda", "Korda", True), ("Phelan", "Felan", True), ("Brant", "Brandt", True),
     ("Elena", "Elena", False), ("Norway", "Norvald", False), ("Harris", "Paris", False), ("Li", "Lu", False),
-    ("Tessel", "Brandis", False)])
+    ("Tessel", "Brandis", False), ("France", "Finra", False), ("France", "Finance", False)])
 def test_two_words_sound_nearly_alike(one, other, near):
     assert named.sounds_near(one, other) is near and named.sounds_near(other, one) is near
 

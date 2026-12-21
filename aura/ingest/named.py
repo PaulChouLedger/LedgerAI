@@ -62,11 +62,14 @@ def sound(word: str) -> str:
 
 def sounds_near(one: str, other: str) -> bool:
     """Whether two words, which are not the same word, sound nearly alike: they begin with the
-    same sound and differ in a sound, or in two when they are long."""
+    same sound and differ in a sound, or in two when they are long and begin with the same two.
+    (On the Orin NX on 21 December "What is the capital of France?" was taken for a firm called
+    "Finra", two sounds off, and answered from the documents that she has no internet to look it up.)"""
     a, b = sound(one), sound(other)
     if one.lower() == other.lower() or min(len(a), len(b)) < config.SOUND_FROM or a[0] != b[0]:
         return False
-    return _apart(a, b) <= (1 if max(len(a), len(b)) <= config.SOUND_SHORT else 2)
+    apart = _apart(a, b)
+    return apart <= 1 or (apart == 2 and max(len(a), len(b)) > config.SOUND_SHORT and a[:2] == b[:2])
 
 
 def _apart(a: str, b: str) -> int:

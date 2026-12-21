@@ -259,3 +259,46 @@ def test_nothing_of_what_was_said_or_of_a_document_is_in_the_lines_about_the_con
     assert len(lines) >= 6
     for line in lines:
         assert not any(word in line.lower() for word in ("sofa", "washer", "washing", "pell", "buy", ".txt", "dog", "sweden", "norway", "ines")), line
+
+
+def test_thinking_with_him_without_the_passages_leaves_the_subject_as_it_was(rule, monkeypatch):
+    """After a summary of an investor paper, "What would you change to make the plan stronger?" made
+    the paper an aside, and what was asked of the paper next was searched for alone (21 December)."""
+    stronger = "What would you change to make the plan stronger?"
+    assert rule.THINKS_WITH.search(stronger)
+    engine = sofa_then_washer(rule, ("Keep ", "the ", "receipt."))
+    conversation(engine, Q_SOFA, Q_WASHER, stronger)
+    assert engine.thinks_with and engine.gave == []
+    assert engine._thread.subject.files == ("washer.txt",) and not engine._thread.aside
+    monkeypatch.setattr(rule, "THINKING_KEEPS_THE_SUBJECT", False)
+    engine = sofa_then_washer(rule, ("Keep ", "the ", "receipt."))
+    conversation(engine, Q_SOFA, Q_WASHER, stronger)
+    assert engine._thread.aside
+
+
+def test_what_points_back_at_the_document_itself_has_its_passages_alone(rule, monkeypatch, capsys):
+    """With the Orin NX's index, after a summary of an investor paper, "What are the biggest gaps or
+    risks in this business plan?" was given others of a conversation too, and answered of those."""
+    risks = "What are the biggest risks in this plan?"
+    assert rule.THE_DOCUMENT_ITSELF.search(risks) and rule.POINTS_BACK.search(risks)
+    found = {risks: [SOFA], f"{Q_WASHER} {risks}": [WASHER, SOFA]}
+    engine = sofa_then_washer(rule, ("Rust.",), found=found)
+    conversation(engine, Q_SOFA, Q_WASHER, risks)
+    given = last_of(engine._llm.asked[-1][0])
+    assert "From washer.txt" in given and "From sofa.txt" not in given
+    assert "[llm_engine] It points back at what the conversation is about: 1 passage(s) of other documents are left out\n" \
+        in capsys.readouterr().out
+    monkeypatch.setattr(rule, "SUBJECT_ALONE", False)
+    engine = sofa_then_washer(rule, ("Rust.",), found=found)
+    conversation(engine, Q_SOFA, Q_WASHER, risks)
+    assert "From sofa.txt" in last_of(engine._llm.asked[-1][0])
+
+
+def test_what_points_back_at_a_thing_of_it_keeps_the_other_documents(rule):
+    """"What does she charge for the annual accounts?" after who the accountant is, kept to that
+    document, lost the letter with her fee (the things' follow-ups)."""
+    assert not rule.THE_DOCUMENT_ITSELF.search(Q_IT) and not rule.THE_DOCUMENT_ITSELF.search("What does she charge?")
+    engine = sofa_then_washer(rule, A_IT)
+    conversation(engine, Q_SOFA, Q_WASHER, Q_IT)
+    given = last_of(engine._llm.asked[-1][0])
+    assert given.index("From washer.txt") < given.index("From sofa.txt")

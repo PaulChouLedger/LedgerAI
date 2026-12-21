@@ -2365,6 +2365,29 @@ def test_what_asks_for_the_whole_of_a_document_it_names_is_given_that_ones_map_w
     assert [found.file for found in engine.gave] == ["messages.html"], "switched off: the best passage's, as it was"
 
 
+def test_what_names_a_document_by_its_files_name_is_looked_up_by_its_words_in_it_too(rule):
+    """The Orin NX, 21 December: "Do you happen to know who the CEO is from the white paper?" was given
+    a conversation's messages and none of the paper's page with "CEO" in it."""
+    engine, about = with_a_map(rule)
+    paper = "LedgerAI QC Investor Whitepaper v08.2025.pdf"
+    engine._search.maps[paper] = "1. What the paper is."
+    title = passage("Ann Reed, CEO and Co-Founder.", paper, 0.35, "Founders")
+    engine._search.has_the_words_in = [title]
+    asked = "Do you happen to know who the CEO is from the white paper?"
+    list(engine.reply(asked, []))
+    assert engine._search.asked_by_words_in == [("Do you happen to know who the CEO is from the", (paper,))]
+    assert title in engine.gave, "without the paper's name, which is in many of its paragraphs"
+
+
+@pytest.mark.parametrize("said, file, left", [
+    ("Do you happen to know who the CEO is from the white paper?", "LedgerAI QC Investor Whitepaper v08.2025.pdf",
+     "Do you happen to know who the CEO is from the"),
+    ("What does the car insurance cover?", "car_insurance_2026.pdf", "What does the cover"),
+    ("Who is the plumber?", "contacts.md", "Who is the plumber")])
+def test_a_documents_name_is_taken_out_of_what_is_looked_up_in_it(rule, said, file, left):
+    assert rule.without_its_name(said, file) == left
+
+
 def with_a_map(rule, found=None, model=None):
     from llm import about
     found = of_the_conversation() if found is None else found
