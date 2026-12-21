@@ -30,6 +30,7 @@ STAND_IN = """#!/bin/bash
 } >> "$APPLY_TEST/runs.log"
 if [ -e "$APPLY_TEST/fails_$1" ]; then exit 1; fi
 if [ "$1" = --from-pack ] && [ -e "$APPLY_TEST/changes_the_line" ]; then echo "APPEND quiet" >> "$APPLY_TEST/extlinux.conf"; fi
+if [ "$1" = --from-pack ] && [ -e "$APPLY_TEST/links_runuser" ]; then ln -s "$APPLY_TEST/sbin/runuser" "$APPLY_TEST/localbin/runuser"; fi
 exit 0
 """
 
@@ -99,8 +100,8 @@ class Puck:
     def flag(self, name: str) -> None:
         (self.tmp / name).write_text("")
 
-    def run(self, *args: str) -> subprocess.CompletedProcess:
-        env = {"PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "APPLY_TEST": str(self.tmp),
+    def run(self, *args: str, path: str = "") -> subprocess.CompletedProcess:
+        env = {"PATH": path or f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin", "APPLY_TEST": str(self.tmp),
                "AURA_APPLY_STATE": str(self.state), "AURA_APPLY_NOTE": str(self.note),
                "AURA_APPLY_BOOT_CONFIG": str(self.boot_config)}
         return subprocess.run(["bash", str(self.lib / "apply"), *(args or (str(self.root), "aura"))],
@@ -229,3 +230,22 @@ def test_a_pack_says_which_apply_it_needs():
     needed = int(re.search(r"^APPLY_NEEDED=(\d+)$", install, re.M).group(1))
     brings = int(re.search(r"^APPLY_VERSION=(\d+)$", APPLY.read_text(), re.M).group(1))
     assert 1 <= needed <= brings
+
+
+def test_runuser_linked_by_the_packs_install_is_found_by_the_prepare_of_the_same_start(puck):
+    """The Orin NX, 21 December, 07:04: the unit's PATH had no /usr/sbin, so `runuser` was not found for the
+    prepare and the pack was put back. The pack's --from-pack, which runs first, links it into a folder that
+    PATH has, and the same run of apply finds it."""
+    puck.pack()
+    puck.pending()
+    (puck.tmp / "sbin").mkdir()
+    (puck.bin / "runuser").rename(puck.tmp / "sbin" / "runuser")
+    (puck.tmp / "localbin").mkdir()
+    path = f"{puck.tmp / 'localbin'}:{puck.bin}:/usr/bin:/bin"
+    assert puck.run(path=path).returncode == 1, "without the link: not found, and the start stops"
+    puck.flag("links_runuser")
+    (puck.tmp / "runs.log").unlink()
+    result = puck.run(path=path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [line.split(" from=")[0] for line in puck.runs() if line.startswith("run")] == [
+        "run --from-pack as=root", "run --prepare as=aura"]

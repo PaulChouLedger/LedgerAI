@@ -233,6 +233,15 @@ APPLY_KEY_FILE="/usr/local/lib/aura/update_key.pub"
 # first. Raised only when --from-pack needs what an older apply does not give
 # it; a commit that raises APPLY_VERSION and not this is a bridge.
 APPLY_NEEDED=1
+# apply runs the account's part of a pack with runuser, which is /usr/sbin's.
+# The app's unit of before 21 December gave it a PATH without /usr/sbin, and
+# the apply on a puck then cannot be changed until a pack is proven: on the
+# Orin NX the tap of 21 December, 07:03, was put back for it ("runuser:
+# command not found"). --from-pack runs before that apply's prepare, in the
+# same start, and leaves a link to runuser in /usr/local/bin, which that PATH
+# has, so the start that is going finds it.
+RUNUSER_FILE="/usr/sbin/runuser"
+RUNUSER_LINK="/usr/local/bin/runuser"
 # A pack's own apply, guard and key reach a puck all the same, by the tap:
 # --from-pack leaves them in STAGED_DIR, root's, beside the pack's checksum,
 # and PROMOTE_FILE (setup/promote.sh, run as root before every start) puts
@@ -1357,6 +1366,7 @@ stage_system() {
         note "Every system package is in place"
     fi
 
+    install_runuser_link
     install_whisper_library
     install_mic_tool
     install_usb_sound_rule
@@ -1556,6 +1566,24 @@ torch.hub.load("snakers4/silero-vad", "silero_vad", onnx=False, trust_repo=True)
     models_fingerprint > "$MODELS_DIR/$MODELS_READY"
 }
 
+# True when RUNUSER_LINK is a link to RUNUSER_FILE, or the board has runuser where an apply finds it anyway.
+runuser_is_found() {
+    [ "$(readlink "$RUNUSER_LINK" 2>/dev/null)" = "$RUNUSER_FILE" ] || [ ! -e "$RUNUSER_FILE" ]
+}
+
+install_runuser_link() {
+    if runuser_is_found; then
+        return 0
+    fi
+    if [ -e "$RUNUSER_LINK" ] && [ ! -L "$RUNUSER_LINK" ]; then
+        note "$RUNUSER_LINK is a file that is not ours, and is left as it is"
+        return 0
+    fi
+    sudo mkdir -p "$(dirname "$RUNUSER_LINK")"
+    sudo ln -sfn "$RUNUSER_FILE" "$RUNUSER_LINK"
+    note "Linked $RUNUSER_LINK to $RUNUSER_FILE (apply finds runuser with the PATH of the app's unit of before)"
+}
+
 # ----------------------------------------------------------------------------
 # Stage: units
 # ----------------------------------------------------------------------------
@@ -1731,6 +1759,12 @@ run_check() {
     fi
 
     say "Check: the update's way back, outside the tree"
+    if runuser_is_found; then
+        echo "ok       apply finds runuser ($RUNUSER_LINK)"
+    else
+        echo "MISSING  $RUNUSER_LINK, a link to $RUNUSER_FILE: without it an apply of before 21 December cannot make a pack's environment, and the pack is put back; a tap brings it, or run --stage system"
+        missing=1
+    fi
     if guard_is_installed; then
         echo "ok       $GUARD_FILE is the tree's $GUARD_SOURCE, and $GUARD_OWNER's"
     elif [ ! -f "$GUARD_FILE" ]; then

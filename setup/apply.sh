@@ -55,6 +55,9 @@ state="${AURA_APPLY_STATE:-/var/lib/aura/apply}"
 note_dir="${AURA_APPLY_NOTE:-/run/aura-apply}"
 boot_config="${AURA_APPLY_BOOT_CONFIG:-/boot/extlinux/extlinux.conf}"
 
+# runuser and the like are /usr/sbin's, which the app's unit of before 21 December left off its PATH.
+PATH="$PATH:/usr/sbin:/sbin"
+
 root="${1:-}"
 account="${2:-}"
 if [ -z "$root" ] || [ -z "$account" ]; then

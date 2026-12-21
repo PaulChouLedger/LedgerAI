@@ -420,6 +420,11 @@ class Board:
         self.apply_key = self.etc / "usr-local-lib-aura" / "update_key.pub"
         self.staged = self.etc / "usr-local-lib-aura" / "staged"           # a pack's way back, until the pack is proven
         self.promote = self.etc / "usr-local-lib-aura" / "promote"          # puts it in place then, as root
+        self.runuser = self.etc / "usr-sbin" / "runuser"                    # the board's, which apply runs the account's part with
+        self.runuser.parent.mkdir(parents=True)
+        self.runuser.write_text("#!/bin/sh\n")
+        self.runuser.chmod(0o755)
+        self.runuser_link = self.etc / "usr-local-bin" / "runuser"          # where an apply of before finds it
         self.guard_owner = getpass.getuser()        # root on a board; the stand-in's copy is the test's own account's
         self.panel_light = self.etc / "usr-local-lib-aura" / "panel_light"      # makes header pin 7 an output, as root
         self.panel_note = self.etc / "run" / "aura-panel-light"     # what it found at this start of the board
@@ -495,6 +500,8 @@ class Board:
             APPLY_FILE="{self.apply}"
             APPLY_KEY_FILE="{self.apply_key}"
             STAGED_DIR="{self.staged}"
+            RUNUSER_FILE="{self.runuser}"
+            RUNUSER_LINK="{self.runuser_link}"
             PROMOTE_FILE="{self.promote}"
             PANEL_LIGHT_FILE="{self.panel_light}"
             PANEL_LIGHT_NOTE="{self.panel_note}"
@@ -2508,8 +2515,8 @@ def test_start_aura_makes_the_environment_with_a_path_that_names_no_environment(
 
 def test_the_units_path_names_the_trees_own_environment(board):
     assert board.run("--stage", "units").returncode == 0
-    for name in ("aura4.service", "aura-ingest.service"):
-        assert f'Environment="PATH={board.venv}/bin:/usr/local/bin:/usr/bin:/bin"\n' in (board.units_dir / name).read_text()
+    assert f'Environment="PATH={board.venv}/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"\n' in (board.units_dir / "aura4.service").read_text()
+    assert f'Environment="PATH={board.venv}/bin:/usr/local/bin:/usr/bin:/bin"\n' in (board.units_dir / "aura-ingest.service").read_text()
 
 
 def test_tidy_keeps_an_environment_whose_python_a_kept_one_runs(board):
@@ -3532,3 +3539,18 @@ def test_check_says_a_way_back_that_waits_staged_is_not_missing(board, tmp_path)
     assert "MISSING  " + str(board.promote) + " (puts a pack's own apply" in output
     (board.staged / "update_guard").unlink()
     assert "MISSING  " + str(board.guard) + " differs" in board.run("--check").stdout
+
+
+def test_a_pack_links_runuser_where_the_apply_on_the_puck_finds_it_in_the_same_start(board, tmp_path):
+    """The Orin NX, 21 December, 07:04: its apply ran the pack's --from-pack, then could not run runuser for
+    the prepare (the unit's PATH has no /usr/sbin), and the pack was put back. --from-pack comes first."""
+    tree, more = for_a_pack(board, tmp_path)
+    assert "MISSING  " + str(board.runuser_link) in board.run("--check").stdout
+    result = board.run("--from-pack", more=more)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert os.readlink(board.runuser_link) == str(board.runuser)
+    assert "ok       apply finds runuser" in board.run("--check").stdout
+    # Somebody else's file there is left alone.
+    board.runuser_link.unlink()
+    board.runuser_link.write_text("theirs\n")
+    assert board.run("--from-pack", more=more).returncode == 0 and board.runuser_link.read_text() == "theirs\n"
