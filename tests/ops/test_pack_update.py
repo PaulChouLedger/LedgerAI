@@ -266,3 +266,81 @@ def test_the_key_that_signs_is_kept_outside_the_repository():
     assert 'key="${AURA_UPDATE_KEY:-$HOME/.aura/update_key.pem}"' in script
     tracked = subprocess.run(["git", "-C", str(REPO), "ls-files"], capture_output=True, text=True).stdout.split("\n")
     assert not [name for name in tracked if name.endswith(".pem")]
+
+
+def with_applies(repo) -> dict[str, str]:
+    """Three commits more: one whose apply is 1, one that brings apply 2 and still needs only 1 (a bridge),
+    and one whose install needs 2. Their hashes."""
+    commits = {}
+    (repo.path / "setup").mkdir(exist_ok=True)
+    for name, brings, needs in (("one", 1, 1), ("bridge", 2, 1), ("needs two", 2, 2)):
+        (repo.path / "setup" / "apply.sh").write_text(f"#!/bin/bash\nAPPLY_VERSION={brings}\n")
+        (repo.path / "setup" / "install_board.sh").write_text(f"#!/bin/bash\nAPPLY_NEEDED={needs}\n")
+        (repo.path / "aura" / "marker.txt").write_text(name)
+        git(repo.path, "add", "setup", "aura/marker.txt")
+        git(repo.path, "commit", "-q", "-m", name)
+        commits[name] = git(repo.path, "rev-parse", "HEAD")
+    return commits
+
+
+def test_a_pack_that_needs_a_newer_apply_carries_its_bridge_and_a_puck_with_the_old_one_takes_the_bridge(repo, tmp_path):
+    commits = with_applies(repo)
+    bridge_out = tmp_path / "bridge"
+    packed(repo, commits["bridge"], str(bridge_out))
+    bridge_said = json.loads((bridge_out / "manifest.json").read_text())
+    assert bridge_said["needs_apply"] == 1, "what its install needs, not the apply it brings"
+    refused = pack_update(repo.path, ADDRESS, commits["needs two"], str(repo.out), key=repo.key)
+    assert refused.returncode == 1 and "--bridge" in refused.stderr and not repo.out.exists()
+    done = pack_update(repo.path, "--bridge", str(bridge_out), ADDRESS, commits["needs two"], str(repo.out), key=repo.key)
+    assert done.returncode == 0, done.stderr
+    said = json.loads((repo.out / "manifest.json").read_bytes())
+    assert said["needs_apply"] == 2 and sorted(said["bridge"]) == ["manifest", "signature"]
+    assert sorted(path.name for path in repo.out.glob("pack-*.tar")) == sorted(
+        [f"pack-{commits['needs two'][:12]}.tar", f"pack-{commits['bridge'][:12]}.tar"])
+    # The puck's own code: offered the pack and given apply 1, it takes the bridge.
+    served = {ADDRESS + "/" + path.name: path for path in repo.out.iterdir()}
+    root = tmp_path / "puck" / "LedgerAI"
+    (root / "aura").mkdir(parents=True)
+    (root / ".deploy_stamp").write_text(f"commit: {repo.first}\ndeployed_at: 2026-12-13T20:34:41Z\n")
+    (tmp_path / "url").write_text(ADDRESS + "/manifest.json\n")
+    (tmp_path / "apply").write_text("APPLY_VERSION=1\n")
+    bus.clear()
+    updater = Updater(root=root, url_file=tmp_path / "url", key=repo.path / PUBLIC,
+                      fetch=lambda url, limit: served[url].read_bytes(),
+                      download=lambda url, dest, limit, told: shutil.copy(served[url], dest),
+                      restart=lambda: None, prepare=lambda tree, models: "", apply_file=tmp_path / "apply",
+                      restart_note=tmp_path / "restart", staged=tmp_path / "staged")
+    try:
+        updater._apply()
+    finally:
+        updater.close()
+        bus.clear()
+    assert (root / "aura" / "marker.txt").read_text() == "bridge"
+    kept = root / "data" / "update" / f"{bridge_said['sha256']}.json"
+    assert kept.read_bytes() == (bridge_out / "manifest.json").read_bytes(), "what apply checks the bridge with"
+    # Every puck has apply 2: no bridge, when it is said so.
+    other = tmp_path / "other"
+    done = pack_update(repo.path, "--bridge", "none", ADDRESS, commits["needs two"], str(other), key=repo.key)
+    assert done.returncode == 0 and "bridge" not in json.loads((other / "manifest.json").read_text())
+
+
+@pytest.mark.parametrize("spoil, why", [
+    ("brings too little", "brings apply 1"),
+    ("another address", "is to be served from"),
+    ("its own folder", "a folder of its own"),
+    ("a tar that is not it", "has not the tar"),
+])
+def test_a_bridge_that_would_not_take_a_puck_to_the_pack_is_refused(repo, tmp_path, spoil, why):
+    commits = with_applies(repo)
+    bridge_out = tmp_path / "bridge"
+    if spoil == "another address":
+        assert pack_update(repo.path, "https://elsewhere.example/aura", commits["bridge"], str(bridge_out), key=repo.key).returncode == 0
+    else:
+        packed(repo, commits["one" if spoil == "brings too little" else "bridge"], str(bridge_out))
+    if spoil == "a tar that is not it":
+        with tar_in(bridge_out).open("ab") as tar:
+            tar.write(b"\0" * 512)
+    out = bridge_out if spoil == "its own folder" else repo.out
+    done = pack_update(repo.path, "--bridge", str(bridge_out), ADDRESS, commits["needs two"], str(out), key=repo.key)
+    assert done.returncode == 1 and why in done.stderr, done.stderr
+    assert not (repo.out / "manifest.json").exists()

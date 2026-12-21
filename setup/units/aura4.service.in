@@ -41,6 +41,10 @@ Environment="DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@AURA_UID@/bus"
 # no pack can change it or leave it out (setup/update_guard.sh says what it
 # does). It runs before the tree's own script and never fails a start.
 ExecStartPre=-@AURA_GUARD@ start @AURA_REPO_DIR@
+# A pack's own apply, guard and key, which its install left aside, put in
+# place once that pack is proven (setup/promote.sh). As root, and it never
+# fails a start.
+ExecStartPre=-+@AURA_PROMOTE@ @AURA_REPO_DIR@
 # What is installed (units, rules, packages, the Python environment, the
 # models) brought in line with the tree in place, from the signed pack it came
 # by (setup/apply.sh says how). "+" runs it as root, and only here: the app's

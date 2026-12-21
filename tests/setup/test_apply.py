@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import tarfile
 from pathlib import Path
@@ -213,12 +214,18 @@ def test_its_version_is_what_a_pack_is_held_to(puck):
 def test_the_apps_unit_runs_it_as_root_after_the_guard_and_with_time_to_make_an_environment():
     unit = (REPO / "setup" / "units" / "aura4.service.in").read_text()
     lines = [line for line in unit.splitlines() if line.startswith("ExecStartPre")]
-    assert lines[:2] == ["ExecStartPre=-@AURA_GUARD@ start @AURA_REPO_DIR@",
+    assert lines[:3] == ["ExecStartPre=-@AURA_GUARD@ start @AURA_REPO_DIR@",
+                         "ExecStartPre=-+@AURA_PROMOTE@ @AURA_REPO_DIR@",
                          "ExecStartPre=+@AURA_APPLY@ @AURA_REPO_DIR@ @AURA_USER@"]
     assert "TimeoutStartSec=75min" in unit
 
 
 def test_a_pack_says_which_apply_it_needs():
-    """ops/pack_update.sh writes the commit's APPLY_VERSION into the manifest it signs."""
+    """ops/pack_update.sh writes the commit's APPLY_NEEDED into the manifest it signs, which is never more
+    than the apply the same commit brings: a pack whose own apply could not run it could bridge to nothing."""
     text = (REPO / "ops" / "pack_update.sh").read_text()
-    assert 'APPLY_VERSION=' in text and '"needs_apply": %s' in text
+    assert 'APPLY_NEEDED=' in text and '"needs_apply": %s' in text
+    install = (REPO / "setup" / "install_board.sh").read_text()
+    needed = int(re.search(r"^APPLY_NEEDED=(\d+)$", install, re.M).group(1))
+    brings = int(re.search(r"^APPLY_VERSION=(\d+)$", APPLY.read_text(), re.M).group(1))
+    assert 1 <= needed <= brings

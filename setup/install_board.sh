@@ -227,6 +227,21 @@ APPLY_SOURCE="setup/apply.sh"
 APPLY_FILE="/usr/local/lib/aura/apply"
 APPLY_KEY_SOURCE="aura/device/update_key.pub"
 APPLY_KEY_FILE="/usr/local/lib/aura/update_key.pub"
+# The oldest apply (APPLY_VERSION of setup/apply.sh) that can run this
+# script's --from-pack. ops/pack_update.sh writes it into a pack's manifest
+# (needs_apply), and a puck whose apply is older takes the pack's bridge
+# first. Raised only when --from-pack needs what an older apply does not give
+# it; a commit that raises APPLY_VERSION and not this is a bridge.
+APPLY_NEEDED=1
+# A pack's own apply, guard and key reach a puck all the same, by the tap:
+# --from-pack leaves them in STAGED_DIR, root's, beside the pack's checksum,
+# and PROMOTE_FILE (setup/promote.sh, run as root before every start) puts
+# them in place at the first start after that pack was proven. Until then
+# the ones in place are the way back. PROMOTE_FILE itself is copied by this
+# stage in both modes, as the panel's light is.
+STAGED_DIR="/usr/local/lib/aura/staged"
+PROMOTE_SOURCE="setup/promote.sh"
+PROMOTE_FILE="/usr/local/lib/aura/promote"
 
 # The panel's light (setup/panel_light.py says what it is and does): header
 # pin 7 is made an output once at every start, as root, by
@@ -497,7 +512,7 @@ fetch_verified() {
 # Fill in one unit template and print the result.
 render_unit() {
     local template="$1" value
-    for value in "$ACCOUNT" "$(id -gn "$ACCOUNT")" "$HOME" "$AURA_REPO_DIR" "$AURA_VENV_DIR" "$GUARD_FILE" "$PANEL_LIGHT_FILE" "$APPLY_FILE"; do
+    for value in "$ACCOUNT" "$(id -gn "$ACCOUNT")" "$HOME" "$AURA_REPO_DIR" "$AURA_VENV_DIR" "$GUARD_FILE" "$PANEL_LIGHT_FILE" "$APPLY_FILE" "$PROMOTE_FILE"; do
         if printf '%s' "$value" | grep -q '[[:space:]|&\\]'; then
             die "'$value' contains a space, '|', '&' or a backslash, which cannot be written into a unit file"
         fi
@@ -511,6 +526,7 @@ render_unit() {
         -e "s|@AURA_GUARD@|$GUARD_FILE|g" \
         -e "s|@AURA_PANEL_LIGHT@|$PANEL_LIGHT_FILE|g" \
         -e "s|@AURA_APPLY@|$APPLY_FILE|g" \
+        -e "s|@AURA_PROMOTE@|$PROMOTE_FILE|g" \
         "$SOURCE_DIR/$template"
 }
 
@@ -560,6 +576,44 @@ apply_version_of() {
     local version
     version="$(sed -n 's/^APPLY_VERSION=\([0-9][0-9]*\)$/\1/p' "$1" 2>/dev/null | head -1)"
     echo "${version:-0}"
+}
+
+# True if the pack's copy of one file of the way back waits in STAGED_DIR to be put in place, and is the tree's:
+# `is_staged apply setup/apply.sh`.
+is_staged() {
+    [ -f "$STAGED_DIR/$1" ] && cmp -s "$SOURCE_DIR/$2" "$STAGED_DIR/$1"
+}
+
+# The same of what puts a pack's way back in place once the pack is proven.
+promote_is_installed() {
+    [ -f "$PROMOTE_FILE" ] && [ -x "$PROMOTE_FILE" ] && cmp -s "$SOURCE_DIR/$PROMOTE_SOURCE" "$PROMOTE_FILE" \
+        && [ "$(owner_of "$PROMOTE_FILE")" = "$GUARD_OWNER" ]
+}
+
+# A pack's apply, guard and key, left in STAGED_DIR for promote, with the pack's checksum (the tree's stamp says it).
+# Nothing is staged when the ones in place are the pack's already.
+stage_way_back() {
+    local pack staging
+    pack="$(sed -n 's/^sha256: *//p' "$AURA_REPO_DIR/.deploy_stamp" 2>/dev/null | head -1 | tr -cd '0-9a-f' || true)"
+    sudo rm -rf "$STAGED_DIR"
+    if cmp -s "$SOURCE_DIR/$GUARD_SOURCE" "$GUARD_FILE" && cmp -s "$SOURCE_DIR/$APPLY_SOURCE" "$APPLY_FILE" \
+            && cmp -s "$SOURCE_DIR/$APPLY_KEY_SOURCE" "$APPLY_KEY_FILE"; then
+        note "The update's way back ($GUARD_FILE, $APPLY_FILE and its key) is the pack's already"
+        return 0
+    fi
+    if [ -z "$pack" ]; then
+        note "The update's way back differs from the pack's, and the tree's stamp names no pack: nothing is staged"
+        return 0
+    fi
+    staging="$(mktemp)"
+    echo "$pack" > "$staging"
+    sudo install -d -m 755 -o root -g root "$STAGED_DIR"
+    sudo install -m 755 -o root -g root "$SOURCE_DIR/$APPLY_SOURCE" "$STAGED_DIR/$(basename "$APPLY_FILE")"
+    sudo install -m 755 -o root -g root "$SOURCE_DIR/$GUARD_SOURCE" "$STAGED_DIR/$(basename "$GUARD_FILE")"
+    sudo install -m 644 -o root -g root "$SOURCE_DIR/$APPLY_KEY_SOURCE" "$STAGED_DIR/$(basename "$APPLY_KEY_FILE")"
+    sudo install -m 644 -o root -g root "$staging" "$STAGED_DIR/pack"
+    rm -f "$staging"
+    note "The pack's apply (version $(apply_version_of "$SOURCE_DIR/$APPLY_SOURCE")), guard and key are staged in $STAGED_DIR: $PROMOTE_FILE puts them in place at the first start after the pack is proven"
 }
 
 # The same of what makes the panel's pin an output.
@@ -1512,7 +1566,8 @@ stage_units() {
     rendered="$(mktemp -d)"
     render_units_into "$rendered"
     if [ "$FROM_PACK" = 1 ]; then
-        note "The update's way back ($GUARD_FILE, $APPLY_FILE and its key) is left as it is: a pack does not change it"
+        # The way back in place is what puts this pack back: the pack's own waits until the pack is proven.
+        stage_way_back
     else
         # The update's way back first: the app's unit names it, and must not be installed without it.
         sudo install -D -m 755 -o root -g root "$SOURCE_DIR/$GUARD_SOURCE" "$GUARD_FILE"
@@ -1520,7 +1575,10 @@ stage_units() {
         sudo install -D -m 755 -o root -g root "$SOURCE_DIR/$APPLY_SOURCE" "$APPLY_FILE"
         sudo install -D -m 644 -o root -g root "$SOURCE_DIR/$APPLY_KEY_SOURCE" "$APPLY_KEY_FILE"
         note "Installed $APPLY_FILE, version $(apply_version_of "$APPLY_FILE"), and $APPLY_KEY_FILE (bring what is installed in line with a pack at the app's start; root's)"
+        sudo rm -rf "$STAGED_DIR"
     fi
+    sudo install -D -m 755 -o root -g root "$SOURCE_DIR/$PROMOTE_SOURCE" "$PROMOTE_FILE"
+    note "Installed $PROMOTE_FILE (puts a pack's own way back in place once the pack is proven; root's)"
     sudo install -D -m 755 -o root -g root "$SOURCE_DIR/$PANEL_LIGHT_SOURCE" "$PANEL_LIGHT_FILE"
     note "Installed $PANEL_LIGHT_FILE (makes header pin 7 an output at every start, for the panel's light; root's)"
     for name in $(unit_names); do
@@ -1678,6 +1736,8 @@ run_check() {
     elif [ ! -f "$GUARD_FILE" ]; then
         echo "MISSING  $GUARD_FILE (puts a pack of the update back that did not start; without it the tree's own copy does, which a pack can break); run --stage units"
         missing=1
+    elif ! cmp -s "$SOURCE_DIR/$GUARD_SOURCE" "$GUARD_FILE" && is_staged "$(basename "$GUARD_FILE")" "$GUARD_SOURCE"; then
+        echo "warn     $GUARD_FILE differs from the tree's $GUARD_SOURCE, which waits in $STAGED_DIR: it is put in place at the first start after the pack is proven"
     elif ! cmp -s "$SOURCE_DIR/$GUARD_SOURCE" "$GUARD_FILE"; then
         echo "MISSING  $GUARD_FILE differs from the tree's $GUARD_SOURCE; run --stage units"
         missing=1
@@ -1690,11 +1750,27 @@ run_check() {
     elif [ ! -f "$APPLY_FILE" ] || [ ! -f "$APPLY_KEY_FILE" ]; then
         echo "MISSING  $APPLY_FILE or its key $APPLY_KEY_FILE (brings what is installed in line with a pack at the app's start; without it a tap on Update brings only the code); run --stage units"
         missing=1
+    elif { ! cmp -s "$SOURCE_DIR/$APPLY_SOURCE" "$APPLY_FILE" || ! cmp -s "$SOURCE_DIR/$APPLY_KEY_SOURCE" "$APPLY_KEY_FILE"; } \
+            && is_staged "$(basename "$APPLY_FILE")" "$APPLY_SOURCE" && is_staged "$(basename "$APPLY_KEY_FILE")" "$APPLY_KEY_SOURCE"; then
+        echo "warn     $APPLY_FILE (version $(apply_version_of "$APPLY_FILE")) or its key differs from the tree's, which wait in $STAGED_DIR (version $(apply_version_of "$STAGED_DIR/$(basename "$APPLY_FILE")")): they are put in place at the first start after the pack is proven"
     elif ! cmp -s "$SOURCE_DIR/$APPLY_SOURCE" "$APPLY_FILE" || ! cmp -s "$SOURCE_DIR/$APPLY_KEY_SOURCE" "$APPLY_KEY_FILE"; then
         echo "MISSING  $APPLY_FILE (version $(apply_version_of "$APPLY_FILE")) or its key differs from the tree's $APPLY_SOURCE (version $(apply_version_of "$SOURCE_DIR/$APPLY_SOURCE")) or $APPLY_KEY_SOURCE; a pack cannot change them: run --stage units"
         missing=1
     else
         echo "MISSING  $APPLY_FILE or $APPLY_KEY_FILE is not $GUARD_OWNER's, or cannot be run: a pack could change it; run --stage units"
+        missing=1
+    fi
+
+    if promote_is_installed; then
+        echo "ok       $PROMOTE_FILE is the tree's $PROMOTE_SOURCE, and $GUARD_OWNER's"
+    elif [ ! -f "$PROMOTE_FILE" ]; then
+        echo "MISSING  $PROMOTE_FILE (puts a pack's own apply, guard and key in place once it is proven; without it they never change by a tap); a tap on Update brings it, or run --stage units"
+        missing=1
+    elif ! cmp -s "$SOURCE_DIR/$PROMOTE_SOURCE" "$PROMOTE_FILE"; then
+        echo "MISSING  $PROMOTE_FILE differs from the tree's $PROMOTE_SOURCE; a tap on Update brings it, or run --stage units"
+        missing=1
+    else
+        echo "MISSING  $PROMOTE_FILE is $(owner_of "$PROMOTE_FILE")'s and not $GUARD_OWNER's, or cannot be run: it runs as root, and the app's account could change it; run --stage units"
         missing=1
     fi
 

@@ -7,10 +7,13 @@
 #
 # setup/install_board.sh --stage units copies this file to
 # /usr/local/lib/aura/apply, root's, with a copy of the key packs are signed
-# with beside it (update_key.pub). **A pack changes neither, nor the guard**:
-# they are what a pack is trusted by and the way back. A pack that needs more
-# of this file than it has says so in its manifest (needs_apply), and the app
-# does not take it ("This update needs a service visit").
+# with beside it (update_key.pub). **A pack changes neither, nor the guard,
+# while it is not proven**: they are what it is trusted by and its way back.
+# Its install leaves its own copies aside, and setup/promote.sh puts them in
+# place at the first start after it was proven. A pack that needs more of
+# this file than it has says so in its manifest (needs_apply); the app then
+# takes the pack that brings it first (its "bridge"), and only a puck that
+# can take neither is told "This update needs a service visit".
 #
 # A tree that came by a pack has, in its .deploy_stamp, the pack's checksum
 # (sha256:), and the app keeps the pack and its signed manifest in

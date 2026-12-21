@@ -265,6 +265,7 @@ if [ -x /usr/sbin/visudo ]; then exec /usr/sbin/visudo "$@"; fi
     # install -m MODE -o OWNER -g GROUP SOURCE TARGET, without needing root.
     "install": """
 echo "install $*" >> "$FAKE_STATE/calls.log"
+if [ "$1" = -d ]; then mkdir -p "${@: -1}"; exit; fi
 while [ $# -gt 2 ]; do shift; done
 mkdir -p "$(dirname "$2")" && cp "$1" "$2"
 """,
@@ -417,6 +418,8 @@ class Board:
         self.guard = self.etc / "usr-local-lib-aura" / "update_guard"       # the update's way back, outside the tree
         self.apply = self.etc / "usr-local-lib-aura" / "apply"              # brings what is installed in line with a pack, as root
         self.apply_key = self.etc / "usr-local-lib-aura" / "update_key.pub"
+        self.staged = self.etc / "usr-local-lib-aura" / "staged"           # a pack's way back, until the pack is proven
+        self.promote = self.etc / "usr-local-lib-aura" / "promote"          # puts it in place then, as root
         self.guard_owner = getpass.getuser()        # root on a board; the stand-in's copy is the test's own account's
         self.panel_light = self.etc / "usr-local-lib-aura" / "panel_light"      # makes header pin 7 an output, as root
         self.panel_note = self.etc / "run" / "aura-panel-light"     # what it found at this start of the board
@@ -491,6 +494,8 @@ class Board:
             GUARD_OWNER="{self.guard_owner}"
             APPLY_FILE="{self.apply}"
             APPLY_KEY_FILE="{self.apply_key}"
+            STAGED_DIR="{self.staged}"
+            PROMOTE_FILE="{self.promote}"
             PANEL_LIGHT_FILE="{self.panel_light}"
             PANEL_LIGHT_NOTE="{self.panel_note}"
             SUDOERS_FILE="{self.sudoers}"
@@ -3488,3 +3493,42 @@ def test_environment_check_verifies_the_model_checksum(tmp_path):
 
     check_board_env.check_model_file(report, "LLM", str(model), "0" * 64)
     assert report.missing == 1
+
+
+def test_a_pack_leaves_its_own_way_back_staged_for_promote_and_installs_promote(board, tmp_path):
+    """The way back in place is what puts the pack back, so the pack's own apply, guard and key wait in
+    STAGED_DIR with the pack's checksum, and the one that puts them in place is installed in both modes."""
+    tree, more = for_a_pack(board, tmp_path)
+    (tree / ".deploy_stamp").write_text("commit: " + "c" * 40 + "\nmade: 2000\nsha256: " + "ab" * 32 + "\n")
+    result = board.run("--from-pack", more=more)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert board.guard.read_text() == "the guard a hand installed\n", "nothing in place changes while the pack is not proven"
+    assert board.apply.read_text() == "APPLY_VERSION=1\n"
+    assert (board.staged / "apply").read_bytes() == (REPO / "setup" / "apply.sh").read_bytes()
+    assert (board.staged / "update_guard").read_bytes() == (REPO / "setup" / "update_guard.sh").read_bytes()
+    assert (board.staged / "update_key.pub").read_bytes() == (REPO / "aura" / "device" / "update_key.pub").read_bytes()
+    assert (board.staged / "pack").read_text() == "ab" * 32 + "\n"
+    assert board.promote.read_bytes() == (REPO / "setup" / "promote.sh").read_bytes()
+    assert f"ExecStartPre=-+{board.promote} {tree}\n" in (board.units_dir / "aura4.service").read_text()
+    assert "are staged in" in result.stdout
+    # The way back in place being the pack's already, nothing is staged, and what was is let go.
+    for source, path in (("setup/update_guard.sh", board.guard), ("setup/apply.sh", board.apply),
+                         ("aura/device/update_key.pub", board.apply_key)):
+        path.write_bytes((REPO / source).read_bytes())
+    result = board.run("--from-pack", more=more)
+    assert result.returncode == 0 and "is the pack's already" in result.stdout
+    assert not board.staged.exists()
+
+
+def test_check_says_a_way_back_that_waits_staged_is_not_missing(board, tmp_path):
+    board.guard.parent.mkdir(parents=True, exist_ok=True)
+    board.guard.write_text("an older guard\n")
+    board.guard.chmod(0o755)
+    board.staged.mkdir(parents=True)
+    (board.staged / "update_guard").write_bytes((REPO / "setup" / "update_guard.sh").read_bytes())
+    output = board.run("--check").stdout
+    assert "warn     " + str(board.guard) + " differs from the tree's setup/update_guard.sh, which waits in" in output
+    assert "MISSING  " + str(board.guard) not in output
+    assert "MISSING  " + str(board.promote) + " (puts a pack's own apply" in output
+    (board.staged / "update_guard").unlink()
+    assert "MISSING  " + str(board.guard) + " differs" in board.run("--check").stdout

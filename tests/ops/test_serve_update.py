@@ -560,3 +560,48 @@ def test_a_release_that_is_not_there_is_said_and_none_is_made(repo, release):  #
 def test_the_script_never_reads_or_names_the_key_that_signs():
     script = (REPO / "ops" / "serve_update.sh").read_text()
     assert "update_key.pem" not in script and "AURA_UPDATE_KEY" not in script, "it serves what was signed; it signs nothing"
+
+
+# --- A bridge -------------------------------------------------------------------
+
+def a_pack_with_a_bridge(repo, release) -> tuple[Path, Path]:  # noqa: F811
+    """The bridge (a commit that brings apply 2 and needs 1) served first, then a pack that needs 2 made with it."""
+    (repo.path / "setup").mkdir(exist_ok=True)
+    commits = []
+    for brings, needs in ((2, 1), (2, 2)):
+        (repo.path / "setup" / "apply.sh").write_text(f"#!/bin/bash\nAPPLY_VERSION={brings}\n")
+        (repo.path / "setup" / "install_board.sh").write_text(f"#!/bin/bash\nAPPLY_NEEDED={needs}\n")
+        git(repo.path, "add", "setup")
+        git(repo.path, "commit", "-q", "-m", f"needs {needs}")
+        commits.append(git(repo.path, "rev-parse", "HEAD"))
+    bridge = a_pack(repo, "bridge", commits[0])
+    release.served(bridge)
+    out = repo.path.parent / "needs_two"
+    done = pack_update(repo.path, "--bridge", str(bridge), ADDRESS, commits[1], str(out), key=repo.key)
+    assert done.returncode == 0, done.stderr
+    return bridge, out
+
+
+def test_a_pack_with_a_bridge_keeps_the_bridges_tar_served(repo, release):  # noqa: F811
+    bridge, out = a_pack_with_a_bridge(repo, release)
+    done = release.served(out)
+    assert is_served(release, out) and release.holds()[tar_of(bridge)] == (bridge / tar_of(bridge)).read_bytes()
+    assert "With its bridge" in done.stdout and f"{tar_of(bridge)} is in the release already" in done.stdout
+    # The next run, and the one after a pack that is not a bridge's, still keep it while it is named.
+    assert "served already" in release.served(out).stdout and tar_of(bridge) in release.holds()
+
+
+def test_a_bridges_tar_that_is_not_in_the_release_is_sent_with_the_pack(repo, release):  # noqa: F811
+    bridge, out = a_pack_with_a_bridge(repo, release)
+    state = json.loads((release.home / "state.json").read_text())
+    state["assets"] = [asset for asset in state["assets"] if asset["name"] != tar_of(bridge)]
+    (release.home / "state.json").write_text(json.dumps(state))
+    done = release.served(out)
+    assert f"Sending {tar_of(bridge)}" in done.stdout and release.holds()[tar_of(bridge)] == (bridge / tar_of(bridge)).read_bytes()
+
+
+def test_a_folder_without_the_bridges_tar_is_not_served(repo, release):  # noqa: F811
+    bridge, out = a_pack_with_a_bridge(repo, release)
+    (out / tar_of(bridge)).unlink()
+    done = release.serve(out)
+    assert done.returncode == 1 and "which the bridge names" in done.stderr

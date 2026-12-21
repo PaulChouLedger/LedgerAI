@@ -9,6 +9,7 @@ tree back is the script the install copies outside the tree
 files and systemctl stood in for and a real process in the app's place.
 """
 
+import base64
 import hashlib
 import http.server
 import importlib
@@ -165,8 +166,9 @@ def puck(tmp_path, ours):
 
     updater = Updater(root=root, url_file=tmp_path / "url", fetch=published.fetch, download=published.download,
                       restart=lambda: heard.append(("restart", "")), key=ours[1], prepare=prepare,
-                      apply_file=tmp_path / "apply", restart_note=tmp_path / "run" / "restart")
+                      apply_file=tmp_path / "apply", restart_note=tmp_path / "run" / "restart", staged=tmp_path / "staged")
     yield type("Puck", (), {"root": root, "published": published, "heard": heard, "updater": updater,
+                            "staged": tmp_path / "staged", "tmp": tmp_path,
                             "prepared": prepared, "making": making, "apply_file": tmp_path / "apply",
                             "restart_note": tmp_path / "run" / "restart",
                             "url": tmp_path / "url", "states": lambda self: [state for state, _ in heard]})()
@@ -1078,6 +1080,101 @@ def test_a_pack_that_needs_a_newer_apply_needs_a_service_visit(puck):
     puck.heard.clear()
     puck.updater._look()
     assert puck.states()[-2:] == ["ready", "update.ready"]
+
+
+MID = "c" * 40
+BRIDGE_AT = "https://updates.example/aura/pack-bridge.tar"
+
+
+def with_a_bridge(puck, ours, needs_apply: int = 1, made: int = 1_500, signer: Path | None = None) -> str:
+    """The published pack needs apply 2, and carries the pack of MID that brings it: that pack's own signed
+    manifest and signature, as ops/pack_update.sh --bridge puts them in. The bridge's checksum."""
+    bridge, checksum = _pack(puck.tmp, "bridge.tar", "bridge")
+    said = {"commit": MID, "made": made, "sha256": checksum, "size": bridge.stat().st_size, "url": BRIDGE_AT,
+            "needs_apply": needs_apply}
+    manifest = (json.dumps(said) + "\n").encode()
+    signature = signature_of(manifest, signer or ours[0], puck.tmp)
+    puck.published.says.update(needs_apply=2, bridge={"manifest": base64.b64encode(manifest).decode(),
+                                                     "signature": base64.b64encode(signature).decode()})
+    puck.published.sign()
+    puck.published.at[BRIDGE_AT] = bridge.read_bytes()
+    puck.apply_file.write_text("#!/bin/bash\nAPPLY_VERSION=1\n")
+    return checksum
+
+
+def test_a_pack_that_needs_a_newer_apply_brings_the_pack_that_brings_it_and_is_taken_after_a_restart(puck, ours):
+    """No hand at the board: the bridge is taken by a tap, its apply is put in place by promote at the
+    first start after it was proven, and the pack itself is taken by the next tap."""
+    checksum = with_a_bridge(puck, ours)
+    puck.updater._look()
+    assert puck.heard[-2:] == [("ready", {"commit": MID, "size": (puck.tmp / "bridge.tar").stat().st_size}), ("update.ready", MID)]
+    puck.updater._apply()
+    assert runs(puck.root) == "bridge" and ("restart", "") in puck.heard
+    assert f"commit: {MID}\n" in (puck.root / ".deploy_stamp").read_text()
+    # What apply checks the kept pack with is the bridge's own signed manifest, which names it.
+    kept = puck.root / "data" / "update"
+    said = json.loads((kept / f"{checksum}.json").read_bytes())
+    assert said["commit"] == MID and said["sha256"] == checksum
+    assert update.signed((kept / f"{checksum}.json").read_bytes(), (kept / f"{checksum}.json.sig").read_bytes(), ours[1])
+    # Proven, its install left its apply staged: the pack is not taken before the start that puts it in place.
+    (puck.root / ".update_pending").unlink()
+    puck.staged.mkdir()
+    (puck.staged / "pack").write_text(checksum + "\n")
+    (puck.staged / "apply").write_text("#!/bin/bash\nAPPLY_VERSION=2\n")
+    puck.heard.clear()
+    puck.updater._look()
+    assert puck.states() == ["looking", "restart", "update.ready"]
+    puck.updater._apply()
+    assert puck.heard[-2:] == [("failed", {"why": "the device has to be started again first, to finish the update before"}),
+                               ("update.failed", "")]
+    # Started again: promote put the apply in place.
+    shutil.move(puck.staged / "apply", puck.apply_file)
+    shutil.rmtree(puck.staged)
+    puck.heard.clear()
+    puck.updater._look()
+    assert puck.states()[-2:] == ["ready", "update.ready"] and puck.heard[-1] == ("update.ready", NEW)
+    puck.updater._apply()
+    assert runs(puck.root) == "new"
+
+
+@pytest.mark.parametrize("spoil", ["not ours", "needs more itself", "older than what runs"])
+def test_a_bridge_that_cannot_be_taken_is_a_service_visit(puck, ours, somebody_elses, spoil):
+    with_a_bridge(puck, ours, signer=somebody_elses[0] if spoil == "not ours" else None,
+                  needs_apply=2 if spoil == "needs more itself" else 1, made=900 if spoil == "older than what runs" else 1_500)
+    puck.updater._look()
+    assert puck.heard[-2:] == [("service", {"why": update.SERVICE_WHY, "commit": NEW}), ("update.ready", "")]
+    puck.updater._apply()
+    assert puck.heard[-2:] == [("failed", {"why": update.SERVICE_WHY}), ("update.failed", "")]
+    assert runs(puck.root) == "old"
+
+
+def test_restart_to_finish_is_said_while_a_proven_packs_way_back_waits_for_promote(puck):
+    (puck.root / ".deploy_stamp").write_text(f"commit: {OLD}\nmade: 1000\nsha256: {'d' * 64}\n")
+    puck.published.says["made"] = 1000
+    puck.published.sign()
+    puck.staged.mkdir()
+    (puck.staged / "pack").write_text("d" * 64 + "\n")
+    puck.updater._look()
+    assert puck.states()[-2:] == ["restart", "update.ready"]
+    (puck.root / ".update_pending").write_text("d" * 64 + "\n")
+    puck.heard.clear()
+    puck.updater._look()
+    assert "restart" not in puck.states(), "a pack that is not proven: promote lets go of what it staged if it is put back"
+    (puck.root / ".update_pending").unlink()
+    (puck.staged / "pack").write_text("e" * 64 + "\n")
+    puck.heard.clear()
+    puck.updater._look()
+    assert "restart" not in puck.states(), "staged by a pack that does not run here"
+
+
+def test_a_bridge_in_a_manifest_is_read_or_the_manifest_is_refused():
+    said = {"commit": NEW, "made": 2000, "sha256": "a" * 64, "size": 10, "url": "https://example.org/p.tar"}
+    assert update.offer_in(json.dumps(said).encode()).bridge is None
+    bridge = {"manifest": base64.b64encode(b"{}").decode(), "signature": base64.b64encode(b"sig").decode()}
+    assert update.offer_in(json.dumps(dict(said, bridge=bridge)).encode()).bridge == (b"{}", b"sig")
+    for spoilt in ({"manifest": "not base64!", "signature": ""}, {"manifest": ""}, "a string"):
+        with pytest.raises(update.Refused):
+            update.offer_in(json.dumps(dict(said, bridge=spoilt)).encode())
 
 
 def test_the_version_of_apply_is_read_from_the_file_the_install_puts_there(tmp_path):

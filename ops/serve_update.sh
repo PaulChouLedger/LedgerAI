@@ -26,6 +26,10 @@
 #   5. The tars of earlier packs are removed, but for the one that was served
 #      until now: a puck that is in the middle of fetching it gets it whole.
 #
+# A pack that carries a bridge (ops/pack_update.sh --bridge: the pack a puck
+# with an older apply takes first) has the bridge's tar in FOLDER beside its
+# own; it is sent in step 1 as the pack's is, and kept in step 5.
+#
 # If a change of a name fails, the names are put back as they were and the
 # pack that was served is still served. A run that broke off is put right by
 # the next run, which begins by looking for what such a run left behind.
@@ -110,7 +114,29 @@ if ! tar -xOf "$tar_file" aura/device/update_key.pub > "$work/key.pub" 2> /dev/n
         || ! openssl dgst -sha256 -verify "$work/key.pub" -signature "$signature" "$manifest" > /dev/null 2>&1; then
     no "the manifest is not signed with the key that is in the pack (aura/device/update_key.pub)"
 fi
+# The bridge, when the manifest carries one: its own signed manifest, whose tar has to be in this release too.
+bridge_tar=""
+bridge_b64="$(sed -n 's/.*"bridge": {"manifest": "\([A-Za-z0-9+\/=]*\)".*/\1/p' "$manifest")"
+if [ -n "$bridge_b64" ]; then
+    printf '%s' "$bridge_b64" | openssl base64 -d -A > "$work/bridge.json" 2> /dev/null \
+        || no "the manifest's bridge cannot be read"
+    bfield() { sed -n "s/.*\"$1\": \"\{0,1\}\([^\",}]*\)\"\{0,1\}[,}].*/\1/p" "$work/bridge.json"; }
+    bridge_commit="$(bfield commit)"; bridge_sum="$(bfield sha256)"; bridge_size="$(bfield size)"; bridge_url="$(bfield url)"
+    case "$bridge_url" in
+        "$base"/pack*.tar) bridge_tar="${bridge_url#"$base"/}" ;;
+        *) no "the bridge's tar is not in this release ($base): $bridge_url" ;;
+    esac
+    case "$bridge_tar" in */*|"$tar_name") no "the bridge names no tar of its own in this release: $bridge_url" ;; esac
+    bridge_file="$folder/$bridge_tar"
+    [ -f "$bridge_file" ] || no "$folder has no $bridge_tar, which the bridge names (ops/pack_update.sh --bridge puts it there)"
+    [ "$(wc -c < "$bridge_file" | tr -d ' ')" = "$bridge_size" ] && [ "$(sum_of "$bridge_file")" = "$bridge_sum" ] \
+        || no "$bridge_tar is not the pack the bridge was signed for"
+fi
+
 say "To serve: the pack of ${commit:0:12}, $tar_name, $size bytes, sha256 $checksum"
+if [ -n "$bridge_tar" ]; then
+    say "With its bridge, for a puck whose apply is older: the pack of ${bridge_commit:0:12}, $bridge_tar, $bridge_size bytes"
+fi
 say "From: $base"
 if [ -z "$(git -C "$root" branch -r --contains "$commit" 2> /dev/null)" ]; then
     say "NOTE: that commit is on no branch of a remote here. Its pack would put on GitHub what was not pushed."
@@ -204,7 +230,8 @@ fi
 if given_back manifest.json "$work/served"; then
     served_tar="$(tar_named_in "$work/served")"
     if cmp -s "$work/served" "$manifest" && given_back manifest.json.sig "$work/served.sig" \
-            && cmp -s "$work/served.sig" "$signature" && is_there "$tar_name" && [ "$(sum_there "$tar_name")" = "$checksum" ]; then
+            && cmp -s "$work/served.sig" "$signature" && is_there "$tar_name" && [ "$(sum_there "$tar_name")" = "$checksum" ] \
+            && { [ -z "$bridge_tar" ] || { is_there "$bridge_tar" && [ "$(sum_there "$bridge_tar")" = "$bridge_sum" ]; }; }; then
         served_already=1
         say "This pack is served already: the manifest, the signature and the tar are the folder's"
         # A run that got as far as the names and no further: the pack before this one is the one moved aside.
@@ -226,15 +253,17 @@ fi
 
 if [ "$dry_run" = 1 ]; then
     if [ "$served_already" != 1 ]; then
-        if is_there "$tar_name"; then
-            say "Would compare $tar_name, which is there, with the folder's, and send it anew if it is not the same"
-        else
-            say "Would send $tar_name beside what is there, and compare what GitHub gives back"
-        fi
+        for name in $tar_name $bridge_tar; do
+            if is_there "$name"; then
+                say "Would compare $name, which is there, with the folder's, and send it anew if it is not the same"
+            else
+                say "Would send $name beside what is there, and compare what GitHub gives back"
+            fi
+        done
         say "Would send manifest.json.sig.next and manifest.json.next, compare them, and give them their names"
     fi
     for name in $(awk -F '\t' '$2 ~ /^pack.*\.tar$/ || $2 ~ /\.(next|before)$/ { print $2 }' "$listed"); do
-        if [ "$name" != "$tar_name" ] && [ "$name" != "$served_tar" ]; then say "Would remove $name"; fi
+        if [ "$name" != "$tar_name" ] && [ "$name" != "$served_tar" ] && [ "$name" != "$bridge_tar" ]; then say "Would remove $name"; fi
     done
     say "Nothing was changed (--dry-run)."
     exit 0
@@ -253,33 +282,41 @@ done
 look
 
 # --- 1. The tar, beside the one that is served ------------------------------
-if is_there "$tar_name"; then
-    if [ "$(sum_there "$tar_name")" = "$checksum" ]; then
-        say "1. $tar_name is in the release already, and is the folder's"
-    elif [ "$tar_name" = "$served_tar" ]; then
-        no "$tar_name is the tar that is served now, and is not the folder's. A served tar is not replaced: a puck may be fetching it. Pack another commit, or take the manifest's tar away by hand"
-    else
-        say "1. $tar_name is in the release and is not the folder's (a piece of an earlier try): removed"
-        remove "$(number_of "$tar_name")" || no "$tar_name could not be removed"
-        look
-    fi
-fi
-if ! is_there "$tar_name"; then
-    say "1. Sending $tar_name ($size bytes) ..."
-    send "$tar_file" || no "$tar_name could not be sent in $SENT_AT_MOST tries. What was served is still served"
-    rm -f "$work/back"
-    if ! given_back "$tar_name" "$work/back" || [ "$(sum_of "$work/back")" != "$checksum" ]; then
-        # Once more, after a while: GitHub may not hand it out at once.
-        sleep 5
-        rm -f "$work/back"
-        if ! given_back "$tar_name" "$work/back" || [ "$(sum_of "$work/back")" != "$checksum" ]; then
-            remove "$(number_of "$tar_name")" || true
-            no "what GitHub gives back for $tar_name is not what was sent; it was removed again. What was served is still served"
+# $1 the name of a tar in the release, $2 the folder's file, $3 its checksum, $4 its size.
+send_tar() {
+    local name="$1" file="$2" sum="$3" bytes="$4"
+    if is_there "$name"; then
+        if [ "$(sum_there "$name")" = "$sum" ]; then
+            say "1. $name is in the release already, and is the folder's"
+        elif [ "$name" = "$served_tar" ]; then
+            no "$name is the tar that is served now, and is not the folder's. A served tar is not replaced: a puck may be fetching it. Pack another commit, or take the manifest's tar away by hand"
+        else
+            say "1. $name is in the release and is not the folder's (a piece of an earlier try): removed"
+            remove "$(number_of "$name")" || no "$name could not be removed"
+            look
         fi
     fi
-    say "   sent, and what GitHub gives back has the manifest's checksum"
+    if ! is_there "$name"; then
+        say "1. Sending $name ($bytes bytes) ..."
+        send "$file" || no "$name could not be sent in $SENT_AT_MOST tries. What was served is still served"
+        rm -f "$work/back"
+        if ! given_back "$name" "$work/back" || [ "$(sum_of "$work/back")" != "$sum" ]; then
+            # Once more, after a while: GitHub may not hand it out at once.
+            sleep 5
+            rm -f "$work/back"
+            if ! given_back "$name" "$work/back" || [ "$(sum_of "$work/back")" != "$sum" ]; then
+                remove "$(number_of "$name")" || true
+                no "what GitHub gives back for $name is not what was sent; it was removed again. What was served is still served"
+            fi
+        fi
+        say "   sent, and what GitHub gives back has the manifest's checksum"
+    fi
+    rm -f "$work/back"
+}
+if [ -n "$bridge_tar" ]; then
+    send_tar "$bridge_tar" "$bridge_file" "$bridge_sum" "$bridge_size"
 fi
-rm -f "$work/back"
+send_tar "$tar_name" "$tar_file" "$checksum" "$size"
 
 # --- 2. The signature and the manifest, under names no puck reads -----------
 mkdir "$work/next"
@@ -328,7 +365,7 @@ for name in manifest.json.sig.before manifest.json.before manifest.json.sig.next
 done
 kept=""
 for name in $(awk -F '\t' '$2 ~ /^pack.*\.tar$/ { print $2 }' "$listed"); do
-    if [ "$name" = "$tar_name" ]; then continue; fi
+    if [ "$name" = "$tar_name" ] || [ "$name" = "$bridge_tar" ]; then continue; fi
     if [ "$name" = "$served_tar" ]; then kept="$name"; continue; fi
     if remove "$(number_of "$name")"; then say "5. Removed $name"; else say "5. $name could not be removed; the next run removes it"; fi
 done

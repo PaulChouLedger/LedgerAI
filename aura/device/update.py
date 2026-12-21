@@ -57,8 +57,15 @@ tap and leaves the tree as it was. The pack and its signed manifest are kept
 in data/update/, and at the next start setup/apply.sh, root's, checks them
 with a key of its own and installs from them what is root's: units, rules,
 packages, the kernel's command line ("restart" until the board is started
-again). A pack that needs a newer apply than the puck has is not taken
-("service").
+again). A pack does not change apply, the guard or their key while it is
+not proven: its install leaves its own copies aside (/usr/local/lib/aura/
+staged/), and setup/promote.sh puts them in place at the first start after
+it was proven ("restart" until then). **A pack that needs a newer apply than
+the puck has brings the pack that brings it** (its "bridge": that pack's own
+signed manifest, inside the outer one, which ops/pack_update.sh --bridge
+puts there). The puck takes the bridge first, and the pack itself after the
+restart that puts the bridge's apply in place: two taps and a restart, and
+nobody at the board. Only a puck that can take neither is told "service".
 
 **A pack that was put back is not taken again**, by a look or a tap: the
 script writes its checksum to data/update_put_back, and the group is told
@@ -78,8 +85,10 @@ look for an update, which a Wi-Fi that was down does to a good pack too.
                                  that was put back here, and when that was
                  "service"       why, commit: a newer pack is there, and it needs a part of
                                  the puck (setup/apply.sh) that only a service visit installs
-                 "restart"       nothing newer is published, and what the last pack installed
-                                 holds from the board's next start (the kernel's command line)
+                 "restart"       what the last pack installed holds from the board's next start
+                                 (the kernel's command line), or its apply, guard or key waits to
+                                 be put in place at the next start; a pack that needs that apply
+                                 is offered after it
                  "downloading"   done, of: bytes of the pack so far
                  "installing"
                  "preparing"     the pack's Python environment and models are being made, beside
@@ -95,6 +104,8 @@ The puck does not run git, and the token is not in the pack.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import http.client
 import json
@@ -141,6 +152,9 @@ SYSTEMD_ANSWERS_S = 10
 # pack a tree came by, and its signed manifest, from data/update/, named by the pack's checksum.
 APPLY_FILE = Path("/usr/local/lib/aura/apply")
 KEPT_PACKS = "update"           # in the tree's data/
+# A proven pack's own apply, guard and key, which setup/promote.sh puts in place at the next start, with the
+# pack's checksum beside them (pack). Root's, and readable by all.
+STAGED = Path("/usr/local/lib/aura/staged")
 # apply's note that the kernel's command line changed, which holds from the board's next start; /run is new at each.
 RESTART_NOTE = Path("/run/aura-apply/restart")
 # What the screen and the log are told of a pack that needs a newer apply than this puck has.
@@ -195,6 +209,9 @@ class Offer:
     size: int
     url: str
     needs_apply: int = 0    # the version of setup/apply.sh the pack needs on the puck; 0 for a pack of before
+    # The pack that brings that apply, for a puck that has an older one: its own signed manifest and signature,
+    # which are what apply checks the pack it installs from with. None when the pack names none.
+    bridge: tuple[bytes, bytes] | None = None
 
 
 def url_in(path: Path) -> str:
@@ -260,9 +277,16 @@ def offer_in(manifest: bytes) -> Offer:
     or is not what it has to be."""
     try:
         said = json.loads(manifest)
+        bridge = None
+        if said.get("bridge") is not None:
+            bridge = (base64.b64decode(said["bridge"]["manifest"], validate=True),
+                      base64.b64decode(said["bridge"]["signature"], validate=True))
+            if len(bridge[0]) > MANIFEST_MAX_BYTES or len(bridge[1]) > SIGNATURE_MAX_BYTES:
+                raise ValueError("the bridge is larger than a manifest can be")
         offer = Offer(commit=str(said["commit"]), made=int(said["made"]), sha256=str(said["sha256"]),
-                      size=int(said["size"]), url=str(said["url"]), needs_apply=int(said.get("needs_apply", 0)))
-    except (ValueError, KeyError, TypeError, AttributeError):
+                      size=int(said["size"]), url=str(said["url"]), needs_apply=int(said.get("needs_apply", 0)),
+                      bridge=bridge)
+    except (ValueError, KeyError, TypeError, AttributeError, binascii.Error):
         raise Refused("the update file cannot be read") from None
     if not re.fullmatch(r"[0-9a-f]{40}", offer.commit) or not re.fullmatch(r"[0-9a-f]{64}", offer.sha256):
         raise Refused("the update file names no commit or no checksum")
@@ -516,8 +540,9 @@ class Updater:
                  beside: Callable[[Path], object] | None = None,
                  prepare: Callable[[Path, Path], str] | None = None,
                  tidy: Callable[[Path], object] | None = None,
-                 apply_file: Path = APPLY_FILE, restart_note: Path = RESTART_NOTE) -> None:
+                 apply_file: Path = APPLY_FILE, restart_note: Path = RESTART_NOTE, staged: Path = STAGED) -> None:
         self._root = root
+        self._staged = staged
         self._prepare = prepare or _prepare
         self._tidy = tidy or _tidy
         self._apply_file = apply_file
@@ -588,10 +613,6 @@ class Updater:
     def _on_look(self, **_kw) -> None:
         threading.Thread(target=self._look, daemon=True, name="update").start()
 
-    def _offered(self) -> Offer:
-        """The pack that is published, as its signed manifest says."""
-        return self._published()[0]
-
     def _published(self) -> tuple[Offer, bytes, bytes]:
         """The pack that is published, and the manifest and signature it was read from."""
         url = url_in(self._url_file)
@@ -610,9 +631,42 @@ class Updater:
         self._proven("it fetched the update file and checked its signature")
         return offer_in(manifest), manifest, signature
 
-    def _needs_service(self, offer: Offer) -> bool:
-        """The pack needs more of apply than this puck has: only a hand at the board installs that."""
-        return offer.needs_apply > apply_version(self._apply_file)
+    def _staged_waits(self) -> bool:
+        """A proven pack's own apply, guard or key waits for setup/promote.sh, which puts them in place at the
+        next start. Not while the pack is not proven: promote lets go of what a pack that was put back staged."""
+        if (self._root / PENDING).exists():
+            return False
+        try:
+            pack = (self._staged / "pack").read_text().strip()
+        except OSError:
+            return False
+        return bool(pack) and pack == self._running_pack()
+
+    def _restart_waits(self) -> bool:
+        """What the last pack installed holds only from the next start."""
+        return self._restart_note.exists() or self._staged_waits()
+
+    def _choose(self, offer: Offer, manifest: bytes, signature: bytes) -> tuple[Offer, bytes, bytes] | str:
+        """What is to be taken of what is published: the pack itself, or, when this puck's apply is older than
+        the pack needs, the pack that brings it (its bridge). When neither can be: "restart" when the apply it
+        needs waits to be put in place at the next start, and otherwise SERVICE_WHY."""
+        have = apply_version(self._apply_file)
+        if offer.needs_apply <= have:
+            return offer, manifest, signature
+        if self._staged_waits() and apply_version(self._staged / "apply") >= offer.needs_apply:
+            return "restart"
+        if offer.bridge is not None and signed(*offer.bridge, self._key):
+            try:
+                bridge = offer_in(offer.bridge[0])
+            except Refused:
+                return SERVICE_WHY
+            if bridge.bridge is None and bridge.needs_apply <= have and is_newer(*self._running(), bridge.commit, bridge.made):
+                print(f"[update] The pack that is published ({offer.commit[:8]}) needs apply version {offer.needs_apply}, "
+                      f"and this puck has {have}: the pack that brings it ({bridge.commit[:8]}) is taken first")
+                return bridge, offer.bridge[0], offer.bridge[1]
+        print(f"[update] The pack that is published ({offer.commit[:8]}) needs apply version {offer.needs_apply}, "
+              f"and this puck has {have}: it is not taken")
+        return SERVICE_WHY
 
     def _not_again(self, offer: Offer) -> PutBack | None:
         return not_again(offer.sha256, put_back_in(self._put_back))
@@ -638,7 +692,7 @@ class Updater:
         try:
             if url_in(self._url_file):
                 _say("looking")
-            offer = self._offered()
+            offer, manifest, signature = self._published()
         except Off:
             self._nothing("off")
             return
@@ -651,16 +705,19 @@ class Updater:
             self._nothing("refused", why=str(why))
             return
         if not is_newer(*self._running(), offer.commit, offer.made):
-            if self._restart_note.exists():
+            if self._restart_waits():
                 self._nothing("restart")        # what the last pack installed holds from the board's next start
             else:
                 self._nothing("current")
             return
-        if self._needs_service(offer):
-            print(f"[update] The pack that is published ({offer.commit[:8]}) needs apply version {offer.needs_apply}, "
-                  f"and this puck has {apply_version(self._apply_file)}: it is not taken")
+        chosen = self._choose(offer, manifest, signature)
+        if chosen == "restart":
+            self._nothing("restart")
+            return
+        if isinstance(chosen, str):
             self._nothing("service", why=SERVICE_WHY, commit=offer.commit)
             return
+        offer = chosen[0]
         back = self._not_again(offer)
         if back is not None:
             print(f"[update] The pack that is published ({offer.commit[:8]}) was put back here ({back.why}); it is not taken again")
@@ -704,8 +761,12 @@ class Updater:
             offer, manifest, signature = self._published()
             if not is_newer(*self._running(), offer.commit, offer.made):
                 return "what is published is not newer than what runs"
-            if self._needs_service(offer):
-                return SERVICE_WHY
+            chosen = self._choose(offer, manifest, signature)
+            if chosen == "restart":
+                return "the device has to be started again first, to finish the update before"
+            if isinstance(chosen, str):
+                return chosen
+            offer, manifest, signature = chosen
             if self._not_again(offer) is not None:
                 return PUT_BACK_WHY
             shown = -1
