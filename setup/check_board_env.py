@@ -335,10 +335,12 @@ def check_a_phrase_is_written(report, path, repo_root):
                     + "  [built: llama-cpp-python]")
         return
     phrase, why, took = wrote[1]
-    if not phrase.startswith("Let me"):
-        report.fail(item, f"it wrote {phrase!r} for {question!r}" + (f" ({why})" if why else ""))
+    # What the small model wrote, before the app gave it an opening of its own ("I'll check ...": OPENINGS)
+    written = (filler.wrote or {}).get("written", phrase)
+    if not written.startswith(module.BEGINS):
+        report.fail(item, f"it wrote {written!r} for {question!r}" + (f" ({why})" if why else ""))
     else:
-        report.ok(item, f"{phrase!r} in {took:.2f} s, on the CPU with {module.THREADS} threads, in a process of its own")
+        report.ok(item, f"{written!r} in {took:.2f} s, on the CPU with {module.THREADS} threads, in a process of its own")
 
 
 def check_whisper_cached(report, repo_id):

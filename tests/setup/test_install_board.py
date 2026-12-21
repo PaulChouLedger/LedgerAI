@@ -3303,6 +3303,19 @@ def test_the_check_has_the_small_model_write_a_phrase_in_a_process_started_as_th
                         r"in \d+\.\d\d s, on the CPU with \d threads, in a process of its own\)\n", out), out
 
 
+def test_the_check_reads_what_the_small_model_wrote_whatever_opening_the_app_gives_it(monkeypatch, tmp_path):
+    """The second phrase the app says begins "I'll" (OPENINGS in aura/llm/filler.py): the check is of what was
+    written, and failed on `a09d5a09` when it read what is said."""
+    sys.path.insert(0, str(REPO / "aura"))
+    try:
+        from llm import filler
+    finally:
+        sys.path.pop(0)
+    assert filler.opened("Let me check the lease.", 1) != "Let me check the lease.", "the second is given another opening"
+    missing, out = the_small_models_check(monkeypatch, tmp_path, "Let me check the deductible on your home insurance.")
+    assert missing == 0 and "'Let me check the deductible on your home insurance.'" in out, out
+
+
 def test_a_small_model_that_writes_something_else_is_missing(monkeypatch, tmp_path):
     """A file with the right checksum that llama.cpp reads as another model would, or a build that reads it wrongly."""
     missing, out = the_small_models_check(monkeypatch, tmp_path, "The deductible is $500.")
