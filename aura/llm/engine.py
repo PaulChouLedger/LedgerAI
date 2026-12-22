@@ -490,6 +490,12 @@ COUNTED = "[Counted for you: {file} is {what}.{part}]"
 ONLY_A_PART = " What is above is only a small part of it: count nothing in it yourself."
 IN_SHORT = " What is above is what all of it says, part by part: count nothing in it yourself."
 COUNTED_OF = 2
+# ... and, when what is asked is of its times (chats.OF_ITS_TIMES), those worked out (chats.over_time): the
+# busiest month, the months without, each year's count, how long it spans and each month's count. On the Mac
+# with the Orin NX's index on 22 December, of fifty things asked of a conversation as a whole, "When was the
+# conversation busiest?" got a day, "Which months had no messages?" "not found", and "How many messages in
+# 2025?" 14 and 46 where it has 48; with them, 39 of the fifty were right, against 31. None: as until then.
+OVER_TIME = "[Worked out for you, of {file}: {what}.]"
 
 # A question that asks for all of something ("Name everyone on the team.") is also told how the other
 # paragraphs begin under a heading of which BEGINNINGS_FROM passages or more were found: the first
@@ -1804,9 +1810,10 @@ class LLMEngine:
         rest = [passage for passage in whole if (passage.file, passage.text) not in have]
         return rest if rest and len(whole) - len(rest) >= max(2, MOST_OF_IT * len(whole)) and sums.line(whole) else []
 
-    def _counted(self, found: list[Found]) -> str:
+    def _counted(self, found: list[Found], said: str = "") -> str:
         """What the ingest counted of the documents that the passages in `found` are of (COUNTED), a
-        line a document; "" when nothing is counted of any of them."""
+        line a document, with its times worked out when `said` asks of them (OVER_TIME); "" when nothing
+        is counted of any of them."""
         if COUNTED is None:
             return ""
         lines, files = [], []
@@ -1820,6 +1827,9 @@ class LLMEngine:
                 lines.append(COUNTED.format(file=passage.file, what=what,
                                             part=IN_SHORT if passage.heading == about.WHOLE_HEADING
                                             else ONLY_A_PART if given < self._search.how_many_of(passage.file) else ""))
+                times = chats.over_time(self._search.facts_of(passage.file)) if OVER_TIME and chats.OF_ITS_TIMES.search(said) else ""
+                if times:
+                    lines.append(OVER_TIME.format(file=passage.file, what=times))
         return "\n".join(lines)
 
     def said_in(self, answer: str, found: list[Found], question: str = "") -> list:
@@ -1992,7 +2002,7 @@ class LLMEngine:
             if rows:
                 worked_out = f"{worked_out} {rows}".strip()
                 print("[llm_engine] The sum of the rows it asks how much of was worked out for her, each named")
-        counted = self._counted(found)
+        counted = self._counted(found, prompt)
         if counted:
             print(f"[llm_engine] What was counted of {counted.count(chr(10)) + 1} conversation(s) is given with them")
         no_such_time = not_of_that_time(prompt, of_documents)

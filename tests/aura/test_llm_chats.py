@@ -66,3 +66,26 @@ def test_nothing_in_it_is_run_or_fetched():
     source = (REPO / "aura" / "llm" / "chats.py").read_text()
     for word in ("urllib", "requests", "socket", "subprocess", "open(", "eval(", "exec("):
         assert word not in source, word
+
+
+def test_its_times_are_worked_out():
+    """The Mac with the Orin NX's index, 22 December: "When was the conversation busiest?" was answered with
+    a day, "Which months had no messages?" that it was not found, and "How many messages in 2025?" wrongly."""
+    counted = {"kind": "conversation", "messages": 9, "first": "2025-11-03", "last": "2026-04-20",
+               "months": [["2025-11", 1], ["2026-02", 2], ["2026-04", 6]]}
+    assert chats.over_time(counted) == (
+        "the busiest month is April 2026 (6 messages), the quietest November 2025 (1); no messages at all in December 2025 "
+        "to January 2026, March 2026; in 2025, one message; in 2026, 8 messages; it spans 6 months, from its first message "
+        "on 3 November 2025 to its last on 20 April 2026; month by month: November 2025: 1; February 2026: 2; April 2026: 6")
+    assert chats.over_time({}) == "" and chats.over_time({"kind": "conversation", "messages": 3}) == ""
+
+
+@pytest.mark.parametrize("asked", ["When was the conversation busiest?", "Which months had no messages?",
+                                   "How many messages in 2025?", "How did the conversation end?", "What did they talk about in March?"])
+def test_what_asks_of_its_times(asked):
+    assert chats.OF_ITS_TIMES.search(asked)
+
+
+@pytest.mark.parametrize("asked", ["Who is Mara?", "Summarize my conversation with Tobias.", "What did Tobias say about the boat?"])
+def test_what_does_not_ask_of_its_times(asked):
+    assert not chats.OF_ITS_TIMES.search(asked)

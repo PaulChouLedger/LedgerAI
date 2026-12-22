@@ -4,6 +4,7 @@ llm.chats -- What was counted of a conversation exported from a messenger, said 
     chats.is_one(counted)       whether what was counted of a document is of a conversation
     chats.described(counted)    that, in words: "a conversation of 1,430 messages, from ..."
     chats.by_month(counted)     how many messages each month has, in words
+    chats.over_time(counted)    that, worked out: the busiest month, months without, each year, the span
 
 The ingest reads such a conversation message by message, and counts how
 many messages it has, who wrote how many, from when to when and how many in
@@ -19,6 +20,8 @@ the ingest of before; that reading is the new ingest's now.
 """
 
 from __future__ import annotations
+
+import re
 
 # How many of those who wrote are named with their count; the others are counted together.
 NAMED = 6
@@ -76,3 +79,62 @@ def by_month(counted: dict) -> str:
     if not is_one(counted):
         return ""
     return "; ".join(f"{_MONTHS[int(month[5:7]) - 1]} {month[:4]}: {count:,}" for month, count in counted.get("months") or [])
+
+
+# What asks of the conversation's times is given them worked out (over_time): which month had the most,
+# which none, each year's count, how long it spans. On the Mac with the Orin NX's index on 22 December,
+# "When was the conversation busiest?" was answered with a day of ten messages, "Which months had no
+# messages?" that it was not found, and "How many messages in 2025?" with 14 and 46, where it has 48.
+OF_ITS_TIMES = re.compile(r"\b(months?|monthly|years?|20\d\d|busiest|busy|quiet\w*|most|least|when|start\w*|began|begin\w*|"
+                          r"first|last|end\w*|span\w*|long|period|over time|since|until|"
+                          + "|".join(_MONTHS) + r")\b", re.IGNORECASE)
+
+
+def _after(month: str) -> str:
+    """ "2026-01" after "2025-12"."""
+    year, number = int(month[:4]), int(month[5:7])
+    return f"{year + 1:04d}-01" if number == 12 else f"{year:04d}-{number + 1:02d}"
+
+
+def over_time(counted: dict) -> str:
+    """ "busiest month March 2026 (325); quietest November 2025 (6); no messages in July 2025 to October
+    2025; in 2025, 48; in 2026, 1,364; it spans 17 months, from ... to ...; month by month: ..." of
+    what was counted, or "" when the days are not known."""
+    months = [(month, int(count)) for month, count in counted.get("months") or []] if is_one(counted) else []
+    if not months:
+        return ""
+
+    def name(month: str) -> str:
+        return f"{_MONTHS[int(month[5:7]) - 1]} {month[:4]}"
+
+    said = []
+    if len(months) > 1:
+        most, least = max(months, key=lambda one: one[1]), min(months, key=lambda one: one[1])
+        said.append(f"the busiest month is {name(most[0])} ({most[1]:,} messages), the quietest {name(least[0])} ({least[1]:,})")
+    have = {month for month, _count in months}
+    every, without, month = [], [], months[0][0]
+    while month <= months[-1][0]:
+        every.append(month)
+        if month not in have:
+            without.append(month)
+        month = _after(month)
+    if without:
+        runs: list = []
+        for month in without:
+            if runs and month == _after(runs[-1][1]):
+                runs[-1][1] = month
+            else:
+                runs.append([month, month])
+        said.append("no messages at all in " + ", ".join(name(first) if first == last else f"{name(first)} to {name(last)}"
+                                                       for first, last in runs))
+    years: dict = {}
+    for month, count in months:
+        years[month[:4]] = years.get(month[:4], 0) + count
+    if len(years) > 1:
+        said.append("; ".join(f"in {year}, {_so_many(count)}" for year, count in years.items()))
+    span = f"it spans {len(every)} months" if len(every) > 1 else "it is all in one month"
+    if counted.get("first") and counted.get("last"):
+        span += f", from its first message on {_day(counted['first'])} to its last on {_day(counted['last'])}"
+    said.append(span)
+    said.append("month by month: " + by_month(counted))
+    return "; ".join(said)

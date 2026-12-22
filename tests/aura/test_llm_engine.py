@@ -2330,6 +2330,19 @@ def test_what_was_counted_of_a_conversation_comes_with_its_passages(rule, capsys
     assert "Tobias Renner" not in out and "1,430" not in out and "720" not in out
 
 
+def test_what_asks_of_a_conversations_times_is_given_them_worked_out(rule, capsys):
+    engine = engine_with(rule, Model(), of_the_conversation())
+    engine._search.counted = {"messages.html": COUNTED}
+    list(engine.reply("When was my conversation with Tobias busiest?", []))
+    said = last_of(engine._llm.asked[0][0])
+    assert ("[Worked out for you, of messages.html: the busiest month is June 2025 (72 messages), the quietest September 2026 "
+            "(61); no messages at all in July 2025 to August 2026;") in said
+    assert said.index("[Counted for you:") < said.index("[Worked out for you, of messages.html") < said.index("[My question is:")
+    assert "72" not in capsys.readouterr().out
+    list(engine.reply("Summarize my conversation with Tobias.", []))
+    assert "[Worked out for you, of" not in last_of(engine._llm.asked[1][0]), "only what asks of its times"
+
+
 # ── What asks what a document is as a whole is given its map in short ────────
 
 IN_SHORT = ("What it is about: Two people write to each other about a boat they bought.\n"
