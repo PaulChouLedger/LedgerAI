@@ -338,10 +338,29 @@ esac
 echo "ldconfig $*" >> "$FAKE_STATE/calls.log"
 """,
     # Says the board's power mode the way NVIDIA's tool does, when the test has given it one.
+    # `-m NUMBER` sets it for the next start; the cores stay as they are until a test turns them on.
     "nvpmodel": """
-[ "$1" = "-q" ] && [ -e "$FAKE_STATE/power_mode" ] || exit 1
-echo "NV Power Mode: $(cat "$FAKE_STATE/power_mode")"
-echo 2
+echo "nvpmodel $*" >> "$FAKE_STATE/calls.log"
+if [ "$1" = "-q" ]; then
+  [ -e "$FAKE_STATE/power_mode" ] || exit 1
+  echo "NV Power Mode: $(cat "$FAKE_STATE/power_mode")"
+  echo 2
+  exit 0
+fi
+if [ "$1" = "-m" ]; then
+  echo "MAXN" > "$FAKE_STATE/power_mode"
+  exit 0
+fi
+exit 1
+""",
+    "reboot": """
+echo "reboot $*" >> "$FAKE_STATE/calls.log"
+""",
+    "runuser": """
+echo "runuser $*" >> "$FAKE_STATE/calls.log"
+[ "$1" = "-u" ] && shift 2
+[ "${1:-}" = "--" ] && shift
+exec "$@"
 """,
     # The accounts service: keeps the session the account is logged in to.
     "busctl": """
@@ -412,6 +431,10 @@ class Board:
         self.cpu.mkdir()
         (self.cpu / "present").write_text("0-5\n")
         (self.cpu / "online").write_text("0-5\n")
+        (self.etc / "nvpmodel.conf").write_text("< POWER_MODEL ID=0 NAME=MAXN >\n")
+        self.install_resume = self.etc / "usr-local-lib-aura" / "install_resume"
+        self.install_resume_state = self.etc / "var-lib-aura" / "install_resume"
+        self.install_resume_sudoers = self.etc / "sudoers.d" / "90-aura-install-resume"
 
         self.venv = self.home / environment_name(self.repo)
         self.units_dir = self.etc / "systemd"
@@ -494,6 +517,10 @@ class Board:
             L4T_RELEASE_FILE="{self.etc}/nv_tegra_release"
             CUDA_DIR="{self.etc}/cuda"
             CPU_DIR="{self.cpu}"
+            POWER_MODES_FILE="{self.etc}/nvpmodel.conf"
+            INSTALL_RESUME_FILE="{self.install_resume}"
+            INSTALL_RESUME_STATE="{self.install_resume_state}"
+            INSTALL_RESUME_SUDOERS="{self.install_resume_sudoers}"
             SYSTEMD_DIR="{self.units_dir}"
             GUARD_FILE="{self.guard}"
             GUARD_OWNER="{self.guard_owner}"
@@ -693,6 +720,8 @@ def test_full_install_on_a_new_board(board):
         ["systemctl stop nvfancontrol.service", "systemctl start nvfancontrol.service",
          "systemctl start aura-update-guard.timer", "systemctl restart aura-panel-light.service"]
     assert board.fan_follows() == "aura"
+    assert (board.repo / "data" / "update_url").read_text().strip() == setting("UPDATE_URL_DEFAULT")
+    assert "sudo reboot" in calls
 
 
 def test_each_model_the_app_loads_by_name_is_downloaded_under_that_name(board):
@@ -844,6 +873,17 @@ def test_running_it_again_downloads_and_creates_nothing_twice(board):
     assert "microphone tuning tool" not in result.stdout
 
 
+def test_an_update_url_already_on_the_puck_is_kept(board):
+    """A test puck points at the test channel; a later install must not move it."""
+    url = board.repo / "data" / "update_url"
+    url.parent.mkdir()
+    kept = "https://github.com/PaulChouLedger/LedgerAI/releases/download/puck-update/manifest.json"
+    url.write_text(kept + "\n")
+    result = board.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert url.read_text().strip() == kept
+
+
 # --- Refusing and failing --------------------------------------------------------
 
 @pytest.mark.parametrize("change, said", [
@@ -852,8 +892,6 @@ def test_running_it_again_downloads_and_creates_nothing_twice(board):
     (lambda b: (b.etc / "nv_tegra_release").write_text("# R35 (release), REVISION: 4.1\n"), "L4T R35"),
     (lambda b: shutil.rmtree(b.etc / "cuda"), "nvidia-jetpack"),
     (lambda b: b.flag("python_version", "3.8\n"), "Python 3.10"),
-    (lambda b: cores(b, present="0-7", online="0-3"), "4 of the 8 processor cores are switched off"),
-    (lambda b: cores(b, present="0-7", online="0-3,6"), "3 of the 8 processor cores are switched off"),
 ])
 def test_refuses_an_unsuitable_machine_without_changing_it(board, change, said):
     change(board)
@@ -866,6 +904,19 @@ def test_refuses_an_unsuitable_machine_without_changing_it(board, change, said):
     assert not board.log.exists() and not board.venv.exists()
 
 
+@pytest.mark.parametrize("present, online, said", [
+    ("0-7", "0-3", "4 of the 8 processor cores are switched off"),
+    ("0-7", "0-3,6", "3 of the 8 processor cores are switched off"),
+])
+def test_a_stage_refuses_when_cores_are_off(board, present, online, said):
+    cores(board, present=present, online=online)
+    result = board.run("--stage", "python")
+    assert result.returncode == 1
+    assert said in result.stderr
+    assert "Nothing was changed." in result.stderr
+    assert board.changes() == []
+
+
 def cores(board, present: str, online: str) -> None:
     (board.cpu / "present").write_text(present + "\n")
     (board.cpu / "online").write_text(online + "\n")
@@ -876,22 +927,37 @@ def test_cores_that_a_power_mode_switched_off_are_named_with_the_mode_and_the_wa
     then damages the memory of the process that imports it, and the environment check dies."""
     cores(board, present="0-7", online="0-3")
     board.flag("power_mode", "15W\n")
-    result = board.run()
-    assert result.returncode == 1
-    assert "4 of the 8 processor cores are switched off (power mode 15W)" in result.stderr
-    assert "sudo nvpmodel -m" in result.stderr and "/etc/nvpmodel.conf" in result.stderr
-    assert board.changes() == []
 
     check = board.run("--check")
     assert check.returncode == 1
     assert "MISSING  4 of the 8 processor cores are switched off (power mode 15W)" in check.stdout
     assert "every processor core on" not in check.stdout
+    assert board.changes() == []
 
-    # With every core on, the install goes ahead and the check says so.
+    # A full install sets MAXN, arms the resume, and starts the board again. The stages wait.
+    result = board.run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "nvpmodel -m 0" in board.calls()
+    assert any(call.startswith("reboot") or call == "sudo reboot" or call.startswith("sudo reboot")
+               for call in board.calls())
+    assert board.install_resume.is_file()
+    assert board.install_resume_state.is_file()
+    assert board.install_resume_sudoers.is_file()
+    assert (board.units_dir / "aura-install-resume.service").is_file()
+    assert "systemctl enable aura-install-resume.service" in board.calls()
+    assert not board.venv.exists()
+    assert "continues by itself" in result.stdout
+
+    # After that start the cores are on. Running the install again finishes it, writes the
+    # update address, takes the resume away, and starts the board again.
     cores(board, present="0-7", online="0-7")
+    board.flag("power_mode", "MAXN\n")
     result = board.run()
     assert result.returncode == 0, result.stdout + result.stderr
     assert "every processor core on" in result.stdout
+    assert (board.repo / "data" / "update_url").read_text().strip() == setting("UPDATE_URL_DEFAULT")
+    assert not board.install_resume_sudoers.exists()
+    assert not (board.units_dir / "aura-install-resume.service").exists()
 
 
 def test_a_machine_that_does_not_list_its_cores_is_not_refused_for_it(board):
@@ -1386,6 +1452,7 @@ def test_check_on_a_new_board_lists_what_is_missing_and_changes_nothing(board):
                  "MISSING  changing network settings (the Wi-Fi page)"):
         assert line in result.stdout
     assert "ok       nvfancontrol.service runs" in result.stdout
+    assert "MISSING  data/update_url" in result.stdout
     assert "Something is missing" in result.stdout
     assert board.changes() == []
     assert not board.log.exists()

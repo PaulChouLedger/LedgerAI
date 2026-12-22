@@ -2,10 +2,16 @@
 # Set up a new Jetson so the app can run: system packages, the Python
 # environment, the models, the microphone's tuning tool and the systemd units.
 #
-# Run it on the board, in a terminal, after ops/deploy.sh has copied the repo.
-# From the Mac that is:
+# Run it on the board, in a terminal, after the tree is in ~/LedgerAI
+# (a clone of main, or ops/deploy.sh). From the Mac that is:
 #
 #   ssh -t jetson-nx LedgerAI/setup/install_board.sh
+#
+# On a freshly flashed Orin NX the cores are half off. This script sets the
+# power mode that has every core on, starts the board again, and continues
+# by itself after that start. When the check has passed it writes
+# data/update_url if that file is not there, and starts the board again so
+# the groups and the units take effect.
 #
 #   setup/install_board.sh                     run every stage, then the check
 #   setup/install_board.sh --check             change nothing; report what is and is not in place
@@ -58,6 +64,20 @@ CUDA_DIR="/usr/local/cuda-12.6"
 # every time; with one off or none it did not.
 CPU_DIR="/sys/devices/system/cpu"
 POWER_MODES_FILE="/etc/nvpmodel.conf"
+# After the power mode is set the board has to start again before the cores
+# come on. A reboot ends this script, so the install writes where it is and a
+# unit starts it again at the next boot (setup/install_resume.sh).
+INSTALL_RESUME_SOURCE="setup/install_resume.sh"
+INSTALL_RESUME_FILE="/usr/local/lib/aura/install_resume"
+INSTALL_RESUME_UNIT="aura-install-resume.service"
+INSTALL_RESUME_STATE="/var/lib/aura/install_resume"
+# sudo during that next start: nobody is there to type the password. Removed
+# when the install has finished.
+INSTALL_RESUME_SUDOERS="/etc/sudoers.d/90-aura-install-resume"
+# A new puck looks for packs on the release channel. Written only when the
+# file is not there: a puck already pointed at the test channel keeps it.
+UPDATE_URL_DEFAULT="https://github.com/PaulChouLedger/LedgerAI/releases/download/aura-release/manifest.json"
+UPDATE_URL_FILE=""   # set after AURA_REPO_DIR is known
 
 # onnxruntime: NVIDIA's Jetson build. PyPI has a package of the same name
 # that runs on the CPU only, so it is installed from the Jetson index alone
@@ -468,6 +488,7 @@ VENV_PYTHON="$AURA_VENV_DIR/bin/python"
 # pack's tree takes over when it is put in place.
 MODELS_DIR="${AURA_MODELS_DIR:-$AURA_REPO_DIR/models}"
 LOG_FILE="${AURA_INSTALL_LOG:-$HOME/aura-install.log}"
+UPDATE_URL_FILE="$AURA_REPO_DIR/data/update_url"
 
 venv_pip() { "$VENV_PYTHON" -m pip "$@"; }
 
@@ -1107,6 +1128,116 @@ power_mode() {
     nvpmodel -q 2>/dev/null | sed -n 's/^NV Power Mode: *//p' | head -1
 }
 
+# True when the kernel lists cores and some of them are off.
+cores_are_off() {
+    local present on
+    present="$(cores_in "$CPU_DIR/present")"
+    on="$(cores_in "$CPU_DIR/online")"
+    [ -n "$present" ] && [ -n "$on" ] && [ "$on" -lt "$present" ]
+}
+
+# The nvpmodel number of a mode that has every core on. MAXN, then MAXN_SUPER,
+# then 0 (MAXN on an Orin NX as it is numbered).
+power_mode_with_all_cores() {
+    local line id
+    if [ -r "$POWER_MODES_FILE" ]; then
+        while IFS= read -r line; do
+            case "$line" in
+                *POWER_MODEL*NAME=MAXN_SUPER*|*POWER_MODEL*NAME=\"MAXN_SUPER\"*) ;;
+                *POWER_MODEL*NAME=MAXN*|*POWER_MODEL*NAME=\"MAXN\"*)
+                    id="$(printf '%s\n' "$line" | sed -n 's/.*ID=\([0-9][0-9]*\).*/\1/p')"
+                    [ -n "$id" ] && { echo "$id"; return 0; }
+                    ;;
+            esac
+        done < "$POWER_MODES_FILE"
+        while IFS= read -r line; do
+            case "$line" in
+                *POWER_MODEL*NAME=MAXN_SUPER*|*POWER_MODEL*NAME=\"MAXN_SUPER\"*)
+                    id="$(printf '%s\n' "$line" | sed -n 's/.*ID=\([0-9][0-9]*\).*/\1/p')"
+                    [ -n "$id" ] && { echo "$id"; return 0; }
+                    ;;
+            esac
+        done < "$POWER_MODES_FILE"
+    fi
+    echo 0
+}
+
+# Write the resume unit, the state, and a sudo rule that lasts until the
+# install has finished. The next start of the board runs the install again.
+arm_install_resume() {
+    local unit rule
+    sudo mkdir -p "$(dirname "$INSTALL_RESUME_STATE")" "$(dirname "$INSTALL_RESUME_FILE")"
+    printf 'account=%s\nhome=%s\nrepo=%s\n' "$ACCOUNT" "$HOME" "$AURA_REPO_DIR" \
+        | sudo tee "$INSTALL_RESUME_STATE" >/dev/null
+    sudo chmod 644 "$INSTALL_RESUME_STATE"
+    sudo install -D -m 755 -o root -g root "$SOURCE_DIR/$INSTALL_RESUME_SOURCE" "$INSTALL_RESUME_FILE"
+    unit="$(mktemp)"
+    cat > "$unit" <<EOF
+[Unit]
+Description=Continue Aura's install after the power-mode start
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$INSTALL_RESUME_FILE
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    sudo install -m 644 -o root -g root "$unit" "$SYSTEMD_DIR/$INSTALL_RESUME_UNIT"
+    rm -f "$unit"
+    rule="$(mktemp)"
+    printf '%s ALL=(root) NOPASSWD:ALL\n' "$ACCOUNT" > "$rule"
+    sudo visudo -cf "$rule" >/dev/null || { rm -f "$rule"; die "the resume sudo rule did not pass visudo's check"; }
+    sudo install -m 440 -o root -g root "$rule" "$INSTALL_RESUME_SUDOERS"
+    rm -f "$rule"
+    sudo systemctl daemon-reload
+    sudo systemctl enable "$INSTALL_RESUME_UNIT"
+    note "After the next start, $INSTALL_RESUME_UNIT continues this install."
+}
+
+# Take the resume unit and its sudo rule away. Called when a full install
+# has passed the check, and harmless when they were never put there.
+clear_install_resume() {
+    if [ ! -e "$SYSTEMD_DIR/$INSTALL_RESUME_UNIT" ] && [ ! -e "$INSTALL_RESUME_SUDOERS" ] \
+            && [ ! -e "$INSTALL_RESUME_STATE" ]; then
+        return 0
+    fi
+    sudo systemctl disable "$INSTALL_RESUME_UNIT" 2>/dev/null || true
+    sudo rm -f "$SYSTEMD_DIR/$INSTALL_RESUME_UNIT" "$INSTALL_RESUME_FILE" \
+        "$INSTALL_RESUME_STATE" "$INSTALL_RESUME_SUDOERS"
+    sudo systemctl daemon-reload
+}
+
+# Set a power mode that has every core on, and start the board again. The
+# script does not return: the reboot ends it, and the resume unit continues.
+set_power_mode_and_reboot() {
+    local mode
+    command -v nvpmodel >/dev/null 2>&1 || die "nvpmodel is not on this board, so the power mode cannot be set"
+    mode="$(power_mode_with_all_cores)"
+    say "Power mode: every processor core has to be on (the wake word's engine damages memory otherwise)"
+    note "Setting nvpmodel -m $mode. The cores come on at the next start."
+    sudo nvpmodel -m "$mode" </dev/null || die "nvpmodel -m $mode failed"
+    arm_install_resume
+    note "The board starts again now. After that the install continues by itself."
+    sudo reboot
+    exit 0
+}
+
+# If data/update_url is not there, point this puck at the release channel.
+# A file that is already there is left: that is how a test puck stays on test.
+write_update_url_if_missing() {
+    mkdir -p "$(dirname "$UPDATE_URL_FILE")"
+    if [ -s "$UPDATE_URL_FILE" ]; then
+        note "This puck looks for updates at $(tr -d '\n' < "$UPDATE_URL_FILE")"
+    else
+        printf '%s\n' "$UPDATE_URL_DEFAULT" > "$UPDATE_URL_FILE"
+        note "This puck looks for updates at $UPDATE_URL_DEFAULT (data/update_url)"
+    fi
+}
+
 # Print one line per problem that makes this machine unsuitable. Prints nothing when all is well.
 preflight_problems() {
     if [ "$FROM_PACK" = 1 ]; then
@@ -1660,6 +1791,12 @@ run_check() {
         echo "ok       Jetson with L4T R$SUPPORTED_L4T_MAJOR, Python $SUPPORTED_PYTHON, every processor core on, $(free_gb) GB free"
     fi
     echo "         account $ACCOUNT, repo $AURA_REPO_DIR, environment $AURA_VENV_DIR"
+    if [ -s "$UPDATE_URL_FILE" ]; then
+        echo "ok       data/update_url ($(tr -d '\n' < "$UPDATE_URL_FILE"))"
+    else
+        echo "MISSING  data/update_url (the address this puck looks for a pack at)"
+        missing=1
+    fi
 
     say "Check: system packages"
     if command -v dpkg-query >/dev/null 2>&1; then
@@ -2047,10 +2184,19 @@ run_stages() {
         echo
         echo "Stage $only finished. Run setup/install_board.sh --check to see the whole picture."
     else
-        run_check
-        echo
-        echo "Next: reboot the board (sudo reboot). The app starts at boot, and the group"
-        echo "changes above take effect. Then, from the Mac: ops/status.sh"
+        write_update_url_if_missing
+        local check_status=0
+        run_check || check_status=$?
+        if [ "$check_status" -eq 0 ]; then
+            clear_install_resume
+            echo
+            echo "The board starts again now, so the groups and the units take effect."
+            sudo reboot
+        else
+            echo
+            echo "The check found something missing. The board is not started again."
+        fi
+        return "$check_status"
     fi
 }
 
@@ -2187,6 +2333,24 @@ main() {
             esac
             ;;
     esac
+
+    # A full install on a board whose cores are off sets the power mode and
+    # starts again; a stage, a pack and --check still refuse.
+    if [ "$mode" = install ] && [ "$FROM_PACK" != 1 ] && cores_are_off; then
+        local problems
+        problems="$(preflight_problems | grep -v 'processor cores are switched off' || true)"
+        if [ -n "$problems" ]; then
+            echo "This machine cannot be set up by this script:" >&2
+            echo "$problems" | sed 's/^/  - /' >&2
+            echo "Nothing was changed." >&2
+            exit 1
+        fi
+        set +e
+        ( set -e; set_power_mode_and_reboot ) 2>&1 | tee -a "$LOG_FILE"
+        status="${PIPESTATUS[0]}"
+        set -e
+        return "$status"
+    fi
 
     require_preflight
 

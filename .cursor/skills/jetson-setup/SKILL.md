@@ -49,13 +49,15 @@ AURA_LEAD=1 ops/deploy.sh   # the lead only; creates ~/LedgerAI on the board (JE
 
 ## 4. Install (user)
 
-First the power mode: `ssh jetson-nx 'nvpmodel -q; cat /sys/devices/system/cpu/online /sys/devices/system/cpu/present'`. The install refuses a board with a processor core switched off, because NVIDIA's onnxruntime damages the memory of the process that imports it then, and a new Orin NX has four of its eight off (its 15 W mode). `/etc/nvpmodel.conf` on the board lists its modes with the cores each has on (`CPU_ONLINE`); which one is the user's to say, since it decides how hot the puck runs. `ssh -t jetson-nx sudo nvpmodel -m NUMBER` sets it and asks to restart the board (**user**).
-
-The script asks for the sudo password, so it needs a real terminal (`-t`). There is one language model, Qwen3.5-9B for the Orin NX 16 GB, and nothing to choose.
+The tree has to be on the board first (`git clone -b main … ~/LedgerAI`, or a copy). Then one command:
 
 ```bash
 ssh -t jetson-nx LedgerAI/setup/install_board.sh
 ```
+
+The script asks for the sudo password, so it needs a real terminal (`-t`). There is one language model, Qwen3.5-9B for the Orin NX 16 GB, and nothing to choose.
+
+A new Orin NX starts with half its cores off (15 W). The install sets the mode that has every core on (MAXN), starts the board again, and **continues by itself** after that start (`aura-install-resume.service`). A reboot ends the running script; that is why the resume unit is there. When the check has passed it writes `data/update_url` to the release channel if that file is not there, and starts the board again so the groups and the units take effect.
 
 It runs four stages and then a check:
 
@@ -82,11 +84,10 @@ Do not work around a failed `python` stage by installing a package by hand from 
 ops/run_remote.sh 'setup/install_board.sh --check'    # changes nothing; exit 0 = everything in place
 ```
 
-Every line must read `ok`. A `warn` line is an optional feature that is unavailable (the line says which). Then:
+Every line must read `ok`. A full install that passes the check starts the board again itself, so the groups and the units take effect. Then, once it is back:
 
 ```bash
-ssh -t jetson-nx sudo reboot       # user: the group changes need a new login, and the units start at boot
-ops/status.sh                      # once the board is back: both units active
+ops/status.sh                      # both units active
 ops/logs.sh unit aura4.service 200
 ```
 
