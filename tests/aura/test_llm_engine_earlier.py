@@ -13,6 +13,7 @@ Limit: what the model makes of an earlier exchange is only shown with the model.
 Run:  .venv/bin/python -m pytest tests/aura/test_llm_engine_earlier.py -q
 """
 
+import sys
 import time
 
 import pytest
@@ -150,7 +151,7 @@ def test_what_asks_back_for_something_nothing_is_close_to_is_told_so_when_she_ha
     # ... and a device that has put nothing away is asked as it always was
     engine._search.last = []
     for said in ("What did you say about my brother's wedding?", "What did we talk about last time?"):
-        assert last_of(engine._llm.asked[-1][0]) != asked(engine, said) == f"[Nothing was found in my documents for this.]\n\n{said}"
+        assert last_of(engine._llm.asked[-1][0]) != asked(engine, said) == f"{sys.modules[type(engine).__module__].NO_PASSAGES}\n\n{said}"
     # with a passage of the documents for it she is asked as she was before there was any of this
     engine = engine_with(on_the_19th, Model(), [BERTH])
     said = asked(engine, "Remind me what the berth costs.")

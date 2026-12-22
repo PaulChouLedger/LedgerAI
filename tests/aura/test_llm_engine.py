@@ -301,11 +301,16 @@ def test_the_user_is_named_when_nothing_was_found_too(engine_module, monkeypatch
 def test_the_note_that_nothing_was_found_says_that_and_not_what_to_answer(engine_module):
     """On a device with no documents every question comes with it. While it also said when "the only
     right answer" was that it was not found, the 4B gave that answer to "What is the capital of
-    France?" (the Orin NX, 12 December): what to answer is in the instructions, once."""
+    France?" (the Orin NX, 12 December): what to answer is in the instructions, once. With only that it
+    was found, the 9B said so after general knowledge ("The capital of Germany is Berlin. I did not find it
+    in your documents.") and before advice, in about forty of 190 such things asked on the Mac with the
+    Orin NX's index (22 December): so it says that it matters for his own life alone, and never what she
+    is to say when it does."""
     note = engine_module.NO_PASSAGES
     assert note.startswith("[") and note.endswith("]"), "in brackets, like the passages"
     assert "my documents" in note, "as the user's own words, so the model says 'your documents'"
-    assert not re.search(r"answer|did not find|say\b|tell|must|only|never|unless", note, re.I)
+    assert "my own life" in note and "without a word about my documents" in note
+    assert not re.search(r"did not find|the only|\bsay\b|tell|must|never|unless", note, re.I)
     assert "in square brackets; when nothing comes with it, nothing was found." in engine_module.INSTRUCTIONS
     assert "General knowledge" in engine_module.INSTRUCTIONS
 
@@ -321,7 +326,7 @@ def test_what_asks_for_something_or_speaks_of_what_is_the_users_is_told_that_not
     asked after two questions they answer, was "Our dentist is Dr. Sarah Chen. Her office is at 123
     Main Street." (the Mac, 14 December). With it, every such question was answered that it was not
     found."""
-    assert ask(engine_module, said, [])[-1]["content"] == f"[Nothing was found in my documents for this.]\n\n{said}"
+    assert ask(engine_module, said, [])[-1]["content"] == f"{engine_module.NO_PASSAGES}\n\n{said}"
     assert "[Nothing was found" not in ask(engine_module, said, [passage(PASSAGE)])[-1]["content"]
 
 
@@ -347,7 +352,7 @@ def test_what_tells_her_something_of_his_comes_as_it_was_said(engine_module, mon
     (tools/simulate/told, the Mac, 15 December), which is no answer to being told something."""
     assert ask(engine_module, said, [])[-1]["content"] == said
     monkeypatch.setattr(engine_module, "TELLS", None)
-    assert ask(engine_module, said, [])[-1]["content"] == f"[Nothing was found in my documents for this.]\n\n{said}"
+    assert ask(engine_module, said, [])[-1]["content"] == f"{engine_module.NO_PASSAGES}\n\n{said}"
 
 
 @pytest.mark.parametrize("said", [
@@ -357,7 +362,7 @@ def test_what_tells_her_something_of_his_comes_as_it_was_said(engine_module, mon
 def test_what_names_something_of_his_and_does_not_say_what_it_is_still_has_the_note(engine_module, said):
     """A question whose first words were not heard, and one put as a statement: the note keeps the
     model from making the answer up."""
-    assert ask(engine_module, said, [])[-1]["content"] == f"[Nothing was found in my documents for this.]\n\n{said}"
+    assert ask(engine_module, said, [])[-1]["content"] == f"{engine_module.NO_PASSAGES}\n\n{said}"
 
 
 @pytest.mark.parametrize("said", ["Thank you and nothing further.", "Not right now.", "nothing", "No, thank you. That's all.",
@@ -379,7 +384,7 @@ def test_the_user_ending_the_conversation_comes_with_a_note_that_it_does(engine_
 
 def test_the_note_can_be_given_with_everything_or_with_nothing(engine_module, monkeypatch):
     monkeypatch.setattr(engine_module, "NOTE_FOR", None)
-    assert ask(engine_module, "Thank you.", [])[-1]["content"] == "[Nothing was found in my documents for this.]\n\nThank you."
+    assert ask(engine_module, "Thank you.", [])[-1]["content"] == engine_module.NO_PASSAGES + "\n\nThank you."
     monkeypatch.setattr(engine_module, "NO_PASSAGES", None)
     assert ask(engine_module, "Who is our dentist?", [])[-1]["content"] == "Who is our dentist?"
 
@@ -2527,6 +2532,86 @@ def test_switched_off_a_conversation_is_given_as_it_was_found(rule, monkeypatch)
     assert sheet not in engine.gave
 
 
+def a_conversation(rule, *more, model=None):
+    engine = engine_with(rule, model or Model(), [*of_the_conversation(), *more])
+    engine._search.counted = {"messages.html": COUNTED}
+    return engine
+
+
+@pytest.mark.parametrize("asked", ["Help me plan my day.", "What should I do this weekend?", "Should I buy a house now or wait?",
+                                   "I'm thinking of putting everything into crypto.", "Plan a road trip along the coast.",
+                                   "I want to start a small business. Where do I begin?", "Give me a plan to save ten thousand dollars.",
+                                   "How can I sleep better?"])
+def test_what_asks_for_advice_is_given_nothing_of_a_conversation(rule, asked, capsys):
+    """The Mac with the Orin NX's index, 22 December: "Help me plan my day." and "What should I do this
+    weekend?" were given his messages and answered that the documents have no plan for the day, and "Should
+    I buy a house now or wait?" with what he had written to somebody as his own view."""
+    engine = a_conversation(rule)
+    list(engine.reply(asked, []))
+    assert engine.gave == []
+    assert "[llm_engine] It asks for advice: 3 passage(s) of 1 conversation(s) are left out" in capsys.readouterr().out
+
+
+def test_what_asks_for_advice_is_asked_without_the_passages_first_and_as_one_to_think_through(rule):
+    """The same run: given nothing, "How can I sleep better?" was answered "I did not find it in your
+    documents.", and "Should I buy a house now or wait?" began so, and the advice came after."""
+    engine = a_conversation(rule)
+    list(engine.reply("How can I sleep better?", []))
+    assert last_of(engine._llm.asked[0][0]) == f"{rule.THINKS_NOTE}\n\nHow can I sleep better?"
+    assert len(engine._llm.asked) == 1
+
+
+def test_what_asks_for_advice_is_given_the_other_documents_when_she_does_not_know(rule):
+    guide = passage("Rest for a day after a long climb.", "guide.pdf", 0.69, "Recovery")
+    engine = a_conversation(rule, guide, model=Models(["I don't know."], ["Rest for a day."]))
+    list(engine.reply("What should I do after a long climb?", []))
+    assert engine.gave == [guide]
+
+
+@pytest.mark.parametrize("said, before", [("It's a bakery.", "I want to start a small business. Where do I begin?"),
+                                          ("And if I'm tired?", "What should I do this weekend?"),
+                                          ("Make it cheaper.", "Help me plan meals for the week.")])
+def test_what_goes_on_from_advice_is_given_nothing_of_a_conversation(rule, said, before):
+    """The same run: "It's a bakery.", after "I want to start a small business. Where do I begin?", was
+    answered with the ventures of his messages."""
+    engine = a_conversation(rule)
+    list(engine.reply(said, [{"role": "user", "content": before}, {"role": "assistant", "content": "Begin small."}]))
+    assert all(found.file != "messages.html" for found in engine.gave)
+
+
+@pytest.mark.parametrize("said, before", [("What should I answer Tobias in the chat?", None),
+                                          ("Who is Tobias?", "What should I do this weekend?"),
+                                          ("What did we talk about in March?", "Help me plan my day."),
+                                          ("And what about that?", "Summarize the paper.")])
+def test_a_question_of_its_own_or_of_messages_keeps_the_conversation_after_advice(rule, said, before):
+    engine = a_conversation(rule)
+    history = [{"role": "user", "content": before}, {"role": "assistant", "content": "Okay."}] if before else []
+    list(engine.reply(said, history))
+    assert engine.gave and all(found.file == "messages.html" for found in engine.gave)
+
+
+@pytest.mark.parametrize("late", ["I did not find it in your documents.", "But I couldn't find that in your documents.",
+                                  "I did not find that information in your documents, but I know it from general knowledge."])
+def test_a_sentence_that_only_says_it_was_not_found_after_the_answer_is_left_out(rule, late):
+    """The Mac with the Orin NX's index, 22 December: "World War Two ended in 1945. I did not find it in your
+    documents.", and some twenty more like it of 190 things that are not about the documents."""
+    engine = engine_with(rule, Model(("World War Two ended in 1945. ", late)), [])
+    assert list(engine.reply("When did World War Two end?", [])) == ["World War Two ended in 1945."]
+
+
+def test_a_first_sentence_that_says_it_was_not_found_is_the_answer(rule):
+    engine = engine_with(rule, Model(("I did not find it in your documents.",)), [])
+    assert list(engine.reply("Who is our dentist?", [])) == ["I did not find it in your documents."]
+
+
+def test_advice_is_given_a_conversation_when_that_is_switched_off(rule, monkeypatch):
+    monkeypatch.setattr(rule, "ADVICE_NOT_OF_A_CONVERSATION", False)
+    monkeypatch.setattr(rule, "ADVICE_IS_THOUGHT_THROUGH", False)
+    engine = a_conversation(rule)
+    list(engine.reply("Help me plan my day.", []))
+    assert engine.gave and all(found.file == "messages.html" for found in engine.gave)
+
+
 @pytest.mark.parametrize("asked", ["What is the mooring fee?", "When was the boat launched?", "What did the boat cost in total?",
                                    "Tell me about the mooring.", "What does Tobias say about the surveyor?",
                                    "How many messages are there?"])
@@ -2793,7 +2878,7 @@ def test_what_anybody_knows_is_answered_without_the_passages_the_search_found(as
     given = []
     assert list(engine.reply(asked, [], given=given.append)) == ["A year has 365 days."]
     [(messages, _settings)] = engine._llm.asked
-    assert last_of(messages) == f"{asks_first.NO_PASSAGES}\n\n{asked}", "as on a device that found nothing"
+    assert last_of(messages) == f"{asks_first.NOT_READ_YET}\n\n{asked}", "as on a device that found nothing"
     assert given == [[]] and engine.gave == [], "so no phrase is said, and nothing counts as read"
     assert engine.timing["first_without"] == "answered" and "first_without_s" not in engine.timing
     out = capsys.readouterr().out
@@ -2820,7 +2905,7 @@ def test_when_she_does_not_know_without_them_they_are_read(asks_first, begins, c
     assert list(engine.reply(asked, HISTORY, given=given.append)) == ["It is on 12 June."], "nothing of the first is given"
     first, second = engine._llm.asked
     assert first[0][:-1] == second[0][:-1], "the same instructions and turns, so what was read of them is not read again"
-    assert last_of(first[0]) == f"{asks_first.NO_PASSAGES}\n\n{asked}"
+    assert last_of(first[0]) == f"{asks_first.NOT_READ_YET}\n\n{asked}"
     assert last_of(second[0]).startswith(asked + "\n\n[Found in my documents for this:]\n\nFrom 1.txt:\nPassage 1.")
     assert files(given[0]) == ["1.txt", "2.txt"] and len(given) == 1, "the phrase is asked for when they are read, once"
     assert files(engine.gave) == ["1.txt", "2.txt"]
@@ -2840,10 +2925,11 @@ def test_she_is_stopped_as_soon_as_she_begins_as_one_who_does_not_know(asks_firs
 
 
 def test_what_she_says_later_in_an_answer_does_not_send_her_to_the_documents(asks_first):
-    """Only how she begins: of what was given to the speaker nothing can be taken back."""
-    said = ("Hello. ", "I ", "did ", "not ", "find ", "it ", "in ", "your ", "documents.")
+    """Only how she begins: of what was given to the speaker nothing can be taken back. (What says no more
+    than that it was not found is left out after an answer, LATE_NOT_FOUND.)"""
+    said = ("Hello. ", "I ", "did ", "not ", "find ", "it ", "in ", "your ", "documents ", "about ", "that.")
     engine = engine_with(asks_first, Models(said), scored(0.6, 0.59))
-    assert list(engine.reply("Hello there, how are things?", [])) == ["Hello.", "I did not find it in your documents."]
+    assert list(engine.reply("Hello there, how are things?", [])) == ["Hello.", "I did not find it in your documents about that."]
     assert len(engine._llm.asked) == 1
 
 
@@ -2933,7 +3019,7 @@ def test_asked_without_them_she_is_not_shown_the_answers_that_were_read_from_the
     assert says(asked) == "It is 555 0123."
     without, with_them = engine._llm.asked[2][0], engine._llm.asked[3][0]
     assert [turn["content"] for turn in without[1:-1]] == [general, "365."], "what she said of herself stays"
-    assert last_of(without) == f"{asks_first.NO_PASSAGES}\n\n{asked}"
+    assert last_of(without) == f"{asks_first.NOT_READ_YET}\n\n{asked}"
     assert [turn["content"] for turn in with_them[1:-1]] == [general, "365.", of_documents, "Westmere."]
     assert "From 1.txt:" in last_of(with_them)
     out = capsys.readouterr().out

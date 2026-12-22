@@ -165,6 +165,28 @@ OTHER_THAN_A_CONVERSATION = re.compile(
 OF_A_CONVERSATION = re.compile(
     r"\b(messages?|chats?|conversations?|texts?|texted|wrote|talk(?:ed|s|ing)?|discuss\w*)\b",
     re.IGNORECASE)
+# ... and so is what asks her for advice, a plan or what he should do (ADVISES, THINKS_WITH), and what goes on
+# from that in the same conversation until something is asked of a document: the answer is hers, and his
+# messages are no plan of his for it. On the Mac with the Orin NX's index on 22 December, of a hundred such
+# things, "Help me plan my day.", "What should I do this weekend?" and "Should I buy a house now or wait?"
+# were given his messages and answered that the documents have no plan for the day, or with what he had
+# written to somebody as his own view; "It's a bakery.", after "I want to start a small business. Where do I
+# begin?", was answered with the ventures of the messages. The other documents are given as before. False:
+# weighed as anything.
+ADVICE_NOT_OF_A_CONVERSATION = True
+ADVICE_GOES_ON_FOR = 3          # the things said before it that are looked back at
+# ... and she is asked it without the passages first, with THINKS_NOTE, as what asks her to think with him is
+# (THINKS_WITH): they are read only when she does not know without them. Given nothing, the same hundred were
+# answered "I did not find it in your documents." and then the advice, or not at all ("How can I sleep
+# better?"). False: weighed as any question.
+ADVICE_IS_THOUGHT_THROUGH = True
+ADVISES = re.compile(
+    r"\b(?:should|shall) (?:i|we)\b|\bwhat should (?:i|we)\b|\bwhere should\b|\bwhat (?:can|could|would) (?:i|we) do\b"
+    r"|\bwhat would you do\b|\bhelp me (?!find|look|remember|check|read|see)\w+|\bwhere do (?:i|we) (?:begin|start)\b"
+    r"|\bi(?:'m| am) thinking (?:of|about)\b|\b(?:advice|tips|suggest\w*|recommend\w*)\b"
+    r"|^\W*(?:(?:and|so|okay|ok|well|now|please|then)\b\W*)*plan\b"
+    r"|\bgive me (?:a |some )?(?:plan|ideas?)\b|\bhow (?:can|could|do) (?:i|we) (?:be|get|stay|become|feel|sleep|improve|save)\b",
+    re.IGNORECASE)
 # A follow-up that says little by itself ("And what does each of them do there?", "What did he do before
 # that?") is searched for as the conversation. When it points back at what was said (POINTS_BACK) and the
 # search with the earlier questions scores FOLLOW_UP_LEADS or more over its own, the passages of that
@@ -414,7 +436,8 @@ THINKS_SEES_ALL = True
 THINKS_NOTE = ("[I ask you to think this through with me: say the plan, the idea or the answer itself, your own, from what I have "
                "said and what you know. A new plan is sketched as three or four short steps I can take, in order, and you end by "
                "asking which I want to begin with. When I take up one of its steps, work that step out: what I do first in it, "
-               "in two or three short steps.]")
+               "in two or three short steps. Where you need something of mine that you do not know, take what is usual, say so "
+               "in a few words, and make it all the same: never say that you cannot, and say nothing of my documents.]")
 THINKS_AID = "[That is from my documents, for an aid only: use what helps, and say the plan, the idea or the answer itself, your own. Say nothing of what they do not have.]"
 RARE_TOGETHER = 2
 RARE_IN = 0.02
@@ -497,7 +520,7 @@ What you know:
 - When the user asks for a fact about their own life that the passages do not answer, or nothing was found, the whole answer is one sentence: "I did not find it in your documents." Never guess, and never answer such a question from general knowledge.
 - The documents matter only for such facts. Whatever else the user says or asks (what they think or plan, what you think, general knowledge, yourself) is answered without a word about the documents, found or not.
 - General knowledge, for questions that are not about the user. Give the answer, without saying how you know it.
-- The date and time below. You know nothing else about the present, such as the news or the weather, and you say so when asked.
+- The date and time below. You know nothing else about the present, such as the news or the weather: say so only when you are asked about it, and never speak of the internet unless you are asked.
 
 What you can do: answer questions, say what you think, and tell the time. You cannot set reminders or timers, send messages, play music or control other devices."""
 
@@ -527,7 +550,20 @@ What you can do: answer questions, say what you think, and tell the time. You ca
 # with none and 41 with it as it is; the two are questions to her that are
 # answered with a word about the documents. NOTE_FOR None: always, as until
 # then. NO_PASSAGES None: never. Not measured with the 7B or the 1.5B.
-NO_PASSAGES = "[Nothing was found in my documents for this.]"
+NO_PASSAGES = ("[Nothing was found in my documents for this. That matters only if I ask about my own life; anything else, answer "
+               "without a word about my documents.]")
+# ... and what she is told when she is asked without the passages first (SURE_FROM): that nothing was found, and
+# no more. That she then says it was not found is what has the passages read, and told that it matters only
+# for his own life, the 9B answered "What is the top food building?" of a game's guide with the Empire State
+# Building, and the guide was not read (the Mac with the Orin NX's index, 22 December). None: NO_PASSAGES.
+NOT_READ_YET = "[Nothing was found in my documents for this.]"
+# A sentence that says no more than that it was not found in the documents, after she has answered, is
+# left out: "World War Two ended in 1945. I did not find it in your documents." (the same run, about
+# twenty of 190 things that are not about the documents). When it is her first sentence it is her
+# answer, and what has the passages read. None: said.
+LATE_NOT_FOUND = re.compile(
+    r"\W*(?:but |however,? )?i (?:did not|didn't|could not|couldn't) find (?:it|that|this|that information|anything (?:about|on) "
+    r"(?:it|this|that))? ?in your documents(?:,? but i know it from general knowledge)?\W*$", re.IGNORECASE)
 NOTE_FOR = (r"\b(my|our|mine|ours)\b|^\W*(who|whom|whose|what|when|where|which|why|how|is|are|am|was|were|do|does|did|have|has|had"
             r"|can|could|will|would|should|shall|may|tell|give|show|read|find|look|list|name|check|remind)\b")
 # ... but not with what tells her something of his ("My wife's name is Elena.", "Our anniversary is on the
@@ -1085,7 +1121,7 @@ def you_are(prompt: str, passages: list, name: Optional[str]) -> str:
 
 
 def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: str = "", again: str = "",
-                    thinks: bool = False) -> list:
+                    thinks: bool = False, first_without: bool = False) -> list:
     """The chat messages for one reply. `passages` is the text found in the
     user's documents, or "" when nothing was found; `of_himself` is what the
     user told her of himself that bears on a question about himself, or "".
@@ -1129,6 +1165,9 @@ def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: 
     said = (f"{prompt}\n\n{given}\n\n{QUESTION_AGAIN.format(question=again or with_its_times_named(prompt))}" if given
             else f"{AN_ENDING}\n\n{prompt}" if AN_ENDING and ends_the_conversation(prompt)
             else f"{THINKS_NOTE}\n\n{prompt}" if thinks and THINKS_NOTE
+            else f"{NOT_READ_YET or NO_PASSAGES}\n\n{prompt}" if first_without and NO_PASSAGES and (NOTE_FOR is None
+                                                                                         or re.search(NOTE_FOR, prompt, re.IGNORECASE)
+                                                                                         and not (TELLS and TELLS.match(prompt)))
             else f"{NO_PASSAGES}\n\n{prompt}" if NO_PASSAGES and (NOTE_FOR is None or re.search(NOTE_FOR, prompt, re.IGNORECASE)
                                                              and not (TELLS and TELLS.match(prompt)))
             else prompt)
@@ -1219,6 +1258,7 @@ class LLMEngine:
         # passages the model was given for the last reply, once that was settled (`_gives`).
         self.not_sure = ""
         self.thinks_with = False        # ... and whether that is because it asks her to think with him (THINKS_WITH)
+        self.asks_advice = False        # whether what was last said asks for advice, or goes on from it (ADVISES)
         self.gave: list = []
         # the things of the documents that the question being answered names (ingest/named.py)
         self.named: list = []
@@ -1342,8 +1382,16 @@ class LLMEngine:
                     not alone or (NAMES_HIS_OWN is not None and NAMES_HIS_OWN.search(said))
                     or alone[0].heading in (about.LIST_HEADING, about.ABOUT_HEADING)):
                 after = []
-        leave_out = self._conversations_left_out(said, subject, aside)
-        if leave_out:
+        self.asks_advice = bool((ADVICE_NOT_OF_A_CONVERSATION or ADVICE_IS_THOUGHT_THROUGH) and self._asks_advice(said, earlier))
+        advises = self._conversations() if self.asks_advice and ADVICE_NOT_OF_A_CONVERSATION else ()
+        leave_out = advises or self._conversations_left_out(said, subject, aside)
+        if advises:
+            before = len(found)
+            found, after = [p for p in found if p.file not in advises], [p for p in after if p.file not in advises]
+            if len(found) < before:
+                    print(f"[llm_engine] It asks for advice: {before - len(found)} passage(s) of "
+                      f"{len(advises)} conversation(s) are left out")
+        elif leave_out:
             found, after = self._without(found, leave_out, asked), [passage for passage in after if passage.file not in leave_out]
         marks = [""] * len(found)
         their_list = self._their_list(said, found)
@@ -1405,7 +1453,7 @@ class LLMEngine:
         found += after
         marks += [""] * len(after)
         # (what was added after, by its words, its names or as his own, leaves out what was left out before)
-        if leave_out and not sides and any(passage.file not in leave_out for passage in found):
+        if leave_out and (advises or not sides and any(passage.file not in leave_out for passage in found)):
             for at in reversed(range(len(found))):
                 if found[at].file in leave_out:
                     del found[at], marks[at]
@@ -1495,8 +1543,8 @@ class LLMEngine:
         in this conversation."""
         # ... also when nothing was found, so that what she is given then has the note: on the Orin NX on 20 December
         # "Well, let's develop a plan to ..." found nothing close, and was answered in two sentences with no plan
-        self.thinks_with = bool(THINKS_WITH is not None and THINKS_WITH.search(said) and not whole
-                                and not asks_for_his_own(said) and not WHOLE.search(said))
+        self.thinks_with = bool((THINKS_WITH is not None and THINKS_WITH.search(said) and not asks_for_his_own(said)
+                                 or ADVICE_IS_THOUGHT_THROUGH and self.asks_advice) and not whole and not WHOLE.search(said))
         if self.thinks_with and found:
             return "this asks her to think with him"
         if not found or SURE_FROM is None or own is None or own >= SURE_FROM or leads or whole:
@@ -1594,6 +1642,45 @@ class LLMEngine:
         if file:
             print("[llm_engine] It names a document by its file's name: that one is the one asked about")
         return file
+
+    def _asks_advice(self, said: str, earlier: list) -> bool:
+        """Whether `said` asks for advice, a plan or what he should do (ADVISES, THINKS_WITH), or goes on
+        from such a thing asked earlier in this conversation (`earlier`) with nothing asked of a document
+        since; not when it speaks of messages, asks for a fact of his own, for the whole of something or
+        of a document by its name or kind."""
+        files = None
+
+        def advises(text: str) -> Optional[bool]:
+            nonlocal files
+            if OF_A_CONVERSATION.search(text):
+                return False
+            if ADVISES.search(text):    # "Where do I begin?" asks of him, and for no fact of his
+                return not WHOLE.search(text)
+            if THINKS_WITH is not None and THINKS_WITH.search(text):
+                return not (asks_for_his_own(text) or WHOLE.search(text))
+            if re.match(r"\W*(?:(?:and|but|so|or|what)\s+)?if\b", text, re.IGNORECASE):
+                return None     # "And if I'm tired?": a case put to what was advised, and no fact of his
+            if files is None:
+                files = self._search.files()
+            if (asks_for_his_own(text) or WHOLE.search(text) or OTHER_THAN_A_CONVERSATION.search(text)
+                    or (BY_ITS_NAME and named_document(text, files))):
+                return False
+            return None         # it says neither
+
+        does = advises(said)
+        # what goes on from it is a remark ("It's a bakery.") or points back ("And if I'm tired?"); a question of its
+        # own ("Who is Jonas?") is not
+        if does is None and earlier and (POINTS_BACK.search(A_TIME.sub(" ", said))
+                                         or not ((ASKS is not None and ASKS.search(said)) or REQUEST.search(said))):
+            for text in reversed(earlier[-ADVICE_GOES_ON_FOR:]):
+                does = advises(text)
+                if does is not None:
+                    break
+        return bool(does)
+
+    def _conversations(self) -> tuple:
+        """The documents that are a conversation he exported."""
+        return tuple(file for file in self._search.files() if chats.is_one(self._search.facts_of(file)))
 
     def _conversations_left_out(self, said: str, subject, aside: bool) -> tuple:
         """The conversations he exported that are left out of what `said` is given (NOT_OF_A_CONVERSATION):
@@ -1822,7 +1909,7 @@ class LLMEngine:
                     gave_up.append(written)
                 return bool(gave_up)
 
-            for sentence in self._writes(_build_messages("", shown, prompt, thinks=self.thinks_with), abort_event, timing, asked,
+            for sentence in self._writes(_build_messages("", shown, prompt, thinks=self.thinks_with, first_without=True), abort_event, timing, asked,
                                          she_does_not_know):
                 if not answers:
                     answers = True
@@ -2156,7 +2243,9 @@ class LLMEngine:
                 cut = choice["finish_reason"] == "length"
                 while (end := _next_to_give(text, begun)) is not None:
                     sentence, text = text[:end].strip(), text[end:]
-                    if sentence:
+                    if sentence and begun and LATE_NOT_FOUND is not None and LATE_NOT_FOUND.match(sentence):
+                        print("[llm_engine] A sentence that only says it was not found, after the answer, is left out")
+                    elif sentence:
                         yield sentence if begun else _with_a_capital(sentence)
                         begun = True
         if first is not None:
@@ -2166,6 +2255,8 @@ class LLMEngine:
                   f"{tokens} tokens written in {last - first:.2f} s")
         if cut:
             print(f"[llm_engine] The reply reached {MAX_TOKENS} tokens; not spoken: {text.strip()!r}")
+        elif text.strip() and begun and LATE_NOT_FOUND is not None and LATE_NOT_FOUND.match(text.strip()):
+            print("[llm_engine] A sentence that only says it was not found, after the answer, is left out")
         elif text.strip():
             yield text.strip() if begun else _with_a_capital(text.strip())
 
