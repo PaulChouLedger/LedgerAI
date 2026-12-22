@@ -468,6 +468,17 @@ MOST_OF_IT = 0.5
 # model and given with them (llm/sums.py): only of totals the rows themselves show to be such, so
 # only when all of a table's rows are among the passages.
 SUMS_ARE_WORKED_OUT = True
+# ... and, since 22 December, of all of a workbook, read from the index, whatever of it was found, when what is
+# asked wants a figure of it (sums.worked_out): each sheet's total, how many rows it has and its tax, their sum,
+# average, most and least, two sheets it names set against each other, the rows it asks after with what one of
+# them cost and their share, and which column is what a row came to. Also of a workbook that was not found,
+# when what is asked names one of its sheets or says "period" or "sheet". On the Mac with the Orin NX's index,
+# of sixty things asked of a workbook of three sheets, 27 were right: two prices added wrongly, a line left out,
+# what a row came to before tax taken for its price, and "How much did I spend in all three periods?" and
+# "What's the most I spent in one period?" answered that it was not found; with this, 50. 0: as until then.
+SUMS_READ_UP_TO = 60
+WORKBOOK = re.compile(r"\.(xlsx|xlsm|xls|ods|csv)$", re.IGNORECASE)
+OF_THE_SHEETS = re.compile(r"\b(periods?|sheets?)\b", re.IGNORECASE)
 
 # What the ingest counted of a document as a whole is given with its passages (llm/chats.py): of a
 # conversation exported from a messenger, how many messages it has, who wrote how many, and from when
@@ -502,7 +513,7 @@ You are Aura, the user's trusted advisor at home: you think for yourself, and yo
 
 How to answer:
 - One or two short sentences, starting with the answer itself. Never more than three, unless you are asked for all of something or for steps, and then at most five. When the answer has several parts, give every one of them.
-- Plain spoken words. No lists, no markdown, no emoji.
+- Plain spoken words. No lists, no markdown, no emoji, and never a file's name.
 - Speak to the user as "you". Never offer help and never ask what the user needs: no "How can I assist you?", no "Is there anything else?" and no "If you'd like, I can".
 - Small talk gets a few friendly words and nothing more: "Hello." is answered with "Hello.", "Thanks." with "You're welcome.", "How are you?" with "I'm well, thank you.", and a word on its own such as "Yes.", "No." or "Okay." with "Okay."
 
@@ -1678,6 +1689,35 @@ class LLMEngine:
                     break
         return bool(does)
 
+    def _worked_out(self, said: str, found: list) -> tuple:
+        """The workbook `said` asks a figure of (`_workbook_for`), every passage of it, and what is worked
+        out of it for `said` (sums.worked_out); or [] and ""."""
+        if not SUMS_ARE_WORKED_OUT or not SUMS_READ_UP_TO or OF_A_CONVERSATION.search(said):
+            return [], ""
+        of_documents = [passage for passage in found
+                        if passage.heading not in (about.LIST_HEADING, about.ABOUT_HEADING, about.WHOLE_HEADING)]
+        of_the_first = [passage for passage in of_documents if passage.file == of_documents[0].file]
+        workbook = self._workbook_for(said, of_the_first)
+        worked_out = sums.worked_out(said, workbook) if workbook else ""
+        return (workbook, worked_out) if worked_out else ([], "")
+
+    def _workbook_for(self, said: str, of_the_first: list) -> list:
+        """Every passage of the workbook `said` asks a figure of (SUMS_READ_UP_TO, sums.worked_out): the document
+        the best passage is of, when it is one, or else one that has a sheet `said` names, or the only one
+        there is when `said` says "period" or "sheet". Or []."""
+        if not sums.ACROSS.search(said) and not sums.HOW_MUCH.search(said):
+            return []
+        if of_the_first and WORKBOOK.search(of_the_first[0].file):
+            return self._search.all_of(of_the_first[0].file, said, SUMS_READ_UP_TO)
+        workbooks = [file for file in self._search.files() if WORKBOOK.search(file)]
+        for file in workbooks:
+            whole = self._search.all_of(file, said, SUMS_READ_UP_TO)
+            headings = {passage.heading for passage in whole if passage.heading}
+            if any(re.search(rf"\b{re.escape(heading)}\b", said, re.IGNORECASE) for heading in headings) or (
+                    OF_THE_SHEETS.search(said) and len(workbooks) == 1):
+                return whole
+        return []
+
     def _conversations(self) -> tuple:
         """The documents that are a conversation he exported."""
         return tuple(file for file in self._search.files() if chats.is_one(self._search.facts_of(file)))
@@ -1881,6 +1921,13 @@ class LLMEngine:
         of_earlier, read_then, instead = self._recalls(prompt, earlier, found)
         found = ([] if instead else found) + read_then
         self.timing = timing = {"search_s": time.monotonic() - asked}
+        # What it asks of a workbook is worked out by the code (llm/sums.py), since the model adds up
+        # wrongly and adds up all the same; she is given all of the workbook, and is not asked without it first.
+        workbook, worked_out = self._worked_out(prompt, found)
+        if worked_out:
+            conversations = self._conversations()
+            found = workbook + [passage for passage in found if passage not in workbook and passage.file not in conversations]
+            self.not_sure = ""
         # What he told her of himself that bears on it (llm/told.py), unless he is ending the conversation.
         of_himself = "" if ends_the_conversation(prompt) else told.about_text(prompt, earlier[-1] if earlier and POINTS_BACK.search(prompt) else "")
         limits = [] if ends_the_conversation(prompt) else told.limits(prompt)
@@ -1935,8 +1982,9 @@ class LLMEngine:
         of_documents = [passage for passage in found
                         if passage.heading not in (about.LIST_HEADING, about.ABOUT_HEADING, about.WHOLE_HEADING)]
         of_the_first = [passage for passage in of_documents if passage.file == of_documents[0].file]
-        worked_out = ""
-        if SUMS_ARE_WORKED_OUT and of_the_first and len(of_the_first) == self._search.how_many_of(of_the_first[0].file):
+        if worked_out:
+            print(f"[llm_engine] What it asks of a workbook was worked out for her, of all its {len(workbook)} passage(s)")
+        elif SUMS_ARE_WORKED_OUT and of_the_first and len(of_the_first) == self._search.how_many_of(of_the_first[0].file):
             worked_out = sums.line(of_the_first)
             if worked_out:
                 print(f"[llm_engine] The sum of {len(sums.totals(of_the_first))} totals in them was worked out for her")

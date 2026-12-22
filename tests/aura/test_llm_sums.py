@@ -127,3 +127,91 @@ def test_they_are_added_up_from_every_sheet(sums):
                                    "How much did the Falcon boards cost?"])        # no row has it
 def test_nothing_is_added_up_that_is_not_asked_or_is_one_row(sums, asked):
     assert sums.of_rows(asked, [under("Orders", ORDERS)]) == ""
+
+
+WITH_TAX_MARCH = ("Item: Clay; Qty: 10; Subtotal (excl. tax): 139; Tax: 11.47; Total: 150.47\n"
+                  "Item: Glaze; Qty: 2; Subtotal (excl. tax): 71.80; Tax: 5.92; Total: 77.72\n"
+                  "Item: GRAND TOTAL; Subtotal (excl. tax): 210.80; Tax: 17.39; Total: 228.19")
+WITH_TAX_APRIL = ("Item: Slab roller; Qty: 1; Subtotal (excl. tax): 615; Tax: 50.74; Total: 665.74\n"
+                  "Item: Glaze wheel; Qty: 2; Subtotal (excl. tax): 78; Tax: 6.44; Total: 84.44\n"
+                  "Item: GRAND TOTAL; Subtotal (excl. tax): 693; Tax: 57.18; Total: 750.18")
+
+
+def workbook():
+    return [under("March", WITH_TAX_MARCH, 1), under("April", WITH_TAX_APRIL, 5)]
+
+
+def test_what_asks_of_the_sheets_is_told_each_sheet_their_sum_average_most_and_least(sums):
+    """The Mac with the Orin NX's index, 22 December: "How much did I spend in all three periods?", "What
+    was the average per period?" and "What's the most I spent in one period?" were answered that it was
+    not found, and six prices with what a row came to before tax."""
+    said = sums.sheets("What was the average per period?", workbook())
+    assert said.startswith("[Worked out for you: of all the workbook, of each sheet, March: 2 rows, 228.19 (tax 17.39); "
+                           "April: 2 rows, 750.18 (tax 57.18); together they come to 978.37, 489.18 a sheet on average; "
+                           "the most is April (750.18), the least March (228.19); their tax comes to 74.57")
+    assert said.endswith('what a row came to is its "Total".]')
+
+
+def test_two_sheets_it_names_are_added_and_set_against_each_other(sums):
+    said = sums.sheets("How much more was April than March?", workbook())
+    assert "March and April together come to 978.37, and April is 521.99 more than March" in said
+
+
+def test_what_one_of_a_row_cost_is_worked_out_when_it_is_asked_for(sums):
+    assert sums.of_rows("What did each clay cost?", workbook()) == \
+        "[Worked out for you: Clay (March, 150.47, 10 of them at 15.05 each).]"
+
+
+def test_the_share_of_the_rows_it_asks_after_is_worked_out_of_all_of_it(sums):
+    said = sums.worked_out("What percentage of my spending was glaze?", workbook())
+    assert ('the 2 rows that have "glaze" are Glaze (March, 77.72) and Glaze wheel (April, 84.44), and they add up '
+            "to 162.16, which is 16.6 percent of all of it (978.37)" in said)
+
+
+def test_three_letters_pick_out_rows(sums):
+    """"How much did I spend on SSDs?" picked out nothing: four letters were the least."""
+    rows = under("August", "Item: Samsung SSD 1TB; Total: 81.18\nItem: Samsung SSD 2TB; Total: 243.54\n"
+                           "Item: Cable; Total: 10\nItem: GRAND TOTAL; Total: 334.72")
+    assert "and they add up to 324.72" in sums.of_rows("How much did I spend on SSDs?", [rows])
+
+
+@pytest.mark.parametrize("asked", ["Who sold the clay?", "What is the slab roller for?"])
+def test_nothing_is_worked_out_for_what_asks_no_figure(sums, asked):
+    assert sums.worked_out(asked, workbook()) == ""
+
+
+def test_each_thing_it_names_apart_is_picked_out_by_its_own_words(sums):
+    """The Mac with the Orin NX's index, 22 December: two boards named apart, both with a word that a third
+    row has too, were added up as all three of those rows, and she added the two up wrongly herself."""
+    said = sums.of_rows("How much did the clay and the glaze wheel cost together?", workbook())
+    assert said == ('[Worked out for you: the 2 rows that have "clay glaze wheel" are Clay (March, 150.47) and '
+                    "Glaze wheel (April, 84.44), and they add up to 234.91.]")
+
+
+def test_the_name_of_a_column_picks_out_no_row_and_a_total_is_no_row(sums):
+    """"tax" is in every row as its column's name, and was taken for a word of each, the grand total's too."""
+    assert sums.of_rows("How much tax did I pay?", workbook()) == ""
+    assert "GRAND TOTAL" not in sums.worked_out("How much did the clay and the glaze cost?", workbook())
+
+
+def test_a_tax_column_the_last_row_does_not_add_up_is_added_up_of_the_rows(sums):
+    """The September sheet's last row has its total and no tax: the tax asked of it was a sum of her own."""
+    sheet = under("September", "Item: Board; Qty: 4; Tax: 372.24; Total: 4884.2\nItem: Adapter; Qty: 1; Tax: 2.37; "
+                               "Total: 31.12\nItem: GRAND TOTAL; Total: 4915.32", 9)
+    said = sums.sheets("What's the total tax for March and September?", workbook()[:1] + [sheet])
+    assert "September: 2 rows, 4915.32 (tax 374.61)" in said
+    assert "the tax of March and September together comes to 392.00" in said
+
+
+def test_of_a_sheet_it_names_only_its_rows_and_its_share(sums):
+    """"How much did the Jetson boards cost in August?" was given the boards of every sheet, and "What
+    fraction of September was the Yahboom boards?" nothing, one row being no sum."""
+    of_each = {"March": 228.19, "April": 750.18}
+    assert "Glaze (March" not in sums.of_rows("How much did the glaze and the clay cost in April?", workbook(), 978.37, of_each)
+    assert sums.of_rows("What fraction of April was the glaze wheel?", workbook(), 978.37, of_each) == \
+        "[Worked out for you: Glaze wheel (April, 84.44), which is 11.3 percent of all of April (750.18).]"
+
+
+def test_all_but_what_it_leaves_out(sums):
+    assert sums.worked_out("How much was everything except the glaze wheel?", workbook()).endswith(
+        "[Worked out for you: all of it but Glaze wheel (84.44) comes to 893.93.]")

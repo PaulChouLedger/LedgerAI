@@ -2082,11 +2082,11 @@ def test_the_sum_of_a_whole_documents_totals_is_worked_out_for_the_model(rule, c
     list(engine.reply("Summarize my expenses.", []))
     [(messages, _settings)] = engine._llm.asked
     said = last_of(messages)
-    line = "[Worked out for you: the totals of March (120.50), April (330.25) and May-June (596) add up to 1046.75.]"
-    assert line in said
-    assert said.index("Cost: 596") < said.index(line) < said.index("[My question is:"), "after the passages, before the question again"
+    begins = "[Worked out for you: of all the workbook, of each sheet, March: "
+    assert begins in said and "together they come to 1046.75" in said
+    assert said.index("Cost: 596") < said.index(begins) < said.index("[My question is:"), "after the passages, before the question again"
     log = capsys.readouterr().out
-    assert "[llm_engine] The sum of 3 totals in them was worked out for her" in log
+    assert "[llm_engine] What it asks of a workbook was worked out for her, of all its 3 passage(s)" in log
     assert "1046.75" not in log and "330.25" not in log, "what he spent is not in the log"
 
 
@@ -3096,3 +3096,16 @@ def test_the_values_the_engine_has():
     finally:
         sys.path.remove(str(REPO / "aura"))
         sys.modules.pop("llm.engine", None)
+
+
+def test_a_figure_asked_of_a_workbook_is_given_the_workbook_and_worked_out_not_asked_without_it(asks_first, capsys):
+    """The Mac with the Orin NX's index, 22 December: "What's August plus September?" found nothing close,
+    was asked without the passages first, and was answered "five months"."""
+    march, april, may, other = a_workbook()
+    engine = engine_with(asks_first, Models(("They ", "come ", "to ", "450.75.")), [other])
+    engine._search.documents = {"bought.xlsx": [march, april, may]}
+    assert list(engine.reply("What's March plus April?", [])) == ["They come to 450.75."]
+    [(messages, _settings)] = engine._llm.asked
+    said = last_of(messages)
+    assert "March and April together come to 450.75, and April is 209.75 more than March" in said
+    assert "Item: Wheel" in said and "Not sure of them" not in capsys.readouterr().out
