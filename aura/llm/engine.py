@@ -147,6 +147,24 @@ THE_DOCUMENT_ITSELF = re.compile(
 # paper an aside, and "The paper argues that a token is needed. Is that argument convincing?" after it
 # was searched for alone and given a conversation's messages. False: an aside, as until then.
 THINKING_KEEPS_THE_SUBJECT = True
+# A conversation he exported is left out of what asks of another document: one that it names by its file's
+# name, one it names by what such a document is (OTHER_THAN_A_CONVERSATION), or the one the conversation is
+# about, when that is no conversation; unless it speaks of messages or of what was written
+# (OF_A_CONVERSATION). The rest are then searched for among the other documents. A conversation of a year
+# and a half is about everything, and by meaning it is near nearly anything he asks: on the Mac with the
+# Orin NX's index on 21 December, of a thousand things asked, "Give me an overview of my expenses." and
+# "Tell me about the investor paper." were given its messages alone and answered that it was not found;
+# "Who is the CEO?", after a summary of the investor paper, was answered from the paper and from the
+# messages, which name the same people; and what the paper lacks was answered from his messages.
+# False: what was found, as until then.
+NOT_OF_A_CONVERSATION = True
+OTHER_THAN_A_CONVERSATION = re.compile(
+    r"\b(white ?papers?|papers?|guides?|manuals?|reports?|workbooks?|spreadsheets?|sheets?|invoices?|receipts?"
+    r"|expenses?|purchases?|spending|budget|contracts?|letters?|polic(?:y|ies)|statements?|brochures?|prospectus)\b",
+    re.IGNORECASE)
+OF_A_CONVERSATION = re.compile(
+    r"\b(messages?|chats?|conversations?|texts?|texted|wrote|talk(?:ed|s|ing)?|discuss\w*)\b",
+    re.IGNORECASE)
 # A follow-up that says little by itself ("And what does each of them do there?", "What did he do before
 # that?") is searched for as the conversation. When it points back at what was said (POINTS_BACK) and the
 # search with the earlier questions scores FOLLOW_UP_LEADS or more over its own, the passages of that
@@ -1324,6 +1342,9 @@ class LLMEngine:
                     not alone or (NAMES_HIS_OWN is not None and NAMES_HIS_OWN.search(said))
                     or alone[0].heading in (about.LIST_HEADING, about.ABOUT_HEADING)):
                 after = []
+        leave_out = self._conversations_left_out(said, subject, aside)
+        if leave_out:
+            found, after = self._without(found, leave_out, asked), [passage for passage in after if passage.file not in leave_out]
         marks = [""] * len(found)
         their_list = self._their_list(said, found)
         whole = [] if their_list else self._the_whole(said, asked, found)
@@ -1383,6 +1404,11 @@ class LLMEngine:
         after = [passage for passage in after if (passage.file, passage.text) not in have][:PASSAGES_FOR_FOLLOW_UP]
         found += after
         marks += [""] * len(after)
+        # (what was added after, by its words, its names or as his own, leaves out what was left out before)
+        if leave_out and not sides and any(passage.file not in leave_out for passage in found):
+            for at in reversed(range(len(found))):
+                if found[at].file in leave_out:
+                    del found[at], marks[at]
         # ... and what points back while the conversation is about a document has that document's passages alone,
         # when it has any among them (SUBJECT_ALONE)
         alone_of = 0
@@ -1568,6 +1594,40 @@ class LLMEngine:
         if file:
             print("[llm_engine] It names a document by its file's name: that one is the one asked about")
         return file
+
+    def _conversations_left_out(self, said: str, subject, aside: bool) -> tuple:
+        """The conversations he exported that are left out of what `said` is given (NOT_OF_A_CONVERSATION):
+        all of them when it asks of another document, by its file's name or by what it is, or the
+        conversation is about another document; none when it speaks of messages."""
+        if not NOT_OF_A_CONVERSATION or OF_A_CONVERSATION.search(said):
+            return ()
+        files = self._search.files()
+        conversations = tuple(file for file in files if chats.is_one(self._search.facts_of(file)))
+        if not conversations:
+            return ()
+        named = named_document(said, files) if BY_ITS_NAME else None
+        if named in conversations:
+            return ()
+        of_the_subject = set(subject.files) - {about.LIST_FILE} if subject is not None and not aside else set()
+        about_another = bool(of_the_subject) and not of_the_subject & set(conversations)
+        if not (named or OTHER_THAN_A_CONVERSATION.search(said) or about_another):
+            return ()
+        return conversations
+
+    def _without(self, found: list[Found], conversations: tuple, asked: str) -> list[Found]:
+        """`found` without the passages of `conversations`, and, when fewer than PASSAGES_ALWAYS are
+        left, as many more of the other documents as it had."""
+        kept = [passage for passage in found if passage.file not in conversations]
+        if len(kept) == len(found):
+            return found
+        left_out = len(found) - len(kept)
+        if len(kept) < PASSAGES_ALWAYS:
+            kept += self._search.of_a_side(asked, conversations, True, kept, left_out)
+        if not any(passage.heading not in (about.LIST_HEADING, about.ABOUT_HEADING) for passage in kept):
+            return found        # nothing of the other documents but what is written about them: what was found
+        print(f"[llm_engine] It asks of another document than a conversation: {left_out} "
+              f"passage(s) of {len(conversations)} conversation(s) are left out")
+        return kept
 
     def _their_list(self, said: str, found: list[Found]) -> list[Found]:
         """For what asks what all the documents are, or which there are: their list (llm/about.py),

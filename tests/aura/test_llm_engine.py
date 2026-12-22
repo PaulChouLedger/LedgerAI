@@ -2464,6 +2464,69 @@ def test_what_goes_on_about_a_document_is_given_as_many_of_its_own_by_its_words_
     assert alike[2] in engine.gave
 
 
+def with_a_conversation_and_a_workbook(rule):
+    engine = engine_with(rule, Model(), of_the_conversation())
+    engine._search.counted = {"messages.html": COUNTED}
+    sheet = passage("Item: Boards; Total: 900", "Updated_Invoice_Summary.xlsx", 0.5, "August")
+    engine._search.of_sides = {(("messages.html",), True): [sheet]}
+    return engine, sheet
+
+
+@pytest.mark.parametrize("asked", ["Give me an overview of my expenses.", "What is my purchases about?",
+                                   "Tell me about the investor paper.", "Is there anything worrying in my expenses?"])
+def test_what_asks_of_another_kind_of_document_is_given_nothing_of_a_conversation(rule, asked, capsys):
+    """The Mac with the Orin NX's index, 21 December: of a thousand things asked, "Give me an overview of my
+    expenses." and "Tell me about the investor paper." were given a conversation's messages alone, which
+    by meaning are near nearly anything, and answered that it was not found."""
+    engine, sheet = with_a_conversation_and_a_workbook(rule)
+    list(engine.reply(asked, []))
+    assert engine.gave == [sheet]
+    assert engine._search.asked_sides == [(asked, ("messages.html",), True)]
+    assert ("[llm_engine] It asks of another document than a conversation: 3 passage(s) of 1 conversation(s) are left out"
+            in capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("asked", ["How many messages are there?", "What did we talk about in March?",
+                                   "What did Tobias say in the chat about the expenses?", "Who is Tobias?"])
+def test_what_speaks_of_messages_or_of_nothing_else_keeps_the_conversation(rule, asked):
+    engine, sheet = with_a_conversation_and_a_workbook(rule)
+    list(engine.reply(asked, []))
+    assert all(found.file == "messages.html" for found in engine.gave) and engine.gave
+    assert engine._search.asked_sides == []
+
+
+def test_what_goes_on_about_another_document_is_given_nothing_of_a_conversation(rule):
+    """The same run: "Who is the CEO?", after a summary of an investor paper, was answered from the paper and
+    from a conversation that names the same people, and the conversation was about both from then on."""
+    paper = passage("Ann Reed is the CEO.", "paper.pdf", 0.6, "Founders")
+    engine = engine_with(rule, Model(), {"Summarize the paper.": [paper], "Who is the CEO?": [*of_the_conversation(), paper],
+                                         "Summarize the paper. Who is the CEO?": [paper]})
+    engine._search.counted = {"messages.html": COUNTED}
+    list(engine.reply("Summarize the paper.", []))
+    assert engine._thread.subject.files == ("paper.pdf",)
+    list(engine.reply("Who is the CEO?", [{"role": "user", "content": "Summarize the paper."},
+                                          {"role": "assistant", "content": "It is about a firm."}]))
+    assert engine.gave == [paper]
+
+
+def test_where_there_is_nothing_but_the_conversation_and_their_list_it_is_kept(rule):
+    """tools/simulate/chat, the Mac, 22 December: on a device with one conversation, a question with "letter"
+    in it was given the list of the documents alone."""
+    from llm import about
+    the_list = passage("messages.html: a conversation.", about.LIST_FILE, 0.55, about.LIST_HEADING)
+    engine = engine_with(rule, Model(), [*of_the_conversation(), the_list])
+    engine._search.counted = {"messages.html": COUNTED}
+    list(engine.reply("Did Tobias send the letter from the yard?", []))
+    assert any(found.file == "messages.html" for found in engine.gave)
+
+
+def test_switched_off_a_conversation_is_given_as_it_was_found(rule, monkeypatch):
+    monkeypatch.setattr(rule, "NOT_OF_A_CONVERSATION", False)
+    engine, sheet = with_a_conversation_and_a_workbook(rule)
+    list(engine.reply("Give me an overview of my expenses.", []))
+    assert sheet not in engine.gave
+
+
 @pytest.mark.parametrize("asked", ["What is the mooring fee?", "When was the boat launched?", "What did the boat cost in total?",
                                    "Tell me about the mooring.", "What does Tobias say about the surveyor?",
                                    "How many messages are there?"])
