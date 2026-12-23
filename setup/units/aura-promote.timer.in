@@ -1,0 +1,16 @@
+# Aura: every minute, whether a proven pack's own way back waits to be put
+# in place (template for aura-promote.timer; aura-promote.service is what it
+# runs).
+#
+# This file is a template. setup/install_board.sh installs it as it is.
+
+[Unit]
+Description=Aura: every minute, a proven pack's own way back is put in place
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,19 @@
+# Aura: a proven pack's own way back is put in place while the app runs
+# (template for aura-promote.service)
+#
+# Run every minute by aura-promote.timer. It does nothing unless a pack left
+# its apply, guard, key or restore page staged in /usr/local/lib/aura/staged,
+# that pack has been proven, and the app is running: then setup/promote.sh
+# puts them in place, as it does before every start of the app, so no restart
+# is asked for. It runs as root: what it puts in place is root's.
+#
+# This file is a template. setup/install_board.sh fills in each @NAME@.
+
+[Unit]
+Description=Aura: put a proven pack's own way back in place
+
+[Service]
+Type=oneshot
+ExecStart=@AURA_PROMOTE@ watch @AURA_REPO_DIR@ aura4.service
+StandardOutput=journal
+StandardError=journal

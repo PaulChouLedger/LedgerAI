@@ -1168,6 +1168,24 @@ def test_restart_to_finish_is_said_while_a_proven_packs_way_back_waits_for_promo
     assert "restart" not in puck.states(), "staged by a pack that does not run here"
 
 
+def test_no_restart_is_asked_for_where_the_timer_puts_a_proven_packs_way_back_in_place(puck):
+    """aura-promote.timer runs promote every minute while the app runs: what is staged needs no restart."""
+    (puck.root / ".deploy_stamp").write_text(f"commit: {OLD}\nmade: 1000\nsha256: {'d' * 64}\n")
+    puck.published.says["made"] = 1000
+    puck.published.sign()
+    puck.staged.mkdir()
+    (puck.staged / "pack").write_text("d" * 64 + "\n")
+    puck.updater._promote_timer = puck.tmp / "aura-promote.timer"
+    puck.updater._promote_timer.write_text("[Timer]\n")
+    puck.updater._look()
+    assert puck.states()[-2:] == ["current", "update.ready"]
+    puck.restart_note.parent.mkdir(parents=True)
+    puck.restart_note.write_text("the kernel's command line changed\n")
+    puck.heard.clear()
+    puck.updater._look()
+    assert puck.states()[-2:] == ["restart", "update.ready"], "a new kernel line still needs the board started again"
+
+
 def test_a_bridge_in_a_manifest_is_read_or_the_manifest_is_refused():
     said = {"commit": NEW, "made": 2000, "sha256": "a" * 64, "size": 10, "url": "https://example.org/p.tar"}
     assert update.offer_in(json.dumps(said).encode()).bridge is None

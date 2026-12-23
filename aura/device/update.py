@@ -155,6 +155,8 @@ KEPT_PACKS = "update"           # in the tree's data/
 # A proven pack's own apply, guard and key, which setup/promote.sh puts in place at the next start, with the
 # pack's checksum beside them (pack). Root's, and readable by all.
 STAGED = Path("/usr/local/lib/aura/staged")
+# On a puck that has it, promote also runs every minute while the app runs, so nothing staged waits for a restart.
+PROMOTE_TIMER = Path("/etc/systemd/system/aura-promote.timer")
 # apply's note that the kernel's command line changed, which holds from the board's next start; /run is new at each.
 RESTART_NOTE = Path("/run/aura-apply/restart")
 # What the screen and the log are told of a pack that needs a newer apply than this puck has.
@@ -540,9 +542,11 @@ class Updater:
                  beside: Callable[[Path], object] | None = None,
                  prepare: Callable[[Path, Path], str] | None = None,
                  tidy: Callable[[Path], object] | None = None,
-                 apply_file: Path = APPLY_FILE, restart_note: Path = RESTART_NOTE, staged: Path = STAGED) -> None:
+                 apply_file: Path = APPLY_FILE, restart_note: Path = RESTART_NOTE, staged: Path = STAGED,
+                 promote_timer: Path = PROMOTE_TIMER) -> None:
         self._root = root
         self._staged = staged
+        self._promote_timer = promote_timer
         self._prepare = prepare or _prepare
         self._tidy = tidy or _tidy
         self._apply_file = apply_file
@@ -644,7 +648,7 @@ class Updater:
 
     def _restart_waits(self) -> bool:
         """What the last pack installed holds only from the next start."""
-        return self._restart_note.exists() or self._staged_waits()
+        return self._restart_note.exists() or (self._staged_waits() and not self._promote_timer.exists())
 
     def _choose(self, offer: Offer, manifest: bytes, signature: bytes) -> tuple[Offer, bytes, bytes] | str:
         """What is to be taken of what is published: the pack itself, or, when this puck's apply is older than

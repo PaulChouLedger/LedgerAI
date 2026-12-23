@@ -4,6 +4,10 @@
 #
 #   promote ROOT    as root, before every start of the app, after the guard and
 #                   before apply (ExecStartPre=-+ of aura4.service)
+#   promote watch ROOT UNIT
+#                   as root, every minute (aura-promote.timer), and only while
+#                   UNIT, the app, runs: a proven pack's set is put in place
+#                   without a restart. Says nothing while a pack is not proven.
 #
 # A pack's install (setup/install_board.sh --from-pack, which apply runs as
 # root from the signed pack's own copy) leaves that pack's setup/apply.sh,
@@ -14,8 +18,8 @@
 # they are checked and each is put in place by one rename, the one before
 # kept as NAME.previous. A staged set whose pack does not run here (it was put
 # back) is let go. So every change to the way back reaches a puck by a tap: it
-# holds from the first start after the pack that brought it was proven, which
-# the Update page asks for ("Restart to finish").
+# holds within a minute of the pack that brought it being proven, or from the
+# app's next start if that comes first.
 #
 # It never fails a start: what cannot be put in place stays staged, and what is
 # in place stays as it was.
@@ -29,13 +33,30 @@ say() { echo "[promote] $*"; }
 owner_of() { stat -c %U "$1" 2>/dev/null || stat -f %Su "$1" 2>/dev/null; }
 version_of() { sed -n 's/^APPLY_VERSION=\([0-9][0-9]*\)$/\1/p' "$1" 2>/dev/null | head -1; }
 
+watching=""
+if [ "${1:-}" = watch ]; then
+    watching="${3:-}"
+    [ -n "$watching" ] || set -- ""
+    shift
+fi
 root="${1:-}"
 root="${root%/}"
 if [ -z "$root" ]; then
-    echo "usage: promote ROOT" >&2
+    echo "usage: promote ROOT | promote watch ROOT UNIT" >&2
     exit 0
 fi
 [ -d "$staged" ] || exit 0
+
+# From the timer, only while the app runs: while it starts, apply may be staging a pack's set.
+if [ -n "$watching" ] && [ "$(systemctl is-active "$watching" 2>/dev/null)" != active ]; then
+    exit 0
+fi
+# The timer's run and the one before a start do not put things in place at once.
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$lib/.promote.lock" || exit 0
+    flock -w 120 9 || exit 0
+    [ -d "$staged" ] || exit 0
+fi
 
 # What runs as root is only what root put there: a staged file the app's account could write is not taken.
 for path in "$staged" "$staged"/*; do
@@ -54,6 +75,7 @@ if [ -z "$pack" ] || [ "$pack" != "$running" ]; then
     exit 0
 fi
 if [ -e "$root/.update_pending" ]; then
+    [ -n "$watching" ] && exit 0
     say "What the pack ${pack:0:8} brought of the update's own way waits until the pack is proven"
     exit 0
 fi
@@ -92,6 +114,11 @@ if [ -z "$problem" ] && [ -f "$staged/update_key.pub" ] \
     problem="the key is not a public key"
 fi
 if [ -n "$problem" ]; then
+    # The timer says it once a pack, not every minute.
+    if [ -n "$watching" ]; then
+        [ "$(cat "$lib/.promote.said" 2>/dev/null)" = "$pack" ] && exit 0
+        echo "$pack" > "$lib/.promote.said" 2>/dev/null
+    fi
     say "What the pack ${pack:0:8} brought of the update's own way is not put in place: $problem. What is in place stays"
     exit 0
 fi

@@ -717,7 +717,7 @@ def test_full_install_on_a_new_board(board):
     # Enabled: every unit that says what starts it. The one the timer runs says nothing, and
     # "systemctl enable" of it would only warn. The timer is started now: it counts from then.
     assert ("systemctl enable aura4.service aura-ingest.service xvf3800-tuning.service aura-clocks.service "
-            "aura-panel-light.service aura-update-guard.timer aura-recovery-watch.timer") in calls
+            "aura-panel-light.service aura-update-guard.timer aura-recovery-watch.timer aura-promote.timer") in calls
     assert index_of(calls, "systemctl enable") < index_of(calls, "systemctl start aura-update-guard.timer")
     assert (board.units_dir / "aura-clocks.service").read_text() == \
         (REPO / "setup" / "units" / "aura-clocks.service.in").read_text()
@@ -743,7 +743,7 @@ def test_full_install_on_a_new_board(board):
     assert [call for call in calls if re.match(r"systemctl (start|restart|stop)", call)] == \
         ["systemctl stop nvfancontrol.service", "systemctl start nvfancontrol.service",
          "systemctl start aura-update-guard.timer", "systemctl start aura-recovery-watch.timer",
-         "systemctl restart aura-panel-light.service"]
+         "systemctl start aura-promote.timer", "systemctl restart aura-panel-light.service"]
     assert board.fan_follows() == "aura"
     assert (board.repo / "data" / "update_url").read_text().strip() == setting("UPDATE_URL_DEFAULT")
     assert "sudo reboot" in calls
@@ -2325,7 +2325,8 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
     result = board.run("--render-units", str(out))
     assert result.returncode == 0, result.stderr
     assert sorted(path.name for path in out.iterdir()) == \
-        ["aura-clocks.service", "aura-ingest.service", "aura-panel-light.service", "aura-recovery-watch.service",
+        ["aura-clocks.service", "aura-ingest.service", "aura-panel-light.service", "aura-promote.service",
+         "aura-promote.timer", "aura-recovery-watch.service",
          "aura-recovery-watch.timer", "aura-update-guard.service",
          "aura-update-guard.timer", "aura4.service", "xvf3800-tuning.service"]
     uid = os.getuid()
@@ -2831,12 +2832,13 @@ def test_check_asks_of_every_unit_that_is_enabled_whether_it_is(board):
     was searched while it was still being written, and whoever wrote it was ended by that."""
     assert board.run().returncode == 0
     enabled = ("aura4.service", "aura-ingest.service", "xvf3800-tuning.service", "aura-clocks.service",
-               "aura-panel-light.service", "aura-update-guard.timer", "aura-recovery-watch.timer")
+               "aura-panel-light.service", "aura-update-guard.timer", "aura-recovery-watch.timer",
+               "aura-promote.timer")
     for _ in range(3):
         result = board.run("--check")
         for unit in enabled:
             assert f"ok       {unit} installed and enabled" in result.stdout, unit
-        assert result.stdout.count("(run by its timer)") == 2 and "Broken pipe" not in result.stdout
+        assert result.stdout.count("(run by its timer)") == 3 and "Broken pipe" not in result.stdout
     (board.state / "enabled_aura4.service").unlink()
     result = board.run("--check")
     assert result.returncode == 1 and "MISSING  aura4.service is installed but not enabled" in result.stdout
@@ -3638,6 +3640,10 @@ def test_a_pack_leaves_its_own_way_back_staged_for_promote_and_installs_promote(
         "the first copy is in place: a pack that never starts cannot wait for promote"
     assert board.promote.read_bytes() == (REPO / "setup" / "promote.sh").read_bytes()
     assert f"ExecStartPre=-+{board.promote} {tree}\n" in (board.units_dir / "aura4.service").read_text()
+    # A tap brings the timer that puts them in place once the pack is proven, as root, with no restart.
+    timed = (board.units_dir / "aura-promote.service").read_text()
+    assert f"ExecStart={board.promote} watch {tree} aura4.service\n" in timed and "User=" not in timed
+    assert "systemctl start aura-promote.timer" in board.calls()
     assert "are staged in" in result.stdout
     # The way back in place being the pack's already, nothing is staged, and what was is let go.
     for source, path in (("setup/update_guard.sh", board.guard), ("setup/apply.sh", board.apply),

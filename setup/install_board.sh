@@ -222,7 +222,7 @@ APP_UNIT="aura4.service"            # the app's own, which runs apply before eve
 BOOT_UNITS="xvf3800-tuning.service:setup/units/xvf3800-tuning.service.in aura-clocks.service:setup/units/aura-clocks.service.in aura-panel-light.service:setup/units/aura-panel-light.service.in"
 # TIMED_UNITS: a timer and the unit it runs. The timer is enabled; the unit
 # it runs has nothing to be enabled by.
-TIMED_UNITS="aura-update-guard.timer:setup/units/aura-update-guard.timer.in aura-update-guard.service:setup/units/aura-update-guard.service.in aura-recovery-watch.timer:setup/units/aura-recovery-watch.timer.in aura-recovery-watch.service:setup/units/aura-recovery-watch.service.in"
+TIMED_UNITS="aura-update-guard.timer:setup/units/aura-update-guard.timer.in aura-update-guard.service:setup/units/aura-update-guard.service.in aura-recovery-watch.timer:setup/units/aura-recovery-watch.timer.in aura-recovery-watch.service:setup/units/aura-recovery-watch.service.in aura-promote.timer:setup/units/aura-promote.timer.in aura-promote.service:setup/units/aura-promote.service.in"
 
 # The way back for the pucks' update (setup/update_guard.sh says what it
 # does). It is copied out of the tree, to a place only root can write, and
@@ -264,8 +264,9 @@ RUNUSER_FILE="/usr/sbin/runuser"
 RUNUSER_LINK="/usr/local/bin/runuser"
 # A pack's own apply, guard and key reach a puck all the same, by the tap:
 # --from-pack leaves them in STAGED_DIR, root's, beside the pack's checksum,
-# and PROMOTE_FILE (setup/promote.sh, run as root before every start) puts
-# them in place at the first start after that pack was proven. Until then
+# and PROMOTE_FILE (setup/promote.sh, run as root before every start and
+# every minute while the app runs, by aura-promote.timer) puts them in place
+# once that pack is proven, with no restart asked for. Until then
 # the ones in place are the way back. PROMOTE_FILE itself is copied by this
 # stage in both modes, as the panel's light is.
 STAGED_DIR="/usr/local/lib/aura/staged"
@@ -733,7 +734,7 @@ stage_way_back() {
     sudo chown -R "$GUARD_OWNER" "$STAGED_DIR/screen"
     sudo install -m 644 -o root -g root "$staging" "$STAGED_DIR/pack"
     rm -f "$staging"
-    note "The pack's apply (version $(apply_version_of "$SOURCE_DIR/$APPLY_SOURCE")), guard and key are staged in $STAGED_DIR: $PROMOTE_FILE puts them in place at the first start after the pack is proven"
+    note "The pack's apply (version $(apply_version_of "$SOURCE_DIR/$APPLY_SOURCE")), guard and key are staged in $STAGED_DIR: $PROMOTE_FILE puts them in place within a minute of the pack being proven (aura-promote.timer), or at the app's next start"
 }
 
 # The same of what makes the panel's pin an output.
@@ -2005,7 +2006,7 @@ run_check() {
         echo "MISSING  $GUARD_FILE (puts a pack of the update back that did not start; without it the tree's own copy does, which a pack can break); run --stage units"
         missing=1
     elif ! cmp -s "$SOURCE_DIR/$GUARD_SOURCE" "$GUARD_FILE" && is_staged "$(basename "$GUARD_FILE")" "$GUARD_SOURCE"; then
-        echo "warn     $GUARD_FILE differs from the tree's $GUARD_SOURCE, which waits in $STAGED_DIR: it is put in place at the first start after the pack is proven"
+        echo "warn     $GUARD_FILE differs from the tree's $GUARD_SOURCE, which waits in $STAGED_DIR: it is put in place within a minute of the pack being proven"
     elif ! cmp -s "$SOURCE_DIR/$GUARD_SOURCE" "$GUARD_FILE"; then
         echo "MISSING  $GUARD_FILE differs from the tree's $GUARD_SOURCE; run --stage units"
         missing=1
@@ -2020,7 +2021,7 @@ run_check() {
         missing=1
     elif { ! cmp -s "$SOURCE_DIR/$APPLY_SOURCE" "$APPLY_FILE" || ! cmp -s "$SOURCE_DIR/$APPLY_KEY_SOURCE" "$APPLY_KEY_FILE"; } \
             && is_staged "$(basename "$APPLY_FILE")" "$APPLY_SOURCE" && is_staged "$(basename "$APPLY_KEY_FILE")" "$APPLY_KEY_SOURCE"; then
-        echo "warn     $APPLY_FILE (version $(apply_version_of "$APPLY_FILE")) or its key differs from the tree's, which wait in $STAGED_DIR (version $(apply_version_of "$STAGED_DIR/$(basename "$APPLY_FILE")")): they are put in place at the first start after the pack is proven"
+        echo "warn     $APPLY_FILE (version $(apply_version_of "$APPLY_FILE")) or its key differs from the tree's, which wait in $STAGED_DIR (version $(apply_version_of "$STAGED_DIR/$(basename "$APPLY_FILE")")): they are put in place within a minute of the pack being proven"
     elif ! cmp -s "$SOURCE_DIR/$APPLY_SOURCE" "$APPLY_FILE" || ! cmp -s "$SOURCE_DIR/$APPLY_KEY_SOURCE" "$APPLY_KEY_FILE"; then
         echo "MISSING  $APPLY_FILE (version $(apply_version_of "$APPLY_FILE")) or its key differs from the tree's $APPLY_SOURCE (version $(apply_version_of "$SOURCE_DIR/$APPLY_SOURCE")) or $APPLY_KEY_SOURCE; a pack cannot change them: run --stage units"
         missing=1
@@ -2042,7 +2043,7 @@ run_check() {
         echo "MISSING  $START_FILE (shows the restore page when the app does not come up); run --stage units"
         missing=1
     elif is_staged start "$START_SOURCE"; then
-        echo "warn     the restore page differs from the tree's, which waits in $STAGED_DIR: it is put in place at the first start after the pack is proven"
+        echo "warn     the restore page differs from the tree's, which waits in $STAGED_DIR: it is put in place within a minute of the pack being proven"
     else
         echo "MISSING  the restore page differs from the tree's, or is not $GUARD_OWNER's; run --stage units"
         missing=1
