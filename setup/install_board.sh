@@ -222,7 +222,7 @@ APP_UNIT="aura4.service"            # the app's own, which runs apply before eve
 BOOT_UNITS="xvf3800-tuning.service:setup/units/xvf3800-tuning.service.in aura-clocks.service:setup/units/aura-clocks.service.in aura-panel-light.service:setup/units/aura-panel-light.service.in"
 # TIMED_UNITS: a timer and the unit it runs. The timer is enabled; the unit
 # it runs has nothing to be enabled by.
-TIMED_UNITS="aura-update-guard.timer:setup/units/aura-update-guard.timer.in aura-update-guard.service:setup/units/aura-update-guard.service.in"
+TIMED_UNITS="aura-update-guard.timer:setup/units/aura-update-guard.timer.in aura-update-guard.service:setup/units/aura-update-guard.service.in aura-recovery-watch.timer:setup/units/aura-recovery-watch.timer.in aura-recovery-watch.service:setup/units/aura-recovery-watch.service.in"
 
 # The way back for the pucks' update (setup/update_guard.sh says what it
 # does). It is copied out of the tree, to a place only root can write, and
@@ -271,6 +271,22 @@ RUNUSER_LINK="/usr/local/bin/runuser"
 STAGED_DIR="/usr/local/lib/aura/staged"
 PROMOTE_SOURCE="setup/promote.sh"
 PROMOTE_FILE="/usr/local/lib/aura/promote"
+
+# The restore page, outside the tree, so a pack that broke the app can still
+# show it and install the latest signed pack. Like the guard, it has to be
+# on a puck before the puck leaves. A newer one comes by a tap, staged until
+# the pack is proven.
+START_SOURCE="setup/recovery_start.sh"
+START_FILE="/usr/local/lib/aura/start"
+RECOVERY_SH_SOURCE="setup/recovery.sh"
+RECOVERY_SH_FILE="/usr/local/lib/aura/recovery.sh"
+RECOVERY_PY_SOURCE="setup/recovery.py"
+RECOVERY_PY_FILE="/usr/local/lib/aura/recovery.py"
+RECOVERY_PAGE_SOURCE="setup/recovery_page.py"
+RECOVERY_PAGE_FILE="/usr/local/lib/aura/recovery_page.py"
+RECOVERY_WATCH_SOURCE="setup/recovery_watch.sh"
+RECOVERY_WATCH_FILE="/usr/local/lib/aura/recovery_watch"
+RECOVERY_URL_FILE="/usr/local/lib/aura/update_url"
 
 # The panel's light (setup/panel_light.py says what it is and does): header
 # pin 7 is made an output once at every start, as root, by
@@ -542,7 +558,7 @@ fetch_verified() {
 # Fill in one unit template and print the result.
 render_unit() {
     local template="$1" value
-    for value in "$ACCOUNT" "$(id -gn "$ACCOUNT")" "$HOME" "$AURA_REPO_DIR" "$AURA_VENV_DIR" "$GUARD_FILE" "$PANEL_LIGHT_FILE" "$APPLY_FILE" "$PROMOTE_FILE"; do
+    for value in "$ACCOUNT" "$(id -gn "$ACCOUNT")" "$HOME" "$AURA_REPO_DIR" "$AURA_VENV_DIR" "$GUARD_FILE" "$PANEL_LIGHT_FILE" "$APPLY_FILE" "$PROMOTE_FILE" "$START_FILE" "$RECOVERY_WATCH_FILE"; do
         if printf '%s' "$value" | grep -q '[[:space:]|&\\]'; then
             die "'$value' contains a space, '|', '&' or a backslash, which cannot be written into a unit file"
         fi
@@ -557,6 +573,8 @@ render_unit() {
         -e "s|@AURA_PANEL_LIGHT@|$PANEL_LIGHT_FILE|g" \
         -e "s|@AURA_APPLY@|$APPLY_FILE|g" \
         -e "s|@AURA_PROMOTE@|$PROMOTE_FILE|g" \
+        -e "s|@AURA_START@|$START_FILE|g" \
+        -e "s|@AURA_RECOVERY_WATCH@|$RECOVERY_WATCH_FILE|g" \
         "$SOURCE_DIR/$template"
 }
 
@@ -585,6 +603,44 @@ enabled_unit_names() {
 # Who owns a file, by name (GNU's stat, and the Mac's for the tests).
 owner_of() {
     stat -c %U "$1" 2>/dev/null || stat -f %Su "$1" 2>/dev/null
+}
+
+# The restore files, each as the tree has it, root's, and able to be run where it is a program.
+recovery_is_installed() {
+    local pair source dest
+    for pair in "$START_SOURCE:$START_FILE" "$RECOVERY_SH_SOURCE:$RECOVERY_SH_FILE" \
+                "$RECOVERY_PY_SOURCE:$RECOVERY_PY_FILE" "$RECOVERY_PAGE_SOURCE:$RECOVERY_PAGE_FILE" \
+                "$RECOVERY_WATCH_SOURCE:$RECOVERY_WATCH_FILE"; do
+        source="${pair%%:*}"
+        dest="${pair#*:}"
+        [ -f "$dest" ] && cmp -s "$SOURCE_DIR/$source" "$dest" && [ "$(owner_of "$dest")" = "$GUARD_OWNER" ] || return 1
+        case "$dest" in
+            *.py) ;;
+            *) [ -x "$dest" ] || return 1 ;;
+        esac
+    done
+}
+
+install_recovery() {
+    sudo install -D -m 755 -o root -g root "$SOURCE_DIR/$START_SOURCE" "$START_FILE"
+    sudo install -D -m 755 -o root -g root "$SOURCE_DIR/$RECOVERY_SH_SOURCE" "$RECOVERY_SH_FILE"
+    sudo install -D -m 644 -o root -g root "$SOURCE_DIR/$RECOVERY_PY_SOURCE" "$RECOVERY_PY_FILE"
+    sudo install -D -m 644 -o root -g root "$SOURCE_DIR/$RECOVERY_PAGE_SOURCE" "$RECOVERY_PAGE_FILE"
+    sudo install -D -m 755 -o root -g root "$SOURCE_DIR/$RECOVERY_WATCH_SOURCE" "$RECOVERY_WATCH_FILE"
+    # The address a restore looks at when the tree's data/ is gone. A file already there is left:
+    # a test puck stays on its channel.
+    if [ ! -s "$RECOVERY_URL_FILE" ]; then
+        if [ -s "$UPDATE_URL_FILE" ]; then
+            sudo install -D -m 644 -o root -g root "$UPDATE_URL_FILE" "$RECOVERY_URL_FILE"
+        else
+            local url_tmp
+            url_tmp="$(mktemp)"
+            printf '%s\n' "$UPDATE_URL_DEFAULT" > "$url_tmp"
+            sudo install -D -m 644 -o root -g root "$url_tmp" "$RECOVERY_URL_FILE"
+            rm -f "$url_tmp"
+        fi
+    fi
+    note "Installed the restore page in /usr/local/lib/aura (outside the tree, root's)"
 }
 
 # True if the update's way back is installed outside the tree, is the tree's own and is its owner's alone to change.
@@ -627,7 +683,7 @@ stage_way_back() {
     pack="$(sed -n 's/^sha256: *//p' "$AURA_REPO_DIR/.deploy_stamp" 2>/dev/null | head -1 | tr -cd '0-9a-f' || true)"
     sudo rm -rf "$STAGED_DIR"
     if cmp -s "$SOURCE_DIR/$GUARD_SOURCE" "$GUARD_FILE" && cmp -s "$SOURCE_DIR/$APPLY_SOURCE" "$APPLY_FILE" \
-            && cmp -s "$SOURCE_DIR/$APPLY_KEY_SOURCE" "$APPLY_KEY_FILE"; then
+            && cmp -s "$SOURCE_DIR/$APPLY_KEY_SOURCE" "$APPLY_KEY_FILE" && recovery_is_installed; then
         note "The update's way back ($GUARD_FILE, $APPLY_FILE and its key) is the pack's already"
         return 0
     fi
@@ -641,6 +697,11 @@ stage_way_back() {
     sudo install -m 755 -o root -g root "$SOURCE_DIR/$APPLY_SOURCE" "$STAGED_DIR/$(basename "$APPLY_FILE")"
     sudo install -m 755 -o root -g root "$SOURCE_DIR/$GUARD_SOURCE" "$STAGED_DIR/$(basename "$GUARD_FILE")"
     sudo install -m 644 -o root -g root "$SOURCE_DIR/$APPLY_KEY_SOURCE" "$STAGED_DIR/$(basename "$APPLY_KEY_FILE")"
+    sudo install -m 755 -o root -g root "$SOURCE_DIR/$START_SOURCE" "$STAGED_DIR/start"
+    sudo install -m 755 -o root -g root "$SOURCE_DIR/$RECOVERY_SH_SOURCE" "$STAGED_DIR/recovery.sh"
+    sudo install -m 644 -o root -g root "$SOURCE_DIR/$RECOVERY_PY_SOURCE" "$STAGED_DIR/recovery.py"
+    sudo install -m 644 -o root -g root "$SOURCE_DIR/$RECOVERY_PAGE_SOURCE" "$STAGED_DIR/recovery_page.py"
+    sudo install -m 755 -o root -g root "$SOURCE_DIR/$RECOVERY_WATCH_SOURCE" "$STAGED_DIR/recovery_watch"
     sudo install -m 644 -o root -g root "$staging" "$STAGED_DIR/pack"
     rm -f "$staging"
     note "The pack's apply (version $(apply_version_of "$SOURCE_DIR/$APPLY_SOURCE")), guard and key are staged in $STAGED_DIR: $PROMOTE_FILE puts them in place at the first start after the pack is proven"
@@ -1734,7 +1795,14 @@ stage_units() {
         sudo install -D -m 755 -o root -g root "$SOURCE_DIR/$APPLY_SOURCE" "$APPLY_FILE"
         sudo install -D -m 644 -o root -g root "$SOURCE_DIR/$APPLY_KEY_SOURCE" "$APPLY_KEY_FILE"
         note "Installed $APPLY_FILE, version $(apply_version_of "$APPLY_FILE"), and $APPLY_KEY_FILE (bring what is installed in line with a pack at the app's start; root's)"
+        install_recovery
         sudo rm -rf "$STAGED_DIR"
+    fi
+    # The first copy of the restore page has to be on the puck before it leaves.
+    # A pack cannot wait for promote to put that first copy in place: if the
+    # pack never starts, restore is what is left. A newer copy waits staged.
+    if [ ! -f "$START_FILE" ]; then
+        install_recovery
     fi
     sudo install -D -m 755 -o root -g root "$SOURCE_DIR/$PROMOTE_SOURCE" "$PROMOTE_FILE"
     note "Installed $PROMOTE_FILE (puts a pack's own way back in place once the pack is proven; root's)"
@@ -1929,6 +1997,25 @@ run_check() {
         missing=1
     else
         echo "MISSING  $APPLY_FILE or $APPLY_KEY_FILE is not $GUARD_OWNER's, or cannot be run: a pack could change it; run --stage units"
+        missing=1
+    fi
+
+    say "Check: the restore page, outside the tree"
+    if recovery_is_installed; then
+        echo "ok       the restore page is the tree's, and $GUARD_OWNER's"
+        if [ -s "$RECOVERY_URL_FILE" ]; then
+            echo "ok       restore looks for a pack at $(tr '\n' ' ' < "$RECOVERY_URL_FILE")"
+        else
+            echo "MISSING  $RECOVERY_URL_FILE (the address restore looks at when the tree cannot); run --stage units"
+            missing=1
+        fi
+    elif [ ! -f "$START_FILE" ]; then
+        echo "MISSING  $START_FILE (shows the restore page when the app does not come up); run --stage units"
+        missing=1
+    elif is_staged start "$START_SOURCE"; then
+        echo "warn     the restore page differs from the tree's, which waits in $STAGED_DIR: it is put in place at the first start after the pack is proven"
+    else
+        echo "MISSING  the restore page differs from the tree's, or is not $GUARD_OWNER's; run --stage units"
         missing=1
     fi
 

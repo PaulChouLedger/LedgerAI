@@ -672,9 +672,10 @@ def test_the_guard_that_runs_second_in_one_start_of_the_unit_does_nothing(tmp_pa
 def test_the_unit_runs_the_guard_outside_the_tree_and_the_boot_script_the_trees_own():
     unit = (REPO / "setup" / "units" / "aura4.service.in").read_text().splitlines()
     assert unit.index("ExecStartPre=-@AURA_GUARD@ start @AURA_REPO_DIR@") < \
-        unit.index("ExecStart=@AURA_REPO_DIR@/boot/start_aura.sh")
+        unit.index("ExecStart=@AURA_START@ @AURA_REPO_DIR@")
     boot = (REPO / "boot" / "start_aura.sh").read_text()
     assert 'bash "$AURA_REPO_DIR/setup/update_guard.sh" start "$AURA_REPO_DIR" || true' in boot.splitlines()
+    assert 'exec bash /usr/local/lib/aura/start "$AURA_REPO_DIR"' in boot
     assert boot.index("update_guard.sh") < boot.index("exec python3 -u aura.py")
     assert not (REPO / "boot" / "rollback_update.sh").exists(), "one script puts a pack back"
     assert not [line for line in boot.splitlines() if "rollback_update" in line and not line.startswith("#")]

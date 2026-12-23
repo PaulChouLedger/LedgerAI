@@ -257,6 +257,7 @@ Item {
     signal turnedTo(real degrees)            // the face was turned and has come to rest there, 0 to 360
     signal tapped()                          // anywhere on the face; asleep it wakes her, and while she shuts
                                              // down it calls that off (screen.py)
+    signal restoreHeld()                     // a finger held on the glass: the restore page, at the next start
 
     // How smoothly it is drawn, for whoever asks (screen.py): frames since `frames` was last set to 0, and the
     // longest wait between two of them, in ms. With `lastFrame` set to 0 the wait for the next is not counted.
@@ -879,7 +880,11 @@ Item {
     }
     // Asleep, and when she has shut down: dark.
     Rectangle { anchors.fill: parent; color: "black"; visible: opacity > 0; opacity: face.darkness }
-    TapHandler { onTapped: face.tapped() }
+    TapHandler {
+        onTapped: face.tapped()
+        longPressThreshold: 8
+        onLongPressed: face.restoreHeld()
+    }
     // The glass is round, and what the panel reports from beyond its edge is not a finger on the face.
     containmentMask: QtObject {
         function contains(point: point): bool { return Math.hypot(point.x - face.width / 2, point.y - face.height / 2) <= face.width / 2 }

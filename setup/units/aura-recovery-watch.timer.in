@@ -1,0 +1,15 @@
+# Aura: every two minutes, whether the screen has come up
+# (template for aura-recovery-watch.timer; aura-recovery-watch.service is what it runs).
+#
+# This file is a template. setup/install_board.sh installs it as it is.
+
+[Unit]
+Description=Aura: every two minutes, restore if the screen has not come up
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+AccuracySec=20s
+
+[Install]
+WantedBy=timers.target

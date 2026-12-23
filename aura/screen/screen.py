@@ -132,6 +132,7 @@ the board.
 """
 
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -164,6 +165,13 @@ CLOCK_MS = 250              # how often the time and the conversation's stay are
 FRAMES_BEFORE_THE_LIGHT = 2
 LIGHT_AT_THE_LATEST_MS = 150
 TOUCH_SAID_EVERY_S = 1      # a drag says the finger is there once a second, not at every step
+# A finger held this many seconds asks for the restore page: Settings may be
+# unable to look or to install, and the restore page is outside the tree.
+RESTORE_HOLD_S = 8
+
+
+def _recovery_cache() -> Path:
+    return Path.home() / ".cache" / "aura"
 # Where the window is one of the X server's, as on the board, the driver is told how often to draw it
 # (face.drawn_every(), pace.py). A Mac draws it another way and at every refresh.
 PACED_ON = "xcb"
@@ -257,6 +265,7 @@ class Screen(QObject):
         self._root: QQuickItem = self.view.rootObject()
         self._root.muteTapped.connect(lambda: bus.emit("mute.toggled", muted=not self._face.muted))
         self._root.tapped.connect(self._tapped)
+        self._root.restoreHeld.connect(self._ask_for_restore)
         self._root.settingsTapped.connect(lambda: self._turn(lambda: self._face.open("settings")))
         self._root.filesTapped.connect(lambda: self._turn(lambda: self._face.open("files")))
         self._root.backTapped.connect(lambda: self._turn(self._face.back))
@@ -379,6 +388,15 @@ class Screen(QObject):
             self._root.setProperty("lastFrame", 0)
             threading.Thread(target=keep, args=(picture, self._keeps, self._logs), name="first-picture", daemon=True).start()
         self._root.setProperty("markAlone", False)
+        # The start outside the tree counts starts that never showed a screen.
+        # Once one has, that count is cleared, and the watch leaves this start alone.
+        try:
+            cache = _recovery_cache()
+            cache.mkdir(parents=True, exist_ok=True)
+            (cache / "app_up").write_text("")
+            (cache / "recovery_starts").unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def _on_event(self, event: str, said: dict) -> None:
         if event == "zone.changed" and hasattr(time, "tzset"):
@@ -404,6 +422,18 @@ class Screen(QObject):
         if now - self._touched_at >= TOUCH_SAID_EVERY_S:
             self._touched_at = now
             bus.emit("screen.touched")
+
+    def _ask_for_restore(self) -> None:
+        """A finger held on the glass: the restore page, at the next start."""
+        cache = _recovery_cache()
+        try:
+            cache.mkdir(parents=True, exist_ok=True)
+            (cache / "recovery").write_text("held\n")
+        except OSError as error:
+            print(f"[screen] Restore could not be asked for: {error}", flush=True)
+            return
+        print("[screen] Restore was asked for: the app ends, and the restore page is started", flush=True)
+        os.kill(os.getpid(), signal.SIGTERM)
 
     def _tapped(self) -> None:
         """A tap anywhere on the face. It means something while the face is

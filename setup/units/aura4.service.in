@@ -61,7 +61,10 @@ TimeoutStartSec=75min
 # The screen puts it out while she sleeps; a puck must never be left dark
 # with nothing of ours running to light it again.
 ExecStartPre=-@AURA_PANEL_LIGHT@ lit
-ExecStart=@AURA_REPO_DIR@/boot/start_aura.sh
+# Outside the tree, so a pack that broke its boot script still reaches the
+# restore page (setup/recovery_start.sh). That copy starts the tree's boot
+# script, or the restore page when the app did not come up.
+ExecStart=@AURA_START@ @AURA_REPO_DIR@
 
 # The page is on 8080. Ports 80 and 443 are the same page, so a computer that
 # types the puck's name with no port reaches it. The account is not root;

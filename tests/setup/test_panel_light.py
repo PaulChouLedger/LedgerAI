@@ -386,7 +386,7 @@ def test_the_apps_unit_lights_the_panel_before_every_start_and_after_every_end()
     # With "-": a board where it fails starts the app all the same. Without "+": as the app's
     # account, which is who drives the line while she runs.
     assert f"ExecStartPre=-{lit}" in lines and f"ExecStopPost=-{lit}" in lines
-    assert lines.index(f"ExecStartPre=-{lit}") < lines.index("ExecStart=@AURA_REPO_DIR@/boot/start_aura.sh")
+    assert lines.index(f"ExecStartPre=-{lit}") < lines.index("ExecStart=@AURA_START@ @AURA_REPO_DIR@")
     assert [line for line in lines if line.startswith("ExecStopPost=")][-1] == f"ExecStopPost=-{lit}"
     # The app's unit does not need the pad's unit: a board where that failed still starts her.
     for line in lines:

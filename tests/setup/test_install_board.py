@@ -443,6 +443,12 @@ class Board:
         self.apply_key = self.etc / "usr-local-lib-aura" / "update_key.pub"
         self.staged = self.etc / "usr-local-lib-aura" / "staged"           # a pack's way back, until the pack is proven
         self.promote = self.etc / "usr-local-lib-aura" / "promote"          # puts it in place then, as root
+        self.start = self.etc / "usr-local-lib-aura" / "start"              # the tree's boot script, or the restore page
+        self.recovery_sh = self.etc / "usr-local-lib-aura" / "recovery.sh"
+        self.recovery_py = self.etc / "usr-local-lib-aura" / "recovery.py"
+        self.recovery_page = self.etc / "usr-local-lib-aura" / "recovery_page.py"
+        self.recovery_watch = self.etc / "usr-local-lib-aura" / "recovery_watch"
+        self.recovery_url = self.etc / "usr-local-lib-aura" / "update_url"
         self.runuser = self.etc / "usr-sbin" / "runuser"                    # the board's, which apply runs the account's part with
         self.runuser.parent.mkdir(parents=True)
         self.runuser.write_text("#!/bin/sh\n")
@@ -530,6 +536,12 @@ class Board:
             RUNUSER_FILE="{self.runuser}"
             RUNUSER_LINK="{self.runuser_link}"
             PROMOTE_FILE="{self.promote}"
+            START_FILE="{self.start}"
+            RECOVERY_SH_FILE="{self.recovery_sh}"
+            RECOVERY_PY_FILE="{self.recovery_py}"
+            RECOVERY_PAGE_FILE="{self.recovery_page}"
+            RECOVERY_WATCH_FILE="{self.recovery_watch}"
+            RECOVERY_URL_FILE="{self.recovery_url}"
             PANEL_LIGHT_FILE="{self.panel_light}"
             PANEL_LIGHT_NOTE="{self.panel_note}"
             SUDOERS_FILE="{self.sudoers}"
@@ -699,7 +711,7 @@ def test_full_install_on_a_new_board(board):
     # Enabled: every unit that says what starts it. The one the timer runs says nothing, and
     # "systemctl enable" of it would only warn. The timer is started now: it counts from then.
     assert ("systemctl enable aura4.service aura-ingest.service xvf3800-tuning.service aura-clocks.service "
-            "aura-panel-light.service aura-update-guard.timer") in calls
+            "aura-panel-light.service aura-update-guard.timer aura-recovery-watch.timer") in calls
     assert index_of(calls, "systemctl enable") < index_of(calls, "systemctl start aura-update-guard.timer")
     assert (board.units_dir / "aura-clocks.service").read_text() == \
         (REPO / "setup" / "units" / "aura-clocks.service.in").read_text()
@@ -711,14 +723,17 @@ def test_full_install_on_a_new_board(board):
         assert str(board.repo) in installed
         # The tuning script needs nothing from the environment; it runs on the system's Python.
         assert (str(board.venv) in installed) == (unit != "xvf3800-tuning.service")
-    assert f"ExecStart={board.repo}/boot/start_aura.sh" in (board.units_dir / "aura4.service").read_text()
+    assert f"ExecStart={board.start} {board.repo}" in (board.units_dir / "aura4.service").read_text()
+    assert board.start.read_bytes() == (REPO / "setup" / "recovery_start.sh").read_bytes()
+    assert board.recovery_url.is_file()
 
     # The script never starts the app; that is ops/deploy.sh --restart. What it starts is NVIDIA's daemon
     # for the fan, anew with the install's profile; the timer; and the unit that makes the panel's pin an
     # output, which changes nothing that is seen.
     assert [call for call in calls if re.match(r"systemctl (start|restart|stop)", call)] == \
         ["systemctl stop nvfancontrol.service", "systemctl start nvfancontrol.service",
-         "systemctl start aura-update-guard.timer", "systemctl restart aura-panel-light.service"]
+         "systemctl start aura-update-guard.timer", "systemctl start aura-recovery-watch.timer",
+         "systemctl restart aura-panel-light.service"]
     assert board.fan_follows() == "aura"
     assert (board.repo / "data" / "update_url").read_text().strip() == setting("UPDATE_URL_DEFAULT")
     assert "sudo reboot" in calls
@@ -1437,6 +1452,9 @@ def test_check_on_a_new_board_lists_what_is_missing_and_changes_nothing(board):
                  "MISSING  gpiod", "MISSING  jetson-gpio-common",
                  "MISSING  aura-update-guard.timer is not installed",
                  "MISSING  aura-update-guard.service is not installed",
+                 "MISSING  aura-recovery-watch.timer is not installed",
+                 "MISSING  aura-recovery-watch.service is not installed",
+                 f"MISSING  {board.start} (shows the restore page when the app does not come up); run --stage units",
                  f"MISSING  {board.guard} (puts a pack of the update back that did not start;",
                  f"MISSING  {board.mic_tool_dir}/xvf_host (Seeed's tuning tool)",
                  f"MISSING  {board.udev} (the tuning runs without root)",
@@ -2297,7 +2315,8 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
     result = board.run("--render-units", str(out))
     assert result.returncode == 0, result.stderr
     assert sorted(path.name for path in out.iterdir()) == \
-        ["aura-clocks.service", "aura-ingest.service", "aura-panel-light.service", "aura-update-guard.service",
+        ["aura-clocks.service", "aura-ingest.service", "aura-panel-light.service", "aura-recovery-watch.service",
+         "aura-recovery-watch.timer", "aura-update-guard.service",
          "aura-update-guard.timer", "aura4.service", "xvf3800-tuning.service"]
     uid = os.getuid()
     main_unit = (out / "aura4.service").read_text()
@@ -2306,12 +2325,12 @@ def test_render_units_fills_in_this_account_and_these_folders(board, tmp_path):
     for line in (f"User={getpass.getuser()}", f"WorkingDirectory=-{board.repo}",
                  f'Environment="HOME={board.home}"', f'Environment="XDG_RUNTIME_DIR=/run/user/{uid}"',
                  f"ExecStartPre=-{board.guard} start {board.repo}",
-                 f"ExecStart={board.repo}/boot/start_aura.sh"):
+                 f"ExecStart={board.start} {board.repo}"):
         assert line in main_unit.splitlines()
     # The way back is run before the tree's own boot script, and a failure of it does not keep her from starting.
     lines = main_unit.splitlines()
     assert lines.index(f"ExecStartPre=-{board.guard} start {board.repo}") < \
-        lines.index(f"ExecStart={board.repo}/boot/start_aura.sh")
+        lines.index(f"ExecStart={board.start} {board.repo}")
     # Every two minutes it is looked whether a start after an update stands still: as the app's
     # account, which is the tree's owner, by the copy outside the tree.
     watch = (out / "aura-update-guard.service").read_text().splitlines()
@@ -2452,6 +2471,8 @@ def test_a_pack_installs_what_is_roots_from_its_own_copy_for_the_tree_in_place(b
     assert f"ExecStart={tree}/boot/start_ingest.sh\n" in (board.units_dir / "aura-ingest.service").read_text()
     assert board.guard.read_text() == "the guard a hand installed\n"
     assert board.apply.read_text() == "APPLY_VERSION=1\n" and board.apply_key.read_text() == "the key a hand installed\n"
+    assert board.start.is_file(), "the first copy of the restore page is installed even from a pack: a pack that never starts cannot wait for promote"
+    assert f"ExecStart={board.start} {tree}" in app
     assert "Every system package is in place" in result.stdout
     assert not [call for call in board.calls() if call.startswith(("apt-get", "venv-python", "python3 -m venv", "curl -L --fail --retry 3 -C - -o " + str(board.model)))]
     assert not board.venv.exists(), "the environment is the account's, made by --prepare"
@@ -2716,6 +2737,9 @@ def test_check_says_when_the_way_back_is_missing_differs_or_could_be_changed(boa
     assert result.returncode == 0 and said in result.stdout
     assert "ok       aura-update-guard.timer installed and enabled" in result.stdout
     assert "ok       aura-update-guard.service installed (run by its timer)" in result.stdout
+    assert "ok       aura-recovery-watch.timer installed and enabled" in result.stdout
+    assert "ok       aura-recovery-watch.service installed (run by its timer)" in result.stdout
+    assert "ok       the restore page is the tree's" in result.stdout
 
     # The tree has a newer one than the board was installed with: an update does not install it.
     source = board.repo / "setup" / "update_guard.sh"
@@ -2795,12 +2819,12 @@ def test_check_asks_of_every_unit_that_is_enabled_whether_it_is(board):
     was searched while it was still being written, and whoever wrote it was ended by that."""
     assert board.run().returncode == 0
     enabled = ("aura4.service", "aura-ingest.service", "xvf3800-tuning.service", "aura-clocks.service",
-               "aura-panel-light.service", "aura-update-guard.timer")
+               "aura-panel-light.service", "aura-update-guard.timer", "aura-recovery-watch.timer")
     for _ in range(3):
         result = board.run("--check")
         for unit in enabled:
             assert f"ok       {unit} installed and enabled" in result.stdout, unit
-        assert result.stdout.count("(run by its timer)") == 1 and "Broken pipe" not in result.stdout
+        assert result.stdout.count("(run by its timer)") == 2 and "Broken pipe" not in result.stdout
     (board.state / "enabled_aura4.service").unlink()
     result = board.run("--check")
     assert result.returncode == 1 and "MISSING  aura4.service is installed but not enabled" in result.stdout
@@ -3595,6 +3619,10 @@ def test_a_pack_leaves_its_own_way_back_staged_for_promote_and_installs_promote(
     assert (board.staged / "update_guard").read_bytes() == (REPO / "setup" / "update_guard.sh").read_bytes()
     assert (board.staged / "update_key.pub").read_bytes() == (REPO / "aura" / "device" / "update_key.pub").read_bytes()
     assert (board.staged / "pack").read_text() == "ab" * 32 + "\n"
+    assert (board.staged / "start").read_bytes() == (REPO / "setup" / "recovery_start.sh").read_bytes()
+    assert (board.staged / "recovery.py").read_bytes() == (REPO / "setup" / "recovery.py").read_bytes()
+    assert board.start.read_bytes() == (REPO / "setup" / "recovery_start.sh").read_bytes(), \
+        "the first copy is in place: a pack that never starts cannot wait for promote"
     assert board.promote.read_bytes() == (REPO / "setup" / "promote.sh").read_bytes()
     assert f"ExecStartPre=-+{board.promote} {tree}\n" in (board.units_dir / "aura4.service").read_text()
     assert "are staged in" in result.stdout
@@ -3602,6 +3630,7 @@ def test_a_pack_leaves_its_own_way_back_staged_for_promote_and_installs_promote(
     for source, path in (("setup/update_guard.sh", board.guard), ("setup/apply.sh", board.apply),
                          ("aura/device/update_key.pub", board.apply_key)):
         path.write_bytes((REPO / source).read_bytes())
+        path.chmod(0o755 if path != board.apply_key else 0o644)
     result = board.run("--from-pack", more=more)
     assert result.returncode == 0 and "is the pack's already" in result.stdout
     assert not board.staged.exists()

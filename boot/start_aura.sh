@@ -8,6 +8,15 @@ set -e
 # AURA_REPO_DIR and AURA_VENV_DIR
 source "$(dirname "${BASH_SOURCE[0]}")/paths.sh"
 
+# A board whose unit still starts this file reaches the restore page through
+# the copy outside the tree, once that copy is installed. The copy leaves a
+# mark before it starts this script again, so this is not a loop.
+_recovery_mark="$HOME/.cache/aura/started_outside"
+if [ -x /usr/local/lib/aura/start ] && [ ! -f "$_recovery_mark" ]; then
+    exec bash /usr/local/lib/aura/start "$AURA_REPO_DIR"
+fi
+rm -f "$_recovery_mark"
+
 # Detect X display
 for i in $(seq 1 30); do
     SOCK=$(ls /tmp/.X11-unix/ 2>/dev/null | grep "^X" | head -1)

@@ -73,6 +73,17 @@ fi
 if [ -z "$problem" ] && [ -f "$staged/update_guard" ] && ! bash -n "$staged/update_guard" 2>/dev/null; then
     problem="the guard cannot be read"
 fi
+for script in start recovery.sh recovery_watch; do
+    if [ -z "$problem" ] && [ -f "$staged/$script" ] && ! bash -n "$staged/$script" 2>/dev/null; then
+        problem="the restore page's $script cannot be read"
+    fi
+done
+for script in recovery.py recovery_page.py; do
+    if [ -z "$problem" ] && [ -f "$staged/$script" ] \
+            && ! python3 -c "import pathlib,sys; compile(pathlib.Path(sys.argv[1]).read_text(), sys.argv[1], 'exec')" "$staged/$script" 2>/dev/null; then
+        problem="the restore page's $script cannot be read"
+    fi
+done
 if [ -z "$problem" ] && [ -f "$staged/update_key.pub" ] \
         && ! openssl pkey -pubin -in "$staged/update_key.pub" -noout 2>/dev/null; then
     problem="the key is not a public key"
@@ -83,13 +94,15 @@ if [ -n "$problem" ]; then
 fi
 
 # The key and the guard before apply: an apply that is new may count on them.
-for name in update_key.pub update_guard apply; do
+for name in update_key.pub update_guard apply start recovery.sh recovery.py recovery_page.py recovery_watch; do
     [ -f "$staged/$name" ] || continue
     if cmp -s "$staged/$name" "$lib/$name"; then
         continue
     fi
     mode=755
-    [ "$name" = update_key.pub ] && mode=644
+    case "$name" in
+        update_key.pub|recovery.py|recovery_page.py) mode=644 ;;
+    esac
     if [ -f "$lib/$name" ]; then
         cp -p "$lib/$name" "$lib/$name.previous" 2>/dev/null || true
     fi

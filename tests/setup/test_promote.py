@@ -38,6 +38,12 @@ class Puck:
         (self.staged / "apply").write_text('#!/bin/bash\nAPPLY_VERSION=2\n[ "$1" = --version ] && echo "$APPLY_VERSION"\n')
         (self.staged / "update_guard").write_text("#!/bin/bash\necho the guard of the pack\n")
         public_key(self.staged / "update_key.pub")
+        (self.lib / "start").write_text("#!/bin/bash\necho the start before\n")
+        (self.staged / "start").write_text("#!/bin/bash\necho the start of the pack\n")
+        (self.staged / "recovery.sh").write_text("#!/bin/bash\necho restore\n")
+        (self.staged / "recovery.py").write_text("offer = 1\n")
+        (self.staged / "recovery_page.py").write_text("page = 1\n")
+        (self.staged / "recovery_watch").write_text("#!/bin/bash\necho watch\n")
         (self.staged / "pack").write_text(PACK + "\n")
         self.stamp(PACK)
 
@@ -68,6 +74,8 @@ def test_a_proven_packs_way_back_is_put_in_place_and_the_one_before_kept(puck):
     assert not puck.staged.exists()
     assert "apply, version 2, from the pack abababab" in result.stdout
     assert os.access(puck.lib / "apply", os.X_OK) and os.access(puck.lib / "update_guard", os.X_OK)
+    assert (puck.lib / "start").read_text() == "#!/bin/bash\necho the start of the pack\n"
+    assert (puck.lib / "recovery.py").read_text() == "offer = 1\n"
 
 
 def test_it_waits_while_the_pack_is_not_proven(puck):

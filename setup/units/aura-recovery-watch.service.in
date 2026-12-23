@@ -1,0 +1,19 @@
+# Aura: if the screen has not come up, restore is asked for
+# (template for aura-recovery-watch.service)
+#
+# Run every two minutes by aura-recovery-watch.timer. The copy outside the
+# tree is what runs, so a pack that broke the tree is still watched.
+#
+# This file is a template. setup/install_board.sh fills in each @NAME@.
+
+[Unit]
+Description=Aura: ask for restore when the screen has not come up
+
+[Service]
+Type=oneshot
+User=@AURA_USER@
+Group=@AURA_GROUP@
+Environment="HOME=@AURA_HOME@"
+ExecStart=@AURA_RECOVERY_WATCH@ aura4.service
+StandardOutput=journal
+StandardError=journal
