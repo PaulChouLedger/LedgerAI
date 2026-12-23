@@ -203,6 +203,12 @@ AT_ITS_FULL_SCALE_LOGGED = 0.002
 # own sound, so Whisper hears the same whatever the app's gain: with the gain
 # at 3 they were 15 times, and 0.001, of the sound after it.
 WHISPER_LEVEL          = 0.1
+# A microphone that cannot be read for this long is closed and opened again.
+# The XVF3800 drops off USB and is back a second later (a loose cable did it
+# some thirty times in forty minutes on 23 December); the handle the app held
+# stays dead, and every read fails at once, so the listener was deaf until
+# the app was started again. A failure shorter than this is read through.
+REOPEN_AFTER_S         = 2.0
 WHISPER_RAISED_AT_MOST = 45.0
 WHISPER_RAISED_FROM    = 0.001 / 3
 MICROPHONES_FULL_SCALE   = 32766.5 / 32768          # its largest sample, with room for the gain's rounding
@@ -710,15 +716,16 @@ class Listener:
                 return
         self._wake_word = wake_word
 
-        stream = self._open_microphone()
-        if stream is None:
+        self._stream = self._open_microphone()
+        if self._stream is None:
             return
         print("[listener] Listening...")
         bus.emit("listener.state", state="waiting")
         try:
-            self._listen(stream, vad, wake_word)
+            self._listen(self._stream, vad, wake_word)
         finally:
-            stream.close()
+            if self._stream is not None:
+                self._stream.close()
             print("[listener] Stopped")
 
     def _open_microphone(self):
@@ -772,7 +779,7 @@ class Listener:
         phrase_until = 0.0                 # the wake phrase was just heard: until then its own end is not taken for speech,
         phrase_floor = 0.0                 # which is anything fainter than this
         phrase_end_logged = 0.0            # the `phrase_until` of the phrase the log has that line for
-        unreadable = False
+        unreadable = 0.0                   # when reading the microphone began to fail
         heartbeat = time.monotonic()
 
         while not self._stop.is_set():
@@ -786,10 +793,20 @@ class Listener:
             except Exception as e:
                 if not unreadable:
                     print(f"[listener] The microphone cannot be read: {e}")
-                unreadable = True
+                    unreadable = time.monotonic()
+                elif time.monotonic() - unreadable >= REOPEN_AFTER_S:
+                    print(f"[listener] The microphone has not been read for {REOPEN_AFTER_S:.0f} s: "
+                          f"it is closed and opened again")
+                    stream.close()
+                    stream = self._stream = self._open_microphone()
+                    if stream is None:
+                        return
+                    print("[listener] Listening again")
+                    unreadable = 0.0
+                    continue
                 time.sleep(0.01)
                 continue
-            unreadable = False
+            unreadable = 0.0
             if lost_audio:
                 print(LOST_AUDIO)
             # Just after the wake phrase the wake word is given what follows

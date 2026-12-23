@@ -94,7 +94,7 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
         wake_word=None, conversation_until_frame=0, unreadable=(), whole=None, begun=None, whisper_thread=False,
         whisper_works_until_frame=0, report_at=None, cancel_at=None, she_says=(), said_on_the_bus=(),
         faint=(), detector_lingers=0, wake_goes_on=0, given_after_wakes=None, her_owner=None, beside_thread=False,
-        in_setup=False):
+        in_setup=False, gone_at=None):
     """Feed `frames` microphone frames to the listener's loop.
 
     speech       frame numbers that are loud
@@ -132,6 +132,8 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
     beside_thread  what the lock is asked for the log alone is asked on the listener's real thread for it,
                  not at once where it is handed over
     in_setup     the first setup is on the screen: the room is not listened to, but the lock still is
+    gone_at      the frame at which the microphone drops off USB and is back at once: every handle open
+                 then fails at every read from then on, and one opened after it reads on
     Returns the list of recordings Whisper transcribed, each a list of frame numbers. A recording Whisper
     was begun on early is in it as far as Whisper was given it: up to WHISPER_BEGINS_AFTER_S into the
     silence that ended it. (With `whisper_thread`, what the listener dropped is in the list too.)
@@ -154,12 +156,25 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
         def sleep(seconds):
             Clock.now += seconds
 
+    handles, dead_reads = [], [0]
+
     class Microphone:
         def __init__(self, device, rate, period_size):
             assert period_size == FRAME
+            self.dead = False
+            handles.append(self)
 
         def read(self, count):
+            if self.dead:
+                dead_reads[0] += 1
+                if dead_reads[0] > 5000:
+                    listener._stop.set()        # a listener that never opens it again fails, and does not hang
+                raise OSError("File descriptor in bad state [hw:1,0]")
             number = position[0]
+            if number == gone_at and len(handles) == 1:
+                for handle in handles:
+                    handle.dead = True
+                raise OSError("File descriptor in bad state [hw:1,0]")
             with read_so_far:
                 position[0] += 1
                 read_so_far.notify_all()
@@ -1126,6 +1141,17 @@ def test_a_microphone_that_cannot_be_read_is_reported_once_and_tried_again(liste
                       unreadable=frames_between(10, 40) | {60})
     assert question <= set(recording)
     assert capsys.readouterr().out.count("[listener] The microphone cannot be read: No such device") == 2
+
+
+def test_a_microphone_that_drops_off_usb_is_opened_again(listener_module, monkeypatch, capsys):
+    """On 23 December the XVF3800 dropped off USB and was back a second later; the handle the app held
+    failed at every read from then on, and she was deaf until she was started again."""
+    question = frames_between(150, 210)
+    [recording] = run(listener_module, monkeypatch, frames=320, wake_at={130}, speech=question, gone_at=60)
+    assert question <= set(recording)
+    out = capsys.readouterr().out
+    assert out.count("[listener] The microphone cannot be read: File descriptor in bad state") == 1
+    assert out.count("it is closed and opened again") == 1 and out.count("[listener] Listening again") == 1
 
 
 def test_without_its_model_the_listener_stops_and_says_why(listener_module, monkeypatch, capsys):
