@@ -399,6 +399,10 @@ class Board:
         shutil.copy(REPO / "boot" / "aura_session.sh", self.repo / "boot" / "aura_session.sh")
         (self.repo / "aura" / "device").mkdir(parents=True)
         shutil.copy(REPO / "aura" / "device" / "update_key.pub", self.repo / "aura" / "device" / "update_key.pub")
+        (self.repo / "aura" / "screen").mkdir(parents=True)
+        shutil.copy(REPO / "aura" / "screen" / "RestorePage.qml", self.repo / "aura" / "screen" / "RestorePage.qml")
+        shutil.copytree(REPO / "aura" / "screen" / "AuraKit", self.repo / "aura" / "screen" / "AuraKit")
+        shutil.copytree(REPO / "aura" / "screen" / "LiquidGlass", self.repo / "aura" / "screen" / "LiquidGlass")
 
         for name, body in FAKES.items():
             path = self.bin / name
@@ -449,6 +453,7 @@ class Board:
         self.recovery_page = self.etc / "usr-local-lib-aura" / "recovery_page.py"
         self.recovery_watch = self.etc / "usr-local-lib-aura" / "recovery_watch"
         self.recovery_url = self.etc / "usr-local-lib-aura" / "update_url"
+        self.recovery_screen = self.etc / "usr-local-lib-aura" / "screen"
         self.runuser = self.etc / "usr-sbin" / "runuser"                    # the board's, which apply runs the account's part with
         self.runuser.parent.mkdir(parents=True)
         self.runuser.write_text("#!/bin/sh\n")
@@ -542,6 +547,7 @@ class Board:
             RECOVERY_PAGE_FILE="{self.recovery_page}"
             RECOVERY_WATCH_FILE="{self.recovery_watch}"
             RECOVERY_URL_FILE="{self.recovery_url}"
+            RECOVERY_SCREEN_DIR="{self.recovery_screen}"
             PANEL_LIGHT_FILE="{self.panel_light}"
             PANEL_LIGHT_NOTE="{self.panel_note}"
             SUDOERS_FILE="{self.sudoers}"
@@ -726,6 +732,10 @@ def test_full_install_on_a_new_board(board):
     assert f"ExecStart={board.start} {board.repo}" in (board.units_dir / "aura4.service").read_text()
     assert board.start.read_bytes() == (REPO / "setup" / "recovery_start.sh").read_bytes()
     assert board.recovery_url.is_file()
+    assert (board.recovery_screen / "RestorePage.qml").read_bytes() == (REPO / "aura" / "screen" / "RestorePage.qml").read_bytes()
+    assert (board.recovery_screen / "AuraKit" / "Look.qml").is_file()
+    assert (board.recovery_screen / "AuraKit" / "fonts" / "Michroma-Regular.ttf").is_file()
+    assert (board.recovery_screen / "LiquidGlass" / "qmldir").is_file()
 
     # The script never starts the app; that is ops/deploy.sh --restart. What it starts is NVIDIA's daemon
     # for the fan, anew with the install's profile; the timer; and the unit that makes the panel's pin an
@@ -2786,7 +2796,9 @@ def test_what_makes_the_pin_an_output_is_installed_before_its_unit_and_run_at_on
     its = [call for call in calls if call.startswith("install ") and call.endswith(f"setup/panel_light.py {board.panel_light}")]
     assert len(its) == 1 and its[0].startswith("install -D -m 755 -o root -g root "), its
     assert "sudo " + its[0] in calls, "root's: the account cannot write there"
-    assert calls.index(its[0]) < index_of(calls, "install -m 644 -o root -g root"), "the units name it"
+    unit = [call for call in calls if call.startswith("install -m 644 -o root -g root")
+            and call.endswith("aura-panel-light.service")]
+    assert len(unit) == 1 and calls.index(its[0]) < calls.index(unit[0]), "the units name it"
     unit = (board.units_dir / "aura-panel-light.service").read_text()
     assert f"ExecStart={board.panel_light} output" in unit.splitlines() and "@AURA_" not in unit
     app = (board.units_dir / "aura4.service").read_text().splitlines()
@@ -3621,6 +3633,7 @@ def test_a_pack_leaves_its_own_way_back_staged_for_promote_and_installs_promote(
     assert (board.staged / "pack").read_text() == "ab" * 32 + "\n"
     assert (board.staged / "start").read_bytes() == (REPO / "setup" / "recovery_start.sh").read_bytes()
     assert (board.staged / "recovery.py").read_bytes() == (REPO / "setup" / "recovery.py").read_bytes()
+    assert (board.staged / "screen" / "RestorePage.qml").read_bytes() == (REPO / "aura" / "screen" / "RestorePage.qml").read_bytes()
     assert board.start.read_bytes() == (REPO / "setup" / "recovery_start.sh").read_bytes(), \
         "the first copy is in place: a pack that never starts cannot wait for promote"
     assert board.promote.read_bytes() == (REPO / "setup" / "promote.sh").read_bytes()

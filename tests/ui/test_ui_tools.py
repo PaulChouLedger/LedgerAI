@@ -1377,7 +1377,7 @@ def test_an_icon_that_is_not_there_is_reported(tmp_path):
 # --- the look: AuraVision's. A dark dial, the ember its one light, and the pages of a piece -------
 
 PAGES = [SCREEN / name for name in ("SettingsPage.qml", "WifiPage.qml", "FilesPage.qml", "ReportPage.qml", "ZonePage.qml",
-                                    "MemoryPage.qml")]
+                                    "MemoryPage.qml", "RestorePage.qml")]
 # What the memory's page says before everything is forgotten are whole sentences, as the reset's page's are.
 SENTENCES = ("The one thing you have told Aura about yourself.",
              "It cannot be undone. Your documents, your name and the settings stay as they are.")
@@ -1541,3 +1541,10 @@ print(colour.red(), colour.green(), colour.blue())
         assert result.returncode == 0, result.stderr
         seen = tuple(map(int, result.stdout.split()))
         assert all(abs(part - of_the_ember) < 24 for part, of_the_ember in zip(seen, ember)), (shows, seen)
+
+
+@needs_the_environment
+def test_the_restore_page_is_drawn_with_the_face_s_kit(tmp_path):
+    result = look(SCREEN / "RestorePage.qml", "--picture", tmp_path / "restore.png", "--within", INSIDE_THE_RING)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "restore.png").stat().st_size > 20_000

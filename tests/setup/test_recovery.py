@@ -231,6 +231,17 @@ def test_the_watch_asks_for_restore_when_the_screen_has_not_come_up(tmp_path):
             held.wait(timeout=5)
 
 
+def test_the_restore_page_is_drawn_with_the_face_s_kit():
+    page = (REPO / "aura" / "screen" / "RestorePage.qml").read_text()
+    drawn = (REPO / "setup" / "recovery_page.py").read_text()
+    assert "import AuraKit" in page and "GlassRow" in page and "RoundScreen" in page and "Halo" in page
+    assert "Look.head" in page and "display: true" in page
+    assert "QQuickView" in drawn and "RestorePage.qml" in drawn
+    assert "QPushButton" not in drawn and "Sans Serif" not in drawn
+    assert 'import PySide6.QtWidgets' not in drawn
+    assert "__GL_YIELD" in drawn
+
+
 def test_the_watch_leaves_a_start_whose_screen_is_up(tmp_path):
     cache = tmp_path / "cache"
     cache.mkdir()

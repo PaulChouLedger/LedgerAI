@@ -6,6 +6,7 @@ Run here as the test's own account, which stands for root (AURA_PROMOTE_OWNER), 
 
 import getpass
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -44,6 +45,10 @@ class Puck:
         (self.staged / "recovery.py").write_text("offer = 1\n")
         (self.staged / "recovery_page.py").write_text("page = 1\n")
         (self.staged / "recovery_watch").write_text("#!/bin/bash\necho watch\n")
+        (self.lib / "screen").mkdir()
+        (self.lib / "screen" / "RestorePage.qml").write_text("the look before\n")
+        (self.staged / "screen").mkdir()
+        (self.staged / "screen" / "RestorePage.qml").write_text("the look of the pack\n")
         (self.staged / "pack").write_text(PACK + "\n")
         self.stamp(PACK)
 
@@ -76,6 +81,7 @@ def test_a_proven_packs_way_back_is_put_in_place_and_the_one_before_kept(puck):
     assert os.access(puck.lib / "apply", os.X_OK) and os.access(puck.lib / "update_guard", os.X_OK)
     assert (puck.lib / "start").read_text() == "#!/bin/bash\necho the start of the pack\n"
     assert (puck.lib / "recovery.py").read_text() == "offer = 1\n"
+    assert (puck.lib / "screen" / "RestorePage.qml").read_text() == "the look of the pack\n"
 
 
 def test_it_waits_while_the_pack_is_not_proven(puck):
@@ -126,8 +132,6 @@ def test_a_staged_file_that_is_not_roots_is_not_taken(puck):
 
 
 def test_nothing_staged_is_nothing_done(puck):
-    for path in puck.staged.iterdir():
-        path.unlink()
-    puck.staged.rmdir()
+    shutil.rmtree(puck.staged)
     result = puck.run()
     assert result.returncode == 0 and result.stdout == ""

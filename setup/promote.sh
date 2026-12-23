@@ -78,6 +78,9 @@ for script in start recovery.sh recovery_watch; do
         problem="the restore page's $script cannot be read"
     fi
 done
+if [ -z "$problem" ] && [ -d "$staged/screen" ] && [ ! -f "$staged/screen/RestorePage.qml" ]; then
+    problem="the restore page's look cannot be read"
+fi
 for script in recovery.py recovery_page.py; do
     if [ -z "$problem" ] && [ -f "$staged/$script" ] \
             && ! python3 -c "import pathlib,sys; compile(pathlib.Path(sys.argv[1]).read_text(), sys.argv[1], 'exec')" "$staged/$script" 2>/dev/null; then
@@ -116,5 +119,18 @@ for name in update_key.pub update_guard apply start recovery.sh recovery.py reco
         *) say "Put in place $lib/$name, from the pack ${pack:0:8}" ;;
     esac
 done
+if [ -d "$staged/screen" ]; then
+    if [ -d "$lib/screen" ]; then
+        rm -rf "$lib/screen.previous"
+        cp -a "$lib/screen" "$lib/screen.previous" 2>/dev/null || true
+    fi
+    rm -rf "$lib/screen.new"
+    if ! { cp -a "$staged/screen" "$lib/screen.new" && rm -rf "$lib/screen" && mv "$lib/screen.new" "$lib/screen"; }; then
+        rm -rf "$lib/screen.new"
+        say "$lib/screen could not be put in place: what is staged stays, and is tried at the next start"
+        exit 0
+    fi
+    say "Put in place $lib/screen, from the pack ${pack:0:8}"
+fi
 rm -rf "$staged"
 exit 0

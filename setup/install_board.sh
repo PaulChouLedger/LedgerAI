@@ -287,6 +287,8 @@ RECOVERY_PAGE_FILE="/usr/local/lib/aura/recovery_page.py"
 RECOVERY_WATCH_SOURCE="setup/recovery_watch.sh"
 RECOVERY_WATCH_FILE="/usr/local/lib/aura/recovery_watch"
 RECOVERY_URL_FILE="/usr/local/lib/aura/update_url"
+RECOVERY_SCREEN_DIR="/usr/local/lib/aura/screen"
+RESTORE_PAGE_SOURCE="aura/screen/RestorePage.qml"
 
 # The panel's light (setup/panel_light.py says what it is and does): header
 # pin 7 is made an output once at every start, as root, by
@@ -619,6 +621,27 @@ recovery_is_installed() {
             *) [ -x "$dest" ] || return 1 ;;
         esac
     done
+    recovery_screen_is_installed
+}
+
+# The look of the restore page: the QML and the kit it is drawn with, outside the tree.
+recovery_screen_is_installed() {
+    local dest="$RECOVERY_SCREEN_DIR" path
+    [ -f "$dest/RestorePage.qml" ] && cmp -s "$SOURCE_DIR/$RESTORE_PAGE_SOURCE" "$dest/RestorePage.qml" \
+        && [ "$(owner_of "$dest/RestorePage.qml")" = "$GUARD_OWNER" ] || return 1
+    for path in AuraKit LiquidGlass; do
+        [ -d "$dest/$path" ] && diff -rq "$SOURCE_DIR/aura/screen/$path" "$dest/$path" >/dev/null || return 1
+        [ "$(owner_of "$dest/$path")" = "$GUARD_OWNER" ] || return 1
+    done
+}
+
+install_recovery_screen() {
+    local dest="$RECOVERY_SCREEN_DIR"
+    sudo rm -rf "$dest"
+    sudo install -d -m 755 -o root -g root "$dest"
+    sudo cp -a "$SOURCE_DIR/aura/screen/AuraKit" "$SOURCE_DIR/aura/screen/LiquidGlass" "$dest/"
+    sudo install -m 644 -o root -g root "$SOURCE_DIR/$RESTORE_PAGE_SOURCE" "$dest/RestorePage.qml"
+    sudo chown -R "$GUARD_OWNER" "$dest"
 }
 
 install_recovery() {
@@ -627,6 +650,7 @@ install_recovery() {
     sudo install -D -m 644 -o root -g root "$SOURCE_DIR/$RECOVERY_PY_SOURCE" "$RECOVERY_PY_FILE"
     sudo install -D -m 644 -o root -g root "$SOURCE_DIR/$RECOVERY_PAGE_SOURCE" "$RECOVERY_PAGE_FILE"
     sudo install -D -m 755 -o root -g root "$SOURCE_DIR/$RECOVERY_WATCH_SOURCE" "$RECOVERY_WATCH_FILE"
+    install_recovery_screen
     # The address a restore looks at when the tree's data/ is gone. A file already there is left:
     # a test puck stays on its channel.
     if [ ! -s "$RECOVERY_URL_FILE" ]; then
@@ -702,6 +726,11 @@ stage_way_back() {
     sudo install -m 644 -o root -g root "$SOURCE_DIR/$RECOVERY_PY_SOURCE" "$STAGED_DIR/recovery.py"
     sudo install -m 644 -o root -g root "$SOURCE_DIR/$RECOVERY_PAGE_SOURCE" "$STAGED_DIR/recovery_page.py"
     sudo install -m 755 -o root -g root "$SOURCE_DIR/$RECOVERY_WATCH_SOURCE" "$STAGED_DIR/recovery_watch"
+    sudo rm -rf "$STAGED_DIR/screen"
+    sudo install -d -m 755 -o root -g root "$STAGED_DIR/screen"
+    sudo cp -a "$SOURCE_DIR/aura/screen/AuraKit" "$SOURCE_DIR/aura/screen/LiquidGlass" "$STAGED_DIR/screen/"
+    sudo install -m 644 -o root -g root "$SOURCE_DIR/$RESTORE_PAGE_SOURCE" "$STAGED_DIR/screen/RestorePage.qml"
+    sudo chown -R "$GUARD_OWNER" "$STAGED_DIR/screen"
     sudo install -m 644 -o root -g root "$staging" "$STAGED_DIR/pack"
     rm -f "$staging"
     note "The pack's apply (version $(apply_version_of "$SOURCE_DIR/$APPLY_SOURCE")), guard and key are staged in $STAGED_DIR: $PROMOTE_FILE puts them in place at the first start after the pack is proven"

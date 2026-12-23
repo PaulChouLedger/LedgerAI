@@ -27,7 +27,7 @@ fi
 python=""
 for candidate in "${AURA_VENV_DIR:-}/bin/python3" "$home"/aura-env-*/bin/python3 "$home"/aura-env/bin/python3 /usr/bin/python3; do
     [ -x "$candidate" ] || continue
-    if "$candidate" -c "import PySide6" 2>/dev/null; then
+    if "$candidate" -c "from PySide6.QtQuick import QQuickView" 2>/dev/null; then
         python="$candidate"
         break
     fi
