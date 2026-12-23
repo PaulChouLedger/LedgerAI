@@ -715,7 +715,24 @@ def _sentences(text: str) -> list[str]:
         found.append(rest)
     elif rest:
         found[-1] += " " + rest
-    return found
+    joined: list[str] = []
+    for sentence in found:
+        if joined and _too_short_alone(joined[-1]):
+            joined[-1] = joined[-1][:-1] + ", " + sentence
+        else:
+            joined.append(sentence)
+    return joined
+
+
+# A sentence of two words or fewer is not given to the voice alone: it is the
+# next one's beginning, with a comma. Alone, "Hello, Sam." was said with the
+# name twice ("Hello, Sam, Sam.") in 8 of 12 takes on the Mac, the voice
+# stopping in the middle of a sound each time; the user heard it at starts
+# on 23 December. As "Hello, Sam, what's on your mind?", 0 of 72 takes of six
+# such greetings, and given whole (two sentences at once), 0 of 72 as well,
+# which is the way that now and then ends in a noise (above).
+def _too_short_alone(sentence: str) -> bool:
+    return len(sentence.split()) <= 2 and sentence.endswith(".") and not sentence.endswith("..")
 
 
 def _speech(text: str) -> Iterator[np.ndarray]:

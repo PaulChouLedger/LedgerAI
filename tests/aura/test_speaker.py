@@ -222,13 +222,13 @@ def test_a_sentence_of_the_reply_on_the_bus_is_said(app):
 # that swells where the second should be, until its program stops it (the Orin NX, 15 December: her
 # welcome, and her second ask while she learned a voice). Given a sentence at a time it did not, in 720.
 
-TWO = "Good. Now tell me what you would do with a week off."
+TWO = "That was good. Now tell me what you would do with a week off."
 
 
 def test_a_text_of_several_sentences_is_given_to_the_voice_a_sentence_at_a_time_and_is_one_sound(app):
     app.speaker.enqueue(TWO)
     app.wait()
-    assert app.made == ["Good.", "Now tell me what you would do with a week off."]
+    assert app.made == ["That was good.", "Now tell me what you would do with a week off."]
     [sound] = app.sounds()
     assert sound["seconds"] == pytest.approx(sum(seconds_of(sentence, app.module) for sentence in app.made), abs=0.005), \
         "each as a sentence said on its own is, with the silence it ends with"
@@ -238,7 +238,7 @@ def test_a_text_of_several_sentences_is_given_to_the_voice_a_sentence_at_a_time_
 
 def test_each_of_its_sentences_is_as_loud_as_one_said_alone(app):
     app.speaker.enqueue(TWO)
-    app.speaker.enqueue("Good.")
+    app.speaker.enqueue("That was good.")
     app.wait()
     both, alone = app.sounds()
     first = both["samples"][:alone["samples"].size]
@@ -249,7 +249,11 @@ def test_each_of_its_sentences_is_as_loud_as_one_said_alone(app):
     ("The plumber is Dev Okafor.", ["The plumber is Dev Okafor."]),
     ("Hey, I'm Aura. Give me a moment to set things up, and then we can get to work.",
      ["Hey, I'm Aura.", "Give me a moment to set things up, and then we can get to work."]),
-    ("Hi, Elena. I'm here. What's up?", ["Hi, Elena.", "I'm here.", "What's up?"]),
+    # ... a sentence of two words or fewer is the next one's beginning: alone, the voice said "Hello, Sam."
+    # with the name twice in 8 of 12 takes
+    ("Hi, Elena. I'm here. What's up?", ["Hi, Elena, I'm here.", "What's up?"]),
+    ("Hello, Sam. What's on your mind?", ["Hello, Sam, What's on your mind?"]),
+    ("Okay. Let me check the lease.", ["Okay, Let me check the lease."]),
     ("Shutting down in ten seconds. Tap the screen to cancel.", ["Shutting down in ten seconds.", "Tap the screen to cancel."]),
     ("Wait... What? No!", ["Wait...", "What?", "No!"]),
     ('She said "Stop." Then she left.', ['She said "Stop."', "Then she left."]),
@@ -264,7 +268,9 @@ def test_each_of_its_sentences_is_as_loud_as_one_said_alone(app):
 ])
 def test_where_a_text_is_cut_into_sentences(app, text, sentences):
     assert app.module._sentences(app.module.spoken(text)) == sentences
-    assert " ".join(app.module._sentences(app.module.spoken(text))) == app.module.spoken(text), "nothing of it is lost"
+    words = lambda said: re.sub(r"[^\w' ]", "", said).split()
+    assert words(" ".join(app.module._sentences(app.module.spoken(text)))) == words(app.module.spoken(text)), \
+        "nothing of it is lost"
 
 
 def test_stopped_in_its_first_sentence_the_second_is_not_made(app):
