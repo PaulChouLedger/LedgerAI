@@ -1327,7 +1327,7 @@ def test_a_tap_on_a_network_without_a_password_joins_it(wifi):
     assert joining["heard"][-1] == ["wifi.join", "AlderGuest", ""]
     assert (joining["joining"], joining["standing"], joining["page"]) == ("AlderGuest", "Joining AlderGuest", "wifi")
     assert joining["dimmed"] == sorted(set(STREET) - {"AlderGuest"}), "the others, meanwhile"
-    assert joining["nmcli"][-1] == "--wait 30 device wifi connect AlderGuest"
+    assert joining["nmcli"][-1] == "--wait 90 device wifi connect AlderGuest"
     assert not any("connection delete" in asked for asked in joining["nmcli"]), "no profile is forgotten for it"
     assert (joined["joining"], joined["network"], joined["address"]) == ("", "AlderGuest", "192.168.1.20")
     assert joined["standing"] == "Connected  \u00b7  192.168.1.20"
@@ -1429,7 +1429,7 @@ def test_a_password_shorter_than_a_network_takes_is_not_sent(wifi):
 def test_a_password_that_is_not_accepted_is_said_and_stays_to_be_put_right(wifi):
     refused = wifi["refused"]
     assert refused["heard"] == [["wifi.join", "Alder Home", "plum-tre"]], "eight signs are enough to be tried"
-    assert refused["nmcli"][:2] == ["connection delete id Alder Home", "--wait 30 device wifi connect Alder Home password plum-tre"]
+    assert refused["nmcli"][:2] == ["connection delete id Alder Home", "--wait 90 device wifi connect Alder Home password plum-tre"]
     # The device says why as a sentence; the page shows it as a line, without the full stop.
     assert (refused["refused"], refused["asked"]) == ("The password was not accepted.", "The password was not accepted")
     assert (refused["choosing"], refused["joining"], refused["typed"]) == ("Alder Home", "", "plum-tre")
