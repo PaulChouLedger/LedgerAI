@@ -2702,7 +2702,9 @@ def test_what_names_only_the_documents_is_given_their_list_whatever_was_found(ru
     of_a_workbook = [passage(f"Row {number}.", file="bought.xlsx", heading="March", score=0.56 - number / 100) for number in range(3)]
     for asked in ("Summarize all my documents.", "What are my documents about?", "Can you give me an overview of the files I uploaded?",
                   "Which documents do I have?", "So, what papers are on this device?",
-                  "Well, tell me what documents I have available for me today."):
+                  "Well, tell me what documents I have available for me today.", "Show me my files.",
+                  "Which documents did I send you?", "Hey, what files do you have?", "Which documents have been uploaded?",
+                  "What's on the device?", "What do you have access to?", "What have I uploaded?", "What can you see?"):
         engine, about = with_a_map(rule, of_a_workbook)
         engine._search.the_list = about_the_documents(rule, 0.41)
         engine._search.documents = {"bought.xlsx": of_a_workbook}
@@ -2713,7 +2715,7 @@ def test_what_names_only_the_documents_is_given_their_list_whatever_was_found(ru
         assert engine.not_sure == "" and len(engine._llm.asked) == 1, asked
     # what names something else is given what was found for it, as it was
     for asked in ("Summarize what my documents say about the roof.", "What do my documents say about March?",
-                  "Which of my documents has the kiln in it?", "Summarize my expenses."):
+                  "Which of my documents has the kiln in it?", "Summarize my expenses.", "What did I send to Mara?"):
         engine, about = with_a_map(rule, of_a_workbook)
         engine._search.the_list = about_the_documents(rule, 0.41)
         list(engine.reply(asked, []))

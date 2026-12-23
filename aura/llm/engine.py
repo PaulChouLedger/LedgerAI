@@ -913,7 +913,15 @@ THE_ASKINGS_OWN = frozenset("""
     have has got in on at about and so now then well okay just let's short brief briefly quick quickly this that
     these those device here it them uploaded sent gave given there whole everything for to with by documents
     document files file papers available today currently current right moment loaded stored saved kept access
-    any list""".split())
+    any list send upload uploads see view hold holds been hey hi""".split())
+# ... and what asks what is on the device without a word for the documents: on the Mac with the Orin NX's
+# index on 22 December "What's on the device?", "What do you have access to?" and "What have I uploaded?"
+# were not given the list, and answered that she cannot see the device or with one document of four.
+ON_THE_DEVICE = re.compile(r"\bwhat(?:'s| is| do you have| have you got)? (?:on|in) (?:the|this|my) (?:device|puck)\b"
+                           r"|\bwhat (?:do|can) you (?:have access to|see|hold|have on (?:here|there|it))\b"
+                           r"|\bwhat (?:have|did) i (?:upload\w*|sen[dt]|give|given|gave)(?: (?:you|to you|here|in))?\W*$"
+                           r"|\bwhat do i have (?:uploaded|loaded|saved|stored|on (?:here|it|the device))\b"
+                           r"|^\W*what(?:'s| is) (?:uploaded|loaded|stored|saved)\b", re.IGNORECASE)
 
 
 def names_only_the_documents(said: str) -> bool:
@@ -1769,11 +1777,14 @@ class LLMEngine:
         the documents and names nothing else (`names_only_the_documents`): on a device whose other
         document is a short workbook "Summarize all my documents." found the workbook first, and
         was given that whole."""
-        if not MAP_CHARS or not (THE_WHOLE_OF_IT.search(said) or WHICH_THERE_ARE.search(said)):
+        # ("What can you tell me about the documents that I have?" is given what is written about each beside it)
+        only_them = ((names_only_the_documents(said) and not TELLS_OF_IT.search(said))
+                     or (ON_THE_DEVICE is not None and ON_THE_DEVICE.search(said)))
+        if not MAP_CHARS or not (THE_WHOLE_OF_IT.search(said) or WHICH_THERE_ARE.search(said) or only_them):
             return []
         if found and found[0].heading == about.LIST_HEADING and ALL_OF_THEM.search(said):
             return [found[0]]
-        if names_only_the_documents(said):
+        if only_them:
             their_list = (next((passage for passage in found if passage.heading == about.LIST_HEADING), None)
                           or self._search.their_list(said))
             return [their_list] if their_list else []
