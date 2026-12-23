@@ -291,7 +291,7 @@ def test_a_network_is_joined_with_the_password_typed_and_then_it_looks_again(app
     app.nmcli(once_joined=ONCE_JOINED).starts().joins("Alder Home", "plum-tree-42")
     assert app.was_said(("wifi.joined", {"name": "Alder Home"}), (JOINED[0], {**JOINED[1], "more": True}), JOINED)
     assert app.nmcli_was_asked() == ["connection delete id Alder Home",
-                                     "--wait 30 device wifi connect Alder Home password plum-tree-42",
+                                     "--wait 90 device wifi connect Alder Home password plum-tree-42",
                                      LIST + "no", RADIO, LIST + "no", SHOW, LIST + "yes", SHOW]
     assert "[wifi] Joined Alder Home" in app.log()
 
@@ -299,7 +299,7 @@ def test_a_network_is_joined_with_the_password_typed_and_then_it_looks_again(app
 def test_a_network_without_a_password_is_joined_without_one_and_nothing_is_forgotten(app):
     app.starts().joins("AlderGuest")
     assert until(lambda: ("wifi.joined", {"name": "AlderGuest"}) in app.said)
-    assert app.nmcli_was_asked()[0] == "--wait 30 device wifi connect AlderGuest"
+    assert app.nmcli_was_asked()[0] == "--wait 90 device wifi connect AlderGuest"
 
 
 @pytest.mark.parametrize("nmcli_wrote, why", [
@@ -307,7 +307,10 @@ def test_a_network_without_a_password_is_joined_without_one_and_nothing_is_forgo
     ("Error: 802-11-wireless-security.psk: property is invalid.", "The password was not accepted."),
     ("Error: No network with SSID 'Alder Home' found.", "The network is no longer there."),
     ("Error: No network with SSID 'no password here' found.", "The network is no longer there."),
-    ("Error: Connection activation failed: (5) IP configuration could not be reserved.", "It could not be joined."),
+    ("Error: Connection activation failed: (5) IP configuration could not be reserved.",
+     "The network gave Aura no address. Aura keeps trying it."),
+    ("Error: Timeout 90 sec expired.", "The network was slow to answer. Aura keeps trying it."),
+    ("Error: Connection activation failed: (1) Unknown error.", "It could not be joined."),
 ])
 def test_a_network_that_is_not_joined_is_refused_with_the_reason_in_the_users_words(app, nmcli_wrote, why):
     app.nmcli(refuses=nmcli_wrote).starts().joins("Alder Home", "plum-tree-42")
@@ -327,7 +330,7 @@ def test_a_join_networkmanager_gave_up_is_refused_though_nmcli_ends_as_if_all_we
     assert app.was_said(("wifi.refused", {"name": "Alder Home", "why": "The password was not accepted."}),
                         networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
     assert app.nmcli_was_asked()[:3] == ["connection delete id Alder Home",
-                                         "--wait 30 device wifi connect Alder Home password plum-tree-42", LIST + "no"]
+                                         "--wait 90 device wifi connect Alder Home password plum-tree-42", LIST + "no"]
     log = app.log()
     assert f"[wifi] Could not join Alder Home: {GAVE_UP}" in log and "Joined" not in log
 
@@ -343,10 +346,11 @@ def test_a_join_nmcli_calls_done_is_not_one_until_the_wifi_is_on_the_network(app
 
 
 DELETE = "connection delete id Alder Home"
-CONNECT = "--wait 30 device wifi connect Alder Home password plum-tree-42"
+CONNECT = "--wait 90 device wifi connect Alder Home password plum-tree-42"
 
 
-@pytest.mark.parametrize("nmcli", [{"gives_up": GAVE_UP}, {"refuses": GAVE_UP}, {"refuses": "Error: Timeout 30 sec expired."}])
+@pytest.mark.parametrize("nmcli", [{"gives_up": GAVE_UP}, {"refuses": GAVE_UP},
+                                   {"refuses": "Error: Connection activation failed: (1) Unknown error."}])
 def test_a_password_that_was_refused_is_not_kept(app, nmcli):
     """nmcli leaves the profile it made for a join that failed, with the password that was refused: on the
     Orin Nano one was left for a neighbour's network (11 December). It is deleted once the user is told."""
@@ -356,6 +360,32 @@ def test_a_password_that_was_refused_is_not_kept(app, nmcli):
     assert [line for line in asked if "delete" in line or "connect" in line] == [DELETE, CONNECT, DELETE]
     assert asked.index(RADIO) > len(asked) - 1 - asked[::-1].index(DELETE), "it looks at the networks after that"
     assert app.said[0][0] == "wifi.refused"
+
+
+@pytest.mark.parametrize("wrote, why", [
+    ("Error: Timeout 90 sec expired.", "The network was slow to answer. Aura keeps trying it."),
+    ("Error: Connection activation failed: (5) IP configuration could not be reserved.",
+     "The network gave Aura no address. Aura keeps trying it."),
+])
+def test_a_join_that_ran_out_of_time_or_got_no_address_keeps_its_profile(app, wrote, why):
+    """The new board, 23 December, 06:47 and 06:48: the password accepted, the Wi-Fi on the network, DHCP
+    still going, and the join given up at 30 s and its profile deleted. NetworkManager goes on with it."""
+    app.nmcli(refuses=wrote).starts().joins("Alder Home", "plum-tree-42")
+    assert until(lambda: any(event == "wifi.networks" for event, _ in app.said))
+    assert [line for line in app.nmcli_was_asked() if "delete" in line or "connect" in line] == [DELETE, CONNECT]
+    assert app.said[0] == ("wifi.refused", {"name": "Alder Home", "why": why})
+
+
+def test_a_join_nmcli_gave_up_on_as_networkmanager_finished_it_is_joined(app):
+    app.nmcli(refuses="Error: Timeout 90 sec expired.", known=ONCE_JOINED).starts().joins("Alder Home", "plum-tree-42")
+    assert until(lambda: ("wifi.joined", {"name": "Alder Home"}) in app.said)
+    assert app.nmcli_was_asked().count(DELETE) == 1, "only what was kept before the join is forgotten"
+
+
+def test_the_wait_is_longer_than_networkmanagers_own_for_the_network_and_an_address():
+    """NetworkManager gives DHCP 45 s, after an association of 10 to 25 s: nmcli must not cut it off first."""
+    text = (REPO / "aura" / "device" / "wifi.py").read_text()
+    assert int(text.split("\nJOIN_S = ", 1)[1].split()[0]) >= 45 + 25
 
 
 def test_a_profile_is_kept_when_nmcli_calls_the_join_done_though_the_wifi_is_not_on_the_network(app):
@@ -386,7 +416,7 @@ def test_a_join_that_networkmanager_does_not_finish_is_given_up(app, monkeypatch
     app.nmcli(joining_takes=1.5).starts()
     monkeypatch.setattr(sys.modules["device.wifi"], "JOIN_S", -9.7)      # nmcli is given 10 s more than NetworkManager
     app.joins("AlderGuest")
-    assert app.was_said(("wifi.refused", {"name": "AlderGuest", "why": "It could not be joined."}),
+    assert app.was_said(("wifi.refused", {"name": "AlderGuest", "why": "The network was slow to answer. Aura keeps trying it."}),
                         networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
     assert "[wifi] Could not join AlderGuest: nmcli had not finished after 0 s" in app.log()
 

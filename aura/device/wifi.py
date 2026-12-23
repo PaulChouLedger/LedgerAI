@@ -64,6 +64,17 @@ first. Not when nmcli says the join was done and the Wi-Fi is not on the
 network: if that is NetworkManager being slow to say so, the profile is a
 good one.
 
+**A join whose password was accepted is not given up on, nor its profile
+deleted, while NetworkManager is still getting the device an address.** On
+the new board on 23 December two joins of a network were cut off after 30 s,
+the password accepted and the Wi-Fi on the network, while DHCP had been going
+21 and 29 s of the 45 NetworkManager gives it; "Error: Timeout 30 sec
+expired." was taken for a refused password and the profile deleted, and the
+third try joined in 15 s. So nmcli is given JOIN_S, which is longer than
+NetworkManager's own association and DHCP together, and a join that ran out
+of time (TIMED_OUT) or got no address (NO_ADDRESS) keeps its profile:
+NetworkManager goes on joining it by itself, and the page says which it was.
+
 The password is given to nmcli on its command line, where the board's
 other programs can see it while nmcli runs. It is never printed here.
 
@@ -82,9 +93,16 @@ import threading
 from core.bus import bus
 
 LIST_S = 20             # how long nmcli may take over the list, listening anew included
-JOIN_S = 30             # how long NetworkManager is given to join a network
+# How long nmcli is given to join a network: longer than NetworkManager's own wait for the network
+# (association, some 10 to 25 s) and for an address from it (DHCP, 45 s), so that it is NetworkManager
+# that says how a join ended.
+JOIN_S = 90
 # What nmcli says when a password was wrong, or cannot be one.
 WRONG_PASSWORD = ("Secrets were required", "802-11-wireless-security.psk")
+# What nmcli says, or this module, when a join ran out of time, and when the network gave no address:
+# the password was not what failed, and the profile is kept.
+TIMED_OUT = ("Timeout", "nmcli had not finished")
+NO_ADDRESS = ("IP configuration could not be reserved",)
 # Why a network is not joined or forgotten while she is locked, in words for the user.
 LOCKED = "Aura is locked."
 
@@ -136,7 +154,17 @@ def why_not(wrote: str) -> str:
         return "The network is no longer there."
     if any(words in wrote for words in WRONG_PASSWORD):
         return "The password was not accepted."
+    if any(words in wrote for words in TIMED_OUT):
+        return "The network was slow to answer. Aura keeps trying it."
+    if any(words in wrote for words in NO_ADDRESS):
+        return "The network gave Aura no address. Aura keeps trying it."
     return "It could not be joined."
+
+
+def keeps_profile(wrote: str) -> bool:
+    """Whether what nmcli kept of a join that failed is kept: when the password was not what failed."""
+    return not any(words in wrote for words in WRONG_PASSWORD) and any(
+        words in wrote for words in TIMED_OUT + NO_ADDRESS)
 
 
 class Wifi:
@@ -240,6 +268,8 @@ class Wifi:
             joined = False
             if not wrote.startswith("Error"):
                 wrote = f"the Wi-Fi is not on it, and nmcli wrote: {wrote}"
+        elif not joined and keeps_profile(wrote) and self._is_on(name):
+            joined = True                   # NetworkManager finished as nmcli gave up
         if joined:
             print(f"[wifi] Joined {name}")
             bus.emit("wifi.joined", name=name)
@@ -247,7 +277,7 @@ class Wifi:
             why = why_not(wrote)
             print(f"[wifi] Could not join {name}: " + (wrote.replace(password, "(the password)") if password else wrote))
             bus.emit("wifi.refused", name=name, why=why)
-            if password and wrote.startswith("Error"):
+            if password and wrote.startswith("Error") and not keeps_profile(wrote):
                 self._run("connection", "delete", "id", name, within_s=LIST_S)   # what nmcli kept of the join
         self._look()
 
