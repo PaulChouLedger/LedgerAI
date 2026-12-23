@@ -931,6 +931,35 @@ def names_only_the_documents(said: str) -> bool:
 
 
 MAP_CHARS = 6000
+# ... and what asks her to judge a document as a whole (JUDGES: her opinion of it, what is weakest,
+# strongest or missing in it, its risks, what would make it fail, whether to invest by it), when it names
+# the document by its file's name or as "this paper", "the guide", "my expenses" (ONE_OF_THEM): on the Mac
+# with the Orin NX's index on 22 December, of seventy such things asked of his four documents, 39 were
+# right; "What would you improve in the white paper?" was asked without the passages first and answered
+# with "the second section" of a paper she had not read, and "What are the risks in the white paper?"
+# with what three pieces of it said. It is given the whole of a short one and the map of a long one, as
+# what asks for a summary. None: as until then.
+JUDGES = re.compile(r"\b(opinions?|think of|weak\w*|strong\w*|missing|lack\w*|improve\w*|fix|risks?|risky|worr\w*|"
+                    r"fail\w*|go wrong|sound|convinc\w*|invest|skeptic\w*|critic\w*|critique|flaws?|problems?|"
+                    r"confusing|unclear|fun|odd|strange|learn\w*|shorter|honest\w*|verdict|pitch|"
+                    r"strategy|best way|fair|unfair|reasonable|makes? sense|good (?:idea|deal)|balanced|realistic|"
+                    r"believable|credible)\b", re.IGNORECASE)
+# ... and so is what goes on from such a thing, or from what was asked of a document, and judges or asks
+# what she would do without naming a document of its own ("What would a regulator worry about here?",
+# "How should I budget the next quarter based on this?", "What would you cut first?"): it is given the
+# document the conversation is about (the thread's subject), when it points back or is short.
+GOES_ON_JUDGING = re.compile(r"\bwhat would you\b", re.IGNORECASE)
+POINTS_AT_IT = re.compile(r"\b(this|that|these|those|it|its|them|they|their|here|there)\b", re.IGNORECASE)
+JUDGES_SHORT = 6
+# ... and she is told to judge it from what she is given: given the paper's map, "Is there anything
+# worrying in the white paper?" was answered that nothing was, "What is missing from my messages?" that it
+# was not found, and "What are the risks in the white paper?" with its disclaimers. None: no such note.
+JUDGE_NOTE = ("[That is all I have of {file}, whole or part by part. Judge it from that, as yourself: say what it is about, "
+              "in its own names, plans and figures, and what you make of them. A risk, a gap, a weakness or what is "
+              "worrying is your own reading of what is there: never say that it was not found or that there is none.]")
+ONE_OF_THEM = re.compile(r"\b(this|that|the|these|those) (paper|white ?paper|guide|document|file|report|spreadsheet|workbook|"
+                         r"sheet|invoices?|chat|conversation|messages|game|numbers|plan)\b"
+                         r"|\bmy (expenses|spending|invoices?|purchases|messages|chat|conversation)\b", re.IGNORECASE)
 # ... and the document is the one it names by its file's name, when it names one and only one so: on the
 # Orin NX on 21 December "summarize the white paper for me" found a conversation of his first (0.68), was
 # given that conversation's map, and was answered that it was not found, with a file named "... Investor
@@ -1284,6 +1313,7 @@ class LLMEngine:
         self.not_sure = ""
         self.thinks_with = False        # ... and whether that is because it asks her to think with him (THINKS_WITH)
         self.asks_advice = False        # whether what was last said asks for advice, or goes on from it (ADVISES)
+        self.judging = ""               # the document what was last said asks her to judge (JUDGES), or ""
         self.gave: list = []
         # the things of the documents that the question being answered names (ingest/named.py)
         self.named: list = []
@@ -1361,6 +1391,7 @@ class LLMEngine:
         has none of the documents' words or is a remark ("Thank you."), is
         the nearest there is and no more, and is not given (WEAK_UNDER).
         """
+        self.judging = ""
         # What it names of the documents; a name heard a sound off is searched for as they write it.
         self.named = self._search.named(question) if NAMED_PASSAGES is not None else []
         question = as_the_documents_write(question, self.named)
@@ -1422,6 +1453,8 @@ class LLMEngine:
         their_list = self._their_list(said, found)
         whole = [] if their_list else self._the_whole(said, asked, found)
         in_short = their_list or ([] if whole else self._in_short(said, found))
+        # (the document she is to judge, for JUDGE_NOTE)
+        self.judging = (whole or in_short)[0].file if (whole or in_short) and not their_list and self._judges(said) else ""
         named_file = self._named_document(said) if SUBJECT_BY_ITS_WORDS and not (whole or in_short) else None
         if whole:
             found, marks, after = whole, [" as the whole of it"] * len(whole), []
@@ -1653,11 +1686,55 @@ class LLMEngine:
         """For what asks for the whole of something (WHOLE): every passage of the document that the
         best passage of `found` is of, in its order, when that document is short; else nothing.
         What is written about the documents (their list, llm/about.py) is not a document."""
-        if not WHOLE_UP_TO or not WHOLE.search(said):
+        judges = self._judges(said)
+        if not WHOLE_UP_TO or not (WHOLE.search(said) or judges):
             return []
         of_a_document = [passage for passage in found if passage.heading not in (about.LIST_HEADING, about.ABOUT_HEADING)]
-        file = self._named_document(said) or (of_a_document[0].file if of_a_document else None)
+        file = (self._the_one_it_judges(said, found) if judges and not WHOLE.search(said)
+                else self._named_document(said) or (of_a_document[0].file if of_a_document else None))
         return self._search.all_of(file, asked, WHOLE_UP_TO) if file else []
+
+    def _the_one_it_judges(self, said: str, found: list) -> Optional[str]:
+        """The document what judges (`_judges`) is of: the one it names by its file's name; the only
+        conversation, for "my messages" or "the chat"; the only workbook, for "my expenses" or "the
+        invoices"; else the one the best passage of `found` is of. On the Mac with the Orin NX's index,
+        22 December, "What are the risks in my expenses?" was given the paper, whose passages say "risk"."""
+        named = self._named_document(said)
+        if named:
+            return named
+        files = self._search.files()
+        if not ONE_OF_THEM.search(said) and self._goes_on_judging(said):
+            return self._goes_on_judging(said)
+        if OF_A_CONVERSATION.search(said):
+            conversations = self._conversations()
+            if len(conversations) == 1:
+                return conversations[0]
+        if re.search(r"\b(expenses|spending|purchases|invoices?|spreadsheet|workbook|numbers)\b", said, re.IGNORECASE):
+            workbooks = [file for file in files if WORKBOOK.search(file)]
+            if len(workbooks) == 1:
+                return workbooks[0]
+        of_a_document = [passage for passage in found if passage.heading not in (about.LIST_HEADING, about.ABOUT_HEADING)]
+        return of_a_document[0].file if of_a_document else None
+
+    def _judges(self, said: str) -> bool:
+        """Whether `said` asks her to judge a document as a whole (JUDGES) that it names (ONE_OF_THEM, or
+        by its file's name), or goes on judging the one the conversation is about (`_goes_on_judging`)."""
+        if JUDGES is None:
+            return False
+        names = ONE_OF_THEM.search(said) or (BY_ITS_NAME and named_document(said, self._search.files()))
+        return bool(JUDGES.search(said) and names) or (not names and self._goes_on_judging(said) is not None)
+
+    def _goes_on_judging(self, said: str) -> Optional[str]:
+        """The document the conversation is about (the thread's subject, one), when `said` judges, asks
+        advice or what she would do (JUDGES, ADVISES, GOES_ON_JUDGING) and points back or is short
+        (POINTS_AT_IT, JUDGES_SHORT); else None."""
+        subject = self._thread.subject if FOLLOWS_THE_SUBJECT else None
+        files = [file for file in (subject.files if subject is not None else ()) if file != about.LIST_FILE]
+        if len(files) != 1 or not (JUDGES.search(said) or ADVISES.search(said) or GOES_ON_JUDGING.search(said)):
+            return None
+        if not (POINTS_AT_IT.search(said) or len(re.findall(r"[a-z']+", said.lower())) <= JUDGES_SHORT):
+            return None
+        return files[0]
 
     def _named_document(self, said: str) -> Optional[str]:
         """The document `said` names by its file's name (BY_ITS_NAME, named_document), or None."""
@@ -1793,14 +1870,18 @@ class LLMEngine:
     def _in_short(self, said: str, found: list[Found]) -> list[Found]:
         """For what asks what a document is as a whole (THE_WHOLE_OF_IT): the whole of the document
         that the best of `found` is of, in short, from its map; else nothing."""
-        if not MAP_CHARS or not found:
+        judges = self._judges(said)
+        named = self._the_one_it_judges(said, []) if judges else None
+        if not MAP_CHARS or not (found or named):
             return []
         # (the list says what each document is about, so it is close to what asks about one of them)
         first = next((passage for passage in found if passage.heading != about.LIST_HEADING), None)
-        if first is None or not (THE_WHOLE_OF_IT.search(said)
+        if first is None and named:
+            first = Found(file=named, heading="", text="", score=1.0)
+        if first is None or not (THE_WHOLE_OF_IT.search(said) or judges
                                  or (first.heading == about.ABOUT_HEADING and TELLS_OF_IT.search(said))):
             return []
-        named = self._named_document(said)
+        named = named or self._named_document(said)
         if named and named != first.file:
             first = next((passage for passage in found if passage.file == named), None) or dataclasses.replace(first, file=named)
         in_short = self._search.in_short(first.file, MAP_CHARS, with_its_times_named(said), first.score)
@@ -2047,9 +2128,10 @@ class LLMEngine:
                                                          for written, name, same in names)) if names else ""
             goes_on_from = self._goes_on_from(prompt, own)
             yours = you_are(prompt, own, state.active_user_name)
+            judge = JUDGE_NOTE.format(file=self.judging) if JUDGE_NOTE and self.judging else ""
             return _build_messages("\n\n".join(part for part in (of_earlier, _as_passages(passages), days_are, names_are, yours,
                                                                  heard, worked_out, counted, broad, no_such_time, its_month,
-                                                                 goes_on_from) if part),
+                                                                 goes_on_from, judge) if part),
                                    turn_history, prompt, of_himself, again, self.thinks_with), len(days), len(names), bool(goes_on_from), bool(yours)
 
         # ... as many of them as the model has room for beside its answer: the last ones are left out

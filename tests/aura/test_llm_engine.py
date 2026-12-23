@@ -3124,3 +3124,66 @@ def test_a_figure_asked_of_a_workbook_is_given_the_workbook_and_worked_out_not_a
     said = last_of(messages)
     assert "March and April together come to 450.75, and April is 209.75 more than March" in said
     assert "Item: Wheel" in said and "Not sure of them" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("asked", ["What are the biggest risks in the conversation?", "What's your honest opinion of my messages?",
+                                   "What is missing from this conversation?", "Would you invest based on the conversation?"])
+def test_what_asks_her_to_judge_a_document_is_given_its_map(rule, asked):
+    """The Mac with the Orin NX's index, 22 December: "What would you improve in the white paper?" was asked
+    without the passages first and answered with "the second section" of a paper she had not read, and
+    "What are the risks in the white paper?" with what three pieces of it said."""
+    engine, about = with_a_map(rule)
+    list(engine.reply(asked, []))
+    assert [(found.file, found.heading) for found in engine.gave] == [("messages.html", about.WHOLE_HEADING)], asked
+    assert len(engine._llm.asked) == 1
+
+
+def test_a_document_it_judges_by_its_name_is_given_its_map_when_nothing_was_found(rule):
+    engine, about = with_a_map(rule, [])
+    list(engine.reply("What would you improve in the messages?", []))
+    assert [(found.file, found.heading) for found in engine.gave] == [("messages.html", about.WHOLE_HEADING)]
+
+
+@pytest.mark.parametrize("asked", ["Who wrote first in the conversation?", "What is the interest rate in the conversation?",
+                                   "What is the strongest password?", "How does the berth in the conversation compare with mine?"])
+def test_what_asks_one_thing_of_a_document_is_not_given_its_map(rule, asked):
+    engine, about = with_a_map(rule)
+    list(engine.reply(asked, []))
+    assert about.WHOLE_HEADING not in [found.heading for found in engine.gave], asked
+
+
+def test_what_judges_my_expenses_is_given_the_workbook_and_not_what_was_found_first(rule):
+    """The Mac with the Orin NX's index, 22 December: "What are the risks in my expenses?" was given the
+    paper, whose passages say "risk", and answered that it was not found."""
+    march, april, may, other = a_workbook()
+    engine = engine_with(rule, Model(), [other, march])
+    engine._search.documents = {"bought.xlsx": [march, april, may], "paper.md": [other]}
+    list(engine.reply("What are the risks in my expenses?", []))
+    assert engine.gave == [march, april, may]
+
+
+def test_what_judges_a_document_is_told_to_judge_it_from_what_it_is_given(rule):
+    """The Mac with the Orin NX's index, 22 December: given the map, "Is there anything worrying in the white
+    paper?" was answered that nothing was, and "What is missing from my messages?" that it was not found."""
+    engine, about = with_a_map(rule)
+    list(engine.reply("Is there anything worrying in the conversation?", []))
+    said = last_of(engine._llm.asked[0][0])
+    note = rule.JUDGE_NOTE.format(file="messages.html")
+    assert note in said and said.index(IN_SHORT) < said.index(note) < said.index("[My question is:")
+    list(engine.reply("Summarize the conversation.", []))
+    assert "Judge it from that" not in last_of(engine._llm.asked[1][0]), "only what judges"
+
+
+def test_what_goes_on_judging_keeps_the_document_the_conversation_is_about(rule):
+    """"How should I budget the next quarter based on this?" after a question about a workbook, and "What
+    would you cut first?" after that, were given nothing and answered of subscriptions he does not have."""
+    march, april, may, other = a_workbook()
+    engine = engine_with(rule, Model(), [other])
+    engine._search.documents = {"bought.xlsx": [march, april, may], "paper.md": [other]}
+    engine._thread.subject = types.SimpleNamespace(files=("bought.xlsx",), passages=(), questions=["What's the gist of the workbook?"])
+    for asked in ("How should I budget the next quarter based on this?", "What would you cut first?",
+                  "What would a regulator worry about here?"):
+        assert engine._the_one_it_judges(asked, [other]) == "bought.xlsx", asked
+        assert engine._judges(asked), asked
+    for asked in ("What is the capital of Norway?", "Who runs the collective in the paper?", "Tell me a joke about the weather today please."):
+        assert not engine._judges(asked), asked
