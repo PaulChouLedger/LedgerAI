@@ -27,6 +27,10 @@ Locked (boot/lock.py), she answers nobody, and the wake phrase and a tap
 do not wake her: they bring the lock's page up, and she is woken when she
 has been opened.
 
+**While the first setup is on the screen she answers nothing** (`setup_done`
+is false): the names are typed, and what the room says is not a question.
+She answers from "setup.done", as at any start.
+
 **While she reads a document through she answers nothing** (llm/reads.py:
 the model is at the document). She says so when the reading begins, with
 how long it will take, and again to whatever is said to her meanwhile, in
@@ -64,6 +68,8 @@ dialog does not reach into boot. The reading's line comes first.
              "reading.begin"     documents=int, left_s=float, quiet=bool    she reads documents through, and
                                  answers nothing until "reading.end" (stopped=bool, quiet=bool); `quiet`:
                                  while she is asleep, and nothing is said of it
+             "setup.done"                     the first setup on the screen is gone through: from then
+                                 she answers what is said to her, as at any start
              and what else shows that somebody is there (SOMEBODY_IS_THERE)
              or that she is in the middle of something (BEGINS, ENDS)
     emits:   "shutdown.begin"    she was told to shut down (shutdown.py counts the seconds)
@@ -223,6 +229,11 @@ class Conversation:
         # makes sure it is discarded.
         self._muted = False
         self._locked = False            # she is locked: nobody is answered, and she is not woken until she is opened
+        # The first setup is on the screen (the names, the zone, the passcode):
+        # the names are typed, and what the room says is not a question.
+        # A process that has not loaded the settings is not in that setup
+        # (the tests of this module, the simulation).
+        self._in_setup = bool(getattr(state, "_loaded", False) and state.get("setup_done") is False)
         self._greets_with = ""          # what she says as she wakes, when the lock has opened her: its greeting
         self._summary = None            # boot/summary.py, from aura.py: None, and no summary line is said
         self._marks = None              # (event, values, turn): said when her summary line has been said to its end
@@ -236,6 +247,7 @@ class Conversation:
         bus.on("sleep.ask", self._on_sleep_asked)
         bus.on("reading.begin", self._on_reading)
         bus.on("reading.end", self._on_read)
+        bus.on("setup.done", self._on_setup_done)
         for event in {*SOMEBODY_IS_THERE, *BEGINS, *ENDS}:
             bus.on(event, lambda event=event, **_kw: self._happened(event))
         bus.on("tts.started", self._on_speech)
@@ -310,6 +322,8 @@ class Conversation:
         Not while she is locked: the lock hears the phrase too and brings its
         page up ("lock.state" with `asked`), she sleeps on, and nothing says
         that she was woken until she has been opened."""
+        if self._in_setup:
+            return
         if self._asleep and not self._locked:
             print("[conversation] Woken by the wake phrase")
             bus.emit("sleep.wake")
@@ -571,10 +585,16 @@ class Conversation:
             if not (self._then_listens and self._sounded) or self._speaker.is_playing():
                 return
             self._then_listens = False
-            if self._muted or self._asleep:
+            if self._muted or self._asleep or self._in_setup:
                 return
             since = self._spoke_at
         bus.emit("follow_up.open", since=since)
+
+    def _on_setup_done(self, **_kw) -> None:
+        """The first setup is gone through: she answers as at any start."""
+        with self._lock:
+            self._in_setup = False
+        print("[conversation] The first setup is done: she listens")
 
     # ----- What is said to her -----
 
@@ -594,6 +614,9 @@ class Conversation:
             return
         if self._locked:
             print("[conversation] Ignoring what was said while she is locked")
+            return
+        if self._in_setup:
+            print("[conversation] Ignoring what was said while the first setup is on the screen")
             return
         self._happened()
 

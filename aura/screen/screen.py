@@ -118,6 +118,7 @@ the window is painted black, so the picture is not seen as the window goes.
              "wifi.join"     name, password    a network was chosen on the Wi-Fi page, and its password typed
              "wifi.forget"   name          the network the device is on is to be forgotten
              "wifi.switch"   on=bool       the Wi-Fi was switched on or off on its page
+             "setup.done"                  the first setup was gone through: she may listen and say the welcome
 
 Whatever hears these is run on Qt's thread, between two frames, and has to
 be done at once.
@@ -481,6 +482,7 @@ class Screen(QObject):
         for event, said in self._face.asks():
             if event == "setup.done":
                 state.setup_done = True         # kept: she is not set up again at her next start
+                bus.emit(event, **said)         # the conversation and the listener wait for this
             else:
                 bus.emit(event, **said)
         shown = self._shown

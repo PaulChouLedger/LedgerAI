@@ -51,6 +51,7 @@ class _State:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._data: Dict[str, Any] = {}
+        self._loaded = False            # load() has been called: the app has read the settings
         # Runtime-only (not persisted)
         self._shutdown = False
         self._restart_listener = False
@@ -76,6 +77,7 @@ class _State:
             self._apply_defaults()
             self._save()
             print(f"[state] created default settings: {path}")
+        self._loaded = True
 
     def _apply_defaults(self) -> None:
         for k, v in self._FIELDS.items():

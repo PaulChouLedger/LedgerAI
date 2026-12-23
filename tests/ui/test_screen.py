@@ -2438,7 +2438,7 @@ def test_when_the_setup_is_gone_through_the_face_is_there_and_it_is_kept_that_it
     done = new_device["set up"]
     assert (done["page"], done["setup"], done["mode"]) == ("", False, "rest")
     assert done["kept"] is True
-    assert done["heard"] == [["wifi.look"]], "the screen keeps it itself: nothing else is told"
+    assert done["heard"] == [["setup.done"], ["wifi.look"]], "kept, and said so: she listens from then"
 
 
 def test_at_her_next_start_she_is_not_set_up_again(new_device):

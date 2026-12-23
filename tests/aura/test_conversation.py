@@ -1227,6 +1227,22 @@ def test_a_greeting_given_with_the_starts_lock_is_not_said_then_or_later(app):
     assert app.speaker.said == [GOING_TO_SLEEP, AWAKE]
 
 
+def test_while_the_first_setup_is_on_the_screen_nothing_said_is_answered(app):
+    """The names are typed. What the room says meanwhile is not a question."""
+    app.conversation._in_setup = True
+    app.hears("Who is the plumber?")
+    app.hears_the_wake_phrase()
+    assert app.asked_the_llm() == [] and app.speaker.said == []
+    app.speaker_speaks()
+    app.speaker.enqueue("Hello. I'm Aura.")
+    app.conversation.the_welcome()
+    app.she_has_said_it()
+    assert app.listens_on == []
+    app.says("setup.done")
+    app.hears("Who is the plumber?")
+    assert app.asked_the_llm() == ["Who is the plumber?"]
+
+
 def test_locked_nothing_that_reaches_her_is_answered_or_carried_out(app):
     """The listener gives her nothing while she is locked; this is the second door."""
     app.says("lock.state", locked=True)

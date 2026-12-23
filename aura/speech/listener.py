@@ -37,6 +37,8 @@ Bus events:
             "lock.state"        locked       she is locked (boot/lock.py): nothing recorded is transcribed
             "lock.listen"       on, words    the lock listens: what is said needs no wake phrase, and is the lock's.
                                              `words`: what is short is written down for it too (LOCK_WORDS_UP_TO_S)
+            "setup.done"                     the first setup is gone through: from then the wake phrase
+                                             and a reply are heard as at any start
 """
 
 from __future__ import annotations
@@ -596,6 +598,11 @@ class Listener:
         self._locked = False
         self._wake_word = None             # the wake word's model, while the microphone is read
         self._for_the_lock = False
+        # The first setup: the names are typed, so the room is not listened
+        # to, but the lock still is when it asks for a sentence (learning a
+        # voice). Settings not loaded is not that setup (the tests, the
+        # simulation).
+        self._in_setup = bool(getattr(state, "_loaded", False) and state.get("setup_done") is False)
         self._voiced_s = 0.0                # for how long a voice was heard in the last recording
         self._loudest = 0.0                 # and how loud its loudest frame was
         self._lock_wants_words = False
@@ -605,6 +612,7 @@ class Listener:
         bus.on("tts.finished", self._on_tts_end)
         bus.on("follow_up.open", self._open_follow_up)
         bus.on("mute.toggled", self._on_mute)
+        bus.on("setup.done", self._on_setup_done)
         bus.on("report.arm", self._arm_report)
         bus.on("report.cancel", self._cancel_report)
 
@@ -665,6 +673,10 @@ class Listener:
         if muted:
             self._follow_up_until = 0.0
         print("[listener] MUTED" if muted else "[listener] UNMUTED")
+
+    def _on_setup_done(self, **_kw) -> None:
+        self._in_setup = False
+        print("[listener] The first setup is done: waiting for the wake phrase")
 
     # ----- Control -----
 
@@ -789,6 +801,20 @@ class Listener:
                 recent.clear()
                 self._lately.clear()
                 if follow_up:
+                    follow_up = listening = False
+                    window_ends = 0.0
+                    speech_frames = 0
+                    bus.emit("listener.follow_up", open=False)
+                    bus.emit("listener.state", state="waiting")
+                continue
+
+            if self._in_setup and not self._for_the_lock:
+                # The first setup is on the screen: the names are typed, and
+                # the room is not a question. The lock still is, when it asks
+                # for a sentence (above: `_for_the_lock`).
+                recent.clear()
+                self._lately.clear()
+                if follow_up or listening:
                     follow_up = listening = False
                     window_ends = 0.0
                     speech_frames = 0

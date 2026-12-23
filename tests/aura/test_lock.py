@@ -2106,7 +2106,9 @@ def test_the_lock_is_the_apps_and_not_the_boots():
     and holds the welcome back until she is opened."""
     app = (REPO / "aura" / "aura.py").read_text()
     assert app.index("lock = Lock()") < app.index("orchestrator.start()"), "the model that tells voices apart loads meanwhile"
-    assert 'if lock is not None and lock.start(speaker):\n            bus.once("lock.opened", _welcome)' in app
+    assert "started_locked = lock is not None and lock.start(speaker)" in app
+    assert 'bus.once("lock.opened", _welcome)' in app
+    assert 'if state.setup_done:' in app and 'bus.once("setup.done", _say_the_welcome)' in app
     boot = (REPO / "aura" / "boot" / "orchestrator.py").read_text()
     for gone in ("voice_lock", "enrollment", "capture_utterance", "wait_for_mic", "VOICE_ENROLLMENT_ENABLED", "boot.unlocked"):
         assert gone not in boot, gone

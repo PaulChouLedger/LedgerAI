@@ -4,7 +4,8 @@ Aura -- the app's entry point. It starts the parts and connects them.
 
 The screen comes first (screen/: it draws her start while the models load),
 then the boot (boot/orchestrator.py), which loads the models. When the boot
-is complete the voice pipeline is started and she says her welcome.
+is complete the voice pipeline is started; she says her welcome then, or
+when the first setup on the screen is gone through.
 
     cd aura && python3 aura.py
 """
@@ -233,10 +234,25 @@ def main() -> int:
         # She starts locked when the user has the lock on: the welcome is
         # said when her owner's voice or the passcode has opened her, and
         # until then she says what opens her and answers nobody.
-        if lock is not None and lock.start(speaker):
-            bus.once("lock.opened", _welcome)
+        # The lock is started here, also on a new device: its page is how a
+        # voice is learned in the first setup, and she is not locked then
+        # (there is neither a voice nor a passcode yet).
+        started_locked = lock is not None and lock.start(speaker)
+
+        def _say_the_welcome(**_kw):
+            if started_locked:
+                bus.once("lock.opened", _welcome)
+            else:
+                _welcome()
+
+        # The first setup is typed on the screen. She does not say the
+        # welcome, and does not listen for a question, until it is gone
+        # through: the room while a name is typed is not a question.
+        if state.setup_done:
+            _say_the_welcome()
         else:
-            _welcome()
+            print("[aura] The first setup is on the screen: the welcome waits until it is done")
+            bus.once("setup.done", _say_the_welcome)
 
     bus.once("boot.complete", _on_boot_complete)
 

@@ -93,7 +93,8 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
         whisper_says=(), muted_while_whisper_runs=False, emitted=None, events=EVENTS[:2], user_over_aura=(),
         wake_word=None, conversation_until_frame=0, unreadable=(), whole=None, begun=None, whisper_thread=False,
         whisper_works_until_frame=0, report_at=None, cancel_at=None, she_says=(), said_on_the_bus=(),
-        faint=(), detector_lingers=0, wake_goes_on=0, given_after_wakes=None, her_owner=None, beside_thread=False):
+        faint=(), detector_lingers=0, wake_goes_on=0, given_after_wakes=None, her_owner=None, beside_thread=False,
+        in_setup=False):
     """Feed `frames` microphone frames to the listener's loop.
 
     speech       frame numbers that are loud
@@ -130,11 +131,13 @@ def run(module, monkeypatch, *, frames, speech, wake_at=(), wake_word_on=True, a
     her_owner    what says whose voice the wake phrase, what follows it and a reply are, as the lock does (`Owner` below)
     beside_thread  what the lock is asked for the log alone is asked on the listener's real thread for it,
                  not at once where it is handed over
+    in_setup     the first setup is on the screen: the room is not listened to, but the lock still is
     Returns the list of recordings Whisper transcribed, each a list of frame numbers. A recording Whisper
     was begun on early is in it as far as Whisper was given it: up to WHISPER_BEGINS_AFTER_S into the
     silence that ended it. (With `whisper_thread`, what the listener dropped is in the list too.)
     """
     listener = module.Listener(her_owner=her_owner)
+    listener._in_setup = in_setup
     position = [0]
     read_so_far = threading.Condition()
 
@@ -972,6 +975,36 @@ def test_the_screen_is_told_each_step_from_the_wake_phrase_to_the_transcript(lis
         ("transcript.heard", "Who is the plumber?"), ("transcript.ready", "Who is the plumber?"),
         ("listener.state", "waiting"),
     ]
+
+
+def test_while_the_first_setup_is_on_the_screen_the_wake_phrase_is_not_heard(listener_module, monkeypatch):
+    """The names are typed. What the room says meanwhile is not a question, and the phrase is not one either."""
+    emitted = []
+    transcribed = run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=frames_between(100, 160),
+                      whisper_says=[("Who is the plumber?", -0.24, 0.0)], emitted=emitted, in_setup=True,
+                      events=("listener.state", "listener.wake", "transcript.ready"))
+    assert transcribed == []
+    assert ("listener.wake", None) not in emitted
+    assert not any(name == "transcript.ready" for name, _ in emitted)
+
+
+def test_once_the_first_setup_is_done_the_wake_phrase_is_heard_again(listener_module, monkeypatch):
+    emitted = []
+    transcribed = run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=frames_between(100, 160),
+                      whisper_says=[("Who is the plumber?", -0.24, 0.0)], emitted=emitted, in_setup=True,
+                      said_on_the_bus=[(0, "setup.done", {})],
+                      events=("listener.wake", "transcript.ready"))
+    assert transcribed and ("listener.wake", None) in emitted
+    assert ("transcript.ready", "Who is the plumber?") in emitted
+
+
+def test_while_the_first_setup_is_on_the_screen_the_lock_still_hears_a_sentence(listener_module, monkeypatch):
+    """Learning a voice is in that setup: the lock asks for a sentence, and that is still recorded."""
+    said = frames_between(40, 100)
+    transcribed, given, _events = for_the_lock(
+        listener_module, monkeypatch, frames=250, speech=said, in_setup=True,
+        said_on_the_bus=[(5, "lock.listen", {"on": True})])
+    assert transcribed == [] and len(given) == 1 and said <= set(given[0])
 
 
 def test_the_wake_phrase_is_said_on_the_bus_at_the_moment_it_is_heard(listener_module, monkeypatch):
