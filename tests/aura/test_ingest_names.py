@@ -278,6 +278,19 @@ def test_nothing_is_taken_by_sound_for_a_word_the_documents_have_or_for_one_that
     assert [one.name for one in named.in_question(db, "Is Wilhelmina Korda a Co-Founder?")] == ["Wilhelmina Korda"]
 
 
+def test_a_word_of_the_language_is_not_taken_by_sound_with_no_word_of_the_name_as_written(db):
+    """The Mac with the Orin NX's index, 22 December: "What's the capital of Japan?", "... of Spain?", "Who
+    wrote Romeo and Juliet?" were each taken for a name of the documents a sound off, searched for as that,
+    and given its passages."""
+    words = {"otilly", "eleina", "corda"}.__contains__
+    assert named.in_question(db, "What does Otilly draw?", words) == []
+    # a word of the name heard as written holds it, and so does a word that is not one of the language's
+    [heard] = named.in_question(db, "Who is Wilhelmena Corda?", words)
+    assert (heard.name, heard.heard) == ("Wilhelmina Korda", True)
+    [heard] = named.in_question(db, "What does Otilly draw?", set().__contains__)
+    assert heard.name == "Ottilie Brandis"
+
+
 def test_two_things_near_a_name_that_was_heard_are_both_given(tmp_path):
     put(tmp_path, "crew.md", "The crew this year: Elena Marsh steers, and Elina Marsh keeps the log.\n")
     ingest = run.Ingest(tmp_path, Words())

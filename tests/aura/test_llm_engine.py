@@ -1052,6 +1052,24 @@ def test_what_has_none_of_the_questions_words_and_is_not_close_is_not_given(rule
     assert "[llm_engine] Passages: none (the nearest, at 0.60, has none of its words)\n" in capsys.readouterr().out
 
 
+def test_what_names_a_document_is_given_its_passages_whatever_words_they_have(rule):
+    """The Mac with the Orin NX's index, 22 December: "In the white paper, who is the CFO?" and "... what did
+    the CEO study?" named the paper, and were given nothing of it: the nearest, at 0.59, had none of their words."""
+    said = "In the white paper, who is the CFO?"
+    engine = engine_with(rule, Model(), [passage("The officers of the firm.", file="Investor Whitepaper v08.pdf", score=0.59)])
+    engine._search.of_its_words = {said: 0.0}
+    assert files(engine.find(said, [])) == ["Investor Whitepaper v08.pdf"]
+    assert engine.not_sure == "", "and it is read at once, as what is asked of that document"
+    engine._search.of_its_words = {"Who is the CFO?": 0.0}
+    assert engine.find("Who is the CFO?", []) == [], "what names nothing is weighed as before"
+    # ... also what asks her to think with him of it: "Let's think about the ThirdLife guide together. How fast
+    # could I reach Gold?" was asked without the guide, and answered with quests the guide does not have
+    said = "Let's think about the white paper together. What would make it stronger?"
+    engine._search.of_its_words = {}
+    assert files(engine.find(said, [])) == ["Investor Whitepaper v08.pdf"]
+    assert engine.not_sure == "" and engine.thinks_with
+
+
 @pytest.mark.parametrize("said", ["Thanks.", "Thank you.", "Not much.", "I have nothing on right now.",
                                   "I've had a rough day.", "That's not very helpful."])
 def test_a_remark_is_not_given_what_is_not_close_whatever_words_the_documents_have(rule, capsys, said):
@@ -2570,7 +2588,7 @@ def test_what_asks_for_advice_is_asked_without_the_passages_first_and_as_one_to_
     documents.", and "Should I buy a house now or wait?" began so, and the advice came after."""
     engine = a_conversation(rule)
     list(engine.reply("How can I sleep better?", []))
-    assert last_of(engine._llm.asked[0][0]) == f"{rule.THINKS_NOTE}\n\nHow can I sleep better?"
+    assert last_of(engine._llm.asked[0][0]) == f"How can I sleep better?\n\n{rule.THINKS_NOTE}"
     assert len(engine._llm.asked) == 1
 
 
@@ -3064,8 +3082,12 @@ def test_what_is_written_about_the_documents_is_weighed_as_any_passage_is(asks_f
     assert list(engine.reply("How many months in a year?", [])) == ["Twelve."]
     assert engine.gave == [] and engine.not_sure
     engine = engine_with(asks_first, Models(NOT_FOUND, ("One ", "thousand ", "four ", "hundred ", "and ", "thirty.")), [counted])
-    assert list(engine.reply("How many messages are there?", [])) == ["One thousand four hundred and thirty."]
+    assert list(engine.reply("How many are there?", [])) == ["One thousand four hundred and thirty."]
     assert engine.gave == [counted]
+    # ... and what names the document is read at once
+    engine = engine_with(asks_first, Models(("One ", "thousand ", "four ", "hundred ", "and ", "thirty.")), [counted])
+    assert list(engine.reply("How many messages are there?", [])) == ["One thousand four hundred and thirty."]
+    assert engine.gave == [counted] and len(engine._llm.asked) == 1
 
 
 def test_with_something_he_told_her_of_himself_the_passages_are_read_at_once(asks_first, monkeypatch):

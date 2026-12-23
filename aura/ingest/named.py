@@ -30,7 +30,7 @@ the search is nudged, and nothing is left out.
 from __future__ import annotations
 
 import re
-from typing import NamedTuple
+from typing import Callable, NamedTuple, Optional
 
 from ingest import config, entities, names, store, words
 from ingest.store import Store
@@ -82,8 +82,11 @@ def _apart(a: str, b: str) -> int:
     return row[-1]
 
 
-def in_question(db: Store, question: str) -> list[Named]:
-    """The things of the documents that can be asked about which `question` names, in its order."""
+def in_question(db: Store, question: str, is_a_word: Optional[Callable[[str], bool]] = None) -> list[Named]:
+    """The things of the documents that can be asked about which `question` names, in its order.
+    `is_a_word`: whether a word is one of the language's own (the search's model has its words), which
+    a name heard a sound off with no word of it heard as written is not taken for: "What is the
+    capital of Spain?" is not a place the documents have whose name sounds near it."""
     things = [thing for thing in store.things.every(db, found_only=True) if thing.kind != names.ADDRESS]
     if not things:
         return []
@@ -92,7 +95,7 @@ def in_question(db: Store, question: str) -> list[Named]:
     found: list[tuple] = []             # (as said, the thing, whether by its sound)
     for written, at, _begins in names.runs(question):
         said = [word for word in written.replace("&", " ").split()]
-        _resolve(db, said, at == _first_word(question), things, told_by, links, found)
+        _resolve(db, said, at == _first_word(question), things, told_by, links, found, is_a_word)
     mentioned = store.things.mentioned(db, sorted({other for _, thing, _ in found
                                                    for other in entities.with_its_others(thing.id, links)}))
     by_id = {thing.id: thing for thing in store.things.every(db, found_only=True)}
@@ -114,7 +117,8 @@ def _first_word(question: str) -> int:
     return first.start() if first else 0
 
 
-def _resolve(db: Store, said: list, begins_the_question: bool, things: list, told_by: dict, links: list, found: list) -> None:
+def _resolve(db: Store, said: list, begins_the_question: bool, things: list, told_by: dict, links: list, found: list,
+             is_a_word: Optional[Callable[[str], bool]] = None) -> None:
     """Note in `found` what the run of words `said` names: the longest part of it that is a
     thing's name or words of a few things' names, and what is left of it beside that; else the
     thing or things it is near by its sound. A run of two words or more that is near a name as a
@@ -127,23 +131,23 @@ def _resolve(db: Store, said: list, begins_the_question: bool, things: list, tol
                 continue
             fit = [thing for thing in things if told_by[thing.id] == part] or _having(part, things, told_by)
             if not fit and length == len(said) > 1:         # all of it, a sound off, before a part of it as it stands
-                fit = _near(db, list(part), things, told_by, links)
+                fit = _near(db, list(part), things, told_by, links, is_a_word)
                 if fit:
                     found += [(" ".join(said), thing, True) for thing in fit]
                     return
             if fit:
                 found += [(" ".join(said[first:first + length]), thing, False) for thing in fit]
                 if first:
-                    _resolve(db, said[:first], begins_the_question, things, told_by, links, found)
+                    _resolve(db, said[:first], begins_the_question, things, told_by, links, found, is_a_word)
                 if first + length < len(said):
-                    _resolve(db, said[first + length:], False, things, told_by, links, found)
+                    _resolve(db, said[first + length:], False, things, told_by, links, found, is_a_word)
                 return
     # no word of it is a name's as it stands: by its sound, without what begins the question
     if begins_the_question:
         said, low = said[1:], low[1:]
     if not said or not all(low):
         return
-    near = _near(db, low, things, told_by, links)
+    near = _near(db, low, things, told_by, links, is_a_word)
     found += [(" ".join(said), thing, True) for thing in near]
 
 
@@ -164,7 +168,8 @@ def _having(part: tuple, things: list, told_by: dict) -> list:
     return fit if len(fit) <= config.NAMED_IN_PART else []
 
 
-def _near(db: Store, said: list, things: list, told_by: dict, links: list) -> list:
+def _near(db: Store, said: list, things: list, told_by: dict, links: list,
+          is_a_word: Optional[Callable[[str], bool]] = None) -> list:
     """The things `said`, small words, is near by its sound: each of its words is a word of the
     thing's name or sounds nearly as one, a word of the thing for each, and each word that only
     sounds so is one the documents do not have. Config.HEARD_AMONG at the most, else none; of
@@ -181,7 +186,8 @@ def _near(db: Store, said: list, things: list, told_by: dict, links: list) -> li
             if match != word:
                 only_sounds.append(word)
         else:
-            if only_sounds and not any(_is_written(db, word) for word in only_sounds):
+            if only_sounds and not any(_is_written(db, word) for word in only_sounds) \
+                    and not (is_a_word and len(only_sounds) == len(said) and all(is_a_word(word) for word in only_sounds)):
                 fit.append(thing)
     one_of: list = []
     for thing in sorted(fit, key=lambda thing: (-len(told_by[thing.id]), thing.id)):

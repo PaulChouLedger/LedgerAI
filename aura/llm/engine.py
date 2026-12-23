@@ -438,6 +438,12 @@ THINKS_NOTE = ("[I ask you to think this through with me: say the plan, the idea
                "asking which I want to begin with. When I take up one of its steps, work that step out: what I do first in it, "
                "in two or three short steps. Where you need something of mine that you do not know, take what is usual, say so "
                "in a few words, and make it all the same: never say that you cannot, and say nothing of my documents.]")
+# ... and the note comes after what was said: before it, given nothing, the 9B answered six of nine plans and
+# advice ("Help me plan my day.", "Make me a meal plan for the week.", "Help me plan a trip to Japan.") that it
+# cannot, not knowing his schedule, his budget or what is in his kitchen, the same six in two runs, the note's
+# "never say that you cannot" notwithstanding; with the note after, nine of nine in two runs (the Mac with the
+# Orin NX's index, 23 December). False: before it.
+THINKS_NOTE_AFTER = True
 THINKS_AID = "[That is from my documents, for an aid only: use what helps, and say the plan, the idea or the answer itself, your own. Say nothing of what they do not have.]"
 RARE_TOGETHER = 2
 RARE_IN = 0.02
@@ -1218,7 +1224,7 @@ def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: 
     given = "\n\n".join(part for part in (of_himself, passages, THINKS_AID if thinks and passages else "") if part)
     said = (f"{prompt}\n\n{given}\n\n{QUESTION_AGAIN.format(question=again or with_its_times_named(prompt))}" if given
             else f"{AN_ENDING}\n\n{prompt}" if AN_ENDING and ends_the_conversation(prompt)
-            else f"{THINKS_NOTE}\n\n{prompt}" if thinks and THINKS_NOTE
+            else (f"{prompt}\n\n{THINKS_NOTE}" if THINKS_NOTE_AFTER else f"{THINKS_NOTE}\n\n{prompt}") if thinks and THINKS_NOTE
             else f"{NOT_READ_YET or NO_PASSAGES}\n\n{prompt}" if first_without and NO_PASSAGES and (NOTE_FOR is None
                                                                                          or re.search(NOTE_FOR, prompt, re.IGNORECASE)
                                                                                          and not (TELLS and TELLS.match(prompt)))
@@ -1603,7 +1609,7 @@ class LLMEngine:
         # "Well, let's develop a plan to ..." found nothing close, and was answered in two sentences with no plan
         self.thinks_with = bool((THINKS_WITH is not None and THINKS_WITH.search(said) and not asks_for_his_own(said)
                                  or ADVICE_IS_THOUGHT_THROUGH and self.asks_advice) and not whole and not WHOLE.search(said))
-        if self.thinks_with and found:
+        if self.thinks_with and found and not (self.named or self._named_document(said)):
             return "this asks her to think with him"
         if not found or SURE_FROM is None or own is None or own >= SURE_FROM or leads or whole:
             return ""
@@ -1611,6 +1617,8 @@ class LLMEngine:
             return ""       # it goes on from an answer that was read from the documents
         if HIS_OWN_IS_LOOKED_UP and asks_for_his_own(said):
             return ""
+        if self.named or self._named_document(said):
+            return ""       # it names a document or a thing of them, and is asked of that
         if RARE_TOGETHER and self._search.rare_words_together(said, RARE_IN, RARE_PASSAGES) >= RARE_TOGETHER:
             return ""
         return f"the nearest, at {own:.2f}, is not close"
@@ -1646,6 +1654,10 @@ class LLMEngine:
         if TO_HER is not None and TO_HER.search(said) and not REQUEST.search(said):
             return "is not close, and this is asked of herself"
         if HIS_OWN_IS_LOOKED_UP and asks_for_his_own(said) and not told.about(said):
+            return ""
+        # ... nor when it names a document or a thing of them: "In the white paper, who is the CFO?" and "Who is
+        # Don Alfa?" were given nothing (the Mac with the Orin NX's index, 22 December), their words being few of the passages'
+        if self.named or self._named_document(said):
             return ""
         return "has none of its words" if self._search.has_of_its_words(text) < WEAK_WITH else ""
 

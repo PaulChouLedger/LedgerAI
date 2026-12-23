@@ -64,7 +64,7 @@ class Documents:
         """The things of the documents that `question` names, as they write them or a sound off:
         each a Named, with the other names the documents have for what is or may be the same
         thing and the passages that have it under any of them (named.py)."""
-        return named.in_question(self._db, question)
+        return named.in_question(self._db, question, getattr(self.embed, "is_a_word", None))
 
     def written_as(self, found: list[Found], asked_for: list) -> list[tuple]:
         """How the passages `found` write what `asked_for` (Nameds) names under another name:

@@ -36,7 +36,7 @@ def test_what_asks_her_to_think_with_him_is_asked_without_them_however_close(ask
     engine = engine_with(asks_first, Models(("We ", "start ", "with ", "the ", "update.")), scored(0.8, 0.75))
     assert list(engine.reply(said, [])) == ["We start with the update."]
     assert len(engine._llm.asked) == 1 and engine.gave == []
-    assert last_of(engine._llm.asked[0][0]) == f"{asks_first.THINKS_NOTE}\n\n{said}", "her note, not that nothing was found"
+    assert last_of(engine._llm.asked[0][0]) == f"{said}\n\n{asks_first.THINKS_NOTE}", "her note, not that nothing was found"
     assert "Not sure of them (this asks her to think with him)" in capsys.readouterr().out
 
 
@@ -47,7 +47,7 @@ def test_what_asks_her_to_think_with_him_has_her_note_also_when_nothing_is_close
     engine = engine_with(asks_first, Models(("We ", "start ", "with ", "the ", "update.")), scored(0.3))
     assert list(engine.reply(said, [])) == ["We start with the update."]
     assert len(engine._llm.asked) == 1 and engine.gave == [] and engine.thinks_with
-    assert last_of(engine._llm.asked[0][0]).startswith(f"{asks_first.THINKS_NOTE}\n\n")
+    assert last_of(engine._llm.asked[0][0]).endswith(f"\n\n{asks_first.THINKS_NOTE}")
 
 
 @pytest.mark.parametrize("said", NOT)
@@ -94,4 +94,4 @@ def test_on_a_device_with_nothing_found_she_is_asked_once_with_her_note(asks_fir
     engine = engine_with(asks_first, Models(("Okay.",)), [])
     list(engine.reply("Let's write a new plan.", []))
     assert engine.thinks_with and engine.not_sure == "" and len(engine._llm.asked) == 1
-    assert last_of(engine._llm.asked[0][0]) == f"{asks_first.THINKS_NOTE}\n\nLet's write a new plan."
+    assert last_of(engine._llm.asked[0][0]) == f"Let's write a new plan.\n\n{asks_first.THINKS_NOTE}"
