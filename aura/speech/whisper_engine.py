@@ -40,8 +40,8 @@ COMPUTE_TYPE = "float16"
 # in 1.25 s instead of 1.60. With 22 the room with nothing said became "Thank
 # you." in place of "you", with 20 one sentence in 80 was wrong, and with 15
 # most sentences were written twice. The user chose 24 on 11 December. The
-# listener's longest recording is 15.5 s; a longer one would be transcribed in
-# pieces of this length.
+# listener's longest recording is 24 s (MAX_RECORD_S, 15 s until 23 December); a
+# longer one would be transcribed in pieces of this length.
 ENCODER_WINDOW_S = 24
 _WHOLE_WINDOW_S = 30        # what faster-whisper gives the encoder when left alone
 # Whisper is given no prompt. A prompt makes it sure of everything (its

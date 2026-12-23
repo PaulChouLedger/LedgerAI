@@ -1003,6 +1003,78 @@ def test_a_room_that_talks_and_a_model_that_asks_back_is_listened_to_twice_and_n
     assert len(app.listens_on) == 3
 
 
+# ── ... and to an answer to a remark, where a reply is held to his voice ─────
+
+class Owner:
+    """The lock as the conversation asks it: whether she knows a voice, and holds a reply to it."""
+    def __init__(self, knows=True, holds=True):
+        self.knows, self.held = knows, holds
+
+    def tells_voices_apart(self):
+        return self.knows
+
+    def holds(self, what):
+        return self.held and what == "reply"
+
+
+def with_owner(app, owner):
+    app.conversation._her_owner = owner
+    return app
+
+
+def test_a_remark_is_listened_after_where_a_reply_is_held_to_his_voice(app, capsys):
+    """The board at 10.0.0.99, 23 December, 09:20 to 09:23: after three of seven answers she did not listen,
+    and the user had to say the wake phrase to go on; he wanted her to stay live."""
+    with_owner(app, Owner()).speaker_speaks().hears("I'm hungry.")
+    app.answer_is_written()
+    assert app.listens_on == [app.she_has_said_it()]
+    log = capsys.readouterr().out
+    assert "[conversation] What was said asked for nothing, and a reply is held to his voice: she listens for one" in log
+    assert "hungry" not in log
+
+
+@pytest.mark.parametrize("owner", [Owner(knows=False), Owner(holds=False), None])
+def test_a_remark_is_not_listened_after_where_a_reply_is_not_held_to_a_voice(app, owner, capsys):
+    """No voice learned, or the user did not hold a reply to it: the room's talk of 15 December again."""
+    with_owner(app, owner).speaker_speaks().hears("I'm hungry.")
+    app.answer_is_written()
+    app.she_has_said_it()
+    assert app.listens_on == []
+    assert "[conversation] What was said asked for nothing: she answers, and does not listen for a reply" in capsys.readouterr().out
+
+
+def test_remarks_held_to_his_voice_are_listened_after_three_times_in_a_row_and_no_more(app, capsys):
+    with_owner(app, Owner()).speaker_speaks()
+    for said in ("Okay.", "Good to know.", "Not much.", "I'm hungry."):
+        app.hears(said)
+        app.answer_is_written()
+        app.she_has_said_it()
+    assert len(app.listens_on) == app.module.REMARKS_IN_A_ROW == 3
+    assert "asked for nothing 3 times in a row: she answers, and does not listen for a reply" in capsys.readouterr().out
+    app.hears("Who is the plumber?")        # asks for something: it begins the count anew
+    app.answer_is_written()
+    app.she_has_said_it()
+    app.hears("Thanks.")
+    app.answer_is_written()
+    app.she_has_said_it()
+    assert len(app.listens_on) == 5
+
+
+def test_what_ends_the_conversation_is_not_listened_after_though_a_reply_is_held(app):
+    with_owner(app, Owner()).speaker_speaks().hears("No, thank you. That's all.")
+    app.answer_is_written()
+    app.she_has_said_it()
+    assert app.listens_on == []
+
+
+def test_a_remark_held_to_his_voice_can_be_switched_off(app, monkeypatch):
+    monkeypatch.setattr(app.module, "LISTENS_AFTER_A_REMARK_IN_HIS_VOICE", False)
+    with_owner(app, Owner()).speaker_speaks().hears("I'm hungry.")
+    app.answer_is_written()
+    app.she_has_said_it()
+    assert app.listens_on == []
+
+
 def test_what_asks_her_for_something_between_begins_the_count_anew(app):
     she_answers(app, "Which one do you mean?")
     for said in ("It's nothing.", "The blue one.", "Who is the plumber?", "No, the other one.", "That's it, the blue one."):
@@ -1124,7 +1196,7 @@ def test_talking_keeps_the_window_without_the_wake_word_open(app, monkeypatch):
 
 def test_the_app_starts_the_conversation_and_has_no_copy_of_its_own():
     source = (REPO / "aura" / "aura.py").read_text()
-    assert "Conversation(speaker, llm_client)\n" in source and "Shutdown(speaker)\n" in source
+    assert "Conversation(speaker, llm_client, her_owner=lock)\n" in source and "Shutdown(speaker)\n" in source
     assert "detect_intent" not in source and '"transcript.ready"' not in source
     assert ".enqueue(" not in source[source.index("Graceful shutdown"):], "what is said at a shutdown or on waking is said in dialog/"
 

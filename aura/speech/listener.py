@@ -175,7 +175,13 @@ SILENCE_TIMEOUT     = 1.0
 # Whisper is begun again in the next silence. So what Whisper hears of a
 # recording ends this long into the silence, not SILENCE_TIMEOUT into it.
 WHISPER_BEGINS_AFTER_S = 0.3
-MAX_RECORD_S        = 15.0                          # a recording is cut off here
+# A recording is cut off here. It was 15 s until 23 December: on the board at
+# 10.0.0.99 that morning a turn with a voice for 12 of its 15 s was cut while
+# the user was still speaking. Whisper's encoder is given 24 s at a time
+# (ENCODER_WINDOW_S in whisper_engine.py) and takes the same time for any
+# recording up to that; a longer one is transcribed in two pieces, twice the
+# time, and may be cut in a word. The user had asked for 30 s.
+MAX_RECORD_S        = 24.0
 # A recording starts this long before the speech detector is sure, so the
 # first word is whole. The detector needs about 100 ms of speech to be sure.
 PRE_ROLL_FRAMES     = 15                            # ~0.5 s

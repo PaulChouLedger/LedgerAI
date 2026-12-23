@@ -153,7 +153,7 @@ def main() -> int:
         # Wire: transcript → voice command or LLM → speaker
         from dialog.conversation import Conversation
         from dialog.shutdown import Shutdown
-        conversation = Conversation(speaker, llm_client)
+        conversation = Conversation(speaker, llm_client, her_owner=lock)
         from boot import summary
         conversation.greets_with_the_summary(summary)   # her greeting says a summary report is ready (boot/summary.py)
         Shutdown(speaker)

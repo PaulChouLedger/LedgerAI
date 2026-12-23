@@ -172,6 +172,17 @@ LISTENS_ONLY_AFTER_WHAT_WAS_ASKED = True
 # what was said to her counts, as until 15 December, 22:23.
 LISTENS_AFTER_HER_QUESTION = True
 HER_QUESTIONS_IN_A_ROW = 2
+# ... and to an answer to a remark, where a reply is held to the voice she has
+# learned (boot/lock.py: she tells voices apart, and holds "reply" to her
+# owner's): the room's talk that kept her listening on 15 December is then
+# not taken for a reply, and his own remarks are a conversation going on. The
+# board at 10.0.0.99, 23 December, 09:20 to 09:23: after three of seven
+# answers she did not listen, and the user had to say the wake phrase to go
+# on; he wanted her to stay live. Not more than REMARKS_IN_A_ROW times one
+# after the other with nothing asked between. False: a remark is listened
+# after only where she ended her answer with a question, as until 23 December.
+LISTENS_AFTER_A_REMARK_IN_HIS_VOICE = True
+REMARKS_IN_A_ROW = 3
 AN_OFFER_OF_HELP = re.compile(r"\b(help|assist(ance)?)\b|\banything else\b|\bwhat (else )?can i do\b", re.IGNORECASE)
 
 
@@ -208,8 +219,12 @@ def asks_for_something(text: str) -> bool:
 class Conversation:
     """Routes each transcript to a voice command or to the LLM, and keeps whether she is asleep."""
 
-    def __init__(self, speaker, llm_client, data_dir=None) -> None:
+    def __init__(self, speaker, llm_client, data_dir=None, her_owner=None) -> None:
+        """`her_owner` is the lock (boot/lock.py): whether a reply is held to
+        the voice she has learned (LISTENS_AFTER_A_REMARK_IN_HIS_VOICE).
+        Without one, none is."""
         self._speaker = speaker
+        self._her_owner = her_owner
         self._llm_client = llm_client
         self._data_dir = data_dir           # where the summary reports are (llm/digest.py); None: the app's data/
         self._lock = threading.RLock()      # for what follows
@@ -222,6 +237,7 @@ class Conversation:
         self._turn = 0
         self._then_listens = False      # what she says in this turn is all asked for, and may be replied to
         self._hers_in_a_row = 0         # answers listened after only because she ended them with a question, one after the other
+        self._remarks_in_a_row = 0      # answers to remarks listened after because a reply is held to his voice, one after the other
         self._sounded = False           # she has begun to say something in this turn
         self._spoke_at = 0.0            # when her last sound ended
         # The listener stops the mic stream when muted, but a frame captured
@@ -495,7 +511,7 @@ class Conversation:
             if turn != self._turn:
                 return          # stopped, or the next question has come
             if asked:
-                self._hers_in_a_row = 0
+                self._hers_in_a_row = self._remarks_in_a_row = 0
             elif self._sounded and answered is not False:
                 if hers and self._hers_in_a_row < HER_QUESTIONS_IN_A_ROW:
                     self._hers_in_a_row += 1
@@ -506,6 +522,15 @@ class Conversation:
                     self._hers_in_a_row = 0
                     print(f"[conversation] What was said asked for nothing, and she has ended {HER_QUESTIONS_IN_A_ROW} "
                           "answers in a row with a question already: she answers, and does not listen for a reply")
+                elif not ended and self._held_to_his_voice() and self._remarks_in_a_row < REMARKS_IN_A_ROW:
+                    self._remarks_in_a_row += 1
+                    asked = True
+                    print("[conversation] What was said asked for nothing, and a reply is held to his voice: "
+                          "she listens for one")
+                elif self._held_to_his_voice():
+                    self._remarks_in_a_row = 0
+                    print(f"[conversation] What was said asked for nothing {REMARKS_IN_A_ROW} times in a row: "
+                          "she answers, and does not listen for a reply")
                 else:
                     print("[conversation] What was said asked for nothing: she answers, and does not listen for a reply")
             # Every sentence was given to the speaker as it was written, so
@@ -514,6 +539,17 @@ class Conversation:
             # lease.") is not one: after it alone there is nothing to reply to.
             self._then_listens = self._sounded and answered is not False and asked and not ended
         self._listen_on()
+
+    def _held_to_his_voice(self) -> bool:
+        """Whether a reply with no wake phrase is heard only in the voice she
+        has learned (LISTENS_AFTER_A_REMARK_IN_HIS_VOICE)."""
+        owner = self._her_owner
+        try:
+            return bool(LISTENS_AFTER_A_REMARK_IN_HIS_VOICE and owner is not None
+                        and owner.tells_voices_apart() and owner.holds("reply"))
+        except Exception as e:
+            print(f"[conversation] Whether a reply is held to his voice could not be told: {type(e).__name__}")
+            return False
 
     def _on_speech(self, **_kw) -> None:
         with self._lock:

@@ -646,12 +646,14 @@ def test_the_log_says_for_how_long_a_voice_was_heard_in_a_recording_and_how_loud
     assert "the speech detector heard a voice" not in capsys.readouterr().out
 
 
-def test_a_recording_is_cut_off_at_fifteen_seconds(listener_module, monkeypatch):
+def test_a_recording_is_cut_off_at_the_encoders_window(listener_module, monkeypatch):
+    """Fifteen until 23 December, when a turn with a voice for 12 of its 15 s was cut while the user spoke;
+    24 s is as much as Whisper's encoder is given at once (whisper_engine.ENCODER_WINDOW_S)."""
     module = listener_module
-    assert module.MAX_RECORD_S == 15.0
-    twenty_seconds = frames_between(100, 100 + 20 * 16000 // FRAME)
-    recording = run(module, monkeypatch, frames=900, wake_at={20}, speech=twenty_seconds)[0]
-    assert 14.9 <= (recording[-1] - 100) * FRAME / 16000 <= 15.2
+    assert module.MAX_RECORD_S == 24.0
+    forty_seconds = frames_between(100, 100 + 40 * 16000 // FRAME)
+    recording = run(module, monkeypatch, frames=1700, wake_at={20}, speech=forty_seconds)[0]
+    assert 23.9 <= (recording[-1] - 100) * FRAME / 16000 <= 24.2
 
 
 # ── Whisper is begun before the recording is over ─────────────────────────────
@@ -735,12 +737,12 @@ def test_whisper_is_not_begun_on_a_sound_too_short_to_be_a_word(listener_module,
     assert "Rejected (too short)" in capsys.readouterr().out
 
 
-def test_a_recording_cut_off_at_fifteen_seconds_is_given_to_whisper_then(listener_module, monkeypatch):
+def test_a_recording_cut_off_at_the_longest_is_given_to_whisper_then(listener_module, monkeypatch):
     """No silence in it for Whisper to be begun in."""
-    begun = []
-    [recording] = run(listener_module, monkeypatch, frames=900, wake_at={20}, begun=begun,
-                      speech=frames_between(100, 100 + 20 * 16000 // FRAME))
-    assert begun == [] and 14.9 <= (recording[-1] - 100) * FRAME / 16000 <= 15.2
+    begun, most = [], listener_module.MAX_RECORD_S
+    [recording] = run(listener_module, monkeypatch, frames=int((most + 8) * 16000 / FRAME) + 100, wake_at={20}, begun=begun,
+                      speech=frames_between(100, 100 + int((most + 5) * 16000) // FRAME))
+    assert begun == [] and most - 0.1 <= (recording[-1] - 100) * FRAME / 16000 <= most + 0.2
 
 
 def test_muting_after_whisper_was_begun_throws_the_recording_away(listener_module, monkeypatch):
@@ -1902,10 +1904,11 @@ def test_a_reply_cut_off_at_the_longest_a_recording_may_be_is_asked_about_then(l
     """No silence in it, so nothing was begun: the lock is asked when the recording is over."""
     module, owner, begun = listener_module, Owner(says=[False]), []
     open_at = first_heard_after_her(module)
-    long = frames_between(open_at + 20, open_at + 20 + int(16 * 16000 / FRAME))
-    assert run(module, monkeypatch, frames=open_at + 700, speech=long, she_says=[ANSWER], her_owner=owner, begun=begun,
-               whisper_says=[("On and on.", -0.2, 0.0)]) == []
-    assert begun == [] and len(owner.asked) == 1 and len(owner.asked[0]) >= 15 * 16000 / FRAME - 1
+    most = module.MAX_RECORD_S
+    long = frames_between(open_at + 20, open_at + 20 + int((most + 1) * 16000 / FRAME))
+    assert run(module, monkeypatch, frames=open_at + int((most + 7) * 16000 / FRAME), speech=long, she_says=[ANSWER],
+               her_owner=owner, begun=begun, whisper_says=[("On and on.", -0.2, 0.0)]) == []
+    assert begun == [] and len(owner.asked) == 1 and len(owner.asked[0]) >= most * 16000 / FRAME - 1
 
 
 def test_a_device_that_has_learned_no_voice_takes_anybodys_reply(listener_module, monkeypatch):
