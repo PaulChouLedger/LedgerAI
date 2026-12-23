@@ -11,6 +11,7 @@ here says; the follow-ups of tools/simulate/measure/ do.
 Run:  .venv/bin/python -m pytest tests/aura/test_llm_engine_follow_up.py -q
 """
 
+import sys
 from collections import defaultdict
 
 import pytest
@@ -58,7 +59,10 @@ def the_dog_and_two_capitals(module):
 
 
 def searched_for(engine, since=0):
-    return [query for query, *_ in engine._search.queries[since:]]
+    """What the engine searched for, but for what it looks for of the document the conversation is
+    about (FOLLOWS_AMONG)."""
+    among = sys.modules[type(engine).__module__].FOLLOWS_AMONG
+    return [query for query, most, *_ in engine._search.queries[since:] if most != among]
 
 
 # --- What it is searched for with -------------------------------------------------------------

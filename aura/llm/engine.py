@@ -127,6 +127,17 @@ BY_WORDS_SCORE_SPAN = 0.15
 # was the third by meaning, and with two "Does this document happen to mention who the CEO is?" was still
 # answered that it names none (the Orin NX, 21 December, 16:01).
 SUBJECT_BY_ITS_WORDS = 4
+# In a conversation about one document, what names no other and asks something is asked of that document when
+# a passage of it comes FOLLOWS_FROM of it or more: this many passages of it by meaning and as many by its words,
+# and it is read at once. On 23 December, after a document was summed up, "Who is the CFO?" was given nothing
+# (cut as having none of the documents' words, searched for alone), and "What happens if workers don't eat?"
+# after a guide was summed up was answered without the guide, from what she made up. Those came 0.60 and 0.55
+# of their documents; "How many days are in a year?" came 0.52 of a cargo agreement it was asked after, and
+# 0.48 of an investor paper. What it finds of another document closer than that by FOLLOW_UP_WITHIN is what it
+# is about ("Who is the plumber?" after the rent of a yard). None: weighed as before.
+FOLLOWS_THE_DOCUMENT = 4
+FOLLOWS_FROM = 0.55
+FOLLOWS_AMONG = 40        # (of the closest this many of all the documents)
 # ... and what points back so at the document itself is given its passages alone, when it has any among them: on the
 # Mac with the Orin NX's index on 21 December "What are the biggest gaps or risks in this business plan?",
 # after a summary of an investor paper, was given the paper's passages and two of a conversation about
@@ -1319,6 +1330,7 @@ class LLMEngine:
         self.not_sure = ""
         self.thinks_with = False        # ... and whether that is because it asks her to think with him (THINKS_WITH)
         self.asks_advice = False        # whether what was last said asks for advice, or goes on from it (ADVISES)
+        self.of_the_subject = ""        # the document what was last said goes on about (FOLLOWS_THE_DOCUMENT), or ""
         self.judging = ""               # the document what was last said asks her to judge (JUDGES), or ""
         self.gave: list = []
         # the things of the documents that the question being answered names (ingest/named.py)
@@ -1444,6 +1456,12 @@ class LLMEngine:
                     not alone or (NAMES_HIS_OWN is not None and NAMES_HIS_OWN.search(said))
                     or alone[0].heading in (about.LIST_HEADING, about.ABOUT_HEADING)):
                 after = []
+        self.of_the_subject = ""
+        of_it = self._of_the_subject(said, question, subject, bool(aside), leads, found, together)
+        if of_it:
+            found, asked, after, nearest_only = of_it, with_them, [], ""
+            self.of_the_subject = of_it[0].file
+            print(f"[llm_engine] It goes on about the document the conversation is about: {len(of_it)} passage(s) of it")
         self.asks_advice = bool((ADVICE_NOT_OF_A_CONVERSATION or ADVICE_IS_THOUGHT_THROUGH) and self._asks_advice(said, earlier))
         advises = self._conversations() if self.asks_advice and ADVICE_NOT_OF_A_CONVERSATION else ()
         leave_out = advises or self._conversations_left_out(said, subject, aside)
@@ -1598,6 +1616,35 @@ class LLMEngine:
             self._thread.side = (self._thread.side[0], True)
         return [self._thread.side]
 
+    def _of_the_subject(self, said: str, question: str, subject, aside: bool, leads: bool, found: list[Found],
+                        together: list[Found]) -> list[Found]:
+        """What `said` is given when the conversation is about one document, it names no other and
+        asks something, the closest passage of that document comes FOLLOWS_FROM of it or more, and
+        nothing of another comes closer than that by more than FOLLOW_UP_WITHIN
+        (FOLLOWS_THE_DOCUMENT): the passages of that document closest to it, then those of it that
+        have its words, then those of it that were found; else [], and it is weighed as before."""
+        if not FOLLOWS_THE_DOCUMENT or subject is None or aside or leads or self.named or self._named_document(said):
+            return []
+        if not (ASKS is None or ASKS.search(said) or REQUEST.search(said)) or ends_the_conversation(said) \
+                or (THE_CLOCK is not None and THE_CLOCK.match(said)):
+            return []
+        files = tuple(file for file in subject.files if file != about.LIST_FILE)
+        if len(files) != 1:
+            return []
+        closest = [passage for passage in self._search.find(question, FOLLOWS_AMONG, FOLLOWS_FROM)
+                   if passage.file == files[0]][:FOLLOWS_THE_DOCUMENT]
+        if not closest or closest[0].score < FOLLOWS_FROM:
+            return []
+        if found and found[0].file != files[0] and found[0].score > closest[0].score + FOLLOW_UP_WITHIN:
+            return []       # what it found of another document is closer: it is about that
+        have, of_it = set(), []
+        for passage in [*closest, *self._search.by_words(question, FOLLOWS_THE_DOCUMENT, BY_WORDS_WITHIN, files),
+                        *found, *together]:
+            if passage.file == files[0] and (passage.file, passage.text) not in have:
+                have.add((passage.file, passage.text))
+                of_it.append(passage)
+        return of_it[:PASSAGES]
+
     def _not_sure(self, said: str, found: list[Found], own: Optional[float], leads: bool, whole: bool,
                   follows: bool) -> str:
         """Why the search is not sure of `found`, what it gives for `said`, in the log's words, or ""
@@ -1609,7 +1656,7 @@ class LLMEngine:
         # "Well, let's develop a plan to ..." found nothing close, and was answered in two sentences with no plan
         self.thinks_with = bool((THINKS_WITH is not None and THINKS_WITH.search(said) and not asks_for_his_own(said)
                                  or ADVICE_IS_THOUGHT_THROUGH and self.asks_advice) and not whole and not WHOLE.search(said))
-        if self.thinks_with and found and not (self.named or self._named_document(said)):
+        if self.thinks_with and found and not (self.named or self._named_document(said) or self.of_the_subject):
             return "this asks her to think with him"
         if not found or SURE_FROM is None or own is None or own >= SURE_FROM or leads or whole:
             return ""
@@ -1617,8 +1664,8 @@ class LLMEngine:
             return ""       # it goes on from an answer that was read from the documents
         if HIS_OWN_IS_LOOKED_UP and asks_for_his_own(said):
             return ""
-        if self.named or self._named_document(said):
-            return ""       # it names a document or a thing of them, and is asked of that
+        if self.named or self._named_document(said) or self.of_the_subject:
+            return ""       # it names a document or a thing of them, or goes on about one, and is asked of that
         if RARE_TOGETHER and self._search.rare_words_together(said, RARE_IN, RARE_PASSAGES) >= RARE_TOGETHER:
             return ""
         return f"the nearest, at {own:.2f}, is not close"

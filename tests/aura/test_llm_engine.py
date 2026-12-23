@@ -2484,6 +2484,33 @@ def test_after_a_summary_from_its_map_the_conversation_is_about_that_document(ru
     assert "messages.html 0.31 by its words" in capsys.readouterr().out
 
 
+def test_what_has_nothing_close_after_a_summary_is_asked_of_that_document_when_it_has_its_words(rule, capsys, monkeypatch):
+    """23 December: "Who is the CFO?", after an investor paper was summed up from its map, pointed back
+    at nothing and had nothing close of its own, and was given nothing; a question about a guide after
+    it was summed up was asked without the guide and answered from what she made up."""
+    engine, about = with_a_map(rule)
+    list(engine.reply("Summarize the conversation with Tobias.", []))
+    monkeypatch.setattr(rule, "SURE_FROM", 0.65)
+    earlier = [{"role": "user", "content": "Summarize the conversation with Tobias."},
+               {"role": "assistant", "content": "It is about a boat."}]
+    capsys.readouterr()
+    title = passage("Tobias Brandt, CFO of the yard.", "messages.html", 0.6, "Founders")
+    engine._search.found = [title]
+    list(engine.reply("Who is the CFO?", earlier))
+    assert engine.gave and engine.gave[0] == title and all(found.file == "messages.html" for found in engine.gave)
+    out = capsys.readouterr().out
+    assert "[llm_engine] It goes on about the document the conversation is about: " in out
+    assert "is not close" not in out, "and it is read at once"
+    # ... and what comes less close to that document than that is weighed as before
+    engine._search.found = [passage("Launched in May.", "messages.html", 0.5, "Founders")]
+    list(engine.reply("What is the capital of France?", earlier))
+    assert "It goes on about the document" not in capsys.readouterr().out
+    # ... and so is what comes closer to another document
+    engine._search.found = [passage("The plumber is Ari.", "notes.txt", 0.8, "Trades"), title]
+    list(engine.reply("Who is the plumber?", earlier))
+    assert "It goes on about the document" not in capsys.readouterr().out
+
+
 def test_what_goes_on_about_a_document_is_given_as_many_of_its_own_by_its_words_as_what_names_it(rule, monkeypatch):
     """The Orin NX, 21 December, 16:01: "Does this document happen to mention who the CEO is?", after the
     conversation was about an investor paper, was given two of the paper's four paragraphs with "CEO" by its
@@ -3037,7 +3064,9 @@ def test_asked_without_them_she_is_not_shown_the_answers_that_were_read_from_the
     asked without the passages she made a number up, as one who had known the four before."""
     from collections import defaultdict
     general, of_documents, asked = "How many days are in a year?", "Who is our mortgage with?", "What is the number for Marta Lindquist?"
-    found = defaultdict(list, {general: scored(0.62), of_documents: scored(0.8), asked: scored(0.55)})
+    # (the number is in another document than the mortgage: it does not go on about that one)
+    found = defaultdict(list, {general: scored(0.62), of_documents: scored(0.8),
+                               asked: [passage("Marta Lindquist, 555 0123.", "2.txt", 0.55)]})
     engine = engine_with(asks_first, Models(("365.",), ("Westmere.",), NOT_FOUND, ("It ", "is ", "555 ", "0123.")), found)
     engine._search.of_its_words = defaultdict(float)        # nothing is searched for as the conversation
     history = []
@@ -3054,7 +3083,7 @@ def test_asked_without_them_she_is_not_shown_the_answers_that_were_read_from_the
     assert [turn["content"] for turn in without[1:-1]] == [general, "365."], "what she said of herself stays"
     assert last_of(without) == f"{asks_first.NOT_READ_YET}\n\n{asked}"
     assert [turn["content"] for turn in with_them[1:-1]] == [general, "365.", of_documents, "Westmere."]
-    assert "From 1.txt:" in last_of(with_them)
+    assert "From 2.txt:" in last_of(with_them)
     out = capsys.readouterr().out
     assert "she is asked without them first, and without 1 answer(s) that were read from the documents" in out
     assert "Lindquist" not in out, "nothing of what was said is in the log"
