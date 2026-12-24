@@ -2061,7 +2061,7 @@ stage_units() {
 # reads it so. It is compared, never printed.
 env_token() {
     local value
-    while IFS= read -r value; do
+    while IFS= read -r value || [ -n "$value" ]; do
         value="$(printf '%s' "$value" | tr -d "\"' \r")"
         [ -n "$value" ] && [ "$value" != your_telegram_bot_token ] && { printf '%s' "$value"; return 0; }
     done < <(sed -n "s/^${2:-TELEGRAM_BOT_TOKEN}=//p" "$1" 2>/dev/null || true)

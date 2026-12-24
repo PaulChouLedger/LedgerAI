@@ -3934,6 +3934,16 @@ def test_the_install_ends_with_the_command_that_puts_the_tokens_here_from_the_ma
     assert "put_env.sh" not in board.run("--check").stdout, "not said once both are there"
 
 
+def test_check_reads_a_last_line_with_no_newline_after_it(board):
+    """As a .env written by hand often ends (the lead, 24 December, 07:36)."""
+    assert board.run().returncode == 0
+    (board.repo / ".env").write_text("TELEGRAM_BOT_TOKEN=1:a\nTELEGRAM_BACKUP_BOT_TOKEN=2:b")
+    result = board.run("--check")
+    assert "ok       .env has the second Telegram bot's token" in result.stdout
+    (board.repo / ".env").write_text("TELEGRAM_BOT_TOKEN=1:a")
+    assert "ok       .env has the Telegram token" in board.run("--check").stdout
+
+
 def test_check_says_one_token_given_twice_is_not_a_second_bot(board):
     assert board.run().returncode == 0
     (board.repo / ".env").write_text("TELEGRAM_BOT_TOKEN=1:same-secret\nTELEGRAM_BACKUP_BOT_TOKEN='1:same-secret'\n")

@@ -613,3 +613,15 @@ def test_put_env_never_has_a_token_on_a_command_line():
     script = (REAL_OPS / "put_env.sh").read_text()
     remote_call = script[script.index("} | remote "):]
     assert "$main" not in remote_call and "$backup" not in remote_call
+
+
+def test_put_env_reads_a_last_line_with_no_newline_after_it(board):
+    """The lead, 24 December, 07:36: the Mac's .env, written by hand, ended without a newline, and the
+    backup token on its last line was not found: only the first would have gone to the board."""
+    installed(board)
+    write(board.repo / ".env", "TELEGRAM_BOT_TOKEN=111111:made-up-main\nTELEGRAM_BACKUP_BOT_TOKEN=222222:made-up-backup")
+    looked = board.run("put_env.sh", "--dry-run", lead=False)
+    assert looked.returncode == 0 and "Would put TELEGRAM_BOT_TOKEN and TELEGRAM_BACKUP_BOT_TOKEN" in looked.stdout
+    assert "warning" not in looked.stderr and "made-up" not in looked.stdout + looked.stderr
+    assert board.run("put_env.sh", factory=True).returncode == 0
+    assert (board.remote / ".env").read_text().endswith("TELEGRAM_BACKUP_BOT_TOKEN=222222:made-up-backup\n")

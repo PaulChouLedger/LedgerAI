@@ -52,7 +52,7 @@ BACKUP=TELEGRAM_BACKUP_BOT_TOKEN
 # The token ENV_FILE gives NAME, as aura/device/report.py reads it; "" for none or the placeholder.
 token_of() {
     local value
-    while IFS= read -r value; do
+    while IFS= read -r value || [ -n "$value" ]; do
         value="$(printf '%s' "$value" | tr -d "\"' \r")"
         if [ -n "$value" ] && [ "$value" != your_telegram_bot_token ]; then
             printf '%s' "$value"
