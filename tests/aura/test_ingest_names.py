@@ -291,6 +291,42 @@ def test_a_word_of_the_language_is_not_taken_by_sound_with_no_word_of_the_name_a
     assert heard.name == "Ottilie Brandis"
 
 
+def test_two_words_heard_for_one_of_a_files_name_or_a_month_misheard_are_written_as_the_documents_write_them(tmp_path):
+    """The Mac with the Orin NX's index, 22 December: a file's name heard as two words, and a month
+    heard a sound off, were each given another document or nothing."""
+    put(tmp_path, "Staff Handbook.md", "The office of Kettlebridge Joinery opens at eight.\n")
+    ingest = run.Ingest(tmp_path, Words())
+    ingest.sync()
+    ingest.close()
+    db = store.Store(tmp_path)
+    language = {"hand", "book", "what", "does", "the", "say", "did", "spend", "in", "summarize", "who", "runs",
+                "capital", "of", "france", "is", "work", "bridge", "kettle", "handbook"}.__contains__
+    assert named.as_written(db, "Summarize the hand book.", language) == "Summarize the Handbook."
+    assert named.as_written(db, "Who runs kettle bridge?", language) == "Who runs Kettlebridge?"
+    assert named.as_written(db, "What did I spend in Agust?", language) == "What did I spend in August?"
+    # what is none of it is left as it was
+    for question in ["What is the capital of France?", "What did I spend in total?", "Who runs the work?",
+                     "What was Kettlebridge Joinery's turnover?"]:
+        assert named.as_written(db, question, language) == question
+    # without the language's words, no month is guessed at
+    assert named.as_written(db, "What did I spend in Agust?") == "What did I spend in Agust?"
+    db.close()
+
+
+def test_two_words_are_not_joined_when_one_is_short_or_the_documents_write_them_side_by_side(tmp_path):
+    """The Mac with the Orin NX's index, 23 December: "send it back" was written "send Outback", "the home
+    insurance a year" "the home Insurance year", and "Don ALPHA", as the documents write him, "DonAlpha"."""
+    put(tmp_path, "Outback Trip.md", "The trip with Don Alpha, who signs as DonAlpha, is in May.\n")
+    ingest = run.Ingest(tmp_path, Words())
+    ingest.sync()
+    ingest.close()
+    db = store.Store(tmp_path)
+    language = {"send", "it", "back", "who", "is", "don", "alpha", "and", "how", "long"}.__contains__
+    for question in ["And how long to send it back?", "Who is Don Alpha?"]:
+        assert named.as_written(db, question, language) == question
+    db.close()
+
+
 def test_two_things_near_a_name_that_was_heard_are_both_given(tmp_path):
     put(tmp_path, "crew.md", "The crew this year: Elena Marsh steers, and Elina Marsh keeps the log.\n")
     ingest = run.Ingest(tmp_path, Words())

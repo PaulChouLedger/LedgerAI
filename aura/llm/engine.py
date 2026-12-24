@@ -12,6 +12,7 @@ Whisper and the model share the GPU; core.gpu.gpu_lock keeps them apart.
 from __future__ import annotations
 
 import dataclasses
+import difflib
 import re
 import threading
 import time
@@ -414,6 +415,11 @@ THE_CLOCK = re.compile(
 # ("The heating has stopped and the display says L2.", 0.656, and what L2 means on a boiler in general).
 # SURE_FROM None: what was found is always read, as until 16 December.
 SURE_FROM = 0.65
+# What was heard a sound off of the documents' own words is searched for as they write them
+# (ingest/named.py, `as_written`): two words heard for one of a name or a file's name, and a month. On
+# the Mac with the Orin NX's index, 22 December, five questions of the kind of "Summarize the hand book."
+# and "What did I spend in Agust?" were each given another document or nothing. False: as heard.
+AS_WRITTEN = True
 # ... and what asks her to think something new with him, a plan, an idea, the best way to do something
 # (THINKS_WITH), is asked without the passages first however close they are, and with the conversation as
 # it was said: the passages are then read only when she does not know without them, as an aid. On the
@@ -1139,6 +1145,15 @@ def heard_wrongly(named: list) -> str:
                      for said, names in heard.items())
 
 
+def rewritten(heard: str, written: str) -> list[tuple[str, str]]:
+    """What of `heard` was written otherwise in `written` (AS_WRITTEN): (as heard, as written) for each
+    run of words that differs."""
+    one, other = heard.split(), written.split()
+    return [(" ".join(one[i1:i2]).strip(".,?!"), " ".join(other[j1:j2]).strip(".,?!"))
+            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=one, b=other, autojunk=False).get_opcodes()
+            if tag != "equal" and i2 > i1 and j2 > j1]
+
+
 def _as_passages(found: list[Found]) -> str:
     """What the search found, as the model is given it; "" for nothing.
 
@@ -1330,6 +1345,8 @@ class LLMEngine:
         self.not_sure = ""
         self.thinks_with = False        # ... and whether that is because it asks her to think with him (THINKS_WITH)
         self.asks_advice = False        # whether what was last said asks for advice, or goes on from it (ADVISES)
+        self.as_heard: list = []        # what of the last question was heard a sound off, and how the documents write it (AS_WRITTEN)
+        self.as_written = ""            # ... and the question so written
         self.of_the_subject = ""        # the document what was last said goes on about (FOLLOWS_THE_DOCUMENT), or ""
         self.judging = ""               # the document what was last said asks her to judge (JUDGES), or ""
         self.gave: list = []
@@ -1411,6 +1428,16 @@ class LLMEngine:
         """
         self.judging = ""
         # What it names of the documents; a name heard a sound off is searched for as they write it.
+        # What it names of the documents; a name heard a sound off is searched for as they write it.
+        self.as_heard = []
+        if AS_WRITTEN and hasattr(self._search, "as_written"):
+            written = self._search.as_written(question)
+            self.as_heard = rewritten(question, written)
+            self.as_written = written
+            if written != question:     # (a count: what was said is the user's own)
+                print(f"[llm_engine] It has {sum(1 for one, other in zip(question.split(), written.split()) if one != other) or 1} "
+                      "word(s) heard a sound off of the documents' own, searched for as they write them")
+            question = written
         self.named = self._search.named(question) if NAMED_PASSAGES is not None else []
         question = as_the_documents_write(question, self.named)
         # Whether anything is given is said by the question as it was asked; which passages, by the
@@ -2167,11 +2194,17 @@ class LLMEngine:
         if its_month:
             print("[llm_engine] She was told that the passages name the month that was asked about, without its year")
         # ... and the question is then said again with the month alone: "(December)", not "(December 2026)"
-        again = with_its_times_named(prompt)
+        # ... and she is asked it as the documents write what was heard a sound off of them, which is what was
+        # searched for: told only that it may have been heard wrongly, she said "white pepper" was not found
+        asked_as = self.as_written if self.as_heard and found else prompt
+        again = with_its_times_named(asked_as)
         if its_month:
-            again = prompt + re.sub(r"\b([A-Z][a-z]+) \d{4}\b", r"\1", again[len(prompt):])
+            again = asked_as + re.sub(r"\b([A-Z][a-z]+) \d{4}\b", r"\1", again[len(asked_as):])
 
-        heard = heard_wrongly(self.named) if found else ""
+        # ... and what was searched for as the documents write it, which she is told so that she does not
+        # look for "white pepper" in what was found for "Whitepaper"
+        heard = "\n".join(part for part in [heard_wrongly(self.named)] + [HEARD_AS.format(heard=one, name=other)
+                                                                           for one, other in self.as_heard] if part) if found else ""
         if heard:
             print("[llm_engine] She was told that a name may have been heard wrongly")
 
@@ -2191,7 +2224,7 @@ class LLMEngine:
             return _build_messages("\n\n".join(part for part in (of_earlier, _as_passages(passages), days_are, names_are, yours,
                                                                  heard, worked_out, counted, broad, no_such_time, its_month,
                                                                  goes_on_from, judge) if part),
-                                   turn_history, prompt, of_himself, again, self.thinks_with), len(days), len(names), bool(goes_on_from), bool(yours)
+                                   turn_history, asked_as, of_himself, again, self.thinks_with), len(days), len(names), bool(goes_on_from), bool(yours)
 
         # ... as many of them as the model has room for beside its answer: the last ones are left out
         (messages, days_told, names_told, goes_on_from, yours_told), found = self._that_fit(found, with_the)

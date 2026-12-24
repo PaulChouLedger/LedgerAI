@@ -3238,3 +3238,25 @@ def test_what_goes_on_judging_keeps_the_document_the_conversation_is_about(rule)
         assert engine._judges(asked), asked
     for asked in ("What is the capital of Norway?", "Who runs the collective in the paper?", "Tell me a joke about the weather today please."):
         assert not engine._judges(asked), asked
+
+
+def test_what_was_heard_a_sound_off_of_the_documents_words_is_searched_for_as_they_write_them(rule, capsys, monkeypatch):
+    """The Mac with the Orin NX's index, 22 December: "What did I spend in Agust?" and a file's name heard as
+    two words were each given another document or nothing."""
+    engine = engine_with(rule, Model(), [passage("August: 4,020.52.", "sheet.xlsx", 0.7)])
+    monkeypatch.setattr(engine._search, "as_written", lambda question: question.replace("Agust", "August"), raising=False)
+    list(engine.reply("What did I spend in Agust?", []))
+    assert engine._search.queries[0][0] == "What did I spend in August?"
+    out = capsys.readouterr().out
+    assert "It has 1 word(s) heard a sound off of the documents' own, searched for as they write them" in out
+    assert "Agust" not in out and "August" not in out, "the log has a count, not what was said"
+    # ... and she is told how the documents write it, so that she does not look for what was heard
+    told = last_of(engine._llm.asked[-1][0])
+    assert rule.HEARD_AS.format(heard="Agust", name="August") in told
+    assert told.startswith("What did I spend in August?"), "she is asked it as they write it"
+    assert rule.rewritten("Summarize the white pepper.", "Summarize the Whitepaper.") == [("white pepper", "Whitepaper")]
+    # ... and switched off, it is searched for as it was heard
+    monkeypatch.setattr(rule, "AS_WRITTEN", False)
+    engine._search.queries.clear()
+    list(engine.reply("What did I spend in Agust?", []))
+    assert engine._search.queries[0][0] == "What did I spend in Agust?"

@@ -112,6 +112,54 @@ def in_question(db: Store, question: str, is_a_word: Optional[Callable[[str], bo
     return result
 
 
+MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+          "november", "december")
+JOINED_FROM = 6         # the letters a word of the documents has, at the least, that two heard words are joined into
+JOINED_PARTS = 3        # ... and each of the two heard words: "insurance a" and "it back" are no names
+
+
+def as_written(db: Store, question: str, is_a_word: Optional[Callable[[str], bool]] = None) -> str:
+    """`question` with what was heard as two words written as the one word of a thing's name or of a
+    file's name that they are together, or of a file's name that they sound as together ("hand book" of "Handbook", "Moss ville" of
+    "Mossville", "kettle bridge" of "Kettlebridge"), and a word that is none of the language's own and sounds as a
+    month, and is not written in the documents, written as that month ("Agust"; not "Joinery"). As it
+    was, when nothing is."""
+    known: dict = {}            # a word of a thing's or a file's name, by itself
+    by_sound: dict = {}         # ... and a word of a file's name by its sound
+    for name, of_a_file in [(thing.name, False) for thing in store.things.every(db, found_only=True)
+                            if thing.kind != names.ADDRESS] \
+            + [(re.sub(r"\.[^.]*$", "", document.name), True) for document in store.documents.every(db)]:
+        for word in re.findall(r"[A-Za-z][A-Za-z0-9]*", name):
+            if len(word) >= JOINED_FROM and word.isalpha():
+                known.setdefault(word.lower(), word)
+                if of_a_file:
+                    by_sound.setdefault(sound(word), word)
+    words = list(re.finditer(r"[A-Za-z]+", question))
+    out, at, last = [], 0, -1
+    for first, second in zip(words, words[1:]):
+        if first.start() <= last or question[first.end():second.start()] != " " \
+                or min(len(first.group()), len(second.group())) < JOINED_PARTS:
+            continue
+        joined = (first.group() + second.group()).lower()
+        written = known.get(joined) or (by_sound.get(sound(joined)) if len(sound(joined)) >= 4 else None)
+        if not written or (is_a_word and is_a_word(joined) and joined != written.lower()):
+            continue
+        # (two words the documents write side by side were heard as written: "Don Alpha" is no "DonAlpha")
+        if store.passages.having(db, f'"{first.group().lower()} {second.group().lower()}"'):
+            continue
+        out += [question[at:first.start()], written]
+        at, last = second.end(), second.end()
+    out.append(question[at:])
+    question = "".join(out)
+    if is_a_word is not None:
+        months = {sound(month): month for month in MONTHS}
+        # (a word the documents have was heard as written: "Joinery" sounds as "January")
+        question = re.sub(r"[A-Za-z]{4,}", lambda word: word.group() if is_a_word(word.group())
+                          or sound(word.group()) not in months or _is_written(db, word.group())
+                          else months[sound(word.group())].capitalize(), question)
+    return question
+
+
 def _first_word(question: str) -> int:
     first = re.search(r"\w", question)
     return first.start() if first else 0

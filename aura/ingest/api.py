@@ -66,6 +66,11 @@ class Documents:
         thing and the passages that have it under any of them (named.py)."""
         return named.in_question(self._db, question, getattr(self.embed, "is_a_word", None))
 
+    def as_written(self, question: str) -> str:
+        """`question` with what was heard a sound off of the documents' own words written as they write
+        them: two words heard for one of a name or a file's name, a month (named.py)."""
+        return named.as_written(self._db, question, getattr(self.embed, "is_a_word", None))
+
     def written_as(self, found: list[Found], asked_for: list) -> list[tuple]:
         """How the passages `found` write what `asked_for` (Nameds) names under another name:
         (as written, the name that was asked for, whether the two are one thing for sure enough
