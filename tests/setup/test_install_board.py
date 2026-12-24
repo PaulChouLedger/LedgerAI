@@ -3918,6 +3918,22 @@ def test_check_says_missing_without_the_second_bots_token(board, env):
     assert "ok       .env has the Telegram token" in result.stdout
 
 
+def test_the_install_ends_with_the_command_that_puts_the_tokens_here_from_the_mac(board):
+    """The user, 24 December, 07:35: "just print command at end of install that needs to be ran from mac to
+    add .env"."""
+    (board.repo / ".env").unlink()
+    result = board.run()
+    assert "AURA_FACTORY=1 ops/put_env.sh --host " in result.stdout
+    host = result.stdout.split("ops/put_env.sh --host ", 1)[1].split()[0]
+    assert re.fullmatch(r"[^@\s]+@\S+", host), host
+    assert result.stdout.rstrip().endswith("starts the board again once the check passes."), "the last thing it says"
+    assert result.stdout.count("put_env.sh") == 1
+    checked = board.run("--check").stdout
+    assert checked.count("put_env.sh") == 1 and checked.rstrip().endswith("Then run setup/install_board.sh --check here again.")
+    (board.repo / ".env").write_text("TELEGRAM_BOT_TOKEN=1:a\nTELEGRAM_BACKUP_BOT_TOKEN=2:b\n")
+    assert "put_env.sh" not in board.run("--check").stdout, "not said once both are there"
+
+
 def test_check_says_one_token_given_twice_is_not_a_second_bot(board):
     assert board.run().returncode == 0
     (board.repo / ".env").write_text("TELEGRAM_BOT_TOKEN=1:same-secret\nTELEGRAM_BACKUP_BOT_TOKEN='1:same-secret'\n")

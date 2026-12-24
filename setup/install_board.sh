@@ -2069,6 +2069,24 @@ env_token() {
 }
 env_has_the_token() { env_token "$@" >/dev/null; }
 
+# When the check found a Telegram token missing: the command, for the Mac, that puts both here, and what next.
+say_how_to_put_the_tokens() {
+    [ "${TOKENS_MISSING:-0}" = 1 ] || return 0
+    echo
+    echo "To put the Telegram tokens here, run this on the Mac, in the LedgerAI folder, with both tokens in its .env:"
+    echo
+    echo "    AURA_FACTORY=1 ops/put_env.sh --host $(board_ssh_address)"
+    echo
+    echo "$1"
+}
+
+# How the Mac reaches this board: the account and the board's first IPv4 address (its name when it has none).
+board_ssh_address() {
+    local address
+    address="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    printf '%s@%s' "$ACCOUNT" "${address:-$(hostname)}"
+}
+
 run_check() {
     local missing=0 problems package name rendered stalls
 
@@ -2089,6 +2107,7 @@ run_check() {
     fi
     # The token is never printed. A pack does not carry it, so a puck that leaves without it never tells anybody anything.
     local env_file="$AURA_REPO_DIR/.env" env_mode
+    TOKENS_MISSING=0
     if env_has_the_token "$env_file"; then
         echo "ok       .env has the Telegram token (reports, and whether a pack stayed, are told to the group)"
         env_mode="$(stat -c %a "$env_file" 2>/dev/null || stat -f %Lp "$env_file" 2>/dev/null)"
@@ -2099,6 +2118,7 @@ run_check() {
     else
         echo "MISSING  .env with TELEGRAM_BOT_TOKEN: without it a report is kept and never sent, and nothing of this puck is told to the group. A pack does not carry it: it is put there before the puck leaves"
         missing=1
+        TOKENS_MISSING=1
     fi
     # The second bot, which sends everything again to a chat of its own: a puck out in the field keeps
     # reporting when one bot is lost or down. A pack cannot bring it either.
@@ -2106,12 +2126,14 @@ run_check() {
         if [ "$(env_token "$env_file" TELEGRAM_BACKUP_BOT_TOKEN)" = "$(env_token "$env_file" || true)" ]; then
             echo "MISSING  a second Telegram bot: TELEGRAM_BACKUP_BOT_TOKEN in .env is the same token as TELEGRAM_BOT_TOKEN, so one bot lost is both"
             missing=1
+            TOKENS_MISSING=1
         else
             echo "ok       .env has the second Telegram bot's token (everything is sent again by it)"
         fi
     else
         echo "MISSING  .env with TELEGRAM_BACKUP_BOT_TOKEN: the second bot, which sends everything again in case the first is lost or down. A pack does not carry it: it is put there before the puck leaves"
         missing=1
+        TOKENS_MISSING=1
     fi
 
     say "Check: system packages"
@@ -2494,6 +2516,7 @@ run_check() {
     else
         echo "Something is missing (lines marked MISSING above)."
     fi
+    [ "${INSTALLING:-0}" = 1 ] || say_how_to_put_the_tokens "Then run setup/install_board.sh --check here again."
     return "$missing"
 }
 
@@ -2527,7 +2550,7 @@ run_stages() {
     else
         write_update_url_if_missing
         local check_status=0
-        run_check || check_status=$?
+        INSTALLING=1 run_check || check_status=$?
         if [ "$check_status" -eq 0 ]; then
             clear_install_resume
             echo
@@ -2536,6 +2559,7 @@ run_stages() {
         else
             echo
             echo "The check found something missing. The board is not started again."
+            say_how_to_put_the_tokens "Then run setup/install_board.sh here again: it finds the rest in place, and starts the board again once the check passes."
         fi
         return "$check_status"
     fi
