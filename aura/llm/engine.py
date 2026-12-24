@@ -652,6 +652,14 @@ NAMED_IN = 6
 # ... and with the passages she is told which names in them are the thing that was asked for, and which
 # only may be. None: she is not told.
 NAMES_ARE = "[In my documents {names}.]"
+
+# What she is told when a passage is a row of a table that has what a thing came to before tax and its total
+# beside it ("Subtotal (excl. tax): ...; Tax: ...; Total: ..."): asked what something cost, the 9B gave the
+# amount before tax for five of the six such prices of the 1,026 that it was asked for, and said so ("cost
+# 14.99 before tax"), where what was paid is the total (the Mac, 23 December). None: she is told nothing.
+WITH_TAX = "[In these tables what a thing cost is its total, with tax. Give the amount before tax only when I ask for it.]"
+BEFORE_TAX = re.compile(r"\b(sub-?total|net|before tax|excl\.? tax|excluding tax|pre-?tax)\b[^;\n]*:\s*\S*\d[^;\n]*;"
+                        r"[^\n]*\btotal\b[^;\n]*:\s*\S*\d", re.IGNORECASE)
 # A name the documents do not have, with a word they do not have at all, is held against their names by
 # its sound (ingest/named.py): Whisper writes a name it does not know as it would be spelled ("Eleanor
 # Marsh" for Elena Marsh). One thing near it is taken for it: the question is searched for as the
@@ -2225,7 +2233,8 @@ class LLMEngine:
             goes_on_from = self._goes_on_from(prompt, own)
             yours = you_are(prompt, own, state.active_user_name)
             judge = JUDGE_NOTE.format(file=self.judging) if JUDGE_NOTE and self.judging else ""
-            return _build_messages("\n\n".join(part for part in (of_earlier, _as_passages(passages), days_are, names_are, yours,
+            with_tax = WITH_TAX if WITH_TAX and any(BEFORE_TAX.search(passage.text) for passage in own) else ""
+            return _build_messages("\n\n".join(part for part in (of_earlier, _as_passages(passages), days_are, names_are, yours, with_tax,
                                                                  heard, worked_out, counted, broad, no_such_time, its_month,
                                                                  goes_on_from, judge) if part),
                                    turn_history, asked_as, of_himself, again, self.thinks_with), len(days), len(names), bool(goes_on_from), bool(yours)
@@ -2239,6 +2248,8 @@ class LLMEngine:
             print(f"[llm_engine] She was told of {names_told} name(s) in them that are, or may be, what was asked for")
         if goes_on_from:
             print("[llm_engine] She was told where her last answer was read from")
+        if WITH_TAX and any(BEFORE_TAX.search(passage.text) for passage in of_documents):
+            print("[llm_engine] She was told that what a thing cost in a table is its total, with tax")
         if yours_told:          # (not which: the name is the user's own, and is in no log)
             print("[llm_engine] She was told how they write the user's name")
         if self._gives(found):

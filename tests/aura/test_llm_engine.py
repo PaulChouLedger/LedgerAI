@@ -2108,6 +2108,26 @@ def test_the_sum_of_a_whole_documents_totals_is_worked_out_for_the_model(rule, c
     assert "1046.75" not in log and "330.25" not in log, "what he spent is not in the log"
 
 
+def test_she_is_told_that_a_cost_in_a_table_with_tax_is_its_total(rule, capsys):
+    """Asked what a thing cost, the 9B gave what its row came to before tax, and said so."""
+    row = passage("Item: Kettle; Qty: 1; Subtotal (excl. tax): 14.99; Tax: 1.24; Total: 16.23", file="bought.xlsx")
+    engine = engine_with(rule, Model(), [row])
+    list(engine.reply("How much was the kettle?", []))
+    said = last_of(engine._llm.asked[-1][0])
+    assert rule.WITH_TAX in said and said.index("Total: 16.23") < said.index(rule.WITH_TAX) < said.index("[My question is:")
+    log = capsys.readouterr().out
+    assert "[llm_engine] She was told that what a thing cost in a table is its total, with tax" in log
+    assert "16.23" not in log and "Kettle" not in log
+
+
+@pytest.mark.parametrize("text", ["Item: Kettle; Total: 16.23", "Item: Kettle; Price: 14.99",
+                                  "The net weight is 2 kg. The total is 16.23 dollars."])
+def test_nothing_is_said_of_tax_where_no_row_has_a_cost_before_it_and_a_total(rule, text):
+    engine = engine_with(rule, Model(), [passage(text, file="bought.xlsx")])
+    list(engine.reply("How much was the kettle?", []))
+    assert "with tax" not in last_of(engine._llm.asked[-1][0])
+
+
 def test_no_sum_is_given_of_a_part_of_a_document(rule):
     march, april, may, _other = a_workbook()
     engine = engine_with(rule, Model(), [april, march])
