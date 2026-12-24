@@ -22,6 +22,7 @@ Rectangle {
         id: touch
         margin: 14                           // a finger is wider than the bar is high
         gesturePolicy: TapHandler.ReleaseWithinBounds
+        longPressThreshold: 0           // held as long as it likes, it is still a tap (Qt drops one held 0.8 s)
         onTapped: toggle.tapped()
     }
 }

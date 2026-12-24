@@ -2127,16 +2127,48 @@ def test_the_wake_phrase_does_not_take_a_report_that_is_being_typed(told):
     assert told.wait(PAGE_STAYS_S * 3).page == "report", "nor is it closed while the user looks for a key"
 
 
-def test_an_update_is_offered_and_a_tap_asks_for_it_unless_she_is_speaking(told):
+def test_an_update_is_offered_and_a_tap_asks_for_it_and_while_she_speaks_when_she_is_done(told):
     told.on("update.ready", commit="abcdef1234567890")
     assert told.face.shows()["update"] == "abcdef12"
     told.face.apply_update()
     assert told.face.asks() == [("update.apply", {})]
     told.on("tts.started").on("tts.sentence", text="One moment.")
     told.face.apply_update()
-    assert told.face.asks() == []
+    assert told.wait(1).face.asks() == [], "putting a pack in place starts her again: it would cut her off"
+    assert says_of_the_update(told) == "When she is done"
+    told.on("tts.finished")
+    assert told.wait(0.2).face.asks() == [("update.apply", {})], "the tap is kept, not lost"
+    assert told.wait(1).face.asks() == [], "and asked for once"
     told.on("update.ready", commit="")
     assert told.face.shows()["update"] == ""
+
+
+def test_update_tapped_while_she_listens_for_a_reply_is_put_in_place_when_she_has_finished_with_it(told):
+    """The Orin NX, 23 December, 18:32: the General page had the pack, she was listening for a reply to her
+    greeting, a sound was recorded and let go, and Update was tapped in those two seconds. The row dimmed
+    under the finger and nothing came of it; it took a second tap."""
+    told.on("update.ready", commit="abcdef1234567890").listener("listening")
+    told.face.apply_update()
+    assert told.face.asks() == [] and says_of_the_update(told) == "When she is done"
+    told.listener("transcribing")
+    assert told.wait(0.2).face.asks() == []
+    told.listener("waiting")
+    assert told.wait(0.2).face.asks() == [("update.apply", {})]
+    assert says_of_the_update(told) == "Ready to install"
+
+
+def test_a_kept_tap_on_update_asks_for_nothing_when_the_pack_went_or_one_is_already_being_put_in_place(told):
+    told.on("update.ready", commit="abcdef1234567890").listener("listening")
+    told.face.apply_update()
+    told.on("update.ready", commit="")
+    assert says_of_the_update(told) == ""
+    told.listener("waiting")
+    assert told.wait(0.2).face.asks() == []
+    told.on("update.ready", commit="abcdef1234567890").listener("listening")
+    told.face.apply_update()
+    told.on("update.status", state="installing")
+    told.listener("waiting")
+    assert told.wait(0.2).face.asks() == []
 
 
 def says_of_the_update(told):

@@ -245,7 +245,7 @@ Item {
             width: 240; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: choice.hint; size: Look.note; color: Look.dim
         }
-        TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: choice.picked() }
+        TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; longPressThreshold: 0; onTapped: choice.picked() }
     }
 
     // A strip of glass with words on it that say what a tap on it does.
@@ -263,6 +263,7 @@ Item {
         TapHandler {
             id: held
             gesturePolicy: TapHandler.ReleaseWithinBounds
+            longPressThreshold: 0           // held as long as it likes, it is still a tap (Qt drops one held 0.8 s)
             onTapped: strip.tapped()
         }
     }
@@ -514,6 +515,7 @@ Item {
                             id: touch
                             enabled: !row.going
                             gesturePolicy: TapHandler.ReleaseWithinBounds
+                            longPressThreshold: 0           // held as long as it likes, it is still a tap (Qt drops one held 0.8 s)
                             onTapped: page.documentTapped(row.name)
                         }
                     }
@@ -533,6 +535,7 @@ Item {
                         TapHandler {
                             id: picking
                             gesturePolicy: TapHandler.ReleaseWithinBounds
+                            longPressThreshold: 0           // held as long as it likes, it is still a tap (Qt drops one held 0.8 s)
                             onTapped: page.pickTapped(row.name)
                         }
                     }

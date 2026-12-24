@@ -65,6 +65,7 @@ Item {
                     id: touch
                     enabled: !pad.busy && one.modelData !== ""
                     gesturePolicy: TapHandler.ReleaseWithinBounds
+                    longPressThreshold: 0           // held as long as it likes, it is still a tap (Qt drops one held 0.8 s)
                     onTapped: one.modelData === "back" ? pad.code = pad.code.slice(0, -1) : pad.type(one.modelData)
                 }
             }

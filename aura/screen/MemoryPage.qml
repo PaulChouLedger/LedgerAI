@@ -170,6 +170,7 @@ Item {
                         id: touch
                         enabled: !row.going
                         gesturePolicy: TapHandler.ReleaseWithinBounds
+                        longPressThreshold: 0           // held as long as it likes, it is still a tap (Qt drops one held 0.8 s)
                         onTapped: page.thingTapped(row.name)
                     }
                 }
@@ -196,7 +197,7 @@ Item {
                 opacity: held.pressed ? 0.5 : 1
                 text: "Forget everything"; size: Look.note; weight: Look.strong
             }
-            TapHandler { id: held; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: page.allTapped() }
+            TapHandler { id: held; gesturePolicy: TapHandler.ReleaseWithinBounds; longPressThreshold: 0; onTapped: page.allTapped() }
         }
     }
 

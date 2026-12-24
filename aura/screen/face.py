@@ -530,6 +530,10 @@ UPDATE_BUSY = ("downloading", "installing", "preparing", "restarting")
 # opens the Power page, whose Restart finishes it. A pack that needs a service visit ("service") is not offered:
 # the row says so, and a tap does nothing.
 UPDATE_FINISH = "restart"
+# A tap on the row while she listens, works out an answer or speaks is kept, the row says so, and the pack is
+# put in place when she is done: it starts her again, which would cut her off. The tap is never lost.
+UPDATE_WAITS = "When she is done"
+BUSY_TALKING = ("listening", "thinking", "speaking")
 
 
 def _without_port(address: str) -> str:
@@ -605,6 +609,7 @@ class Face:
         self.update = ""            # the commit of a pack that is ready, or none
         self.updating = ""          # where the update stands, as the app last said ("update.status")
         self.update_says = ""       # and what the row says of it
+        self.update_waits = False   # Update was tapped while she was busy talking (UPDATE_WAITS)
         self.lock = lock            # she is locked when she starts
         self.unlocks = "voice"      # what opens her then: "voice" or "passcode"
         self.coded = False          # she has a passcode
@@ -717,7 +722,8 @@ class Face:
                 "report": self.report, "words": self.words, "handle": self.handle, "begun": self.begun,
                 "update": self.update[:8], "fetching": self.updating in UPDATE_BUSY, "finish": self.updating == UPDATE_FINISH,
                 "asleepAfter": asleep_after_says(self.asleep_after),
-                "updateSays": self.update_says or ("Ready to install" if self.update else "")}
+                "updateSays": UPDATE_WAITS if self.update_waits and self.update else
+                              self.update_says or ("Ready to install" if self.update else "")}
 
     @property
     def dark(self) -> bool:
@@ -753,6 +759,10 @@ class Face:
             self.kept, self.going = self.going, []      # still listed: they could not be removed
         if self.sure and self._now() >= self._sure_until:
             self.sure = False
+        if self.update_waits and self.mode not in BUSY_TALKING:
+            self.update_waits = False
+            if self.update and self.updating not in UPDATE_BUSY:
+                self._asks.append(("update.apply", {}))
         if self.mode == "boot":
             self._run_on()
         elif self.mode == "after" and self._now() >= self._rests_at:
@@ -1650,15 +1660,19 @@ class Face:
             self.touched()
 
     def apply_update(self) -> None:
-        """The user tapped Update. Not while she is listening or speaking,
-        and not a second time while a pack is being put in place. When what
+        """The user tapped Update. While she is listening or speaking the tap
+        is kept until she is done (UPDATE_WAITS), and a second one while a
+        pack is being put in place does nothing. When what
         the last pack installed holds from the board's next start, the row
         opens the Power page, where Restart is."""
         if self.updating == UPDATE_FINISH and not self.update:
             self.open("power")
             return
-        if self.update and self.updating not in UPDATE_BUSY and self.mode not in ("listening", "thinking", "speaking"):
-            self._asks.append(("update.apply", {}))
+        if self.update and self.updating not in UPDATE_BUSY:
+            if self.mode in BUSY_TALKING:
+                self.update_waits = True
+            else:
+                self._asks.append(("update.apply", {}))
 
     def again(self) -> None:
         """The user wants to say the report again."""

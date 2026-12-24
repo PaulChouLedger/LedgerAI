@@ -652,7 +652,7 @@ Item {
                     anchors.left: said.right; anchors.leftMargin: 12; anchors.verticalCenter: parent.verticalCenter
                     name: "chevron-right"; size: 40; color: Look.light
                 }
-                TapHandler { id: there; gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: face.troubleTapped() }
+                TapHandler { id: there; gesturePolicy: TapHandler.ReleaseWithinBounds; longPressThreshold: 0; onTapped: face.troubleTapped() }
             }
         }
 
