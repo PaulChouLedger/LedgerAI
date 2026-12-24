@@ -138,7 +138,14 @@ SUBJECT_BY_ITS_WORDS = 4
 # is about ("Who is the plumber?" after the rent of a yard). None: weighed as before.
 FOLLOWS_THE_DOCUMENT = 4
 FOLLOWS_FROM = 0.55
-FOLLOWS_AMONG = 40        # (of the closest this many of all the documents)
+FOLLOWS_AMONG = 40
+
+# What names a document by its file's name ("What does the guide say about tokens?") and finds another
+# first is asked of that document: its passages closest to it, then those that have its words. Until 24
+# December the named document only added those that have its words after what was found, which were cut
+# for room, and three questions of the 1,026 that named "the guide" were answered from an investor paper
+# about a token. 0: as before.
+BY_NAME_ASKED_OF_IT = 4        # (of the closest this many of all the documents)
 # ... and what points back so at the document itself is given its passages alone, when it has any among them: on the
 # Mac with the Orin NX's index on 21 December "What are the biggest gaps or risks in this business plan?",
 # after a summary of an investor paper, was given the paper's passages and two of a conversation about
@@ -1003,20 +1010,38 @@ NOT_A_NAME = frozenset("pdf docx doc xlsx xls csv html htm txt md copy final dra
 
 
 def named_document(said: str, files: list) -> Optional[str]:
-    """The one of `files` that `said` names by the words of its name, or None."""
+    """The one of `files` that `said` names by the words of its name, or None. A word after "the",
+    "this", "that" or "my" that ends one of the name's ("the paper" of "Whitepaper") names it too; of
+    two named alike, the one named by such a word ("Does the guide mention ...?") is the one, which is
+    how a document is spoken of, and a name in the question is what is asked about it."""
+    named, by_pointing = documents_named(said, files)
+    most = max(named.values(), default=0)
+    best = [file for file, count in named.items() if count == most]
+    if most and len(best) > 1 and sum(by_pointing[file] for file in best) == 1:
+        best = [file for file in best if by_pointing[file]]
+    return best[0] if most and len(best) == 1 else None
+
+
+def documents_named(said: str, files: list) -> tuple[dict, dict]:
+    """Each of `files` that `said` names by a word of its name, with how many words, and whether one of
+    them follows "the", "this", "that" or "my" (named_document says which words name it)."""
     def words_of(text):
         return [word[:-1] if len(word) > 3 and word.endswith("s") else word for word in re.findall(r"[a-z]+", text.lower())]
-    asked = words_of(said)
-    asked = set(asked) | {first + second for first, second in zip(asked, asked[1:])}
-    named = {}
+    said_words = words_of(said)
+    asked = set(said_words) | {first + second for first, second in zip(said_words, said_words[1:])}
+    pointed = {word for before, word in zip(said_words, said_words[1:]) if before in ("the", "this", "that", "my")} \
+        | {word + after for before, word, after in zip(said_words, said_words[1:], said_words[2:])
+           if before in ("the", "this", "that", "my")}
+    named, by_pointing = {}, {}
     for file in files:
         name = {word for word in words_of(re.sub(r"\.[^.]*$", "", file))
                 if len(word) >= 3 and word not in THE_ASKINGS_OWN and word not in NOT_A_NAME}
-        if name & asked:
-            named[file] = len(name & asked)
-    most = max(named.values(), default=0)
-    best = [file for file, count in named.items() if count == most]
-    return best[0] if most and len(best) == 1 else None
+        has = name & asked | {word for word in pointed - name if len(word) >= 5 and word not in THE_ASKINGS_OWN
+                              and word not in NOT_A_NAME and any(part.endswith(word) and len(part) >= len(word) + 3 for part in name)}
+        if has:
+            named[file] = len(has)
+            by_pointing[file] = bool(has & pointed)
+    return named, by_pointing
 
 
 def without_its_name(said: str, file: str) -> str:
@@ -1515,6 +1540,10 @@ class LLMEngine:
         # (the document she is to judge, for JUDGE_NOTE)
         self.judging = (whole or in_short)[0].file if (whole or in_short) and not their_list and self._judges(said) else ""
         named_file = self._named_document(said) if SUBJECT_BY_ITS_WORDS and not (whole or in_short) else None
+        of_the_named = self._of_the_named_file(said, question, named_file, found) if named_file else []
+        if of_the_named:
+            found, marks, after, nearest_only = of_the_named, [""] * len(of_the_named), [], ""
+            print(f"[llm_engine] It is asked of the document it names: {len(of_the_named)} passage(s) of it")
         if whole:
             found, marks, after = whole, [" as the whole of it"] * len(whole), []
         elif in_short:
@@ -1533,7 +1562,7 @@ class LLMEngine:
             marks += [" by its words"] * len(by_words)
             # ... and what goes on about the document the conversation is about, or names one by its file's name, the
             # best by its own words there
-            in_files = subject.files if subject is not None and goes_on else (named_file,) if named_file else ()
+            in_files = subject.files if subject is not None and goes_on else (named_file,) if named_file and not of_the_named else ()
             if SUBJECT_BY_ITS_WORDS and in_files:
                 have |= {(passage.file, passage.text) for passage in by_words}
                 of_it = SUBJECT_BY_ITS_WORDS
@@ -1676,6 +1705,30 @@ class LLMEngine:
         for passage in [*closest, *self._search.by_words(question, FOLLOWS_THE_DOCUMENT, BY_WORDS_WITHIN, files),
                         *found, *together]:
             if passage.file == files[0] and (passage.file, passage.text) not in have:
+                have.add((passage.file, passage.text))
+                of_it.append(passage)
+        return of_it[:PASSAGES]
+
+    def _names_others(self, said: str) -> bool:
+        """Whether `said` names another document than the one it is asked of: two are named by words of
+        their names and not one alone after "the" ("Does the guide mention LedgerAI?" is asked of the
+        guide), and it may set them side by side."""
+        named, by_pointing = documents_named(said, self._search.files())
+        return len(named) > 1 and sum(by_pointing.values()) != 1
+
+    def _of_the_named_file(self, said: str, question: str, file: str, found: list[Found]) -> list[Found]:
+        """What `said`, which names the document `file` by its file's name and is searched for as `question`, is given when
+        the best of what was found is of another (BY_NAME_ASKED_OF_IT): the passages of `file` closest to it without
+        the name's own words, then those of it that have its words, then those of it that were found;
+        else [], and it is weighed as before."""
+        if not BY_NAME_ASKED_OF_IT or not found or found[0].file == file \
+                or self._names_others(said):
+            return []
+        asked = without_its_name(question, file) or question
+        have, of_it = set(), []
+        for passage in [*[one for one in self._search.find(asked, FOLLOWS_AMONG, 0.0) if one.file == file][:BY_NAME_ASKED_OF_IT],
+                        *self._search.by_words(asked, BY_NAME_ASKED_OF_IT, BY_WORDS_WITHIN, (file,)), *found]:
+            if passage.file == file and (passage.file, passage.text) not in have:
                 have.add((passage.file, passage.text))
                 of_it.append(passage)
         return of_it[:PASSAGES]

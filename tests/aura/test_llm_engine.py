@@ -2397,6 +2397,10 @@ HOUSEHOLD = ["car_insurance.pdf", "home_insurance.txt", "garden_notes.txt", "hou
     ("Summarize my messages.", BOARDS, "messages.html"), ("Summarize the player guide.", BOARDS, BOARDS[2]),
     ("Give me a summary of the invoices.", BOARDS, BOARDS[3]),
     ("Summarize my car insurance.", HOUSEHOLD, "car_insurance.pdf"), ("Summarize the garden notes.", HOUSEHOLD, "garden_notes.txt"),
+    # a word that ends one of the name's names it after "the"; of two named alike, the one after "the" is the one
+    ("What does the paper say?", BOARDS, BOARDS[0]), ("What did I spend on paper?", BOARDS, None),
+    ("Does the guide mention LedgerAI?", BOARDS, BOARDS[2]),
+    ("Compare the token in the white paper with the one in the guide.", BOARDS, None),
     # a tie, or nothing of a name, or only what any name or asking has, names none
     ("Summarize my insurance.", HOUSEHOLD, None), ("Summarize my notes.", HOUSEHOLD, None),
     ("Summarize the conversation with Tobias.", BOARDS, None), ("Give me a summary of my documents.", BOARDS, None),
@@ -2433,6 +2437,29 @@ def test_what_names_a_document_by_its_files_name_is_looked_up_by_its_words_in_it
     list(engine.reply(asked, []))
     assert engine._search.asked_by_words_in == [("Do you happen to know who the CEO is from the", (paper,))]
     assert title in engine.gave, "without the paper's name, which is in many of its paragraphs"
+
+
+def test_what_names_a_document_by_its_files_name_and_finds_another_first_is_asked_of_the_one_it_names(rule, capsys, monkeypatch):
+    """24 December: "What does the guide say about tokens?" found an investor paper about a token first,
+    and the guide's passages that have its words came after the paper's and were cut for room."""
+    paper, guide = "LedgerAI QC Investor Whitepaper v08.2025.pdf", "Third Life Player Guide.pdf"
+    others = [passage(f"The token is sold in round {n}.", paper, 0.7 - n / 100, "Token") for n in range(8)]
+    closest = passage("A token is earned for each quest.", guide, 0.5, "Rewards")
+    worded = passage("Tokens buy seeds at the market.", guide, 0.3, "Market")
+    engine = engine_with(rule, Model(), [*others, closest])
+    engine._search.has_the_words_in = [worded]
+    list(engine.reply("What does the guide say about tokens?", []))
+    assert engine.gave == [closest, worded], "the guide's closest, then those of it that have the words"
+    assert engine._search.queries[-1][0] == "What does the say about tokens", "without the name's own words"
+    assert "[llm_engine] It is asked of the document it names: 2 passage(s) of it" in capsys.readouterr().out
+    # ... and what is said of two documents, after "the" both, is weighed as before: it may set them side by side
+    engine = engine_with(rule, Model(), [*others, closest])
+    list(engine.reply("Compare the token in the white paper with the one in the guide.", []))
+    assert "It is asked of the document it names" not in capsys.readouterr().out
+    monkeypatch.setattr(rule, "BY_NAME_ASKED_OF_IT", 0)
+    engine = engine_with(rule, Model(), [*others, closest])
+    list(engine.reply("What does the guide say about tokens?", []))
+    assert engine.gave[0] == others[0], "switched off: as before"
 
 
 @pytest.mark.parametrize("said, file, left", [
