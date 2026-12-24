@@ -87,8 +87,8 @@ QUEUE = DATA_DIR / "reports"
 TOKEN_NAME = "TELEGRAM_BOT_TOKEN"
 # The second bot, and the chat it posts to: the same messages, so that one bot lost or down loses nothing.
 BACKUP_TOKEN_NAME = "TELEGRAM_BACKUP_BOT_TOKEN"
-# The backup channel: 5454025458 in the Telegram Web address, with the -100 a channel has to the Bot API.
-BACKUP_CHAT_ID = "-1005454025458"
+# The backup chat, Puck_feedback_backup: a basic group, so its id has no -100 (as the Bot API gave it, 24 December).
+BACKUP_CHAT_ID = "-5454025458"
 BOTS = ("main", "backup")
 # What Telegram answers a token that will never send again: revoked (401), or put out of its chat (403).
 REFUSED_FOR_GOOD = (401, 403)

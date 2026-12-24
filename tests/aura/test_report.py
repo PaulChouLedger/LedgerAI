@@ -890,5 +890,5 @@ def test_the_lines_that_name_a_zone_are_the_time_zones_own():
 
 
 def test_the_second_bot_posts_to_a_chat_of_its_own():
-    """The user, 24 December: the backup channel is 5454025458."""
-    assert BACKUP_CHAT_ID == "-1005454025458" and BACKUP_CHAT_ID != CHAT_ID
+    """The user, 24 December: the backup chat is 5454025458, a basic group, which the Bot API knows without -100."""
+    assert BACKUP_CHAT_ID == "-5454025458" and BACKUP_CHAT_ID != CHAT_ID
