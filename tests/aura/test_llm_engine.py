@@ -2528,7 +2528,7 @@ def test_after_a_summary_from_its_map_the_conversation_is_about_that_document(ru
     monkeypatch.setattr(rule, "SURE_FROM", 0.65)        # (as the app has it: what was found is weighed after)
     list(engine.reply("Does it say who the CEO is?", [{"role": "user", "content": "Summarize the conversation with Tobias."},
                                                       {"role": "assistant", "content": "It is about a boat."}]))
-    assert engine._search.asked_by_words_in == [("Does it say who the CEO is?", ("messages.html",))]
+    assert engine._search.asked_by_words_in == [("Does it say who the CEO is?", ("messages.html",)), ("CEO", ("messages.html",))]
     assert title in engine.gave and all(found.file == "messages.html" for found in engine.gave)
     assert "messages.html 0.31 by its words" in capsys.readouterr().out
 
@@ -3344,3 +3344,25 @@ def test_what_is_worked_out_of_a_workbook_is_worked_out_of_the_question_as_the_d
     list(engine.reply("What's Mar ch plus April?", []))
     [(messages, _settings)] = engine._llm.asked
     assert "March and April together come to 450.75" in last_of(messages)
+
+
+@pytest.mark.parametrize("said, title", [("Is the chief executive named in this document?", "CEO"), ("Who is the CFO?", "CFO"),
+                                         ("Who is the Chief Marketing Officer?", "CMO"), ("Who is the chief of police?", ""),
+                                         ("Who is the marketing chief?", "CMO"), ("Who is the chief?", ""),
+                                         ("Tell me about the coo.", ""), ("Who is the plumber?", "")])
+def test_a_chiefs_title_is_read_in_short(rule, said, title):
+    assert rule.a_title(said) == title
+
+
+def test_what_asks_after_a_chief_by_the_title_is_also_given_what_has_that_title_alone(rule, capsys):
+    """The Mac with the Orin NX's index, 24 December: "Is the chief executive named in this document?" was
+    given eight passages of the paper and none of the page that says "CEO" of somebody; asked again, she
+    said what she had said."""
+    found = [passage(f"The plan for year {n}.", "paper.pdf", 0.66 - n / 100, "Plan") for n in range(4)]
+    ceo = passage("Ann Reed, CEO and Co-Founder.", "paper.pdf", 0.5, "Founders")
+    engine = engine_with(rule, Model(), found)
+    engine._search.has_the_words = [ceo]
+    list(engine.reply("Is the chief executive named in this document?", []))
+    assert ceo in engine.gave
+    assert ("CEO", rule.BY_THE_TITLE + len(engine.gave) - 1, rule.BY_WORDS_WITHIN) in engine._search.asked_by_words
+    assert "paper.pdf 0.50 by its title" in capsys.readouterr().out

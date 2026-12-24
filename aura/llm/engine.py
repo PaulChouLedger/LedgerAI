@@ -113,6 +113,13 @@ FOLLOW_UP_WITHIN = 0.05
 # best one is given: a word is in many sentences that are about something else ("How long do I boil an
 # egg?" found "How long it lasts", of the jury service), and those the model does not put near.
 PASSAGES_BY_WORDS = 4
+# What asks after a chief by the title, written out or in short ("Is the chief executive named in this
+# document?", "Who is the CFO?", "Who is the marketing chief?"), is also looked up by that title in short
+# alone (a_title): with the question's other words beside it, a page that says "CEO" of somebody and
+# nothing else of the question fits worse than sentences that have "named" or "document" (the Mac with
+# the Orin NX's index, 24 December). This many of those passages are given after the others. 0: as before.
+BY_THE_TITLE = 2
+_TITLE = re.compile(r"\b[Cc]hief\s+(?!of\b|the\b|a\b)([A-Za-z])[a-z]+(?:\s+[Oo]fficer)?\b|\b(C[A-Z]O)s?\b|\b(?!the\b|a\b|an\b|my\b|our\b|its\b|his\b|her\b)([A-Za-z])[a-z]+\s+chief\b")
 BY_WORDS_WITHIN = 0.8
 BY_WORDS_SCORE_SPAN = 0.15
 # A question that points back while the conversation is about a document (FOLLOWS_THE_SUBJECT) is looked up
@@ -358,6 +365,16 @@ HIS_OWN = re.compile(r"\b(my|our|mine|ours|i've|we've|i'm|we're)\b|\b(did|do|doe
 HOW_TO = re.compile(r"\bhow (do|does|can|could|should|would|to)\b|\b(can|could|should|shall|may|must) (i|we)\b"
                     r"|\bwhat (do|can|could|should) (i|we) do\b", re.IGNORECASE)
 HIS_OWN_IS_LOOKED_UP = True
+
+
+def a_title(said: str) -> str:
+    """The title of a chief `said` asks after, in short ("CEO" for "chief executive" or "CEO", "CMO" for
+    "marketing chief"), or ""."""
+    found = _TITLE.search(said)
+    if not found:
+        return ""
+    first = found.group(1) or found.group(3)
+    return f"C{first.upper()}O" if first else found.group(2).upper()
 
 
 def asks_for_his_own(said: str) -> bool:
@@ -1583,6 +1600,14 @@ class LLMEngine:
                        if (passage.file, passage.text) not in have][:of_it]
                 found += in_it
                 marks += [" by its words"] * len(in_it)
+            # ... and what asks after a chief by the title, the passages that have that title in short alone
+            title = a_title(said) if BY_THE_TITLE else ""
+            if title:
+                have = {(passage.file, passage.text) for passage in found}
+                by_title = [passage for passage in self._search.by_words(title, BY_THE_TITLE + len(have), BY_WORDS_WITHIN, in_files)
+                            if (passage.file, passage.text) not in have][:BY_THE_TITLE]
+                found += by_title
+                marks += [" by its title"] * len(by_title)
         # ... and those that have what it names, under this name or another (NAMED_PASSAGES)
         of_the_named = [] if whole or in_short or nearest_only or not self.named else \
             self._search.of_the_named(self.named, asked, found, NAMED_PASSAGES, NAMED_IN)
