@@ -676,6 +676,8 @@ def test_the_lines_that_name_a_network_are_the_ones_the_app_writes():
         'f"[wifi] Could not forget {name}: {wrote}"',
         'f"[wifi] Switched {\'on\' if on else \'off\'}"',
         'f"[wifi] Could not be switched {\'on\' if on else \'off\'}: {wrote}"',
+        'f"[wifi] Joining {kind}"',
+        'f"[wifi] The internet is {state}"',
     ]), "a line of the Wi-Fi's is new or has changed: see in report.py whether it names a network"
     assert wifi.count("[wifi]") == len(lines)
     assert 'print(f"[wifi] Could not join {name}: " + (wrote.replace(password, "(the password)") if password else wrote))' in wifi

@@ -477,7 +477,8 @@ def test_a_hidden_network_is_joined_by_the_name_typed_and_is_then_listed_under_i
     assert app.was_said(("wifi.joined", {"name": "Back Room"}), (on_it[0], {**on_it[1], "more": True}), on_it)
     assert app.nmcli_was_asked()[:2] == ["connection delete id Back Room",
                                          "--wait 90 device wifi connect Back Room password plum-tree-42 hidden yes"]
-    assert "[wifi] Joined Back Room (hidden)" in app.log()
+    log = app.log()
+    assert "[wifi] Joining a hidden network\n" in log and "[wifi] Joined Back Room\n" in log
 
 
 def test_a_hidden_network_without_a_password_is_joined_without_one(app):
@@ -523,7 +524,8 @@ def test_an_office_network_is_joined_with_a_profile_made_for_the_user_name_and_p
     assert until(lambda: "networking connectivity check" in app.nmcli_was_asked())
     assert app.nmcli_was_asked()[:3] == ["connection delete id Alder Office", ADD, UP]
     log = app.log()
-    assert "[wifi] Joined Alder Office (an office network)" in log and "plum-tree-42" not in log
+    assert "[wifi] Joining an office network\n" in log and "[wifi] Joined Alder Office\n" in log
+    assert "plum-tree-42" not in log and "j.marsh" not in log
 
 
 def test_a_hidden_office_network_has_its_profile_say_so(app):
@@ -568,6 +570,9 @@ def test_after_a_join_it_says_whether_the_internet_is_reached_and_which_page_con
     assert until(lambda: any(event == "wifi.online" for event, _ in app.said))
     assert app.said[-1] == ("wifi.online", {"name": "Alder Home", **said})
     assert app.nmcli_was_asked()[-1] == "networking connectivity check"
+    log = app.log()
+    assert f"[wifi] The internet is {said['state']}" in log and "alder.example" not in log
+    assert log.count("Alder Home") == 1, "the line of the join, which a report strikes the name out of"
 
 
 def test_asked_again_once_the_page_was_confirmed_it_checks_the_network_the_device_is_on(app):

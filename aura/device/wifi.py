@@ -350,6 +350,10 @@ class Wifi:
 
     def _join(self, name: str, password: str, user: str = "", hidden: bool = False) -> None:
         office = bool(user)
+        if office or hidden:
+            # Without the name: what is sent in a report has the names of networks struck out by these lines' shapes.
+            kind = ("a hidden " if hidden else "an ") + ("office network" if office else "network")
+            print(f"[wifi] Joining {kind}")
         if password or office:
             self._run("connection", "delete", "id", name, within_s=LIST_S)      # there may be nothing to forget
         if office:
@@ -371,7 +375,7 @@ class Wifi:
         elif not joined and keeps_profile(wrote) and self._is_on(name):
             joined = True                   # NetworkManager finished as nmcli gave up
         if joined:
-            print(f"[wifi] Joined {name}" + (" (an office network)" if office else "") + (" (hidden)" if hidden else ""))
+            print(f"[wifi] Joined {name}")
             bus.emit("wifi.joined", name=name)
         else:
             why = why_not(wrote, office)
@@ -397,7 +401,8 @@ class Wifi:
                 state = found
             elif found != "portal":
                 url = PORTAL_CHECK     # NetworkManager saw the page and the check here did not: open the check address
-        print(f"[wifi] {name}: the internet is {state}" + (f" (its page: {url})" if url else ""))
+        # Neither the name nor the page's address, which may name the place: a report sends this line.
+        print(f"[wifi] The internet is {state}" + (", and the network has a page to confirm" if url else ""))
         bus.emit("wifi.online", name=name, state=state, url=url)
 
     def _is_on(self, name: str) -> bool:
