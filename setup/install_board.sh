@@ -205,6 +205,19 @@ APT_PACKAGES="
     unclutter xdotool x11-xserver-utils psmisc libglib2.0-bin openbox xloadimage libx11-6 libxfixes3
 "
 
+# What a pack asks to be upgraded, of what is installed already: a fix of
+# Ubuntu's that pucks out in the field are to have (the certificates HTTPS is
+# checked with, the time zones, a library with a hole in it). Every other
+# package stays at the version it was installed at; a tap upgrades nothing it
+# is not asked to. "NAME" is upgraded to the newest at every pack that lists
+# it; "NAME>=VERSION" only while what is installed is older than VERSION.
+# A failure is noted and fails nothing: a start with the network down is not
+# failed for a fix. The board's own (kernel, bootloader, firmware, NVIDIA's
+# L4T) are never upgraded by a pack (APT_NEVER_UPGRADED): one that went wrong
+# leaves a puck that does not start, which nobody can reach once it is out.
+APT_UPGRADES=""
+APT_NEVER_UPGRADED="nvidia-l4t-* linux-* *-firmware* *bootloader* grub* u-boot* *kernel*"
+
 # Groups the account needs: sound devices, the GPU, reading unit logs, and
 # the header's lines (the panel's light is one: setup/panel_light.py).
 # jetson-gpio-common makes the group gpio and gives it the lines.
@@ -270,6 +283,13 @@ RUNUSER_LINK="/usr/local/bin/runuser"
 # the ones in place are the way back. PROMOTE_FILE itself is copied by this
 # stage in both modes, as the panel's light is.
 STAGED_DIR="/usr/local/lib/aura/staged"
+# What the install put down that a later install may no longer have: the
+# units and the sudo, polkit and udev rules, one path a line, root's. An
+# install removes what the list it finds has and its own does not, so a unit
+# or a rule a pack drops does not stay on a puck nobody can reach. Nothing of
+# the update's way back (/usr/local/lib/aura) is ever in it, nor the app's
+# own unit: a pack that is put back installs its own again.
+INSTALLED_LIST="/var/lib/aura/installed.list"
 PROMOTE_SOURCE="setup/promote.sh"
 PROMOTE_FILE="/usr/local/lib/aura/promote"
 
@@ -666,6 +686,21 @@ install_recovery() {
         fi
     fi
     note "Installed the restore page in /usr/local/lib/aura (outside the tree, root's)"
+}
+
+# The restore page's address outside the tree follows the tree's: the app writes a new one there when the
+# update file moved (aura/device/update.py). Only one https line, with nothing an address cannot have.
+follow_the_update_url() {
+    local url
+    url="$(head -n 1 "$UPDATE_URL_FILE" 2>/dev/null | tr -d '\r' || true)"
+    [[ "$url" =~ ^https://[^[:space:]\"\\]+$ ]] || return 0
+    [ "$(head -n 1 "$RECOVERY_URL_FILE" 2>/dev/null || true)" = "$url" ] && return 0
+    local url_tmp
+    url_tmp="$(mktemp)"
+    printf '%s\n' "$url" > "$url_tmp"
+    sudo install -D -m 644 -o root -g root "$url_tmp" "$RECOVERY_URL_FILE"
+    rm -f "$url_tmp"
+    note "The restore page looks for updates at $url ($RECOVERY_URL_FILE), as the app does"
 }
 
 # True if the update's way back is installed outside the tree, is the tree's own and is its owner's alone to change.
@@ -1570,6 +1605,44 @@ install_voice() {
     fetch_verified "$VOICE_TOKENIZER_URL" "$VOICE_TOKENIZER_SHA256" "$dir/$VOICE_TOKENIZER_FILE"
 }
 
+package_version() { dpkg-query -W -f='${Version}' "$1" 2>/dev/null || true; }
+
+# True if a pack may not upgrade this package: it is the board's own.
+never_upgraded() {
+    local pattern
+    for pattern in $APT_NEVER_UPGRADED; do
+        # shellcheck disable=SC2254
+        case "$1" in $pattern) return 0 ;; esac
+    done
+    return 1
+}
+
+# The names of APT_UPGRADES that are installed and to be upgraded now, one line. Says why one is not.
+upgrades_asked() {
+    local entry name want have asked=""
+    set -f
+    for entry in $APT_UPGRADES; do
+        name="${entry%%>=*}"
+        want=""
+        [ "$name" = "$entry" ] || want="${entry#*>=}"
+        if never_upgraded "$name"; then
+            note "$name is not upgraded by a pack: it is the board's own, and a puck that does not start cannot be reached" >&2
+            continue
+        fi
+        have="$(package_version "$name")"
+        if [ -z "$have" ]; then
+            note "$name is to be upgraded and is not installed: nothing is done" >&2
+            continue
+        fi
+        if [ -n "$want" ] && dpkg --compare-versions "$have" ge "$want"; then
+            continue
+        fi
+        asked="$asked $name"
+    done
+    set +f
+    echo "${asked# }"
+}
+
 stage_system() {
     say "Stage system: packages, Whisper's GPU library, the microphone's tuning tool, groups, the sudo, polkit and udev rules, automatic login to Aura's session, a boot without text, and the fan's profile (asks for the sudo password)"
     local packages="$APT_PACKAGES" package
@@ -1580,12 +1653,27 @@ stage_system() {
             dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q "install ok installed" || packages="$packages $package"
         done
     fi
+    local upgrades
+    upgrades="$(upgrades_asked)"
     if [ -n "${packages// /}" ]; then
         sudo apt-get update
         # shellcheck disable=SC2086
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $packages
     else
         note "Every system package is in place"
+        if [ -n "$upgrades" ] && ! sudo apt-get update; then
+            note "The lists of packages could not be read: what is to be upgraded waits for the next pack"
+            upgrades=""
+        fi
+    fi
+    if [ -n "$upgrades" ]; then
+        # shellcheck disable=SC2086
+        if sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade \
+                -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef $upgrades; then
+            note "Upgraded, as the pack asks:$(for package in $upgrades; do printf ' %s %s' "$package" "$(package_version "$package")"; done)"
+        else
+            note "Could not upgrade$(printf ' %s' $upgrades): the next pack that asks tries again"
+        fi
     fi
 
     install_runuser_link
@@ -1810,6 +1898,53 @@ install_runuser_link() {
 # Stage: units
 # ----------------------------------------------------------------------------
 
+# What this install puts down that a later one may drop (INSTALLED_LIST), one path a line.
+installed_now() {
+    local name
+    for name in $(unit_names); do
+        echo "$SYSTEMD_DIR/$name"
+    done
+    printf '%s\n' "$SUDOERS_FILE" "$POLKIT_FILE" "$MIC_UDEV_FILE" "$USB_SOUND_UDEV_FILE" "$DISK_WAIT_UDEV_FILE"
+}
+
+# Remove what the install before put down and this one does not, then keep this one's list. A path is
+# removed only in a folder this install writes its units or rules to; the app's own unit never is.
+remove_what_is_no_longer_installed() {
+    local now path name units=0 rules=0 list_tmp
+    now="$(installed_now)"
+    if [ -f "$INSTALLED_LIST" ]; then
+        while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            grep -qxF -- "$path" <<< "$now" && continue
+            [ -e "$path" ] || continue
+            name="$(basename "$path")"
+            case "$(dirname "$path")" in
+                "$SYSTEMD_DIR")
+                    [ "$name" != "$APP_UNIT" ] || continue
+                    sudo systemctl disable --now "$name" >/dev/null 2>&1 || true
+                    sudo rm -f "$path"
+                    units=1
+                    note "Removed $path: this install has no such unit" ;;
+                "$(dirname "$SUDOERS_FILE")"|"$(dirname "$POLKIT_FILE")")
+                    sudo rm -f "$path"
+                    note "Removed $path: this install has no such rule" ;;
+                "$(dirname "$MIC_UDEV_FILE")")
+                    sudo rm -f "$path"
+                    rules=1
+                    note "Removed $path: this install has no such rule" ;;
+                *)
+                    note "$path is no longer installed, and is left: it is in no folder this install writes to" ;;
+            esac
+        done < "$INSTALLED_LIST"
+    fi
+    [ "$units" = 0 ] || sudo systemctl daemon-reload
+    [ "$rules" = 0 ] || sudo udevadm control --reload-rules
+    list_tmp="$(mktemp)"
+    printf '%s\n' "$now" > "$list_tmp"
+    sudo install -D -m 644 -o root -g root "$list_tmp" "$INSTALLED_LIST"
+    rm -f "$list_tmp"
+}
+
 stage_units() {
     say "Stage units: install and enable the systemd units (asks for the sudo password)"
     local rendered name timer changed=""
@@ -1818,6 +1953,7 @@ stage_units() {
     if [ "$FROM_PACK" = 1 ]; then
         # The way back in place is what puts this pack back: the pack's own waits until the pack is proven.
         stage_way_back
+        follow_the_update_url
     else
         # The update's way back first: the app's unit names it, and must not be installed without it.
         sudo install -D -m 755 -o root -g root "$SOURCE_DIR/$GUARD_SOURCE" "$GUARD_FILE"
@@ -1847,6 +1983,7 @@ stage_units() {
     sudo systemctl daemon-reload
     # shellcheck disable=SC2046
     sudo systemctl enable $(enabled_unit_names)
+    remove_what_is_no_longer_installed
     if [ "$FROM_PACK" = 1 ]; then
         # What runs beside the app with a unit the pack changed runs as that unit now says. The app's own
         # unit holds from its next start; it is the one being started.
@@ -1877,6 +2014,16 @@ stage_units() {
 # ----------------------------------------------------------------------------
 
 # Report what is and is not in place. Changes nothing. Returns non-zero if anything required is missing.
+# True if FILE gives TELEGRAM_BOT_TOKEN a value that is not the example's (aura/device/report.py reads it so).
+env_has_the_token() {
+    local value
+    while IFS= read -r value; do
+        value="$(printf '%s' "$value" | tr -d "\"' \r")"
+        [ -n "$value" ] && [ "$value" != your_telegram_bot_token ] && return 0
+    done < <(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$1" 2>/dev/null || true)
+    return 1
+}
+
 run_check() {
     local missing=0 problems package name rendered stalls
 
@@ -1893,6 +2040,19 @@ run_check() {
         echo "ok       data/update_url ($(tr -d '\n' < "$UPDATE_URL_FILE"))"
     else
         echo "MISSING  data/update_url (the address this puck looks for a pack at)"
+        missing=1
+    fi
+    # The token is never printed. A pack does not carry it, so a puck that leaves without it never tells anybody anything.
+    local env_file="$AURA_REPO_DIR/.env" env_mode
+    if env_has_the_token "$env_file"; then
+        echo "ok       .env has the Telegram token (reports, and whether a pack stayed, are told to the group)"
+        env_mode="$(stat -c %a "$env_file" 2>/dev/null || stat -f %Lp "$env_file" 2>/dev/null)"
+        case "$env_mode" in
+            600|400) ;;
+            *) echo "warn     .env can be read by others than $ACCOUNT (mode $env_mode); chmod 600 it" ;;
+        esac
+    else
+        echo "MISSING  .env with TELEGRAM_BOT_TOKEN: without it a report is kept and never sent, and nothing of this puck is told to the group. A pack does not carry it: it is put there before the puck leaves"
         missing=1
     fi
 

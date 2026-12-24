@@ -344,3 +344,42 @@ def test_a_bridge_that_would_not_take_a_puck_to_the_pack_is_refused(repo, tmp_pa
     done = pack_update(repo.path, "--bridge", str(bridge_out), ADDRESS, commits["needs two"], str(out), key=repo.key)
     assert done.returncode == 1 and why in done.stderr, done.stderr
     assert not (repo.out / "manifest.json").exists()
+
+
+NEW_PLACE = "https://elsewhere.example/aura/manifest.json"
+
+
+def test_a_pack_can_say_the_update_file_moved_and_a_puck_follows_it(repo, tmp_path):
+    """Pucks that are out cannot be given a new address by hand: the pack at the old one says it, signed."""
+    newer = tmp_path / "newer"
+    packed(repo, "HEAD", str(newer))
+    time.sleep(1.1)     # as it is done: the pack at the new place first, then the one that says it moved
+    done = pack_update(repo.path, "--moved-to", NEW_PLACE, ADDRESS, repo.first, str(repo.out), key=repo.key)
+    assert done.returncode == 0, done.stderr
+    told = json.loads((repo.out / "manifest.json").read_bytes())
+    assert told["moved_to"] == NEW_PLACE and "looks at " + NEW_PLACE in done.stdout
+    assert signed((repo.out / "manifest.json").read_bytes(), (repo.out / "manifest.json.sig").read_bytes(), repo.path / PUBLIC)
+    served = {ADDRESS + "/manifest.json": repo.out / "manifest.json", ADDRESS + "/manifest.json.sig": repo.out / "manifest.json.sig",
+              NEW_PLACE: newer / "manifest.json", NEW_PLACE + ".sig": newer / "manifest.json.sig"}
+    root = tmp_path / "puck" / "LedgerAI"
+    (root / "aura").mkdir(parents=True)
+    (root / ".deploy_stamp").write_text(f"commit: {repo.first}\ndeployed_at: 2026-12-13T20:34:41Z\n")
+    (tmp_path / "url").write_text(ADDRESS + "/manifest.json\n")
+    bus.clear()
+    updater = Updater(root=root, url_file=tmp_path / "url", key=repo.path / PUBLIC,
+                      fetch=lambda url, limit: served[url].read_bytes(), restart=lambda: None,
+                      prepare=lambda tree, models: "", apply_file=tmp_path / "apply", restart_note=tmp_path / "restart")
+    try:
+        updater._look()
+    finally:
+        updater.close()
+        bus.clear()
+    assert (tmp_path / "url").read_text() == NEW_PLACE + "\n"
+    assert (tmp_path / "url.backup").read_text() == ADDRESS + "/manifest.json\n"
+
+
+@pytest.mark.parametrize("moved_to", ["http://elsewhere.example/aura/manifest.json", "https://elsewhere.example/aura",
+                                      ADDRESS + "/manifest.json", ""])
+def test_a_move_a_puck_would_not_follow_is_refused_and_nothing_is_written(repo, moved_to):
+    done = pack_update(repo.path, "--moved-to", moved_to, ADDRESS, "HEAD", str(repo.out), key=repo.key)
+    assert done.returncode == 2 and not repo.out.exists()

@@ -15,6 +15,7 @@ Jetson; no test here downloads or imports any of them.
 """
 
 import ast
+import fnmatch
 import getpass
 import hashlib
 import io
@@ -190,7 +191,16 @@ fi
     "dpkg-query": """
 for package in "$@"; do :; done
 grep -qx -- "$package" "$FAKE_STATE/apt_installed" 2>/dev/null || exit 1
-printf 'install ok installed'
+case "$*" in
+  *Version*) awk -v name="$package" '$1 == name {print $2}' "$FAKE_STATE/apt_versions" 2>/dev/null | tail -1 ;;
+  *) printf 'install ok installed' ;;
+esac
+""",
+    # Debian's comparison of versions, for the plain versions these tests give.
+    "dpkg": """
+[ "$1" = --compare-versions ] || exit 2
+[ "$3" = ge ] || exit 2
+[ "$(printf '%s\\n%s\\n' "$2" "$4" | sort -V | head -1)" = "$4" ]
 """,
     "getent": """
 [ "$1" = group ] && grep -qx -- "$2" "$FAKE_STATE/groups"
@@ -403,6 +413,9 @@ class Board:
         shutil.copy(REPO / "aura" / "screen" / "RestorePage.qml", self.repo / "aura" / "screen" / "RestorePage.qml")
         shutil.copytree(REPO / "aura" / "screen" / "AuraKit", self.repo / "aura" / "screen" / "AuraKit")
         shutil.copytree(REPO / "aura" / "screen" / "LiquidGlass", self.repo / "aura" / "screen" / "LiquidGlass")
+        # Put there by a hand at the factory, before the puck leaves: a pack does not carry it.
+        (self.repo / ".env").write_text("TELEGRAM_BOT_TOKEN=123456:made-up-for-the-test\n")
+        (self.repo / ".env").chmod(0o600)
 
         for name, body in FAKES.items():
             path = self.bin / name
@@ -447,6 +460,7 @@ class Board:
         self.apply_key = self.etc / "usr-local-lib-aura" / "update_key.pub"
         self.staged = self.etc / "usr-local-lib-aura" / "staged"           # a pack's way back, until the pack is proven
         self.promote = self.etc / "usr-local-lib-aura" / "promote"          # puts it in place then, as root
+        self.installed_list = self.etc / "var-lib-aura" / "installed.list"
         self.start = self.etc / "usr-local-lib-aura" / "start"              # the tree's boot script, or the restore page
         self.recovery_sh = self.etc / "usr-local-lib-aura" / "recovery.sh"
         self.recovery_py = self.etc / "usr-local-lib-aura" / "recovery.py"
@@ -538,6 +552,7 @@ class Board:
             APPLY_FILE="{self.apply}"
             APPLY_KEY_FILE="{self.apply_key}"
             STAGED_DIR="{self.staged}"
+            INSTALLED_LIST="{self.installed_list}"
             RUNUSER_FILE="{self.runuser}"
             RUNUSER_LINK="{self.runuser_link}"
             PROMOTE_FILE="{self.promote}"
@@ -580,6 +595,7 @@ class Board:
             VOICE_PROGRAM_BUILD="{self.voice_build()}"
             VOICE_MODEL_SHA256="{hashlib.sha256(VOICE_MODEL_BYTES).hexdigest()}"
             VOICE_TOKENIZER_SHA256="{hashlib.sha256(VOICE_TOKENIZER_BYTES).hexdigest()}"
+            [ -z "${{FAKE_APT_UPGRADES+x}}" ] || APT_UPGRADES="$FAKE_APT_UPGRADES"
             main "$@"
         """
         env = {
@@ -2470,6 +2486,26 @@ def for_a_pack(board, tmp_path):
     return tree, {"AURA_TREE": str(tree), "AURA_ACCOUNT": getpass.getuser()}
 
 
+@pytest.mark.parametrize("tree_says, outside", [
+    ("https://elsewhere.example/aura/manifest.json\n", "https://elsewhere.example/aura/manifest.json\n"),
+    ("http://elsewhere.example/aura/manifest.json\n", "https://before.example/manifest.json\n"),
+    ('https://a"b.example/manifest.json\n', "https://before.example/manifest.json\n"),
+    (None, "https://before.example/manifest.json\n"),
+], ids=["moved", "not https", "a quote", "no file"])
+def test_a_pack_has_the_restore_page_look_where_the_app_looks(board, tmp_path, tree_says, outside):
+    """The app writes a new address to data/update_url when the update file moved; the restore page's copy
+    outside the tree follows at the next pack, so a restore whose data/ is gone still finds it."""
+    tree, more = for_a_pack(board, tmp_path)
+    board.recovery_url.parent.mkdir(parents=True, exist_ok=True)
+    board.recovery_url.write_text("https://before.example/manifest.json\n")
+    if tree_says is not None:
+        (tree / "data").mkdir()
+        (tree / "data" / "update_url").write_text(tree_says)
+    result = board.run("--from-pack", more=more)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert board.recovery_url.read_text() == outside
+
+
 def test_a_pack_installs_what_is_roots_from_its_own_copy_for_the_tree_in_place(board, tmp_path):
     """apply runs the pack's copy of the script as root: the stages system and units, asking nothing, for the
     account and the tree it names. The units name the tree, never the copy; the way back is left as it is."""
@@ -2502,6 +2538,92 @@ def test_a_pack_installs_only_the_system_packages_that_are_missing(board, tmp_pa
     assert board.run("--from-pack", more=more).returncode == 0
     assert "apt-get update" in board.calls()
     assert [call for call in board.calls() if call.startswith("apt-get install")] == ["apt-get install -y xloadimage"]
+
+
+def test_a_pack_upgrades_only_what_it_asks_and_never_the_boards_own(board, tmp_path):
+    """A fix of Ubuntu's comes by a tap when the pack lists it (APT_UPGRADES); nothing else is upgraded."""
+    tree, more = for_a_pack(board, tmp_path)
+    (board.state / "apt_versions").write_text("ca-certificates 20230311\ntzdata 2024a\nopenssl 3.0.2\n")
+    with (board.state / "apt_installed").open("a") as listed:
+        listed.write("ca-certificates\nnvidia-l4t-kernel\n")
+    asks = "ca-certificates>=20240203 tzdata>=2024a openssl nvidia-l4t-kernel linux-image-tegra not-installed"
+    result = board.run("--from-pack", more={**more, "FAKE_APT_UPGRADES": asks})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "apt-get update" in board.calls()
+    assert [call for call in board.calls() if call.startswith("apt-get install")] == [
+        "apt-get install -y --only-upgrade -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef "
+        "ca-certificates openssl"], "tzdata is new enough; the board's own and what is not installed are left"
+    assert "nvidia-l4t-kernel is not upgraded by a pack" in result.stdout
+    assert "Upgraded, as the pack asks: ca-certificates" in result.stdout
+
+
+def test_a_pack_that_asks_for_no_upgrade_reads_no_lists(board, tmp_path):
+    tree, more = for_a_pack(board, tmp_path)
+    (board.state / "apt_versions").write_text("ca-certificates 20240203\n")
+    with (board.state / "apt_installed").open("a") as listed:
+        listed.write("ca-certificates\n")
+    for asks in ("", "ca-certificates>=20240203"):
+        (board.state / "calls.log").unlink(missing_ok=True)
+        assert board.run("--from-pack", more={**more, "FAKE_APT_UPGRADES": asks}).returncode == 0
+        assert not [call for call in board.calls() if call.startswith("apt-get")]
+
+
+def test_an_upgrade_that_fails_fails_no_start(board, tmp_path):
+    tree, more = for_a_pack(board, tmp_path)
+    (board.state / "apt_versions").write_text("ca-certificates 1\n")
+    with (board.state / "apt_installed").open("a") as listed:
+        listed.write("ca-certificates\n")
+    (board.bin / "apt-get").write_text('#!/bin/bash\necho "apt-get $*" >> "$FAKE_STATE/calls.log"\nexit 100\n')
+    result = board.run("--from-pack", more={**more, "FAKE_APT_UPGRADES": "ca-certificates"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "what is to be upgraded waits for the next pack" in result.stdout
+
+
+def test_the_list_of_upgrades_names_nothing_of_the_boards_own():
+    """A puck that does not start cannot be reached once it is out: no pack upgrades its kernel or firmware."""
+    for entry in setting("APT_UPGRADES").split():
+        name = entry.split(">=")[0]
+        assert not any(fnmatch.fnmatch(name, pattern) for pattern in setting("APT_NEVER_UPGRADED").split()), name
+
+
+def test_a_unit_or_a_rule_a_later_install_drops_is_removed_from_the_puck(board, tmp_path):
+    """Nobody can reach a puck that is out to take away what a pack no longer has."""
+    tree, more = for_a_pack(board, tmp_path)
+    assert board.run("--from-pack", more=more).returncode == 0
+    listed = board.installed_list.read_text().splitlines()
+    assert str(board.units_dir / "aura4.service") in listed and str(board.sudoers) in listed
+    assert not [path for path in listed if "usr-local-lib-aura" in path], "the way back is never on it"
+    dropped_unit, dropped_rule = board.units_dir / "aura-old-thing.service", board.udev.parent / "73-ledgerai-old.rules"
+    elsewhere = tmp_path / "somewhere-else" / "file"
+    for path in (dropped_unit, dropped_rule, elsewhere):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("of an install before\n")
+    board.installed_list.write_text("\n".join(listed + [str(dropped_unit), str(dropped_rule), str(elsewhere)]) + "\n")
+    (board.state / "calls.log").unlink()
+    result = board.run("--from-pack", more=more)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not dropped_unit.exists() and not dropped_rule.exists()
+    assert elsewhere.exists() and "is left: it is in no folder this install writes to" in result.stdout
+    calls = board.calls()
+    assert "systemctl disable --now aura-old-thing.service" in calls and "udevadm control --reload-rules" in calls
+    assert board.installed_list.read_text().splitlines() == listed
+    assert (board.units_dir / "aura4.service").exists()
+
+
+def test_the_apps_own_unit_is_never_removed_and_the_first_install_removes_nothing(board, tmp_path):
+    tree, more = for_a_pack(board, tmp_path)
+    stray = board.units_dir / "aura-stray.service"
+    stray.parent.mkdir(parents=True, exist_ok=True)
+    stray.write_text("put there by a hand\n")
+    assert board.run("--from-pack", more=more).returncode == 0
+    assert stray.exists(), "with no list before, nothing is known to be the install's"
+    listed = board.installed_list.read_text().splitlines()
+    board.installed_list.write_text("\n".join(listed) + "\n")
+    app = board.units_dir / "aura4.service"
+    assert app.exists()
+    calls_before = len(board.calls())
+    assert board.run("--from-pack", more=more).returncode == 0
+    assert not [call for call in board.calls()[calls_before:] if call.startswith("systemctl disable")]
 
 
 def test_from_pack_is_roots_and_apply_names_the_tree_and_the_account(board, tmp_path):
@@ -3682,3 +3804,27 @@ def test_a_pack_links_runuser_where_the_apply_on_the_puck_finds_it_in_the_same_s
     board.runuser_link.unlink()
     board.runuser_link.write_text("theirs\n")
     assert board.run("--from-pack", more=more).returncode == 0 and board.runuser_link.read_text() == "theirs\n"
+
+
+@pytest.mark.parametrize("env", [None, "", "TELEGRAM_BOT_TOKEN=\n", "TELEGRAM_BOT_TOKEN=your_telegram_bot_token\n",
+                                 "OTHER=1\n"], ids=["no file", "empty", "no value", "the example's", "another name"])
+def test_check_says_missing_without_the_telegram_token_and_never_prints_it(board, env):
+    """After a puck leaves, the group's word is the only one of it besides its screen."""
+    assert board.run().returncode == 0
+    result = board.run("--check")
+    assert "ok       .env has the Telegram token" in result.stdout and "made-up-for-the-test" not in result.stdout
+    if env is None:
+        (board.repo / ".env").unlink()
+    else:
+        (board.repo / ".env").write_text(env)
+    result = board.run("--check")
+    assert result.returncode == 1 and "MISSING  .env with TELEGRAM_BOT_TOKEN" in result.stdout
+
+
+def test_check_warns_of_an_env_others_can_read(board):
+    assert board.run().returncode == 0
+    (board.repo / ".env").write_text("A=1\nTELEGRAM_BOT_TOKEN='123:secret-value'\n")
+    (board.repo / ".env").chmod(0o644)
+    result = board.run("--check")
+    assert "ok       .env has the Telegram token" in result.stdout and "secret-value" not in result.stdout
+    assert "warn     .env can be read by others" in result.stdout

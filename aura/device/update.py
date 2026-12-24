@@ -67,6 +67,14 @@ puts there). The puck takes the bridge first, and the pack itself after the
 restart that puts the bridge's apply in place: two taps and a restart, and
 nobody at the board. Only a puck that can take neither is told "service".
 
+**The update file can move, and a puck follows it** (24 December, before
+pucks leave with nobody able to type a line on them). A signed update file
+may say where it is published from now on ("moved_to", which
+ops/pack_update.sh --moved-to puts there). The puck looks there, and only
+when it finds an update file signed by us there does it write the
+new address to data/update_url, keeping the one before in
+data/update_url.backup, which the restore page looks at too.
+
 **A pack that was put back is not taken again**, by a look or a tap: the
 script writes its checksum to data/update_put_back, and the group is told
 (device/report.py). One reason is forgiven three times: that it could not
@@ -165,6 +173,7 @@ SERVICE_WHY = "it needs a part that only a service visit installs"
 PREPARE = ("setup", "install_board.sh")
 
 MANIFEST_MAX_BYTES = 64 * 1024
+URL_BACKUPS_KEPT = 3            # the addresses before, newest first, in data/update_url.backup
 SIGNATURE_MAX_BYTES = 1024
 PACK_MAX_BYTES = 1024 ** 3
 FETCH_TIMEOUT_S = 60
@@ -214,6 +223,8 @@ class Offer:
     # The pack that brings that apply, for a puck that has an older one: its own signed manifest and signature,
     # which are what apply checks the pack it installs from with. None when the pack names none.
     bridge: tuple[bytes, bytes] | None = None
+    # Where the update file is published from now on, for a puck that looks here: "" when it has not moved.
+    moved_to: str = ""
 
 
 def url_in(path: Path) -> str:
@@ -287,7 +298,7 @@ def offer_in(manifest: bytes) -> Offer:
                 raise ValueError("the bridge is larger than a manifest can be")
         offer = Offer(commit=str(said["commit"]), made=int(said["made"]), sha256=str(said["sha256"]),
                       size=int(said["size"]), url=str(said["url"]), needs_apply=int(said.get("needs_apply", 0)),
-                      bridge=bridge)
+                      bridge=bridge, moved_to=str(said.get("moved_to") or ""))
     except (ValueError, KeyError, TypeError, AttributeError, binascii.Error):
         raise Refused("the update file cannot be read") from None
     if not re.fullmatch(r"[0-9a-f]{40}", offer.commit) or not re.fullmatch(r"[0-9a-f]{64}", offer.sha256):
@@ -296,6 +307,8 @@ def offer_in(manifest: bytes) -> Offer:
         raise Refused("the update file gives no time or no size a pack can have")
     if not offer.url.startswith("https://"):
         raise Refused("the pack's address is not https")
+    if offer.moved_to and not re.fullmatch(r"https://\S+", offer.moved_to):
+        raise Refused("the address the update file moved to is not https")
     return offer
 
 
@@ -633,7 +646,47 @@ class Updater:
         if not signed(manifest, signature, self._key):
             raise Refused("the update file is not signed by us")
         self._proven("it fetched the update file and checked its signature")
-        return offer_in(manifest), manifest, signature
+        offer = offer_in(manifest)
+        if offer.moved_to and offer.moved_to != url:
+            moved = self._move(url, offer)
+            if moved is not None:
+                return moved
+        return offer, manifest, signature
+
+    def _move(self, url: str, here: Offer) -> tuple[Offer, bytes, bytes] | None:
+        """The update file says it is published elsewhere from now on. This puck looks there from now on only
+        when a signed update file is found there; the address before is kept in data/update_url.backup, which
+        the restore page also looks at. One step a look: where it moved to may say it moved on, next time."""
+        moved_to = here.moved_to
+        try:
+            manifest = self._fetch(moved_to, MANIFEST_MAX_BYTES)
+            signature = self._fetch(moved_to + SIGNATURE_SUFFIX, SIGNATURE_MAX_BYTES)
+        except (OSError, http.client.HTTPException) as error:
+            print(f"[update] The update file says it moved to {moved_to}, which could not be read ({error}): "
+                  f"this puck looks at {url} still")
+            return None
+        if not signed(manifest, signature, self._key):
+            print(f"[update] The update file says it moved to {moved_to}, where it is not signed by us: "
+                  f"this puck looks at {url} still")
+            return None
+        try:
+            offer = offer_in(manifest)
+        except Refused as why:
+            print(f"[update] The update file says it moved to {moved_to}, where {why}: this puck looks at {url} still")
+            return None
+        backup = self._url_file.with_name(self._url_file.name + ".backup")
+        try:
+            kept = backup.read_text().split() if backup.exists() else []
+            if url not in kept:
+                backup.write_text("".join(f"{line}\n" for line in [url, *kept][:URL_BACKUPS_KEPT]))
+            moving = self._url_file.with_name(self._url_file.name + ".new")
+            moving.write_text(moved_to + "\n")
+            os.replace(moving, self._url_file)
+        except OSError as error:
+            print(f"[update] The update file moved to {moved_to}, and the address could not be written ({error})")
+            return None
+        print(f"[update] The update file moved to {moved_to}: this puck looks there from now on ({url} is kept as a backup)")
+        return offer, manifest, signature
 
     def _staged_waits(self) -> bool:
         """A proven pack's own apply, guard or key waits for setup/promote.sh, which puts them in place at the

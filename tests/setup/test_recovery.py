@@ -249,3 +249,15 @@ def test_the_watch_leaves_a_start_whose_screen_is_up(tmp_path):
     result = subprocess.run(["bash", str(WATCH), "aura4.service", "180"], capture_output=True, text=True, timeout=10,
                             env={**os.environ, "HOME": str(tmp_path), "AURA_RECOVERY_CACHE": str(cache)})
     assert result.returncode == 0 and not (cache / "recovery").exists()
+
+
+def test_after_the_update_file_moved_the_address_before_is_looked_at_too(tmp_path, monkeypatch):
+    """The app writes where the update file moved to in data/update_url, and the address before in
+    data/update_url.backup (aura/device/update.py): a restore tries the new first, then the one before."""
+    moved, before = "https://elsewhere.example/aura/manifest.json", "https://updates.example/aura/manifest.json"
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "update_url").write_text(moved + "\n")
+    (tmp_path / "data" / "update_url.backup").write_text(before + "\n")
+    monkeypatch.setenv("AURA_RECOVERY_URL_FILE", str(tmp_path / "none"))
+    monkeypatch.delenv("AURA_RECOVERY_URLS", raising=False)
+    assert recovery.urls_in(tmp_path)[:2] == [moved, before]

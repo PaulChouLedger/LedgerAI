@@ -1186,6 +1186,52 @@ def test_no_restart_is_asked_for_where_the_timer_puts_a_proven_packs_way_back_in
     assert puck.states()[-2:] == ["restart", "update.ready"], "a new kernel line still needs the board started again"
 
 
+MOVED = "https://elsewhere.example/aura/manifest.json"
+
+
+def published_at(puck, address: str, private: Path, **says) -> None:
+    """A signed update file at another address too, as the place the update moved to serves it."""
+    manifest = (json.dumps({**puck.published.says, **says}) + "\n").encode()
+    puck.published.at[address] = manifest
+    puck.published.at[address + ".sig"] = signature_of(manifest, private, puck.tmp)
+
+
+def test_a_signed_update_file_that_moved_is_followed_and_the_address_before_kept(puck, ours):
+    puck.published.says["moved_to"] = MOVED
+    puck.published.sign()
+    published_at(puck, MOVED, ours[0], commit="c" * 40, made=3_000)
+    puck.updater._look()
+    assert puck.url.read_text() == MOVED + "\n"
+    assert (puck.tmp / "url.backup").read_text() == ADDRESS + "\n"
+    assert puck.heard[-1] == ("update.ready", "c" * 40), "the pack offered is the one where it moved to"
+    puck.heard.clear()
+    puck.updater._look()
+    assert puck.published.asked[-2:] == [MOVED, MOVED + ".sig"] and puck.heard[-1] == ("update.ready", "c" * 40)
+    assert (puck.tmp / "url.backup").read_text() == ADDRESS + "\n"
+
+
+@pytest.mark.parametrize("there", ["nothing", "not signed by us", "unreadable"])
+def test_a_move_to_where_no_good_update_file_is_is_not_followed(puck, ours, somebody_elses, there):
+    puck.published.says["moved_to"] = MOVED
+    puck.published.sign()
+    if there == "not signed by us":
+        published_at(puck, MOVED, somebody_elses[0])
+    if there == "unreadable":
+        published_at(puck, MOVED, ours[0], url="http://elsewhere.example/pack.tar")
+    puck.updater._look()
+    assert puck.url.read_text() == ADDRESS + "\n" and not (puck.tmp / "url.backup").exists()
+    assert puck.heard[-1] == ("update.ready", NEW), "the pack where it is still is offered"
+
+
+def test_an_address_moved_to_that_is_not_https_refuses_the_update_file(ours):
+    said = {"commit": NEW, "made": 2000, "sha256": "a" * 64, "size": 10, "url": "https://example.org/p.tar"}
+    assert update.offer_in(json.dumps(said).encode()).moved_to == ""
+    assert update.offer_in(json.dumps(dict(said, moved_to=MOVED)).encode()).moved_to == MOVED
+    for spoilt in ("http://elsewhere.example/m.json", "https://a b", "ftp://x"):
+        with pytest.raises(update.Refused):
+            update.offer_in(json.dumps(dict(said, moved_to=spoilt)).encode())
+
+
 def test_a_bridge_in_a_manifest_is_read_or_the_manifest_is_refused():
     said = {"commit": NEW, "made": 2000, "sha256": "a" * 64, "size": 10, "url": "https://example.org/p.tar"}
     assert update.offer_in(json.dumps(said).encode()).bridge is None

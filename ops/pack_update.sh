@@ -4,6 +4,8 @@
 #   ops/pack_update.sh https://updates.example/aura              HEAD, into scratch/update/
 #   ops/pack_update.sh https://updates.example/aura COMMIT OUT   another commit, another folder
 #   ops/pack_update.sh --bridge FOLDER https://...               with the pack in FOLDER as its bridge (below)
+#   ops/pack_update.sh --moved-to https://NEW/manifest.json https://...
+#                                                                a puck that reads it looks at NEW from now on (below)
 #   ops/pack_update.sh --new-key                                 once: make the key packs are signed with
 #
 # The address is the https folder the three files will be served from. It is
@@ -38,6 +40,14 @@
 # more than apply 1, which every puck has, is not made without one;
 # `--bridge none` makes it all the same, for pucks that all have it.
 #
+# **When the update file is to be published elsewhere, the pack served at the
+# old address says so** (--moved-to: the new manifest's whole address, signed
+# with the rest). A puck that reads it looks at the new address, and from then
+# on looks there, only once a manifest signed with our key is served there
+# (aura/device/update.py): so serve a pack at the new address first, then
+# this one at the old. Pucks that are out cannot be given a new
+# line in data/update_url any other way.
+#
 # The pack is made from the commit and not from the folder: what is not
 # committed, here or by anybody else working in the checkout, cannot be in it.
 #
@@ -67,20 +77,41 @@ if [ "${1:-}" = "--new-key" ]; then
 fi
 
 bridge=""
-if [ "${1:-}" = "--bridge" ]; then
-    bridge="${2:-}"
-    [ -n "$bridge" ] || { echo "--bridge needs the folder of the pack that is the bridge, or none" >&2; exit 2; }
-    shift 2
-fi
+moved_to=""
+while :; do
+    case "${1:-}" in
+        --bridge)
+            bridge="${2:-}"
+            [ -n "$bridge" ] || { echo "--bridge needs the folder of the pack that is the bridge, or none" >&2; exit 2; }
+            shift 2 ;;
+        --moved-to)
+            moved_to="${2:-}"
+            case "$moved_to" in
+                https://*/manifest.json) ;;
+                *) echo "--moved-to needs the whole https address of the manifest at the new place (.../manifest.json)" >&2; exit 2 ;;
+            esac
+            case "$moved_to" in
+                *[[:space:]\"\\]*) echo "The address moved to has a sign in it that an address cannot have." >&2; exit 2 ;;
+            esac
+            shift 2 ;;
+        *) break ;;
+    esac
+done
 address="${1:-}"
 case "$address" in
     https://*) ;;
-    *) echo "usage: ops/pack_update.sh [--bridge FOLDER|none] https://ADDRESS-OF-THE-FOLDER [COMMIT] [OUT]   (or --new-key)" >&2; exit 2 ;;
+    *) echo "usage: ops/pack_update.sh [--bridge FOLDER|none] [--moved-to https://NEW/manifest.json] https://ADDRESS-OF-THE-FOLDER [COMMIT] [OUT]   (or --new-key)" >&2; exit 2 ;;
 esac
 case "$address" in
     *[[:space:]\"\\]*) echo "The address has a sign in it that an address cannot have." >&2; exit 2 ;;
 esac
 address="${address%/}"
+if [ -n "$moved_to" ] && [ "$moved_to" = "$address/manifest.json" ]; then
+    echo "--moved-to names the address this pack is served from: it has not moved." >&2
+    exit 2
+fi
+moved_json=""
+[ -z "$moved_to" ] || moved_json="$(printf ', "moved_to": "%s"' "$moved_to")"
 out="${3:-$root/scratch/update}"
 if [ ! -f "$key" ]; then
     echo "There is no key to sign with at $key. Make one once with: ops/pack_update.sh --new-key" >&2
@@ -201,7 +232,7 @@ if [ -n "$bridge" ]; then
     cp "$bridge/$bridge_tar" "$out/$bridge_tar"
 fi
 printf '{"commit": "%s", "made": %s, "sha256": "%s", "size": %s, "url": "%s/%s", "needs_apply": %s%s}\n' \
-    "$commit" "$made" "$checksum" "$size" "$address" "$tar_name" "$needs_apply" "$bridge_json" > "$out/manifest.json"
+    "$commit" "$made" "$checksum" "$size" "$address" "$tar_name" "$needs_apply" "$bridge_json$moved_json" > "$out/manifest.json"
 openssl dgst -sha256 -sign "$key" -out "$out/manifest.json.sig" "$out/manifest.json"
 # The key that signed has to be the one this commit's pucks will check the next pack with.
 if ! openssl dgst -sha256 -verify "$work/pack/$public" -signature "$out/manifest.json.sig" "$out/manifest.json" > /dev/null 2>&1; then
@@ -222,4 +253,7 @@ fi
 echo "wrote:  $out/manifest.json"
 echo "wrote:  $out/manifest.json.sig"
 echo "A puck looks at $address/manifest.json (the one line of its data/update_url)."
+if [ -n "$moved_to" ]; then
+    echo "moved:  a puck that reads it looks at $moved_to from then on, once a manifest signed by us is served there"
+fi
 echo "Served from a GitHub release by: AURA_LEAD=1 ops/serve_update.sh $out"
