@@ -434,7 +434,8 @@ class Board:
         shutil.copytree(REPO / "aura" / "screen" / "AuraKit", self.repo / "aura" / "screen" / "AuraKit")
         shutil.copytree(REPO / "aura" / "screen" / "LiquidGlass", self.repo / "aura" / "screen" / "LiquidGlass")
         # Put there by a hand at the factory, before the puck leaves: a pack does not carry it.
-        (self.repo / ".env").write_text("TELEGRAM_BOT_TOKEN=123456:made-up-for-the-test\n")
+        (self.repo / ".env").write_text("TELEGRAM_BOT_TOKEN=123456:made-up-for-the-test\n"
+                                        "TELEGRAM_BACKUP_BOT_TOKEN=654321:made-up-backup-for-the-test\n")
         (self.repo / ".env").chmod(0o600)
 
         for name, body in FAKES.items():
@@ -3900,6 +3901,29 @@ def test_check_says_missing_without_the_telegram_token_and_never_prints_it(board
         (board.repo / ".env").write_text(env)
     result = board.run("--check")
     assert result.returncode == 1 and "MISSING  .env with TELEGRAM_BOT_TOKEN" in result.stdout
+
+
+@pytest.mark.parametrize("env", ["TELEGRAM_BOT_TOKEN=1:a\n", "TELEGRAM_BOT_TOKEN=1:a\nTELEGRAM_BACKUP_BOT_TOKEN=\n",
+                                 "TELEGRAM_BOT_TOKEN=1:a\nTELEGRAM_BACKUP_BOT_TOKEN=your_telegram_bot_token\n"],
+                         ids=["no line", "no value", "the example's"])
+def test_check_says_missing_without_the_second_bots_token(board, env):
+    """The user, 24 December: a second bot, its token on the board before it ships, in case one is lost or down."""
+    assert board.run().returncode == 0
+    result = board.run("--check")
+    assert "ok       .env has the second Telegram bot's token" in result.stdout
+    assert "made-up-backup-for-the-test" not in result.stdout
+    (board.repo / ".env").write_text(env)
+    result = board.run("--check")
+    assert result.returncode == 1 and "MISSING  .env with TELEGRAM_BACKUP_BOT_TOKEN" in result.stdout
+    assert "ok       .env has the Telegram token" in result.stdout
+
+
+def test_check_says_one_token_given_twice_is_not_a_second_bot(board):
+    assert board.run().returncode == 0
+    (board.repo / ".env").write_text("TELEGRAM_BOT_TOKEN=1:same-secret\nTELEGRAM_BACKUP_BOT_TOKEN='1:same-secret'\n")
+    result = board.run("--check")
+    assert result.returncode == 1 and "is the same token as TELEGRAM_BOT_TOKEN" in result.stdout
+    assert "same-secret" not in result.stdout
 
 
 def test_check_warns_of_an_env_others_can_read(board):

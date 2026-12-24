@@ -2055,15 +2055,17 @@ stage_units() {
 # ----------------------------------------------------------------------------
 
 # Report what is and is not in place. Changes nothing. Returns non-zero if anything required is missing.
-# True if FILE gives TELEGRAM_BOT_TOKEN a value that is not the example's (aura/device/report.py reads it so).
-env_has_the_token() {
+# The token FILE gives NAME (TELEGRAM_BOT_TOKEN unless said), when it is not the example's; aura/device/report.py
+# reads it so. It is compared, never printed.
+env_token() {
     local value
     while IFS= read -r value; do
         value="$(printf '%s' "$value" | tr -d "\"' \r")"
-        [ -n "$value" ] && [ "$value" != your_telegram_bot_token ] && return 0
-    done < <(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$1" 2>/dev/null || true)
+        [ -n "$value" ] && [ "$value" != your_telegram_bot_token ] && { printf '%s' "$value"; return 0; }
+    done < <(sed -n "s/^${2:-TELEGRAM_BOT_TOKEN}=//p" "$1" 2>/dev/null || true)
     return 1
 }
+env_has_the_token() { env_token "$@" >/dev/null; }
 
 run_check() {
     local missing=0 problems package name rendered stalls
@@ -2094,6 +2096,19 @@ run_check() {
         esac
     else
         echo "MISSING  .env with TELEGRAM_BOT_TOKEN: without it a report is kept and never sent, and nothing of this puck is told to the group. A pack does not carry it: it is put there before the puck leaves"
+        missing=1
+    fi
+    # The second bot, which sends everything again to a chat of its own: a puck out in the field keeps
+    # reporting when one bot is lost or down. A pack cannot bring it either.
+    if env_has_the_token "$env_file" TELEGRAM_BACKUP_BOT_TOKEN; then
+        if [ "$(env_token "$env_file" TELEGRAM_BACKUP_BOT_TOKEN)" = "$(env_token "$env_file" || true)" ]; then
+            echo "MISSING  a second Telegram bot: TELEGRAM_BACKUP_BOT_TOKEN in .env is the same token as TELEGRAM_BOT_TOKEN, so one bot lost is both"
+            missing=1
+        else
+            echo "ok       .env has the second Telegram bot's token (everything is sent again by it)"
+        fi
+    else
+        echo "MISSING  .env with TELEGRAM_BACKUP_BOT_TOKEN: the second bot, which sends everything again in case the first is lost or down. A pack does not carry it: it is put there before the puck leaves"
         missing=1
     fi
 

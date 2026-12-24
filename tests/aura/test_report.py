@@ -4,6 +4,7 @@ The token is read from a file. Nothing here is taken from the environment,
 and the tests stand in for the network.
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -15,7 +16,7 @@ sys.path.insert(0, str(REPO / "aura"))
 from typing import Optional                       # noqa: E402
 
 from core.bus import bus                          # noqa: E402
-from device.report import (CHAT_ID, INSTALLED, Reporter, deliver,     # noqa: E402
+from device.report import (BACKUP_CHAT_ID, CHAT_ID, INSTALLED, Reporter, deliver,     # noqa: E402
                            log_of_the_start_that_failed, token_in,
                            without_what_was_said)
 
@@ -258,13 +259,140 @@ def test_a_pack_put_back_without_a_network_is_told_when_there_is_one_and_not_twi
 
 
 def test_a_puck_with_no_token_keeps_the_line_until_it_has_one(tmp_path, monkeypatch):
-    monkeypatch.setattr("device.report.token_in", lambda _path: "")
+    monkeypatch.setattr("device.report.token_in", lambda *_: "")
     kept = tmp_path / "update_put_back"
     kept.write_text(put_back_line("it did not finish starting"))
     made = Reporter(queue=tmp_path / "queue", post=_posts([]), put_back=kept, failed_log=lambda: "")
     made._start()
     made.close()
     assert len(list((tmp_path / "queue").glob("*.json"))) == 1 and (tmp_path / "update_put_back.told").is_file()
+
+
+# --- two bots ------------------------------------------------------------------------------
+# The user, 24 December: "if one bot is lost or down another is there for back up". Everything is sent by
+# both, each to its own chat.
+
+MAIN, BACKUP = ("111:main", "-1001"), ("222:backup", "-1002")
+
+
+def _two_bots(tmp_path, post, **more):
+    return Reporter(token=MAIN[0], chat_id=MAIN[1], backup_token=BACKUP[0], backup_chat_id=BACKUP[1],
+                    queue=tmp_path / "queue", post=post, put_back=tmp_path / "update_put_back", **more)
+
+
+def _by_bot(sent, down=(), refuses=None):
+    """A post that notes (bot, kind, chat, text); the bots in `down` cannot be reached, and `refuses` is
+    (bot, how): how Telegram refuses that one for good."""
+    import io
+    import urllib.error
+
+    def post(url, fields, filename="", file_bytes=b""):
+        bot = "main" if MAIN[0] in url else "backup"
+        if bot in down:
+            raise OSError("offline")
+        if refuses and refuses[0] == bot:
+            if refuses[1] == "status":
+                raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, io.BytesIO(b'{"ok":false}'))
+            return {"ok": False, "error_code": 403, "description": "Forbidden: bot was kicked"}
+        sent.append((bot, url.rsplit("/", 1)[1], fields.get("chat_id"), fields.get("text", "")))
+        return {"ok": True}
+    return post
+
+
+def test_a_report_is_sent_by_both_bots_each_to_its_own_chat(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("device.report.recent_log", lambda: "boot ok")
+    sent, heard = [], []
+    made = _two_bots(tmp_path, _by_bot(sent))
+    bus.on("report.sent", on := (lambda **_: heard.append("sent")))
+    made._send("She stopped halfway.", "Elena_Marsh")
+    bus.off("report.sent", on)
+    made.close()
+    assert [(bot, kind, chat) for bot, kind, chat, _ in sent] == [
+        ("main", "sendMessage", MAIN[1]), ("main", "sendDocument", MAIN[1]),
+        ("backup", "sendMessage", BACKUP[1]), ("backup", "sendDocument", BACKUP[1])]
+    assert sent[0][3] == sent[2][3] and "She stopped halfway." in sent[0][3]
+    assert heard == ["sent"] and not (tmp_path / "queue").exists()
+    log = capsys.readouterr().out
+    assert "by the main and the backup bot" in log and MAIN[0] not in log and BACKUP[0] not in log
+
+
+@pytest.mark.parametrize("down", ["main", "backup"])
+def test_with_one_bot_down_the_other_sends_and_the_one_that_was_down_sends_it_later(tmp_path, monkeypatch, down):
+    monkeypatch.setattr("device.report.recent_log", lambda: "")
+    sent, heard = [], []
+    made = _two_bots(tmp_path, _by_bot(sent, down=(down,)))
+    bus.on("report.sent", on := (lambda **_: heard.append("sent")))
+    made._send("First.", "")
+    bus.off("report.sent", on)
+    up = "backup" if down == "main" else "main"
+    assert heard == ["sent"], "either bot is enough to call it sent"
+    assert [bot for bot, *_ in sent] == [up]
+    [kept] = (tmp_path / "queue").glob("*.json")
+    assert json.loads(kept.read_text())["owed"] == [down]
+    made._send("Second.", "")
+    assert [text.split("\n\n")[1] for bot, _, _, text in sent] == ["First.", "Second."], "the other is not held back"
+    made._post = _by_bot(sent)
+    made._flush()
+    made.close()
+    assert [(bot, text.split("\n\n")[1]) for bot, _, _, text in sent[2:]] == [(down, "First."), (down, "Second.")], \
+        "in their order, and only by the bot that owed them"
+    assert list((tmp_path / "queue").glob("*.json")) == []
+
+
+def test_with_both_bots_down_it_is_kept_and_both_send_it_later(tmp_path, monkeypatch):
+    monkeypatch.setattr("device.report.recent_log", lambda: "")
+    sent, heard = [], []
+    made = _two_bots(tmp_path, _by_bot(sent, down=("main", "backup")))
+    bus.on("report.saved", on := (lambda **_: heard.append("saved")))
+    made._send("Later.", "")
+    bus.off("report.saved", on)
+    assert heard == ["saved"] and sent == []
+    made._post = _by_bot(sent)
+    made._flush()
+    made.close()
+    assert [bot for bot, *_ in sent] == ["main", "backup"]
+    assert list((tmp_path / "queue").glob("*.json")) == []
+
+
+@pytest.mark.parametrize("how", ["status", "answer"])
+def test_a_bot_telegram_refuses_for_good_owes_nothing(tmp_path, monkeypatch, capsys, how):
+    """A revoked token, or a bot put out of its chat, would otherwise have every message kept for ever."""
+    monkeypatch.setattr("device.report.recent_log", lambda: "")
+    sent = []
+    made = _two_bots(tmp_path, _by_bot(sent, refuses=("backup", how)))
+    made._send("Only the main bot can send this.", "")
+    made._keep("A line of the device's own.", "", "", "", report=False)
+    made._flush()
+    made.close()
+    assert [bot for bot, *_ in sent] == ["main", "main"]
+    assert list((tmp_path / "queue").glob("*.json")) == []
+    assert "[report] Telegram refuses the backup bot" in capsys.readouterr().out
+
+
+def test_what_was_kept_before_there_were_two_bots_is_sent_by_both(tmp_path):
+    (tmp_path / "queue").mkdir()
+    (tmp_path / "queue" / "1.000000-aaaaaaaa.json").write_text(json.dumps(
+        {"text": "Kept by the code of before.", "log": "", "stamp": "", "handle": "", "report": False}))
+    sent = []
+    made = _two_bots(tmp_path, _by_bot(sent))
+    made._flush()
+    made.close()
+    assert [bot for bot, *_ in sent] == ["main", "backup"]
+
+
+def test_both_tokens_are_read_from_the_env_file_and_a_board_with_one_says_so(tmp_path, monkeypatch, capsys):
+    env = tmp_path / ".env"
+    env.write_text("TELEGRAM_BOT_TOKEN=111:main\nTELEGRAM_BACKUP_BOT_TOKEN='222:backup'\n")
+    monkeypatch.setattr("device.report.ENV_FILE", env)
+    monkeypatch.setattr("device.report.BACKUP_CHAT_ID", "-1002")
+    made = Reporter(queue=tmp_path / "queue", post=_by_bot([]), put_back=tmp_path / "update_put_back")
+    assert made.bots() == {"main": ("111:main", CHAT_ID), "backup": ("222:backup", "-1002")}
+    env.write_text("TELEGRAM_BOT_TOKEN=111:main\nTELEGRAM_BACKUP_BOT_TOKEN=your_telegram_bot_token\n")
+    assert list(made.bots()) == ["main"]
+    made._start()
+    made.close()
+    assert "[report] Only the main bot can send: there is no second one to fall back on" in capsys.readouterr().out
+    assert list(Reporter(token="1:given", queue=tmp_path / "q").bots()) == ["main"], "tokens given: .env is not read"
 
 
 def test_the_log_that_goes_with_it_ends_at_the_guards_line_and_leaves_out_what_was_said():
@@ -759,3 +887,8 @@ def test_the_lines_that_name_a_zone_are_the_time_zones_own():
         for line in path.read_text().splitlines():
             if "print(" in line:
                 assert "[zone]" not in line and not re.search(r"time ?zone|tzname|\bzone\b", line, re.I), (path.name, line.strip())
+
+
+def test_the_second_bot_posts_to_a_chat_of_its_own():
+    """The user, 24 December: the backup channel is 5454025458."""
+    assert BACKUP_CHAT_ID == "-1005454025458" and BACKUP_CHAT_ID != CHAT_ID

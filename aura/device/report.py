@@ -6,6 +6,15 @@ short log to one chat, with the bot token already on the device (the line
 TELEGRAM_BOT_TOKEN in .env). The puck only sends. It does not listen, so
 the bot on the RTX keeps that token.
 
+**Everything is sent twice, by two bots to two chats** (the user, 24
+December: "if one bot is lost or down another is there for back up"). The
+second bot's token is TELEGRAM_BACKUP_BOT_TOKEN in .env, and it posts to
+BACKUP_CHAT_ID. A message kept on disk says which bots still owe it, so a
+bot that is down does not hold the other back, and each sends what it owes
+oldest first. A bot whose token Telegram refuses (401: revoked; 403: put out
+of its chat) owes nothing: what it would have sent is not kept for it.
+A report counts as sent ("report.sent") when either bot sent it.
+
     listens: "report.send"   text, handle   the words, and who to find in Telegram
              "update.installed"             a pack is proven and stays: the chat is told
     emits:   "report.sent"                   the chat has them
@@ -76,22 +85,29 @@ CHAT_ID = "-1005858985522"
 ENV_FILE = WORKSPACE_ROOT / ".env"
 QUEUE = DATA_DIR / "reports"
 TOKEN_NAME = "TELEGRAM_BOT_TOKEN"
+# The second bot, and the chat it posts to: the same messages, so that one bot lost or down loses nothing.
+BACKUP_TOKEN_NAME = "TELEGRAM_BACKUP_BOT_TOKEN"
+# The backup channel: 5454025458 in the Telegram Web address, with the -100 a channel has to the Bot API.
+BACKUP_CHAT_ID = "-1005454025458"
+BOTS = ("main", "backup")
+# What Telegram answers a token that will never send again: revoked (401), or put out of its chat (403).
+REFUSED_FOR_GOOD = (401, 403)
 PLACEHOLDER = "your_telegram_bot_token"
 LOG_LINES = 200
 # Lines that are what someone said, or what Aura said back.
 _NOT_IN_THE_LOG = ("HEARD:", "SAID", "[mic]", "Ignoring transcript", "Woken by:")
 
 
-def token_in(path: Path) -> str:
-    """The bot token written in `path`, or "" when the line is missing or
-    still the placeholder. The value is never printed."""
+def token_in(path: Path, name: str = TOKEN_NAME) -> str:
+    """The bot token written in `path` on the line `name`, or "" when the line
+    is missing or still the placeholder. The value is never printed."""
     try:
         lines = path.read_text().splitlines()
     except OSError:
         return ""
     for line in lines:
         line = line.strip()
-        if line.startswith(TOKEN_NAME + "="):
+        if line.startswith(name + "="):
             value = line.split("=", 1)[1].strip().strip('"').strip("'")
             if value and value != PLACEHOLDER:
                 return value
@@ -354,9 +370,12 @@ def _post(url: str, fields: dict, filename: str = "", file_bytes: bytes = b"") -
 
 
 def deliver(text: str, log: str, token: str, chat_id: str = CHAT_ID, post=_post,
-            hostname: str = "", stamp: str = "", handle: str = "", report: bool = True) -> bool:
+            hostname: str = "", stamp: str = "", handle: str = "", report: bool = True,
+            refused: list | None = None) -> bool:
     """Send `text` to `chat_id`, and `log` after it as a file. False when
-    the message does not go: the caller keeps the report and tries again."""
+    the message does not go: the caller keeps the report and tries again,
+    unless Telegram refused the token for good, whose code is then put in
+    `refused`."""
     host = hostname or signs_as()
     # Whatever the caller made of the log: a report kept by code of before this was written has its log as it came.
     log = without_what_was_said(log)
@@ -365,7 +384,13 @@ def deliver(text: str, log: str, token: str, chat_id: str = CHAT_ID, post=_post,
     try:
         sent = post(f"{api}/sendMessage", {"chat_id": chat_id, "text": note})
         if not sent.get("ok", True):
+            if refused is not None and sent.get("error_code") in REFUSED_FOR_GOOD:
+                refused.append(sent["error_code"])
             return False
+    except urllib.error.HTTPError as error:         # the Bot API answers a refusal with its status too
+        if refused is not None and error.code in REFUSED_FOR_GOOD:
+            refused.append(error.code)
+        return False
     except (OSError, urllib.error.URLError, ValueError, KeyError):
         return False
     if log.strip():
@@ -377,12 +402,17 @@ def deliver(text: str, log: str, token: str, chat_id: str = CHAT_ID, post=_post,
 
 
 class Reporter:
-    """Sends reports to the one chat, and anything kept from a time the network was down."""
+    """Sends reports through both bots, and anything kept from a time the network or a bot was down."""
 
     def __init__(self, token: str = "", chat_id: str = "", queue: Path = QUEUE, post=_post,
-                 put_back: Path = PUT_BACK, failed_log=log_before_the_pack_was_put_back) -> None:
+                 put_back: Path = PUT_BACK, failed_log=log_before_the_pack_was_put_back,
+                 backup_token: str = "", backup_chat_id: str = "") -> None:
         self._token = token
         self._chat_id = chat_id
+        self._backup_token = backup_token
+        self._backup_chat_id = backup_chat_id
+        # Tokens given are the only ones: .env is read only when none is.
+        self._given = bool(token or backup_token)
         self._queue = queue
         self._post = post
         self._put_back = put_back
@@ -396,10 +426,32 @@ class Reporter:
         bus.off("update.installed", self._on_installed)
 
     def token(self) -> str:
-        return self._token or token_in(ENV_FILE)
+        return self._token or ("" if self._given else token_in(ENV_FILE))
 
     def chat(self) -> str:
         return self._chat_id or CHAT_ID
+
+    def bots(self) -> dict:
+        """Each bot that can send, by name: (token, chat)."""
+        backup = self._backup_token or ("" if self._given else token_in(ENV_FILE, BACKUP_TOKEN_NAME))
+        able = {"main": (self.token(), self.chat()), "backup": (backup, self._backup_chat_id or BACKUP_CHAT_ID)}
+        return {name: bot for name, bot in able.items() if all(bot)}
+
+    def _deliver(self, bots: dict, owed: list, kept: dict) -> tuple[list, list]:
+        """Send `kept` by each bot of `owed`: which sent it, and which still owe it."""
+        sent, still = [], []
+        for name in owed:
+            refused: list = []
+            token, chat = bots[name]
+            if deliver(kept.get("text", ""), kept.get("log", ""), token, chat_id=chat, post=self._post,
+                       stamp=kept.get("stamp", ""), handle=kept.get("handle", ""), report=kept.get("report", True),
+                       refused=refused):
+                sent.append(name)
+            elif refused:
+                print(f"[report] Telegram refuses the {name} bot ({refused[0]}): it is not kept for that bot")
+            else:
+                still.append(name)
+        return sent, still
 
     def start(self) -> None:
         """Send what was kept, and say of each pack that was put back since
@@ -433,9 +485,12 @@ class Reporter:
 
     def _start(self) -> None:
         self._packs_put_back()
-        if not self.token():
+        bots = self.bots()
+        if not bots:
             print("[report] No telegram token in .env — reports will be kept until there is one")
             return
+        if len(bots) < len(BOTS):
+            print(f"[report] Only the {next(iter(bots))} bot can send: there is no second one to fall back on")
         self._flush()
 
     def _on_send(self, text: str = "", handle: str = "", **_kw) -> None:
@@ -447,38 +502,57 @@ class Reporter:
     def _send(self, words: str, handle: str) -> None:
         log = recent_log()
         stamp = _stamp()
-        if self.token() and deliver(words, log, self.token(), chat_id=self.chat(), post=self._post,
-                                    stamp=stamp, handle=handle):
-            print(f"[report] Sent ({len(words)} characters)")
+        bots = self.bots()
+        # Anything kept before goes first, so that each bot sends in order.
+        self._flush()
+        sent, still = self._deliver(bots, list(bots), {"text": words, "log": log, "stamp": stamp, "handle": handle})
+        if sent:
+            print(f"[report] Sent ({len(words)} characters) by the {' and the '.join(sent)} bot")
+            if still:
+                self._keep(words, log, stamp, handle, owed=still)
             bus.emit("report.sent")
-            self._flush()
             return
-        self._keep(words, log, stamp, handle)
+        self._keep(words, log, stamp, handle, owed=still or None)
         print("[report] Kept — it will be sent when it can be")
         bus.emit("report.saved")
 
-    def _keep(self, words: str, log: str, stamp: str, handle: str, report: bool = True) -> None:
+    def _keep(self, words: str, log: str, stamp: str, handle: str, report: bool = True,
+              owed: list | None = None) -> None:
+        """Keep a message for the bots of `owed`; None is every bot that can send when it is sent."""
         self._queue.mkdir(parents=True, exist_ok=True)
         # Oldest first by name, also for two that are kept in the same second.
         path = self._queue / f"{time.time():.6f}-{uuid.uuid4().hex[:8]}.json"
-        path.write_text(json.dumps({"text": words, "log": log, "stamp": stamp, "handle": handle, "report": report}))
+        path.write_text(json.dumps({"text": words, "log": log, "stamp": stamp, "handle": handle, "report": report,
+                                    "owed": owed}))
 
     def _flush(self) -> None:
-        """Send what was kept, oldest first. One that fails stays, and so does everything after it."""
+        """Send what was kept, oldest first, by each bot that owes it. A bot that fails sends nothing more
+        this time, so it keeps its order; the other goes on."""
         with self._lock:
-            if not self._queue.is_dir() or not self.token():
+            bots = self.bots()
+            if not self._queue.is_dir() or not bots:
                 return
+            stalled: set = set()
             for path in sorted(self._queue.glob("*.json")):
                 try:
                     kept = json.loads(path.read_text())
                 except (OSError, ValueError):
                     continue
-                if not deliver(kept.get("text", ""), kept.get("log", ""), self.token(),
-                               chat_id=self.chat(), post=self._post, stamp=kept.get("stamp", ""),
-                               handle=kept.get("handle", ""), report=kept.get("report", True)):
-                    return
-                path.unlink(missing_ok=True)
-                print("[report] Sent one that had been kept")
+                # Kept before there were two bots, or before any could send: every bot that can send now.
+                owed = [name for name in (kept.get("owed") or list(bots)) if name in bots]
+                trying = [name for name in owed if name not in stalled]
+                if not trying:
+                    continue
+                sent, still = self._deliver(bots, trying, kept)
+                stalled.update(still)
+                left = still + [name for name in owed if name not in trying]
+                if left:
+                    if left != owed:
+                        path.write_text(json.dumps({**kept, "owed": left}))
+                else:
+                    path.unlink(missing_ok=True)
+                if sent:
+                    print("[report] Sent one that had been kept")
 
 
 def _stamp() -> str:

@@ -140,10 +140,12 @@ class Board:
         self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def run(self, script: str, *args: str, lead: bool = True) -> subprocess.CompletedProcess:
-        env = {name: value for name, value in os.environ.items() if name != "AURA_LEAD"}
+    def run(self, script: str, *args: str, lead: bool = True, factory: bool = False) -> subprocess.CompletedProcess:
+        env = {name: value for name, value in os.environ.items() if name not in ("AURA_LEAD", "AURA_FACTORY")}
         if lead:
             env["AURA_LEAD"] = "1"      # only the lead agent changes a board
+        if factory:
+            env["AURA_FACTORY"] = "1"   # a step done by hand at the bench
         env.update({
             "PATH": f"{self.bin}{os.pathsep}{env['PATH']}",
             "FAKE_HOME": str(self.home),
@@ -515,3 +517,99 @@ def test_the_config_under_the_boards_old_name_says_what_the_config_says():
     """`OPS_CONF=ops/jetson-nx.conf` is in notes and habits from when ops/jetson.conf named another board.
     It goes to the same board, with the same settings, for as long as the file is kept."""
     assert settings_of(REAL_OPS / "jetson-nx.conf") == settings_of(REAL_OPS / "jetson.conf")
+
+
+# --- put_env.sh: the Telegram tokens, put on a puck at the factory ------------------------------
+# The user, 24 December, 06:47: "add the copying of env with token after install is done so theres is no
+# need for nano". And a second bot, in case one is lost or down.
+
+MADE_UP = "TELEGRAM_BOT_TOKEN=111111:made-up-main\nTELEGRAM_BACKUP_BOT_TOKEN='222222:made-up-backup'\n"
+
+
+def installed(board):
+    (board.remote / "setup").mkdir(parents=True)
+    return board
+
+
+def test_put_env_puts_both_tokens_on_the_board_mode_600_and_keeps_its_other_lines(board):
+    installed(board)
+    write(board.repo / ".env", "MAC_ONLY=not-for-the-board\n" + MADE_UP)
+    write(board.remote / ".env", "AURA_SETTING=kept\nTELEGRAM_BOT_TOKEN=000:old\n")
+    (board.remote / ".env").chmod(0o644)
+    result = board.run("put_env.sh", factory=True)
+    assert result.returncode == 0, result.stderr
+    on_board = (board.remote / ".env").read_text()
+    assert on_board == ("AURA_SETTING=kept\nTELEGRAM_BOT_TOKEN=111111:made-up-main\n"
+                        "TELEGRAM_BACKUP_BOT_TOKEN=222222:made-up-backup\n")
+    assert stat.S_IMODE((board.remote / ".env").stat().st_mode) == 0o600
+    said = result.stdout + result.stderr
+    assert "made-up" not in said and "Put TELEGRAM_BOT_TOKEN and TELEGRAM_BACKUP_BOT_TOKEN" in said
+    assert [path.name for path in board.remote.iterdir() if path.name.startswith(".env")] == [".env"]
+
+
+def test_put_env_makes_the_file_on_a_board_that_has_none(board):
+    installed(board)
+    write(board.repo / ".env", MADE_UP)
+    assert board.run("put_env.sh", factory=True).returncode == 0
+    assert stat.S_IMODE((board.remote / ".env").stat().st_mode) == 0o600
+    assert "111111:made-up-main" in (board.remote / ".env").read_text()
+
+
+@pytest.mark.parametrize("mac_env", ["", "TELEGRAM_BOT_TOKEN=your_telegram_bot_token\n", "TELEGRAM_BOT_TOKEN=\n",
+                                     "TELEGRAM_BACKUP_BOT_TOKEN=2:only-the-second\n"],
+                         ids=["none", "the placeholder", "no value", "only the second"])
+def test_put_env_refuses_without_a_real_first_token_and_touches_nothing(board, mac_env):
+    installed(board)
+    write(board.repo / ".env", mac_env)
+    result = board.run("put_env.sh", factory=True)
+    assert result.returncode == 1 and "has no TELEGRAM_BOT_TOKEN" in result.stderr
+    assert not (board.remote / ".env").exists()
+    assert "only-the-second" not in result.stdout + result.stderr
+
+
+def test_put_env_refuses_one_token_given_twice(board):
+    installed(board)
+    write(board.repo / ".env", "TELEGRAM_BOT_TOKEN=1:same\nTELEGRAM_BACKUP_BOT_TOKEN=1:same\n")
+    result = board.run("put_env.sh", factory=True)
+    assert result.returncode == 1 and "is the same token" in result.stderr and "1:same" not in result.stderr
+    assert not (board.remote / ".env").exists()
+
+
+def test_put_env_with_one_token_puts_it_and_warns_of_the_second(board):
+    installed(board)
+    write(board.repo / ".env", "TELEGRAM_BOT_TOKEN=111111:made-up-main\n")
+    result = board.run("put_env.sh", factory=True)
+    assert result.returncode == 0
+    assert (board.remote / ".env").read_text() == "TELEGRAM_BOT_TOKEN=111111:made-up-main\n"
+    assert "has no TELEGRAM_BACKUP_BOT_TOKEN" in result.stderr
+
+
+def test_put_env_is_a_factory_step_and_its_dry_run_is_open(board):
+    installed(board)
+    write(board.repo / ".env", MADE_UP)
+    refused = board.run("put_env.sh")          # the lead's word is not the factory's
+    assert refused.returncode == 77 and not (board.remote / ".env").exists()
+    looked = board.run("put_env.sh", "--dry-run", "--host", "aura@10.0.0.99", lead=False)
+    assert looked.returncode == 0 and "Would put" in looked.stdout and "aura@10.0.0.99" in looked.stdout
+    assert "made-up" not in looked.stdout + looked.stderr and not (board.remote / ".env").exists()
+
+
+def test_put_env_wants_the_install_first(board):
+    write(board.repo / ".env", MADE_UP)
+    board.remote.mkdir()
+    result = board.run("put_env.sh", factory=True)
+    assert result.returncode == 3 and "Run the install there first" in result.stderr
+    assert not (board.remote / ".env").exists()
+
+
+def test_put_env_exits_2_when_the_board_is_unreachable(board):
+    write(board.repo / ".env", MADE_UP)
+    board.set_host("unreachable")
+    assert board.run("put_env.sh", factory=True).returncode == 2
+
+
+def test_put_env_never_has_a_token_on_a_command_line():
+    """What is on a command line can be read by anybody on either machine while it runs (ps)."""
+    script = (REAL_OPS / "put_env.sh").read_text()
+    remote_call = script[script.index("} | remote "):]
+    assert "$main" not in remote_call and "$backup" not in remote_call
