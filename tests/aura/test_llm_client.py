@@ -53,6 +53,7 @@ class Filler:
         self.started, self.asked = 0, []                    # asked: (the question, what to call with the phrase)
         self.there = True                                   # False: there is no small model to ask
         self.plain_one = "Let me look into that."           # "": no phrase is ever said
+        self.thinks_one = "One moment."                     # while the conversation so far is read
 
     def start(self):
         self.started += 1
@@ -65,6 +66,9 @@ class Filler:
 
     def plain(self):
         return self.plain_one
+
+    def thinks(self):
+        return self.thinks_one
 
     def writes(self, phrase, why="", took_s=0.7):
         """The phrase for the question asked last is written."""
@@ -114,7 +118,7 @@ def llm(monkeypatch):
             return thread
 
     llm = LLM()
-    llm.engine, llm.bus, llm.filler, llm.reader = engine, bus, filler, reader
+    llm.engine, llm.bus, llm.filler, llm.reader, llm.client_module = engine, bus, filler, reader, module
     # No thread of the keeper's looks whether the conversation is over (it would go on looking after
     # the test, and keep with another test's engine 45 s later): a test says when it is.
     llm.client.keeper.stop()
@@ -425,6 +429,58 @@ def test_a_question_that_is_given_no_passages_has_no_phrase(llm):
     llm.client.stream_chat("What is the capital of France?")
     assert llm.filler.asked == []
     assert llm.names() == ["llm.started", "llm.sentence", "llm.finished"]
+
+
+def test_a_reply_given_no_passages_that_reads_the_conversation_so_far_has_a_phrase_at_once(llm, monkeypatch, capsys):
+    """The user, 23 December: the turns of the conversation so far are a wait as the passages are, and the phrase
+    is not held for them, nor of looking something up, nor the small model's."""
+    monkeypatch.setattr(llm.client_module, "PHRASE_NOT_BEFORE_S", 1.2)
+    llm.replies("What is the capital of France?", ["Paris."])
+    llm.client.stream_chat("What is the capital of France?")
+    assert "llm.filler" not in llm.names(), "the first of a conversation reads nothing before"
+    llm.events.clear()
+    llm.replies("And of Spain?", ["Madrid."])
+    llm.client.stream_chat("And of Spain?")
+    assert llm.events == [("llm.started", {"text": "And of Spain?"}), ("llm.filler", {"text": "One moment."}),
+                          ("llm.sentence", {"text": "Madrid."}), ("llm.finished", {})]
+    assert llm.filler.asked == []
+    assert '[llm_client] While the answer is worked out: "One moment." (1 turn(s) of the conversation are read first)' \
+        in capsys.readouterr().out
+
+
+def test_a_reply_that_waits_for_a_look_for_memory_has_a_phrase_at_once(llm):
+    """The look has the model until its next token is written: the first question of a conversation waits for it."""
+    llm.client.keeper._working.acquire()
+    try:
+        llm.replies("What is the capital of France?", ["Paris."])
+        llm.client.stream_chat("What is the capital of France?")
+    finally:
+        llm.client.keeper._working.release()
+    assert ("llm.filler", {"text": "One moment."}) in llm.events
+
+
+def test_a_reply_that_is_given_passages_after_it_was_given_none_has_one_phrase(llm):
+    """What the search is not sure of is asked without it first, and read when she does not know: the phrase
+    said for the first wait stands for the second, and the reply was given passages."""
+    def given_none_then_passages(prompt, turn_history, abort_event, given=None):
+        given([])
+        given(PASSAGES)
+        yield "Mara Voss signed it."
+    llm.replies("Hello there.", ["Hello."])
+    llm.client.stream_chat("Hello there.")
+    llm.events.clear()
+    llm.engine.reply = given_none_then_passages
+    llm.client.stream_chat("Who signed it?")
+    assert [values["text"] for event, values in llm.events if event == "llm.filler"] == ["One moment."]
+    assert llm.filler.asked == [] and llm.client.gave_passages is True
+
+
+def test_a_reply_given_no_passages_has_no_phrase_of_the_other_kind_when_there_is_none(llm):
+    llm.filler.thinks_one = ""
+    for question in ("Hello there.", "And of Spain?"):
+        llm.replies(question, ["Okay."])
+        llm.client.stream_chat(question)
+    assert "llm.filler" not in llm.names()
 
 
 def test_the_client_says_whether_the_reply_asked_for_last_was_given_passages(llm):

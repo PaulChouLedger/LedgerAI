@@ -2967,7 +2967,8 @@ def test_when_she_does_not_know_without_them_they_are_read(asks_first, begins, c
     assert first[0][:-1] == second[0][:-1], "the same instructions and turns, so what was read of them is not read again"
     assert last_of(first[0]) == f"{asks_first.NOT_READ_YET}\n\n{asked}"
     assert last_of(second[0]).startswith(asked + "\n\n[Found in my documents for this:]\n\nFrom 1.txt:\nPassage 1.")
-    assert files(given[0]) == ["1.txt", "2.txt"] and len(given) == 1, "the phrase is asked for when they are read, once"
+    assert given[0] == [] and files(given[1]) == ["1.txt", "2.txt"] and len(given) == 2, \
+        "nothing is given her as she is asked without them, and then they are, once"
     assert files(engine.gave) == ["1.txt", "2.txt"]
     assert engine.timing["first_without"] == "did not know" and engine.timing["first_without_s"] >= 0
     assert engine.timing["first_token_s"] >= engine.timing["first_without_s"], "the wait is counted from when it was asked"
@@ -3141,7 +3142,7 @@ def test_called_off_while_she_is_asked_without_them_nothing_is_read(asks_first):
     engine = engine_with(asks_first, Models(("A ", "year ", "has ", "365 ", "days.")), scored(0.62, 0.61))
     given = []
     assert list(engine.reply("How many days are in a year?", [], stop, given.append)) == []
-    assert len(engine._llm.asked) == 1 and given == [] and engine.gave == []
+    assert len(engine._llm.asked) == 1 and given == [[]] and engine.gave == [], "nothing is given her, and nothing read"
 
 
 def test_asking_first_can_be_switched_off(asks_first, monkeypatch):

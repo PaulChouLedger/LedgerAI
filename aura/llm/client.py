@@ -9,7 +9,7 @@ ends when nothing has been asked for a while. The reply being generated can
 be cancelled.
 
 A question that is given passages of the documents waits for the model to
-read them. For such a question, and for no other, a phrase is said meanwhile
+read them. For such a question a phrase is said meanwhile
 ("Let me check the lease."), which the small model writes from the question
 (llm/filler.py). When what it wrote may not be said, or there is no small
 model to ask, a plain one is said in its place ("Let me look into that."):
@@ -18,6 +18,11 @@ documents are read for what was said. It is said before the answer's first
 sentence or not at all, and not before PHRASE_NOT_BEFORE_S after the
 question; the speaker says the answer after it, and it is no
 part of the turn the model is shown later: it is not the model's own.
+
+An answer that is given nothing of the documents waits too: for the model
+to read the conversation so far, and for a look at what was said for Memory
+(llm/keeps.py) that has the model. For those a phrase of another kind is
+said, at once (llm/filler.py, THINKS): the user's word of 23 December.
 
 What the user said waits with the keeper (llm/keeps.py) until the
 conversation has ended, and what he told her of himself is kept then.
@@ -181,6 +186,7 @@ class LLMClient:
             print("[llm_client] LLM is not loaded; no reply")
             bus.emit("llm.error", error="LLM is not loaded")
             return False
+        looked = self.keeper.looking            # a look for Memory has the model: this waits for it
         self.keeper.heard(text)
 
         if time.monotonic() - self._last_reply_at > CONVERSATION_ENDS_AFTER_S:
@@ -196,11 +202,12 @@ class LLMClient:
         order = threading.Lock()
         too_late = threading.Event()                # the answer has begun, or there will be none
         began = time.monotonic()
+        phrased: list = []                          # a phrase was asked for: one a reply
 
-        def say(phrase: str, why: str) -> None:
+        def say(phrase: str, why: str, at_once: bool = False) -> None:
             """Under `order`: `phrase` to the speaker now, or when PHRASE_NOT_BEFORE_S has passed if the
-            answer has not begun by then."""
-            wait = began + PHRASE_NOT_BEFORE_S - time.monotonic()
+            answer has not begun by then (at once: now)."""
+            wait = 0.0 if at_once else began + PHRASE_NOT_BEFORE_S - time.monotonic()
             if wait <= 0:
                 print(f"[llm_client] While the answer is worked out: \"{phrase}\" ({why})")
                 bus.emit("llm.filler", text=phrase)
@@ -222,11 +229,25 @@ class LLMClient:
             """It is settled what the model is given: the search is back, or,
             for what the search was not sure of, she has been asked without it
             first (llm/engine.py, SURE_FROM). Only a question that is given
-            passages gets a phrase: the model reads them now, which is the wait."""
+            passages gets a phrase of looking: the model reads them now, which is the wait. One that
+            is given none gets one of the other kind, at once, when the model reads the conversation
+            so far first or a look for Memory has it. Called again with the passages for what she
+            did not know without them: what was said then stands for both."""
             if found:
                 self.gave_passages = True
+            if phrased:
+                return
+            if found:
+                phrased.append(True)
                 if not filler.ask(text, the_phrase):
                     the_plain_phrase("there is no small model to write one")
+            elif history or looked:
+                phrased.append(True)
+                with order:
+                    phrase = "" if cancelled.is_set() or too_late.is_set() else filler.thinks()
+                    if phrase:
+                        say(phrase, f"{len(history) // 2} turn(s) of the conversation are read first" if history
+                            else "a look for Memory has the model", at_once=True)
 
         def the_plain_phrase(why: str) -> None:
             """Under `order`, or before anything else can be said."""

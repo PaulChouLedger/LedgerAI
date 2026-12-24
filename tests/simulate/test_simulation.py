@@ -618,6 +618,11 @@ def test_the_phrase_is_reported_apart_from_the_answer_and_the_wait_is_still_the_
     lines = simulate.where_the_wait_went([result, one_question(sim, reply=REPLY)])
     assert lines[-1] == ("  For 1 of the 2 that were given passages a phrase was said meanwhile: her first sound came "
                          "2.00 s after the question's last word (the longest 2.00 s), and the answer's 4.10 s.")
+    # ... and a phrase for an answer given none (the conversation so far) is counted apart
+    lines = simulate.where_the_wait_went([result, dict(result, passages={**result["passages"], "found": []})])
+    assert lines[-2].startswith("  For 1 of the 1 that were given passages a phrase was said meanwhile")
+    assert lines[-1].startswith("  For 1 of the 1 that were given none (the conversation so far, or a look for Memory) "
+                                "a phrase was said meanwhile")
 
 
 def test_a_question_with_no_phrase_is_reported_as_it_was(sim):

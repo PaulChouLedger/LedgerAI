@@ -232,6 +232,16 @@ def test_the_plain_phrases_are_given_one_after_another(small, monkeypatch):
     assert [filler.plain() for _ in range(len(plain) + 1)] == [*plain, plain[0]]
 
 
+def test_what_is_said_while_the_conversation_is_read_names_nothing_and_looks_nothing_up(small):
+    """Nothing of the documents is read for it, so it says nothing of looking, and it adds no fact."""
+    module, filler = small.module, small.filler()
+    assert len(module.THINKS) >= 2, "two replies in a row should not hear the same"
+    for phrase in module.THINKS:
+        assert not re.search(r"\b(check|look|find|documents?|records?)\b", phrase, re.IGNORECASE), phrase
+        assert not re.search(module.ASSISTANT, phrase, re.IGNORECASE) and len(phrase.split()) <= 5, phrase
+    assert [filler.thinks() for _ in range(len(module.THINKS) + 1)] == [*module.THINKS, module.THINKS[0]]
+
+
 def test_what_is_said_does_not_always_begin_with_let_me(small):
     """The user, 21 December: "i dont want fillerts to always start with let me"."""
     module = small.module

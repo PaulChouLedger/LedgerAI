@@ -2092,7 +2092,9 @@ class LLMEngine:
             abort_event: set to stop generating; nothing more is given then
             given: called with the passages the model is given for it (none: an
                 empty list), as soon as that is settled and before the model
-                reads them, which is where the wait is
+                reads them, which is where the wait is; twice for what the search
+                is not sure of and she does not know without them: [] first, then
+                the passages
 
         What the search is not sure of (`find`, SURE_FROM) she is asked
         without first: when she answers, that is the reply, and nothing was
@@ -2144,6 +2146,10 @@ class LLMEngine:
                     gave_up.append(written)
                 return bool(gave_up)
 
+            # ... and nothing is given her now: whoever waits is told so before she reads, and again when
+            # she does not know and they are read
+            if given is not None:
+                given([])
             for sentence in self._writes(_build_messages("", shown, prompt, thinks=self.thinks_with, first_without=True), abort_event, timing, asked,
                                          she_does_not_know):
                 if not answers:
@@ -2151,8 +2157,6 @@ class LLMEngine:
                     timing["first_without"] = "answered"
                     print("[llm_engine] She answers without them")
                     self._gives([])
-                    if given is not None:
-                        given([])
                 without.append(sentence)
                 yield sentence
             if not gave_up:

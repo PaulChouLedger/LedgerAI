@@ -277,6 +277,11 @@ class Keeper:
     def stop(self) -> None:
         self._stop.set()
 
+    @property
+    def looking(self) -> bool:
+        """Whether a keeping is going on: it has the model, or is about to ask it something."""
+        return self._working.locked()
+
     def heard(self, text: str) -> None:
         """He said this to her, and it was given to the model to answer."""
         text = " ".join(str(text).split())

@@ -126,6 +126,13 @@ PLAIN = ("Let me look into that.", "Let me check on that.", "Let me have a look.
 # "i dont want fillerts to always start with let me. idea is for conversation to be more natural". Short,
 # since a phrase that is still being said holds the answer's first sentence back (llm/client.py).
 # ("Let me",): as until then.
+# What she says, at once, while the conversation so far is read before an answer that is given nothing of the
+# documents, or while a look at what was said for Memory still has the model (llm/client.py): one after another,
+# and no opening in place of their first words. They are not of looking something up, since nothing is, and the
+# small model is not asked for them: it is told that the user asks of his documents, and a second set of
+# instructions would have it read the 330 tokens of its instructions again at every change. The user, 23 December:
+# those waits are to have a phrase as a question that is given passages has. (): nothing is said for them.
+THINKS = ("One moment.", "Let me think.", "Give me a moment.", "Let me think about that.")
 OPENINGS = ("Let me", "I'll", "Okay, let me", "Give me a moment to", "One moment, I'll", "Let me just")
 ENDINGS = ("ies", "es", "s", "ed", "ing", "al", "e")    # a word of the question's in another form is the question's
 # The forms no ending makes: asked "How much did I spend in September?" the small model writes "how much you
@@ -246,6 +253,7 @@ class Filler:
         # "took_s" from when it was asked for.
         self.wrote: dict = {}
         self._plain = 0                             # how many plain phrases have been said
+        self._thinks = 0                            # how many of THINKS have been said
         self._opened = 0                            # how many phrases have been given an opening (OPENINGS)
 
     def plain(self) -> str:
@@ -257,6 +265,15 @@ class Filler:
         with self._lock:
             self._plain += 1
             return self._open(PLAIN[(self._plain - 1) % len(PLAIN)])
+
+    def thinks(self) -> str:
+        """What is said while the conversation so far is read, or a look for Memory has the model: the next
+        of THINKS. "" when no phrase is ever said (ENABLED) or there is none."""
+        if not ENABLED or not THINKS:
+            return ""
+        with self._lock:
+            self._thinks += 1
+            return THINKS[(self._thinks - 1) % len(THINKS)]
 
     def _open(self, phrase: str) -> str:
         """`phrase` with the next opening (OPENINGS); with the lock held."""

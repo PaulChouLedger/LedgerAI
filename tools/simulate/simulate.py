@@ -671,13 +671,17 @@ def where_the_wait_went(results: list[dict]) -> list[str]:
     lines.append(f"  {'in all':<36} {whole:5.2f} s  {max(wait['in_all'] for wait in waits):5.2f} s")
     # With a phrase said while the answer is worked out, her first sound is the phrase's, and the voice's part
     # above has in it the answer's wait for the phrase to be over.
-    heard = [result for result in results if result.get("wait") and (result.get("phrase") or {}).get("first_sound_s") is not None]
-    given = [result for result in results if result.get("wait") and (result.get("passages") or {}).get("found")]
-    if heard:
-        first = [result["phrase"]["first_sound_s"] for result in heard]
-        lines.append(f"  For {len(heard)} of the {len(given)} that were given passages a phrase was said meanwhile: her first sound came "
-                     f"{statistics.median(first):.2f} s after the question's last word (the longest {max(first):.2f} s), "
-                     f"and the answer's {statistics.median(result['wait']['in_all'] for result in heard):.2f} s.")
+    # Those given none have one only for the conversation so far or a look for Memory (llm/client.py), apart.
+    waited = [result for result in results if result.get("wait")]
+    given = [result for result in waited if (result.get("passages") or {}).get("found")]
+    for among, what in ((given, "that were given passages"), ([result for result in waited if not any(result is one for one in given)],
+                                                              "that were given none (the conversation so far, or a look for Memory)")):
+        heard = [result for result in among if (result.get("phrase") or {}).get("first_sound_s") is not None]
+        if heard:
+            first = [result["phrase"]["first_sound_s"] for result in heard]
+            lines.append(f"  For {len(heard)} of the {len(among)} {what} a phrase was said meanwhile: her first sound came "
+                         f"{statistics.median(first):.2f} s after the question's last word (the longest {max(first):.2f} s), "
+                         f"and the answer's {statistics.median(result['wait']['in_all'] for result in heard):.2f} s.")
     return lines
 
 
