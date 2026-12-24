@@ -28,6 +28,7 @@ import ssl
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -38,6 +39,8 @@ MANIFEST_MAX_BYTES = 64 * 1024
 SIGNATURE_MAX_BYTES = 1024
 PACK_MAX_BYTES = 1024 ** 3
 FETCH_TIMEOUT_S = 60
+FETCH_TRIES = 4
+FETCH_PAUSE_S = 2
 KEPT = (".env", "data", "models")
 PENDING = ".update_pending"
 
@@ -142,10 +145,13 @@ def offer_in(manifest: bytes, signature: bytes) -> Offer:
     return offer
 
 
-def _open(url: str):
+def _open(url: str, start: int = 0):
     if not url.startswith("https://"):
         raise Refused("the address is not https")
     try:
+        if start:
+            asked = urllib.request.Request(url, headers={"Range": f"bytes={start}-"})
+            return _OPENER.open(asked, timeout=FETCH_TIMEOUT_S)
         return _OPENER.open(url, timeout=FETCH_TIMEOUT_S)
     except (urllib.error.URLError, TimeoutError, ssl.SSLError, http.client.HTTPException, OSError) as why:
         raise Unreachable(str(why)) from None
@@ -159,16 +165,115 @@ def fetch(url: str, limit: int) -> bytes:
     return body
 
 
-def download(url: str, dest: Path, limit: int, told: Callable[[int], None] | None = None) -> None:
-    done = 0
-    with _open(url) as response, dest.open("wb") as out:
-        for block in iter(lambda: response.read(1024 * 1024), b""):
-            done += len(block)
-            if done > limit:
-                raise Refused("the pack is larger than the update file says")
-            out.write(block)
-            if told:
-                told(done)
+def _note_of(dest: Path) -> Path:
+    return dest.with_name(dest.name + ".of")
+
+
+def _drop_download(dest: Path) -> None:
+    for path in (dest, _note_of(dest)):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def _half_is_this_pack(dest: Path, size: int, checksum: str) -> bool:
+    if not checksum or not dest.is_file() or not size:
+        return False
+    try:
+        said = _note_of(dest).read_text()
+    except OSError:
+        return False
+    have = dest.stat().st_size
+    return f"sha256: {checksum}\n" in said and f"size: {size}\n" in said and 0 < have < size
+
+
+def _write_note(dest: Path, size: int, checksum: str) -> None:
+    if checksum:
+        _note_of(dest).write_text(f"sha256: {checksum}\nsize: {size}\n")
+
+
+def _range_starts_at(response, start: int) -> bool:
+    said = response.headers.get("Content-Range", "")
+    try:
+        return said.split()[1].split("-", 1)[0] == str(start)
+    except (IndexError, AttributeError):
+        return False
+
+
+def _worth_another_try(why: BaseException) -> bool:
+    if isinstance(why, Refused):
+        return False
+    if isinstance(why, urllib.error.HTTPError) and why.code < 500:
+        return False
+    return isinstance(why, (Unreachable, TimeoutError, urllib.error.URLError, OSError, http.client.HTTPException))
+
+
+def _one_go(url: str, dest: Path, limit: int, told: Callable[[int], None] | None, have: int) -> int:
+    with _open(url, have) as response:
+        status = getattr(response, "status", None) or response.getcode()
+        if have and status == 416 and dest.is_file() and dest.stat().st_size == limit:
+            return limit
+        if have and (status == 200 or (status == 206 and not _range_starts_at(response, have))):
+            have = 0
+        mode = "ab" if have else "wb"
+        done = have
+        expected = response.headers.get("Content-Length")
+        got = 0
+        with dest.open(mode) as out:
+            for block in iter(lambda: response.read(1024 * 1024), b""):
+                done += len(block)
+                got += len(block)
+                if done > limit:
+                    raise Refused("the pack is larger than the update file says")
+                out.write(block)
+                if told:
+                    told(done)
+            out.flush()
+        if expected is not None and got < int(expected):
+            raise OSError("the connection closed before the pack was whole")
+        return done
+
+
+def download(url: str, dest: Path, limit: int, told: Callable[[int], None] | None = None,
+             checksum: str = "") -> None:
+    """The pack, retried and resumed as a tap's download is, and a half of this pack kept when every try fails."""
+    began = time.monotonic()
+    have = dest.stat().st_size if _half_is_this_pack(dest, limit, checksum) else 0
+    if not have:
+        _drop_download(dest)
+    _write_note(dest, limit, checksum)
+    if have and told:
+        told(have)
+    last: BaseException | None = None
+    for attempt in range(1, FETCH_TRIES + 1):
+        try:
+            have = _one_go(url, dest, limit, told, have)
+            print(f"[recovery] The pack was fetched: {have} bytes in {time.monotonic() - began:.1f} s")
+            try:
+                _note_of(dest).unlink()
+            except OSError:
+                pass
+            return
+        except Refused:
+            _drop_download(dest)
+            raise
+        except (Unreachable, TimeoutError, urllib.error.URLError, OSError, http.client.HTTPException) as why:
+            last = why
+            have = dest.stat().st_size if dest.is_file() else 0
+            if attempt < FETCH_TRIES and _worth_another_try(why):
+                print(f"[recovery] The fetch stopped after {have} of {limit} bytes ({why}); trying again from there")
+                time.sleep(FETCH_PAUSE_S)
+                continue
+            break
+    took = time.monotonic() - began
+    if checksum and 0 < have < limit:
+        print(f"[recovery] The pack stopped at {have} of {limit} bytes after {took:.1f} s ({last}); kept for the next restore")
+    else:
+        _drop_download(dest)
+        print(f"[recovery] The pack was not fetched: {have} of {limit} bytes in {took:.1f} s ({last})")
+    assert last is not None
+    raise last
 
 
 def look(root: Path, key: Path | None = None,
@@ -290,8 +395,11 @@ def restore(root: Path, told: Callable[[str], None] | None = None,
     offer = look(root, fetch_bytes=fetch_bytes)
     say(f"Installing {offer.commit[:8]}")
     dest = root.parent / f"{root.name}.pack"
+    whole = False
     try:
-        (download_pack or download)(offer.url, dest, offer.size, lambda done: say(f"Downloading {done * 100 // offer.size}%"))
+        (download_pack or download)(offer.url, dest, offer.size,
+                                    lambda done: say(f"Downloading {done * 100 // offer.size}%"), offer.sha256)
+        whole = True
         if dest.stat().st_size != offer.size:
             raise Refused("the pack is not the size the update file says")
         models = root / "models" if (root / "models").exists() else root.parent / f"{root.name}.previous" / "models"
@@ -301,9 +409,7 @@ def restore(root: Path, told: Callable[[str], None] | None = None,
             return prepare(tree) if prepare is not _prepare else _prepare(tree, models)
         install(dest, root, offer, prepare=prepared)
     finally:
-        try:
-            dest.unlink()
-        except OSError:
-            pass
+        if whole:
+            _drop_download(dest)
     say("The signed pack is in place")
     return offer

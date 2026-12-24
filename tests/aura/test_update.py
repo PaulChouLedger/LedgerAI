@@ -107,7 +107,7 @@ class Published:
             raise urllib.error.URLError("no route to host")
         return self.at[url]
 
-    def download(self, url: str, dest: Path, limit: int, told) -> None:
+    def download(self, url: str, dest: Path, limit: int, told, checksum: str = "") -> None:
         body = self.fetch(url, limit)
         dest.write_bytes(body)
         told(len(body) // 2)
@@ -1407,6 +1407,123 @@ def test_an_address_that_sends_on_to_http_is_not_followed_on_the_wire(trusted):
     with pytest.raises(urllib.error.HTTPError) as refused:
         update._fetch(trusted + "/sent_on", 100)
     assert "not https" in str(refused.value)
+
+
+class _Cuts(http.server.BaseHTTPRequestHandler):
+    """A pack of 5000 bytes. The first request for /cut sends 2000 and closes. Later requests, and
+    a Range request, send the rest. /moved sends the reader on to /cut, as a release does."""
+
+    body = b"0123456789" * 500
+    cuts = {"left": 1}
+
+    def do_GET(self):
+        if self.path == "/moved":
+            self.send_response(302)
+            self.send_header("Location", "/cut")
+            self.end_headers()
+            return
+        start = 0
+        asked = self.headers.get("Range", "")
+        if asked.startswith("bytes="):
+            start = int(asked.split("=", 1)[1].split("-", 1)[0] or 0)
+        piece = self.body[start:]
+        if self.path == "/cut" and self.cuts["left"] and not asked:
+            self.cuts["left"] -= 1
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(self.body)))
+            self.end_headers()
+            self.wfile.write(self.body[:2000])
+            return
+        if asked:
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{len(self.body) - 1}/{len(self.body)}")
+        else:
+            self.send_response(200)
+        self.send_header("Content-Length", str(len(piece)))
+        self.end_headers()
+        self.wfile.write(piece)
+
+    def log_message(self, *_args):
+        pass
+
+
+@pytest.fixture
+def cutting(tmp_path, monkeypatch):
+    """The cutting server, trusted, and the pauses between tries taken out."""
+    _Cuts.cuts = {"left": 1}
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                    "-keyout", str(tmp_path / "tls.key"), "-out", str(tmp_path / "tls.crt"), "-days", "2",
+                    "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+                   check=True, capture_output=True)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Cuts)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(tmp_path / "tls.crt", tmp_path / "tls.key")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    trust = ssl.create_default_context(cafile=str(tmp_path / "tls.crt"))
+    monkeypatch.setattr(update, "_OPENER", urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), update._HttpsOnly, urllib.request.HTTPSHandler(context=trust)))
+    monkeypatch.setattr(update, "FETCH_PAUSE_S", 0)
+    yield f"https://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_download_that_is_cut_is_tried_again_in_the_same_tap_and_resumed(cutting, tmp_path, capsys):
+    told = []
+    update._download(cutting + "/cut", tmp_path / "pack", 5000, told.append, "a" * 64)
+    assert (tmp_path / "pack").read_bytes() == _Cuts.body
+    assert told[-1] == 5000
+    said = capsys.readouterr().out
+    assert "trying again from there" in said
+    assert "The pack was fetched: 5000 bytes in" in said
+    assert not (tmp_path / "pack.of").exists()
+
+
+def test_a_range_resume_holds_after_the_address_sends_the_reader_on(cutting, tmp_path):
+    """GitHub answers a release's address with a redirect, and the place it sends to with 206."""
+    (tmp_path / "pack").write_bytes(_Cuts.body[:2000])
+    (tmp_path / "pack.of").write_text(f"sha256: {'b' * 64}\nsize: 5000\n")
+    update._download(cutting + "/moved", tmp_path / "pack", 5000, lambda done: None, "b" * 64)
+    assert (tmp_path / "pack").read_bytes() == _Cuts.body
+
+
+def test_a_half_is_kept_when_every_try_fails_and_the_next_call_continues_it(cutting, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(update, "FETCH_TRIES", 1)
+    _Cuts.cuts = {"left": 4}
+    with pytest.raises(OSError):
+        update._download(cutting + "/cut", tmp_path / "pack", 5000, lambda done: None, "c" * 64)
+    assert (tmp_path / "pack").read_bytes() == _Cuts.body[:2000]
+    assert "kept for the next tap" in capsys.readouterr().out
+    _Cuts.cuts = {"left": 0}
+    update._download(cutting + "/cut", tmp_path / "pack", 5000, lambda done: None, "c" * 64)
+    assert (tmp_path / "pack").read_bytes() == _Cuts.body
+
+
+def test_a_half_of_another_pack_is_not_resumed(cutting, tmp_path):
+    (tmp_path / "pack").write_bytes(b"not this pack")
+    (tmp_path / "pack.of").write_text(f"sha256: {'d' * 64}\nsize: 5000\n")
+    _Cuts.cuts = {"left": 0}
+    update._download(cutting + "/cut", tmp_path / "pack", 5000, lambda done: None, "e" * 64)
+    assert (tmp_path / "pack").read_bytes() == _Cuts.body
+
+
+def test_a_tap_whose_fetch_stops_keeps_the_half_for_the_next_tap(puck, cutting, monkeypatch):
+    monkeypatch.setattr(update, "FETCH_TRIES", 1)
+    _Cuts.cuts = {"left": 4}
+    puck.published.says.update(url=cutting + "/cut", size=5000,
+                               sha256=__import__("hashlib").sha256(_Cuts.body).hexdigest())
+    puck.published.sign()
+    updater = Updater(root=puck.root, url_file=puck.url, fetch=puck.published.fetch,
+                      restart=lambda: puck.heard.append(("restart", "")), key=puck.updater._key,
+                      prepare=lambda tree, models: "", apply_file=puck.apply_file)
+    try:
+        updater._apply()
+    finally:
+        updater.close()
+    half = puck.root.parent / "LedgerAI.pack"
+    assert half.read_bytes() == _Cuts.body[:2000]
+    assert puck.states()[-2:] == ["failed", "update.failed"] and runs(puck.root) == "old"
 
 
 def test_a_pack_larger_than_its_signed_size_is_not_put_in_place(puck, trusted, tmp_path):

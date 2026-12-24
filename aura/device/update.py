@@ -125,6 +125,7 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -177,6 +178,10 @@ URL_BACKUPS_KEPT = 3            # the addresses before, newest first, in data/up
 SIGNATURE_MAX_BYTES = 1024
 PACK_MAX_BYTES = 1024 ** 3
 FETCH_TIMEOUT_S = 60
+# A tap that is cut off tries again in the same tap, from the bytes already written.
+# The install's own downloads use curl --retry 3, which is the same number of goes.
+FETCH_TRIES = 4
+FETCH_PAUSE_S = 2
 
 
 def lacks() -> str:
@@ -548,7 +553,7 @@ class Updater:
 
     def __init__(self, root: Path = WORKSPACE_ROOT, url_file: Path = URL_FILE,
                  fetch: Callable[[str, int], bytes] | None = None,
-                 download: Callable[[str, Path, int, Callable[[int], None]], None] | None = None,
+                 download: Callable[..., None] | None = None,
                  restart: Callable[[], None] | None = None, key: Path = PUBLIC_KEY,
                  put_back: Path | None = None, wait: Callable[[float], object] | None = None,
                  lacks: Callable[[], str] | None = None,
@@ -813,6 +818,8 @@ class Updater:
         """Fetch the pack that is published and swap it in. "" when it is in
         place; otherwise why it is not, and the tree is as it was."""
         dest = self._root.parent / f"{self._root.name}.pack"
+        offer = None
+        whole = False
         try:
             # Read anew, and checked anew: what was looked at when Settings opened may be gone.
             offer, manifest, signature = self._published()
@@ -835,7 +842,9 @@ class Updater:
                     _say("downloading", done=done, of=offer.size)
 
             told(0)
-            self._download(offer.url, dest, offer.size, told)
+            # A half kept from a tap before is this pack's only when the note beside it names this pack's checksum.
+            self._download(offer.url, dest, offer.size, told, offer.sha256)
+            whole = True
             if dest.stat().st_size != offer.size:
                 return "the pack is not the size the update file says"
             _say("installing")
@@ -864,10 +873,12 @@ class Updater:
         except (OSError, http.client.HTTPException) as why:
             return f"the pack could not be fetched or put in place ({why})"
         finally:
-            try:
-                dest.unlink()
-            except OSError:
-                pass
+            # A fetch that stopped keeps what arrived, when the note says it is this pack's,
+            # so the next tap continues it. A pack that was whole is thrown away: apply keeps
+            # its own copy, and a pack that failed its check is not one to resume. A tap that
+            # never reached the download leaves a half of an earlier tap where it is.
+            if whole:
+                _drop_download(dest)
         return ""
 
 
@@ -888,9 +899,12 @@ class _HttpsOnly(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _HttpsOnly)
 
 
-def _open(url: str):
+def _open(url: str, start: int = 0):
     if not url.startswith("https://"):
         raise Refused("the address is not https")
+    if start:
+        asked = urllib.request.Request(url, headers={"Range": f"bytes={start}-"})
+        return _OPENER.open(asked, timeout=FETCH_TIMEOUT_S)
     return _OPENER.open(url, timeout=FETCH_TIMEOUT_S)
 
 
@@ -903,17 +917,127 @@ def _fetch(url: str, limit: int) -> bytes:
     return body
 
 
-def _download(url: str, dest: Path, limit: int, told: Callable[[int], None]) -> None:
-    """Write what is at an https address to `dest`, `limit` bytes at the
-    most, and say how many are there after each piece."""
-    done = 0
-    with _open(url) as response, dest.open("wb") as out:
-        for block in iter(lambda: response.read(1024 * 1024), b""):
-            done += len(block)
-            if done > limit:
-                raise Refused("the pack is larger than the update file says")
-            out.write(block)
-            told(done)
+def _note_of(dest: Path) -> Path:
+    return dest.with_name(dest.name + ".of")
+
+
+def _drop_download(dest: Path) -> None:
+    for path in (dest, _note_of(dest)):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def _half_is_this_pack(dest: Path, size: int, checksum: str) -> bool:
+    """A half on disk is this pack's when the note names this checksum and size, and the half is short of that size."""
+    if not checksum or not dest.is_file() or not size:
+        return False
+    try:
+        said = _note_of(dest).read_text()
+    except OSError:
+        return False
+    have = dest.stat().st_size
+    return f"sha256: {checksum}\n" in said and f"size: {size}\n" in said and 0 < have < size
+
+
+def _write_note(dest: Path, size: int, checksum: str) -> None:
+    if checksum:
+        _note_of(dest).write_text(f"sha256: {checksum}\nsize: {size}\n")
+
+
+def _range_starts_at(response, start: int) -> bool:
+    said = response.headers.get("Content-Range", "")
+    try:
+        return said.split()[1].split("-", 1)[0] == str(start)
+    except (IndexError, AttributeError):
+        return False
+
+
+def _worth_another_try(why: BaseException) -> bool:
+    """A timeout or a cut connection. A refusal of the address (4xx) is not tried again."""
+    if isinstance(why, Refused):
+        return False
+    if isinstance(why, urllib.error.HTTPError) and why.code < 500:
+        return False
+    return isinstance(why, (TimeoutError, urllib.error.URLError, OSError, http.client.HTTPException))
+
+
+def _one_go(url: str, dest: Path, limit: int, told: Callable[[int], None], have: int) -> int:
+    """One request. Returns how many bytes `dest` holds after it."""
+    with _open(url, have) as response:
+        status = getattr(response, "status", None) or response.getcode()
+        if have and status == 416 and dest.is_file() and dest.stat().st_size == limit:
+            return limit
+        if have and (status == 200 or (status == 206 and not _range_starts_at(response, have))):
+            # The server sent the whole pack, or a range that does not continue what we have.
+            have = 0
+        if have and status not in (200, 206) and status != 416:
+            raise urllib.error.HTTPError(url, status, "the pack could not be fetched", response.headers, None)
+        mode = "ab" if have else "wb"
+        done = have
+        expected = response.headers.get("Content-Length")
+        got = 0
+        with dest.open(mode) as out:
+            for block in iter(lambda: response.read(1024 * 1024), b""):
+                done += len(block)
+                got += len(block)
+                if done > limit:
+                    raise Refused("the pack is larger than the update file says")
+                out.write(block)
+                told(done)
+            out.flush()
+        if expected is not None and got < int(expected):
+            raise OSError("the connection closed before the pack was whole")
+        return done
+
+
+def _download(url: str, dest: Path, limit: int, told: Callable[[int], None], checksum: str = "") -> None:
+    """Write what is at an https address to `dest`, `limit` bytes at the most, and say how many
+    are there after each piece. A timeout or a cut connection is tried again in the same call,
+    from the bytes already written. A half that belongs to `checksum` is kept when every try fails,
+    so the next call continues it. The log says how many bytes arrived and how long it took."""
+    began = time.monotonic()
+    have = dest.stat().st_size if _half_is_this_pack(dest, limit, checksum) else 0
+    if not have:
+        _drop_download(dest)
+    _write_note(dest, limit, checksum)
+    if have:
+        told(have)
+        print(f"[update] The pack continues from {have} of {limit} bytes")
+    last: BaseException | None = None
+    for attempt in range(1, FETCH_TRIES + 1):
+        try:
+            have = _one_go(url, dest, limit, told, have)
+            took = time.monotonic() - began
+            print(f"[update] The pack was fetched: {have} bytes in {took:.1f} s")
+            try:
+                _note_of(dest).unlink()
+            except OSError:
+                pass
+            return
+        except Refused:
+            _drop_download(dest)
+            raise
+        except (TimeoutError, urllib.error.URLError, OSError, http.client.HTTPException) as why:
+            last = why
+            have = dest.stat().st_size if dest.is_file() else 0
+            if have > limit:
+                _drop_download(dest)
+                raise Refused("the pack is larger than the update file says") from None
+            if attempt < FETCH_TRIES and _worth_another_try(why):
+                print(f"[update] The fetch stopped after {have} of {limit} bytes ({why}); trying again from there")
+                time.sleep(FETCH_PAUSE_S)
+                continue
+            break
+    took = time.monotonic() - began
+    if checksum and 0 < have < limit:
+        print(f"[update] The pack stopped at {have} of {limit} bytes after {took:.1f} s ({last}); kept for the next tap")
+    else:
+        _drop_download(dest)
+        print(f"[update] The pack was not fetched: {have} of {limit} bytes in {took:.1f} s ({last})")
+    assert last is not None
+    raise last
 
 
 def _restart() -> None:

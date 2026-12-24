@@ -78,7 +78,7 @@ class Published:
             raise recovery.Refused("too large")
         return body
 
-    def download(self, url: str, dest: Path, limit: int, told=None) -> None:
+    def download(self, url: str, dest: Path, limit: int, told=None, checksum: str = "") -> None:
         dest.write_bytes(self.fetch(url, limit))
         if told:
             told(dest.stat().st_size)
@@ -249,6 +249,60 @@ def test_the_watch_leaves_a_start_whose_screen_is_up(tmp_path):
     result = subprocess.run(["bash", str(WATCH), "aura4.service", "180"], capture_output=True, text=True, timeout=10,
                             env={**os.environ, "HOME": str(tmp_path), "AURA_RECOVERY_CACHE": str(cache)})
     assert result.returncode == 0 and not (cache / "recovery").exists()
+
+
+def test_a_restore_download_retries_resumes_and_keeps_the_half(tmp_path, monkeypatch, capsys):
+    """The same treatment a tap's download has: a cut is tried again, a half of this pack is continued,
+    and a half that is still short after every try is kept."""
+    body = b"0123456789" * 50
+    checksum = hashlib.sha256(body).hexdigest()
+    dest = tmp_path / "LedgerAI.pack"
+    goes = {"n": 0}
+
+    class Answer:
+        def __init__(self, data, status=200, headers=None):
+            self._data = data
+            self.status = status
+            self.headers = headers or {"Content-Length": str(len(data))}
+        def read(self, n):
+            piece, self._data = self._data[:n], self._data[n:]
+            return piece
+        def getcode(self):
+            return self.status
+        def __enter__(self):
+            return self
+        def __exit__(self, *_):
+            return False
+
+    def opened(url, start=0):
+        goes["n"] += 1
+        if goes["n"] == 1:
+            return Answer(body[:20], headers={"Content-Length": str(len(body))})
+        rest = body[start:]
+        return Answer(rest, 206, {"Content-Length": str(len(rest)),
+                                  "Content-Range": f"bytes {start}-{len(body) - 1}/{len(body)}"})
+
+    monkeypatch.setattr(recovery, "_open", opened)
+    monkeypatch.setattr(recovery, "FETCH_PAUSE_S", 0)
+    recovery.download("https://updates.example/pack.tar", dest, len(body), None, checksum)
+    assert dest.read_bytes() == body
+    assert "trying again from there" in capsys.readouterr().out
+
+    dest.write_bytes(body[:20])
+    (tmp_path / "LedgerAI.pack.of").write_text(f"sha256: {checksum}\nsize: {len(body)}\n")
+    goes["n"] = 1
+    recovery.download("https://updates.example/pack.tar", dest, len(body), None, checksum)
+    assert dest.read_bytes() == body
+
+    def always_cut(url, start=0):
+        return Answer(body[:20], headers={"Content-Length": str(len(body))})
+    monkeypatch.setattr(recovery, "_open", always_cut)
+    monkeypatch.setattr(recovery, "FETCH_TRIES", 1)
+    dest.unlink()
+    with pytest.raises(OSError):
+        recovery.download("https://updates.example/pack.tar", dest, len(body), None, checksum)
+    assert dest.read_bytes() == body[:20]
+    assert "kept for the next restore" in capsys.readouterr().out
 
 
 def test_after_the_update_file_moved_the_address_before_is_looked_at_too(tmp_path, monkeypatch):
