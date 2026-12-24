@@ -268,6 +268,15 @@ def test_a_name_heard_a_sound_off_is_taken_for_the_one_thing_near_it(db):
     assert (heard.name, heard.heard) == ("Ottilie Brandis", True)
 
 
+def test_a_part_of_what_was_heard_that_is_near_a_name_is_taken_for_it_when_the_whole_is_near_none(db):
+    """The Mac with the Orin NX's index, 24 December: "Who is Will Spect?" named nothing, for "Will" is no
+    word of the one-word name that "Spect" is a sound off."""
+    [heard] = named.in_question(db, "Who is Will Brandiss?")
+    assert (heard.said, heard.name, heard.heard) == ("Brandiss", "Ottilie Brandis", True)
+    # ... and not where what is left of it is a name of its own: that is the whole near none
+    assert named.in_question(db, "Who is Wilhelmena O'Corda?") == []
+
+
 def test_nothing_is_taken_by_sound_for_a_word_the_documents_have_or_for_one_that_is_far(db):
     assert named.in_question(db, "What is the capital of Norway?") == []
     assert named.in_question(db, "Who is Barnaby Tusk?") == []

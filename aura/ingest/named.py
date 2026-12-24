@@ -196,7 +196,20 @@ def _resolve(db: Store, said: list, begins_the_question: bool, things: list, tol
     if not said or not all(low):
         return
     near = _near(db, low, things, told_by, links, is_a_word)
-    found += [(" ".join(said), thing, True) for thing in near]
+    if near or len(said) < 2:
+        found += [(" ".join(said), thing, True) for thing in near]
+        return
+    # ... and else the longest part of it that is near a thing by its sound, where what is left of it is
+    # everyday words ("Will Spect" of "Specht")
+    for length in range(len(said) - 1, 0, -1):
+        for first in range(len(said) - length + 1):
+            if not all(word in words.COMMON for word in low[:first] + low[first + length:]) \
+                    or all(word in words.COMMON for word in low[first:first + length]):
+                continue
+            near = _near(db, low[first:first + length], things, told_by, links, is_a_word)
+            if near:
+                found += [(" ".join(said[first:first + length]), thing, True) for thing in near]
+                return
 
 
 def _is_written(db: Store, word: str) -> bool:
