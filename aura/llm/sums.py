@@ -56,6 +56,12 @@ NOT_OF_A_ROW = frozenset("""what much cost costs cost did does have spend spent 
     you get got buy our per its has had not but out own set each every""".split())
 
 OF_ROWS = "[Worked out for you: the {count} rows that have \"{words}\" are {parts}, and they add up to {whole}.]"
+OF_ROWS_MANY = "[Worked out for you: the {count} rows that have \"{words}\" are {parts}, and they are {many} in all.]"
+OF_AMOUNT = "[Worked out for you: the {count} rows{of} that came to {what} are {parts}, and they add up to {whole}.]"
+# What asks how many there were, which a QUANTITY column counts; what asks for the rows over or under an amount.
+HOW_MANY = re.compile(r"\b(how many|quantity|number of)\b", re.IGNORECASE)
+AMOUNT = re.compile(r"\b(under|below|less than|cheaper than|over|above|more than|dearer than)\s+\$?(\d+(?:\.\d+)?)\b",
+                    re.IGNORECASE)
 ONE_ROW = "[Worked out for you: {part}.]"
 SHEETS = "[Worked out for you: of all the workbook, {what}.]"
 # What asks what one of a row cost; how many a row is of, by its column's name; what asks for a share.
@@ -154,7 +160,8 @@ def _named_rows(found: list) -> list:
         how_many = next((_number(value) for column, _colon, value in cells
                          if QUANTITY.search(column) and _number(value) is not None), None)
         if numbers and names and not TOTAL_ROW.search(names[0]):
-            rows.append((heading, names[0], numbers[-1], how_many, _stems(" ".join(names))))
+            # what comes after "+" in a name is what came with it ("Mic Array + USB Cable" is no cable bought)
+            rows.append((heading, names[0], numbers[-1], how_many, _stems(" ".join(name.split(" + ")[0] for name in names))))
     return rows
 
 
@@ -184,7 +191,9 @@ def of_rows(said: str, found: list, whole: Optional[float] = None, of_each: Opti
     sheets, and the names of two."""
     if not HOW_MUCH.search(said) and not EACH.search(said) and not SHARE.search(said):
         return ""
-    asked = {word for word in _stems(said) if len(word) >= ROW_WORDS_FROM and not word.isdigit()} - NOT_OF_A_ROW
+    # ... and a short one written in capitals, a model's name ("Orin NX")
+    asked = ({word for word in _stems(said) if len(word) >= ROW_WORDS_FROM and not word.isdigit()}
+             | {word.lower() for word in re.findall(r"\b[A-Z]{2}\b", said)}) - NOT_OF_A_ROW
     if not asked:
         return ""
     rows = _named_rows(found)
@@ -203,6 +212,9 @@ def of_rows(said: str, found: list, whole: Optional[float] = None, of_each: Opti
             return ALL_BUT.format(of=of_sheet[0] if len(of_sheet) == 1 else "it",
                                   parts=", ".join(f"{name} ({written})" for _heading, name, written, _many, _words in out),
                                   whole=_money(whole - sum(_number(row[2]) for row in out), True))
+    amount = AMOUNT.search(said)
+    if amount and HOW_MUCH.search(said):
+        return _of_an_amount(amount, rows, of_sheet[0] if len(of_sheet) == 1 else "")
     chosen = _of_each_part(said, rows)
     words = {word for word in asked if any(word in row[4] for row in chosen)} if chosen else set()
     if not chosen:
@@ -220,6 +232,10 @@ def of_rows(said: str, found: list, whole: Optional[float] = None, of_each: Opti
         apiece = f", {how_many:g} of them at {_number(written) / how_many:.2f} each" if each and how_many and how_many > 1 else ""
         return f"{name} ({f'{heading}, ' if heading else ''}{written}{apiece})"
 
+    if HOW_MANY.search(said) and len(chosen) > 1 and all(how_many for *_rest, how_many, _words in chosen):
+        parts = [f"{name} ({f'{heading}, ' if heading else ''}{how_many:g})" for heading, name, _written, how_many, _words in chosen]
+        return OF_ROWS_MANY.format(count=len(chosen), words=" ".join(sorted(words)), parts=", ".join(parts[:-1]) + " and " + parts[-1],
+                                   many=f"{sum(how_many for *_rest, how_many, _words in chosen):g}")
     parts = [named(heading, name, written, how_many) for heading, name, written, how_many, _words in chosen]
     if len(chosen) == 1:
         alone = _number(chosen[0][2])
@@ -232,6 +248,24 @@ def of_rows(said: str, found: list, whole: Optional[float] = None, of_each: Opti
              if whole and SHARE.search(said) else "")
     return OF_ROWS.format(count=len(chosen), words=" ".join(sorted(words)),
                           parts=", ".join(parts[:-1]) + " and " + parts[-1], whole=said_whole + share)
+
+
+def _of_an_amount(amount, rows: list, sheet: str) -> str:
+    """What the model is told of the rows (of `sheet`, when one is named) that came to less or more than
+    what `amount` says ("How much on things under 50 dollars in August?"), and their sum, or ""."""
+    limit, under = float(amount.group(2)), amount.group(1).lower() in ("under", "below", "less than", "cheaper than")
+    chosen = [row for row in rows if (_number(row[2]) < limit if under else _number(row[2]) > limit)]
+    if not chosen or len(chosen) == len(rows):
+        return ""
+    cents = any("." in row[2] for row in chosen)
+    parts = [f"{name} ({f'{heading}, ' if heading and not sheet else ''}{written})" for heading, name, written, _many, _words in chosen]
+    if len(chosen) == 1:
+        return ONE_ROW.format(part=f"of all the rows{f' of {sheet}' if sheet else ''} only {parts[0]} came to "
+                                   f"{'less' if under else 'more'} than {amount.group(2)}")
+    return OF_AMOUNT.format(count=len(chosen), of=f" of {sheet}" if sheet else "",
+                            what=f"{'less' if under else 'more'} than {amount.group(2)}",
+                            parts=", ".join(parts[:-1]) + " and " + parts[-1],
+                            whole=_money(sum(_number(row[2]) for row in chosen), cents))
 
 
 def _tables(found: list) -> list:

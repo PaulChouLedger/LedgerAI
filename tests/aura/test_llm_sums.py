@@ -215,3 +215,28 @@ def test_of_a_sheet_it_names_only_its_rows_and_its_share(sums):
 def test_all_but_what_it_leaves_out(sums):
     assert sums.worked_out("How much was everything except the glaze wheel?", workbook()).endswith(
         "[Worked out for you: all of it but Glaze wheel (84.44) comes to 893.93.]")
+
+
+def test_what_came_with_a_thing_does_not_pick_its_row(sums):
+    """The Mac with the Orin NX's index, 24 December: "How much did I spend on cables?" was given a
+    microphone sold with a cable among the cables, and said the sum it was given."""
+    rows = under("August", "Item: Mic Array + Micro USB Cable; Total: 134.97\nItem: DC Power Cable 2pcs; Total: 9.2\n"
+                           "Item: HDMI Cable; Total: 16.23\nItem: GRAND TOTAL; Total: 160.40")
+    assert sums.of_rows("How much did I spend on cables?", [rows]) == (
+        '[Worked out for you: the 2 rows that have "cable" are DC Power Cable 2pcs (August, 9.2) and '
+        'HDMI Cable (August, 16.23), and they add up to 25.43.]')
+
+
+def test_how_many_is_counted_of_the_quantity_and_a_short_name_in_capitals_picks_rows(sums):
+    """"How many Orin NX boards did I buy in total?" was given what every Orin cost, "NX" being too short."""
+    rows = under("Orders", "Item: Acme Kestrel NX 16GB; Qty: 4; Total: 4884.2\nItem: Brand Kestrel AGX Kit; Qty: 1; "
+                           "Total: 2163.92\nItem: Waveline Kestrel NX Kit; Qty: 1; Total: 1199.4\nQty: 6; Total: 8247.52")
+    assert sums.of_rows("How many Kestrel NX boards did I buy in total?", [rows]) == (
+        '[Worked out for you: the 2 rows that have "kestrel nx" are Acme Kestrel NX 16GB (Orders, 4) and '
+        'Waveline Kestrel NX Kit (Orders, 1), and they are 5 in all.]')
+
+
+def test_the_rows_under_an_amount_are_added_up(sums):
+    said = sums.of_rows("How much on things under 100 dollars in April?", workbook())
+    assert said == "[Worked out for you: of all the rows of April only Glaze wheel (84.44) came to less than 100.]"
+    assert "Clay" in sums.of_rows("How much did I spend on things over 100?", workbook())
