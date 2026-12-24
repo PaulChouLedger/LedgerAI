@@ -27,10 +27,14 @@ pyalsaaudio
 scipy
 
 # The screen drawn by the GPU (aura/screen), which the app does not show yet.
-# Qt 6 with Qt Quick and no more; the Addons package is 150 MB the screen has
-# no use for. The version is the newest pip offers the board: later ones need
-# a newer glibc than JetPack 6 has. tools/ui/setup.sh takes it from here.
+# Qt 6 with Qt Quick. The version is the newest pip offers the board: later
+# ones need a newer glibc than JetPack 6 has. tools/ui/setup.sh takes it from
+# here.
 PySide6-Essentials==6.8.0.2
+# Qt WebEngine, the browser in which a network's sign-in page is confirmed
+# (aura/device/wifi.py). 130 MB, at the version of the Essentials; it needs
+# libraries of the system that setup/install_board.sh brings (WEBP_LIB_URL).
+PySide6-Addons==6.8.0.2
 
 # Document intake and search
 # Ubuntu 22.04's Pillow is 9.0.1 and has no Image.Resampling. The environment

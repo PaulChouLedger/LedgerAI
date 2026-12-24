@@ -52,7 +52,13 @@ elif "device wifi list" in asked:
     print(wrote("heard" if anew else "known"), end="")
 elif "device show" in asked:
     print(wrote("devices"), end="")
-elif "device wifi connect" in asked:
+elif asked.startswith("networking connectivity"):
+    print(wrote("connectivity") or "full")
+elif asked.startswith("connection add "):
+    if wrote("cannot_add"):
+        sys.exit(wrote("cannot_add"))
+    print("Connection 'x' (7a1b) successfully added.")
+elif "device wifi connect" in asked or " connection up id " in asked:
     time.sleep(float(wrote("joining_takes") or 0))
     if wrote("refuses"):
         sys.exit(wrote("refuses"))
@@ -60,7 +66,10 @@ elif "device wifi connect" in asked:
         print(wrote("gives_up"))
         sys.exit(0)
     print("Device 'wlan0' successfully activated with '6f2c'.")
-    name = asked.split(" connect ", 1)[1].split(" password ")[0]
+    if " connection up id " in asked:
+        name = asked.split(" connection up id ", 1)[1]
+    else:
+        name = asked.split(" connect ", 1)[1].split(" password ")[0].split(" hidden yes")[0]
     on_it = "".join(("yes:" if line.split(":", 3)[3] == name else "no:") + line.split(":", 1)[1] + "\\n"
                     for line in wrote("heard").splitlines())
     (here / "heard").write_text(wrote("once_joined") or on_it)
@@ -95,9 +104,10 @@ GENERAL.CONNECTION:lo
 IP4.ADDRESS[1]:127.0.0.1/8
 """
 ON_A_CABLE = DEVICES.replace("20 (unavailable)\nGENERAL.CONNECTION:", "100 (connected)\nGENERAL.CONNECTION:Wired connection 1")
-ALDER_HOME = {"name": "Alder Home", "signal": 82, "locked": True, "joined": False}
-ALDER_GUEST = {"name": "AlderGuest", "signal": 71, "locked": False, "joined": False}
-NUMBER_9 = {"name": "Number 9", "signal": 38, "locked": True, "joined": False}
+PLAIN = {"office": False, "hidden": False}
+ALDER_HOME = {"name": "Alder Home", "signal": 82, "locked": True, "joined": False, **PLAIN}
+ALDER_GUEST = {"name": "AlderGuest", "signal": 71, "locked": False, "joined": False, **PLAIN}
+NUMBER_9 = {"name": "Number 9", "signal": 38, "locked": True, "joined": False, **PLAIN}
 LIST = "-t -f ACTIVE,SIGNAL,SECURITY,SSID device wifi list --rescan "
 SHOW = "-t -f GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS device show"
 RADIO = "radio wifi"
@@ -123,6 +133,8 @@ def app(monkeypatch, tmp_path, capsys):
 
     class App:
         said: list = []
+        listens_also: tuple = ()
+        check_answers: tuple = ("full", "")
 
         def nmcli(self, **writes):
             """What the stand-in writes from now on."""
@@ -135,17 +147,20 @@ def app(monkeypatch, tmp_path, capsys):
                 sys.modules.pop(name, None)
             self.bus = importlib.import_module("core.bus").bus
             self.said = []
-            for event in ("wifi.networks", "wifi.joined", "wifi.refused"):
+            for event in ("wifi.networks", "wifi.joined", "wifi.refused") + self.listens_also:
                 self.bus.on(event, lambda event=event, **said: self.said.append((event, said)))
-            importlib.import_module("device.wifi").Wifi()
+            wifi = importlib.import_module("device.wifi")
+            # Nothing here asks the internet: what the check address would answer is the test's.
+            wifi.portal_at = lambda *_a, **_k: self.check_answers
+            wifi.Wifi()
             return self
 
         def looks(self):
             self.bus.emit("wifi.look")
             return self
 
-        def joins(self, name, password=""):
-            self.bus.emit("wifi.join", name=name, password=password)
+        def joins(self, name, password="", **more):
+            self.bus.emit("wifi.join", name=name, password=password, **more)
             return self
 
         def forgets(self, name):
@@ -241,14 +256,14 @@ def test_looks_asked_for_while_one_is_under_way_come_to_one_more(app):
 
 
 @pytest.mark.parametrize("listed, found", [
-    ("no:70:WPA2:Cafe\\: upstairs\n", [{"name": "Cafe: upstairs", "signal": 70, "locked": True, "joined": False}]),
-    ("no:70:WPA2:back\\\\slash\n", [{"name": "back\\slash", "signal": 70, "locked": True, "joined": False}]),
-    ("no:70:--:Open one\n", [{"name": "Open one", "signal": 70, "locked": False, "joined": False}]),
-    ("no:70:WPA3:  spaces kept \n", [{"name": "  spaces kept ", "signal": 70, "locked": True, "joined": False}]),
-    ("no:120:WPA2:Loud\n", [{"name": "Loud", "signal": 100, "locked": True, "joined": False}]),
+    ("no:70:WPA2:Cafe\\: upstairs\n", [{"name": "Cafe: upstairs", "signal": 70, "locked": True, "joined": False, **PLAIN}]),
+    ("no:70:WPA2:back\\\\slash\n", [{"name": "back\\slash", "signal": 70, "locked": True, "joined": False, **PLAIN}]),
+    ("no:70:--:Open one\n", [{"name": "Open one", "signal": 70, "locked": False, "joined": False, **PLAIN}]),
+    ("no:70:WPA3:  spaces kept \n", [{"name": "  spaces kept ", "signal": 70, "locked": True, "joined": False, **PLAIN}]),
+    ("no:120:WPA2:Loud\n", [{"name": "Loud", "signal": 100, "locked": True, "joined": False, **PLAIN}]),
     # Two access points of one network: on one of them, and the other is the stronger.
-    ("no:90:WPA2:Home\nyes:40:WPA2:Home\n", [{"name": "Home", "signal": 90, "locked": True, "joined": True}]),
-    ("no:50:WPA2:b\nno:50:WPA2:a\nno:60:WPA2:c\n", [{"name": n, "signal": s, "locked": True, "joined": False}
+    ("no:90:WPA2:Home\nyes:40:WPA2:Home\n", [{"name": "Home", "signal": 90, "locked": True, "joined": True, **PLAIN}]),
+    ("no:50:WPA2:b\nno:50:WPA2:a\nno:60:WPA2:c\n", [{"name": n, "signal": s, "locked": True, "joined": False, **PLAIN}
                                                     for n, s in (("c", 60), ("a", 50), ("b", 50))]),
     ("IN-USE:SIGNAL:SECURITY:SSID\nnot a line of the list\n\n", []),
 ])
@@ -292,7 +307,8 @@ def test_a_network_is_joined_with_the_password_typed_and_then_it_looks_again(app
     assert app.was_said(("wifi.joined", {"name": "Alder Home"}), (JOINED[0], {**JOINED[1], "more": True}), JOINED)
     assert app.nmcli_was_asked() == ["connection delete id Alder Home",
                                      "--wait 90 device wifi connect Alder Home password plum-tree-42",
-                                     LIST + "no", RADIO, LIST + "no", SHOW, LIST + "yes", SHOW]
+                                     LIST + "no", RADIO, LIST + "no", SHOW, LIST + "yes", SHOW,
+                                     "networking connectivity check"]
     assert "[wifi] Joined Alder Home" in app.log()
 
 
@@ -448,6 +464,195 @@ def test_nmcli_is_started_without_the_apps_process_being_copied(app, monkeypatch
     assert app.starts().looks().was_said(networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
 
 
+# --- A network that does not say its name ----------------------------------------------
+
+HIDDEN_JOINED = HEARD.replace("no:55:WPA2:\n", "yes:55:WPA2:\n")
+ON_BACK_ROOM = DEVICES.replace("GENERAL.CONNECTION:Alder Home 1", "GENERAL.CONNECTION:Back Room")
+BACK_ROOM = {"name": "Back Room", "signal": 55, "locked": True, "joined": True, "office": False, "hidden": True}
+
+
+def test_a_hidden_network_is_joined_by_the_name_typed_and_is_then_listed_under_it(app):
+    app.nmcli(once_joined=HIDDEN_JOINED, devices=ON_BACK_ROOM).starts().joins("Back Room", "plum-tree-42", hidden=True)
+    on_it = networks(BACK_ROOM, ALDER_HOME, ALDER_GUEST, NUMBER_9, address="192.168.1.20")
+    assert app.was_said(("wifi.joined", {"name": "Back Room"}), (on_it[0], {**on_it[1], "more": True}), on_it)
+    assert app.nmcli_was_asked()[:2] == ["connection delete id Back Room",
+                                         "--wait 90 device wifi connect Back Room password plum-tree-42 hidden yes"]
+    assert "[wifi] Joined Back Room (hidden)" in app.log()
+
+
+def test_a_hidden_network_without_a_password_is_joined_without_one(app):
+    app.nmcli(once_joined=HIDDEN_JOINED, devices=ON_BACK_ROOM).starts().joins("Back Room", hidden=True)
+    assert until(lambda: ("wifi.joined", {"name": "Back Room"}) in app.said)
+    assert app.nmcli_was_asked()[0] == "--wait 90 device wifi connect Back Room hidden yes"
+
+
+def test_a_hidden_network_the_wifi_did_not_get_on_is_refused(app):
+    app.nmcli(once_joined=HEARD, devices=DEVICES).starts().joins("Back Room", "plum-tree-42", hidden=True)
+    assert until(lambda: any(event == "wifi.refused" for event, _ in app.said))
+    assert app.said[0] == ("wifi.refused", {"name": "Back Room", "why": "It could not be joined."})
+
+
+def test_a_network_that_hides_its_name_is_listed_only_when_the_device_is_on_it():
+    sys.path.insert(0, str(REPO / "aura"))
+    try:
+        wifi = importlib.import_module("device.wifi")
+        assert wifi.networks_in("no:55:WPA2:\n", hidden_on="Back Room") == []
+        assert wifi.networks_in("yes:55:WPA2:\nno:70:WPA2:\n", hidden_on="Back Room") == [{**BACK_ROOM}]
+        assert wifi.networks_in("yes:55:WPA2:\n") == [], "with no profile's name it has none"
+    finally:
+        sys.path.remove(str(REPO / "aura"))
+
+
+# --- An office network: a user name and a password ------------------------------------
+
+OFFICE_HEARD = HEARD + "no:66:WPA2 802.1X:Alder Office\n"
+ALDER_OFFICE = {"name": "Alder Office", "signal": 66, "locked": True, "joined": False, "office": True, "hidden": False}
+ADD = ("connection add type wifi con-name Alder Office ssid Alder Office wifi-sec.key-mgmt wpa-eap "
+       "802-1x.eap peap 802-1x.phase2-auth mschapv2 802-1x.identity j.marsh 802-1x.password plum-tree-42")
+UP = "--wait 90 connection up id Alder Office"
+
+
+def test_an_office_network_is_said_to_want_a_user_name(app):
+    assert app.nmcli(heard=OFFICE_HEARD).starts().looks().was_said(
+        networks(ALDER_HOME, ALDER_GUEST, ALDER_OFFICE, NUMBER_9))
+
+
+def test_an_office_network_is_joined_with_a_profile_made_for_the_user_name_and_password(app):
+    app.nmcli(heard=OFFICE_HEARD).starts().joins("Alder Office", "plum-tree-42", user="j.marsh")
+    assert until(lambda: ("wifi.joined", {"name": "Alder Office"}) in app.said)
+    assert until(lambda: "networking connectivity check" in app.nmcli_was_asked())
+    assert app.nmcli_was_asked()[:3] == ["connection delete id Alder Office", ADD, UP]
+    log = app.log()
+    assert "[wifi] Joined Alder Office (an office network)" in log and "plum-tree-42" not in log
+
+
+def test_a_hidden_office_network_has_its_profile_say_so(app):
+    app.nmcli(heard=OFFICE_HEARD).starts().joins("Alder Office", "plum-tree-42", user="j.marsh", hidden=True)
+    assert until(lambda: len(app.nmcli_was_asked()) >= 3)
+    assert app.nmcli_was_asked()[1] == ADD + " 802-11-wireless.hidden yes"
+
+
+@pytest.mark.parametrize("nmcli, why", [
+    ({"refuses": GAVE_UP}, "The user name or password was not accepted."),
+    ({"gives_up": GAVE_UP}, "The user name or password was not accepted."),
+    ({"cannot_add": "Error: failed to modify 802-1x.identity: property is empty."},
+     "It could not be joined with that user name and password."),
+])
+def test_an_office_network_that_is_not_joined_is_refused_and_its_profile_not_kept(app, nmcli, why):
+    app.nmcli(heard=OFFICE_HEARD, **nmcli).starts().joins("Alder Office", "plum-tree-42", user="j.marsh")
+    assert until(lambda: any(event == "wifi.networks" for event, _ in app.said))
+    assert app.said[0] == ("wifi.refused", {"name": "Alder Office", "why": why})
+    asked = app.nmcli_was_asked()
+    assert asked.count("connection delete id Alder Office") == 2, "the one it had, and the one made for the join"
+    assert (UP in asked) == ("cannot_add" not in nmcli), "a profile that was not made is not tried"
+    assert "plum-tree-42" not in app.log()
+
+
+# --- A network that wants a confirmation in a browser -----------------------------------
+
+ONLINE = ("wifi.online",)
+
+
+@pytest.mark.parametrize("networkmanager, check, said", [
+    ("full", ("portal", "http://never.asked/"), {"state": "full", "url": ""}),
+    ("portal", ("portal", "http://portal.alder.example/login?x=1"),
+     {"state": "portal", "url": "http://portal.alder.example/login?x=1"}),
+    ("portal", ("full", ""), {"state": "portal", "url": "http://connectivity-check.ubuntu.com/"}),
+    ("unknown", ("portal", "http://portal.alder.example/"), {"state": "portal", "url": "http://portal.alder.example/"}),
+    ("unknown", ("none", ""), {"state": "none", "url": ""}),
+    ("limited", ("portal", "http://never.asked/"), {"state": "limited", "url": ""}),
+])
+def test_after_a_join_it_says_whether_the_internet_is_reached_and_which_page_confirms_it(app, networkmanager, check, said):
+    app.listens_also, app.check_answers = ONLINE, check
+    app.nmcli(once_joined=ONCE_JOINED, connectivity=networkmanager).starts().joins("Alder Home", "plum-tree-42")
+    assert until(lambda: any(event == "wifi.online" for event, _ in app.said))
+    assert app.said[-1] == ("wifi.online", {"name": "Alder Home", **said})
+    assert app.nmcli_was_asked()[-1] == "networking connectivity check"
+
+
+def test_asked_again_once_the_page_was_confirmed_it_checks_the_network_the_device_is_on(app):
+    app.listens_also = ONLINE
+    app.nmcli(heard=ONCE_JOINED, connectivity="full").starts()
+    app.bus.emit("lock.state", **LOCKED)
+    app.bus.emit("wifi.check")
+    assert app.was_said(("wifi.online", {"name": "Alder Home 1", "state": "full", "url": ""})), "locked as well"
+    assert app.nmcli_was_asked() == [SHOW, "networking connectivity check"]
+
+
+def test_asked_on_no_network_it_says_there_is_none(app):
+    app.listens_also = ONLINE
+    app.nmcli(devices="GENERAL.TYPE:wifi\nGENERAL.STATE:30 (disconnected)\nGENERAL.CONNECTION:\n").starts()
+    app.bus.emit("wifi.check")
+    assert app.was_said(("wifi.online", {"name": "", "state": "none", "url": ""}))
+
+
+def test_a_refused_join_is_not_checked(app):
+    app.listens_also = ONLINE
+    app.nmcli(refuses=GAVE_UP).starts().joins("Alder Home", "plum-tree-42")
+    assert until(lambda: any(event == "wifi.networks" for event, _ in app.said))
+    time.sleep(0.2)
+    assert "networking connectivity check" not in app.nmcli_was_asked()
+
+
+@pytest.fixture
+def check_address():
+    """An http server on this machine that answers as it is told: (status, headers)."""
+    import http.server
+    import threading
+
+    answer = {"status": 204, "headers": {}}
+
+    class Answers(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(answer["status"])
+            for key, value in answer["headers"].items():
+                self.send_header(key, value)
+            body = b"" if answer["status"] in (204, 302) else b"<html>Sign in</html>"
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answers)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield answer, f"http://127.0.0.1:{server.server_port}/"
+    server.shutdown()
+
+
+@pytest.mark.parametrize("status, headers, found", [
+    (204, {}, ("full", "")),
+    (302, {"Location": "https://portal.alder.example/login"}, ("portal", "https://portal.alder.example/login")),
+    (302, {"Location": "javascript:alert(1)"}, ("portal", "THE CHECK")),
+    (200, {}, ("portal", "THE CHECK")),
+    (511, {}, ("portal", "THE CHECK")),
+])
+def test_the_page_to_confirm_is_where_the_network_sends_the_check(check_address, status, headers, found):
+    answer, check = check_address
+    answer.update(status=status, headers=headers)
+    sys.path.insert(0, str(REPO / "aura"))
+    try:
+        sys.modules.pop("device.wifi", None)          # not an app's, whose check is stood in for
+        assert importlib.import_module("device.wifi").portal_at(check, within_s=5) == \
+            tuple(check if part == "THE CHECK" else part for part in found)
+    finally:
+        sys.path.remove(str(REPO / "aura"))
+
+
+def test_where_nothing_answers_the_check_the_internet_is_not_reached():
+    import socket
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        port = unused.getsockname()[1]
+    sys.path.insert(0, str(REPO / "aura"))
+    try:
+        sys.modules.pop("device.wifi", None)          # not an app's, whose check is stood in for
+        assert importlib.import_module("device.wifi").portal_at(f"http://127.0.0.1:{port}/", within_s=2) == ("none", "")
+    finally:
+        sys.path.remove(str(REPO / "aura"))
+
+
 # --- Forgetting the one the device is on ----------------------------------------------
 
 def test_the_network_the_device_is_on_is_forgotten_by_the_name_networkmanager_keeps_it_under(app):
@@ -523,15 +728,18 @@ def test_locked_no_network_is_joined_or_forgotten_and_the_wifi_is_not_switched(a
     app.nmcli(heard=ONCE_JOINED, once_forgotten=HEARD).starts()
     app.bus.emit("lock.state", **LOCKED)
     app.joins("AlderGuest").joins("Number 9", "plum-tree-42").forgets("Alder Home").switches(False)
+    app.joins("Alder Office", "plum-tree-42", user="j.marsh").joins("Back Room", "plum-tree-42", hidden=True)
     assert app.was_said(("wifi.refused", {"name": "AlderGuest", **REFUSED}),
                         ("wifi.refused", {"name": "Number 9", **REFUSED}),
-                        ("wifi.refused", {"name": "Alder Home", **REFUSED}))
+                        ("wifi.refused", {"name": "Alder Home", **REFUSED}),
+                        ("wifi.refused", {"name": "Alder Office", **REFUSED}),
+                        ("wifi.refused", {"name": "Back Room", **REFUSED}))
     assert app.nmcli_was_asked() == [], "NetworkManager is asked nothing"
     log = app.log()
-    assert log.count("[wifi] She is locked: the Wi-Fi is not put on another network\n") == 2
+    assert log.count("[wifi] She is locked: the Wi-Fi is not put on another network\n") == 4
     assert "[wifi] She is locked: the Wi-Fi is not taken off its network\n" in log
     assert "[wifi] She is locked: the Wi-Fi is not switched\n" in log
-    assert "plum-tree-42" not in log
+    assert "plum-tree-42" not in log and "j.marsh" not in log
 
 
 def test_locked_it_still_says_which_networks_there_are(app):

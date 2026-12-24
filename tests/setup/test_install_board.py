@@ -43,6 +43,7 @@ LOCK_VOICE_BYTES = b"stand-in for the model that tells one voice from another\n"
 WAKE_WORD_BYTES = b"stand-in for the wake word model file\n"
 OCR_DATA_BYTES = b"stand-in for Tesseract's data file\n"
 LIBRARY_BYTES = b"stand-in for libctranslate2.so\n"
+WEBP_BYTES = b"stand-in for Ubuntu 20.04's libwebp.so.6\n"
 VOICE_PROGRAM_BYTES = b"#!/bin/sh\necho stand-in for the voice's program\n"
 VOICE_MODEL_BYTES = b"stand-in for the voice's model\n"
 VOICE_TOKENIZER_BYTES = b"stand-in for the voice model's tokenizer\n"
@@ -112,6 +113,18 @@ def library_tarball(member: str) -> bytes:
             info.size = len(content)
             tar.addfile(info, io.BytesIO(content))
     return buffer.getvalue()
+
+def webp_package(member: str = "./usr/lib/aarch64-linux-gnu/libwebp.so.6.0.2") -> bytes:
+    """Ubuntu's package of libwebp.so.6, as the stand-in dpkg-deb unpacks it (a tarball): the library, the
+    link Ubuntu makes to it, and its papers, of which only the library is installed."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for name, content in ((member, WEBP_BYTES), ("./usr/share/doc/libwebp6/copyright", b"not wanted\n")):
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+    return buffer.getvalue()
+
 
 def voice_archive(program: bytes = VOICE_PROGRAM_BYTES) -> bytes:
     """An archive laid out like Kyutai's: a folder named after it, with the program and its licence."""
@@ -195,6 +208,12 @@ case "$*" in
   *Version*) awk -v name="$package" '$1 == name {print $2}' "$FAKE_STATE/apt_versions" 2>/dev/null | tail -1 ;;
   *) printf 'install ok installed' ;;
 esac
+""",
+    # A package here is a tarball, which `dpkg-deb -x` unpacks as dpkg-deb unpacks a package.
+    "dpkg-deb": """
+echo "dpkg-deb $*" >> "$FAKE_STATE/calls.log"
+[ "$1" = -x ] || exit 2
+mkdir -p "$3" && tar -xzf "$2" -C "$3"
 """,
     # Debian's comparison of versions, for the plain versions these tests give.
     "dpkg": """
@@ -334,6 +353,7 @@ if [ -e "$FAKE_STATE/offline" ]; then echo "curl: (6) Could not resolve host" >&
 while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; url="$1"; shift; done
 case "$url" in
   */pocket-tts-*.tar.gz) cat "$FAKE_STATE/voice_archive" > "$out" ;;
+  */libwebp6_*.deb) cat "$FAKE_STATE/webp_package" > "$out" ;;
   */model.safetensors) cat "$FAKE_STATE/voice_model" > "$out" ;;
   */tokenizer.json) cat "$FAKE_STATE/voice_tokenizer" > "$out" ;;
   *.tar.gz) cat "$FAKE_STATE/library_tarball" > "$out" ;;
@@ -437,6 +457,9 @@ class Board:
         self.library_name = f"libctranslate2.so.{setting('CTRANSLATE2_VERSION')}"
         self.tarball = library_tarball(f"./lib/{self.library_name}")
         (self.state / "library_tarball").write_bytes(self.tarball)
+        self.webp = webp_package()
+        self.webp_sha256 = hashlib.sha256(self.webp).hexdigest()
+        (self.state / "webp_package").write_bytes(self.webp)
         (self.state / "mic_tool").mkdir()
         for name in MIC_TOOL_FILES:
             (self.state / "mic_tool" / name).write_bytes(mic_tool_bytes(name))
@@ -585,6 +608,7 @@ class Board:
             ASOUND_DIR="{self.asound}"
             NATIVE_LIB_DIR="{self.lib_dir}"
             CTRANSLATE2_LIB_SHA256="{hashlib.sha256(self.tarball).hexdigest()}"
+            WEBP_LIB_SHA256="{self.webp_sha256}"
             MIN_FREE_GB=0
             SYSTEM_PYTHON="{self.bin}/python3"
             LLM_MODEL_SHA256="{hashlib.sha256(MODEL_BYTES).hexdigest()}"
@@ -701,7 +725,8 @@ def test_full_install_on_a_new_board(board):
 
     # Of the library tarball, only the library itself is installed.
     assert board.library.read_bytes() == LIBRARY_BYTES
-    assert [path.name for path in board.lib_dir.iterdir()] == [board.library_name]
+    assert sorted(path.name for path in board.lib_dir.iterdir()) == sorted(
+        [board.library_name, "libwebp.so.6", "libwebp.so.6.0.2"]), "and of libwebp's package, its library and a link"
 
     assert board.model.read_bytes() == MODEL_BYTES
     assert board.wake_word_model.read_bytes() == WAKE_WORD_BYTES
@@ -1287,6 +1312,62 @@ def test_a_library_tarball_without_the_library_is_refused(board):
     assert result.returncode == 1
     assert f"has no lib/{board.library_name}" in result.stdout
     assert not board.lib_dir.exists()
+
+
+# --- The sign-in browser's libwebp.so.6 -------------------------------------------------------------
+# Qt WebEngine (PySide6-Addons), built by Qt on Ubuntu 20.04, asks for libwebp.so.6, which Ubuntu 22.04
+# does not have. Tried on 24 December in an arm64 Ubuntu 22.04 container: without it the import fails
+# ("libwebp.so.6: cannot open shared object file"); with Ubuntu 20.04's in /usr/local/lib and the
+# packages of APT_PACKAGES, a page with a WebP picture loaded offscreen.
+
+def test_the_sign_in_browsers_libwebp_is_installed_by_the_system_stage(board):
+    assert board.run("--stage", "system").returncode == 0
+    library = board.lib_dir / "libwebp.so.6.0.2"
+    assert library.read_bytes() == WEBP_BYTES
+    assert os.readlink(board.lib_dir / "libwebp.so.6") == "libwebp.so.6.0.2"
+    assert not (board.lib_dir / "copyright").exists() and len(list(board.lib_dir.iterdir())) == 3, \
+        "the library, its link and Whisper's, and nothing else of the package"
+    assert "ldconfig" in " ".join(board.calls())
+    downloads = [call for call in board.calls() if "libwebp6_" in call]
+    assert board.run("--stage", "system").returncode == 0
+    assert [call for call in board.calls() if "libwebp6_" in call] == downloads, "not fetched again"
+
+
+def test_a_libwebp_package_with_the_wrong_checksum_is_not_installed(board):
+    board.flag("webp_package", "an error page, not the package\n")
+    result = board.run("--stage", "system")
+    assert result.returncode == 1
+    assert "does not have the expected checksum" in result.stdout
+    assert not (board.lib_dir / "libwebp.so.6.0.2").exists()
+
+
+def test_a_libwebp_package_without_the_library_is_refused(board):
+    """Laid out differently than expected, say after a version change."""
+    (board.state / "webp_package").write_bytes(other := webp_package("./usr/lib/aarch64-linux-gnu/libwebp.so.7.1.3"))
+    board.webp_sha256 = hashlib.sha256(other).hexdigest()
+    result = board.run("--stage", "system")
+    assert result.returncode == 1
+    assert "has no libwebp.so.6.0.2" in result.stdout
+    assert not (board.lib_dir / "libwebp.so.6.0.2").exists()
+
+
+def test_the_check_says_missing_without_the_sign_in_browsers_libwebp(board):
+    assert board.run().returncode == 0
+    assert "ok       " + str(board.lib_dir / "libwebp.so.6.0.2") + " (the sign-in browser's libwebp.so.6)" in board.run("--check").stdout
+    (board.lib_dir / "libwebp.so.6").unlink()
+    result = board.run("--check")
+    assert result.returncode == 1
+    assert "MISSING  " + str(board.lib_dir / "libwebp.so.6.0.2") + " (the sign-in browser's libwebp.so.6); run --stage system" in result.stdout
+
+
+def test_the_sign_in_browsers_libwebp_comes_from_ubuntu_20_04_at_one_version_with_its_checksum():
+    assert re.fullmatch(r"https://ports\.ubuntu\.com/ubuntu-ports/pool/main/libw/libwebp/libwebp6_[0-9.]+-[0-9a-z.]+20\.04[0-9.]*_arm64\.deb",
+                        setting("WEBP_LIB_URL"))
+    assert re.fullmatch(r"[0-9a-f]{64}", setting("WEBP_LIB_SHA256"))
+    assert setting("WEBP_LIB_FILE").startswith(setting("WEBP_LIB_LINK") + ".")
+    requirements = (REPO / "setup" / "requirements-board.txt").read_text()
+    essentials = re.search(r"^PySide6-Essentials==(\S+)$", requirements, re.M).group(1)
+    assert re.search(rf"^PySide6-Addons=={re.escape(essentials)}$", requirements, re.M), "at the version of the Essentials"
 
 
 def test_models_stage_needs_the_environment_first(board):

@@ -7,11 +7,16 @@ screen's Wi-Fi page is what asks, over the bus.
     Wifi()
 
     listens: "wifi.look"                               which networks are there?
-             "wifi.join"      name=str, password=str   join this one ("" for a network without a password)
+             "wifi.join"      name=str, password=str, user=str, hidden=bool
+                                                       join this one ("" for a network without a password);
+                                                       with user, as an office network (802.1X) asks; with
+                                                       hidden, a network that does not say its name
+             "wifi.check"                              does the network the device is on reach the internet?
              "wifi.forget"    name=str                 forget the one the device is on, and leave it
              "wifi.switch"    on=bool                  switch the Wi-Fi on or off
              "lock.state"     locked=bool              she is locked (boot/lock.py), or no longer
-    emits:   "wifi.networks"  networks=[{"name": str, "signal": 0..100, "locked": bool, "joined": bool}, ...],
+    emits:   "wifi.networks"  networks=[{"name": str, "signal": 0..100, "locked": bool, "joined": bool,
+                                          "office": bool, "hidden": bool}, ...],
                               address=str, on=bool, cable=bool, more=bool
                                                        the networks, the one the device is on first and then
                                                        the strongest; the device's address on it, or ""; whether
@@ -19,6 +24,11 @@ screen's Wi-Fi page is what asks, over the bus.
                                                        network by cable; and whether more is to come of this look
              "wifi.joined"    name=str
              "wifi.refused"   name=str, why=str        it was not joined, or not forgotten: why, in words for the user
+             "wifi.online"    name=str, state=str, url=str
+                                                       after a join, and when asked: whether the network the device
+                                                       is on reaches the internet, as NetworkManager has it: "full",
+                                                       "portal" (it wants a confirmation in a browser first: url is
+                                                       the page to open), "limited", "none" or "unknown"
 
 Whoever asks is not kept waiting: nmcli is run on a thread of its own,
 one thing after the other. A look says what NetworkManager knows already,
@@ -75,6 +85,31 @@ NetworkManager's own association and DHCP together, and a join that ran out
 of time (TIMED_OUT) or got no address (NO_ADDRESS) keeps its profile:
 NetworkManager goes on joining it by itself, and the page says which it was.
 
+**A network that does not say its name** (it is not in the list) is joined
+by the name typed, with nmcli's `hidden yes`; NetworkManager keeps it, and
+joins it by itself from then on, as any other. In the list it has no name,
+so the one the device is on is said with the name of its profile
+(`"hidden": True`).
+
+**An office network asks for a user name as well as a password** (WPA2/WPA3
+Enterprise, 802.1X: "office" in the list). It is joined with a profile made
+for it: PEAP with MSCHAPv2 inside, which is what most offices' user name and
+password are. The server's certificate is not checked, because the puck has
+no way to be given the office's own; so, as a phone does when it is told to
+"not validate", a network that only looks like the office's could be given
+the password. One that wants a certificate of the device's own (EAP-TLS), the
+server's checked against a certificate or a domain, or a code from a token,
+cannot be joined from the screen.
+
+**A network may let the device on and then hold everything back until a page
+is confirmed in a browser** (a hotel's, a café's: a "captive portal"). After
+a join NetworkManager is asked to check (`nmcli networking connectivity
+check`, which fetches its check address); "portal" is said with the page to
+open ("wifi.online"), which is found by asking the check address without
+following where it is sent (PORTAL_CHECK). The page is opened on the puck
+itself: confirmed on a phone, it lets the phone through and not the puck.
+Asked again ("wifi.check") once it was confirmed.
+
 The password is given to nmcli on its command line, where the board's
 other programs can see it while nmcli runs. It is never printed here.
 
@@ -89,6 +124,8 @@ import re
 import shutil
 import subprocess
 import threading
+import urllib.error
+import urllib.request
 
 from core.bus import bus
 
@@ -105,26 +142,45 @@ TIMED_OUT = ("Timeout", "nmcli had not finished")
 NO_ADDRESS = ("IP configuration could not be reserved",)
 # Why a network is not joined or forgotten while she is locked, in words for the user.
 LOCKED = "Aura is locked."
+# How long NetworkManager may take over checking whether the internet is reached.
+CHECK_S = 30
+# What NetworkManager says of the internet, as nmcli writes it.
+ONLINE_STATES = ("full", "portal", "limited", "none", "unknown")
+# Asked over http, without following where it is sent: Ubuntu's own check, which NetworkManager on the boards
+# asks too, answers 204 with nothing; a network that holds the device back sends it on to its page, or answers
+# with the page itself.
+PORTAL_CHECK = "http://connectivity-check.ubuntu.com/"
+# An office network: what nmcli writes in SECURITY for one.
+OFFICE = "802.1X"
+# The name the list gives the network the device is on when that network does not say its name, until the
+# name of its profile is put in its place (no network can be called this).
+HIDDEN = "\0hidden"
 
 
-def networks_in(listed: str) -> list[dict]:
+def networks_in(listed: str, hidden_on: str = "") -> list[dict]:
     """The networks in what `nmcli -t -f ACTIVE,SIGNAL,SECURITY,SSID device
     wifi list` wrote: one of each name, at the strength of its strongest
     access point. A name is the last field, so the colons in it are its own
-    (nmcli writes them "\\:"). A network that hides its name is left out."""
+    (nmcli writes them "\\:"). A network that hides its name is left out,
+    but for the one the device is on, which is given `hidden_on`, the name
+    of the profile it was joined by."""
     networks: dict[str, dict] = {}
     for line in listed.splitlines():
         fields = line.split(":", 3)
         if len(fields) < 4 or not fields[1].isdigit():
             continue
         name = re.sub(r"\\(.)", r"\1", fields[3])
-        if not name:
-            continue
+        hidden = not name
+        if hidden:
+            if fields[0] != "yes" or not hidden_on:
+                continue
+            name = hidden_on
         heard = {"name": name, "signal": min(100, int(fields[1])), "locked": fields[2] not in ("", "--"),
-                 "joined": fields[0] == "yes"}
+                 "joined": fields[0] == "yes", "office": OFFICE in fields[2], "hidden": hidden}
         known = networks.setdefault(name, heard)
         known["signal"] = max(known["signal"], heard["signal"])
         known["joined"] = known["joined"] or heard["joined"]
+        known["hidden"] = known["hidden"] and heard["hidden"]
     return sorted(networks.values(), key=lambda network: (not network["joined"], -network["signal"], network["name"]))
 
 
@@ -148,17 +204,43 @@ def devices_in(shown: str) -> dict:
     return found
 
 
-def why_not(wrote: str) -> str:
+def why_not(wrote: str, office: bool = False) -> str:
     """Why a network was not joined, from what nmcli wrote about it."""
     if "No network with SSID" in wrote:
         return "The network is no longer there."
     if any(words in wrote for words in WRONG_PASSWORD):
-        return "The password was not accepted."
+        return "The user name or password was not accepted." if office else "The password was not accepted."
     if any(words in wrote for words in TIMED_OUT):
         return "The network was slow to answer. Aura keeps trying it."
     if any(words in wrote for words in NO_ADDRESS):
         return "The network gave Aura no address. Aura keeps trying it."
+    if office:
+        return "It could not be joined with that user name and password."
     return "It could not be joined."
+
+
+class _NotFollowed(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_ASK = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NotFollowed)
+
+
+def portal_at(check: str = PORTAL_CHECK, within_s: float = 10) -> tuple[str, str]:
+    """Whether the network lets the device through to the internet, asked of the check address over http:
+    ("full", "") when it answers as itself; ("portal", the page to open) when the network answers in its
+    place; ("none", "") when nothing answers."""
+    try:
+        answer = _ASK.open(urllib.request.Request(check, headers={"Cache-Control": "no-cache"}), timeout=within_s)
+        answer.read(64 * 1024)
+        status = answer.status
+    except urllib.error.HTTPError as error:
+        sent_to = error.headers.get("Location", "") if 300 <= error.code < 400 else ""
+        return "portal", sent_to if re.fullmatch(r"https?://\S+", sent_to or "") else check
+    except (OSError, ValueError):
+        return "none", ""
+    return ("full", "") if status == 204 else ("portal", check)
 
 
 def keeps_profile(wrote: str) -> bool:
@@ -177,6 +259,7 @@ class Wifi:
         bus.on("wifi.join", self._on_join)
         bus.on("wifi.forget", self._on_forget)
         bus.on("wifi.switch", self._on_switch)
+        bus.on("wifi.check", self._on_check)
         bus.on("lock.state", self._on_lock)
         threading.Thread(target=self._work, daemon=True, name="wifi").start()
 
@@ -197,9 +280,12 @@ class Wifi:
             bus.emit("wifi.refused", name=name, why=LOCKED)
         return True
 
-    def _on_join(self, name: str = "", password: str = "", **_kw) -> None:
+    def _on_join(self, name: str = "", password: str = "", user: str = "", hidden: bool = False, **_kw) -> None:
         if name and not self._stays("put on another network", name):
-            self._to_do.put(lambda: self._join(name, password))
+            self._to_do.put(lambda: self._join(name, password, user, bool(hidden)))
+
+    def _on_check(self, **_kw) -> None:
+        self._to_do.put(lambda: self._online(self._devices()["profile"]))
 
     def _on_forget(self, name: str = "", **_kw) -> None:
         if name and not self._stays("taken off its network", name):
@@ -247,7 +333,7 @@ class Wifi:
             if anew:
                 print(f"[wifi] The networks could not be listed: {wrote}")
             return None
-        return networks_in(wrote)
+        return networks_in(wrote, hidden_on=HIDDEN)
 
     def _devices(self) -> dict:
         shown, wrote = self._run("-t", "-f", "GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS",
@@ -256,14 +342,28 @@ class Wifi:
 
     def _say(self, networks: list[dict], on: bool = True, more: bool = False) -> None:
         devices = self._devices()
+        # The hidden network the device is on has no name in the list: it is the one of its profile.
+        networks = [{**network, "name": devices["profile"]} if network["name"] == HIDDEN else network
+                    for network in networks if network["name"] != HIDDEN or devices["profile"]]
         bus.emit("wifi.networks", networks=networks, on=on, cable=devices["cable"], more=more,
                  address=devices["address"] if any(network["joined"] for network in networks) else "")
 
-    def _join(self, name: str, password: str) -> None:
-        if password:
+    def _join(self, name: str, password: str, user: str = "", hidden: bool = False) -> None:
+        office = bool(user)
+        if password or office:
             self._run("connection", "delete", "id", name, within_s=LIST_S)      # there may be nothing to forget
-        joined, wrote = self._run("--wait", str(JOIN_S), "device", "wifi", "connect", name,
-                                  *(["password", password] if password else []), within_s=JOIN_S + 10)
+        if office:
+            made, wrote = self._run("connection", "add", "type", "wifi", "con-name", name, "ssid", name,
+                                    "wifi-sec.key-mgmt", "wpa-eap", "802-1x.eap", "peap",
+                                    "802-1x.phase2-auth", "mschapv2", "802-1x.identity", user,
+                                    "802-1x.password", password,
+                                    *(["802-11-wireless.hidden", "yes"] if hidden else []), within_s=LIST_S)
+            joined, wrote = self._run("--wait", str(JOIN_S), "connection", "up", "id", name,
+                                      within_s=JOIN_S + 10) if made else (False, wrote)
+        else:
+            joined, wrote = self._run("--wait", str(JOIN_S), "device", "wifi", "connect", name,
+                                      *(["password", password] if password else []),
+                                      *(["hidden", "yes"] if hidden else []), within_s=JOIN_S + 10)
         if joined and not self._is_on(name):
             joined = False
             if not wrote.startswith("Error"):
@@ -271,19 +371,42 @@ class Wifi:
         elif not joined and keeps_profile(wrote) and self._is_on(name):
             joined = True                   # NetworkManager finished as nmcli gave up
         if joined:
-            print(f"[wifi] Joined {name}")
+            print(f"[wifi] Joined {name}" + (" (an office network)" if office else "") + (" (hidden)" if hidden else ""))
             bus.emit("wifi.joined", name=name)
         else:
-            why = why_not(wrote)
+            why = why_not(wrote, office)
             print(f"[wifi] Could not join {name}: " + (wrote.replace(password, "(the password)") if password else wrote))
             bus.emit("wifi.refused", name=name, why=why)
-            if password and wrote.startswith("Error") and not keeps_profile(wrote):
+            if (password or office) and wrote.startswith("Error") and not keeps_profile(wrote):
                 self._run("connection", "delete", "id", name, within_s=LIST_S)   # what nmcli kept of the join
         self._look()
+        if joined:
+            self._online(name)
+
+    def _online(self, name: str) -> None:
+        """Whether the network the device is on reaches the internet, said to the screen ("wifi.online")."""
+        if not name:
+            bus.emit("wifi.online", name="", state="none", url="")
+            return
+        checked, wrote = self._run("networking", "connectivity", "check", within_s=CHECK_S)
+        state = wrote.strip() if checked and wrote.strip() in ONLINE_STATES else "unknown"
+        url = ""
+        if state in ("portal", "unknown"):
+            found, url = portal_at()
+            if state == "unknown":
+                state = found
+            elif found != "portal":
+                url = PORTAL_CHECK     # NetworkManager saw the page and the check here did not: open the check address
+        print(f"[wifi] {name}: the internet is {state}" + (f" (its page: {url})" if url else ""))
+        bus.emit("wifi.online", name=name, state=state, url=url)
 
     def _is_on(self, name: str) -> bool:
         """Whether the Wi-Fi is on this network, as NetworkManager has it."""
-        return any(network["joined"] and network["name"] == name for network in self._networks(anew=False) or [])
+        listed = self._networks(anew=False) or []
+        if any(network["joined"] and network["name"] == name for network in listed):
+            return True
+        return any(network["joined"] and network["name"] == HIDDEN for network in listed) \
+            and self._devices()["profile"] == name
 
     def _forget(self, name: str) -> None:
         """Delete what NetworkManager keeps for the network the Wi-Fi is on."""

@@ -37,6 +37,8 @@ from pathlib import Path
 # code, so a new import has to be added here and to the install lists.
 REQUIRED_IMPORTS = {
     "PySide6.QtQuick": "pip: PySide6-Essentials",
+    # The browser for a network's sign-in page; it fails to import without the libraries stage system brings.
+    "PySide6.QtWebEngineQuick": "pip: PySide6-Addons",
     "numpy": "pip: numpy",
     "scipy": "pip: scipy",
     "alsaaudio": "pip: pyalsaaudio",

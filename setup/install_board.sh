@@ -108,6 +108,19 @@ CTRANSLATE2_LIB_URL="https://apt.jetson-ai-lab.io/jp6/cu126/ctranslate2-$CTRANSL
 CTRANSLATE2_LIB_SHA256="ef7f2d2a9739dbba8101a0288cdb75682acd102dd19da2b9860cf0a50f3d1530"
 NATIVE_LIB_DIR="/usr/local/lib"
 
+# The browser in which a network's sign-in page is confirmed (a hotel's, a
+# cafe's: aura/device/wifi.py says when) is Qt WebEngine, from PySide6-Addons
+# in setup/requirements-board.txt. Qt built it on Ubuntu 20.04, and it asks
+# for libwebp.so.6, which Ubuntu 22.04 does not have (it has libwebp.so.7, of
+# another ABI). Ubuntu 20.04's own package of it, at its last security update,
+# is unpacked and its library alone put where the loader finds it; the
+# system's libwebp.so.7 and everything else of Ubuntu's stay as they are. The
+# other libraries it needs are Ubuntu 22.04's, in APT_PACKAGES.
+WEBP_LIB_URL="https://ports.ubuntu.com/ubuntu-ports/pool/main/libw/libwebp/libwebp6_0.6.1-2ubuntu0.20.04.3_arm64.deb"
+WEBP_LIB_SHA256="053fb0fae737303a7b1a502dfa07fe48a407656ccd7cfccb388116b7fa911d24"
+WEBP_LIB_FILE="libwebp.so.6.0.2"
+WEBP_LIB_LINK="libwebp.so.6"
+
 # torch: the CPU build from PyTorch's own index. The app uses torch on the
 # CPU only (speech detection and document embeddings). The Jetson GPU build
 # needs NVIDIA libraries JetPack does not include (cuDSS), and PyPI's build
@@ -203,6 +216,8 @@ APT_PACKAGES="
     bluez network-manager policykit-1 openssl avahi-daemon avahi-utils tzdata
     libusb-1.0-0 usbutils gpiod jetson-gpio-common
     unclutter xdotool x11-xserver-utils psmisc libglib2.0-bin openbox xloadimage libx11-6 libxfixes3
+    libnss3 libnspr4 libxcomposite1 libxdamage1 libxrandr2 libxtst6 libxkbfile1 libxkbcommon0 libgbm1 libdrm2
+    libevent-2.1-7 libminizip1 libopus0 libwebpdemux2 libwebpmux3 libxslt1.1 libdbus-1-3
 "
 
 # What a pack asks to be upgraded, of what is installed already: a fix of
@@ -1432,6 +1447,31 @@ install_whisper_library() {
     note "Installed $library"
 }
 
+webp_library() { echo "$NATIVE_LIB_DIR/$WEBP_LIB_FILE"; }
+
+# Put Ubuntu 20.04's libwebp.so.6 where the system's loader finds it, for the
+# sign-in browser (WEBP_LIB_URL says why). Only the library is taken from the
+# package; dpkg is not told of it.
+install_webp_library() {
+    local library work found
+    library="$(webp_library)"
+    if [ -f "$library" ] && [ -L "$NATIVE_LIB_DIR/$WEBP_LIB_LINK" ]; then
+        note "The sign-in browser's libwebp.so.6 already in place: $library"
+        return 0
+    fi
+    work="$(mktemp -d)"
+    note "Downloading libwebp.so.6 (the sign-in browser's)"
+    fetch_verified "$WEBP_LIB_URL" "$WEBP_LIB_SHA256" "$work/libwebp6.deb"
+    dpkg-deb -x "$work/libwebp6.deb" "$work/unpacked"
+    found="$(find "$work/unpacked" -type f -name "$WEBP_LIB_FILE" | head -n 1)"
+    [ -n "$found" ] || die "the package from $WEBP_LIB_URL has no $WEBP_LIB_FILE"
+    sudo install -m 644 -o root -g root "$found" "$library"
+    sudo ln -sfn "$WEBP_LIB_FILE" "$NATIVE_LIB_DIR/$WEBP_LIB_LINK"
+    sudo ldconfig
+    rm -rf "$work"
+    note "Installed $library"
+}
+
 # Put Seeed's xvf_host and its libraries in XVF_HOST_DIR, and install the udev
 # rule that lets the account use it.
 install_mic_tool() {
@@ -1644,7 +1684,7 @@ upgrades_asked() {
 }
 
 stage_system() {
-    say "Stage system: packages, Whisper's GPU library, the microphone's tuning tool, groups, the sudo, polkit and udev rules, automatic login to Aura's session, a boot without text, and the fan's profile (asks for the sudo password)"
+    say "Stage system: packages, Whisper's GPU library, the sign-in browser's libwebp, the microphone's tuning tool, groups, the sudo, polkit and udev rules, automatic login to Aura's session, a boot without text, and the fan's profile (asks for the sudo password)"
     local packages="$APT_PACKAGES" package
     if [ "$FROM_PACK" = 1 ]; then
         # For a pack, only what is not there: a start of the app with the network down is not failed for nothing.
@@ -1678,6 +1718,7 @@ stage_system() {
 
     install_runuser_link
     install_whisper_library
+    install_webp_library
     install_mic_tool
     install_usb_sound_rule
 
@@ -2074,6 +2115,12 @@ run_check() {
         echo "ok       $(whisper_library) (Whisper's GPU library)"
     else
         echo "MISSING  $(whisper_library) (Whisper's GPU library); run --stage system"
+        missing=1
+    fi
+    if [ -f "$(webp_library)" ] && [ -L "$NATIVE_LIB_DIR/$WEBP_LIB_LINK" ]; then
+        echo "ok       $(webp_library) (the sign-in browser's libwebp.so.6)"
+    else
+        echo "MISSING  $(webp_library) (the sign-in browser's libwebp.so.6); run --stage system"
         missing=1
     fi
 
