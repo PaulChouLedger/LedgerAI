@@ -3926,6 +3926,12 @@ def test_check_says_one_token_given_twice_is_not_a_second_bot(board):
     assert "same-secret" not in result.stdout
 
 
+def test_the_install_brings_an_editor_for_typing_the_tokens_over_ssh():
+    """The user, 24 December, 07:28: "add nano install to install script to also have ability to enter tokens
+    in manually after install via ssh". A listed package is installed by a tap too, and --check names it."""
+    assert "nano" in setting("APT_PACKAGES").split()
+
+
 def test_check_warns_of_an_env_others_can_read(board):
     assert board.run().returncode == 0
     (board.repo / ".env").write_text("A=1\nTELEGRAM_BOT_TOKEN='123:secret-value'\n")

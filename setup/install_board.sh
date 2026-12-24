@@ -209,13 +209,15 @@ VOICE_TOKENIZER_FILE="tokenizer.json"
 VOICE_TOKENIZER_URL="https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/00eac05ed3d16bdc3f6b5d598874019c34a89214/languages/english/tokenizer.json"
 VOICE_TOKENIZER_SHA256="f498428e1eafee50492f7be13dc9bfafcfc12e508cd0eb1b01c92ecd5d8c6687"
 
-# System packages (Ubuntu names).
+# System packages (Ubuntu names). nano: the bots' tokens may be typed into
+# .env over SSH after the install, besides ops/put_env.sh from the Mac.
 APT_PACKAGES="
     python3-venv python3-pip python3-dev build-essential cmake pkg-config git curl
     libsndfile1 libasound2-dev alsa-utils pulseaudio-utils ffmpeg
     bluez network-manager network-manager-config-connectivity-ubuntu policykit-1 openssl avahi-daemon avahi-utils tzdata
     libusb-1.0-0 usbutils gpiod jetson-gpio-common
     unclutter xdotool x11-xserver-utils psmisc libglib2.0-bin openbox xloadimage libx11-6 libxfixes3
+    nano
     libnss3 libnspr4 libxcomposite1 libxdamage1 libxrandr2 libxtst6 libxkbfile1 libxkbcommon0 libgbm1 libdrm2
     libevent-2.1-7 libminizip1 libopus0 libwebpdemux2 libwebpmux3 libxslt1.1 libdbus-1-3
 "
