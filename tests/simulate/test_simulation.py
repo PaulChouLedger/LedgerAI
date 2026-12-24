@@ -1257,6 +1257,8 @@ def test_a_number_is_not_found_inside_a_longer_one(sim):
     assert not says("School starts on Monday 5 September 2026.", "September 2")
     assert says("School starts on September 2.", "September 2") and says("On September 2, 2026.", "September 2")
     assert says("On Tuesdays.", "Tuesday"), "words are found inside longer ones"
+    assert says("It cost 1199.40 with tax.", "1199.4") and says("It cost 1199.4.", "1199.40") and says("It was 20.", "20")
+    assert not says("It cost 1199.45.", "1199.4") and not says("It cost 1199.4.", "1199.45") and not says("It was 200.", "20")
     assert sim.simulate.plain("Turn  oﬀ\nthe ﬂow: 2,500, then 1,5 and 12,34") == "turn off the flow: 2500, then 1,5 and 12,34"
 
 

@@ -726,8 +726,13 @@ NOT_FOUND = re.compile(
 
 def says(answer: str, fact: str) -> bool:
     """Whether `answer` has `fact` in it. A number is not found inside a
-    longer one: "750" is not in "1,750", nor "September 2" in "September 2026"."""
-    return re.search(r"(?<!\d)" + re.escape(plain(fact)) + r"(?!\d)", plain(answer)) is not None
+    longer one: "750" is not in "1,750", nor "September 2" in "September 2026".
+    A fact that ends in a decimal is found with zeros after it, or without them:
+    "1199.4" in "1199.40", and "1199.40" in "1199.4", but not "1199.4" in "1199.45"."""
+    fact = plain(fact)
+    decimal = re.search(r"\d\.\d*?(0*)$", fact)
+    pattern = re.escape(fact[:len(fact) - len(decimal.group(1))]) + "0*" if decimal else re.escape(fact)
+    return re.search(r"(?<!\d)" + pattern + r"(?!\d)", plain(answer)) is not None
 
 
 def checks(question: dict, result: dict, answered: bool = True) -> list[dict]:
