@@ -2446,11 +2446,13 @@ def test_what_names_a_document_by_its_files_name_and_finds_another_first_is_aske
     others = [passage(f"The token is sold in round {n}.", paper, 0.7 - n / 100, "Token") for n in range(8)]
     closest = passage("A token is earned for each quest.", guide, 0.5, "Rewards")
     worded = passage("Tokens buy seeds at the market.", guide, 0.3, "Market")
-    engine = engine_with(rule, Model(), [*others, closest])
+    engine = engine_with(rule, Model(), others)
+    engine._search.of_sides = {((guide,), False): [closest]}
+    engine._search.documents = {guide: "", paper: ""}
     engine._search.has_the_words_in = [worded]
     list(engine.reply("What does the guide say about tokens?", []))
     assert engine.gave == [closest, worded], "the guide's closest, then those of it that have the words"
-    assert engine._search.queries[-1][0] == "What does the say about tokens", "without the name's own words"
+    assert engine._search.asked_sides == [("What does the say about tokens", (guide,), False)], "without the name's own words"
     assert "[llm_engine] It is asked of the document it names: 2 passage(s) of it" in capsys.readouterr().out
     # ... and what is said of two documents, after "the" both, is weighed as before: it may set them side by side
     engine = engine_with(rule, Model(), [*others, closest])

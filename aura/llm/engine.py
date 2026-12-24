@@ -1726,7 +1726,7 @@ class LLMEngine:
             return []
         asked = without_its_name(question, file) or question
         have, of_it = set(), []
-        for passage in [*[one for one in self._search.find(asked, FOLLOWS_AMONG, 0.0) if one.file == file][:BY_NAME_ASKED_OF_IT],
+        for passage in [*self._search.of_a_side(asked, (file,), False, [], BY_NAME_ASKED_OF_IT),
                         *self._search.by_words(asked, BY_NAME_ASKED_OF_IT, BY_WORDS_WITHIN, (file,)), *found]:
             if passage.file == file and (passage.file, passage.text) not in have:
                 have.add((passage.file, passage.text))
