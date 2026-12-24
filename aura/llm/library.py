@@ -28,7 +28,7 @@ import numpy as np
 
 from ingest import api
 from ingest.api import Found, where
-from llm import about, maps
+from llm import about, chats, maps
 
 
 def as_listed(documents: api.Documents) -> tuple[dict, list]:
@@ -39,6 +39,12 @@ def as_listed(documents: api.Documents) -> tuple[dict, list]:
              for name, its in documents.files().items()}
     passages = [{"file": passage.file, "heading": passage.heading, "text": passage.text,
                  "parts": [list(part) for part in passage.parts]} for passage in documents.every()]
+    # ... and of a conversation, who wrote its first message and who its last (llm/chats.py)
+    for name, its in files.items():
+        if chats.is_one(its.get("facts")):
+            own = [passage["text"] for passage in passages if passage["file"] == name]
+            if own:
+                its["facts"] = chats.with_its_ends(its["facts"], own[0], own[-1])
     return files, passages
 
 

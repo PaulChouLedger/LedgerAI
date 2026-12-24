@@ -407,7 +407,7 @@ def test_the_search_says_what_was_counted_of_a_document_and_writes_it_about_the_
     found = {(passage.file, passage.heading): passage.text for passage in search.find("how many messages", 10, 0.0)}
     assert found[("messages.html", "About this document")].splitlines()[:2] == [
         'messages.html is one of my documents: a conversation named "Tobias Renner" of 5 messages, from 14 June 2025 to '
-        '16 June 2025: 3 from Tobias Renner and 2 from Mara Lind.',
+        '16 June 2025: 3 from Tobias Renner and 2 from Mara Lind; the first message is from Tobias Renner, the last from Tobias Renner.',
         "Messages in each month: June 2025: 5."]
     assert ('messages.html: a conversation named "Tobias Renner" of 5 messages, from 14 June 2025 to 16 June 2025\n'
             in found[("my documents", "The list of my documents")] + "\n")

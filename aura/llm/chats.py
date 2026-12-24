@@ -45,6 +45,22 @@ def is_one(counted) -> bool:
     return isinstance(counted, dict) and counted.get("kind") == "conversation" and bool(counted.get("messages"))
 
 
+# How the ingest writes a message of a conversation that says its day (ingest/parse/chat.py): "14 June, 09:12,
+# Mara Lind: ...", one a line; who wrote it is what stands between the time and the colon after it.
+WRITTEN_BY = re.compile(r"^\d{1,2} [A-Z][a-z]+, \d{1,2}:\d{2}, ([^:\n]+?): ")
+
+
+def with_its_ends(counted: dict, first: str, last: str) -> dict:
+    """`counted` with who wrote the first message and who the last ("first_by", "last_by"), read off the
+    first line of `first` and the last line of `last`, the conversation's first and last passages. The
+    counts did not say it, and asked who began the conversation, the 9B named the one it is named after."""
+    if not is_one(counted) or "first_by" in counted:
+        return counted
+    began = WRITTEN_BY.match(first.strip().split("\n")[0]) if first.strip() else None
+    ended = WRITTEN_BY.match(last.strip().split("\n")[-1]) if last.strip() else None
+    return {**counted, **({"first_by": began.group(1)} if began else {}), **({"last_by": ended.group(1)} if ended else {})}
+
+
 def described(counted: dict, whose: bool = True) -> str:
     """What was counted of a conversation, in words: 'a conversation named "Tobias Renner" of 1,430
     messages, from 14 June 2025 to 26 September 2026: 720 from Tobias Renner and 710 from Mara
@@ -71,6 +87,8 @@ def described(counted: dict, whose: bool = True) -> str:
         what += ": " + named[0]
     elif named:
         what += f", all from {by[0][0]}"
+    if counted.get("first_by") and counted.get("last_by") and len(by) > 1:
+        what += f"; the first message is from {counted['first_by']}, the last from {counted['last_by']}"
     return what
 
 
@@ -134,7 +152,10 @@ def over_time(counted: dict) -> str:
         said.append("; ".join(f"in {year}, {_so_many(count)}" for year, count in years.items()))
     span = f"it spans {len(every)} months" if len(every) > 1 else "it is all in one month"
     if counted.get("first") and counted.get("last"):
-        span += f", from its first message on {_day(counted['first'])} to its last on {_day(counted['last'])}"
+        span += (f", from its first message on {_day(counted['first'])}"
+                 + (f" (from {counted['first_by']})" if counted.get("first_by") else "")
+                 + f" to its last on {_day(counted['last'])}"
+                 + (f" (from {counted['last_by']})" if counted.get("last_by") else ""))
     said.append(span)
     said.append("month by month: " + by_month(counted))
     return "; ".join(said)

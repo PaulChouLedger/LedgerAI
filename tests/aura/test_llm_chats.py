@@ -89,3 +89,21 @@ def test_what_asks_of_its_times(asked):
 @pytest.mark.parametrize("asked", ["Who is Mara?", "Summarize my conversation with Tobias.", "What did Tobias say about the boat?"])
 def test_what_does_not_ask_of_its_times(asked):
     assert not chats.OF_ITS_TIMES.search(asked)
+
+
+def test_who_wrote_the_first_message_and_who_the_last_is_read_off_its_ends(tmp_path):
+    """Asked who began the conversation, the 9B named the one it is named after; the counts did not say."""
+    from ingest import parse
+    text = tmp_path / "chat.txt"
+    text.write_text("[14/06/2025, 18:02:11] Mara Lind: Did you see the listing?\n"
+                    "[14/06/2025, 18:03:40] Tobias Renner: It's ours.\n"
+                    "[03/07/2025, 09:40:02] Tobias Renner: We get berth C17.\n", encoding="utf-8")
+    read = parse.read(text)
+    counted = dict(read.counted, title="Tobias Renner")
+    lines = [block.text for block in read.blocks]
+    ends = chats.with_its_ends(counted, "\n".join(lines[:2]), "\n".join(lines[1:]))
+    assert (ends["first_by"], ends["last_by"]) == ("Mara Lind", "Tobias Renner")
+    assert chats.described(ends).endswith("; the first message is from Mara Lind, the last from Tobias Renner")
+    assert "first message on 14 June 2025 (from Mara Lind) to its last on 3 July 2025 (from Tobias Renner)" in chats.over_time(ends)
+    assert "first_by" not in chats.with_its_ends(counted, "Something else.", "")
+    assert chats.with_its_ends({}, lines[0], lines[-1]) == {}
