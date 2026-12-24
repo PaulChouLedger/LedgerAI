@@ -3332,3 +3332,15 @@ def test_what_asks_after_a_conversation_or_to_make_something_of_his_own_is_still
         engine._search.counted = {"messages.html": COUNTED}
         list(engine.reply(said, []))
         assert engine.gave, said
+
+
+def test_what_is_worked_out_of_a_workbook_is_worked_out_of_the_question_as_the_documents_write_it(asks_first):
+    """The Mac with the Orin NX's index, 24 December: "How much did the jet son boards cost?" was searched
+    for as "Jetson", and the rows were picked by the words as they were heard, which no row has."""
+    march, april, may, other = a_workbook()
+    engine = engine_with(asks_first, Models(("They ", "come ", "to ", "450.75.")), [other])
+    engine._search.documents = {"bought.xlsx": [march, april, may]}
+    engine._search.as_written = lambda question: question.replace("Mar ch", "March")
+    list(engine.reply("What's Mar ch plus April?", []))
+    [(messages, _settings)] = engine._llm.asked
+    assert "March and April together come to 450.75" in last_of(messages)

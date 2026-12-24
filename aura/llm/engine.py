@@ -2191,7 +2191,8 @@ class LLMEngine:
         self.timing = timing = {"search_s": time.monotonic() - asked}
         # What it asks of a workbook is worked out by the code (llm/sums.py), since the model adds up
         # wrongly and adds up all the same; she is given all of the workbook, and is not asked without it first.
-        workbook, worked_out = self._worked_out(prompt, found)
+        # (asked as the documents write what was heard a sound off: "the jet son boards" are their "Jetson")
+        workbook, worked_out = self._worked_out(self.as_written if self.as_heard and found else prompt, found)
         if worked_out:
             conversations = self._conversations()
             found = workbook + [passage for passage in found if passage not in workbook and passage.file not in conversations]
@@ -2258,7 +2259,7 @@ class LLMEngine:
             worked_out = sums.line(of_the_first)
             if worked_out:
                 print(f"[llm_engine] The sum of {len(sums.totals(of_the_first))} totals in them was worked out for her")
-            rows = sums.of_rows(prompt, of_the_first)
+            rows = sums.of_rows(self.as_written if self.as_heard else prompt, of_the_first)
             if rows:
                 worked_out = f"{worked_out} {rows}".strip()
                 print("[llm_engine] The sum of the rows it asks how much of was worked out for her, each named")
