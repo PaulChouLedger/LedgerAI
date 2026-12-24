@@ -117,8 +117,10 @@ PASSAGES_BY_WORDS = 4
 # document?", "Who is the CFO?", "Who is the marketing chief?"), is also looked up by that title in short
 # alone (a_title): with the question's other words beside it, a page that says "CEO" of somebody and
 # nothing else of the question fits worse than sentences that have "named" or "document" (the Mac with
-# the Orin NX's index, 24 December). This many of those passages are given after the others. 0: as before.
-BY_THE_TITLE = 2
+# the Orin NX's index, 24 December). This many of those passages are given after the others; two left out
+# the paper's own chief, for its first two such passages are of founders who are chiefs of other firms as
+# well. 0: as before.
+BY_THE_TITLE = 4
 _TITLE = re.compile(r"\b[Cc]hief\s+(?!of\b|the\b|a\b)([A-Za-z])[a-z]+(?:\s+[Oo]fficer)?\b|\b(C[A-Z]O)s?\b|\b(?!the\b|a\b|an\b|my\b|our\b|its\b|his\b|her\b)([A-Za-z])[a-z]+\s+chief\b")
 BY_WORDS_WITHIN = 0.8
 BY_WORDS_SCORE_SPAN = 0.15
