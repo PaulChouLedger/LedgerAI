@@ -1794,7 +1794,7 @@ class LLMEngine:
         if MADE_UP is not None and MADE_UP.search(said) and not MINE.search(said) and not self._named_document(said):
             return "is not given, as this asks her to make something up"
         if REMARKS_GET_NO_MESSAGES and ASKS is not None and not ASKS.search(text) and not REQUEST.search(said) \
-                and not (self.named or self._named_document(said)) \
+                and not (self.named or self._named_document(said) or OF_A_CONVERSATION.search(said) or WHOLE.search(said)) \
                 and set(passage.file for passage in found) <= set(self._conversations()):
             return "is not given, as this asks for nothing and they are messages"
         if WEAK_UNDER is None or found[0].score >= WEAK_UNDER:

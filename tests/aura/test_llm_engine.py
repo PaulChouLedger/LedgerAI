@@ -3326,7 +3326,8 @@ def test_a_remark_is_given_no_message_of_a_conversation_and_what_asks_to_make_so
 
 
 def test_what_asks_after_a_conversation_or_to_make_something_of_his_own_is_still_given_it(rule):
-    for said in ["Tell me a story from my messages.", "Write a poem about my messages."]:
+    for said in ["Tell me a story from my messages.", "Write a poem about my messages.",
+                 "Quick summary of the conversation, please.", "A summary, please."]:
         engine = engine_with(rule, Model(), of_the_conversation())
         engine._search.counted = {"messages.html": COUNTED}
         list(engine.reply(said, []))
