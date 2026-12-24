@@ -283,6 +283,17 @@ NAMES_HIS_OWN = re.compile(r"\b(my|our)\s+\w", re.IGNORECASE)
 # until 14 December.
 WEAK_UNDER = 0.62
 WEAK_WITH = 0.25
+# A remark ("Good morning.") is given no message of a conversation he exported, however close: a
+# conversation is made of such remarks, and on the Mac with the Orin NX's index, 24 December, "Good
+# morning." found its messages at 0.65 and was given them. What asks her to make something up ("Tell me
+# a joke.") is given nothing of the documents, unless it speaks of his own or names a document. None,
+# False: as before.
+REMARKS_GET_NO_MESSAGES = True
+MADE_UP = re.compile(
+    r"^\W*(?:(?:please|can you|could you|would you|will you|now|okay|ok|hey|aura)\W+)*"
+    r"(?:tell|give|write|make up|make|sing|share|invent|compose)\s+(?:me\s+|us\s+)?"
+    r"(?:a|an|another|one more|some)\s+(?:\w+\s+)?(?:jokes?|story|stories|riddles?|poems?|limericks?|haikus?|songs?|puns?"
+    r"|fun facts?|tongue twisters?)\b", re.IGNORECASE)
 # And a remark needs more than the documents' words: it is given what was found only when that scores
 # WEAK_UNDER. What asks for something (ASKS: it has a question mark, begins as a question or a request
 # does, or speaks of "my" or "our") is given it at a lower score when the documents have its words, as
@@ -1780,6 +1791,12 @@ class LLMEngine:
             return "is not given, as this ends the conversation"
         if THE_CLOCK is not None and THE_CLOCK.match(said):
             return "is not given, as this asks for the time or the day"
+        if MADE_UP is not None and MADE_UP.search(said) and not MINE.search(said) and not self._named_document(said):
+            return "is not given, as this asks her to make something up"
+        if REMARKS_GET_NO_MESSAGES and ASKS is not None and not ASKS.search(text) and not REQUEST.search(said) \
+                and not (self.named or self._named_document(said)) \
+                and set(passage.file for passage in found) <= set(self._conversations()):
+            return "is not given, as this asks for nothing and they are messages"
         if WEAK_UNDER is None or found[0].score >= WEAK_UNDER:
             return ""
         # Each reason is words written here, with no bracket in them: the report by Telegram knows the line

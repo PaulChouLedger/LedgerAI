@@ -2656,7 +2656,9 @@ def test_what_asks_for_advice_is_given_nothing_of_a_conversation(rule, asked, ca
     engine = a_conversation(rule)
     list(engine.reply(asked, []))
     assert engine.gave == []
-    assert "[llm_engine] It asks for advice: 3 passage(s) of 1 conversation(s) are left out" in capsys.readouterr().out
+    out = capsys.readouterr().out       # (a remark that names nothing is given no message before that is weighed)
+    assert ("[llm_engine] It asks for advice: 3 passage(s) of 1 conversation(s) are left out" in out
+            or "is not given, as this asks for nothing and they are messages" in out)
 
 
 def test_what_asks_for_advice_is_asked_without_the_passages_first_and_as_one_to_think_through(rule):
@@ -3310,3 +3312,22 @@ def test_what_was_heard_a_sound_off_of_the_documents_words_is_searched_for_as_th
     engine._search.queries.clear()
     list(engine.reply("What did I spend in Agust?", []))
     assert engine._search.queries[0][0] == "What did I spend in Agust?"
+
+
+@pytest.mark.parametrize("said", ["Good morning.", "Tell me a joke.", "Can you tell me another joke?"])
+def test_a_remark_is_given_no_message_of_a_conversation_and_what_asks_to_make_something_up_nothing(rule, said, capsys):
+    """The Mac with the Orin NX's index, 24 December: "Good morning." found a conversation's messages at
+    0.65 and was given them, and so was "Tell me a joke."."""
+    engine = engine_with(rule, Model(), of_the_conversation())
+    engine._search.counted = {"messages.html": COUNTED}
+    list(engine.reply(said, []))
+    assert engine.gave == []
+    assert "[llm_engine] Passages: none (the nearest, at 0.70, is not given, as this " in capsys.readouterr().out
+
+
+def test_what_asks_after_a_conversation_or_to_make_something_of_his_own_is_still_given_it(rule):
+    for said in ["Tell me a story from my messages.", "Write a poem about my messages."]:
+        engine = engine_with(rule, Model(), of_the_conversation())
+        engine._search.counted = {"messages.html": COUNTED}
+        list(engine.reply(said, []))
+        assert engine.gave, said
