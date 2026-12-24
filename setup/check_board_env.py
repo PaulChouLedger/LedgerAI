@@ -58,6 +58,13 @@ REQUIRED_IMPORTS = {
     "resemblyzer": "pip: resemblyzer",
 }
 
+# Modules whose import needs libraries of the system that stage system brings (setup/install_board.sh:
+# APT_PACKAGES and WEBP_LIB_URL). A tap makes the pack's environment (--prepare) before that pack's stage system
+# can run, which is at the next start (--from-pack), so for --prepare (--system-later) such a library missing
+# is what is still to come, and nothing else is: a plain check says MISSING until it is there.
+NEEDS_THE_SYSTEM_STAGE = ("PySide6.QtWebEngineQuick",)
+_A_LIBRARY_MISSING = "cannot open shared object file"
+
 SILERO_CACHE = Path.home() / ".cache" / "torch" / "hub" / "snakers4_silero-vad_master"
 
 
@@ -78,13 +85,17 @@ def short(error):
     return text.splitlines()[0][:200]
 
 
-def check_imports(report):
+def check_imports(report, system_later=False):
     for name, source in REQUIRED_IMPORTS.items():
         try:
             importlib.import_module(name)
             report.ok(f"import {name}")
         except Exception as error:  # ImportError, or OSError from a missing system library
-            report.fail(f"import {name}", f"{short(error)}  [{source}]")
+            if system_later and name in NEEDS_THE_SYSTEM_STAGE and _A_LIBRARY_MISSING in str(error):
+                report.ok(f"import {name}", f"installed; {short(error).split(':')[1].strip()} comes with stage system, "
+                                            "at the start after the tap")
+            else:
+                report.fail(f"import {name}", f"{short(error)}  [{source}]")
 
 
 def check_speech_is_found(report, repo_root):
@@ -442,6 +453,8 @@ def embedding_repo_id(name):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--models", action="store_true", help="also check the model files")
+    parser.add_argument("--system-later", action="store_true",
+                        help="for --prepare: a system library that stage system brings may still be missing")
     parser.add_argument("--llm-file", help="path of the LLM model file")
     parser.add_argument("--llm-sha256", default="", help="expected SHA-256 of the LLM model file")
     parser.add_argument("--filler-file", help="path of the small model's file, which writes the phrase said while an answer is worked out")
@@ -464,7 +477,7 @@ def main(argv=None):
 
     report = Report()
     print(f"-- Python {sys.version.split()[0]} at {sys.executable}")
-    check_imports(report)
+    check_imports(report, system_later=args.system_later)
     check_numpy_1(report)
     check_torch_is_cpu_build(report)
     check_single_onnxruntime(report)

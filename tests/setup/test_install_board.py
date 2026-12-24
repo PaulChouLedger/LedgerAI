@@ -179,6 +179,10 @@ case "$*" in
   -c*) echo "  with WHISPER_MODEL=${WHISPER_MODEL:-} EMBEDDING_MODEL=${EMBEDDING_MODEL:-}" >> "$FAKE_STATE/calls.log" ;;
   *check_board_env.py*)
     if [ -e "$FAKE_STATE/env_broken" ]; then echo "MISSING  import torch: stand-in"; exit 1; fi
+    # The sign-in browser's import, without the library stage system brings: what the real check says.
+    if [ ! -e "$FAKE_STATE/webp_on_the_board" ] && [[ "$*" != *--system-later* ]]; then
+      echo "MISSING  import PySide6.QtWebEngineQuick: ImportError: libwebp.so.6: cannot open shared object file"; exit 1
+    fi
     echo "-- every required item is in place"
     ;;
 esac
@@ -459,6 +463,7 @@ class Board:
         self.tarball = library_tarball(f"./lib/{self.library_name}")
         (self.state / "library_tarball").write_bytes(self.tarball)
         self.webp = webp_package()
+        (self.state / "webp_on_the_board").touch()
         self.webp_sha256 = hashlib.sha256(self.webp).hexdigest()
         (self.state / "webp_package").write_bytes(self.webp)
         (self.state / "mic_tool").mkdir()
@@ -2733,6 +2738,24 @@ def test_prepare_makes_the_environment_and_the_models_once(board):
     assert not [call for call in board.calls() if call.startswith(("curl", "venv-python -m pip", "python3 -m venv"))]
 
 
+def test_a_tap_takes_a_pack_whose_environment_needs_a_library_only_its_stage_system_brings(board, tmp_path):
+    """The lead, 24 December, 09:43: the tap of 2fb29031 was refused. Its --prepare checked the environment,
+    whose sign-in browser needs libwebp.so.6, which only stage system puts there, and that runs at the start
+    after the tap (--from-pack). So --prepare lets that library be missing, and nothing else."""
+    (board.state / "webp_on_the_board").unlink()
+    result = board.run("--prepare")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [call for call in board.calls() if "check_board_env.py" in call][-1].endswith("check_board_env.py --system-later")
+    assert (board.venv / "installed-versions.txt").is_file(), "the environment is whole for the pack"
+    # Until it is there, a check made otherwise says so, the install's own too.
+    checks = board.run("--stage", "python")
+    assert checks.returncode != 0 and "MISSING  import PySide6.QtWebEngineQuick" in checks.stdout
+    assert "--system-later" not in [call for call in board.calls() if "check_board_env.py" in call][-1]
+    tree, more = for_a_pack(board, tmp_path)
+    assert board.run("--from-pack", more=more).returncode == 0
+    assert (board.lib_dir / "libwebp.so.6.0.2").read_bytes() == WEBP_BYTES, "the start after the tap brings it"
+
+
 def test_prepare_puts_the_models_where_it_is_told_and_takes_none_away(board, tmp_path):
     """Made for a pack that is not in place yet: the models go where the running tree's are, and a model only
     the running tree loads stays, for it and for the pack's being put back."""
@@ -3376,6 +3399,31 @@ def test_torch_is_imported_before_the_package_that_tells_voices_apart():
     torch then fails ("undefined symbol: sbgemm_"): the check would say MISSING of a board that has both."""
     order = list(required_imports())
     assert order.index("torch") < order.index("resemblyzer")
+
+
+@pytest.mark.parametrize("error, system_later, missing", [
+    (ImportError("libwebp.so.6: cannot open shared object file: No such file or directory"), True, 0),
+    (ImportError("libwebp.so.6: cannot open shared object file: No such file or directory"), False, 1),
+    (ImportError("libnss3.so: cannot open shared object file: No such file or directory"), True, 0),
+    (ModuleNotFoundError("No module named 'PySide6.QtWebEngineQuick'"), True, 1),
+], ids=["for a tap", "checked", "another of its libraries, for a tap", "the package itself missing"])
+def test_only_a_system_library_still_to_come_is_let_pass_for_a_tap(monkeypatch, capsys, error, system_later, missing):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("check_board_env_under_test", CHECK_ENV)
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    monkeypatch.setattr(check, "REQUIRED_IMPORTS", {"PySide6.QtWebEngineQuick": "pip: PySide6-Addons", "torch": "x: torch"})
+
+    def importing(name):
+        if name == "PySide6.QtWebEngineQuick":
+            raise error
+        raise ImportError("libwebp.so.6: cannot open shared object file")     # not a module that waits for it
+    monkeypatch.setattr(check.importlib, "import_module", importing)
+    report = check.Report()
+    check.check_imports(report, system_later=system_later)
+    assert report.missing == missing + 1, capsys.readouterr().out
+    if not missing:
+        assert "comes with stage system" in capsys.readouterr().out
 
 
 def the_check(monkeypatch, tmp_path, model=None, file="there", trims=None):

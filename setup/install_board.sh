@@ -1837,7 +1837,8 @@ stage_python() {
 
     rm -f "$AURA_VENV_DIR/installed-versions.txt"
     say "Checking the environment"
-    "$VENV_PYTHON" "$SOURCE_DIR/setup/check_board_env.py"
+    # shellcheck disable=SC2086
+    "$VENV_PYTHON" "$SOURCE_DIR/setup/check_board_env.py" ${CHECK_ENV_ARGS:-}
     # Written last: an environment that has it was built whole for its list (--prepare goes by it).
     venv_pip freeze > "$AURA_VENV_DIR/installed-versions.txt"
     note "Exact versions recorded in $AURA_VENV_DIR/installed-versions.txt"
@@ -2638,7 +2639,11 @@ prepare() {
         note "The Python environment for this tree is whole: $AURA_VENV_DIR"
     else
         tidy_environments
+        # A pack's stage system, which brings the libraries some modules load, runs only at the start after
+        # the tap (--from-pack): the check is not to refuse the pack for one of them being missing yet.
+        CHECK_ENV_ARGS="--system-later"
         stage_python
+        CHECK_ENV_ARGS=""
     fi
     if [ "$(cat "$MODELS_DIR/$MODELS_READY" 2>/dev/null)" = "$(models_fingerprint)" ]; then
         note "The models for this tree are whole: $MODELS_DIR"
