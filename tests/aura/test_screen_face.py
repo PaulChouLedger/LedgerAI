@@ -16,7 +16,7 @@ sys.path.insert(0, str(REPO / "aura"))
 
 from screen import face as face_module      # noqa: E402
 from screen.face import (BOOT_MARKS, BOOT_USUALLY_S, RESTART_ASKED_FOR_S, WITHOUT, FILES_GO_WITHIN_S, FILES_LOOK_EVERY_S, PAGE_STAYS_S, SOUND_STAYS_S, UNLOCKING_S,    # noqa: E402
-                         WIFI_LOOKS_EVERY_S, Face, clock, day)
+                         WIFI_LOOKS_EVERY_S, PORTAL_CHECKS_EVERY_S, PORTAL_STAYS_S, Face, clock, day)
 
 QUESTION = "Who is the plumber?"
 
@@ -122,7 +122,7 @@ def starting():
 
 
 NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking": False, "choosing": "", "about": "",
-           "joining": "", "refused": "", "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
+           "joining": "", "refused": "", "step": "", "hidden": False, "online": "", "signIn": False, "portal": "", "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
            "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck", "updateSays": "", "fetching": False, "finish": False, "asleepAfter": "15 minutes", "summary": False,
            "documents": [], "report": "", "words": "",
            "handle": "", "begun": False, "update": "", "removing": "", "following": False,
@@ -840,13 +840,13 @@ def test_the_wifi_page_lists_the_networks_the_one_it_is_on_first_then_by_their_b
     told.hears(("weak", 20, True, False), ("Zebra", 90, True, False), ("apple", 70, False, False), ("middling", 50, True, False),
                ("Home", 34, True, True), ("edge", 33, True, False), ("top", 67, True, False))
     assert told.face.shows()["networks"] == [
-        {"name": "Home", "bars": 2, "locked": True, "joined": True},
-        {"name": "apple", "bars": 3, "locked": False, "joined": False},
-        {"name": "top", "bars": 3, "locked": True, "joined": False},
-        {"name": "Zebra", "bars": 3, "locked": True, "joined": False},
-        {"name": "middling", "bars": 2, "locked": True, "joined": False},
-        {"name": "edge", "bars": 1, "locked": True, "joined": False},
-        {"name": "weak", "bars": 1, "locked": True, "joined": False}]
+        {"name": "Home", "bars": 2, "locked": True, "joined": True, "office": False},
+        {"name": "apple", "bars": 3, "locked": False, "joined": False, "office": False},
+        {"name": "top", "bars": 3, "locked": True, "joined": False, "office": False},
+        {"name": "Zebra", "bars": 3, "locked": True, "joined": False, "office": False},
+        {"name": "middling", "bars": 2, "locked": True, "joined": False, "office": False},
+        {"name": "edge", "bars": 1, "locked": True, "joined": False, "office": False},
+        {"name": "weak", "bars": 1, "locked": True, "joined": False, "office": False}]
 
 
 def test_the_list_stands_still_while_the_strengths_change_a_little(told):
@@ -954,6 +954,140 @@ def test_a_password_is_not_sent(told, when):
     assert told.face.asks() == []
 
 
+# The user, 24 December: "A network that hides its name is left off the list. A network that asks for a user
+# name as well as a password, as some offices do, is not handled. This needs to be added. What about networks
+# that require a confirmation on a browser before joining?" The bus is Aura connectivity's (device/wifi.py).
+OFFICE = {"name": "Kestrel Works", "signal": 70, "locked": True, "joined": False, "office": True}
+CHECK = ("wifi.check", {})
+
+
+def steps(told):
+    shown = told.face.shows()
+    return {name: shown[name] for name in ("step", "choosing", "hidden", "joining", "refused")}
+
+
+def test_the_keys_are_up_for_a_password_of_a_network_that_wants_one(told):
+    told.on_the_wifi_page().face.choose("Alder Home")
+    assert steps(told) == {"step": "password", "choosing": "Alder Home", "hidden": False, "joining": "", "refused": ""}
+
+
+def test_an_office_network_asks_for_a_user_name_then_the_password_and_both_go_with_the_join(told):
+    told.on_the_wifi_page().on("wifi.networks", networks=[OFFICE])
+    told.face.choose("Kestrel Works")
+    assert steps(told)["step"] == "user"
+    told.face.join("not-yet-a-password")
+    assert told.face.asks() == [], "not before the user name"
+    told.face.next_step("")
+    assert steps(told)["step"] == "user", "a user name is something"
+    told.face.next_step("j.okafor")
+    assert steps(told)["step"] == "password"
+    told.face.join("made-up-pass")
+    assert told.face.asks() == [("wifi.join", {"name": "Kestrel Works", "password": "made-up-pass", "user": "j.okafor"})]
+    told.on("wifi.refused", name="Kestrel Works", why="The user name or password was not accepted.")
+    assert steps(told) == {"step": "password", "choosing": "Kestrel Works", "hidden": False, "joining": "",
+                           "refused": "The user name or password was not accepted."}
+    told.face.back()
+    told.face.asks()
+    told.face.choose("Kestrel Works")
+    assert steps(told)["step"] == "user", "the user name is typed again, and may be what was wrong"
+    told.face.next_step("j.okafor2")
+    told.face.join("made-up-pass")
+    assert told.face.asks()[-1] == ("wifi.join", {"name": "Kestrel Works", "password": "made-up-pass", "user": "j.okafor2"})
+
+
+def test_a_network_that_does_not_say_its_name_is_joined_by_the_name_typed_with_or_without_a_password(told):
+    told.on_the_wifi_page().face.other()
+    assert steps(told) == {"step": "name", "choosing": "", "hidden": True, "joining": "", "refused": ""}
+    for not_a_name in ("", "   ", "x" * 33, "é" * 17):
+        told.face.next_step(not_a_name)
+        assert steps(told)["step"] == "name", f"{not_a_name!r}: 32 bytes at the most, and something"
+    told.face.next_step("Back Room")
+    assert steps(told) == {"step": "password", "choosing": "Back Room", "hidden": True, "joining": "", "refused": ""}
+    told.face.join("")
+    assert told.face.asks() == [("wifi.join", {"name": "Back Room", "password": "", "hidden": True})]
+    told.on("wifi.refused", name="Back Room", why="No network of that name was found.")
+    told.face.join("plum-tree-42")
+    assert told.face.asks() == [("wifi.join", {"name": "Back Room", "password": "plum-tree-42", "hidden": True})]
+    told.on("wifi.joined", name="Back Room")
+    assert steps(told) == {"step": "", "choosing": "", "hidden": False, "joining": "", "refused": ""}
+
+
+@pytest.mark.parametrize("when", ["the Wi-Fi is off", "a network is being joined", "the page is not open"])
+def test_other_network_does_nothing(told, when):
+    told.on_the_wifi_page()
+    if when == "the Wi-Fi is off":
+        told.face.switch(False)
+    elif when == "a network is being joined":
+        told.face.choose("AlderGuest")
+    else:
+        told.face.back()
+    told.face.asks()
+    told.face.other()
+    assert steps(told)["step"] == ""
+
+
+def test_the_wake_phrase_does_not_close_the_page_while_a_name_is_typed(told):
+    told.on_the_wifi_page().face.other()
+    assert told.wake_phrase().face.shows()["page"] == "wifi" and steps(told)["step"] == "name"
+
+
+def on_a_network_that_wants_its_page_confirmed(told):
+    told.on_the_wifi_page().face.choose("AlderGuest")
+    told.on("wifi.joined", name="AlderGuest").hears(("AlderGuest", 71, False, True), STREET[0])
+    told.on("wifi.online", name="AlderGuest", state="portal", url="http://login.example.test/start")
+    told.face.asks()
+    return told
+
+
+def test_a_network_that_wants_its_page_confirmed_has_a_row_that_opens_it_on_the_face(told):
+    told.on_the_wifi_page().face.choose("AlderGuest")
+    told.on("wifi.joined", name="AlderGuest").hears(("AlderGuest", 71, False, True), STREET[0])
+    assert told.face.shows()["signIn"] is False
+    told.face.open("portal")
+    assert told.face.shows()["page"] == "wifi", "no page to confirm: nothing opens"
+    told.on("wifi.online", name="AlderGuest", state="portal", url="http://login.example.test/start")
+    shown = told.face.shows()
+    assert (shown["signIn"], shown["online"], shown["portal"]) == (True, "portal", "http://login.example.test/start")
+    told.face.open("portal")
+    assert told.face.shows()["page"] == "portal"
+
+
+def test_while_the_page_is_shown_the_app_is_asked_whether_it_lets_the_device_through_and_then_the_list_says_so(told):
+    on_a_network_that_wants_its_page_confirmed(told).face.open("portal")
+    assert told.face.asks() == []
+    assert told.wait(PORTAL_CHECKS_EVERY_S).face.asks() == [CHECK]
+    told.wait(3).face.portal_loaded()
+    assert told.face.asks() == [CHECK], "a page loaded: it may be the one that says it is done"
+    told.wait(1).face.portal_loaded()
+    assert told.face.asks() == [], "not twice in a second or two"
+    told.on("wifi.online", name="AlderGuest", state="full", url="")
+    shown = told.face.shows()
+    assert (shown["page"], shown["signIn"], shown["online"]) == ("wifi", False, "full")
+
+
+def test_back_from_the_page_asks_again_and_goes_to_the_list(told):
+    on_a_network_that_wants_its_page_confirmed(told).face.open("portal")
+    told.face.back()
+    assert told.face.asks()[0] == CHECK and told.face.shows()["page"] == "wifi"
+
+
+def test_the_page_stays_while_it_is_used_and_the_wake_phrase_does_not_close_it(told):
+    on_a_network_that_wants_its_page_confirmed(told).face.open("portal")
+    assert told.wake_phrase().face.shows()["page"] == "portal"
+    assert told.wait(PAGE_STAYS_S * 2).face.shows()["page"] == "portal"
+    assert told.wait(PORTAL_STAYS_S).face.shows()["page"] == "", "nobody at it for five minutes"
+
+
+def test_what_was_said_of_another_network_or_of_one_the_device_left_signs_nothing_in(told):
+    on_a_network_that_wants_its_page_confirmed(told).face.open("portal")
+    told.hears(("AlderGuest", 71, False, False), STREET[0])
+    shown = told.face.shows()
+    assert (shown["page"], shown["signIn"]) == ("wifi", False), "it is on no network now"
+    told.hears(("AlderGuest", 71, False, True), STREET[0])
+    told.on("wifi.online", name="Alder Home", state="portal", url="http://login.example.test/start")
+    assert told.face.shows()["signIn"] is False
+
+
 def test_back_goes_from_the_password_to_the_list_from_the_list_to_the_settings_and_from_them_to_the_face(told):
     told.on_the_wifi_page().face.choose("Alder Home")
     told.on("wifi.refused", name="Alder Home", why="The password was not accepted.")
@@ -1031,7 +1165,7 @@ def test_a_page_that_closes_takes_the_password_view_with_it(told, closed_by):
 
 def test_what_the_app_says_of_the_wifi_while_no_page_is_open_is_kept_for_the_settings(told):
     told.hears(("Alder Home", 82, True, True), address="192.168.1.20")
-    assert told.face.shows() == {**AT_REST, "networks": [{"name": "Alder Home", "bars": 3, "locked": True, "joined": True}],
+    assert told.face.shows() == {**AT_REST, "networks": [{"name": "Alder Home", "bars": 3, "locked": True, "joined": True, "office": False}],
                                  "network": "Alder Home", "address": "192.168.1.20"}
     assert told.opens().face.shows()["looking"] is False, "there is one to show meanwhile"
 

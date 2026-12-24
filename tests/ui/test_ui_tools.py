@@ -31,6 +31,9 @@ PYTHON = REPO / ".venv-ui" / "bin" / "python"
 # What PySide6-Essentials has, which is all the board gets. A module from PySide6-Addons
 # (Qt5Compat.GraphicalEffects, QtQuick3D, QtCharts) would draw on a Mac and fail on the board.
 MAY_IMPORT = {"QtQuick", "QtQuick.Shapes", "QtQuick.Effects", "QtQuick.Layouts", "LiquidGlass", "AuraKit"}
+# The browser of a network's sign-in page, and nothing else: the board gets PySide6-Addons for it alone
+# (setup/requirements-board.txt), and the face is drawn where it is not there (PortalPage.qml loads it).
+MAY_IMPORT_TOO = {"PortalView.qml": {"QtWebEngine"}}
 
 
 def qml_files():
@@ -69,7 +72,8 @@ def test_the_screens_import_only_what_the_board_gets():
     assert qml_files()
     for path in qml_files():
         imports = set(re.findall(r"^import\s+([A-Za-z0-9_.]+)", path.read_text(), re.M))
-        assert imports <= MAY_IMPORT, f"{path.relative_to(REPO)} imports {sorted(imports - MAY_IMPORT)}"
+        may = MAY_IMPORT | MAY_IMPORT_TOO.get(path.name, set())
+        assert imports <= may, f"{path.relative_to(REPO)} imports {sorted(imports - may)}"
 
 
 def test_every_icon_a_screen_names_is_in_the_kit():
@@ -424,7 +428,11 @@ STATES = {
     "the Wi-Fi page while she speaks": ({**ON_A_NETWORK, "joining": "AlderGuest", "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, WIFI),
     "the Wi-Fi page with the Wi-Fi switched off": ({"page": "wifi", "radio": "false"}, {"back"}),
     "the network the device is on, alone": ({**ON_A_NETWORK, "about": "Alder Home"}, {"forget", "back"}),
-    "a password being typed": ({**ON_A_NETWORK, "choosing": "Number 9", "typed": "plum-tree"}, {"back"}),
+    "a password being typed": ({**ON_A_NETWORK, "choosing": "Number 9", "step": "password", "typed": "plum-tree"}, {"back"}),
+    "the name of a network that is not listed being typed": ({**ON_A_NETWORK, "step": "name", "hidden": "true", "typed": "Attic"}, {"back"}),
+    "an office network's user name being typed": ({**ON_A_NETWORK, "choosing": "Number 9", "step": "user", "typed": "guest.42"}, {"back"}),
+    "the Wi-Fi page on a network that wants its page confirmed": (
+        {**ON_A_NETWORK, "online": "portal", "signIn": "true", "portal": "http://192.168.1.1/"}, WIFI | {"signin"}),
     "the files page, with what a phone or a computer is let in with": (
         {"page": "files", "files": "connect", "where": "192.168.1.20", "qr": QR, "code": "418 205", "network": "Alder Home"},
         {"phone", "computer", "list", "back"}),
@@ -486,7 +494,7 @@ STATES = {
     "the files page told of a document while it lets a phone in": (
         {"page": "files", "files": "connect", "way": "phone", "where": "192.168.1.20", "qr": QR, "code": "418 205",
          "documents": DOCUMENTS, "removing": "car_insurance.pdf", "room": "true"}, {"back"}),
-    "a password that was refused": ({**ON_A_NETWORK, "choosing": "Number 9", "typed": "plum-tree-24", "refused": "The password was not accepted."}, {"back"}),
+    "a password that was refused": ({**ON_A_NETWORK, "choosing": "Number 9", "step": "password", "typed": "plum-tree-24", "refused": "The password was not accepted."}, {"back"}),
     # There is no page while she starts or shuts down, whatever the face is told (asleep it is dark: below).
     "starting, told to show a page": ({"mode": "boot", "progress": 0.3, "page": "settings"}, set()),
     "shutting down, told to show a page": ({"mode": "shutdown", "seconds": 7, "progress": 0.6, "page": "settings"}, set()),
@@ -927,12 +935,12 @@ def test_the_wifi_page_shows_what_it_is_told(tmp_path):
     assert differ(listed, picture("fewer", networks=json.dumps(json.loads(NETWORKS)[:2]))) > 300, "two rows of the list are gone"
     assert differ(listed, picture("another joined", network="AlderGuest", networks=NETWORKS.replace("true}", "false}", 1))) > 20
     assert 20 < differ(listed, picture("joining", joining="Number 9")) < 4000, "the words over the list, and the other rows dimmed"
-    typing = picture("typing", choosing="Number 9")
+    typing = picture("typing", choosing="Number 9", step="password")
     assert differ(typing, listed) > 3000, "the keyboard is in the list's place"
-    begun = picture("begun", choosing="Number 9", typed="plum")
+    begun = picture("begun", choosing="Number 9", step="password", typed="plum")
     assert 20 < differ(typing, begun) < 600, "the field alone"
-    assert differ(begun, picture("typed", choosing="Number 9", typed="plum-tree")) > 1200, "long enough for a password: the key that joins is lit"
-    assert 20 < differ(typing, picture("refused", choosing="Number 9", refused="The password was not accepted.")) < 1500
+    assert differ(begun, picture("typed", choosing="Number 9", step="password", typed="plum-tree")) > 1200, "long enough for a password: the key that joins is lit"
+    assert 20 < differ(typing, picture("refused", choosing="Number 9", step="password", refused="The password was not accepted.")) < 1500
     off = picture("off", radio="false", networks="[]", network="")
     assert differ(off, listed) > 3000, "switched off there is no list"
     assert differ(off, picture("off, whatever else", radio="false")) == 0, "whatever the face still has of the networks"
@@ -958,8 +966,8 @@ def test_names_and_passwords_are_shown_as_they_are_written_not_as_markup(tmp_pat
     def picture(name, word):
         networks = json.dumps([{"name": word, "bars": 3, "locked": True, "joined": False}])
         drawn(tmp_path, **{"a network's name in the list": {"page": "wifi", "networks": networks},
-                           "the name over the password": {"page": "wifi", "networks": networks, "choosing": word},
-                           "what was typed": {"page": "wifi", "networks": networks, "choosing": "x", "typed": word},
+                           "the name over the password": {"page": "wifi", "networks": networks, "choosing": word, "step": "password"},
+                           "what was typed": {"page": "wifi", "networks": networks, "choosing": "x", "step": "password", "typed": word},
                            "the network shown alone": {"page": "wifi", "networks": networks, "about": word},
                            "a document's name": {"page": "files", "files": "documents",
                                                  "documents": json.dumps([{"name": word, "state": "ready", "says": "Ready"}])},
@@ -1015,7 +1023,7 @@ def test_asleep_and_when_she_has_shut_down_the_face_is_dark_whatever_else_it_is_
     dark = measured(tmp_path, mode=mode, heard=QUESTION, answer=ANSWER, level=0.9, muted="true", seconds=5, progress=0.5,
                     page="settings", volume=80)
     assert dark["anywhere"] == 0 and dark["glass"] == set()
-    assert measured(tmp_path, mode=mode, **ON_A_NETWORK, choosing="Number 9", typed="plum-tree")["anywhere"] == 0
+    assert measured(tmp_path, mode=mode, **ON_A_NETWORK, choosing="Number 9", step="password", typed="plum-tree")["anywhere"] == 0
 
 
 @needs_the_environment

@@ -106,6 +106,11 @@ Item {
     property bool radio: true
     property bool looking: false
     property string choosing: ""
+    property string step: ""
+    property bool hidden: false
+    property bool signIn: false
+    property string online: ""
+    property string portal: ""               // the sign-in page, for its own page (PortalPage.qml)
     property string about: ""
     property string joining: ""
     property string refused: ""
@@ -221,6 +226,10 @@ Item {
     signal shutDownTapped()
     signal networkTapped(string name)        // on the Wi-Fi page: a network in the list
     signal joinTapped(string password)       // and the password typed for the one that was chosen
+    signal wifiNextTapped(string typed)      // a network's name or an office network's user name, typed
+    signal otherTapped()                     // "Other network", under the list
+    signal signInTapped()                    // the row that opens the network's sign-in page
+    signal portalLoaded()                    // the sign-in page's browser loaded a page
     signal forgetTapped()                    // the control that forgets the network the device is on
     signal switchTapped(bool on)             // the switch that turns the Wi-Fi off and on
     signal connectTapped()                   // on the files page: let another phone or computer in
@@ -848,10 +857,22 @@ Item {
             backdrop: backdrop
             networks: face.networks; network: face.network; address: face.address; looking: face.looking
             radio: face.radio; choosing: face.choosing; about: face.about; joining: face.joining; refused: face.refused
+            step: face.step; hidden: face.hidden; signIn: face.signIn; online: face.online
             onNetworkTapped: (name) => face.networkTapped(name)
             onJoinTapped: (password) => face.joinTapped(password)
+            onNextTapped: (typed) => face.wifiNextTapped(typed)
+            onOtherTapped: face.otherTapped()
+            onSignInTapped: face.signInTapped()
             onForgetTapped: face.forgetTapped()
             onSwitchTapped: (on) => face.switchTapped(on)
+            onBackTapped: face.backTapped()
+            onTouched: face.touched()
+        }
+        PortalPage {
+            visible: opacity > 0.01; opacity: face.page === "portal" ? face.paging : 0
+            enabled: opacity > 0.99
+            backdrop: backdrop; url: face.portal; shown: face.page === "portal"
+            onLoaded: face.portalLoaded()
             onBackTapped: face.backTapped()
             onTouched: face.touched()
         }

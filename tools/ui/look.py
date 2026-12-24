@@ -77,6 +77,10 @@ def main() -> int:
     ap.add_argument("--still", action="store_true", help="with --run: stop the scene's movement")
     ap.add_argument("--within", type=float, metavar="RADIUS",
                     help="fail if anything written, or a piece of glass, reaches further than this from the scene's middle")
+    ap.add_argument("--shown", action="store_true",
+                    help="show the window for the picture: a sign-in page's browser draws only in a window that is shown")
+    ap.add_argument("--wait", type=float, default=0.3, metavar="SECONDS",
+                    help="how long after the state is set the picture is taken (a sign-in page's browser loads its page)")
     ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
                     help="a property of the scene, e.g. --set mode=listening (may be given more than once)")
     a = ap.parse_args()
@@ -89,6 +93,12 @@ def main() -> int:
     from PySide6.QtGui import QFontMetricsF, QGuiApplication
     from PySide6.QtQml import QQmlExpression, qmlContext
     from PySide6.QtQuick import QQuickItem, QQuickView, QSGRendererInterface
+    try:                                    # the sign-in page's browser, as the app sets it up (screen/screen.py)
+        from PySide6.QtWebEngineQuick import QtWebEngineQuick
+        os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
+        QtWebEngineQuick.initialize()
+    except ImportError:
+        pass
 
     app = QGuiApplication(sys.argv[:1])
     view = QQuickView()
@@ -312,7 +322,11 @@ def main() -> int:
     if a.run is None:
         root.setProperty("moving", False)
         root.setProperty("t", a.at)
-        QTimer.singleShot(300, check)
+        if a.shown:                         # frameless, so a screen smaller than the scene does not cut the window
+            view.setFlags(Qt.FramelessWindowHint)
+            view.setGeometry(0, 0, int(root.property("width")), int(root.property("height")))
+            view.show()
+        QTimer.singleShot(round(a.wait * 1000), check)
         return app.exec()
 
     # Counted on the thread that draws, as each frame goes to the screen.

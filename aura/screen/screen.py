@@ -115,7 +115,11 @@ the window is painted black, so the picture is not seen as the window goes.
              "told.keep"     on=bool       the switch was tapped: she is to keep what she is told, or no longer
              "update.look"                 the settings or General opened: is a pack ready
              "update.apply"                Update was tapped
-             "wifi.join"     name, password    a network was chosen on the Wi-Fi page, and its password typed
+             "wifi.join"     name, password    a network was chosen on the Wi-Fi page, and its password typed;
+                             user          with an office network's user name, typed before the password
+                             hidden=True   of a network that does not say its name: the name was typed
+             "wifi.check"                  the sign-in page is shown, loaded a page, or was left: does the
+                                           network let the device through now
              "wifi.forget"   name          the network the device is on is to be forgotten
              "wifi.switch"   on=bool       the Wi-Fi was switched on or off on its page
              "setup.done"                  the first setup was gone through: she may listen and say the welcome
@@ -144,9 +148,21 @@ from pathlib import Path
 if sys.platform == "linux":
     os.environ["__GL_YIELD"] = "USLEEP"
 
-from PySide6.QtCore import QObject, QTimer, QUrl, Qt, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QObject, QTimer, QUrl, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QGuiApplication, QImage
 from PySide6.QtQuick import QQuickItem, QQuickView
+
+# The browser of a network's sign-in page (PortalPage.qml) is Qt WebEngine, which has to be set up before
+# Qt's application is made: the app imports this module first. It draws its pages without the GPU, which
+# Whisper and the model have, and a sign-in page needs none of it. Where it is not there the face is drawn
+# all the same, and that page says the screen cannot show it.
+try:
+    from PySide6.QtWebEngineQuick import QtWebEngineQuick
+except ImportError:
+    QtWebEngineQuick = None
+if QtWebEngineQuick is not None and QCoreApplication.instance() is None:
+    os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
+    QtWebEngineQuick.initialize()
 
 from core.bus import bus
 from core.config import VOICE_ENROLLMENT_ENABLED
@@ -301,6 +317,10 @@ class Screen(QObject):
         self._root.updateTapped.connect(lambda: self._turn(self._face.apply_update))
         self._root.networkTapped.connect(lambda name: self._turn(lambda: self._face.choose(name)))
         self._root.joinTapped.connect(lambda password: self._turn(lambda: self._face.join(password)))
+        self._root.wifiNextTapped.connect(lambda typed: self._turn(lambda: self._face.next_step(typed)))
+        self._root.otherTapped.connect(lambda: self._turn(self._face.other))
+        self._root.signInTapped.connect(lambda: self._turn(lambda: self._face.open("portal")))
+        self._root.portalLoaded.connect(lambda: self._turn(self._face.portal_loaded))
         self._root.forgetTapped.connect(lambda: self._turn(self._face.forget))
         self._root.switchTapped.connect(lambda on: self._turn(lambda: self._face.switch(on)))
         self._root.connectTapped.connect(lambda: self._turn(self._face.connect))

@@ -156,6 +156,16 @@ screen.py hands it the events and the taps and sets what it says on the face.
     radio       the Wi-Fi is switched on
     looking     the networks have been asked for and none is known yet
     choosing    the name of the network whose password is being typed, or ""
+    step        what the keys are up for on the Wi-Fi page: "name" (of a network
+                that does not say its name, typed: "Other network"), "user" (an
+                office network's user name, before its password), "password",
+                or "" while the list is shown
+    hidden      the network that is being typed for was named by the user
+    signIn      the network the device is on holds it back until a page is
+                confirmed in a browser ("wifi.online" "portal")
+    online      what the app last said of the internet on that network
+                ("full", "portal", "limited", "none", "unknown"), or ""
+    portal      the page to confirm, which the "portal" page shows, or ""
     about       the name of the network the device is on, while the page shows
                 it alone, with the control that forgets it; or ""
     joining     the name of the network that is being joined, or ""
@@ -396,10 +406,10 @@ STAYS_UNANSWERED_S = 3.0
 PAGE_STAYS_S = 30.0
 SOUND_STAYS_S = 5.0         # the sound page: it is moved, and left
 PAGES = ("settings", "general", "wifi", "security", "power", "files", "report", "sound", "reset", "trouble", "zone",
-         "memory")
+         "memory", "portal")
 # What each page goes back to; the others go back to the face.
 OPENED_FROM = {"general": "settings", "wifi": "settings", "security": "settings", "power": "settings", "report": "general",
-               "reset": "power", "zone": "general", "memory": "settings"}
+               "reset": "power", "zone": "general", "memory": "settings", "portal": "wifi"}
 # The page of what she keeps of what the user told her of himself. What was asked to be forgotten and of
 # which the app has said nothing after this long was not forgotten.
 MEMORY = "memory"
@@ -434,6 +444,15 @@ NO_PAGES = ("boot", "asleep", "locked", "unlocking", "shutdown", "erasing", "era
 RESET = "reset"
 # What the app may ask for on the Security page.
 SECURING = ("prove", "new", "again", "voice")
+# The sign-in page of a network that holds the device back (wifi.online "portal"), shown in a browser on the
+# face: confirmed on a phone, it lets the phone through and not the puck. It stays while it is used, and
+# closes as any page does when nobody has touched it for this long. While it is shown the app is asked
+# whether the network lets the device through, at each page the browser loads and every so often.
+PORTAL = "portal"
+PORTAL_STAYS_S = 300.0
+PORTAL_CHECKS_EVERY_S = 10.0
+# The longest name a network can have, in bytes (802.11).
+NETWORK_NAME_BYTES = 32
 # How often the networks are asked for again while their list is shown.
 WIFI_LOOKS_EVERY_S = 10.0
 # And the documents, while the files page is shown: one that has just been
@@ -505,7 +524,7 @@ EVENTS = ("boot.service_up", "boot.late", "boot.complete", "lock.state",
           "tts.started", "tts.sentence", "tts.amplitude", "tts.finished", "mute.toggled",
           "sleep.begin", "sleep.wake", "shutdown.tick", "shutdown.called_off", "shutdown.execute", "restart.execute",
           "reset.tick", "reset.called_off", "reset.done",
-          "volume.changed", "wifi.networks", "wifi.joined", "wifi.refused", "files.listed",
+          "volume.changed", "wifi.networks", "wifi.joined", "wifi.refused", "wifi.online", "files.listed",
           "report.heard", "report.missed", "report.sent", "report.saved",
           "update.ready", "update.failed", "update.status", "state.active_user_name",
           "zone.zones", "zone.changed", "zone.refused", "told.listed",
@@ -573,9 +592,16 @@ class Face:
         self.radio = True
         self.looking = False
         self.choosing = ""
+        self.step = ""              # what the Wi-Fi page's keys are up for: "name", "user", "password" or ""
+        self.hidden = False         # the network being typed for was named by the user
+        self.login = ""             # the office network's user name, once typed, until it is joined or left
         self.about = ""
         self.joining = ""
         self.refused = ""
+        self.online = ""            # what the app last said of the internet on the network the device is on
+        self.online_on = ""         # and of which network
+        self.portal = ""            # the page that network wants confirmed, or ""
+        self._checks_at = 0.0       # when the app is next asked, while the sign-in page is shown
         self.files = ""             # what the files page shows: "connect" or "documents"
         self.way = ""               # of "connect": "" asks, "phone" or "computer"
         self.where = ""
@@ -697,6 +723,8 @@ class Face:
                 "networks": self.networks, "network": next((n["name"] for n in self.networks if n["joined"]), ""),
                 "address": self.address, "radio": self.radio, "looking": self.looking,
                 "choosing": self.choosing, "about": self.about, "joining": self.joining, "refused": self.refused,
+                "step": self.step, "hidden": self.hidden, "online": self._online_here(),
+                "signIn": self._online_here() == "portal" and bool(self.portal), "portal": self.portal,
                 "files": self.files, "way": self.way, "where": self.where, "qr": self.qr, "code": self.code,
                 "puck": self.puck, "naming": self.naming, "nameWhy": self.name_why,
                 "user": self.user, "whose": self.whose,
@@ -788,9 +816,11 @@ class Face:
         if (self.page and self.page != "report" and not self.joining and not self._lets_in() and not self.securing
                 and not self.zoning and not self._stays_for_the_update() and self._now() >= self._page_closes_at):
             self._close()
-        if (self.page == "wifi" and self.radio and not self.choosing and not self.joining
+        if (self.page == "wifi" and self.radio and not self.step and not self.joining
                 and self._now() >= self._looks_again_at):
             self._look()
+        if self.page == PORTAL and self._now() >= self._checks_at:
+            self._check()
         if self.page == "files" and self._now() >= self._looks_again_at:
             self._look_at_the_files()
 
@@ -815,6 +845,8 @@ class Face:
             return
         if page == MEMORY and not self.remembers:
             return
+        if page == PORTAL and not (self.portal and self._online_here() == "portal"):
+            return
         if page in PAGES and (self.mode not in NO_PAGES or (page == RESET and self.mode == "locked" and self.asked)):
             self._close()
             self.page = page
@@ -831,6 +863,8 @@ class Face:
                 self._look()
             elif page == "security":
                 self._asks.append(("security.look", {}))
+            elif page == PORTAL:
+                self._checks_at = self._now() + PORTAL_CHECKS_EVERY_S
             if page in ("settings", "general"):
                 self._asks.append(("update.look", {}))
             if page in ("settings", "general", ZONE):
@@ -888,9 +922,13 @@ class Face:
             self._leave_it()
         elif self.page == "files" and self.way:
             self.way = ""
-        elif self.page == "wifi" and (self.choosing or self.about):
-            self.choosing = self.about = self.refused = ""
+        elif self.page == "wifi" and (self.step or self.about):
+            self._leave_the_keys()
+            self.about = self.refused = ""
             self._look()
+        elif self.page == PORTAL:
+            self._check()                       # confirmed, or not: the app looks again
+            self.open("wifi")
         elif self.page == "files" and (self.removing or self.many):
             self.removing, self.many = "", False        # to the list; what was chosen there is still chosen
         elif self.page == "files" and self.picking:
@@ -915,7 +953,8 @@ class Face:
     def touched(self) -> None:
         """The user touched the page that is open: it stays. The pages of
         the first setup stay until they are gone through."""
-        stays = float("inf") if self.setup else SOUND_STAYS_S if self.page == "sound" else PAGE_STAYS_S
+        stays = (float("inf") if self.setup else SOUND_STAYS_S if self.page == "sound"
+                 else PORTAL_STAYS_S if self.page == PORTAL else PAGE_STAYS_S)
         self._page_closes_at = self._now() + stays
 
     def choose(self, name: str) -> None:
@@ -923,15 +962,35 @@ class Face:
         is shown alone, to be forgotten; one that wants a password is asked
         for it; one that wants none is joined."""
         network = next((n for n in self.networks if n["name"] == name), None)
-        if self.page != "wifi" or self.choosing or self.about or self.joining or network is None:
+        if self.page != "wifi" or self.step or self.about or self.joining or network is None:
             return
         self.refused = ""
         if network["joined"]:
             self.about = name
         elif network["locked"]:
-            self.choosing = name
+            self.choosing, self.step = name, "user" if network["office"] else "password"
         else:
             self._join(name, "")
+
+    def other(self) -> None:
+        """The user tapped "Other network" under the list: a network that
+        does not say its name is joined by the name typed, and then its
+        password, which may be none."""
+        if self.page != "wifi" or not self.radio or self.step or self.about or self.joining:
+            return
+        self.refused, self.choosing, self.step, self.hidden = "", "", "name", True
+        self.touched()
+
+    def next_step(self, typed: str) -> None:
+        """Next was tapped on the keys: the network's name was typed, or the
+        office network's user name; its password comes next."""
+        if self.page != "wifi" or self.joining:
+            return
+        if self.step == "name" and typed.strip() and len(typed.encode()) <= NETWORK_NAME_BYTES:
+            self.choosing, self.step = typed, "password"
+        elif self.step == "user" and typed.strip():
+            self.login, self.step = typed, "password"
+        self.touched()
 
     def forget(self) -> None:
         """The user tapped the control that forgets the network the device
@@ -946,7 +1005,7 @@ class Face:
         """The user tapped the control that switches the Wi-Fi on or off,
         which is beside the list. Off, there are no networks; on, they are
         being looked for."""
-        if self.page != "wifi" or self.choosing or self.about or self.joining or on == self.radio:
+        if self.page != "wifi" or self.step or self.about or self.joining or on == self.radio:
             return
         self._asks.append(("wifi.switch", {"on": on}))
         self.radio, self.looking = on, on
@@ -955,13 +1014,39 @@ class Face:
         self.touched()
 
     def join(self, password: str) -> None:
-        """The user typed the password of the network that was chosen."""
-        if self.choosing and password and not self.joining:
+        """The user typed the password of the network that was chosen. A
+        network named by the user may want none."""
+        if self.choosing and self.step == "password" and (password or self.hidden) and not self.joining:
             self._join(self.choosing, password)
 
     def _join(self, name: str, password: str) -> None:
         self.joining, self.refused = name, ""
-        self._asks.append(("wifi.join", {"name": name, "password": password}))
+        asked = {"name": name, "password": password}
+        if self.step == "password" and self.login:
+            asked["user"] = self.login
+        if self.step == "password" and self.hidden:
+            asked["hidden"] = True
+        self._asks.append(("wifi.join", asked))
+
+    def _leave_the_keys(self) -> None:
+        self.choosing, self.step, self.hidden, self.login = "", "", False, ""
+
+    def _online_here(self) -> str:
+        """What the app said of the internet, if of the network the device is on now."""
+        on = next((n["name"] for n in self.networks if n["joined"]), "")
+        return self.online if on and on == self.online_on else ""
+
+    def _check(self) -> None:
+        self._asks.append(("wifi.check", {}))
+        self._checks_at = self._now() + PORTAL_CHECKS_EVERY_S
+
+    def portal_loaded(self) -> None:
+        """The browser of the sign-in page has loaded a page: it may be the
+        one that says it is confirmed. The app looks, unless it did just now."""
+        if self.page == PORTAL:
+            if self._now() >= self._checks_at - PORTAL_CHECKS_EVERY_S + 2:
+                self._check()
+            self.touched()
 
     def _look(self) -> None:
         self._asks.append(("wifi.look", {}))
@@ -1700,7 +1785,8 @@ class Face:
         self.folder, self.thing, self.everything, self.told_why, self.things = "", 0, False, "", []
         self._forgetting = []
         self.report = self.words = self.handle = ""
-        self.page = self.choosing = self.about = self.refused = ""
+        self.page = self.about = self.refused = ""
+        self._leave_the_keys()
         self.looking = False
         self.removing = ""
         # Documents that were asked to be removed go all the same; the page is no longer there to say so.
@@ -1770,10 +1856,13 @@ class Face:
         elif event == "wifi.networks":
             self.networks = in_order(
                 {"name": n["name"], "bars": 3 if n["signal"] >= THREE_BARS else 2 if n["signal"] >= TWO_BARS else 1,
-                 "locked": bool(n["locked"]), "joined": bool(n["joined"])} for n in said["networks"])
+                 "locked": bool(n["locked"]), "joined": bool(n["joined"]), "office": bool(n.get("office"))}
+                for n in said["networks"])
             self.address, self.radio, self.looking = said.get("address", ""), bool(said.get("on", True)), False
             if self.about not in (n["name"] for n in self.networks if n["joined"]):
                 self.about = ""         # the device is no longer on it
+            if self.page == PORTAL and not self._online_here():
+                self.open("wifi")       # nor on the network whose page it was
             if self._offers and not said.get("more") and not self.setup and not self.locked and self.mode != "unlocking":
                 self._offers = False
                 if self.radio and not said.get("cable") and not any(n["joined"] for n in self.networks) and not self.page:
@@ -1806,8 +1895,15 @@ class Face:
         elif event == "wifi.joined":
             # It is on that one from now; its address comes with the networks, which the app says next.
             self.networks = in_order({**n, "joined": n["name"] == said["name"]} for n in self.networks)
-            self.address = self.joining = self.choosing = self.refused = ""
+            self.address = self.joining = self.refused = ""
+            self._leave_the_keys()
+            self.online, self.online_on, self.portal = "", "", ""     # what it lets through comes next (wifi.online)
             self.touched()
+        elif event == "wifi.online":
+            self.online, self.online_on = said.get("state", "") or "", said.get("name", "") or ""
+            self.portal = (said.get("url", "") or "") if self.online == "portal" else ""
+            if self.page == PORTAL and self.online != "portal":
+                self.open("wifi")       # it lets the device through now, or the page has gone: the list says which
         elif event == "wifi.refused":
             self.joining, self.refused = "", said["why"]
             self.touched()
@@ -1911,7 +2007,7 @@ class Face:
             self.prompt, self.denied = "", False
         elif event in ("sleep.begin", "shutdown.tick", "shutdown.execute", "restart.execute", "reset.tick", "reset.done") or (
                 event == "listener.wake" and not self.locked
-                and not self.muted and not self.choosing and self.page != "report"
+                and not self.muted and not self.step and self.page not in ("report", PORTAL)
                 and not self.securing and not self.setup):
             self.setup = False          # not gone through: it comes again at her next start
             self._close()

@@ -201,6 +201,7 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "setup": False,
                                "networks": [], "network": "", "address": "", "radio": True, "looking": False,
                                "choosing": "", "about": "", "joining": "", "refused": "",
+                               "step": "", "hidden": False, "online": "", "signIn": False, "portal": "",
                                "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
                                "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck",
                                "documents": [], "report": "", "words": "", "handle": "", "begun": False, "update": "", "updateSays": "", "fetching": False, "finish": False, "asleepAfter": "15 minutes", "summary": False,

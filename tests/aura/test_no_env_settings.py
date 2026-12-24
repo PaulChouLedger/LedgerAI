@@ -25,6 +25,8 @@ MAY_SET = {
     ("aura/aura.py", "DISPLAY"),
     # The Jetson's OpenGL driver waits for the display in a busy loop, a whole core, unless told to sleep.
     ("aura/screen/screen.py", "__GL_YIELD"),
+    # The browser of a network's sign-in page draws without the GPU unless the environment says otherwise.
+    ("aura/screen/screen.py", "QTWEBENGINE_CHROMIUM_FLAGS"),
 }
 
 
