@@ -36,6 +36,12 @@ def _day(iso: str) -> str:
     return f"{int(day)} {_MONTHS[int(month) - 1]} {year}"
 
 
+def its_day(counted: dict, first: bool) -> str:
+    """The day of a conversation's first message (else its last), "14 June 2025"; "" when it was not counted."""
+    day = counted.get("first" if first else "last") if is_one(counted) else None
+    return _day(day) if day else ""
+
+
 def _so_many(count: int) -> str:
     return "one message" if count == 1 else f"{count:,} messages"
 

@@ -122,6 +122,17 @@ PASSAGES_BY_WORDS = 4
 # well. 0: as before.
 BY_THE_TITLE = 4
 _TITLE = re.compile(r"\b[Cc]hief\s+(?!of\b|the\b|a\b)([A-Za-z])[a-z]+(?:\s+[Oo]fficer)?\b|\b(C[A-Z]O)s?\b|\b(?!the\b|a\b|an\b|my\b|our\b|its\b|his\b|her\b)([A-Za-z])[a-z]+\s+chief\b")
+# What asks how a conversation he exported began or ended ("What did they talk about at the start?", "How
+# did the conversation end?") is given this many of its first or last passages, before the others: what is
+# found by meaning is of its middle, and on the Mac with the Orin NX's index all four such questions of the
+# measure were answered from June 2026 of a conversation that runs from June 2025 to October 2026 (24
+# December). 0: as before.
+AT_ITS_ENDS = 3
+AT_THE_START = re.compile(r"\b(?:at|in) the (?:very )?(?:start|beginning)\b|\bhow did (?:it|the (?:conversation|chat|messages)|they|we) "
+                          r"(?:start|begin)\b|\b(?:first|earliest) messages?\b|\bwhen did (?:it|the (?:conversation|chat)) (?:start|begin)\b",
+                          re.IGNORECASE)
+AT_THE_END = re.compile(r"\b(?:at|in|by) the (?:very )?end\b|\bhow (?:did|does) (?:it|the (?:conversation|chat|messages)) end\b"
+                        r"|\b(?:last|latest|final) messages?\b|\bwhen did (?:it|the (?:conversation|chat)) end\b", re.IGNORECASE)
 BY_WORDS_WITHIN = 0.8
 BY_WORDS_SCORE_SPAN = 0.15
 # A question that points back while the conversation is about a document (FOLLOWS_THE_SUBJECT) is looked up
@@ -1655,6 +1666,14 @@ class LLMEngine:
         begun = self._as_the_others_begin(question, found)
         found += begun
         marks += [" as its other paragraphs begin"] * len(begun)
+        # ... and what asks how a conversation began or ended, its first or last passages, before the others
+        ends = [] if whole or in_short or nearest_only else self._at_its_ends(said, found)
+        if ends:
+            have = {(passage.file, passage.text) for passage in ends}
+            kept = [(passage, mark) for passage, mark in zip(found, marks) if (passage.file, passage.text) not in have]
+            found, marks = ends + [passage for passage, _ in kept], [""] * len(ends) + [mark for _, mark in kept]
+            print(f"[llm_engine] It asks how a conversation {'began' if AT_THE_START.search(said) else 'ended'}: "
+                  f"{len(ends)} of its {'first' if AT_THE_START.search(said) else 'last'} passage(s) come first")
         # with where each stands in its document, when the index says: "policy.pdf (page 3, paragraphs 2 to 4) 0.86"
         # ... and of those found by the question's words, that they were: "... 0.70 by its words"
         print("[llm_engine] Passages: " + (", ".join(
@@ -1999,6 +2018,26 @@ class LLMEngine:
                     OF_THE_SHEETS.search(said) and len(workbooks) == 1):
                 return whole
         return []
+
+    def _at_its_ends(self, said: str, found: list[Found]) -> list[Found]:
+        """The first passages of the conversation `said` asks how it began, or the last of the one it asks
+        how it ended (AT_ITS_ENDS): of the conversation among `found` that comes first, or of the only one
+        there is when it speaks of a conversation; none when it asks both, or neither."""
+        start, end = AT_THE_START.search(said), AT_THE_END.search(said)
+        if not AT_ITS_ENDS or bool(start) == bool(end):
+            return []
+        conversations = self._conversations()
+        of = [file for file in dict.fromkeys(passage.file for passage in found) if file in conversations]
+        if not of and len(conversations) == 1 and OF_A_CONVERSATION.search(said):
+            of = list(conversations)
+        if not of:
+            return []
+        # (under a heading that says which end they are and its day: a message says its day without the year)
+        day = chats.its_day(self._search.facts_of(of[0]), bool(start))
+        heading = (f"its first messages, from {day}, which is when it began" if start
+                   else f"its last messages, up to {day}, which is when it ended") if day else ""
+        return [dataclasses.replace(passage, heading=heading) if heading else passage
+                for passage in self._search.ends_of(of[0], said, bool(start), AT_ITS_ENDS)]
 
     def _conversations(self) -> tuple:
         """The documents that are a conversation he exported."""

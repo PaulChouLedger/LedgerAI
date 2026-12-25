@@ -299,6 +299,13 @@ class Search:
         its = self._of.get(file, [])
         return self._documents.scored(question, its) if its and len(its) <= at_most else []
 
+    def ends_of(self, file: str, question: str, first: bool, most: int) -> list[Found]:
+        """The `most` first passages of the document `file` (else its last), in the document's order,
+        each with how close it is to `question`: what asks how a conversation began or ended."""
+        self._current()
+        its = self._of.get(file, [])
+        return self._documents.scored(question, its[:most] if first else its[-most:]) if its and most else []
+
     def how_many_of(self, file: str) -> int:
         """How many passages the document `file` is in."""
         self._current()

@@ -203,6 +203,10 @@ class Search:
         whole = list(self.documents.get(file, ()))
         return whole if len(whole) <= at_most else []
 
+    def ends_of(self, file, question, first, most):
+        whole = list(self.documents.get(file, ()))
+        return whole[:most] if first else whole[-most:]
+
     def how_many_of(self, file):
         return len(self.documents.get(file, ())) or 10 ** 6
 
@@ -3366,3 +3370,39 @@ def test_what_asks_after_a_chief_by_the_title_is_also_given_what_has_that_title_
     assert ceo in engine.gave
     assert ("CEO", rule.BY_THE_TITLE + len(engine.gave) - 1, rule.BY_WORDS_WITHIN) in engine._search.asked_by_words
     assert "paper.pdf 0.50 by its words" in capsys.readouterr().out
+
+
+def a_whole_conversation():
+    days = ["14 June 2025", "3 July 2025", "1 March 2026", "2 March 2026", "9 October 2026", "10 October 2026"]
+    return [passage(f"{day}, 09:00, Tobias Renner: Message of {day}.", file="messages.html", heading=day[-4:], score=0.0)
+            for day in days]
+
+
+@pytest.mark.parametrize("said, first", [("How did the conversation end?", False), ("What did they talk about at the start?", True),
+                                         ("When was the last message?", False), ("When was the first message sent?", True)])
+def test_what_asks_how_a_conversation_began_or_ended_is_given_its_first_or_last_passages_first(rule, capsys, said, first):
+    """The Mac with the Orin NX's index, 24 December: asked how the conversation ended, and what they
+    talked about at the start, she was given passages of its middle and answered from them."""
+    engine = engine_with(rule, Model(), of_the_conversation())
+    engine._search.counted = {"messages.html": COUNTED}
+    engine._search.documents = {"messages.html": a_whole_conversation()}
+    list(engine.reply(said, []))
+    ends = a_whole_conversation()[:rule.AT_ITS_ENDS] if first else a_whole_conversation()[-rule.AT_ITS_ENDS:]
+    assert [passage.text for passage in engine.gave[:len(ends)]] == [passage.text for passage in ends]
+    # under a heading that says which end they are and its day, for a message says its day without the year
+    heading = ("its first messages, from 14 June 2025, which is when it began" if first
+               else "its last messages, up to 26 September 2026, which is when it ended")
+    assert {passage.heading for passage in engine.gave[:len(ends)]} == {heading}
+    assert f"From messages.html, {heading}:" in last_of(engine._llm.asked[0][0])
+    assert all(passage in engine.gave for passage in of_the_conversation())
+    assert (f"It asks how a conversation {'began' if first else 'ended'}: {rule.AT_ITS_ENDS} of its "
+            f"{'first' if first else 'last'} passage(s) come first") in capsys.readouterr().out
+
+
+def test_what_asks_of_a_conversation_but_not_how_it_began_or_ended_is_given_no_ends(rule, capsys):
+    engine = engine_with(rule, Model(), of_the_conversation())
+    engine._search.counted = {"messages.html": COUNTED}
+    engine._search.documents = {"messages.html": a_whole_conversation()}
+    list(engine.reply("What did Tobias say about the boat?", []))
+    assert not any(passage.text == end.text for passage in engine.gave for end in a_whole_conversation())
+    assert "It asks how a conversation" not in capsys.readouterr().out
