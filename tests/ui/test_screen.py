@@ -1433,7 +1433,9 @@ def test_a_password_shorter_than_a_network_takes_is_not_sent(wifi):
 def test_a_password_that_is_not_accepted_is_said_and_stays_to_be_put_right(wifi):
     refused = wifi["refused"]
     assert refused["heard"] == [["wifi.join", "Alder Home", "plum-tre"]], "eight signs are enough to be tried"
-    assert refused["nmcli"][:2] == ["connection delete id Alder Home", "--wait 90 device wifi connect Alder Home password plum-tre"]
+    forgotten = ["connection delete id Alder Home", "connection delete id Alder Home (2.4 GHz)"]     # what was kept of it, both bands
+    connect = "--wait 90 device wifi connect Alder Home password plum-tre"
+    assert refused["nmcli"][:2] == forgotten and connect in refused["nmcli"][2:], "forgotten first, then joined with the password typed"
     # The device says why as a sentence; the page shows it as a line, without the full stop.
     assert (refused["refused"], refused["asked"]) == ("The password was not accepted.", "The password was not accepted")
     assert (refused["choosing"], refused["joining"], refused["typed"]) == ("Alder Home", "", "plum-tre")
