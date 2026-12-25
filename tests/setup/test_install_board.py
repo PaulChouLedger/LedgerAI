@@ -1538,6 +1538,7 @@ def test_a_board_installed_before_the_time_zone_page_is_told_which_stage_gives_t
     result = board.run("--check")
     assert result.returncode == 0 and "ok       setting the time zone (the Time zone page)" in result.stdout
     assert "ok       the Wi-Fi join prefers 5 GHz" in result.stdout
+    assert "ok       a reset forgets every saved Wi-Fi network" in result.stdout
 
 
 def test_account_is_added_only_to_groups_that_exist(board):

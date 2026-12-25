@@ -15,6 +15,8 @@ screen's Wi-Fi page is what asks, over the bus.
              "wifi.forget"    name=str                 forget the one the device is on, and leave it
              "wifi.switch"    on=bool                  switch the Wi-Fi on or off
              "lock.state"     locked=bool              she is locked (boot/lock.py), or no longer
+             "reset.done"                             a reset has erased what was the user's: every saved
+                                                       Wi-Fi profile is forgotten, locked or not
     emits:   "wifi.networks"  networks=[{"name": str, "signal": 0..100, "locked": bool, "joined": bool,
                                           "office": bool, "hidden": bool}, ...],
                               address=str, on=bool, cable=bool, more=bool
@@ -43,6 +45,17 @@ her off hers. Her own page is over the Wi-Fi page then; this is for a page
 that is reached all the same. A join or a forget is refused in words
 ("wifi.refused"), and looking goes on, which changes nothing. Opening her
 takes no network.
+
+**A reset forgets every saved Wi-Fi network**, locked or not: a reset is
+asked for by whoever is at the screen, and its point is that nothing of
+the last user is left. It hears "reset.done", which the reset says when
+the erasing is done (boot/reset.py), and deletes every NetworkManager
+profile whose type is Wi-Fi, the 5 GHz one and the 2.4 GHz one beside it.
+A cable's profile is left. The forgetting is done on the Wi-Fi thread, after
+whatever that thread was already doing, and "reset.done" does not return
+until it is done, so the restart that follows finds the profiles already
+gone. The log says how many were forgotten, and no name. After the restart
+the puck is on no Wi-Fi, and the page asks as on a new device.
 
 **With the Wi-Fi switched off the device is reached by nothing but its
 screen** (unless it has a cable): no upload page, no SSH. NetworkManager
@@ -288,6 +301,7 @@ class Wifi:
         bus.on("wifi.switch", self._on_switch)
         bus.on("wifi.check", self._on_check)
         bus.on("lock.state", self._on_lock)
+        bus.on("reset.done", self._on_reset)
         threading.Thread(target=self._work, daemon=True, name="wifi").start()
 
     def _on_look(self, **_kw) -> None:
@@ -297,6 +311,21 @@ class Wifi:
 
     def _on_lock(self, locked: bool = False, **_kw) -> None:
         self._locked = bool(locked)
+
+    def _on_reset(self, **_kw) -> None:
+        """Forget every saved Wi-Fi profile. On the Wi-Fi thread, so a join already under way cannot put
+        a profile back after this; waited for, because the reset restarts the board once "reset.done"
+        has been heard, and a profile still there would be joined again."""
+        done = threading.Event()
+
+        def forget() -> None:
+            try:
+                self._forget_every_saved()
+            finally:
+                done.set()
+
+        self._to_do.put(forget)
+        done.wait()
 
     def _stays(self, asked: str, name: str = "") -> bool:
         """Whether the Wi-Fi stays as it is because she is locked, said in the log and, of a network, to the screen."""
@@ -496,6 +525,26 @@ class Wifi:
                       "802-11-wireless.band", TWO_GHZ, "connection.autoconnect-priority", "0",
                       *(["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password] if password else []),
                       within_s=LIST_S)
+
+    def _forget_every_saved(self) -> None:
+        """Delete every saved Wi-Fi profile. A cable's is left. The log says how many, and no name."""
+        shown, wrote = self._run("-t", "-f", "UUID,TYPE", "connection", "show", within_s=LIST_S)
+        if not shown:
+            print("[wifi] A reset could not read the saved networks")
+            return
+        forgotten = failed = 0
+        for line in wrote.splitlines():
+            uuid, _, kind = line.partition(":")
+            if kind != "802-11-wireless" or not uuid:
+                continue
+            deleted, _ = self._run("connection", "delete", "uuid", uuid, within_s=LIST_S)
+            if deleted:
+                forgotten += 1
+            else:
+                failed += 1
+        print(f"[wifi] A reset forgot {forgotten} saved networks")
+        if failed:
+            print(f"[wifi] A reset could not forget {failed} saved networks")
 
     def _forget_profiles(self, name: str) -> None:
         self._run("connection", "delete", "id", name, within_s=LIST_S)

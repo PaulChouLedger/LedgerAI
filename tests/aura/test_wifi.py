@@ -37,6 +37,14 @@ elif asked.startswith("radio wifi "):
     if wrote("stuck"):
         sys.exit(wrote("stuck"))
     (here / "radio").write_text("enabled" if asked.endswith(" on") else "disabled")
+elif asked == "-t -f UUID,TYPE connection show":
+    if wrote("cannot_show"):
+        sys.exit(wrote("cannot_show"))
+    print(wrote("saved"), end="")
+elif asked.startswith("connection delete uuid "):
+    if wrote("keeps"):
+        sys.exit(wrote("keeps"))
+    print("Connection successfully deleted.")
 elif asked.startswith("connection delete id ") and wrote("once_forgotten"):
     if wrote("keeps"):
         sys.exit(wrote("keeps"))
@@ -815,6 +823,41 @@ def test_the_bands_a_name_is_heard_on(monkeypatch):
     assert bands_in(listed, "Alder Home") == {"a", "bg"}
     assert bands_in("2412 MHz:AlderGuest\n", "AlderGuest") == {"bg"}
     assert bands_in("no:82:WPA2:Alder Home\n", "Alder Home") == set()
+
+
+SAVED = """11111111-1111-1111-1111-111111111111:802-11-wireless
+22222222-2222-2222-2222-222222222222:802-3-ethernet
+33333333-3333-3333-3333-333333333333:802-11-wireless
+"""
+
+
+def test_a_reset_forgets_every_saved_wifi_and_leaves_a_cable(app):
+    app.nmcli(saved=SAVED).starts()
+    app.bus.emit("lock.state", **LOCKED)
+    app.bus.emit("reset.done")
+    asked = app.nmcli_was_asked()
+    assert asked == ["-t -f UUID,TYPE connection show",
+                     "connection delete uuid 11111111-1111-1111-1111-111111111111",
+                     "connection delete uuid 33333333-3333-3333-3333-333333333333"]
+    log = app.log()
+    assert "[wifi] A reset forgot 2 saved networks" in log
+    assert "Alder" not in log and "11111111" not in log
+
+
+def test_a_reset_with_no_saved_wifi_forgets_none(app):
+    app.starts()
+    app.bus.emit("reset.done")
+    assert app.nmcli_was_asked() == ["-t -f UUID,TYPE connection show"]
+    assert "[wifi] A reset forgot 0 saved networks" in app.log()
+
+
+def test_a_reset_that_cannot_read_the_saved_networks_says_so_and_deletes_none(app):
+    app.nmcli(cannot_show="Error: NetworkManager is not running.").starts()
+    app.bus.emit("reset.done")
+    assert app.nmcli_was_asked() == ["-t -f UUID,TYPE connection show"]
+    log = app.log()
+    assert "[wifi] A reset could not read the saved networks" in log
+    assert "A reset forgot" not in log
 
 
 def test_the_app_has_the_wifi_and_the_board_lets_it_ask_networkmanager():

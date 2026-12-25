@@ -2411,6 +2411,12 @@ run_check() {
         echo "MISSING  the Wi-Fi join prefers 5 GHz; a tap brings it"
         missing=1
     fi
+    if grep -q 'A reset forgot' "$SOURCE_DIR/aura/device/wifi.py" 2>/dev/null; then
+        echo "ok       a reset forgets every saved Wi-Fi network"
+    else
+        echo "MISSING  a reset forgets every saved Wi-Fi network; a tap brings it"
+        missing=1
+    fi
     if pkcheck --action-id "$POLKIT_ZONE_ACTION" --process $$ >/dev/null 2>&1; then
         echo "ok       setting the time zone (the Time zone page)"
     else
