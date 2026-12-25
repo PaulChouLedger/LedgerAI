@@ -2223,7 +2223,7 @@ def test_the_locks_page_has_a_way_to_the_page_that_erases_everything_which_says_
     page = security["the reset's page"]
     assert (page["mode"], page["page"], page["glass"]) == ("locked", "reset", ["back", "hold"])
     assert page["locked says"] is None, "in the lock's place"
-    for lost in ("document", "voice", "passcode", "name", "phone and computer"):
+    for lost in ("document", "voice", "passcode", "both names", "Wi-Fi networks", "phone and computer"):
         assert lost in page["what is lost"]
 
 

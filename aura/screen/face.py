@@ -1847,6 +1847,7 @@ class Face:
                 self.summary, self._summary_id = False, ""
         elif event == "reset.done":
             self.summary, self._summary_id = False, ""      # erased with everything else
+            self.puck = self.user = ""
             self.kept_handle = ""
             self.asleep_after = 15
         elif event == "mute.toggled":

@@ -2436,6 +2436,15 @@ def test_the_security_page_sets_how_long_she_stays_open_one_choice_a_tap(told):
     assert told.face.shows()["asleepAfter"] == "15 minutes", "a reset puts it back with the user's other settings"
 
 
+def test_a_reset_leaves_the_screen_with_neither_name():
+    """The user, 25 December: a reset began the setup with the old names in its fields. The app's state is
+    read anew at the next start; the screen's own copy goes at the reset too."""
+    told = Told(puck="kitchen", user="Elena Marsh")
+    assert (told.face.shows()["puck"], told.face.shows()["user"]) == ("kitchen", "Elena Marsh")
+    told.on("reset.done")
+    assert (told.face.shows()["puck"], told.face.shows()["user"]) == ("", "")
+
+
 def test_a_choice_kept_from_before_the_start_is_shown_and_one_that_is_no_choice_goes_on_to_the_next():
     face = Told(asleep_after=60).face
     assert face.shows()["asleepAfter"] == "1 hour"

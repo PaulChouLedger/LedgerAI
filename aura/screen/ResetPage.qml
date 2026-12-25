@@ -22,14 +22,14 @@ Item {
         objectName: "what is lost"
         anchors.horizontalCenter: parent.horizontalCenter; y: 268
         width: 640; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; lineHeight: 1.15
-        text: "Every document, the voice, the passcode, your name and every phone and computer that was let in."
+        text: "Every document, the voice, the passcode, both names, the saved Wi-Fi networks and every phone and computer that was let in."
         size: Look.body
     }
     Type {
         objectName: "what comes of it"
         anchors.horizontalCenter: parent.horizontalCenter; y: 478
         width: 640; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; lineHeight: 1.15
-        text: "It cannot be undone. Aura starts again as a new device, on the same Wi-Fi."
+        text: "It cannot be undone. Aura starts again as a new device, with no Wi-Fi."
         size: Look.note; color: Look.dim
     }
     HoldButton {
