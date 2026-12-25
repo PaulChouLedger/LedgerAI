@@ -104,6 +104,9 @@ class Start:
             def wait_for_prompt(self, timeout=15.0):
                 time.sleep(LINE_LASTS_S)
 
+            def wait_until_said(self, timeout=15.0):
+                time.sleep(LINE_LASTS_S)
+
             def __getattr__(self, name):
                 return lambda *args, **kwargs: None
 

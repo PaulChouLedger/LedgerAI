@@ -43,6 +43,22 @@ def _give(aplay: subprocess.Popen, sound: bytes) -> None:
             pass
 
 
+# What is quieter than this, of full scale, is not her voice: the quiet the
+# voice leaves at the end of a line (speaker.py's END_SILENCE_S and its own).
+VOICE_ENDS_BELOW = 0.01
+
+# How long after a line's last sound was due the boot goes on (wait_until_said).
+AFTER_HER_LAST_SOUND_S = 0.15
+
+
+def _last_sound_at(samples: np.ndarray, channels: int, rate: int) -> Optional[float]:
+    """Seconds into a line at which its last sound ends; None when it has none."""
+    loud = np.flatnonzero(np.abs(samples) > VOICE_ENDS_BELOW * 32767)
+    if loud.size == 0:
+        return None
+    return (loud[-1] // channels + 1) / rate
+
+
 class BootMic:
     """Boot-time mic interface: wait for hardware, capture utterances, play prompts."""
 
@@ -50,6 +66,7 @@ class BootMic:
         self._stream = None
         self._alsa_device: Optional[str] = None  # set by wait_for_mic()
         self._play_proc: Optional[subprocess.Popen] = None
+        self._said_by: Optional[float] = None     # when the line's last sound is due (monotonic)
 
     # ------------------------------------------------------------------
     # Mic availability
@@ -333,6 +350,7 @@ class BootMic:
 
         # Kill any currently playing prompt
         self.stop_prompt()
+        self._said_by = None
 
         is_mp3 = path.lower().endswith(".mp3")
 
@@ -369,6 +387,9 @@ class BootMic:
                 )
                 threading.Thread(target=_give, args=(self._play_proc, turned_down),
                                  daemon=True, name="boot-prompt").start()
+                ends = _last_sound_at(samples, channels, rate)
+                if ends is not None:
+                    self._said_by = time.monotonic() + ends
         except Exception as e:
             print(f"[boot_mic] Playback error: {e}")
             self._play_proc = None
@@ -390,6 +411,27 @@ class BootMic:
                       + (f": {stderr[:200]}" if stderr else ""))
         except subprocess.TimeoutExpired:
             self.stop_prompt()
+
+    def wait_until_said(self, timeout: float = 15.0) -> None:
+        """Block until the current prompt's last sound has been played.
+
+        What follows a line (the boot's music) need not wait for the quiet
+        at its end, nor for aplay to drain and end: on the Orin NX the music
+        began 2.1 s after her last word so (25 December). The player is left
+        to end by itself. A prompt whose end is not known (an MP3) is waited
+        for to its end.
+        """
+        said_by = self._said_by
+        if said_by is None:
+            self.wait_for_prompt(timeout=timeout)
+            return
+        until = min(said_by + AFTER_HER_LAST_SOUND_S, time.monotonic() + timeout)
+        while time.monotonic() < until:
+            proc = self._play_proc
+            if proc is None or proc.poll() is not None:
+                self.wait_for_prompt(timeout=timeout)       # it has ended: says so if it failed
+                break
+            time.sleep(0.02)
 
     def stop_prompt(self) -> None:
         """Kill any running playback."""

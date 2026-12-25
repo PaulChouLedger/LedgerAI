@@ -190,5 +190,58 @@ def test_every_ffmpeg_the_boot_runs_is_given_the_volume(file):
                 and isinstance(node.elts[0], ast.Constant) and node.elts[0].value == "ffmpeg"]
     assert len(commands) == 1
     arguments = [ast.get_source_segment(source, element) for element in commands[0].elts]
-    assert arguments[arguments.index('"-af"') + 1] == 'f"volume={gain():.4f}"'
+    assert arguments[arguments.index('"-af"') + 1].startswith('f"volume={gain():.4f}')
     assert "from speech.volume import gain" in source
+
+
+def spoken(path: Path, said_s: float, quiet_s: float, rate: int = 24000) -> str:
+    """A line as the voice makes one: a tone for `said_s`, then `quiet_s` of what is nearly silence."""
+    t = np.arange(int(rate * said_s)) / rate
+    said = 0.3 * np.sin(2 * np.pi * 330 * t)
+    quiet = 0.002 * np.sin(2 * np.pi * 330 * np.arange(int(rate * quiet_s)) / rate)
+    samples = (np.concatenate([said, quiet]) * 32767).astype(np.int16)
+    with wave.open(str(path), "wb") as file:
+        file.setnchannels(1), file.setsampwidth(2), file.setframerate(rate)
+        file.writeframes(samples.tobytes())
+    return str(path)
+
+
+def test_what_follows_a_line_waits_for_its_last_sound_and_not_for_the_quiet_after_it(boot, tmp_path):
+    """The boot's music followed the quiet at the end of her line, and aplay's end: 2.1 s after
+    her last word on the Orin NX (25 December)."""
+    from boot.voice_capture import AFTER_HER_LAST_SOUND_S
+    boot.the_volume_is(100)
+    began = time.monotonic()
+    boot.mic.play_prompt(spoken(tmp_path / "intro.wav", said_s=0.5, quiet_s=1.5))
+    boot.mic.wait_until_said(timeout=5.0)
+    waited = time.monotonic() - began
+    assert AFTER_HER_LAST_SOUND_S <= 0.2
+    assert 0.5 <= waited < 1.4, f"waited {waited:.2f} s for a line said in 0.5 s and played in 2"
+    boot.mic.wait_for_prompt(timeout=5.0)
+    [sound] = boot.sounds()
+    assert sound["seconds"] == pytest.approx(2.0, abs=0.001), "the line is played whole all the same"
+
+
+def test_a_line_that_is_all_sound_is_waited_for_to_its_end(boot, tmp_path):
+    boot.the_volume_is(50)
+    began = time.monotonic()
+    boot.mic.play_prompt(spoken(tmp_path / "intro.wav", said_s=0.6, quiet_s=0.0))
+    boot.mic.wait_until_said(timeout=5.0)
+    assert time.monotonic() - began >= 0.6
+
+
+def test_a_line_whose_end_is_not_known_is_waited_for_until_its_player_ends(boot, tmp_path):
+    (tmp_path / "question.mp3").write_bytes(b"not looked at by the stand-in")
+    boot.the_volume_is(100)
+    boot.mic.play_prompt(str(tmp_path / "question.mp3"))
+    boot.mic.wait_until_said(timeout=5.0)
+    assert boot.mic._play_proc.poll() is not None, "an MP3's end is not read: its player is waited for"
+
+
+def test_the_boots_music_begins_where_it_can_be_heard():
+    """AuraIntro.mp3 is barely there for its first 2.5 s; ffmpeg is told where to begin, before the file."""
+    source = (REPO / "aura" / "boot" / "orchestrator.py").read_text()
+    start_music = source[source.index("def _start_music"):source.index("def _alsa_set_vol")]
+    assert '"ffmpeg", "-ss", f"{MUSIC_FROM_S}", "-i", path' in start_music
+    assert "afade=t=in:d={MUSIC_FADE_IN_S}" in start_music
+    assert "MUSIC_FROM_S = 5.0" in source

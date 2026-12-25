@@ -106,6 +106,11 @@ CARD_OPEN_FOR_S = 0.7
 # for five seconds after it starts); then it is played all the same.
 CARD_PATIENCE_S = 8.0
 
+# Where in its file the boot's music begins, and how long it is faded in
+# there (_start_music says why).
+MUSIC_FROM_S = 5.0
+MUSIC_FADE_IN_S = 0.3
+
 
 def voice_made_of() -> str:
     """What makes words into her speech, as hex digits: the voice's file
@@ -222,6 +227,11 @@ class BootOrchestrator:
     # (CARD_AT), where speech.volume.Volume puts it when the app starts;
     # the fades below bring it down from there for a moment and back, and
     # are heard only on a card whose control does something.
+    #
+    # The file (AuraIntro.mp3) rises out of silence: it is barely there for
+    # its first 2.5 s, and a quarter as loud as it gets at 5 s. The boot's
+    # music lasts about 20 s, so it begins MUSIC_FROM_S in, faded in over
+    # MUSIC_FADE_IN_S so it does not click, and is heard at once.
     # ------------------------------------------------------------------
 
     def _start_music(self) -> None:
@@ -234,8 +244,8 @@ class BootOrchestrator:
         try:
             if shutil.which("ffmpeg") and shutil.which("aplay"):
                 # Decode MP3 with ffmpeg, pipe raw PCM to aplay on the ALSA device
-                ff_cmd = ["ffmpeg", "-i", path, "-loglevel", "quiet",
-                          "-af", f"volume={gain():.4f}",
+                ff_cmd = ["ffmpeg", "-ss", f"{MUSIC_FROM_S}", "-i", path, "-loglevel", "quiet",
+                          "-af", f"volume={gain():.4f},afade=t=in:d={MUSIC_FADE_IN_S}",
                           "-f", "s16le", "-acodec", "pcm_s16le",
                           "-ac", "2", "-ar", "48000", "-"]
                 aplay_cmd = ["aplay", "-D", playback_device(),
@@ -424,7 +434,7 @@ class BootOrchestrator:
                   + (f"its card had been open for {loudspeaker.open_for():.1f} s" if is_open else
                      f"its card was still not open after {waited:.1f} s, and the line may not be heard")
                   + (f", which the line waited {waited:.1f} s for" if is_open and waited >= 0.1 else ""))
-            self._mic.wait_for_prompt(timeout=15.0)
+            self._mic.wait_until_said(timeout=15.0)
         except Exception as e:
             print(f"[boot] Boot-intro playback failed: {e}")
 
@@ -584,7 +594,7 @@ class BootOrchestrator:
         try:
             self._alsa_set_vol(CARD_AT)
             self._mic.play_prompt(made)
-            self._mic.wait_for_prompt(timeout=15.0)
+            self._mic.wait_until_said(timeout=15.0)
             print(f"[boot] Said while starting: \"{words}\"")
             return True
         except Exception as error:
