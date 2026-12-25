@@ -5,11 +5,14 @@
 //     GlassRow { backdrop: field; icon: "wifi"; label: "Wi-Fi"; opens: true; detail: "Alder Home" }
 // The one thing to do next on a page is light glass with dark ink, as a round button that is on is:
 //     GlassRow { backdrop: field; icon: "send"; label: "Send"; lit: true }
+// A row whose thing is under way and says no figure shows a ring that turns at its right end, by `turn`:
+//     GlassRow { backdrop: field; icon: "upload"; label: "Update"; detail: "Getting ready"; busy: true; turn: face.t * 300 }
 // A row that switches a thing on and off shows a switch at its right end, and is tapped anywhere:
 //     GlassRow { backdrop: field; icon: "lock"; label: "Lock at start"; switches: true; on: true }
 // Give it its place in numbers (x, y) or by anchors. In a Column or a Row that grows and moves as its rows
 // appear, the glass is moved without being told, and goes on bending what was under it before.
 import QtQuick
+import QtQuick.Shapes
 import LiquidGlass
 
 GlassSurface {
@@ -21,6 +24,8 @@ GlassSurface {
     property bool lit: false                 // light glass with dark ink: the thing to do next
     property bool switches: false            // it switches a thing on and off
     property bool on: false                  // and that thing is on
+    property bool busy: false                // its thing is under way: the ring turns
+    property real turn: 0                    // how far the ring has turned, in degrees
     readonly property color ink: lit ? Look.dark : Look.ink
     signal tapped()
     width: 720; height: 120; radius: Math.min(Look.large, height / 2)
@@ -34,9 +39,23 @@ GlassSurface {
         Type { id: words; x: 112; anchors.verticalCenter: parent.verticalCenter; text: row.label; size: Look.body; weight: Look.strong; color: row.ink }
         Icon {
             id: arrow
-            visible: row.opens
+            visible: row.opens && !row.busy
             anchors.right: parent.right; anchors.rightMargin: 36; anchors.verticalCenter: parent.verticalCenter
             name: "chevron-right"; size: 32; color: Look.faint
+        }
+        // In the arrow's place: three quarters of a circle, turning.
+        Shape {
+            objectName: "busy"
+            visible: row.busy
+            anchors.centerIn: arrow
+            width: 32; height: 32
+            rotation: row.turn
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: row.lit ? Qt.alpha(Look.dark, 0.72) : Look.dim; strokeWidth: 4
+                fillColor: "transparent"; capStyle: ShapePath.RoundCap
+                PathAngleArc { centerX: 16; centerY: 16; radiusX: 13; radiusY: 13; startAngle: 0; sweepAngle: 270 }
+            }
         }
         Toggle {
             objectName: "switch"

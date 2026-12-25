@@ -741,6 +741,7 @@ Item {
             enabled: opacity > 0.99
             backdrop: backdrop; update: face.update; puck: face.puck; naming: face.naming; nameWhy: face.nameWhy
             updateSays: face.updateSays; finish: face.finish; user: face.user; whose: face.whose
+            busy: face.fetching; turn: face.t * 300      // once round in 1.2 s
             setup: face.setup; zone: face.zoneIs
             gated: face.gated; ownerOnly: face.ownerOnly; voiced: face.voiced; ownerWhy: face.ownerWhy
             onOwnerOnlyTapped: face.ownerOnlyTapped()

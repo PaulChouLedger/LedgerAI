@@ -32,6 +32,8 @@ Item {
     property string update: ""               // the commit of a pack that is ready, or none
     property string updateSays: ""           // how it stands with the update, in a word or two
     property bool finish: false              // the last pack holds from the next start: the row opens the Power page
+    property bool busy: false                // a pack is being fetched or put in place: the row's ring turns
+    property real turn: 0                    // and how far, in degrees
     property string puck: ""                 // the name; "" until one is set
     property string user: ""                 // the user's name; "" until one is set
     property bool naming: false              // the keys are up, for a name
@@ -184,7 +186,7 @@ Item {
             backdrop: page.backdrop; icon: "upload"; label: "Update"
             y: (page.rows - 2) * page.apart; width: 640; height: page.tall
             lit: page.update !== "" || page.finish; opens: page.finish
-            detail: page.updateSays
+            detail: page.updateSays; busy: page.busy; turn: page.turn
             onTapped: page.updateTapped()
         }
         GlassRow {

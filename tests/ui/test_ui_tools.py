@@ -262,10 +262,10 @@ STATES = {
     "General, an update is ready": ({"page": "general", "update": "c9ac689e", "updateSays": "Ready to install"}, GENERAL),
     "General, with the user's name and the update looked for": (
         {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Up to date"}, GENERAL),
-    "General, a pack being fetched": ({"page": "general", "update": "c9ac689e", "updateSays": "Downloading 42%"}, GENERAL),
+    "General, a pack being fetched": ({"page": "general", "update": "c9ac689e", "updateSays": "Downloading 42%", "fetching": "true"}, GENERAL),
     # Since 20 December: the new pack's environment being made, what holds from the next start, and a pack
     # that needs a service visit.
-    "General, a pack being made ready": ({"page": "general", "updateSays": "Getting ready"}, GENERAL),
+    "General, a pack being made ready": ({"page": "general", "updateSays": "Getting ready", "fetching": "true"}, GENERAL),
     "General, restart to finish": (
         {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Restart to finish", "finish": "true"}, GENERAL),
     "the settings, restart to finish": (
@@ -926,6 +926,23 @@ def test_on_the_security_page_the_ring_says_that_she_listens_for_a_voice_as_it_d
 
 
 @needs_the_environment
+def test_the_update_rows_ring_turns_while_a_pack_is_fetched_or_made_ready(tmp_path):
+    """Getting ready took eight and a half minutes on a new board (24 December), and the row said nothing more:
+    a ring turns at its right end while a pack is on its way, and only then."""
+    def picture(name, at, **shows):
+        result = look(FACE, "--picture", tmp_path / "face.png", "--within", INSIDE_THE_RING, "--at", at,
+                      *(arg for key, value in {"page": "general", "updateSays": "Getting ready", **shows}.items()
+                        for arg in ("--set", f"{key}={value}")))
+        assert result.returncode == 0, result.stdout + result.stderr
+        return kept(tmp_path, name)
+    still = picture("still", 7)
+    turning = picture("turning", 7, fetching="true")
+    later = picture("later", 7.3, fetching="true")
+    assert 20 < differ(still, turning) < 400, "the ring, and nothing else"
+    assert 20 < differ(turning, later) < 400, "it has turned"
+    assert differ(still, picture("still, later", 7.3)) < 20, "without a pack on its way nothing turns"
+
+
 def test_the_wifi_page_shows_what_it_is_told(tmp_path):
     """The networks, the words over them, and what has been typed: each changes the picture where it is."""
     def picture(name, **shows):
