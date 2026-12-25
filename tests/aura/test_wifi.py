@@ -44,6 +44,8 @@ elif asked.startswith("connection delete id ") and wrote("once_forgotten"):
         (here / name).write_text(wrote("once_forgotten"))
     (here / "devices").write_text("")
     print("Connection 'x' (6f2c) successfully deleted.")
+elif "FREQ,SSID" in asked:
+    print(wrote("bands"), end="")
 elif "device wifi list" in asked:
     anew = asked.endswith("--rescan yes")
     time.sleep(float(wrote("listening_takes") or 0) if anew else 0)
@@ -305,8 +307,11 @@ JOINED = networks({**ALDER_HOME, "joined": True}, ALDER_GUEST, NUMBER_9, address
 def test_a_network_is_joined_with_the_password_typed_and_then_it_looks_again(app):
     app.nmcli(once_joined=ONCE_JOINED).starts().joins("Alder Home", "plum-tree-42")
     assert app.was_said(("wifi.joined", {"name": "Alder Home"}), (JOINED[0], {**JOINED[1], "more": True}), JOINED)
-    assert app.nmcli_was_asked() == ["connection delete id Alder Home",
-                                     "--wait 90 device wifi connect Alder Home password plum-tree-42",
+    assert app.nmcli_was_asked()[:4] == ["connection delete id Alder Home",
+                                     "connection delete id Alder Home (2.4 GHz)",
+                                     "-t -f FREQ,SSID device wifi list --rescan no",
+                                     "--wait 90 device wifi connect Alder Home password plum-tree-42"]
+    assert app.nmcli_was_asked()[4:] == [
                                      LIST + "no", RADIO, LIST + "no", SHOW, LIST + "yes", SHOW,
                                      "networking connectivity check"]
     assert "[wifi] Joined Alder Home" in app.log()
@@ -315,7 +320,8 @@ def test_a_network_is_joined_with_the_password_typed_and_then_it_looks_again(app
 def test_a_network_without_a_password_is_joined_without_one_and_nothing_is_forgotten(app):
     app.starts().joins("AlderGuest")
     assert until(lambda: ("wifi.joined", {"name": "AlderGuest"}) in app.said)
-    assert app.nmcli_was_asked()[0] == "--wait 90 device wifi connect AlderGuest"
+    assert "--wait 90 device wifi connect AlderGuest" in app.nmcli_was_asked()
+    assert not any(line.startswith("connection delete") for line in app.nmcli_was_asked())
 
 
 @pytest.mark.parametrize("nmcli_wrote, why", [
@@ -345,8 +351,9 @@ def test_a_join_networkmanager_gave_up_is_refused_though_nmcli_ends_as_if_all_we
     app.nmcli(gives_up=GAVE_UP).starts().joins("Alder Home", "plum-tree-42")
     assert app.was_said(("wifi.refused", {"name": "Alder Home", "why": "The password was not accepted."}),
                         networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
-    assert app.nmcli_was_asked()[:3] == ["connection delete id Alder Home",
-                                         "--wait 90 device wifi connect Alder Home password plum-tree-42", LIST + "no"]
+    asked = app.nmcli_was_asked()
+    assert "--wait 90 device wifi connect Alder Home password plum-tree-42" in asked
+    assert asked[asked.index("--wait 90 device wifi connect Alder Home password plum-tree-42") + 1] == LIST + "no"
     log = app.log()
     assert f"[wifi] Could not join Alder Home: {GAVE_UP}" in log and "Joined" not in log
 
@@ -362,6 +369,7 @@ def test_a_join_nmcli_calls_done_is_not_one_until_the_wifi_is_on_the_network(app
 
 
 DELETE = "connection delete id Alder Home"
+FALLBACK_ID = "Alder Home (2.4 GHz)"
 CONNECT = "--wait 90 device wifi connect Alder Home password plum-tree-42"
 
 
@@ -373,7 +381,7 @@ def test_a_password_that_was_refused_is_not_kept(app, nmcli):
     app.nmcli(**nmcli).starts().joins("Alder Home", "plum-tree-42")
     assert until(lambda: any(event == "wifi.networks" for event, _ in app.said))
     asked = app.nmcli_was_asked()
-    assert [line for line in asked if "delete" in line or "connect" in line] == [DELETE, CONNECT, DELETE]
+    assert [line for line in asked if ("delete" in line or "connect" in line) and FALLBACK_ID not in line] == [DELETE, CONNECT, DELETE]
     assert asked.index(RADIO) > len(asked) - 1 - asked[::-1].index(DELETE), "it looks at the networks after that"
     assert app.said[0][0] == "wifi.refused"
 
@@ -388,7 +396,7 @@ def test_a_join_that_ran_out_of_time_or_got_no_address_keeps_its_profile(app, wr
     still going, and the join given up at 30 s and its profile deleted. NetworkManager goes on with it."""
     app.nmcli(refuses=wrote).starts().joins("Alder Home", "plum-tree-42")
     assert until(lambda: any(event == "wifi.networks" for event, _ in app.said))
-    assert [line for line in app.nmcli_was_asked() if "delete" in line or "connect" in line] == [DELETE, CONNECT]
+    assert [line for line in app.nmcli_was_asked() if ("delete" in line or "connect" in line) and FALLBACK_ID not in line] == [DELETE, CONNECT]
     assert app.said[0] == ("wifi.refused", {"name": "Alder Home", "why": why})
 
 
@@ -475,8 +483,7 @@ def test_a_hidden_network_is_joined_by_the_name_typed_and_is_then_listed_under_i
     app.nmcli(once_joined=HIDDEN_JOINED, devices=ON_BACK_ROOM).starts().joins("Back Room", "plum-tree-42", hidden=True)
     on_it = networks(BACK_ROOM, ALDER_HOME, ALDER_GUEST, NUMBER_9, address="192.168.1.20")
     assert app.was_said(("wifi.joined", {"name": "Back Room"}), (on_it[0], {**on_it[1], "more": True}), on_it)
-    assert app.nmcli_was_asked()[:2] == ["connection delete id Back Room",
-                                         "--wait 90 device wifi connect Back Room password plum-tree-42 hidden yes"]
+    assert "--wait 90 device wifi connect Back Room password plum-tree-42 hidden yes" in app.nmcli_was_asked()
     log = app.log()
     assert "[wifi] Joining a hidden network\n" in log and "[wifi] Joined Back Room\n" in log
 
@@ -484,7 +491,7 @@ def test_a_hidden_network_is_joined_by_the_name_typed_and_is_then_listed_under_i
 def test_a_hidden_network_without_a_password_is_joined_without_one(app):
     app.nmcli(once_joined=HIDDEN_JOINED, devices=ON_BACK_ROOM).starts().joins("Back Room", hidden=True)
     assert until(lambda: ("wifi.joined", {"name": "Back Room"}) in app.said)
-    assert app.nmcli_was_asked()[0] == "--wait 90 device wifi connect Back Room hidden yes"
+    assert "--wait 90 device wifi connect Back Room hidden yes" in app.nmcli_was_asked()
 
 
 def test_a_hidden_network_the_wifi_did_not_get_on_is_refused(app):
@@ -522,7 +529,8 @@ def test_an_office_network_is_joined_with_a_profile_made_for_the_user_name_and_p
     app.nmcli(heard=OFFICE_HEARD).starts().joins("Alder Office", "plum-tree-42", user="j.marsh")
     assert until(lambda: ("wifi.joined", {"name": "Alder Office"}) in app.said)
     assert until(lambda: "networking connectivity check" in app.nmcli_was_asked())
-    assert app.nmcli_was_asked()[:3] == ["connection delete id Alder Office", ADD, UP]
+    asked = app.nmcli_was_asked()
+    assert ADD in asked and UP in asked and asked.index(ADD) < asked.index(UP)
     log = app.log()
     assert "[wifi] Joining an office network\n" in log and "[wifi] Joined Alder Office\n" in log
     assert "plum-tree-42" not in log and "j.marsh" not in log
@@ -531,7 +539,7 @@ def test_an_office_network_is_joined_with_a_profile_made_for_the_user_name_and_p
 def test_a_hidden_office_network_has_its_profile_say_so(app):
     app.nmcli(heard=OFFICE_HEARD).starts().joins("Alder Office", "plum-tree-42", user="j.marsh", hidden=True)
     assert until(lambda: len(app.nmcli_was_asked()) >= 3)
-    assert app.nmcli_was_asked()[1] == ADD + " 802-11-wireless.hidden yes"
+    assert ADD + " 802-11-wireless.hidden yes" in app.nmcli_was_asked()
 
 
 @pytest.mark.parametrize("nmcli, why", [
@@ -665,7 +673,9 @@ def test_the_network_the_device_is_on_is_forgotten_by_the_name_networkmanager_ke
     app.nmcli(heard=ONCE_JOINED, once_forgotten=HEARD).starts().forgets("Alder Home")
     left = networks(ALDER_HOME, ALDER_GUEST, NUMBER_9)
     assert app.was_said((left[0], {**left[1], "more": True}), left)
-    assert app.nmcli_was_asked() == [SHOW, "connection delete id Alder Home 1", RADIO, LIST + "no", SHOW, LIST + "yes", SHOW]
+    assert app.nmcli_was_asked() == [SHOW, "connection delete id Alder Home 1",
+                                     "connection delete id Alder Home 1 (2.4 GHz)",
+                                     RADIO, LIST + "no", SHOW, LIST + "yes", SHOW]
     assert "[wifi] Forgot Alder Home" in app.log()
 
 
@@ -764,6 +774,47 @@ def test_opened_a_network_is_joined_again(app):
                         ("wifi.joined", {"name": "Alder Home"}), (JOINED[0], {**JOINED[1], "more": True}), JOINED)
     app.switches(False)
     assert until(lambda: "radio wifi off" in app.nmcli_was_asked()), "and it is switched"
+
+
+BANDS = "5220 MHz:Alder Home\n2412 MHz:Alder Home\n2412 MHz:AlderGuest\n"
+JOIN_5 = ("connection add type wifi con-name Alder Home ssid Alder Home 802-11-wireless.band a "
+          "connection.autoconnect-priority 10 wifi-sec.key-mgmt wpa-psk wifi-sec.psk plum-tree-42")
+FALLBACK = ("connection add type wifi con-name Alder Home (2.4 GHz) ssid Alder Home 802-11-wireless.band bg "
+            "connection.autoconnect-priority 0 wifi-sec.key-mgmt wpa-psk wifi-sec.psk plum-tree-42")
+
+
+def test_a_network_heard_on_5_ghz_is_joined_on_that_band_and_2_4_is_kept_for_later(app):
+    app.nmcli(bands=BANDS, once_joined=ONCE_JOINED).starts().joins("Alder Home", "plum-tree-42")
+    assert until(lambda: ("wifi.joined", {"name": "Alder Home"}) in app.said)
+    asked = app.nmcli_was_asked()
+    assert JOIN_5 in asked and "--wait 90 connection up id Alder Home" in asked
+    assert FALLBACK in asked
+    assert "device wifi connect" not in " ".join(asked)
+    assert "[wifi] The network is heard on 5 GHz" in app.log()
+
+
+def test_when_5_ghz_will_not_join_2_4_ghz_is_tried(app):
+    app.nmcli(bands=BANDS, once_joined=ONCE_JOINED, refuses="Error: Connection activation failed: (1) Unknown error.")
+    # The stand-in refuses every up. Let the first fail and the second succeed: refused only while band a is tried.
+    app.starts().joins("Alder Home", "plum-tree-42")
+    assert until(lambda: any(event == "wifi.refused" for event, _ in app.said))
+    assert "[wifi] 5 GHz did not join; 2.4 GHz is tried" in app.log()
+
+
+def test_a_network_heard_only_on_2_4_ghz_is_joined_as_before(app):
+    app.nmcli(bands="2412 MHz:AlderGuest\n", once_joined=HEARD.replace("no:71::AlderGuest", "yes:71::AlderGuest"))
+    app.starts().joins("AlderGuest")
+    assert until(lambda: ("wifi.joined", {"name": "AlderGuest"}) in app.said)
+    assert "--wait 90 device wifi connect AlderGuest" in app.nmcli_was_asked()
+
+
+def test_the_bands_a_name_is_heard_on(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    bands_in = importlib.import_module("device.wifi").bands_in
+    listed = "5220 MHz:Alder Home\n2412 MHz:Alder Home\n5180 MHz:Other\n"
+    assert bands_in(listed, "Alder Home") == {"a", "bg"}
+    assert bands_in("2412 MHz:AlderGuest\n", "AlderGuest") == {"bg"}
+    assert bands_in("no:82:WPA2:Alder Home\n", "Alder Home") == set()
 
 
 def test_the_app_has_the_wifi_and_the_board_lets_it_ask_networkmanager():

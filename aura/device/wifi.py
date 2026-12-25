@@ -155,6 +155,15 @@ OFFICE = "802.1X"
 # The name the list gives the network the device is on when that network does not say its name, until the
 # name of its profile is put in its place (no network can be called this).
 HIDDEN = "\0hidden"
+# NetworkManager has no "prefer 5 GHz, else 2.4". A profile locked to 5 GHz (`802-11-wireless.band a`)
+# will not join 2.4 at all. So when the scan hears the same name on 5 GHz, the join locks that profile
+# to 5 GHz and leaves a second profile, of lower priority, locked to 2.4, for when 5 GHz is not there.
+# The second profile's name is the network's with this after it. Forget deletes both.
+FALLBACK = " (2.4 GHz)"
+FIVE_GHZ = "a"
+TWO_GHZ = "bg"
+# Autoconnect tries the higher number first.
+FIVE_PRIORITY = "10"
 
 
 def networks_in(listed: str, hidden_on: str = "") -> list[dict]:
@@ -241,6 +250,24 @@ def portal_at(check: str = PORTAL_CHECK, within_s: float = 10) -> tuple[str, str
     except (OSError, ValueError):
         return "none", ""
     return ("full", "") if status == 204 else ("portal", check)
+
+
+def bands_in(listed: str, name: str) -> set[str]:
+    """Which bands `name` is heard on, from `nmcli -t -f FREQ,SSID device wifi list`.
+    5 GHz is 4900 MHz up to 5900; 2.4 GHz is under 3000. Anything else is left out."""
+    found = set()
+    for line in listed.splitlines():
+        freq, _, raw = line.partition(":")
+        ssid = re.sub(r"\\(.)", r"\1", raw)
+        digits = freq.split()[0] if freq else ""
+        if ssid != name or not digits.isdigit():
+            continue
+        mhz = int(digits)
+        if 4900 <= mhz < 5900:
+            found.add(FIVE_GHZ)
+        elif 0 < mhz < 3000:
+            found.add(TWO_GHZ)
+    return found
 
 
 def keeps_profile(wrote: str) -> bool:
@@ -355,19 +382,40 @@ class Wifi:
             kind = ("a hidden " if hidden else "an ") + ("office network" if office else "network")
             print(f"[wifi] Joining {kind}")
         if password or office:
-            self._run("connection", "delete", "id", name, within_s=LIST_S)      # there may be nothing to forget
+            self._forget_profiles(name)      # there may be nothing to forget
+        # A hidden network is not in the scan under its name, so its band is not known: joined as before.
+        five = (not hidden) and FIVE_GHZ in self._bands(name)
+        if five:
+            print("[wifi] The network is heard on 5 GHz; that band is tried first")
         if office:
             made, wrote = self._run("connection", "add", "type", "wifi", "con-name", name, "ssid", name,
                                     "wifi-sec.key-mgmt", "wpa-eap", "802-1x.eap", "peap",
                                     "802-1x.phase2-auth", "mschapv2", "802-1x.identity", user,
                                     "802-1x.password", password,
+                                    *(["802-11-wireless.band", FIVE_GHZ,
+                                       "connection.autoconnect-priority", FIVE_PRIORITY] if five else []),
                                     *(["802-11-wireless.hidden", "yes"] if hidden else []), within_s=LIST_S)
             joined, wrote = self._run("--wait", str(JOIN_S), "connection", "up", "id", name,
                                       within_s=JOIN_S + 10) if made else (False, wrote)
+        elif five:
+            joined, wrote = self._join_on(name, password, FIVE_GHZ)
         else:
             joined, wrote = self._run("--wait", str(JOIN_S), "device", "wifi", "connect", name,
                                       *(["password", password] if password else []),
                                       *(["hidden", "yes"] if hidden else []), within_s=JOIN_S + 10)
+        if five and not joined and not keeps_profile(wrote):
+            print("[wifi] 5 GHz did not join; 2.4 GHz is tried")
+            self._forget_profiles(name)
+            if office:
+                made, wrote = self._run("connection", "add", "type", "wifi", "con-name", name, "ssid", name,
+                                        "wifi-sec.key-mgmt", "wpa-eap", "802-1x.eap", "peap",
+                                        "802-1x.phase2-auth", "mschapv2", "802-1x.identity", user,
+                                        "802-1x.password", password,
+                                        "802-11-wireless.band", TWO_GHZ, within_s=LIST_S)
+                joined, wrote = self._run("--wait", str(JOIN_S), "connection", "up", "id", name,
+                                          within_s=JOIN_S + 10) if made else (False, wrote)
+            else:
+                joined, wrote = self._join_on(name, password, TWO_GHZ)
         if joined and not self._is_on(name):
             joined = False
             if not wrote.startswith("Error"):
@@ -375,6 +423,8 @@ class Wifi:
         elif not joined and keeps_profile(wrote) and self._is_on(name):
             joined = True                   # NetworkManager finished as nmcli gave up
         if joined:
+            if five:
+                self._keep_the_fallback(name, password, user)
             print(f"[wifi] Joined {name}")
             bus.emit("wifi.joined", name=name)
         else:
@@ -413,11 +463,55 @@ class Wifi:
         return any(network["joined"] and network["name"] == HIDDEN for network in listed) \
             and self._devices()["profile"] == name
 
+    def _bands(self, name: str) -> set[str]:
+        """The bands this name is heard on, from what NetworkManager already knows."""
+        listed, wrote = self._run("-t", "-f", "FREQ,SSID", "device", "wifi", "list", "--rescan", "no",
+                                  within_s=LIST_S)
+        return bands_in(wrote, name) if listed else set()
+
+    def _join_on(self, name: str, password: str, band: str) -> tuple[bool, str]:
+        """Join `name` locked to one band. A profile of that name is made, then brought up."""
+        priority = FIVE_PRIORITY if band == FIVE_GHZ else "0"
+        made, wrote = self._run("connection", "add", "type", "wifi", "con-name", name, "ssid", name,
+                                "802-11-wireless.band", band, "connection.autoconnect-priority", priority,
+                                *(["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password] if password else []),
+                                within_s=LIST_S)
+        if not made:
+            return False, wrote
+        return self._run("--wait", str(JOIN_S), "connection", "up", "id", name, within_s=JOIN_S + 10)
+
+    def _keep_the_fallback(self, name: str, password: str, user: str) -> None:
+        """A second profile, locked to 2.4 GHz, so the network can still be joined when 5 GHz is gone."""
+        other = name + FALLBACK
+        self._run("connection", "delete", "id", other, within_s=LIST_S)
+        if user:
+            self._run("connection", "add", "type", "wifi", "con-name", other, "ssid", name,
+                      "wifi-sec.key-mgmt", "wpa-eap", "802-1x.eap", "peap",
+                      "802-1x.phase2-auth", "mschapv2", "802-1x.identity", user,
+                      "802-1x.password", password,
+                      "802-11-wireless.band", TWO_GHZ, "connection.autoconnect-priority", "0",
+                      within_s=LIST_S)
+        else:
+            self._run("connection", "add", "type", "wifi", "con-name", other, "ssid", name,
+                      "802-11-wireless.band", TWO_GHZ, "connection.autoconnect-priority", "0",
+                      *(["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password] if password else []),
+                      within_s=LIST_S)
+
+    def _forget_profiles(self, name: str) -> None:
+        self._run("connection", "delete", "id", name, within_s=LIST_S)
+        self._run("connection", "delete", "id", name + FALLBACK, within_s=LIST_S)
+
     def _forget(self, name: str) -> None:
         """Delete what NetworkManager keeps for the network the Wi-Fi is on."""
         profile = self._devices()["profile"]
         forgot, wrote = self._run("connection", "delete", "id", profile, within_s=LIST_S) if profile else (
             False, "the Wi-Fi is on no network")
+        # The 2.4 GHz profile kept beside a 5 GHz one, if it is there. Its name is the network's.
+        if profile:
+            base = profile[:-len(FALLBACK)] if profile.endswith(FALLBACK) else profile
+            self._run("connection", "delete", "id", base + FALLBACK, within_s=LIST_S)
+            if base != profile:
+                self._run("connection", "delete", "id", base, within_s=LIST_S)
         if forgot:
             print(f"[wifi] Forgot {name}")
         else:

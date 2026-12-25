@@ -2404,6 +2404,13 @@ run_check() {
         echo "MISSING  changing network settings (the Wi-Fi page); run --stage system"
         missing=1
     fi
+    # The preference is the tree's, brought by a tap. A board whose tree is older does not have it.
+    if grep -q '802-11-wireless.band' "$SOURCE_DIR/aura/device/wifi.py" 2>/dev/null; then
+        echo "ok       the Wi-Fi join prefers 5 GHz"
+    else
+        echo "MISSING  the Wi-Fi join prefers 5 GHz; a tap brings it"
+        missing=1
+    fi
     if pkcheck --action-id "$POLKIT_ZONE_ACTION" --process $$ >/dev/null 2>&1; then
         echo "ok       setting the time zone (the Time zone page)"
     else
