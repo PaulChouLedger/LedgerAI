@@ -621,7 +621,7 @@ def test_it_has_every_call_the_engine_makes_on_the_search():
     engine = (REPO / "aura" / "llm" / "engine.py").read_text()
     called = set(re.findall(r"\b_search\.([a-z_]+)\(", engine))
     assert called == {"ready", "facts_of", "in_short", "their_list", "find", "by_words", "has_of_its_words",
-                      "rare_words_together", "begins", "all_of", "how_many_of", "said_in", "close_to", "days_of",
+                      "rare_words_together", "begins", "all_of", "ends_of", "how_many_of", "said_in", "close_to", "days_of",
                       "named", "of_the_named", "written_as", "of_a_side", "files", "as_written",
                       "put_away", "embed_talk", "recalled", "last_said", "read_then", "forget_talk"}
     for name in called | {"map_of"}:
