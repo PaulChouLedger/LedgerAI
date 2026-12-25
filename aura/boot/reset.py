@@ -19,7 +19,9 @@ calls it off. So does opening her: whoever can open her does not need it.
              "restart.execute"                  when she has said it: the board is to be started again (aura.py)
 
 The phones and computers that were let in are forgotten by the upload page
-when it hears "reset.done" (device/upload.py), and not at "files.forget":
+when it hears "reset.done" (device/upload.py), and the saved Wi-Fi networks
+by the Wi-Fi when it hears it (device/wifi.py, Aura connectivity's), so that
+she starts again on no network, as a new device does. Not at "files.forget":
 that it does not do while she is locked, and locked is when a reset is
 asked for. Their file is erased here with the rest.
 
@@ -86,7 +88,9 @@ KEPT = (
     "voicelines",               # lines recorded for every device
 )
 # The settings a reset leaves as they are; every other goes back to what a new device has.
-KEPT_SETTINGS = ("wake_word_enabled", "dock", "color_scheme", "volume", "puck_name", "face_turned")
+# The puck's name is not among them (the user, 25 December: "Resetting device should reset name fields"):
+# the setup after a reset begins with empty keys, as a new device's does.
+KEPT_SETTINGS = ("wake_word_enabled", "dock", "color_scheme", "volume", "face_turned")
 # What opens her, and so is erased last.
 LAST = ("voice_profiles", "lock.json", "lock.json.new", "passcode.json", "passcode.json.new")
 # Folders that are emptied and left where they are: the ingest looks at this

@@ -219,15 +219,17 @@ def test_what_is_the_devices_own_is_left(device, name):
             else sorted(p.name for p in (a.data / name).iterdir())) == before
 
 
-def test_the_users_name_and_that_she_was_set_up_go_and_the_devices_settings_stay(device):
+def test_both_names_and_that_she_was_set_up_go_and_the_devices_settings_stay(device):
+    """The user, 25 December: "Resetting device should reset name fields": the puck's name goes too."""
     a = device()
     a.module.erase(a.data, a.settings)
     assert a.kept_settings() == {"boot_enrollment_done": False, "setup_done": False,
                                  "keeps_what_she_is_told": True,        # on, as on a new device (llm/told.py)
                                  "digest_on": False, "digest_from": 1, "digest_to": 6,     # off, overnight (llm/digest.py)
                                  "asleep_after_min": 15,               # asleep, and locked, after fifteen minutes (the Security page)
-                                 "volume": 40, "puck_name": "kitchen", "face_turned": 90, "wake_word_enabled": False}
+                                 "volume": 40, "face_turned": 90, "wake_word_enabled": False}
     assert a.settings.active_user_name is None and a.settings.active_user_id is None
+    assert a.settings.puck_name is None, "so the setup's keys for it begin empty"
     assert a.settings.setup_done is False, "so the screen shows the setup of a new device at her next start"
 
 
@@ -311,7 +313,7 @@ def test_the_log_says_how_much_and_no_name(device, capsys):
     a = device()
     a.module.erase(a.data, a.settings)
     said = capsys.readouterr().out
-    assert "[reset] Erased: 23 things in data/ (4 documents among them, and what opens her last) and 8 settings" in said
+    assert "[reset] Erased: 23 things in data/ (4 documents among them, and what opens her last) and 9 settings" in said
     for theirs in (NAME, "Elena", "boiler", "passport", "kitchen", CODE):
         assert theirs not in said
 
@@ -325,13 +327,13 @@ def test_a_device_with_nothing_on_it_is_erased_without_a_word_of_complaint(devic
 
 
 def test_settings_that_were_never_read_are_read_first(device, monkeypatch):
-    """One setting written alone would have been the whole file: the volume and the puck's name gone."""
+    """One setting written alone would have been the whole file: the volume gone."""
     a = device()
     states = sys.modules["core.state"]
     fresh = states._State()
     a.module.erase(a.data, fresh)
-    assert a.kept_settings()["volume"] == 40 and a.kept_settings()["puck_name"] == "kitchen"
-    assert "active_user_name" not in a.kept_settings()
+    assert a.kept_settings()["volume"] == 40
+    assert "active_user_name" not in a.kept_settings() and "puck_name" not in a.kept_settings()
 
 
 def test_every_file_the_app_keeps_in_data_is_one_the_reset_was_told_about(device):
@@ -353,7 +355,7 @@ def test_every_file_the_app_keeps_in_data_is_one_the_reset_was_told_about(device
     assert set(LEFT) | {"app_settings.json.new"} == set(a.module.KEPT)
     fields = set(sys.modules["core.state"]._State._FIELDS)
     assert set(a.module.KEPT_SETTINGS) <= fields, "a setting that is kept is one there is"
-    assert fields - set(a.module.KEPT_SETTINGS) == {"active_user_id", "active_user_name", "boot_enrollment_done", "setup_done",
+    assert fields - set(a.module.KEPT_SETTINGS) == {"active_user_id", "active_user_name", "puck_name", "boot_enrollment_done", "setup_done",
                                                     "keeps_what_she_is_told", "digest_on", "digest_from", "digest_to",
                                                     "telegram_handle", "asleep_after_min"}, \
         "a new setting goes back to a new device's at a reset unless it is in KEPT_SETTINGS: say here which it is"
