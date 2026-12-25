@@ -261,6 +261,7 @@ class Screen(QObject):
                           lock=VOICE_ENROLLMENT_ENABLED,
                           setup=not state.setup_done if setup is None else bool(setup))
         self._shown: dict = {}
+        self._on_wifi = False       # the Wi-Fi page is open, and the listener has been told (wifi.typing)
         self._counted_from = time.monotonic()
         self._backlight = backlight or Backlight(logs=logs)     # lit, before there is a frame
         self._light_after = 0       # frames still to be shown before the light is put on; 0, none is waited for
@@ -535,6 +536,10 @@ class Screen(QObject):
                 bus.emit(event, **said)         # the conversation and the listener wait for this
             else:
                 bus.emit(event, **said)
+        # While a network is typed in on the Wi-Fi page, she is not to listen (the listener)
+        if (self._face.page == "wifi") != self._on_wifi:
+            self._on_wifi = not self._on_wifi
+            bus.emit("wifi.typing", on=self._on_wifi)
         shown = self._shown
         for name, value in self._told().items():
             if name not in shown or shown[name] != value:

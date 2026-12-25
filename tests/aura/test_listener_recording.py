@@ -2336,3 +2336,26 @@ def test_with_the_lock_fingers_on_the_keypad_are_no_try_and_the_passcode_opens_h
         assert out.count("nobody trying, and nothing is said to it") == 2 and len(said) == 2, \
             "she asked at the start and at the phrase, and said nothing to the fingers"
         assert not lock.locked and "[lock] Opened by the passcode" in out
+
+
+def test_while_the_wifi_page_is_open_the_wake_phrase_is_not_heard(listener_module, monkeypatch):
+    """The lead, 24 December: a new board on no network opened the Wi-Fi page by itself, and while the
+    network was typed in she listened and answered. The screen says the page is open (wifi.typing)."""
+    emitted = []
+    transcribed = run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=frames_between(100, 160),
+                      whisper_says=[("Who is the plumber?", -0.24, 0.0)], emitted=emitted,
+                      said_on_the_bus=[(0, "wifi.typing", {"on": True})],
+                      events=("listener.state", "listener.wake", "transcript.ready"))
+    assert transcribed == []
+    assert ("listener.wake", None) not in emitted
+    assert not any(name == "transcript.ready" for name, _ in emitted)
+
+
+def test_once_the_wifi_page_is_left_the_wake_phrase_is_heard_again(listener_module, monkeypatch):
+    emitted = []
+    transcribed = run(listener_module, monkeypatch, frames=300, wake_at={20}, speech=frames_between(100, 160),
+                      whisper_says=[("Who is the plumber?", -0.24, 0.0)], emitted=emitted,
+                      said_on_the_bus=[(0, "wifi.typing", {"on": True}), (5, "wifi.typing", {"on": False})],
+                      events=("listener.wake", "transcript.ready"))
+    assert transcribed and ("listener.wake", None) in emitted
+    assert ("transcript.ready", "Who is the plumber?") in emitted

@@ -615,6 +615,9 @@ class Listener:
         # voice). Settings not loaded is not that setup (the tests, the
         # simulation).
         self._in_setup = bool(getattr(state, "_loaded", False) and state.get("setup_done") is False)
+        # The Wi-Fi page is open (the screen's wifi.typing): a network's name and password are typed,
+        # and nothing the room says is listened for or answered until the page is left.
+        self._typing = False
         self._voiced_s = 0.0                # for how long a voice was heard in the last recording
         self._loudest = 0.0                 # and how loud its loudest frame was
         self._lock_wants_words = False
@@ -625,6 +628,7 @@ class Listener:
         bus.on("follow_up.open", self._open_follow_up)
         bus.on("mute.toggled", self._on_mute)
         bus.on("setup.done", self._on_setup_done)
+        bus.on("wifi.typing", self._on_typing)
         bus.on("report.arm", self._arm_report)
         bus.on("report.cancel", self._cancel_report)
 
@@ -685,6 +689,13 @@ class Listener:
         if muted:
             self._follow_up_until = 0.0
         print("[listener] MUTED" if muted else "[listener] UNMUTED")
+
+    def _on_typing(self, on: bool = False, **_kw) -> None:
+        self._typing = bool(on)
+        if on:
+            self._follow_up_until = 0.0     # what she said last is not replied to
+        print("[listener] The Wi-Fi page is open: not listening until it is left" if on
+              else "[listener] The Wi-Fi page is left: waiting for the wake phrase")
 
     def _on_setup_done(self, **_kw) -> None:
         self._in_setup = False
@@ -831,10 +842,10 @@ class Listener:
                     bus.emit("listener.state", state="waiting")
                 continue
 
-            if self._in_setup and not self._for_the_lock:
-                # The first setup is on the screen: the names are typed, and
-                # the room is not a question. The lock still is, when it asks
-                # for a sentence (above: `_for_the_lock`).
+            if (self._in_setup or self._typing) and not self._for_the_lock:
+                # The first setup is on the screen, or the Wi-Fi page: the names
+                # are typed, and the room is not a question. The lock still is,
+                # when it asks for a sentence (above: `_for_the_lock`).
                 recent.clear()
                 self._lately.clear()
                 if follow_up or listening:
