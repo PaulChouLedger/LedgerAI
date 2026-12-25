@@ -694,8 +694,8 @@ class Listener:
         self._typing = bool(on)
         if on:
             self._follow_up_until = 0.0     # what she said last is not replied to
-        print("[listener] The Wi-Fi page is open: not listening until it is left" if on
-              else "[listener] The Wi-Fi page is left: waiting for the wake phrase")
+        print("[listener] A page that is typed on is open: not listening until it is left" if on
+              else "[listener] The page that was typed on is left: waiting for the wake phrase")
 
     def _on_setup_done(self, **_kw) -> None:
         self._in_setup = False

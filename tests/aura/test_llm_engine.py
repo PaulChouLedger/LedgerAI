@@ -3365,4 +3365,4 @@ def test_what_asks_after_a_chief_by_the_title_is_also_given_what_has_that_title_
     list(engine.reply("Is the chief executive named in this document?", []))
     assert ceo in engine.gave
     assert ("CEO", rule.BY_THE_TITLE + len(engine.gave) - 1, rule.BY_WORDS_WITHIN) in engine._search.asked_by_words
-    assert "paper.pdf 0.50 by its title" in capsys.readouterr().out
+    assert "paper.pdf 0.50 by its words" in capsys.readouterr().out

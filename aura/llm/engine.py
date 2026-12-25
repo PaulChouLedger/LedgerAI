@@ -1609,7 +1609,7 @@ class LLMEngine:
                 by_title = [passage for passage in self._search.by_words(title, BY_THE_TITLE + len(have), BY_WORDS_WITHIN, in_files)
                             if (passage.file, passage.text) not in have][:BY_THE_TITLE]
                 found += by_title
-                marks += [" by its title"] * len(by_title)
+                marks += [" by its words"] * len(by_title)
         # ... and those that have what it names, under this name or another (NAMED_PASSAGES)
         of_the_named = [] if whole or in_short or nearest_only or not self.named else \
             self._search.of_the_named(self.named, asked, found, NAMED_PASSAGES, NAMED_IN)
