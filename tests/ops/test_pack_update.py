@@ -182,7 +182,7 @@ def test_a_puck_that_looks_at_the_folder_takes_the_pack(repo, tmp_path):
     bus.on("update.status", lambda state="", **_kw: heard.append(state))
     updater = Updater(root=root, url_file=tmp_path / "url", key=repo.path / PUBLIC,
                       fetch=lambda url, limit: served[url].read_bytes(),
-                      download=lambda url, dest, limit, told: shutil.copy(served[url], dest),
+                      download=lambda url, dest, limit, told, checksum="": shutil.copy(served[url], dest),
                       restart=lambda: heard.append("the app is started again"),
                       prepare=lambda tree, models: "", apply_file=tmp_path / "apply",
                       restart_note=tmp_path / "restart")
@@ -307,7 +307,7 @@ def test_a_pack_that_needs_a_newer_apply_carries_its_bridge_and_a_puck_with_the_
     bus.clear()
     updater = Updater(root=root, url_file=tmp_path / "url", key=repo.path / PUBLIC,
                       fetch=lambda url, limit: served[url].read_bytes(),
-                      download=lambda url, dest, limit, told: shutil.copy(served[url], dest),
+                      download=lambda url, dest, limit, told, checksum="": shutil.copy(served[url], dest),
                       restart=lambda: None, prepare=lambda tree, models: "", apply_file=tmp_path / "apply",
                       restart_note=tmp_path / "restart", staged=tmp_path / "staged")
     try:
