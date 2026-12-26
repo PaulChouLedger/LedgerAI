@@ -204,28 +204,6 @@ def she_asks(sentence: str) -> bool:
 _PARTS = re.compile(r"[,;:.!…]+|\s+(?:and|but|so)\s+", re.IGNORECASE)
 
 
-_SUMMARY_REPORT = re.compile(r"\bsummary reports?\b", re.IGNORECASE)
-WHICH_SUMMARY = ("Would you like me to build a summary report to read later on the upload page, "
-                 "under Reports, or give you a quick summary now?")
-_WANTS_WRITTEN = re.compile(r"\b(write|written|report|later|dashboard|page|reports)\b", re.IGNORECASE)
-_WANTS_QUICK = re.compile(r"\b(quick|now|spoken|speak|tell me|say it)\b", re.IGNORECASE)
-
-
-def _asks_for_a_summary_report(text: str) -> bool:
-    """Whether he asked for a summary report, as against a spoken summary of a document."""
-    return bool(_SUMMARY_REPORT.search(text or ""))
-
-
-def _which_summary(text: str) -> str:
-    """"written", "quick", or "" when what he said does not say which."""
-    written, quick = bool(_WANTS_WRITTEN.search(text or "")), bool(_WANTS_QUICK.search(text or ""))
-    if written and not quick:
-        return "written"
-    if quick and not written:
-        return "quick"
-    return ""
-
-
 def asks_for_something(text: str) -> bool:
     """Whether what was said asks her for something, by its words: all of
     it, or a part of it that begins as a question or a request does ("Not
@@ -276,8 +254,6 @@ class Conversation:
         self._summary = None            # boot/summary.py, from aura.py: None, and no summary line is said
         self._marks = None              # (event, values, turn): said when her summary line has been said to its end
         self._asked_in = None           # the turn in which she asked whether a new summary is wanted
-        self._offer_in = None           # the turn in which she asked whether he wants the written report or a quick summary
-        self._offer_asked = ""          # ... and what he asked, so a quick summary is of that
         bus.on("lock.state", self._on_lock)
         bus.on("lock.opened", self._on_opened)
         bus.on("mute.toggled", self._on_mute)
@@ -461,13 +437,6 @@ class Conversation:
             return
         print("[conversation] Spoken to while she reads documents through: she says how long it will still take")
         self._says_and_listens(reads.says(reader.documents, reader.left_s))
-
-    def _asks_which_summary(self, asked_as: str) -> None:
-        """Ask whether he wants the written summary report or a quick one now, and listen for his answer."""
-        with self._lock:
-            self._offer_in = self._turn
-            self._offer_asked = asked_as
-        self._says_and_listens(WHICH_SUMMARY)
 
     def _says_and_listens(self, line: str) -> None:
         """Say `line` to somebody who spoke to her, and listen when it has been said, as after an
@@ -712,33 +681,6 @@ class Conversation:
             self._summary_answered(answer)
             return
 
-        # She asked whether he wants the written summary report or a quick one now.
-        with self._lock:
-            offered = self._offer_in is not None and self._offer_in == self._turn and not speaker.is_playing()
-            asked_as, self._offer_in = self._offer_asked, None
-        quick = False
-        if offered:
-            choice = _which_summary(text)
-            if choice == "written":
-                self._something_else()
-                llm_client.abort()
-                speaker.interrupt()
-                print("[conversation] He wants the written summary report: it is begun")
-                bus.emit("digest.now")
-                self._says_and_listens(self._summary.summary_line("summary_will_write") if self._summary is not None
-                                       else "Okay. I'll write it while you're not using me.")
-                return
-            if choice == "quick":
-                print("[conversation] He wants a quick summary now")
-                text, quick = asked_as or text, True
-            elif re.fullmatch(r"\W*(yes|yeah|sure|ok|okay|please|yep)\W*", text or "", re.IGNORECASE):
-                self._something_else()
-                llm_client.abort()
-                speaker.interrupt()
-                print("[conversation] Which summary he wants was not said: she asks again")
-                self._asks_which_summary(asked_as)
-                return
-
         # Check for local intents (shutdown, etc.) before LLM
         intent = detect_intent(text)
         if intent == "shutdown":
@@ -775,16 +717,6 @@ class Conversation:
             llm_client.abort()
             speaker.interrupt()
             speaker.enqueue(self._forget(forget))
-            return
-
-        # "A summary report": she asks whether he wants the written one, to read later, or a quick one now.
-        # "Summarize this" stays a spoken summary, as before.
-        if not quick and _asks_for_a_summary_report(text):
-            self._something_else()
-            llm_client.abort()
-            speaker.interrupt()
-            print("[conversation] He asked for a summary report: she asks which he wants")
-            self._asks_which_summary(text)
             return
 
         # A word or two heard while Aura is speaking ("yeah", "mm-hmm", "ok")
