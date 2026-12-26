@@ -339,9 +339,9 @@ def test_a_report_of_one_folder_is_written_of_that_folders_documents(modules, tm
     assert "home.md" not in json.dumps(kept.get("topics"))
 
 
-def test_asked_for_now_with_the_switch_off_goes_on_after_she_is_opened(modules, tmp_path):
-    """The test puck, 26 December, 03:28: a summary asked for now stopped when she locked, and with the
-    overnight switch off it never went on. The page still said she would go on with it the next night."""
+def test_asked_for_now_with_the_switch_off_goes_on_while_she_is_locked(modules, tmp_path):
+    """The user, 26 December, 07:33: a report goes on even if locked. With the overnight switch off
+    it still finishes: he asked for it now."""
     w, digest, bus = modules
     calls = []
 
@@ -353,20 +353,14 @@ def test_asked_for_now_with_the_switch_off_goes_on_after_she_is_opened(modules, 
 
     d, clock, heard, data, _model = a_digester(modules, tmp_path, Settings(on=False), hour=14, model=model)
     bus.emit("digest.now")
-    assert d.look() is None
-    kept = digest.Digests(digest.folder(data)).every()[0]
-    assert kept["state"] == digest.STOPPED and kept.get("asked_now") is True
-    assert not (digest.folder(data) / digest.WANTED).exists()
-    assert d.due() == "she is locked"
-    bus.emit("lock.opened")
-    clock.t += w.SETTLES_S + 0.1
-    assert d.due() == ""
-    assert d.look() == kept["id"], "it goes on with the same summary, switch off"
-    assert digest.Digests(digest.folder(data)).one(kept["id"])["state"] == digest.READY
+    id = d.look()
+    kept = digest.Digests(digest.folder(data)).one(id)
+    assert kept["state"] == digest.READY and kept.get("asked_now") is True
     assert calls.count(w.WHAT_THEY_ARE) == 1
+    assert d.due() == "she is locked", "a new one is still not begun while she is locked"
 
 
-def test_locked_while_she_writes_it_stops_and_keeps_what_it_has(modules, tmp_path):
+def test_locked_while_she_writes_it_goes_on(modules, tmp_path):
     w, digest, bus = modules
     calls = []
 
@@ -377,14 +371,62 @@ def test_locked_while_she_writes_it_stops_and_keeps_what_it_has(modules, tmp_pat
         return Model(w)(system, user, max_tokens)
 
     d, clock, heard, data, _model = a_digester(modules, tmp_path, model=model)
-    assert d.look() is None
-    kept = digest.Digests(digest.folder(data)).every()[0]
-    assert kept["state"] == digest.STOPPED and kept["topics"][0]["done"] is True
-    bus.emit("lock.opened")
-    clock.t += w.QUIET_S + 1
-    assert d.look() == kept["id"], "it goes on with the same summary"
-    assert digest.Digests(digest.folder(data)).one(kept["id"])["state"] == digest.READY
+    id = d.look()
+    assert digest.Digests(digest.folder(data)).one(id)["state"] == digest.READY
     assert calls.count(w.WHAT_THEY_ARE) == 1
+
+
+def test_a_summary_that_stopped_goes_on_while_she_is_locked(modules, tmp_path):
+    w, digest, bus = modules
+    d, clock, heard, data, _model = a_digester(modules, tmp_path)
+    store = digest.Digests(digest.folder(data))
+    id = store.begin(digest.documents_in(data / "input"))
+    store.update(id, state=digest.STOPPED, asked_now=True)
+    bus.emit("lock.state", locked=True)
+    clock.t += w.SETTLES_S + 0.1
+    assert d.due() == ""
+    assert d.look() == id
+    assert store.one(id)["state"] == digest.READY
+
+
+def test_while_the_lock_is_at_its_page_the_writing_gives_way(modules, tmp_path):
+    """The lock's page is up: she speaks, and a voice is compared. The writing waits, as for a conversation."""
+    import threading
+    import time
+    w, digest, bus = modules
+    calls = []
+    clock_box = []
+
+    def page_down():
+        bus.emit("lock.state", locked=True, asked=False)
+        clock_box[0].t += w.SETTLES_S + 0.1
+
+    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0):
+        calls.append(system)
+        if len(calls) == 3:
+            bus.emit("lock.state", locked=True, asked=True)
+            threading.Timer(0.25, page_down).start()
+        if until:
+            started = time.monotonic()
+            while time.monotonic() - started < 3:
+                if until():
+                    return ""
+                time.sleep(0.02)
+        return Model(w)(system, user, max_tokens)
+
+    d, clock, heard, data, _model = a_digester(modules, tmp_path, model=model)
+    clock_box.append(clock)
+    id = d.look()
+    kept = digest.Digests(digest.folder(data)).one(id)
+    assert kept["state"] == digest.READY
+    assert calls.count(w.WHAT_THEY_ARE) == 1
+
+
+def test_a_new_overnight_summary_is_not_begun_while_she_is_locked(modules, tmp_path):
+    w, digest, bus = modules
+    d, *_ = a_digester(modules, tmp_path)
+    bus.emit("lock.state", locked=True)
+    assert d.due() == "she is locked" and d.look() is None
 
 
 def test_one_removed_while_it_is_written_is_not_said_to_be_ready(modules, tmp_path):

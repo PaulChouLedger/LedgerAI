@@ -25,9 +25,11 @@ asked narrow things of small pieces, and code does what code can:
 **When** (`Digester`): once a minute it looks whether one is due: the switch
 is on and the clock is in his hours, or he asked for one now; every document
 is ingested and none waits to be read through (llm/reads.py); nobody has
-spoken to her, nor she spoken, for QUIET_S; she is not locked. A summary he
-asked for now that stopped because she locked goes on when she is open again,
-whether or not the overnight switch is on. **When the
+spoken to her, nor she spoken, for QUIET_S. A new summary is not begun while
+she is locked. One that is being written, or that stopped, goes on while she
+is locked (the user, 26 December: "report should go on even if locked, it
+should continue in the background"). While the lock's page is up it gives
+way, as it does while somebody speaks to her. **When the
 documents changed after the last summary she does not write one by herself**
 (the user, 19 December, 21:39): she says she would ask him ("digest.asks"),
 and writes one when he says yes ("digest.now", from the upload page). **She
@@ -409,8 +411,10 @@ class Digester:
 
     def _on_lock(self, locked: bool = False, asked: bool = False, **_kw) -> None:
         self._locked = bool(locked)
+        was = self._at_the_lock
         self._at_the_lock = bool(locked and asked)
-        self._somebody_at = self._clock()
+        if self._at_the_lock or was:
+            self._somebody_at = self._clock()
 
     def _busy(self) -> bool:
         if self._heard or self._speaking or self._answering or self._at_the_lock:
@@ -422,7 +426,7 @@ class Digester:
         return self._stop.is_set() or self._ends()
 
     def _gives_way(self) -> bool:
-        return self._over() or self._busy() or self._locked or (self.writing in self._removed)
+        return self._over() or self._busy() or (self.writing in self._removed)
 
     # ----- Started and stopped -----
 
@@ -445,7 +449,7 @@ class Digester:
         """He asked for one now: it is not begun yet, or it was begun and cut short, and is to go on.
         `wanted.json` is taken away when the writing begins, so a summary cut short keeps that he asked
         (`asked_now` on it). Without that, one asked for now with the overnight switch off never went on
-        after she locked."""
+        after it had given way."""
         if self._asked_now:
             return True
         cut = self._store().writing()
@@ -482,11 +486,11 @@ class Digester:
     def due(self) -> str:
         """Why no summary is begun now, or "" when one is."""
         settings = self._settings
-        if self._locked:
-            return "she is locked"
         if not self._loaded():
             return "the model is not loaded"
         asked_now = self._he_asked_for_this()
+        if self._locked and self._store().writing() is None:
+            return "she is locked"
         if not asked_now:
             if not settings.get("digest_on", False):
                 return "it is switched off"
@@ -562,7 +566,7 @@ class Digester:
                 nonlocal at_work
                 while True:
                     while self._gives_way() or self._clock() - self._somebody_at < SETTLES_S:
-                        if self._over() or self._locked or id in self._removed or not self._in_hours_or_asked(kept):
+                        if self._over() or id in self._removed or not self._in_hours_or_asked(kept):
                             return None
                         if self._stop.wait(GIVES_WAY_LOOKS_EVERY_S):
                             return None
