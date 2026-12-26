@@ -222,7 +222,26 @@ def fit(question: str, phrase: str) -> str:
         return "words of its own: " + " ".join(new)
     if not [word for word in said[2:] if word not in SMALL]:
         return "names nothing"
+    # The question's "you" is her. Said back, it is him: asked "What do you recommend?" the small model
+    # wrote "Let me check what you recommend.", which is what he asked her, said as if she would look up
+    # what he recommends (the test puck, 25 December). A "you" made from his "I" or "we" is his, and stays.
+    if _keeps_the_questions_you(question, phrase):
+        return "asks him what he asked her"
     return ""
+
+
+def _keeps_the_questions_you(question: str, phrase: str) -> bool:
+    """Whether `phrase` says "you" or "your" of him where the question said it of her."""
+    asked = set(_words(question))
+    said = set(_words(phrase[len(BEGINS):]))
+    # "I", "we" and the rest become "you" in said_to_the_user; "my" and "our" become "your".
+    his = asked & {"i", "me", "we", "us", "i'm", "i've", "am"}
+    ours = asked & {"my", "our", "mine", "ours"}
+    if said & {"you", "you're", "you've"} and "you" in asked and not his:
+        return True
+    if said & {"your", "yours"} and asked & {"your", "yours"} and not ours:
+        return True
+    return False
 
 
 # ---------------------------------------------------------------------------

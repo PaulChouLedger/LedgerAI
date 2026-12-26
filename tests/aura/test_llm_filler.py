@@ -165,6 +165,9 @@ def small(monkeypatch, tmp_path):
     ("How much is it a night?", "Let me check the price for a night."),
     ("How much did we pay for the sofa order in all?", "Let me check the total for the sofa order."),
     ("What have I been buying?", "Let me check what you've been buying."),
+    # "Can you" is a request, and "your" in the phrase is his "my": that stays.
+    ("Can you summarize my expenses?", "Let me summarize your expenses."),
+    ("What do you recommend for the roof?", "Let me look at the roof."),
 ])
 def test_a_phrase_of_the_questions_own_words_may_be_said(small, question, phrase):
     assert small.module.fit(question, phrase) == ""
@@ -191,6 +194,12 @@ def test_a_phrase_of_the_questions_own_words_may_be_said(small, question, phrase
     ("What is it?", "Let me check what it is.", "names nothing"),
     ("Is the boiler under guarantee and who do we ring about the boiler when it fails at night?",
      "Let me check the boiler and who you ring about the boiler when it fails at night.", "too long"),
+    # The question's "you" is her. Said back, it is him. The test puck, 25 December: "What do you recommend?"
+    ("What do you recommend?", "Let me check what you recommend.", "asks him what he asked her"),
+    ("What do you think?", "Let me check what you think.", "asks him what he asked her"),
+    ("What do you recommend for my business?", "Let me check what you recommend for your business.",
+     "asks him what he asked her"),
+    ("Can you look into your own notes?", "Let me check your own notes.", "asks him what he asked her"),
 ])
 def test_any_other_phrase_is_not_said(small, question, phrase, why):
     assert small.module.fit(question, phrase) == why
