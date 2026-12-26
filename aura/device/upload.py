@@ -1469,10 +1469,16 @@ const percent = d => Math.floor(Math.min(100, Math.max(0, Number(d.done) || 0)))
 function stateSays(d) {
   return d.state === 'ready' ? (d.unread === true ? 'Ready to read, not opened yet' : 'Ready to read')
        : d.state === 'writing' ? 'Being written, ' + percent(d) + '%'
-       : d.state === 'stopped' ? 'Stopped at ' + percent(d) + '%. She goes on with it the next night.'
+       : d.state === 'stopped' ? 'Stopped at ' + percent(d) + '%. ' + goesOn(d)
        : d.state === 'failed' ? 'Could not be finished' + (d.why ? ': ' + d.why : '')
        : '';
 }
+// When a stopped one goes on. One asked for here goes on when she is open again, whatever the hours and
+// the switch; one of the night goes on the next night. A folder's is only ever asked for here. A row that
+// does not say which it is (`asked_now`) is told in words that hold for both.
+const goesOn = d => d.asked_now === true || String(d.folder || '') !== '' ? 'She goes on with it when she is open again.'
+                  : d.asked_now === false ? 'She goes on with it the next night.'
+                  : 'She goes on with it when she can.';
 const titleOf = d => String(d.title || '').trim() || 'Summary report';
 // Her text in paragraphs: the runs of lines between empty ones, each with its lines as she broke them.
 const LINE = String.fromCharCode(10);

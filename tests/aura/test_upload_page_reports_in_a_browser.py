@@ -314,13 +314,19 @@ def test_the_bar_of_one_being_written_is_a_thin_bar_and_not_a_row_of_the_list(pa
     assert bar == {"tall": 4, "padding": "0px", "mark": "none", "line": "none", "within": True}
 
 
-def test_one_that_stopped_when_the_hours_ended_says_that_it_goes_on_the_next_night(page, device):
+def test_one_that_stopped_says_when_it_goes_on(page, device):
     stopped = device.store.begin(device.documents(), datetime(2026, 12, 20, 1, 0))
     device.store.update(stopped, state="stopped", step="write", done=62)
     page.reports()
     row = page.says()["rows"][0]
     assert (row["is"], row["bar"], row["link"]) == ("stopped", "62%", "")
-    assert row["says"][0] == "Stopped at 62%. She goes on with it the next night."
+    assert row["says"][0] == "Stopped at 62%. She goes on with it when she can.", "the row does not say whether it was asked for here"
+    # The user, 26 December, 03:34: one he had asked for here said "the next night", and it went on when she
+    # was opened (connectivity's 6e5cbd5e). Said as the row has it, when it has it.
+    said = page.run("[{asked_now: true}, {asked_now: false}, {folder: 'Business'}, {asked_now: false, folder: 'Business'}]"
+                    ".map(d => goesOn(d))")
+    assert said == ["She goes on with it when she is open again.", "She goes on with it the next night.",
+                    "She goes on with it when she is open again.", "She goes on with it when she is open again."]
 
 
 def test_the_rows_follow_the_writing_without_a_tap(page, device):
