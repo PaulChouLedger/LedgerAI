@@ -46,7 +46,7 @@ class Document:
     counted: dict           # what the code counted of it as a whole (a conversation's messages)
     progress: float         # how far the work on it is, 0 to 1, while it is NEW
     pages: int = 0          # how many pages it has; 0 of a file without pages
-    pictures: int = 0       # how many of them were pictures, whose text Tesseract read
+    pictures: int = 0       # how many of them were pictures, whose text was read from the picture
 
 
 # What a block of a file is: a paragraph (an item of a list is one too), a row of a table, a
@@ -69,7 +69,7 @@ class Parsed:
     """A file as it was read."""
     blocks: list
     counted: dict = field(default_factory=dict)     # what the code counted of it as a whole; {} of most
-    pictures: int = 0       # how many of its pages were pictures, whose text Tesseract read
+    pictures: int = 0       # how many of its pages were pictures, whose text was read from the picture
 
 
 @dataclass(frozen=True)

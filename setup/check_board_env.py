@@ -8,6 +8,7 @@ this for you (`setup/install_board.sh --check`); by hand it is:
     ~/aura-env/bin/python setup/check_board_env.py --models \\
         --llm-file <path> --filler-file <path> --lock-voice-file <path> --wake-word-file <path> --ocr-data-file <path>
         --voice-program <path> --voice-model <path> --voice-tokenizer <path>
+        --picture-model-file <path> --picture-sees-file <path>
         --whisper-model <name> --embedding-model <name>
 
 One line is printed per item:
@@ -428,13 +429,19 @@ def check_text_recognition_runs(report, path, repo_root):
     try:
         import pymupdf
         from ingest import chunk, parse
-        with tempfile.TemporaryDirectory() as folder, pymupdf.open() as typed, pymupdf.open() as scan:
-            typed.new_page().insert_text((72, 100), words, fontsize=14)
-            page = scan.new_page()
-            page.insert_image(page.rect, pixmap=typed[0].get_pixmap(dpi=150))
-            scan.save(Path(folder) / "scan.pdf")
-            with contextlib.redirect_stdout(io.StringIO()):
-                read = " ".join(passage.text for passage in chunk.cut(parse.read(Path(folder) / "scan.pdf").blocks))
+        from ingest.parse import pictures
+        was = pictures.ready
+        pictures.ready = lambda: False      # this check is of Tesseract, the reader of print
+        try:
+            with tempfile.TemporaryDirectory() as folder, pymupdf.open() as typed, pymupdf.open() as scan:
+                typed.new_page().insert_text((72, 100), words, fontsize=14)
+                page = scan.new_page()
+                page.insert_image(page.rect, pixmap=typed[0].get_pixmap(dpi=150))
+                scan.save(Path(folder) / "scan.pdf")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    read = " ".join(passage.text for passage in chunk.cut(parse.read(Path(folder) / "scan.pdf").blocks))
+        finally:
+            pictures.ready = was
     except Exception as error:
         report.fail(item, short(error))
         return
@@ -444,6 +451,21 @@ def check_text_recognition_runs(report, path, repo_root):
         report.ok(item)
     else:
         report.fail(item, f"it read {read!r} in a picture of {words!r}")
+
+
+def check_pictures_are_read(report, model, sees):
+    """The engine can be given a picture: llama-cpp-python's part that sees is there."""
+    item = "pictures can be read"
+    if not (os.path.isfile(model) and os.path.isfile(sees)):
+        return
+    try:
+        from llama_cpp.llama_chat_format import MTMDChatHandler
+        if MTMDChatHandler is None:
+            raise ImportError("MTMDChatHandler")
+    except Exception as error:
+        report.fail(item, short(error))
+        return
+    report.ok(item)
 
 
 def embedding_repo_id(name):
@@ -465,6 +487,10 @@ def main(argv=None):
     parser.add_argument("--wake-word-sha256", default="", help="expected SHA-256 of the wake word model file")
     parser.add_argument("--ocr-data-file", help="path of Tesseract's data file, which scanned PDFs are read with")
     parser.add_argument("--ocr-data-sha256", default="", help="expected SHA-256 of Tesseract's data file")
+    parser.add_argument("--picture-model-file", help="path of LightOnOCR, which a pictured page and a note are read with")
+    parser.add_argument("--picture-model-sha256", default="", help="expected SHA-256 of LightOnOCR")
+    parser.add_argument("--picture-sees-file", help="path of LightOnOCR's seeing part")
+    parser.add_argument("--picture-sees-sha256", default="", help="expected SHA-256 of LightOnOCR's seeing part")
     parser.add_argument("--voice-program", help="path of the program that runs the voice's model")
     parser.add_argument("--voice-program-sha256", default="", help="expected SHA-256 of that program")
     parser.add_argument("--voice-model", help="path of the voice's model file")
@@ -489,9 +515,11 @@ def main(argv=None):
 
     if args.models:
         if not (args.llm_file and args.filler_file and args.lock_voice_file and args.wake_word_file and args.ocr_data_file
+                and args.picture_model_file and args.picture_sees_file
                 and args.whisper_model and args.embedding_model and args.voice_program and args.voice_model
                 and args.voice_tokenizer):
             parser.error("--models needs --llm-file, --filler-file, --lock-voice-file, --wake-word-file, --ocr-data-file, "
+                         "--picture-model-file, --picture-sees-file, "
                          "--voice-program, --voice-model, --voice-tokenizer, --whisper-model and --embedding-model")
         check_model_file(report, "LLM", args.llm_file, args.llm_sha256)
         check_model_file(report, "small", args.filler_file, args.filler_sha256)
@@ -502,6 +530,9 @@ def main(argv=None):
         check_wake_word_runs(report, args.wake_word_file, repo_root)
         check_model_file(report, "text recognition", args.ocr_data_file, args.ocr_data_sha256)
         check_text_recognition_runs(report, args.ocr_data_file, repo_root)
+        check_model_file(report, "picture reader", args.picture_model_file, args.picture_model_sha256)
+        check_model_file(report, "picture reader", args.picture_sees_file, args.picture_sees_sha256)
+        check_pictures_are_read(report, args.picture_model_file, args.picture_sees_file)
         check_whisper_cached(report, args.whisper_model)
         check_hub_model(report, "embedding model", embedding_repo_id(args.embedding_model))
         check_silero(report)

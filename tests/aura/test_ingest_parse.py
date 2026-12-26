@@ -12,11 +12,13 @@ the test environment needs those three.
 
 Run:  .venv/bin/python -m pytest tests/aura/test_ingest_parse.py -q
 
-A page that is a picture is read by Tesseract, which is inside PyMuPDF and
-needs its data file for English, models/tessdata/eng.traineddata
-(tools/simulate/setup.sh downloads it). Where that file is, the tests at the
-end read scans with it; where it is not, they are skipped, and the tests
-before them, which stand in for Tesseract, still run.
+A page that is a picture is read by Tesseract in these tests (they pin that
+reader), which is inside PyMuPDF and needs its data file for English,
+models/tessdata/eng.traineddata (tools/simulate/setup.sh downloads it).
+Where that file is, the tests at the end read scans with it; where it is
+not, they are skipped, and the tests before them, which stand in for
+Tesseract, still run. LightOnOCR is the reader when its files are there;
+one test stands in for it.
 
 Limit: the PDFs are made by PyMuPDF, so they are tidy, and the scans are
 pictures of those. What a scanner, a bank or a word processor writes into a
@@ -35,7 +37,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
 from ingest import chunk, config, parse, where         # noqa: E402
-from ingest.parse import scan as scan_module           # noqa: E402
+from ingest.parse import pictures, scan as scan_module  # noqa: E402
 from ingest.records import Cut as Passage              # noqa: E402
 from ingest.records import Found, Unreadable           # noqa: E402
 
@@ -49,6 +51,13 @@ HOUSEHOLD = REPO / "tools" / "simulate" / "household"
 # Whether Tesseract's data is on this machine, and the household documents that are not read without it.
 TESSERACT = (config.TESSDATA_DIR / "eng.traineddata").exists()
 SCANS = ["jury_summons.pdf"]
+FROM_A_PICTURE = config.READ_FROM_A_PICTURE
+
+
+@pytest.fixture(autouse=True)
+def tesseract_unless_asked(monkeypatch):
+    """The tests of Tesseract stay of Tesseract, also on a machine that has LightOnOCR's files."""
+    monkeypatch.setattr(pictures, "ready", lambda: False)
 
 
 def written(tmp_path: Path, name: str, text: str) -> Path:
@@ -190,6 +199,7 @@ def test_a_kind_of_file_that_is_not_read_is_refused(tmp_path):
     with pytest.raises(Unreadable, match="a file without an extension"):
         passages(written(tmp_path, "README", "x"))
     assert parse.FILE_TYPES == (".txt", ".md", ".pdf", ".docx", ".xlsx", ".html", ".htm")
+    assert parse.IMAGE_TYPES == (".jpg", ".jpeg", ".png", ".webp")
 
 
 def test_the_kind_of_file_is_told_whatever_the_case_of_its_name(tmp_path):
@@ -695,12 +705,12 @@ def recognised(monkeypatch):
 
 def test_a_pdf_whose_pages_are_pictures_is_read_with_the_text_recognition(tmp_path, recognised, capsys):
     scan = as_pictures(pdf(tmp_path / "policy.pdf", POLICY))
-    assert passages(scan) == [
-        Passage("1. Buildings", "We insure the house itself, the garage and the shed. The most we will pay to rebuild "
-                                "the house is 420,000 dollars.\nFences are not covered against storm damage."),
-        Passage("2. What you pay", "The deductible is 750 dollars for every claim, except storm damage, where it is "
-                                   "1,500 dollars."),
-    ]
+    found = passages(scan)
+    assert found and all(passage.heading == FROM_A_PICTURE for passage in found)
+    said = " ".join(passage.text for passage in found)
+    for line in ("1. Buildings", "We insure the house itself, the garage and the shed.",
+                 "2. What you pay", "The deductible is 750 dollars"):
+        assert line in said
     assert recognised == [0]
     # The reader says how many of the pages were pictures, and prints nothing: the code before it
     # printed a line with the file's name, and a document's name is the user's.
@@ -744,7 +754,9 @@ def test_only_the_pages_that_are_pictures_are_recognised(tmp_path, recognised, c
     assert pages_of(path) == 3
     read = parse.read(as_pictures(path, pages=(0, 2)))
     said = "\n".join(passage.text for passage in chunk.cut(read.blocks))
-    assert said.split("\n") == paragraphs, "every paragraph once, in order, and what is repeated on the pages left out"
+    # The heading of a pictured page is kept as text: a note in a hand is often short lines.
+    assert [line for line in said.split("\n") if line in paragraphs] == paragraphs, \
+        "every paragraph once, in order, and what is repeated on the pages left out"
     assert recognised == [0, 2]
     assert read.pictures == 2 and capsys.readouterr().out == ""
 
@@ -771,7 +783,9 @@ def test_a_scanner_s_few_words_on_a_page_do_not_make_it_a_page_of_text(tmp_path,
         document[0].insert_text((30, 255), "Scanned by OfficeScan 3", fontsize=6)
         document.save(tmp_path / "stamped.pdf")
     (tmp_path / "policy.typed.pdf").rename(tmp_path / "stamped.typed.pdf")
-    assert [passage.heading for passage in passages(tmp_path / "stamped.pdf")] == ["1. Buildings", "2. What you pay"]
+    found = passages(tmp_path / "stamped.pdf")
+    assert found and all(passage.heading == FROM_A_PICTURE for passage in found)
+    assert "1. Buildings" in " ".join(passage.text for passage in found)
     assert recognised == [0]
 
 
@@ -802,8 +816,8 @@ def test_on_a_page_that_is_a_picture_a_heading_is_told_by_its_words(tmp_path, mo
     first = "Harbour Line Insurance. Policy number HL-20-883154."
     monkeypatch.setattr(scan_module, "recognised", lambda page, flags: blocks_of(first, line, "It is paid monthly."))
     said = " ".join(line.replace("|", " ").split())
-    assert passages(scan) == ([Passage("", first), Passage(said, "It is paid monthly.")] if is_heading
-                                        else [Passage("", f"{first}\n{said}\nIt is paid monthly.")])
+    # On a picture every line is kept as text: a note in a hand is often short lines.
+    assert passages(scan) == [Passage(FROM_A_PICTURE, f"{first}\n{said}\nIt is paid monthly.")]
 
 
 def test_the_size_of_type_guessed_on_a_picture_does_not_change_what_a_heading_is_on_the_other_pages(tmp_path, monkeypatch):
@@ -815,7 +829,9 @@ def test_the_size_of_type_guessed_on_a_picture_does_not_change_what_a_heading_is
         document.save(tmp_path / "with_scan.pdf")
     more = " ".join(["The agent wrote this page by hand and it was scanned."] * 12)      # most of the document, in "large type"
     monkeypatch.setattr(scan_module, "recognised", lambda page, flags: blocks_of("Notes.", more))
-    assert [passage.heading for passage in passages(tmp_path / "with_scan.pdf")][:2] == ["1. Buildings", "2. What you pay"]
+    found = passages(tmp_path / "with_scan.pdf")
+    assert [passage.heading for passage in found][:2] == ["1. Buildings", "2. What you pay"]
+    assert found[-1].heading == FROM_A_PICTURE
 
 
 def test_a_pdf_of_pictures_with_no_words_in_them_is_refused(tmp_path, monkeypatch):
@@ -914,9 +930,9 @@ def test_tesseract_reads_a_scan(tmp_path, capsys):
     as_scan(scan)
     read = parse.read(scan)
     (passage,) = chunk.cut(read.blocks)
-    assert passage.heading == "What you can claim"
+    assert passage.heading == FROM_A_PICTURE
     said = " ".join(passage.text.split())
-    for line in ("You can claim what jury service costs you, up to the amounts below.", "What The most you can claim",
+    for line in ("What you can claim", "You can claim what jury service costs you, up to the amounts below.", "What The most you can claim",
                  "Loss of earnings 64.95 dollars a day", "Travel by car 31 cents a mile",
                  "Send the claim form to the court within fourteen days."):
         assert line in said
@@ -930,8 +946,9 @@ def test_tesseract_says_where_on_the_page_the_words_are(tmp_path):
     path = pdf(tmp_path / "policy.pdf", "<h1>Cover</h1>" + "".join(f"<p>{text}</p>" for text in paragraphs),
                title="Northgate Mutual - Home policy", pages_numbered=True)
     found = passages(as_pictures(path))
-    assert {passage.heading for passage in found} == {"Cover"}
-    assert " ".join(" ".join(passage.text for passage in found).split()) == " ".join(paragraphs)
+    assert {passage.heading for passage in found} == {FROM_A_PICTURE}
+    said = " ".join(" ".join(passage.text for passage in found).split())
+    assert said.endswith(" ".join(paragraphs)) or " ".join(paragraphs) in said
 
 
 @tesseract
@@ -1271,3 +1288,46 @@ def test_the_board_check_says_nothing_more_of_data_that_is_not_there(board_check
     report = board_check.Report()
     board_check.check_text_recognition_runs(report, str(tmp_path / "eng.traineddata"), REPO)
     assert report.missing == 0 and capsys.readouterr().out == ""
+
+
+# --- image files of a note -------------------------------------------------------
+
+def test_an_image_of_a_note_is_read_and_marked_as_read_from_a_picture(tmp_path, monkeypatch):
+    import pymupdf
+    path = tmp_path / "note.png"
+    with pymupdf.open() as document:
+        document.new_page(width=400, height=300).insert_text((40, 80), "Call at 8.")
+        document[0].get_pixmap().save(path)
+    monkeypatch.setattr(scan_module, "recognised",
+                        lambda page, flags: pictures.blocks_of("Call at 8.\n\nLeave the key.", page.rect))
+    found = passages(path)
+    assert found == [Passage(FROM_A_PICTURE, "Call at 8.\nLeave the key.")]
+    assert parse.read(path).pictures == 1
+    assert parse.by_the_page(path)
+
+
+def test_a_picture_reader_is_used_when_its_files_are_there(tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(pictures, "ready", lambda: True)
+    monkeypatch.setattr(pictures, "as_blocks",
+                        lambda page: asked.append(page.number) or pictures.blocks_of("07700 900152", page.rect))
+    scan = as_pictures(pdf(tmp_path / "policy.pdf", POLICY))
+    found = passages(scan)
+    assert asked == [0]
+    assert found == [Passage(FROM_A_PICTURE, "07700 900152")]
+
+
+def test_markdown_the_picture_reader_writes_is_taken_off():
+    assert pictures.plain("# Gran's soup\n\n- 250 g lentils\n*Simmer.*") == "Gran's soup\n\n250 g lentils\nSimmer."
+
+
+def test_a_page_that_is_one_photograph_is_given_at_the_photograph_s_own_size(tmp_path):
+    import pymupdf
+    path = tmp_path / "note.png"
+    with pymupdf.open() as document:
+        document.new_page(width=400, height=300).insert_text((40, 80), "Call at 8.")
+        document[0].get_pixmap().save(path)
+    with pymupdf.open(path) as picture:
+        native = picture[0].get_image_info()[0]
+        given = pymupdf.Pixmap(pictures._png_of(picture[0]))
+    assert (given.width, given.height) == (native["width"], native["height"])

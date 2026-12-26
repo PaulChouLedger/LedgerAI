@@ -182,6 +182,16 @@ WAKE_WORD_MODEL_BEFORE="hey_jarvis.onnx"
 OCR_DATA_FILE="tessdata/eng.traineddata"
 OCR_DATA_URL="https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/eng.traineddata"
 OCR_DATA_SHA256="7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+# What a pictured page and an image of a note are read with: LightOnOCR 2.1B
+# (Apache-2.0), ggml-org's GGUF of lightonai/LightOnOCR-2-1B. Two files, about
+# a gigabyte. The answering model cannot be given a picture. The ingest reads
+# them from models/ (aura/ingest/parse/pictures.py).
+PICTURE_MODEL_FILE="LightOnOCR-2-1B-Q8_0.gguf"
+PICTURE_MODEL_URL="https://huggingface.co/ggml-org/LightOnOCR-2-1B-GGUF/resolve/main/LightOnOCR-2-1B-Q8_0.gguf"
+PICTURE_MODEL_SHA256="f4cfc0ea9765a4cac22a235191c48aefa94df223419f5ab658b6201f36206d58"
+PICTURE_SEES_FILE="mmproj-LightOnOCR-2-1B-Q8_0.gguf"
+PICTURE_SEES_URL="https://huggingface.co/ggml-org/LightOnOCR-2-1B-GGUF/resolve/main/mmproj-LightOnOCR-2-1B-Q8_0.gguf"
+PICTURE_SEES_SHA256="e9b45eb85b0f0afb3cc138236eec7adb75879420130e5e2049ee9af3f24e337f"
 # The voice: Pocket TTS, from Kyutai. It is not a Python package: Kyutai's
 # own program runs the model (aura/speech/voice.py starts it), and on the
 # board it makes speech eight times as fast as Kyutai's Python package.
@@ -1916,6 +1926,10 @@ torch.hub.load("snakers4/silero-vad", "silero_vad", onnx=False, trust_repo=True)
     mkdir -p "$(dirname "$MODELS_DIR/$OCR_DATA_FILE")"
     fetch_verified "$OCR_DATA_URL" "$OCR_DATA_SHA256" "$MODELS_DIR/$OCR_DATA_FILE"
 
+    note "The reader of pictures, for a pictured page and a note: $PICTURE_MODEL_FILE"
+    fetch_verified "$PICTURE_MODEL_URL" "$PICTURE_MODEL_SHA256" "$MODELS_DIR/$PICTURE_MODEL_FILE"
+    fetch_verified "$PICTURE_SEES_URL" "$PICTURE_SEES_SHA256" "$MODELS_DIR/$PICTURE_SEES_FILE"
+
     install_voice
     models_fingerprint > "$MODELS_DIR/$MODELS_READY"
 }
@@ -2231,6 +2245,8 @@ run_check() {
             --lock-voice-file "$MODELS_DIR/$LOCK_VOICE_MODEL_FILE" --lock-voice-sha256 "$LOCK_VOICE_MODEL_SHA256" \
             --wake-word-file "$AURA_REPO_DIR/$WAKE_WORD_MODEL_DIR/$WAKE_WORD_MODEL_FILE" --wake-word-sha256 "$WAKE_WORD_MODEL_SHA256" \
             --ocr-data-file "$MODELS_DIR/$OCR_DATA_FILE" --ocr-data-sha256 "$OCR_DATA_SHA256" \
+            --picture-model-file "$MODELS_DIR/$PICTURE_MODEL_FILE" --picture-model-sha256 "$PICTURE_MODEL_SHA256" \
+            --picture-sees-file "$MODELS_DIR/$PICTURE_SEES_FILE" --picture-sees-sha256 "$PICTURE_SEES_SHA256" \
             --voice-program "$MODELS_DIR/$VOICE_DIR_NAME/$VOICE_PROGRAM_FILE" --voice-program-sha256 "${VOICE_PROGRAM_BUILD##*:}" \
             --voice-model "$MODELS_DIR/$VOICE_DIR_NAME/$VOICE_MODEL_FILE" --voice-model-sha256 "$VOICE_MODEL_SHA256" \
             --voice-tokenizer "$MODELS_DIR/$VOICE_DIR_NAME/$VOICE_TOKENIZER_FILE" --voice-tokenizer-sha256 "$VOICE_TOKENIZER_SHA256" \
@@ -2593,7 +2609,7 @@ run_for_a_pack() {
 # for this tree when MODELS_READY in the models' folder has it.
 MODELS_READY=".ready"
 models_fingerprint() {
-    grep -E '^(LLM_MODEL|FILLER_MODEL|LOCK_VOICE_MODEL|WHISPER_MODEL|EMBEDDING_MODEL|WAKE_WORD_MODEL|OCR_DATA|VOICE)[A-Z_]*=' \
+    grep -E '^(LLM_MODEL|FILLER_MODEL|LOCK_VOICE_MODEL|WHISPER_MODEL|EMBEDDING_MODEL|WAKE_WORD_MODEL|OCR_DATA|PICTURE_|VOICE)[A-Z_]*=' \
         "$SOURCE_DIR/setup/install_board.sh" | sha256sum | awk '{print $1}'
 }
 

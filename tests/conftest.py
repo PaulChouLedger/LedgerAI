@@ -31,6 +31,22 @@ IN_A_ROW = 7
 SLEEPS = pytest.StashKey[list]()
 
 
+@pytest.fixture(autouse=True)
+def tesseract_unless_asked(monkeypatch):
+    """A pictured page is read by Tesseract in the tests, also on a machine that has LightOnOCR's
+    files: those tests stand in for Tesseract or read print with it. A test of LightOnOCR says so."""
+    try:
+        import sys
+        from pathlib import Path
+        aura = str(Path(__file__).resolve().parents[1] / "aura")
+        if aura not in sys.path:
+            sys.path.insert(0, aura)
+        from ingest.parse import pictures
+    except Exception:
+        return
+    monkeypatch.setattr(pictures, "ready", lambda: False)
+
+
 def middle_of_the_slowest_run(sleeps: list) -> float:
     """Of every IN_A_ROW sleeps in a row, the middle one; the longest of those."""
     if len(sleeps) < IN_A_ROW:

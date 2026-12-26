@@ -321,16 +321,20 @@ def test_a_file_with_pages_moves_while_they_are_read_and_goes_on_from_there(db, 
     assert how_far(db, document) == pytest.approx(13 / 45, abs=0.001)
 
 
-def test_a_page_that_is_a_picture_counts_for_thirty_others(db, tmp_path, monkeypatch):
+def test_a_page_that_is_a_picture_counts_for_more_than_another(db, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "NOTED_EVERY_S", 0)
     document, seen = taken(db, tmp_path, "scan.pdf", "x"), []
     pages_read(monkeypatch, 4, 2, 4, seen, db, document)
     stages.read(db, document, tmp_path / "input")
-    # The two pictures are thirty of the thirty-one the four pages are worth; while they are read, the
-    # pages to come are taken to be as those so far.
-    assert seen == pytest.approx([15 / 76, 30 / 76, 30.5 / (30.5 * 4 / 3 + 16), 31 / 47], abs=0.001)
+    picture, page, guess = config.A_SCANNED_PAGE_AS_PASSAGES, config.A_PAGE_AS_PASSAGES, 4 * config.PASSAGES_A_PAGE
+    worth = [picture, 2 * picture, 2 * picture + page, 2 * picture + 2 * page]
+    # While the pages are read, those to come are taken to be as those so far.
+    assert seen == pytest.approx([worth[0] / (worth[0] * 4 / 1 + guess),
+                                  worth[1] / (worth[1] * 4 / 2 + guess),
+                                  worth[2] / (worth[2] * 4 / 3 + guess),
+                                  worth[3] / (worth[3] + guess)], abs=0.001)
     now = store.documents.numbered(db, document.id)
-    assert (now.pages, now.pictures) == (4, 2) and now.progress == pytest.approx(31 / 35, abs=0.001)
+    assert (now.pages, now.pictures) == (4, 2) and now.progress == pytest.approx(worth[3] / (worth[3] + 4), abs=0.001)
 
 
 def test_it_never_goes_back_when_a_file_becomes_more_passages_than_its_pages_promised(db, tmp_path, monkeypatch):

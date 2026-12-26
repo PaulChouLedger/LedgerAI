@@ -1,5 +1,9 @@
 """
-ingest.parse.scan -- A page of a PDF that is a picture (a scan, a photo): its text, read by Tesseract.
+ingest.parse.scan -- A page of a PDF that is a picture (a scan, a photo): its text.
+
+When LightOnOCR's files are there (parse/pictures.py) that reader is used: it
+reads handwriting, which Tesseract does not. Tesseract stays for such a page
+when those files are not there, and for print it is still the quicker reader.
 
 Tesseract is inside PyMuPDF; its data for English is one file the install
 downloads (config.TESSDATA_DIR). The lines ruled on the page (of a table, of
@@ -19,6 +23,9 @@ def recognised(page, flags: int) -> list[dict]:
     import numpy
     import pymupdf
 
+    from ingest.parse import pictures
+    if pictures.ready():
+        return pictures.as_blocks(page)
     if not (config.TESSDATA_DIR / "eng.traineddata").exists():
         raise Unreadable("it is a scan, and the text recognition is not installed")
     picture = page.get_pixmap(dpi=config.OCR_DPI, colorspace=pymupdf.csGRAY)

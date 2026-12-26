@@ -24,8 +24,9 @@ BUSY_S = 10.0
 # done once for a file as it is and a way; when the way changes, that stage and those after it
 # are done again for every file.
 STAGES = (
-    ("parse", "2"),     # read, cut into passages, what stands in them as written noted
-                        # (2: a sentence is looked up by its words that say something)
+    ("parse", "3"),     # read, cut into passages, what stands in them as written noted
+                        # (3: a page that is a picture is read by LightOnOCR when its files are there,
+                        #     and a passage of it is marked as read from a picture)
     ("embed", "1"),     # a vector a passage; the file can be asked about from here
     ("dates", "1"),     # which day each date in it is (dates.py, days.py); a file is asked about meanwhile
     ("names", "1"),     # which names it has, and which of all the names are one thing (names.py, entities.py)
@@ -91,6 +92,10 @@ RULE_SLACK = 2
 # (setup/install_board.sh, TESSDATA_*).
 TESSDATA_DIR = Path(__file__).resolve().parents[2] / "models" / "tessdata"
 
+# The heading a passage of a page that was a picture is kept under, so that what was read
+# from a picture is marked as such. A word the reader made up looks right.
+READ_FROM_A_PICTURE = "Read from a picture"
+
 # --- The vectors (embed.py) ---
 
 # The embedding model, a sentence-transformers name. setup/install_board.sh downloads the model
@@ -117,11 +122,12 @@ QUESTIONS_KEPT = 4
 # --- How far a file is (stages.py) ---
 
 # How far a file is, is a share of its work, counted in passages: a passage embedded is one.
-# What reading a page is worth beside that, and a page that is a picture, which Tesseract
-# reads. Worked out for a board, not measured there, from the quarter second a passage takes
-# it: where they are wrong the figure moves unevenly; it is never wrong about which way.
+# What reading a page is worth beside that, and a page that is a picture, which LightOnOCR
+# reads when its files are there (Tesseract otherwise). Worked out for a board, not measured
+# there: LightOnOCR took about 14 s a page on the Mac, Tesseract 0.5 s. Where they are wrong
+# the figure moves unevenly; it is never wrong about which way.
 A_PAGE_AS_PASSAGES = 0.5
-A_SCANNED_PAGE_AS_PASSAGES = 15.0
+A_SCANNED_PAGE_AS_PASSAGES = 80.0
 # How many passages a page is taken to become, while the pages are still read and nobody knows.
 PASSAGES_A_PAGE = 4.0
 # While the pages are read, how far the file is is noted this far apart at the closest, in

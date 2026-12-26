@@ -1892,7 +1892,9 @@ def test_the_simulations_own_environment_is_not_committed_or_deployed():
 
 WAKE_WORD_BYTES = b"stand-in for the wake word model\n"       # in git with the code: not downloaded
 MODEL_BYTES = {"LLM_MODEL": b"stand-in for the LLM file\n", "FILLER_MODEL": b"stand-in for the small model\n",
-               "OCR_DATA": b"stand-in for Tesseract's data\n", "VOICE_MODEL": b"stand-in for the voice's model\n",
+               "OCR_DATA": b"stand-in for Tesseract's data\n", "PICTURE_MODEL": b"stand-in for the reader of pictures\n",
+               "PICTURE_SEES": b"stand-in for the picture reader's seeing part\n",
+               "VOICE_MODEL": b"stand-in for the voice's model\n",
                "VOICE_TOKENIZER": b"stand-in for its tokenizer\n"}
 VOICE_PROGRAM_BYTES = b"#!/bin/sh\necho stand-in for the voice's program\n"
 # The machines the voice's program is published for, by what `uname -sm` says, and the setting with that build.

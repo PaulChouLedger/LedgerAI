@@ -42,6 +42,8 @@ FILLER_BYTES = b"stand-in for the small model that writes the phrase\n"
 LOCK_VOICE_BYTES = b"stand-in for the model that tells one voice from another\n"
 WAKE_WORD_BYTES = b"stand-in for the wake word model file\n"
 OCR_DATA_BYTES = b"stand-in for Tesseract's data file\n"
+PICTURE_MODEL_BYTES = b"stand-in for the reader of pictures\n"
+PICTURE_SEES_BYTES = b"stand-in for the picture reader's seeing part\n"
 LIBRARY_BYTES = b"stand-in for libctranslate2.so\n"
 WEBP_BYTES = b"stand-in for Ubuntu 20.04's libwebp.so.6\n"
 VOICE_PROGRAM_BYTES = b"#!/bin/sh\necho stand-in for the voice's program\n"
@@ -365,6 +367,8 @@ case "$url" in
   *.traineddata) cat "$FAKE_STATE/ocr_data" > "$out" ;;
   */Qwen2.5-0.5B-*) cat "$FAKE_STATE/filler_model" > "$out" ;;
   */wespeaker_*.onnx) cat "$FAKE_STATE/lock_voice_model" > "$out" ;;
+  */LightOnOCR-2-1B-Q8_0.gguf) cat "$FAKE_STATE/picture_model" > "$out" ;;
+  */mmproj-LightOnOCR-2-1B-Q8_0.gguf) cat "$FAKE_STATE/picture_sees" > "$out" ;;
   *) cat "$FAKE_STATE/download_content" > "$out" ;;
 esac
 """,
@@ -456,6 +460,8 @@ class Board:
         (self.state / "ocr_data").write_bytes(OCR_DATA_BYTES)
         (self.state / "filler_model").write_bytes(FILLER_BYTES)
         (self.state / "lock_voice_model").write_bytes(LOCK_VOICE_BYTES)
+        (self.state / "picture_model").write_bytes(PICTURE_MODEL_BYTES)
+        (self.state / "picture_sees").write_bytes(PICTURE_SEES_BYTES)
         self.voice_archive = voice_archive()
         (self.state / "voice_archive").write_bytes(self.voice_archive)
         (self.state / "voice_model").write_bytes(VOICE_MODEL_BYTES)
@@ -550,6 +556,8 @@ class Board:
         self.ocr_data = self.repo / "models" / setting("OCR_DATA_FILE")
         self.filler_model = self.repo / "models" / setting("FILLER_MODEL_FILE")
         self.lock_voice_model = self.repo / "models" / setting("LOCK_VOICE_MODEL_FILE")
+        self.picture_model = self.repo / "models" / setting("PICTURE_MODEL_FILE")
+        self.picture_sees = self.repo / "models" / setting("PICTURE_SEES_FILE")
         self.voice_dir = self.repo / "models" / setting("VOICE_DIR_NAME")
         self.voice_program = self.voice_dir / setting("VOICE_PROGRAM_FILE")
         self.voice_model = self.voice_dir / setting("VOICE_MODEL_FILE")
@@ -623,6 +631,8 @@ class Board:
             LOCK_VOICE_MODEL_SHA256="{hashlib.sha256(LOCK_VOICE_BYTES).hexdigest()}"
             WAKE_WORD_MODEL_SHA256="{hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}"
             OCR_DATA_SHA256="{hashlib.sha256(OCR_DATA_BYTES).hexdigest()}"
+            PICTURE_MODEL_SHA256="{hashlib.sha256(PICTURE_MODEL_BYTES).hexdigest()}"
+            PICTURE_SEES_SHA256="{hashlib.sha256(PICTURE_SEES_BYTES).hexdigest()}"
             VOICE_PROGRAM_BUILD="{self.voice_build()}"
             VOICE_MODEL_SHA256="{hashlib.sha256(VOICE_MODEL_BYTES).hexdigest()}"
             VOICE_TOKENIZER_SHA256="{hashlib.sha256(VOICE_TOKENIZER_BYTES).hexdigest()}"
@@ -740,9 +750,12 @@ def test_full_install_on_a_new_board(board):
     assert board.ocr_data.read_bytes() == OCR_DATA_BYTES
     assert board.filler_model.read_bytes() == FILLER_BYTES
     assert board.lock_voice_model.read_bytes() == LOCK_VOICE_BYTES
+    assert board.picture_model.read_bytes() == PICTURE_MODEL_BYTES
+    assert board.picture_sees.read_bytes() == PICTURE_SEES_BYTES
     voice = setting("VOICE_DIR_NAME")
     assert sorted(str(path.relative_to(board.model.parent)) for path in board.model.parent.rglob("*") if path.is_file()) == \
         sorted([board.model.name, board.filler_model.name, board.lock_voice_model.name, setting("OCR_DATA_FILE"),
+                board.picture_model.name, board.picture_sees.name,
                 f"{voice}/{setting('VOICE_PROGRAM_FILE')}", f"{voice}/LICENSE", f"{voice}/{setting('VOICE_MODEL_FILE')}",
                 f"{voice}/{setting('VOICE_TOKENIZER_FILE')}", setting("MODELS_READY")])
     # What says the models are whole for this list of them, so --prepare asks nothing of the network.
@@ -807,6 +820,8 @@ def test_each_model_the_app_loads_by_name_is_downloaded_under_that_name(board):
     assert setting("LLM_MODEL_URL") in downloads
     assert setting("FILLER_MODEL_URL") in downloads
     assert setting("LOCK_VOICE_MODEL_URL") in downloads
+    assert setting("PICTURE_MODEL_URL") in downloads
+    assert setting("PICTURE_SEES_URL") in downloads
     assert [call.split()[-1] for call in board.calls() if call.startswith("curl ") and ".onnx" in call] == \
         [setting("LOCK_VOICE_MODEL_URL")], "the wake word's model is in git: nothing is downloaded for it"
     assert [path.name for path in (board.repo / "models").glob("*.onnx")] == [setting("LOCK_VOICE_MODEL_FILE")], \
@@ -1663,6 +1678,10 @@ def test_check_is_told_which_model_files_to_verify(board):
         assert (f"--wake-word-file {board.wake_word_model} "
                 f"--wake-word-sha256 {hashlib.sha256(WAKE_WORD_BYTES).hexdigest()}") in call
         assert f"--ocr-data-file {board.ocr_data} --ocr-data-sha256 {hashlib.sha256(OCR_DATA_BYTES).hexdigest()}" in call
+        assert (f"--picture-model-file {board.picture_model} "
+                f"--picture-model-sha256 {hashlib.sha256(PICTURE_MODEL_BYTES).hexdigest()}") in call
+        assert (f"--picture-sees-file {board.picture_sees} "
+                f"--picture-sees-sha256 {hashlib.sha256(PICTURE_SEES_BYTES).hexdigest()}") in call
         assert f"--voice-program {board.voice_program} --voice-program-sha256 {hashlib.sha256(VOICE_PROGRAM_BYTES).hexdigest()}" in call
         assert f"--voice-model {board.voice_model} --voice-model-sha256 {hashlib.sha256(VOICE_MODEL_BYTES).hexdigest()}" in call
         assert (f"--voice-tokenizer {board.voice_tokenizer} "
@@ -3796,6 +3815,14 @@ def test_model_names_are_the_ones_the_app_loads():
     assert f'config.TESSDATA_DIR / "{language}"' in (REPO / "aura/ingest/parse/scan.py").read_text()
     assert re.fullmatch(r"https://github\.com/tesseract-ocr/tessdata_fast/raw/[0-9.]+/" + re.escape(language), setting("OCR_DATA_URL"))
     assert re.fullmatch(r"[0-9a-f]{64}", setting("OCR_DATA_SHA256"))
+    # The reader of pictures: the files the ingest looks for, from ggml-org's GGUF.
+    assert constant("aura/ingest/parse/pictures.py", r'^MODEL_FILE\s*=\s*"([^"]+)"') == {setting("PICTURE_MODEL_FILE")}
+    assert constant("aura/ingest/parse/pictures.py", r'^SEES_FILE\s*=\s*"([^"]+)"') == {setting("PICTURE_SEES_FILE")}
+    assert setting("PICTURE_MODEL_URL").endswith("/" + setting("PICTURE_MODEL_FILE"))
+    assert setting("PICTURE_SEES_URL").endswith("/" + setting("PICTURE_SEES_FILE"))
+    assert setting("PICTURE_MODEL_URL").startswith("https://huggingface.co/ggml-org/LightOnOCR-2-1B-GGUF/")
+    assert re.fullmatch(r"[0-9a-f]{64}", setting("PICTURE_MODEL_SHA256"))
+    assert re.fullmatch(r"[0-9a-f]{64}", setting("PICTURE_SEES_SHA256"))
     # The one place the embedding model is loaded (aura/ingest/embed.py), by the name the install fetches.
     assert constant("aura/ingest/config.py", r'^EMBEDDING_MODEL\s*=\s*"([^"]+)"') == {setting("EMBEDDING_MODEL")}
     loaded = sorted(path.relative_to(REPO / "aura").as_posix() for path in (REPO / "aura").rglob("*.py")
@@ -3828,6 +3855,8 @@ def test_environment_check_names_what_is_missing_and_fails(tmp_path):
         [sys.executable, "-S", "-I", str(CHECK_ENV), "--models", "--llm-file", str(tmp_path / "none.gguf"),
          "--filler-file", str(tmp_path / "none-small.gguf"), "--lock-voice-file", str(tmp_path / "none-voices.onnx"),
          "--wake-word-file", str(tmp_path / "none.onnx"), "--ocr-data-file", str(tmp_path / "none.traineddata"),
+         "--picture-model-file", str(tmp_path / "none-picture.gguf"),
+         "--picture-sees-file", str(tmp_path / "none-sees.gguf"),
          "--voice-program", str(tmp_path / "pocket-tts"), "--voice-model", str(tmp_path / "model.safetensors"),
          "--voice-tokenizer", str(tmp_path / "tokenizer.json"),
          "--whisper-model", "some/whisper", "--embedding-model", "some-embedder"],
@@ -3848,6 +3877,8 @@ def test_environment_check_names_what_is_missing_and_fails(tmp_path):
     assert "the small model writes a phrase" not in out, "said once: the file is missing"
     assert "MISSING  wake word model file none.onnx: not found" in out
     assert "MISSING  text recognition model file none.traineddata: not found" in out
+    assert "MISSING  picture reader model file none-picture.gguf: not found" in out
+    assert "MISSING  picture reader model file none-sees.gguf: not found" in out
     assert "MISSING  Whisper model: some/whisper is not in the local cache" in out
     assert "MISSING  embedding model: sentence-transformers/some-embedder is not in the local cache" in out
     assert "MISSING  speech detector (Silero VAD)" in out

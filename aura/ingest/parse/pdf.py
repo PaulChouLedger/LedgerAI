@@ -5,8 +5,9 @@ A block in larger or bolder type than the body is a heading. Lines repeated
 in the margins of the pages (a running title, "Page 3 of 9") are left out. A
 block that is a list is read item by item. A word that goes on over the end
 of a line is one word, with its hyphen when it is the word's own
-(parse/hyphens.py). A page that is a picture is read with Tesseract
-(parse/scan.py).
+(parse/hyphens.py). A page that is a picture is read with LightOnOCR when
+its files are there, and with Tesseract when they are not (parse/scan.py).
+A passage of such a page is marked as read from a picture.
 
 A table is one whose cells have lines around them: each row is a block that
 names its columns, and a table at the top of a page goes on from the one at
@@ -168,7 +169,10 @@ def _blocks(found: list, pages: int, type_of: dict) -> list[Block]:
         if _is_heading(one, body_size, body_bold):
             heading = one.text
         else:
-            pieces.append((heading, one.text.replace("|", " ") if one.picture else one.text, one.page))
+            under = heading
+            if one.picture:
+                under = config.READ_FROM_A_PICTURE
+            pieces.append((under, one.text.replace("|", " ") if one.picture else one.text, one.page))
     blocks: list[Block] = []
     for under, piece, page in pieces:
         if isinstance(piece, _Rows):
@@ -180,8 +184,7 @@ def _blocks(found: list, pages: int, type_of: dict) -> list[Block]:
 
 def _is_heading(one: _Text, body_size: float, body_bold: bool) -> bool:
     if one.picture:
-        # Read from a picture, a heading is told by its words: one short line that begins as a
-        # heading does. A "|" is what Tesseract writes for a ruled line it was left with.
-        return (one.short and is_heading(one.text) and "|" not in one.text
-                and (one.text[0].isupper() or one.text[0].isdigit()))
+        # A note in a hand is often a list of short lines. Taken as headings, they would
+        # leave the page with nothing to ask about. The mark of the picture is the heading.
+        return False
     return len(one.text) <= 2 * config.HEADING_CHARS and (one.size > body_size * 1.1 or (one.bold and not body_bold))

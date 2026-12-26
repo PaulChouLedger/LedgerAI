@@ -13,17 +13,21 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ingest.parse import pdf, sheet, text, web, word
+from ingest.parse import pdf, picture, sheet, text, web, word
 from ingest.records import Parsed, Unreadable
 
 _READERS = {".txt": text.read, ".md": text.read, ".pdf": pdf.read, ".docx": word.read, ".xlsx": sheet.read,
             ".html": web.read, ".htm": web.read}
 
-# The kinds of file that are read. The upload page takes the same ones.
+# The kinds of file the upload page takes. The ingest reads these, and the image kinds below.
 FILE_TYPES = tuple(_READERS)
 
+# Image files of a note. The ingest reads them; the upload page does not take them yet.
+IMAGE_TYPES = (".jpg", ".jpeg", ".png", ".webp")
+_READERS.update({kind: picture.read for kind in IMAGE_TYPES})
+
 # The kinds that are read a page at a time, and say when each page is read.
-_BY_THE_PAGE = {".pdf"}
+_BY_THE_PAGE = {".pdf", *IMAGE_TYPES}
 
 
 def by_the_page(path: Path) -> bool:
@@ -42,8 +46,15 @@ def read(path: Path, page_read=None) -> Parsed:
     if reader is None:
         raise Unreadable(f"{Path(path).suffix or 'a file without an extension'} is not a kind of file that is read")
     try:
-        return reader(Path(path), page_read) if page_read is not None and kind in _BY_THE_PAGE else reader(Path(path))
+        parsed = reader(Path(path), page_read) if page_read is not None and kind in _BY_THE_PAGE else reader(Path(path))
+        from ingest.parse import pictures
+        pictures.close()
+        return parsed
     except Unreadable:
+        from ingest.parse import pictures
+        pictures.close()
         raise
     except Exception as error:      # a damaged file: each library has its own errors
+        from ingest.parse import pictures
+        pictures.close()
         raise Unreadable(f"it is damaged, or is not a {kind} file") from error

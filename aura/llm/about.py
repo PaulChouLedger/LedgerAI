@@ -94,7 +94,7 @@ ABOUT_HEADING = "About this document"
 WHOLE_HEADING = "what it says from its beginning to its end, part by part"
 
 _KINDS = {".pdf": "a PDF", ".docx": "a Word document", ".xlsx": "an Excel workbook", ".html": "a web page",
-          ".htm": "a web page"}
+          ".htm": "a web page", ".jpg": "a picture", ".jpeg": "a picture", ".png": "a picture", ".webp": "a picture"}
 
 # A line of a contents page, which the reader can take for a heading: "3. The Evolution of ... 8".
 _CONTENTS_LINE = re.compile(r"\.\.\. \d+$")

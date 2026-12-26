@@ -87,6 +87,9 @@ echo "Wake word model: $wake_word (in git)"
 echo "Text recognition data: $(board_setting OCR_DATA_FILE)"
 mkdir -p "$(dirname "$MODELS_DIR/$(board_setting OCR_DATA_FILE)")"
 fetch_verified "$(board_setting OCR_DATA_URL)" "$(board_setting OCR_DATA_SHA256)" "$MODELS_DIR/$(board_setting OCR_DATA_FILE)"
+echo "The reader of pictures: $(board_setting PICTURE_MODEL_FILE)"
+fetch_verified "$(board_setting PICTURE_MODEL_URL)" "$(board_setting PICTURE_MODEL_SHA256)" "$MODELS_DIR/$(board_setting PICTURE_MODEL_FILE)"
+fetch_verified "$(board_setting PICTURE_SEES_URL)" "$(board_setting PICTURE_SEES_SHA256)" "$MODELS_DIR/$(board_setting PICTURE_SEES_FILE)"
 
 # The voice: Kyutai's program at the board's version, built for this machine,
 # and the model it runs. They go where the app looks for them.
