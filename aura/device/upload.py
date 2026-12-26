@@ -559,7 +559,8 @@ __HEAD__
   .reports .tools span:empty { display: none; }
   /* A row a summary, as a document's: what it is, what is becoming of it, and when. One that is ready is
      opened by a tap anywhere on its row. */
-  .digests .bar { height: 4px; margin-top: 8px; }
+  .digests .bar { height: 4px; margin-top: 8px; padding: 0; }             /* a div of the list, but no row of it */
+  .digests .bar::before, .digests .bar::after { content: none; }
   .digests a { color: inherit; text-decoration: none; }
   .digests .new { margin: 0 8px 0 0; }                                  /* before the words, not after */
   .digests a::after { content: ""; position: absolute; inset: 0; }

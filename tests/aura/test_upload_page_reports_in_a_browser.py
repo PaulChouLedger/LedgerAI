@@ -301,6 +301,19 @@ def test_a_row_says_what_is_becoming_of_each_summary_and_its_day_newest_first(pa
     assert page.run("[40.9, 99.99, 140, -3, 'far', undefined].map(done => percent({ done: done }))") == [40, 99, 100, 0, 0, 0]
 
 
+def test_the_bar_of_one_being_written_is_a_thin_bar_and_not_a_row_of_the_list(page, device):
+    """The user's picture of 26 December: the bar under "Being written, 0%" was a grey box with half a
+    document's mark in it, cut off at its foot. It is a div of the list, and the list's rows are its divs."""
+    writing = device.store.begin(device.documents(), datetime(2026, 12, 26, 3, 28))
+    device.store.update(writing, step="write", done=0)
+    page.reports()
+    bar = page.run("""(() => { const bar = document.querySelector('#digests .bar'), row = bar.parentElement;
+      const style = getComputedStyle(bar), b = bar.getBoundingClientRect(), r = row.getBoundingClientRect();
+      return { tall: b.height, padding: style.padding, mark: getComputedStyle(bar, '::before').content,
+               line: getComputedStyle(bar, '::after').content, within: b.bottom <= r.bottom && b.left >= r.left && b.right <= r.right }; })()""")
+    assert bar == {"tall": 4, "padding": "0px", "mark": "none", "line": "none", "within": True}
+
+
 def test_one_that_stopped_when_the_hours_ended_says_that_it_goes_on_the_next_night(page, device):
     stopped = device.store.begin(device.documents(), datetime(2026, 12, 20, 1, 0))
     device.store.update(stopped, state="stopped", step="write", done=62)
