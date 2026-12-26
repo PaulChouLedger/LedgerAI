@@ -52,7 +52,7 @@ def test_nothing_in_the_script_reads_a_string_as_markup(script):
                 "srcdoc", "eval(", "new Function", "setTimeout('", 'setTimeout("', "javascript:", ".html(", "createHTML"):
         assert way not in script, way
     # What the script makes itself is made by name, and every name is a plain element's.
-    assert set(re.findall(r"createElement\('(\w+)'\)", script)) <= {"div", "b", "span", "i", "p", "button", "footer", "a", "h2", "li", "option"}
+    assert set(re.findall(r"createElement\('(\w+)'\)", script)) <= {"div", "b", "span", "i", "p", "button", "footer", "a", "h2", "li", "option", "input"}
     assert not re.findall(r"createElement\((?!')", script), "never an element whose name is given"
     assert not re.findall(r"setAttribute\('(on\w+|href|src|style)'", script)
 
@@ -61,7 +61,8 @@ def test_each_thing_she_wrote_is_put_in_as_text(reports):
     for line in ("link.textContent = titleOf(d);", "name.textContent = titleOf(d);", "says.textContent = stateSays(d);",
                  "h.textContent = String(section.title).trim();", "p.textContent = lines;", "li.textContent = name;",
                  "el('summary-title').textContent = one === null ? '' : typeof one === 'string' ? 'Summary report' : titleOf(one);",
-                 "el('summary-about').textContent = [String(one.kind || '').trim(), whenSays(one.made), ofDocuments(names.length)].filter(Boolean).join(' · ');"):
+                 "el('summary-about').textContent = [String(one.kind || '').trim(), String(one.folder || '') ? 'From the folder ' + folderSays(String(one.folder)) : '',",
+                 "of.textContent = 'From the folder ' + folderSays(String(d.folder));"):
         assert line in reports, line
     # The one address the script makes from something the puck said is a summary's own, after the `#` and
     # encoded: it goes nowhere but to this page.

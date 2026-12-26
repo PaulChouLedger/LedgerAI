@@ -543,7 +543,7 @@ def test_several_documents_are_chosen_and_removed_after_one_question(page, devic
     page.open()
     page.until("document.getElementById('documents').children.length === 4", "the four documents")
     said = page.says()
-    assert said["tools"] == ["[Select]"] and [row[2] for row in said["files"]] == ["bin"] * 4
+    assert said["tools"] == ["[Select]", "[New folder]"] and [row[2] for row in said["files"]] == ["bin"] * 4
     assert said["files"][0][0] == " Order 7.txt", "a name that begins with a blank is shown with it"
     page.tap("#tools button")
     said = page.says()
@@ -566,7 +566,7 @@ def test_several_documents_are_chosen_and_removed_after_one_question(page, devic
     page.tap("#tools button:nth-of-type(1)")
     page.until("document.getElementById('tools').firstChild.textContent === '2 documents removed'", "that two were removed")
     said = page.says()
-    assert said["tools"] == ["2 documents removed", "[Select]"]
+    assert said["tools"] == ["2 documents removed", "[Select]", "[New folder]"]
     assert [row[0] for row in said["files"]] == ["a.txt", "c.txt"] and [row[2] for row in said["files"]] == ["bin"] * 2
     assert sorted(path.name for path in device.input.iterdir()) == ["a.txt", "c.txt"]
 
@@ -585,7 +585,7 @@ def test_one_that_is_not_removed_does_not_stop_the_others_and_says_why(page, dev
     page.until("document.getElementById('tools').firstChild.textContent === '2 documents removed, 1 not'", "what came of it")
     said = page.says()
     assert said["files"] == [["b.txt", "Not removed: it could not be deleted (Read-only file system)", "bin"]]
-    assert said["tools"] == ["2 documents removed, 1 not"], "with one document there is nothing to choose among"
+    assert said["tools"] == ["2 documents removed, 1 not", "[New folder]"], "with one document and no folder there is nothing to choose among"
     assert [path.name for path in device.input.iterdir()] == ["b.txt"]
 
 
@@ -600,7 +600,7 @@ def test_choosing_is_left_with_nothing_removed(page, device):
     assert page.says()["tools"] == ["1 selected", "[Select all]", "[Remove]", "[Done]"]
     page.tap("#tools button:nth-of-type(3)")                # done
     said = page.says()
-    assert said["tools"] == ["[Select]"] and [row[2] for row in said["files"]] == ["bin", "bin"]
+    assert said["tools"] == ["[Select]", "[New folder]"] and [row[2] for row in said["files"]] == ["bin", "bin"]
     assert len(list(device.input.iterdir())) == 2
 
 

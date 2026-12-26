@@ -769,9 +769,9 @@ def test_the_page_asks_what_became_of_the_documents_and_says_it(upload):
     assert "fetch(location.origin + '/documents')" in page
     for said in ("'progress' in d ? 'Being read' : 'Waiting to be read'", "'Ready to be asked about'", "'Cannot be used: ' + d.error"):
         assert said in page, said
-    # asked when the page opens, after each upload, after one was removed and after several were, and again
-    # while a document is being read
-    assert page.count("showDocuments();") == 4
+    # asked when the page opens, after each upload, after one was removed and after several were, after a
+    # folder was made, renamed or removed and after documents were moved, and again while a document is being read
+    assert page.count("showDocuments();") == 8
     assert page.count(f"setTimeout(showDocuments, {upload.LISTING_EVERY_MS})") == 2
 
 
@@ -915,7 +915,7 @@ def test_the_page_has_a_control_on_each_document_that_asks_before_it_removes(upl
     script = page[page.index("<script>"):]
     # The control: the screen's bin, named for somebody who cannot see it.
     assert "const bin = button('', 'remove', () => { asking = d.name; removed = ''; draw(); });" in script
-    assert "bin.setAttribute('aria-label', 'Remove ' + d.name);" in script
+    assert "bin.setAttribute('aria-label', 'Remove ' + lastOf(d.name));" in script
     assert upload._icon("trash") in page and "mask: var(--trash) center / contain no-repeat;" in page
     # Tapped, the row asks, and has the two answers; only "Remove" removes.
     assert "says.textContent = 'Remove?';" in script
@@ -929,7 +929,7 @@ def test_the_page_has_a_control_on_each_document_that_asks_before_it_removes(upl
     assert "asking = null; going = name;\n  draw();" in script and "says.textContent = 'Being removed';" in script
     assert "says.textContent = 'Not removed: ' + failed[d.name];" in script
     # The rows are made anew when something changed, and not every two seconds under a finger.
-    assert "const anew = rowsOf(listed) !== drawn;" in script and "if (said || anew) draw();" in script
+    assert "const anew = drawnOf() !== drawn;" in script and "if (said || anew) draw();" in script
     # An answer that is no list of documents (the stay is over) is not shown, and nothing is thrown over it:
     # the page asks on for a while after its list changed, so it gets such an answer.
     assert "if (!Array.isArray(found)) return;" in script
@@ -943,9 +943,9 @@ def test_several_documents_are_chosen_and_removed_with_the_request_the_device_ta
     test_upload_page_in_a_browser.py."""
     page = upload.page_html()
     script = page[page.index("<script>"):]
-    assert '<div class="head"><h2>Files</h2><div class="tools" id="tools"></div></div>' in page
-    # "Select" only when there is more than one to choose from.
-    assert "if (listed.length > 1) tools.push(button('Select', ''," in script
+    assert '<div class="head"><h2 id="here">Files</h2><div class="tools" id="tools"></div></div>' in page
+    # "Select" only when there is more than one to choose from, or a folder to move one to.
+    assert "if (shown.length > 1 || (shown.length && goesTo().length))" in script
     # It asks how many, and only the answer removes.
     assert "word('Remove ' + picked.size + (picked.size === 1 ? ' document?' : ' documents?'))" in script
     assert "button('Remove', 'err', removeThem), button('Keep', '', () => { sure = false; draw(); })" in script
@@ -962,7 +962,7 @@ def test_each_file_is_sent_with_a_request_that_tells_how_much_of_it_has_gone(upl
     page = upload.page_html()
     script = page[page.index("<script>"):]
     assert "const x = new XMLHttpRequest();" in script
-    assert "x.open('POST', location.origin + '/upload?name=' + encodeURIComponent(f.name));" in script
+    assert "x.open('POST', location.origin + '/upload?name=' + encodeURIComponent(f.name) + (folder ? '&folder=' + encodeURIComponent(folder) : ''));" in script
     assert "x.upload.addEventListener('progress', e => { if (e.lengthComputable && e.total) sent(e.loaded / e.total); });" in script
     assert script.count("/upload") == 1 and "x.send(f);" in script
     lot = page.split('<div class="batch" id="batch" hidden>')[1].split("</section>")[0]
@@ -985,7 +985,7 @@ def test_each_file_is_sent_with_a_request_that_tells_how_much_of_it_has_gone(upl
     assert "document.getElementById('all-far').style.width = (100 * batch.reduce((sum, d) => sum + far(d), 0) / n) + '%';" in script
     assert "d.read = Math.max(d.read, Math.min(1, has.progress)); d.told = true;" in script, "what the puck says, and never back"
     assert "all-sent" not in page and ".reading .bar" not in page, "nothing is full, or dimmed, for having arrived"
-    assert script.count("JSON.stringify(listed)") == 0 and script.count("rowsOf(listed)") == 2, \
+    assert script.count("JSON.stringify(listed)") == 0 and script.count("rowsOf(listed)") == 1 and script.count("drawnOf()") == 2, \
         "the rows are not made anew for how far one has been read"
     # A row's words have the bar's own figure, and a file the puck has not begun says that it waits (the
     # user, 16 December). tests/aura/test_upload_page_in_a_browser.py runs both.
@@ -1145,7 +1145,7 @@ def test_the_page_is_made_for_a_phone_first(upload):
     # Nothing that holds words is a fixed number of pixels wide: the mark, an icon and the bin are.
     fixed = set(re.findall(r"([^{}]+)\{[^{}]*?(?<![-\w])width: \d+px", phone))
     assert {rule.split("*/")[-1].strip() for rule in fixed} <= {
-        ".documents .remove", ".documents .remove::before", ".documents .box",
+        ".documents .remove", ".documents .remove::before", ".documents .rename", ".documents .rename::before", ".documents .box",
         ".tabs i, .digests .new", ".switch", ".switch i", ".reports .locked::before"}, fixed     # a mark, the switch and its knob, an icon
     assert '<button type="button" class="choose lit">Choose files</button>' in page.split('id="drop"')[1].split("</div>")[0]
     assert ".choose { display: block; width: 100%;" in phone, "as wide as the column, for a thumb"
@@ -2466,8 +2466,8 @@ def test_a_document_is_said_to_be_what_the_screens_files_page_says_it_is(upload,
     refused = face.as_the_page_says({"name": "a.pdf", "error": "there is no text in it"})["says"]
     assert refused == "Cannot be used: there is no text in it" and "'Cannot be used: ' + d.error" in page
     files_page = (REPO / "aura" / "screen" / "FilesPage.qml").read_text()
-    for words, on_the_page in (("Send documents", "<h1>Send documents</h1>"), ("Files", "<h2>Files</h2>"),
-                               ("No documents yet", "none.textContent = 'No documents yet';")):
+    for words, on_the_page in (("Send documents", "<h1>Send documents</h1>"), ("Files", '<h2 id="here">Files</h2>'),
+                               ("No documents yet", "none.textContent = here === '' ? 'No documents yet' :")):
         assert f'"{words}"' in files_page and on_the_page in page, words
 
 

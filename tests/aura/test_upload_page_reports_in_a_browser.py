@@ -736,3 +736,30 @@ def test_on_a_phone_a_documents_row_that_asks_has_its_two_answers_on_one_line(pa
     assert len(heights) == 2 and max(heights) <= 50 and min(heights) >= 44, heights
     assert page.run("document.documentElement.scrollWidth") <= 390
     page.ask("Emulation.clearDeviceMetricsOverride")
+
+
+# --- a report of one folder -----------------------------------------------------------
+
+def test_a_report_is_asked_for_of_one_folder_and_its_row_and_page_say_which(page, device):
+    """The user, 26 December: a report "only on those documents by selecting that directory"."""
+    (device.input / "Business").mkdir()
+    (device.input / "Business" / "lease.txt").write_text("Made up.\n")
+    (device.input / "Empty").mkdir()
+    page.run("showDocuments()")
+    page.until("JSON.parse(document.getElementById('summary-of-which').dataset.of || '[]').length === 1", "the folders")
+    page.reports()
+    which = page.run("[...document.getElementById('summary-of-which').options].map(o => [o.value, o.textContent])")
+    assert which == [["", "All documents"], ["Business", "Business"]], "only a folder that has a document"
+    page.run("document.getElementById('summary-of-which').value = 'Business'")
+    page.tap("#summary-now")
+    page.until("document.getElementById('summary-said').textContent !== ''", "that it was asked for")
+    assert ("digest.now", {"folder": "Business"}) in device.said
+
+    one = device.store.begin(device.documents(), datetime(2026, 12, 26, 4, 30), folder="Business")
+    device.store.update(one, state="ready", made="2026-12-26T04:52", title="The business", sections=[{"title": "", "text": "Made up."}], seen=True)
+    page.reports()
+    row = page.run("[...document.querySelectorAll('#digests > div')][0].querySelector('.of').textContent")
+    assert row == "From the folder Business"
+    page.run("location.hash = 'reports/' + %s" % json.dumps(one))
+    page.opened(one)
+    assert page.reads()["about"].startswith("From the folder Business · Saturday 26 December, 4:52 AM")

@@ -323,6 +323,8 @@ _LOOK_CSS = """\
     --check: __ICON_CHECK__;
     --back: __ICON_BACK__;
     --lock: __ICON_LOCK__;
+    --folder: __ICON_FOLDER__;
+    --pencil: __ICON_PENCIL__;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html { background: #08070a; }
@@ -372,7 +374,8 @@ def _drawn(page: str) -> str:
             .replace("__ICON_UPLOAD__", _icon("upload")).replace("__ICON_FILE__", _icon("file-text"))
             .replace("__ICON_FILE_REFUSED__", _icon("file-x")).replace("__ICON_TRASH__", _icon("trash"))
             .replace("__ICON_CHECK__", _icon("check")).replace("__ICON_BACK__", _icon("chevron-left"))
-            .replace("__ICON_LOCK__", _icon("lock")))
+            .replace("__ICON_LOCK__", _icon("lock")).replace("__ICON_FOLDER__", _icon("folder"))
+            .replace("__ICON_PENCIL__", _icon("pencil")))
 
 
 _UPLOAD_HTML = _drawn("""\
@@ -505,6 +508,29 @@ __HEAD__
   /* As tall as a finger, and both on one line of a phone's row: words on what is tapped are not broken. */
   .documents footer button { padding: 13px 18px; white-space: nowrap; }
   .documents p { padding: 40px 20px; text-align: center; color: var(--muted); }
+  .documents footer { flex-wrap: wrap; }
+  /* A folder, over the documents: a tap anywhere on its row opens it, and at its end what renames it and
+     what removes it. A row that asks something has the whole of its width for the answers. */
+  .documents .folder { padding-right: 112px; }
+  .documents .folder::before { -webkit-mask-image: var(--folder); mask-image: var(--folder); }
+  .documents .folder.asking, .documents .naming { padding-right: 20px; }
+  .documents .folder:not(.naming) { cursor: pointer; }
+  .documents .folder b:focus-visible { outline: 2px solid var(--ember); outline-offset: 3px; border-radius: 4px; }
+  .documents .rename { position: absolute; right: 56px; top: 8px; width: 48px; height: 48px; border: 0; }
+  .documents .rename::before {
+    content: ""; display: block; width: 20px; height: 20px; margin: auto; background: var(--muted);
+    -webkit-mask: var(--pencil) center / contain no-repeat; mask: var(--pencil) center / contain no-repeat;
+  }
+  .documents .name { display: block; width: 100%; padding: 11px 14px; font-size: 16px; }
+  .documents .naming span { margin-top: 8px; }
+  /* Where: the folders over the one that is open, each a way back up to it. */
+  .path { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-bottom: 10px; font-size: 14px; color: var(--muted); }
+  .path button { padding: 13px 18px; }
+  .path button:first-child { padding-left: 12px; }
+  .path button:first-child::before {
+    content: ""; display: inline-block; width: 1.2em; height: 1.2em; margin: 0 0.2em 0 -0.2em; vertical-align: -0.25em; background: currentColor;
+    -webkit-mask: var(--back) center / contain no-repeat; mask: var(--back) center / contain no-repeat;
+  }
   .who { font-size: 16px; color: var(--muted); }
   .who .label { margin-bottom: 12px; }
   .who p { margin-top: 12px; font-size: 14px; }
@@ -659,7 +685,8 @@ __HEAD__
 </section>
 <section class="have">
 <p class="reads" id="reads" hidden></p>
-<div class="head"><h2>Files</h2><div class="tools" id="tools"></div></div>
+<nav class="path" id="path" aria-label="The folders over this one" hidden></nav>
+<div class="head"><h2 id="here">Files</h2><div class="tools" id="tools"></div></div>
 <div class="documents" id="documents"></div>
 </section>
 <form class="who" id="who">
@@ -685,7 +712,7 @@ __HEAD__
   <p>Your documents have changed since the last summary report. Write a new one?</p>
   <footer><button type="button" class="lit" id="summary-yes">Write a new one</button><button type="button" id="summary-no">Not now</button></footer>
 </div>
-<div class="head"><h2>Reports</h2><div class="tools"><span id="summary-said"></span><button type="button" id="summary-now">Write one now</button></div></div>
+<div class="head"><h2>Reports</h2><div class="tools"><span id="summary-said"></span><select id="summary-of-which" aria-label="Of which documents" hidden></select><button type="button" id="summary-now">Write one now</button></div></div>
 <div class="documents digests" id="digests"></div>
 </div>
 </section>
@@ -800,7 +827,7 @@ function choose(files) {
   if (!files.length) return;
   if (!batch.some(d => GOING.includes(d.state))) { batch = []; each.replaceChildren(); }
   for (const f of files) {
-    const d = { name: f.name, file: f, state: 'waiting', part: 0, read: 0, told: false, why: '' };
+    const d = { name: f.name, path: (here ? here + '/' : '') + f.name, folder: here, file: f, state: 'waiting', part: 0, read: 0, told: false, why: '' };
     // The puck checks type and size again; checking here gives the reason at once.
     if (!TYPES.some(t => f.name.toLowerCase().endsWith(t))) { d.state = 'refused'; d.why = 'file type not accepted'; }
     else if (f.size > MAX_BYTES) { d.state = 'refused'; d.why = 'larger than ' + (MAX_BYTES / 1048576) + ' MB'; }
@@ -812,10 +839,10 @@ function choose(files) {
 
 // One file to the puck. `sent` is told how much of it has gone, which fetch cannot tell.
 // Gives { why }: null when the puck has it, else why not; `lost` when the puck was not reached.
-function send(f, sent) {
+function send(f, folder, sent) {
   return new Promise(done => {
     const x = new XMLHttpRequest();
-    x.open('POST', location.origin + '/upload?name=' + encodeURIComponent(f.name));
+    x.open('POST', location.origin + '/upload?name=' + encodeURIComponent(f.name) + (folder ? '&folder=' + encodeURIComponent(folder) : ''));
     x.upload.addEventListener('progress', e => { if (e.lengthComputable && e.total) sent(e.loaded / e.total); });
     x.addEventListener('load', () => {
       let why = null;
@@ -838,7 +865,7 @@ async function pump() {
   for (let d; (d = batch.find(w => w.state === 'waiting')); ) {
     d.state = 'sending'; d.part = 0;
     showBatch();
-    const answer = await send(d.file, part => { d.part = part; showBatch(); });
+    const answer = await send(d.file, d.folder || '', part => { d.part = part; showBatch(); });
     if (answer.lost) {
       // The puck is not reached: each of the rest would wait for that as well. They stay, to be sent again.
       d.state = 'lost'; d.why = answer.why;
@@ -920,7 +947,7 @@ function showBatch() {
       bar.className = 'bar';
       bar.append(document.createElement('i'));
       d.row.append(document.createElement('b'), document.createElement('span'), bar);
-      d.row.firstChild.textContent = d.name;
+      d.row.firstChild.textContent = d.path || d.name;
       each.append(d.row);
     }
     d.row.className = d.state;
@@ -977,12 +1004,54 @@ let picked = new Set(); // the names of those chosen
 let sure = false;       // "Remove 3 documents?" is asked
 let removing = null;    // { names, at }: those chosen are being removed, one after another
 let removed = '';       // what came of that, said beside "Files" until something else is done there
+// Folders, as the puck keeps them under its documents: each by its path ("Business/Tax"), and a document's
+// name is its path too. One is open at a time, '' being the top: its folders are listed over its
+// documents, a file chosen goes into it, and only its documents are chosen, removed and moved.
+let folders = [];       // every folder, as the puck last gave them
+let here = '';          // the folder that is open
+let making = false;     // "New folder" asks for a name, in a row over the others
+let renaming = null;    // the path of the folder whose row asks for its new name
+let typed = '';         // what is typed in that name, kept though the rows are made anew under it
+let toName = false;     // the name is to be typed in at once
+let named = '';         // why the name was not taken, under it
+let folderAsking = null;// the path of the folder whose row asks whether to remove it,
+let folderGoing = null; // and of the one the puck is being asked to remove
+let folderFailed = {};  // path -> why it was not removed
+let moving = false;     // those chosen are given the folder they go to
+let shifting = 0;       // how many the puck is moving now
+const parentOf = path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+const lastOf = path => path.slice(path.lastIndexOf('/') + 1);
+const pathOf = d => String(d.path || d.name);
+const under = (path, folder) => path.startsWith(folder + '/');
+const folderSays = path => path === '' ? 'Files' : path.split('/').join(' / ');
+const byName = (a, b) => a.localeCompare(b);
+const shownDocuments = () => listed.filter(d => parentOf(pathOf(d)) === here);
+const goesTo = () => ['', ...folders.slice().sort(byName)].filter(f => f !== here);
+const drawnOf = () => rowsOf(listed) + JSON.stringify(folders);
+const many = (n, one) => n + ' ' + one + (n === 1 ? '' : 's');
+// What a folder's row says it has: the folders in it, and the documents in it and in those.
+function hasSays(path) {
+  const docs = listed.filter(d => under(pathOf(d), path)).length, subs = folders.filter(f => parentOf(f) === path).length;
+  return [subs ? many(subs, 'folder') : '', docs ? many(docs, 'document') : ''].filter(Boolean).join(' and ') || 'Empty';
+}
+// Why a folder's name is not taken here, before the puck is asked: '' when it may be.
+function nameRefused(name) {
+  return !name ? 'Give it a name.'
+       : name.includes('/') || name.includes(String.fromCharCode(92)) ? 'A name has no slash in it.'
+       : name.startsWith('.') ? 'A name does not begin with a dot.' : '';
+}
+function openFolder(path) {
+  here = path; making = false; renaming = null; named = ''; folderAsking = null; folderFailed = {};
+  asking = null; moving = false; sure = false; removed = '';
+  draw();
+}
 async function showDocuments() {
   const mine = ++asked;
   clearTimeout(again);
-  let found;
+  let found, answer;
   try {
-    found = (await (await fetch(location.origin + '/documents')).json()).documents;
+    answer = await (await fetch(location.origin + '/documents')).json();
+    found = answer.documents;
   } catch(e) {
     found = null;
   }
@@ -994,6 +1063,8 @@ async function showDocuments() {
   // An answer that is no list (this browser's stay is over, and the puck says so in its place): nothing
   // is shown of it and it is not asked for again. The page's own look at its stay takes it to the code.
   if (!Array.isArray(found)) return;
+  folders = Array.isArray(answer.folders) ? answer.folders.filter(f => typeof f === 'string' && f !== '') : [];
+  while (here && !folders.includes(here)) here = parentOf(here);    // it is gone: the nearest one over it that is there
   // Drawn anew only when something changed: a row that is drawn again under a finger loses the tap.
   const said = Object.keys(failed).length > 0;
   listed = found;
@@ -1002,7 +1073,7 @@ async function showDocuments() {
   const first = firstThrough(found);
   for (const d of batch) {
     if (!['reading', 'through', 'ready'].includes(d.state) || mine <= d.since) continue;
-    const has = found.find(l => l.name === d.name);
+    const has = found.find(l => pathOf(l) === (d.path || d.name));
     if (d.state !== 'reading') {
       // One the puck has read: Aura reads it through, which begins some seconds after, or she has.
       if (has && through(has)) { d.state = 'through'; d.first = has === first; d.readyIn = has.ready_in_s; }
@@ -1024,7 +1095,7 @@ async function showDocuments() {
   says.hidden = !reads.length;
   says.textContent = !reads.length ? '' : 'Aura is reading ' + (reads.length === 1 ? 'a document' : reads.length + ' documents')
       + ' through and answers nothing meanwhile. She is ready ' + inAbout(Math.max(...reads.map(d => d.ready_in_s))) + '.';
-  const anew = rowsOf(listed) !== drawn;
+  const anew = drawnOf() !== drawn;
   if (anew) asksOnUntil = Date.now() + __ASKS_ON_MS__;
   if (said || anew) draw();
   if (anew) showSummaries();        // she may now ask whether a new summary report is wanted: the mark beside "Reports"
@@ -1040,40 +1111,139 @@ async function showDocuments() {
 // While the puck is asked, the row has nothing to tap.
 function draw() {
   if (!listed.some(d => d.name === asking)) asking = null;       // it is gone: there is nothing to ask about
-  picked = new Set(listed.map(d => d.name).filter(name => picked.has(name)));
+  if (!folders.includes(renaming)) renaming = null;
+  if (!folders.includes(folderAsking)) folderAsking = null;
+  const shown = shownDocuments(), names = shown.map(d => d.name);
+  picked = new Set(names.filter(name => picked.has(name)));
   sure = sure && picked.size > 0;
-  drawn = rowsOf(listed);
+  moving = moving && picked.size > 0;
+  drawn = drawnOf();
+  whichFolders();
   const button = (words, kind, tapped) => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = kind; b.textContent = words;
     b.addEventListener('click', tapped);
     return b;
   };
-  // Beside "Files": "Select", when there is more than one to choose from; while they are chosen, how
-  // many are, all or none of them, and "Remove", which asks how many first; and what came of it.
+  // Over the rows, in a folder: the folders over it, each a way back up, and its own name in the place of "Files".
+  const over = [];
+  for (let f = here; f !== ''; ) { f = parentOf(f); over.unshift(f); }
+  const path = document.getElementById('path');
+  path.hidden = here === '';
+  path.replaceChildren(...over.flatMap((f, i) => {
+    const up = button(f === '' ? 'Files' : lastOf(f), '', () => openFolder(f));
+    if (i) { const slash = document.createElement('span'); slash.textContent = '/'; return [slash, up]; }
+    return [up];
+  }));
+  document.getElementById('here').textContent = here === '' ? 'Files' : lastOf(here);
+  // Beside "Files": "New folder"; "Select", when there is more than one to choose from or a folder to move
+  // one to; while they are chosen, how many are, all or none of them, "Move to" and "Remove", which asks how
+  // many first; while "Move to" is asked, the folders they may go to; and what came of it.
   const word = words => { const s = document.createElement('span'); s.textContent = words; return s; };
   const tools = [];
   if (removing) {
     tools.push(word('Removing ' + Math.min(removing.at + 1, removing.names.length) + ' of ' + removing.names.length));
+  } else if (shifting) {
+    tools.push(word('Moving ' + many(shifting, 'document')));
+  } else if (moving) {
+    tools.push(word('Move ' + many(picked.size, 'document') + ' to'),
+               ...goesTo().map(f => button(folderSays(f), 'to', () => moveThem(f))),
+               button('Cancel', '', () => { moving = false; draw(); }));
   } else if (!picking) {
     if (removed) tools.push(word(removed));
-    if (listed.length > 1) tools.push(button('Select', '', () => { picking = true; removed = ''; asking = null; draw(); }));
+    if (shown.length > 1 || (shown.length && goesTo().length))
+      tools.push(button('Select', '', () => { picking = true; removed = ''; asking = null; making = false; renaming = null; folderAsking = null; draw(); }));
+    tools.push(button('New folder', '', () => {
+      making = true; typed = ''; toName = true; named = ''; renaming = null; folderAsking = null; folderFailed = {}; removed = ''; draw();
+    }));
   } else if (sure) {
     tools.push(word('Remove ' + picked.size + (picked.size === 1 ? ' document?' : ' documents?')),
                button('Remove', 'err', removeThem), button('Keep', '', () => { sure = false; draw(); }));
   } else {
-    const all = picked.size === listed.length;
+    const all = picked.size === shown.length;
     const remove = button('Remove', picked.size ? 'err' : '', () => { sure = true; draw(); });
     remove.disabled = !picked.size;
     tools.push(word(picked.size + ' selected'),
-               button(all ? 'Select none' : 'Select all', '', () => { picked = new Set(all ? [] : listed.map(d => d.name)); draw(); }),
-               remove, button('Done', '', () => { picking = false; picked.clear(); draw(); }));
+               button(all ? 'Select none' : 'Select all', '', () => { picked = new Set(all ? [] : names); draw(); }));
+    if (goesTo().length) {
+      const move = button('Move to', '', () => { moving = true; draw(); });
+      move.disabled = !picked.size;
+      tools.push(move);
+    }
+    tools.push(remove, button('Done', '', () => { picking = false; picked.clear(); draw(); }));
   }
   document.getElementById('tools').replaceChildren(...tools);
-  const reading = firstThrough(listed);     // the one Aura is reading through now, if she reads any
-  list.replaceChildren(...listed.map(d => {
+  // A row that asks for a folder's name: a new one's, or a new name for one. What is typed outlives the rows.
+  let field = null;
+  const naming = (what, done, cancel) => {
+    const line = document.createElement('div'), says = document.createElement('span'), answers = document.createElement('footer');
+    field = document.createElement('input');
+    line.className = 'folder naming';
+    field.type = 'text'; field.className = 'name'; field.value = typed; field.maxLength = 120; field.autocomplete = 'off';
+    field.setAttribute('aria-label', what);
+    field.addEventListener('input', () => { typed = field.value; });
+    const go = () => {
+      const name = field.value.trim(), why = nameRefused(name);
+      if (why) { named = why; draw(); return; }
+      done(name);
+    };
+    field.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); go(); } else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+    });
+    says.textContent = named || what; says.className = named ? 'err' : '';
+    answers.append(button(what === 'New folder' ? 'Make' : 'Save', 'lit', go), button('Cancel', '', cancel));
+    line.append(field, says, answers);
+    return line;
+  };
+  const folderRow = f => {
+    if (f === renaming) return naming('Rename the folder', name => renameFolder(f, name), () => { renaming = null; named = ''; draw(); });
+    // A tap anywhere on its row opens it, but on what is tapped in the row; and its name is reached by the keyboard.
     const line = document.createElement('div'), name = document.createElement('b'), says = document.createElement('span');
-    name.textContent = d.name;
+    line.className = 'folder';
+    name.textContent = lastOf(f);
+    name.tabIndex = 0;
+    name.setAttribute('role', 'link');
+    line.addEventListener('click', e => { if (!e.target.closest('button')) openFolder(f); });
+    name.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); openFolder(f); } });
+    says.textContent = hasSays(f);
+    line.append(name, says);
+    if (picking || removing || shifting) return line;
+    if (f === folderAsking) {
+      // Empty, it goes after one question. With anything in it, he says what becomes of that: it goes too,
+      // or it is kept, and then it is in the folder over this one.
+      const answers = document.createElement('footer'), not = () => { folderAsking = null; draw(); };
+      line.className += ' asking';
+      if (hasSays(f) === 'Empty') {
+        says.textContent = 'Remove this folder?';
+        answers.append(button('Remove', 'err', () => removeFolder(f, 'delete')), button('Keep', '', not));
+      } else {
+        says.textContent = 'Remove this folder? It has ' + hasSays(f) + '. Kept, what is in it goes to ' + folderSays(parentOf(f)) + '.';
+        answers.append(button('Remove them too', 'err', () => removeFolder(f, 'delete')),
+                       button('Keep them', '', () => removeFolder(f, 'keep')), button('Cancel', '', not));
+      }
+      line.append(answers);
+    } else if (f === folderGoing) {
+      says.textContent = 'Being removed';
+    } else {
+      if (f in folderFailed) { says.textContent = 'Not removed: ' + folderFailed[f]; says.className = 'err'; }
+      const pen = button('', 'rename', () => {
+        renaming = f; typed = lastOf(f); toName = true; named = ''; making = false; folderAsking = null; folderFailed = {}; removed = ''; draw();
+      });
+      const bin = button('', 'remove', () => { folderAsking = f; renaming = null; making = false; folderFailed = {}; removed = ''; draw(); });
+      pen.setAttribute('aria-label', 'Rename ' + lastOf(f));
+      bin.setAttribute('aria-label', 'Remove ' + lastOf(f));
+      line.append(pen, bin);
+    }
+    return line;
+  };
+  const typing = document.activeElement && document.activeElement.classList.contains('name');
+  const reading = firstThrough(listed);     // the one Aura is reading through now, if she reads any
+  const rows = [];
+  if (making && !picking) rows.push(naming('New folder', makeFolder, () => { making = false; named = ''; draw(); }));
+  rows.push(...folders.filter(f => parentOf(f) === here).sort(byName).map(folderRow));
+  rows.push(...shown.map(d => {
+    const line = document.createElement('div'), name = document.createElement('b'), says = document.createElement('span');
+    name.textContent = lastOf(d.name);
     if ('error' in d) { says.textContent = 'Cannot be used: ' + d.error; line.className = 'refused'; }
     else if (through(d)) { says.textContent = throughSays(d, reading); line.className = 'through'; }
     else if ('passages' in d) { says.textContent = 'Ready to be asked about'; line.className = 'ready'; }
@@ -1082,7 +1252,7 @@ function draw() {
     if (picking) {
       const on = picked.has(d.name), tick = document.createElement('i');
       const tapped = () => {
-        if (removing) return;
+        if (removing || shifting) return;
         if (on) picked.delete(d.name); else picked.add(d.name);
         draw();
       };
@@ -1107,16 +1277,73 @@ function draw() {
     } else {
       if (d.name in failed) { says.textContent = 'Not removed: ' + failed[d.name]; says.className = 'err'; }
       const bin = button('', 'remove', () => { asking = d.name; removed = ''; draw(); });
-      bin.setAttribute('aria-label', 'Remove ' + d.name);
+      bin.setAttribute('aria-label', 'Remove ' + lastOf(d.name));
       line.append(bin);
     }
     return line;
   }));
-  if (!listed.length) {
+  list.replaceChildren(...rows);
+  if (field && (toName || typing)) { field.focus(); field.setSelectionRange(field.value.length, field.value.length); toName = false; }
+  if (!rows.length) {
     const none = document.createElement('p');
-    none.textContent = 'No documents yet';
+    none.textContent = here === '' ? 'No documents yet' : 'Nothing in this folder yet';
     list.append(none);
   }
+}
+
+// What is done to a folder. The page says why it was not done, in the row it was asked in, and is drawn
+// from what the puck lists after.
+async function makeFolder(name) {
+  const answer = await tell('/folders/make', { path: here ? here + '/' + name : name });
+  await showDocuments();
+  if (answer.ok) { making = false; named = ''; } else named = 'Not made: ' + answer.said;
+  draw();
+}
+
+async function renameFolder(path, name) {
+  const answer = name === lastOf(path) ? { ok: true } : await tell('/folders/rename', { path: path, to: name });
+  await showDocuments();
+  if (answer.ok) { renaming = null; named = ''; } else named = 'Not renamed: ' + answer.said;
+  draw();
+}
+
+async function removeFolder(path, documents) {
+  folderAsking = null; folderGoing = path;
+  draw();
+  const answer = await tell('/folders/remove', { path: path, documents: documents });
+  await showDocuments();
+  folderGoing = null;
+  if (!answer.ok && folders.includes(path)) folderFailed[path] = answer.said;
+  draw();
+}
+
+// Those chosen, into one folder, all of them or none: the puck takes none when one cannot go.
+async function moveThem(to) {
+  const names = shownDocuments().map(d => d.name).filter(name => picked.has(name));
+  moving = false; shifting = names.length;
+  draw();
+  const answer = await tell('/move', { paths: names, to: to });
+  await showDocuments();
+  shifting = 0; picking = false; picked.clear();
+  removed = answer.ok ? many(names.length, 'document') + ' moved to ' + folderSays(to) : 'Not moved: ' + answer.said;
+  draw();
+}
+
+// The folders a summary report may be written of, beside "Write one now": those that have a document.
+function whichFolders() {
+  const which = document.getElementById('summary-of-which');
+  const having = folders.filter(f => listed.some(d => under(pathOf(d), f))).sort(byName);
+  if (which.dataset.of !== JSON.stringify(having)) {
+    const was = which.value;
+    which.dataset.of = JSON.stringify(having);
+    which.replaceChildren(...['', ...having].map(f => {
+      const o = document.createElement('option');
+      o.value = f; o.textContent = f === '' ? 'All documents' : folderSays(f);
+      return o;
+    }));
+    which.value = having.includes(was) ? was : '';
+  }
+  which.hidden = !having.length || document.getElementById('summary-now').hidden;
 }
 
 // The puck deletes the file, and forgets what it said within two seconds.
@@ -1143,7 +1370,7 @@ async function removeIt(name) {
 // Those chosen, one after another, as the puck takes them: one that is not removed does not stop the
 // rest. At the end it is said how many went, and each that stayed says why in its row.
 async function removeThem() {
-  const names = listed.map(d => d.name).filter(name => picked.has(name));
+  const names = shownDocuments().map(d => d.name).filter(name => picked.has(name));
   const not = {};
   sure = false; removing = { names: names, at: 0 };
   for (; removing.at < names.length; removing.at++) {
@@ -1291,15 +1518,15 @@ async function setSummaries(what) {
 
 // One is wanted: "Write a new one" to her question, and "Write one now". She begins it when nobody is
 // using her, so nothing in the list changes at once, and the page says that she will.
-async function writeOne() {
-  const answer = await tell('/digests/now');
+async function writeOne(folder) {
+  const answer = await tell('/digests/now', folder ? { folder: folder } : undefined);
   wanted = answer.ok;
   sumSaid = answer.ok ? '' : 'Not asked for: ' + answer.said;
   await showSummaries();
   drawSummaries();
 }
-el('summary-now').addEventListener('click', writeOne);
-el('summary-yes').addEventListener('click', writeOne);
+el('summary-now').addEventListener('click', () => writeOne(el('summary-of-which').value));
+el('summary-yes').addEventListener('click', () => writeOne(''));
 el('summary-no').addEventListener('click', async () => {
   const answer = await tell('/digests/not_now');
   sumSaid = answer.ok ? '' : 'Not taken: ' + answer.said;
@@ -1361,6 +1588,7 @@ function drawSummaries() {
   el('summary-said').textContent = sumSaid || (wanted ? 'Asked for. She begins when nobody has used her for a while.' : '');
   el('summary-said').className = sumSaid ? 'err' : '';
   el('summary-now').hidden = wanted || asks || !!sums.now;
+  whichFolders();
   const button = (words, kind, tapped) => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = kind; b.textContent = words;
@@ -1388,6 +1616,12 @@ function drawSummaries() {
     }
     when.textContent = whenSays(d.made || d.began);
     line.append(name, says, when);
+    if (String(d.folder || '') !== '') {
+      const of = document.createElement('span');
+      of.className = 'of';
+      of.textContent = 'From the folder ' + folderSays(String(d.folder));
+      line.append(of);
+    }
     if (state === 'writing' || state === 'stopped') {
       const bar = document.createElement('div');
       bar.className = 'bar';
@@ -1455,7 +1689,8 @@ function showSummary(one) {
   if (typeof one === 'string') { el('summary-about').textContent = one; return; }
   const row = sums && sums.digests.find(d => d.id === one.id);
   const names = Array.isArray(one.documents) ? one.documents.map(String) : [];
-  el('summary-about').textContent = [String(one.kind || '').trim(), whenSays(one.made), ofDocuments(names.length)].filter(Boolean).join(' · ');
+  el('summary-about').textContent = [String(one.kind || '').trim(), String(one.folder || '') ? 'From the folder ' + folderSays(String(one.folder)) : '',
+                                      whenSays(one.made), ofDocuments(names.length)].filter(Boolean).join(' · ');
   el('summary-changed').hidden = !(row && row.changed_since === true);
   for (const section of Array.isArray(one.sections) ? one.sections : []) {
     if (String(section.title || '').trim()) {
