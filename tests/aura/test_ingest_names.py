@@ -322,6 +322,57 @@ def test_two_words_heard_for_one_of_a_files_name_or_a_month_misheard_are_written
     db.close()
 
 
+def test_a_word_one_sound_off_one_the_documents_have_is_written_as_they_write_it(tmp_path):
+    """The test puck, 25 December: Whisper wrote a word the language does not have, one sound off
+    a word the documents have, and she kept the word as heard. Made-up words, not his."""
+    put(tmp_path, "Notes.md", "The office uses RAG architecture to read its papers.\n")
+    ingest = run.Ingest(tmp_path, Words())
+    ingest.sync()
+    ingest.close()
+    db = store.Store(tmp_path)
+    # "rac" is not a word of this language, and "rag" is: one letter off, and the documents have it.
+    language = lambda word: word.lower() in {"the", "office", "uses", "to", "read", "its", "papers", "what",
+                                             "about", "using", "architecture", "and", "cat", "rag"}
+    assert named.as_written(db, "What about using RAC architecture?", language) == "What about using RAG architecture?"
+    # a word of the language is left as it was heard
+    assert named.as_written(db, "What about the cat?", language) == "What about the cat?"
+    # the conversation already has the word, and the documents do not
+    db.close()
+    (tmp_path / "input" / "Notes.md").unlink()
+    put(tmp_path, "Other.md", "The office opens at eight.\n")
+    ingest = run.Ingest(tmp_path, Words())
+    ingest.sync()
+    ingest.close()
+    db = store.Store(tmp_path)
+    assert named.as_written(db, "What about RAC?", language, earlier=["We use RAG for the papers."]) == "What about RAG?"
+    assert named.as_written(db, "What about RAC?", language) == "What about RAC?"
+    db.close()
+
+
+def test_when_several_words_are_one_letter_off_the_one_that_stands_with_the_question_is_taken(tmp_path):
+    put(tmp_path, "Notes.md", "RAG architecture reads the papers. The RAM is small.\n")
+    ingest = run.Ingest(tmp_path, Words())
+    ingest.sync()
+    ingest.close()
+    db = store.Store(tmp_path)
+    language = lambda word: word.lower() in {"the", "is", "small", "reads", "papers", "what", "about",
+                                             "using", "architecture", "and", "rag", "ram"}
+    assert named.as_written(db, "What about using RAC architecture?", language) == "What about using RAG architecture?"
+    db.close()
+
+
+def test_a_chiefs_title_is_not_written_as_another_that_is_one_letter_off(tmp_path):
+    put(tmp_path, "Notes.md", "The CEO runs the office. Knowledge of the architecture is in the papers.\n")
+    ingest = run.Ingest(tmp_path, Words())
+    ingest.sync()
+    ingest.close()
+    db = store.Store(tmp_path)
+    language = lambda word: word.lower() in {"the", "runs", "office", "knowledge", "of", "architecture",
+                                             "is", "in", "papers", "who", "what", "about", "ceo"}
+    assert named.as_written(db, "Who is the CFO?", language) == "Who is the CFO?"
+    db.close()
+
+
 def test_two_words_are_not_joined_when_one_is_short_or_the_documents_write_them_side_by_side(tmp_path):
     """The Mac with the Orin NX's index, 23 December: "send it back" was written "send Outback", "the home
     insurance a year" "the home Insurance year", and "Don ALPHA", as the documents write him, "DonAlpha"."""

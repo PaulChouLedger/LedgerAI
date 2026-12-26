@@ -3300,7 +3300,7 @@ def test_what_was_heard_a_sound_off_of_the_documents_words_is_searched_for_as_th
     """The Mac with the Orin NX's index, 22 December: "What did I spend in Agust?" and a file's name heard as
     two words were each given another document or nothing."""
     engine = engine_with(rule, Model(), [passage("August: 4,020.52.", "sheet.xlsx", 0.7)])
-    monkeypatch.setattr(engine._search, "as_written", lambda question: question.replace("Agust", "August"), raising=False)
+    monkeypatch.setattr(engine._search, "as_written", lambda question, earlier=None: question.replace("Agust", "August"), raising=False)
     list(engine.reply("What did I spend in Agust?", []))
     assert engine._search.queries[0][0] == "What did I spend in August?"
     out = capsys.readouterr().out
@@ -3344,7 +3344,7 @@ def test_what_is_worked_out_of_a_workbook_is_worked_out_of_the_question_as_the_d
     march, april, may, other = a_workbook()
     engine = engine_with(asks_first, Models(("They ", "come ", "to ", "450.75.")), [other])
     engine._search.documents = {"bought.xlsx": [march, april, may]}
-    engine._search.as_written = lambda question: question.replace("Mar ch", "March")
+    engine._search.as_written = lambda question, earlier=None: question.replace("Mar ch", "March")
     list(engine.reply("What's Mar ch plus April?", []))
     [(messages, _settings)] = engine._llm.asked
     assert "March and April together come to 450.75" in last_of(messages)

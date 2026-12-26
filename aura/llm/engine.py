@@ -1421,6 +1421,7 @@ class LLMEngine:
         self.asks_advice = False        # whether what was last said asks for advice, or goes on from it (ADVISES)
         self.as_heard: list = []        # what of the last question was heard a sound off, and how the documents write it (AS_WRITTEN)
         self.as_written = ""            # ... and the question so written
+        self._conversation: list = []   # what this conversation has already said, for a word heard one letter off
         self.of_the_subject = ""        # the document what was last said goes on about (FOLLOWS_THE_DOCUMENT), or ""
         self.judging = ""               # the document what was last said asks her to judge (JUDGES), or ""
         self.gave: list = []
@@ -1505,7 +1506,7 @@ class LLMEngine:
         # What it names of the documents; a name heard a sound off is searched for as they write it.
         self.as_heard = []
         if AS_WRITTEN and hasattr(self._search, "as_written"):
-            written = self._search.as_written(question)
+            written = self._search.as_written(question, self._conversation or earlier)
             self.as_heard = rewritten(question, written)
             self.as_written = written
             if written != question:     # (a count: what was said is the user's own)
@@ -2247,6 +2248,7 @@ class LLMEngine:
         """
         asked = time.monotonic()
         earlier = [turn["content"] for turn in turn_history if turn["role"] == "user"]
+        self._conversation = [turn["content"] for turn in turn_history]
         self._thread.keep_to(earlier)
         if not earlier:
             self.put_away()         # a new conversation: the one before it has ended
@@ -2345,7 +2347,7 @@ class LLMEngine:
         # ... and the question is then said again with the month alone: "(December)", not "(December 2026)"
         # ... and she is asked it as the documents write what was heard a sound off of them, which is what was
         # searched for: told only that it may have been heard wrongly, she said "white pepper" was not found
-        asked_as = self.as_written if self.as_heard and found else prompt
+        asked_as = self.as_written if self.as_heard else prompt
         again = with_its_times_named(asked_as)
         if its_month:
             again = asked_as + re.sub(r"\b([A-Z][a-z]+) \d{4}\b", r"\1", again[len(asked_as):])

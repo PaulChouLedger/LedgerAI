@@ -17,14 +17,6 @@ sound (`sound`): one thing near it is taken for it, two or three are given
 for whoever answers to ask which is meant, and more than that is nobody.
 Nothing is taken by sound for a word the documents have, or for a name they
 have as it was said.
-
-With each thing come the other names the documents have for what is, or may
-be, the same (entities.py), the passages that have it under any of them,
-and the documents that are its own: those that have it in their file's
-name, in their first heading or in their first passage, as a firm's account
-of itself has the firm and a lease the place it is of; where none does,
-those that have it anywhere. What is done with those is the chat side's:
-the search is nudged, and nothing is left out.
 """
 
 from __future__ import annotations
@@ -118,12 +110,12 @@ JOINED_FROM = 6         # the letters a word of the documents has, at the least,
 JOINED_PARTS = 3        # ... and each of the two heard words: "insurance a" and "it back" are no names
 
 
-def as_written(db: Store, question: str, is_a_word: Optional[Callable[[str], bool]] = None) -> str:
+def as_written(db: Store, question: str, is_a_word: Optional[Callable[[str], bool]] = None,
+               earlier: Optional[list] = None) -> str:
     """`question` with what was heard as two words written as the one word of a thing's name or of a
     file's name that they are together, or of a file's name that they sound as together ("hand book" of "Handbook", "Moss ville" of
     "Mossville", "kettle bridge" of "Kettlebridge"), and a word that is none of the language's own and sounds as a
-    month, and is not written in the documents, written as that month ("Agust"; not "Joinery"). As it
-    was, when nothing is."""
+    month, and is not written in the documents, written as that month ("Agust"; not "Joinery")."""
     known: dict = {}            # a word of a thing's or a file's name, by itself
     by_sound: dict = {}         # ... and a word of a file's name by its sound
     for name, of_a_file in [(thing.name, False) for thing in store.things.every(db, found_only=True)
@@ -157,8 +149,40 @@ def as_written(db: Store, question: str, is_a_word: Optional[Callable[[str], boo
         question = re.sub(r"[A-Za-z]{4,}", lambda word: word.group() if is_a_word(word.group())
                           or sound(word.group()) not in months or _is_written(db, word.group())
                           else months[sound(word.group())].capitalize(), question)
+        question = _as_meant(db, question, is_a_word, earlier or [])   # a word one sound off one they have
     return question
 
+
+def _as_meant(db: Store, question: str, is_a_word: Callable[[str], bool], earlier: list) -> str:
+    written, known, texts = set(), {}, list(earlier)
+    for document in store.documents.every(db):
+        for passage in store.passages.of(db, document.id):
+            texts.append(passage.text)
+            for word in re.findall(r"\b[A-Za-z]{3,}\b", passage.text):
+                written.add(word.lower())
+                known.setdefault(word.lower(), word)
+    for said in earlier:
+        for word in re.findall(r"\b[A-Za-z]{3,}\b", said):
+            known.setdefault(word.lower(), word)
+    texts = [part for text in texts for part in re.split(r"(?<=[.!?])\s+", text) if part]
+    content = [w for w in re.findall(r"[A-Za-z]{3,}", question) if w.lower() not in words.COMMON]
+    def meant(word: re.Match) -> str:
+        heard, low = word.group(), word.group().lower()
+        if is_a_word(low) or low in written or re.fullmatch(r"C[A-Za-z]O", heard):
+            return heard
+        near = [form for key, form in known.items()
+                if len(key) == len(low) and sum(a != b for a, b in zip(key, low)) == 1]
+        scored = [(sum(1 for other in content if other.lower() != low and any(
+                       re.search(rf"\b{re.escape(form)}\b", text, re.I) and re.search(rf"\b{re.escape(other)}\b", text, re.I)
+                       for text in texts)),
+                   sum(1 for other in content if other.lower() != low and len(other) >= 6 and any(
+                       re.search(rf"\b{re.escape(form)}\b", text, re.I) and re.search(rf"\b{re.escape(other)}\b", text, re.I)
+                       for text in texts)), form) for form in near]
+        best = max(((one, two) for one, two, _ in scored), default=(0, 0))
+        near = [form for one, two, form in scored if (one, two) == best] if best[0] and best[1] else [
+            form for form in near if any(re.search(rf"\b{re.escape(form)}\b", one, re.I) for one in earlier)]
+        return near[0] if len(near) == 1 else heard
+    return re.sub(r"\b[A-Za-z]{3,}\b", meant, question)
 
 def _first_word(question: str) -> int:
     first = re.search(r"\w", question)
@@ -169,8 +193,8 @@ def _resolve(db: Store, said: list, begins_the_question: bool, things: list, tol
              is_a_word: Optional[Callable[[str], bool]] = None) -> None:
     """Note in `found` what the run of words `said` names: the longest part of it that is a
     thing's name or words of a few things' names, and what is left of it beside that; else the
-    thing or things it is near by its sound. A run of two words or more that is near a name as a
-    whole is that, before any part of it is taken as it stands: "Eleina Marsh" is not "Marsh"."""
+    thing or things it is near by its sound. A run of two words or more near a name as a whole is
+    that, before any part of it is taken as it stands: "Eleina Marsh" is not "Marsh"."""
     low = [names.words_of(word)[0] if names.words_of(word) else "" for word in said]
     for length in range(len(said), 0, -1):
         for first in range(len(said) - length + 1):
@@ -211,10 +235,8 @@ def _resolve(db: Store, said: list, begins_the_question: bool, things: list, tol
                 found += [(" ".join(said[first:first + length]), thing, True) for thing in near]
                 return
 
-
 def _is_written(db: Store, word: str) -> bool:
-    """Whether the documents have `word`, or a part of it where it is written with a hyphen or an
-    apostrophe: such a word was heard as it is written somewhere, and is not a name a sound off."""
+    """Whether the documents have `word`, or a part of it where it is written with a hyphen or an apostrophe."""
     sought = words.match(re.findall(r"[a-z0-9]+", word.lower()))
     return bool(sought) and bool(store.passages.having(db, sought))
 

@@ -239,7 +239,8 @@ class LLMClient:
                 return
             if found:
                 phrased.append(True)
-                if not filler.ask(text, the_phrase):
+                asked = llm_engine.as_written if getattr(llm_engine, "as_heard", None) else text
+                if not filler.ask(asked or text, the_phrase):
                     the_plain_phrase("there is no small model to write one")
             elif history or looked:
                 phrased.append(True)
@@ -292,6 +293,7 @@ class LLMClient:
         # The turn as the user heard it: a reply that was cut short is kept
         # as far as it got.
         if said:
-            self._turn_history = [*self._turn_history, (text, " ".join(said))][-MAX_TURNS:]
+            heard = llm_engine.as_written if getattr(llm_engine, "as_heard", None) else text
+            self._turn_history = [*self._turn_history, (heard or text, " ".join(said))][-MAX_TURNS:]
             self._last_reply_at = time.monotonic()
         return bool(said)

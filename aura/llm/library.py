@@ -182,10 +182,10 @@ class Search:
         it by its sound, and the passages that have it under this name or another."""
         return self._documents.named(question) if self._current() else []
 
-    def as_written(self, question: str) -> str:
+    def as_written(self, question: str, earlier: Optional[list] = None) -> str:
         """`question` with what was heard a sound off of the documents' own words written as they
-        write them (ingest/named.py, `as_written`)."""
-        return self._documents.as_written(question) if self._current() else question
+        write them (ingest/named.py, `as_written`). `earlier` is what the conversation has already said."""
+        return self._documents.as_written(question, earlier) if self._current() else question
 
     def of_the_named(self, named: list, question: str, found: list[Found], most: int, in_at_most: int) -> list[Found]:
         """The passages that have what `named` names, under the name asked for or another the
