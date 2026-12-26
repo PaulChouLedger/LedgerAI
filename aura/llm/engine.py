@@ -50,6 +50,20 @@ LLM_MODEL_FILE = "Qwen3.5-9B-Q4_K_M.gguf"
 _THOUGHT_NOTHING = "<think>\n\n</think>\n\n"
 _THINKS_AT_LEAST = 128      # with less room than this left for a thought, the model is not asked to think
 _OUT_OF_THOUGHT = "\n\nConsidering the limited time by the user, I have to give the solution based on the thinking directly now."
+# A thought that runs out is ended where its last whole line ends, or its last sentence, when that is in its
+# second half: the 9B's thoughts for the summary report all ran out (15 of 15, the Mac, 26 December), 13 in the
+# middle of a sentence of the draft it was making, and an answer begun there went on drafting ("Wait, I need to
+# check the sentence count."). What the answer writes up to a "</think>" of its own is more of the thought.
+
+
+def at_a_whole_line(thought: str) -> str:
+    """`thought`, cut off by its budget, up to the end of its last whole line, else of its last sentence,
+    when that is in its second half; else as it is."""
+    for end in ("\n", ". "):
+        at = thought.rstrip().rfind(end)
+        if at >= len(thought) // 2:
+            return thought[:at + 1].rstrip()
+    return thought.rstrip()
 NOT_THINKING = {"enable_thinking": False, "thinking": False, "reasoning": False, "enable_reasoning": False,
                 "reasoning_effort": "none", "thinking_budget": 0}
 
@@ -2824,9 +2838,9 @@ class LLMEngine:
             thought, ended = written(prompt, thinking, ["</think>", "<|im_end|>"])
             if ended is None:
                 return ""
-            closed = prompt + thought + ("" if ended else _OUT_OF_THOUGHT) + "\n</think>\n\n"
+            closed = prompt + (thought if ended else at_a_whole_line(thought) + _OUT_OF_THOUGHT) + "\n</think>\n\n"
         answer, ended = written(closed, max_tokens, ["<|im_end|>"])
-        return "" if ended is None else answer.strip()
+        return "" if ended is None else answer.rsplit("</think>", 1)[-1].strip()
 
     def _read_the_instructions(self) -> None:
         """Have the model read the instructions, which every question's
