@@ -312,6 +312,33 @@ def test_she_gives_way_when_spoken_to_and_makes_the_call_again(modules, tmp_path
     assert calls.count(w.FINDINGS) == 4, "the call that gave way was made again"
 
 
+def test_asked_for_now_with_the_switch_off_goes_on_after_she_is_opened(modules, tmp_path):
+    """The test puck, 26 December, 03:28: a summary asked for now stopped when she locked, and with the
+    overnight switch off it never went on. The page still said she would go on with it the next night."""
+    w, digest, bus = modules
+    calls = []
+
+    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0):
+        calls.append(system)
+        if len(calls) == 3:
+            bus.emit("lock.state", locked=True)
+        return Model(w)(system, user, max_tokens)
+
+    d, clock, heard, data, _model = a_digester(modules, tmp_path, Settings(on=False), hour=14, model=model)
+    bus.emit("digest.now")
+    assert d.look() is None
+    kept = digest.Digests(digest.folder(data)).every()[0]
+    assert kept["state"] == digest.STOPPED and kept.get("asked_now") is True
+    assert not (digest.folder(data) / digest.WANTED).exists()
+    assert d.due() == "she is locked"
+    bus.emit("lock.opened")
+    clock.t += w.SETTLES_S + 0.1
+    assert d.due() == ""
+    assert d.look() == kept["id"], "it goes on with the same summary, switch off"
+    assert digest.Digests(digest.folder(data)).one(kept["id"])["state"] == digest.READY
+    assert calls.count(w.WHAT_THEY_ARE) == 1
+
+
 def test_locked_while_she_writes_it_stops_and_keeps_what_it_has(modules, tmp_path):
     w, digest, bus = modules
     calls = []

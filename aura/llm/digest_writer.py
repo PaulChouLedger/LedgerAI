@@ -25,7 +25,9 @@ asked narrow things of small pieces, and code does what code can:
 **When** (`Digester`): once a minute it looks whether one is due: the switch
 is on and the clock is in his hours, or he asked for one now; every document
 is ingested and none waits to be read through (llm/reads.py); nobody has
-spoken to her, nor she spoken, for QUIET_S; she is not locked. **When the
+spoken to her, nor she spoken, for QUIET_S; she is not locked. A summary he
+asked for now that stopped because she locked goes on when she is open again,
+whether or not the overnight switch is on. **When the
 documents changed after the last summary she does not write one by herself**
 (the user, 19 December, 21:39): she says she would ask him ("digest.asks"),
 and writes one when he says yes ("digest.now", from the upload page). **She
@@ -434,6 +436,16 @@ class Digester:
         start of the app in between does not lose it."""
         return self._store().wanted()
 
+    def _he_asked_for_this(self) -> bool:
+        """He asked for one now: it is not begun yet, or it was begun and cut short, and is to go on.
+        `wanted.json` is taken away when the writing begins, so a summary cut short keeps that he asked
+        (`asked_now` on it). Without that, one asked for now with the overnight switch off never went on
+        after she locked."""
+        if self._asked_now:
+            return True
+        cut = self._store().writing()
+        return bool(cut and cut.get("asked_now"))
+
     def start(self) -> None:
         self.listen()
         unopened = self._store().unopened()
@@ -469,7 +481,7 @@ class Digester:
             return "she is locked"
         if not self._loaded():
             return "the model is not loaded"
-        asked_now = self._asked_now
+        asked_now = self._he_asked_for_this()
         if not asked_now:
             if not settings.get("digest_on", False):
                 return "it is switched off"
@@ -492,9 +504,12 @@ class Digester:
         documents = self._documents()
         if not documents.settled():
             return None
-        asked_now = self._asked_now
+        asked_now = self._he_asked_for_this()
         cut_short = store.writing()
-        if cut_short and not asked_now and not digest.changed_since(cut_short, now_documents):
+        # Resume a cut-short summary when he has not asked for a new one since (`wanted.json`) and the
+        # documents are as they were. A summary asked for now keeps `asked_now` on it after `wanted.json`
+        # is taken away, so that one is resumed too.
+        if cut_short and not self._asked_now and not digest.changed_since(cut_short, now_documents):
             id = cut_short["id"]
         else:
             if cut_short:
