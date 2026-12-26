@@ -1755,6 +1755,40 @@ def test_without_the_summary_from_aura_py_her_greeting_is_the_regular_one(app, s
     assert "conversation.greets_with_the_summary(summary)" in source
 
 
+def test_a_request_for_a_summary_report_asks_which_he_wants(app):
+    """The user, 25 December: a request for a summary report should offer the written one, or a quick spoken one."""
+    module = importlib.import_module("dialog.conversation")
+    app.speaker_speaks()
+    app.hears("Please write a very detailed summary report of the lease, with gaps and suggestions.")
+    assert app.speaker.said[-1] == module.WHICH_SUMMARY
+    assert app.asked_the_llm() == [], "the model is not asked yet"
+    app.she_has_said_it()
+    began = []
+    importlib.import_module("core.bus").bus.on("digest.now", lambda **_kw: began.append(True))
+    app.hears("The written one, later.")
+    assert began == [True]
+    assert app.asked_the_llm() == []
+
+
+def test_a_quick_summary_now_is_the_request_he_first_made(app):
+    module = importlib.import_module("dialog.conversation")
+    asked = "Please write a very detailed summary report of the lease, with gaps and suggestions."
+    app.speaker_speaks()
+    app.hears(asked)
+    assert app.speaker.said[-1] == module.WHICH_SUMMARY
+    app.she_has_said_it()
+    app.hears("A quick summary now.")
+    app.answer_is_written()
+    assert app.asked_the_llm() == [asked]
+
+
+def test_a_spoken_summary_of_a_document_is_answered_as_ever(app):
+    app.speaker_speaks()
+    app.hears("Summarize the lease.")
+    app.answer_is_written()
+    assert app.asked_the_llm() == ["Summarize the lease."]
+
+
 def test_the_welcome_after_a_start_that_is_a_summary_line_is_marked_when_it_has_been_said(app, summary):
     id = summary.a_document("lease.pdf").is_ready()
     greeting = importlib.import_module("boot.summary").summary_greeting

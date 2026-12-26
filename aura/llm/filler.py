@@ -189,12 +189,23 @@ def said_to_the_user(phrase: str) -> str:
     return begins + re.sub(r"\byou (am|was)\b", lambda verb: "you are" if verb.group(1) == "am" else "you were", rest)
 
 
+LOOKING = set("check look find see pull read go have".split())    # a looking verb: "Give me a moment to check" is hers
+
+
 def opened(phrase: str, turn: int) -> str:
     """`phrase`, which begins "Let me", with the opening of `turn` (OPENINGS, one after another) in its place:
-    "Let me check the lease." as "I'll check the lease.", "Give me a moment to check the lease."."""
+    "Let me check the lease." as "I'll check the lease.", "Give me a moment to check the lease.".
+    "Give me a moment to" is not put before a verb that is what he asked her to do: "Give me a moment to
+    summarize the report." sounds as if she were asking him (the test puck, 25 December)."""
     if not OPENINGS or not phrase.startswith(BEGINS + " "):
         return phrase
-    return OPENINGS[turn % len(OPENINGS)] + phrase[len(BEGINS):]
+    verb = phrase[len(BEGINS):].split()[0].lower().strip(".,")
+    for step in range(len(OPENINGS)):
+        opening = OPENINGS[(turn + step) % len(OPENINGS)]
+        if opening == "Give me a moment to" and verb not in LOOKING:
+            continue
+        return opening + phrase[len(BEGINS):]
+    return phrase
 
 
 def fit(question: str, phrase: str) -> str:

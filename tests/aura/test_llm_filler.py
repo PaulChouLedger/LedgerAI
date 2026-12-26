@@ -259,6 +259,9 @@ def test_what_is_said_does_not_always_begin_with_let_me(small):
                     "Give me a moment to check the lease.", "One moment, I'll check the lease.", "Let me just check the lease."]
     assert len({phrase.split(" check")[0] for phrase in said}) == len(said), "no two openings alike"
     assert module.opened("You are Elena Marsh.", 1) == "You are Elena Marsh.", "only what begins as it is tested"
+    # The test puck, 25 December: "Give me a moment to summarize the report." sounds as if she were asking him.
+    assert module.opened("Let me summarize the report.", 3) != "Give me a moment to summarize the report."
+    assert "summarize" in module.opened("Let me summarize the report.", 3)
     for opening in module.OPENINGS:                 # nothing an assistant says, and nothing of the user's
         assert not re.search(module.ASSISTANT, opening, re.IGNORECASE) and len(opening.split()) <= 5, opening
 
