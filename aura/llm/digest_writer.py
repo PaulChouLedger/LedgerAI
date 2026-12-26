@@ -89,34 +89,41 @@ WHAT_THEY_ARE = (
     "and the names of the documents that bear on it, separated by ;. Look for what their owner would want "
     "to be told and might not see: what is paid twice, what is late, costs that rose, months in which more "
     "went out than came in, growth from one year to the next, one payment that falls due before the money "
-    "for it comes in, two documents that do not agree, something a document mentions that no document "
-    "has. A thing may need two documents side by side; name both. Not one thing a document. Write each "
-    "as a question to look into (\"Do the payroll's months add up to the year's wages?\"), not as what "
-    "you expect the answer to be: you have not read the documents yet. Write nothing else.")
+    "for it comes in, what a conversation decided or left open. Documents may be about different matters "
+    "that have nothing to do with each other: then look into each on its own, and name two documents for "
+    "one thing only where both are about the same matter (an invoice and the order it bills, two years of "
+    "the same accounts). Never set a document against one about another matter. Write each as a question "
+    "to look into (\"Do the payroll's months add up to the year's wages?\"), not as what you expect the "
+    "answer to be: you have not read the documents yet. Write nothing else.")
 FINDINGS = (
     "You are given passages of a person's documents and one thing to find out. Write what the passages say "
     "that bears on it, one finding a line, each beginning FINDING:, then the finding in one sentence with "
     "its names, figures and dates exactly as the passages give them, then | and the name of the document. "
     "Work out no figure yourself, no sum, difference or percentage: say in words which is larger, that "
     "something rose or fell, or that the same thing is there twice. Write only what the passages say. "
-    "Say that something is not in a document only where that document lists the single items it would "
-    "be among: a month's totals cannot show one payment. Name who says or saw a thing as the passage "
-    "names them. If they say nothing of it, write NONE. Where they show the question's answer is no, say so.")
+    "The passages are a few parts of each document, not the whole of it: never write that a document "
+    "does not have, name or mention something. Sheets of one workbook, or separate orders or invoices, "
+    "each have their own total: different totals in them are not a disagreement. Of a conversation, say "
+    "what was planned, decided or asked, not one message after another. Name who says or saw a thing as "
+    "the passage names them. If they say nothing of it, write NONE.")
 A_SECTION = (
     "You write one section of a written summary report of a person's documents, for that person, from the "
     "findings below and nothing else. Plain sentences, no headings, no markdown, no more than six "
     "sentences. Use no figure that is not in the findings. Where the findings give times in the order of "
-    "the clock, say before and after only as that order does. Say that something is missing only as a "
-    "finding says so. Name who said or saw a thing as its finding does. The sections already written "
-    "follow the findings: say nothing they say again. {how}")
+    "the clock, say before and after only as that order does. Never say a document lacks something: "
+    "the findings are of a few passages of it. Name who said or saw a thing as its finding does. "
+    "Documents about different matters are not compared, and their figures are not set against each "
+    "other. The sections already written follow the findings: say nothing they say again. {how}")
 SECTIONS = [
     ("In short", "Say in three or four sentences what matters most in these findings for their owner."),
-    ("What the documents show", "Say what the findings show, each figure with the document it is from."),
-    ("What stands out", "Say what stands out: what is wrong, missing, late, paid twice, rising or falling, a loss, "
-                        "or what two documents do not agree on. Only what the findings show."),
-    ("Suggestions", "Give three to five suggestions, each tied to a finding, and say which finding."),
-    ("What could not be told", "Say what the documents do not show that their owner would want to know, "
-                               "and which kind of document would show it."),
+    ("What the documents show", "Say what the findings show, each figure with the document it is from. "
+                                "Of a conversation, say what it was about and what came of it."),
+    ("What stands out", "Say what stands out: what is late, paid twice, rising or falling, a loss, or what two "
+                        "documents about the same matter do not agree on. Only what the findings show; if "
+                        "nothing does, say so in one sentence."),
+    ("Suggestions", "Give two to four suggestions, each tied to a finding, and say which finding."),
+    ("What could not be told", "Say what the findings leave open that their owner would want to know about "
+                               "the matters these documents are about, in two or three sentences."),
     ("Questions for you", "Ask the owner two or three questions that the findings raise."),
 ]
 
@@ -199,6 +206,30 @@ def times_in_order(findings: list) -> list:
              "file": ""}]
 
 
+_DRAFTING = re.compile(r"^(?:wait\b|let me\b|let's\b|let us\b|i need\b|i should\b|i must\b|i will\b|i'll\b|okay\b|"
+                       r"(?:that |my |the )?draft\b|sentence \d|\d+\.$)|sections already written|"
+                       r"\bthe constraints?\b|\bno markdown\b|\bsentence count\b", re.I)
+
+
+def undrafted(text: str, written: str) -> tuple:
+    """The section without her drafting and without what was said already: from the first sentence in
+    which she speaks of her own writing ("Wait, I need to check the sentence count"), everything is
+    left out, and so is a sentence that a section before, or this one, has word for word (the 9B,
+    26 December: a section ran on into its draft, and another began with the one before it again).
+    The section, and how many sentences were left out."""
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s]
+    seen = {" ".join(s.split()).lower() for s in re.split(r"(?<=[.!?])\s+", written) if s}
+    kept = []
+    for sentence in sentences:
+        if _DRAFTING.search(sentence.strip()):
+            break
+        plain = " ".join(sentence.split()).lower()
+        if plain not in seen:
+            kept.append(sentence)
+            seen.add(plain)
+    return " ".join(kept), len(sentences) - len(kept)
+
+
 def checked(text: str, allowed: str) -> tuple:
     """The section with every sentence whose figure is not in `allowed` left out; and how many were."""
     sentences = re.split(r"(?<=[.!?])\s+", text.strip())
@@ -228,8 +259,20 @@ def topics_of(answer: str, names: list) -> tuple:
     return kind, topics
 
 
+_LACKS = re.compile(r"\b(?:do(?:es)?|did)\s+not\s+(?:explicitly\s+|specifically\s+)?(?:have|list|name|mention|"
+                    r"include|contain|state|say|give|describe|identify|show|link|connect|tie|refer|reference|cover|specify|detail)\b|\bno\s+mentions?\b|\bnot\s+mentioned\b|"
+                    r"\bcontains?\s+no\b|\bmakes?\s+no\s+mention\b|\bnowhere\b", re.I)
+
+
+def says_it_lacks(finding: str) -> bool:
+    """Whether a finding says a document lacks something: she was given a few of its passages, so it
+    cannot be told (26 December: a paper that names its founders was said to name nobody)."""
+    return bool(_LACKS.search(finding))
+
+
 def findings_of(answer: str, given: str, names: list) -> list:
-    """The findings of a gathering call: those whose figures stand in what it was given."""
+    """The findings of a gathering call: those whose figures stand in what it was given, and that do
+    not say a document lacks something."""
     found = []
     for line in answer.splitlines():
         line = line.strip().lstrip("-* ").strip()
@@ -237,9 +280,9 @@ def findings_of(answer: str, given: str, names: list) -> list:
             continue
         says, _, file = line[8:].partition("|")
         says, file = says.strip(), file.strip()
-        if not says:
+        if not says or re.match(r"none\b", says, re.I):
             continue
-        if not grounded(says, given):
+        if not grounded(says, given) or says_it_lacks(says):
             found.append({"dropped": True})
             continue
         found.append({"says": says, "file": file if file in names else ""})
@@ -330,7 +373,9 @@ class Writer:
             if answer is None:
                 return None
             text, out = checked(answer.replace("**", ""), allowed)
+            text, drafted = undrafted(text, " ".join(done["text"] for done in sections))
             kept["left_out"] = int(kept.get("left_out") or 0) + out
+            kept["drafted"] = int(kept.get("drafted") or 0) + drafted
             sections.append({"title": title, "text": text})
             kept["sections"] = sections
             self._said("writing", 70 + int(30 * (n + 1) / len(SECTIONS)))

@@ -112,6 +112,8 @@ def test_a_summary_is_planned_gathered_worked_out_written_and_checked(modules, t
     first = kept["sections"][0]["text"]
     assert "up 12%" in first and "7,450" not in first
     assert kept["left_out"] == len(w.SECTIONS), "one sentence of each section had a figure of nothing"
+    assert [s["text"] for s in kept["sections"][1:]] == [""] * (len(w.SECTIONS) - 1), "the same again is said once"
+    assert kept["drafted"] == 2 * (len(w.SECTIONS) - 1)
     assert "given" not in kept, "what she was given of the documents is not kept"
     assert said[-1] == ("writing", 100) and [d for _s, d in said] == sorted(d for _s, d in said)
     assert model.asked.count(w.WHAT_THEY_ARE) == 1 and model.asked.count(w.FINDINGS) == 3
@@ -564,6 +566,62 @@ def test_with_too_little_room_she_answers_without_thinking_and_with_none_not_at_
 def test_a_sentence_cut_off_by_the_token_limit_is_not_shown(modules):
     w, _digest, _bus = modules
     assert w.checked("It was late. Suggestion 1: ask the", "") == ("It was late.", 0)
+
+
+def test_a_finding_that_says_a_document_lacks_something_is_thrown_away(modules):
+    """The user, 26 December, 14:15: a report said twice that a paper names nobody in its leadership,
+    which names its founders each in a paragraph. She is given a few of a document's passages."""
+    w, _digest, _bus = modules
+    given = "[paper.pdf] The founders are A. Lee and B. Ruiz.\n\n[invoice.xlsx] Grand Total 4020.52"
+    answer = ("FINDING: The whitepaper does not list specific individual names for the leadership team | paper.pdf\n"
+              "FINDING: The paper contains no mentions of real estate | paper.pdf\n"
+              "FINDING: The invoice does not explicitly link items to projects | invoice.xlsx\n"
+              "FINDING: The founders are A. Lee and B. Ruiz | paper.pdf\n"
+              "FINDING: The invoice gives a Grand Total of 4020.52 | invoice.xlsx")
+    found = w.findings_of(answer, given, ["paper.pdf", "invoice.xlsx"])
+    assert [f["says"] for f in found if not f.get("dropped")] == [
+        "The founders are A. Lee and B. Ruiz", "The invoice gives a Grand Total of 4020.52"]
+    assert sum(1 for f in found if f.get("dropped")) == 3, "counted with those whose figure is in nothing"
+    for kept in ("Sales did not rise in May.", "The rent is not paid by the tenant but by the firm.",
+                 "No payment was made in March.", "He says he does not want the boat sold."):
+        assert not w.says_it_lacks(kept), kept
+
+
+def test_her_drafting_and_what_was_said_already_are_left_out_of_a_section(modules):
+    """The 9B on the user's four documents, 26 December: "Suggestions" ran on into "Wait, I need to
+    check the sentence count. That draft is 6 sentences. 1. ...", and "What could not be told" began
+    with the suggestions again."""
+    w, _digest, _bus = modules
+    before = "The invoice gives a total of 4020.52. Suggestion one is to check the tax."
+    text = ("The invoice gives a total of 4020.52. The findings leave open how the budget was set. "
+            "The findings leave open how the budget was set. Wait, I need to check the sentence count. "
+            "That draft is 6 sentences. 1. The plan is late.")
+    assert w.undrafted(text, before) == ("The findings leave open how the budget was set.", 6)
+    assert w.undrafted("Let me check the constraints again. It is late.", "") == ("", 2)
+    assert w.undrafted("Sales rose in May. Draft one went to the bank.", "")[0] == "Sales rose in May."
+    assert w.undrafted("The rent was paid. I will see.", "")[1] == 1
+    plain = "The workbook has two sheets, each with its own total. The berth costs 300 a month."
+    assert w.undrafted(plain, "") == (plain, 0)
+
+
+def test_a_finding_that_says_none_is_not_a_finding(modules):
+    w, _digest, _bus = modules
+    answer = ("FINDING: NONE regarding whether the totals align with the budgets. | a.md\nFINDING: None. | a.md\n"
+              "FINDING: Nonetheless the rent rose. | a.md")
+    assert [f["says"] for f in w.findings_of(answer, "", ["a.md"])] == ["Nonetheless the rent rose."]
+
+
+def test_what_she_is_asked_does_not_set_documents_of_other_matters_against_each_other(modules):
+    """The same report held a game's land price against a hardware invoice, and called two sheets'
+    totals a discrepancy."""
+    w, _digest, _bus = modules
+    assert "Not one thing a document" not in w.WHAT_THEY_ARE
+    assert "Never set a document against one about another matter" in w.WHAT_THEY_ARE
+    assert "different totals in them are not a disagreement" in w.FINDINGS
+    assert "not one message after another" in w.FINDINGS
+    how = dict(w.SECTIONS)
+    assert "kind of document would show it" not in how["What could not be told"]
+    assert "documents about the same matter" in how["What stands out"]
 
 
 def test_the_times_of_the_findings_are_put_in_the_order_of_the_clock_by_code(modules):
