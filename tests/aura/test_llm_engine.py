@@ -3318,6 +3318,21 @@ def test_what_was_heard_a_sound_off_of_the_documents_words_is_searched_for_as_th
     assert engine._search.queries[0][0] == "What did I spend in Agust?"
 
 
+def test_a_name_heard_only_spaced_otherwise_is_asked_as_written_and_she_is_not_told_it_was_misheard(rule, monkeypatch):
+    """The test puck, 26 December: "Can you summarize the white paper for me?" was asked as "Whitepaper", she
+    was told she may have heard a name wrongly, and said she could not summarize it from its headings."""
+    engine = engine_with(rule, Model(), [passage("It is about a strategic advisor.", "Whitepaper.pdf", 0.7)])
+    monkeypatch.setattr(engine._search, "as_written", lambda question, earlier=None: question.replace("white paper", "Whitepaper"), raising=False)
+    list(engine.reply("Can you summarize the white paper for me?", []))
+    told = last_of(engine._llm.asked[-1][0])
+    assert told.startswith("Can you summarize the Whitepaper for me?"), "she is still asked it as they write it"
+    assert "heard a name wrongly" not in told
+    for heard, written in (("white paper", "Whitepaper"), ("Hammer-head", "Hammerhead"), ("LEDGER", "ledger")):
+        assert rule.only_spaced(heard, written), heard
+    for heard, written in (("white pepper", "Whitepaper"), ("Agust", "August"), ("", "")):
+        assert not rule.only_spaced(heard, written), heard
+
+
 @pytest.mark.parametrize("said", ["Good morning.", "Tell me a joke.", "Can you tell me another joke?"])
 def test_a_remark_is_given_no_message_of_a_conversation_and_what_asks_to_make_something_up_nothing(rule, said, capsys):
     """The Mac with the Orin NX's index, 24 December: "Good morning." found a conversation's messages at

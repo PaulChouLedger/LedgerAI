@@ -1219,6 +1219,16 @@ def heard_wrongly(named: list) -> str:
                      for said, names in heard.items())
 
 
+def only_spaced(heard: str, written: str) -> bool:
+    """Whether `heard` and `written` are the same letters, spaced, joined or cased otherwise ("white
+    paper", "Whitepaper"): nothing was heard wrongly, and she is not told it may have been. Told so,
+    asked to summarize the white paper she said twice in seven that she had only its headings and
+    could not, where asked it as "Whitepaper" she summed it up (the Mac, 26 December)."""
+    def letters(said: str) -> str:
+        return re.sub(r"[\W_]", "", said).lower()
+    return bool(letters(heard)) and letters(heard) == letters(written)
+
+
 def rewritten(heard: str, written: str) -> list[tuple[str, str]]:
     """What of `heard` was written otherwise in `written` (AS_WRITTEN): (as heard, as written) for each
     run of words that differs."""
@@ -2355,7 +2365,8 @@ class LLMEngine:
         # ... and what was searched for as the documents write it, which she is told so that she does not
         # look for "white pepper" in what was found for "Whitepaper"
         heard = "\n".join(part for part in [heard_wrongly(self.named)] + [HEARD_AS.format(heard=one, name=other)
-                                                                           for one, other in self.as_heard] if part) if found else ""
+                                                                           for one, other in self.as_heard
+                                                                           if not only_spaced(one, other)] if part) if found else ""
         if heard:
             print("[llm_engine] She was told that a name may have been heard wrongly")
 
