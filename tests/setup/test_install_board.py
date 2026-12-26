@@ -1556,6 +1556,7 @@ def test_a_board_installed_before_the_time_zone_page_is_told_which_stage_gives_t
     assert "ok       the Wi-Fi join prefers 5 GHz" in result.stdout
     assert "ok       a reset forgets every saved Wi-Fi network" in result.stdout
     assert "ok       the upload page takes jpg, jpeg, png and webp" in result.stdout
+    assert "ok       the upload page's server takes folders of documents" in result.stdout
 
 
 def test_account_is_added_only_to_groups_that_exist(board):

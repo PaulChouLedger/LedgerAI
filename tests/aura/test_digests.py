@@ -110,6 +110,31 @@ def test_whether_the_documents_changed_since(digest, tmp_path):
     assert digest.changed_since(kept, digest.documents_in(folder))
 
 
+def test_documents_in_a_folder_are_named_by_their_path(digest, tmp_path):
+    folder = documents(tmp_path, notes_txt="a")
+    (folder / "Business").mkdir()
+    (folder / "Business" / "lease.txt").write_text("b")
+    (folder / ".hidden").mkdir()
+    (folder / ".hidden" / "x.txt").write_text("c")
+    assert [d["name"] for d in digest.documents_in(folder)] == ["Business/lease.txt", "notes.txt"]
+    assert [d["name"] for d in digest.documents_in(folder, "Business")] == ["Business/lease.txt"]
+
+
+def test_asks_is_of_every_document_and_not_of_a_folders_report(digest, tmp_path):
+    folder = documents(tmp_path, notes_txt="a")
+    (folder / "Business").mkdir()
+    (folder / "Business" / "lease.txt").write_text("b")
+    kept = digest.Digests(digest.folder(tmp_path / "data"))
+    id = kept.begin(digest.documents_in(folder, "Business"), folder="Business")
+    kept.update(id, state=digest.READY)
+    assert kept.last_made_of() is None, "a folder's report is not the overnight one"
+    assert kept.asks(digest.documents_in(folder)) is False
+    id = kept.begin(digest.documents_in(folder))
+    kept.update(id, state=digest.READY)
+    (folder / "more.txt").write_text("c")
+    assert kept.asks(digest.documents_in(folder)) is True
+
+
 def test_a_row_of_the_list_has_no_word_of_what_she_wrote(digest):
     kept = {"id": "2026-12-20_0114", "state": digest.READY, "documents": [{"name": "notes.txt", "size": 1, "time": 1}],
             "sections": [{"title": "In short", "text": THEIRS}], "findings": [THEIRS]}
@@ -262,7 +287,7 @@ def test_a_schedule_too_long_to_be_one_is_not_read(server, digest):
 
 def test_asked_for_now_the_app_is_told(server, digest, heard):
     assert request(server, "POST", "/digests/now")[0] == 200
-    assert heard == [("digest.now", {})]
+    assert heard == [("digest.now", {"folder": ""})]
 
 
 def test_one_is_removed_and_the_job_is_told_first(server, digest, heard):

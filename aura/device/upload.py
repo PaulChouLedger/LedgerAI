@@ -160,9 +160,11 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import socketserver
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1904,18 +1906,60 @@ def certificate_fingerprint(cert_path: Path) -> str:
     return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
 
 
+MAX_FOLDER_JSON_BYTES = 8192     # a path, a few paths, or a folder's name: nothing of a document
+
+
+def not_a_part(part: object) -> bool:
+    """True if `part` cannot be one name in a path under the input folder."""
+    return (not isinstance(part, str) or not part or part in (".", "..") or part.startswith(".")
+            or "/" in part or "\\" in part or len(part.encode()) > MAX_NAME_BYTES
+            or any(ord(character) < 32 for character in part))
+
+
+def parts_of(path: object, empty_ok: bool = False) -> list[str] | None:
+    """The parts of a path under the input folder, or None if it cannot be one.
+    "" is the top when `empty_ok`. No leading or trailing slash, no `..`, no
+    part that begins with a dot."""
+    if not isinstance(path, str):
+        return None
+    if path == "":
+        return [] if empty_ok else None
+    if path.startswith("/") or path.endswith("/") or "\\" in path:
+        return None
+    parts = path.split("/")
+    if any(not_a_part(part) for part in parts):
+        return None
+    return parts
+
+
+def inside(root: Path, path: object, empty_ok: bool = False) -> Path | None:
+    """`path` as a place under `root`, after it is resolved, or None if it is not one."""
+    parts = parts_of(path, empty_ok=empty_ok)
+    if parts is None:
+        return None
+    try:
+        root_r = Path(root).resolve()
+        target = root_r.joinpath(*parts) if parts else root_r
+        resolved = target.resolve()
+    except OSError:
+        return None
+    if resolved != root_r and root_r not in resolved.parents:
+        return None
+    return resolved
+
+
 def not_a_documents_name(name: object) -> bool:
     """True if `name` cannot be the name of a file in the input folder: it
     is none, or would be a file somewhere else, or one the folder does not
-    show (the ingest and the listing pass over a name that begins with a dot)."""
-    return (not isinstance(name, str) or not name or len(name.encode()) > MAX_NAME_BYTES
-            or name != os.path.basename(name) or name.startswith(".")
-            or any(ord(character) < 32 for character in name))
+    show (the ingest and the listing pass over a name that begins with a dot).
+    A path with a folder in it is a document's name once folders are there."""
+    return parts_of(name) is None
 
 
 def name_problem(name: str) -> str | None:
-    """Why a file name is refused, or None if it is acceptable."""
-    if not_a_documents_name(name):
+    """Why a file name is refused, or None if it is acceptable. The name of an
+    upload is the file's own, with no folder in it: the folder is given beside it."""
+    if not isinstance(name, str) or not_a_part(name):
         return "bad file name"
     if Path(name).suffix.lower() not in ALLOWED_SUFFIXES:
         return "file type not accepted"
@@ -1926,18 +1970,79 @@ def remove_document(input_dir: Path, name: object) -> str | None:
     """Take the document of that name off the device: its file is deleted
     from the input folder, and the ingest forgets what it said when it next
     looks. Returns why it was not removed, or None when it is gone. Whatever
-    the listing shows can be removed, a file of a type that is not read too."""
-    if not_a_documents_name(name):
+    the listing shows can be removed, a file of a type that is not read too.
+    The name is the document's path in the input folder."""
+    target = inside(input_dir, name)
+    if target is None:
         return "bad file name"
     try:
-        if not (input_dir / name).is_file():
+        if not target.is_file() or target.is_symlink():
             return "there is no such document"
-        (input_dir / name).unlink()
+        target.unlink()
     except FileNotFoundError:           # removed by somebody else in this moment
         return "there is no such document"
     except OSError as error:
         return f"it could not be deleted ({error.strerror or type(error).__name__})"
     return None
+
+
+def walk_input(input_dir: Path) -> tuple[list[str], list[str]]:
+    """Every document's path and every folder's path under the input folder.
+    Empty folders are included. A name that begins with a dot is skipped, and
+    a link to a folder is not walked."""
+    files: list[str] = []
+    folders: list[str] = []
+    root = Path(input_dir)
+    waiting = [root]
+    while waiting:
+        at = waiting.pop()
+        try:
+            entries = list(os.scandir(at))
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            try:
+                about = entry.stat(follow_symlinks=False)
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            rel = Path(entry.path).relative_to(root).as_posix()
+            if is_dir:
+                folders.append(rel)
+                waiting.append(Path(entry.path))
+            elif stat.S_ISREG(about.st_mode):
+                files.append(rel)
+    return sorted(files), sorted(folders)
+
+
+def listed_of(listing: list, input_dir: Path) -> tuple[list[dict], list[str]]:
+    """The documents as the page is given them: each with its path, and what
+    the ingest has said of it when it has. A file the ingest has not seen
+    yet (in a folder, until the ingest walks folders) is listed by its path."""
+    by_name = {one.get("name"): one for one in listing if isinstance(one, dict)}
+    files, folders = walk_input(input_dir)
+    documents = []
+    for path in files:
+        row = dict(by_name.get(path) or {"name": path})
+        row["name"] = path
+        row["path"] = path
+        documents.append(row)
+    return documents, folders
+
+
+def free_name(folder: Path, name: str) -> str:
+    """`name` in `folder`, or the same with a number added when that name is already there."""
+    if not (folder / name).exists():
+        return name
+    stem, suffix = Path(name).stem, Path(name).suffix
+    n = 2
+    while True:
+        candidate = f"{stem} ({n}){suffix}"
+        if not (folder / candidate).exists():
+            return candidate
+        n += 1
 
 
 def user_name_problem(name: object) -> str | None:
@@ -2122,7 +2227,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_to("/")
             return
         if path == "/documents":
-            self._json(200, {"documents": self.server.listing()})
+            documents, folders = listed_of(self.server.listing(), self.server.input_dir)
+            self._json(200, {"documents": documents, "folders": folders})
             return
         if path == "/user":
             self._json(200, {"name": self.server.settings.active_user_name or ""})
@@ -2157,6 +2263,9 @@ class _Handler(BaseHTTPRequestHandler):
         if url.path == "/leave":
             self._leave()
             return
+        if url.path in ("/folders/make", "/folders/rename", "/folders/remove", "/move"):
+            self._folders_asked(url.path)
+            return
         if url.path.startswith("/digests/"):
             self._digest_asked(url.path, parse_qs(url.query).get("id", [""])[0])
             return
@@ -2164,10 +2273,17 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
             return
 
-        name = parse_qs(url.query).get("name", [""])[0]
+        query = parse_qs(url.query)
+        name = query.get("name", [""])[0]
         problem = name_problem(name)
         if problem:
             self._json(400, {"error": problem})
+            return
+        folder = query.get("folder", [""])[0]
+        dest_dir = inside(self.server.input_dir, folder, empty_ok=True)
+        if dest_dir is None or (folder and not dest_dir.is_dir()):
+            self._json(400 if dest_dir is None else 404,
+                       {"error": "bad folder" if dest_dir is None else "there is no such folder"})
             return
 
         length_text = self.headers.get("Content-Length", "")
@@ -2194,12 +2310,13 @@ class _Handler(BaseHTTPRequestHandler):
                         raise ConnectionError("the upload stopped before the end of the file")
                     out.write(chunk)
                     remaining -= len(chunk)
-            os.replace(temp_name, self.server.input_dir / name)
+            os.replace(temp_name, dest_dir / name)
         except BaseException:
             os.unlink(temp_name)
             raise
+        kept = f"{folder}/{name}" if folder else name
         print(f"[upload] {name} ({length} bytes) → {self.server.input_dir / name}")
-        self._json(200, {"ok": True, "file": name, "bytes": length})
+        self._json(200, {"ok": True, "file": kept, "bytes": length})
 
     def _remove(self, name: str) -> None:
         """Take the document of that name off the device."""
@@ -2290,6 +2407,171 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True}, {"Set-Cookie": f"{COOKIE}=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Strict",
                                        "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
+    def _read_json(self, limit: int):
+        """The request's JSON object, or (code, answer) when it cannot be read."""
+        length_text = self.headers.get("Content-Length", "")
+        if not length_text.isdigit():
+            return None, (411, {"error": "length required"})
+        if int(length_text) > limit:
+            return None, (413, {"error": "too long"})
+        if int(length_text) == 0:
+            return {}, None
+        try:
+            given = json.loads(self.rfile.read(int(length_text)))
+        except ValueError:
+            return None, (400, {"error": "not json"})
+        if not isinstance(given, dict):
+            return None, (400, {"error": "not json"})
+        return given, None
+
+    def _folder_of_now(self):
+        """The folder of a summary asked for now: "" for every document. A request with no body is every document."""
+        length_text = self.headers.get("Content-Length", "")
+        if not length_text or length_text == "0":
+            return "", None
+        given, problem = self._read_json(MAX_FOLDER_JSON_BYTES)
+        if problem:
+            return "", problem
+        folder = given.get("folder", "")
+        if folder in (None, ""):
+            return "", None
+        if not isinstance(folder, str) or inside(self.server.input_dir, folder) is None:
+            return "", (400, {"error": "bad folder"})
+        target = inside(self.server.input_dir, folder)
+        if target is None or not target.is_dir():
+            return "", (404, {"error": "there is no such folder"})
+        return folder, None
+
+    def _folders_asked(self, path: str) -> None:
+        """Make, rename or remove a folder, or move documents. Locked: 423, as the summaries are."""
+        if self.server.pairing.locked:
+            self._json(423, {"error": "locked"})
+            return
+        given, problem = self._read_json(MAX_FOLDER_JSON_BYTES)
+        if problem:
+            self._json(*problem)
+            return
+        if path == "/folders/make":
+            self._folder_make(given.get("path"))
+        elif path == "/folders/rename":
+            self._folder_rename(given.get("path"), given.get("to"))
+        elif path == "/folders/remove":
+            self._folder_remove(given.get("path"), given.get("documents"))
+        else:
+            self._move(given.get("paths"), given.get("to"))
+
+    def _folder_make(self, path: object) -> None:
+        target = inside(self.server.input_dir, path)
+        if target is None:
+            self._json(400, {"error": "bad folder"})
+            return
+        if target.exists():
+            self._json(409, {"error": "there is already something of that name"})
+            return
+        parent = target.parent
+        try:
+            if parent != self.server.input_dir.resolve() and not parent.is_dir():
+                self._json(404, {"error": "there is no such folder"})
+                return
+            target.mkdir()
+        except OSError:
+            self._json(500, {"error": "it could not be made"})
+            return
+        print("[upload] A folder was made")
+        self._json(200, {"ok": True, "path": path})
+
+    def _folder_rename(self, path: object, to: object) -> None:
+        target = inside(self.server.input_dir, path)
+        if target is None or not isinstance(to, str) or not_a_part(to):
+            self._json(400, {"error": "bad folder"})
+            return
+        if not target.is_dir() or target.is_symlink():
+            self._json(404, {"error": "there is no such folder"})
+            return
+        dest = inside(self.server.input_dir, "/".join((parts_of(path) or [])[:-1] + [to]))
+        if dest is None:
+            self._json(400, {"error": "bad folder"})
+            return
+        if dest.exists():
+            self._json(409, {"error": "there is already something of that name"})
+            return
+        try:
+            target.rename(dest)
+        except OSError:
+            self._json(500, {"error": "it could not be renamed"})
+            return
+        print("[upload] A folder was renamed")
+        new = "/".join((parts_of(path) or [])[:-1] + [to])
+        self._json(200, {"ok": True, "path": new})
+
+    def _folder_remove(self, path: object, documents: object) -> None:
+        target = inside(self.server.input_dir, path)
+        if target is None:
+            self._json(400, {"error": "bad folder"})
+            return
+        if not target.is_dir() or target.is_symlink():
+            self._json(404, {"error": "there is no such folder"})
+            return
+        has = any(True for _ in target.iterdir())
+        if has and documents not in ("delete", "keep"):
+            self._json(400, {"error": 'give "documents": "delete" or "keep"'})
+            return
+        try:
+            if not has or documents == "delete":
+                shutil.rmtree(target)
+            else:
+                parent = target.parent
+                for child in list(target.iterdir()):
+                    if child.name.startswith("."):
+                        continue
+                    dest = parent / free_name(parent, child.name)
+                    child.rename(dest)
+                target.rmdir()
+        except OSError:
+            self._json(500, {"error": "it could not be removed"})
+            return
+        print("[upload] A folder was removed")
+        self._json(200, {"ok": True})
+
+    def _move(self, paths: object, to: object) -> None:
+        if not isinstance(paths, list) or not paths or not isinstance(to, str):
+            self._json(400, {"error": "give paths and to"})
+            return
+        dest_dir = inside(self.server.input_dir, to, empty_ok=True)
+        if dest_dir is None:
+            self._json(400, {"error": "bad folder"})
+            return
+        if to and (not dest_dir.is_dir() or dest_dir.is_symlink()):
+            self._json(404, {"error": "there is no such folder"})
+            return
+        moving = []
+        for path in paths:
+            target = inside(self.server.input_dir, path)
+            if target is None:
+                self._json(400, {"error": "bad file name"})
+                return
+            if not target.is_file() or target.is_symlink():
+                self._json(404, {"error": "there is no such document"})
+                return
+            moving.append((path, target))
+        for path, target in moving:
+            if (dest_dir / target.name).exists() and (dest_dir / target.name).resolve() != target.resolve():
+                self._json(409, {"error": "there is already something of that name"})
+                return
+        moved = []
+        try:
+            for path, target in moving:
+                dest = dest_dir / target.name
+                if dest.resolve() != target.resolve():
+                    target.rename(dest)
+                new = f"{to}/{target.name}" if to else target.name
+                moved.append(new)
+        except OSError:
+            self._json(500, {"error": "it could not be moved"})
+            return
+        print(f"[upload] {len(moved)} document(s) were moved")
+        self._json(200, {"ok": True, "paths": moved})
+
     # ----- The summary report (llm/digest.py) -----
     # For the first time a browser is given what the documents say, not only their names. Who is
     # let in is as for the documents' list. What she wrote is sent as plain text in JSON, and the
@@ -2306,7 +2588,8 @@ class _Handler(BaseHTTPRequestHandler):
         if self.server.pairing.locked:
             return {"locked": True, **self._digest_settings(), "now": None, "asks": False, "digests": []}
         documents = digest.documents_in(self.server.input_dir)
-        rows = [digest.as_row(kept, documents) for kept in self.server.digests.every()]
+        rows = [digest.as_row(kept, digest.documents_in(self.server.input_dir, kept.get("folder") or ""))
+                for kept in self.server.digests.every()]
         now = next((row for row in rows if row["state"] in (digest.WRITING, digest.STOPPED)), None)
         return {"locked": False, **self._digest_settings(), "now": now,
                 "asks": self.server.digests.asks(documents), "digests": rows}
@@ -2334,8 +2617,15 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(423, {"error": "locked"})
             return
         if path == "/digests/now":
-            self.server.digests.want()      # he is asked nothing until it is done
-            bus.emit("digest.now")
+            folder, problem = self._folder_of_now()
+            if problem:
+                self._json(problem[0], problem[1])
+                return
+            if folder and not digest.documents_in(self.server.input_dir, folder):
+                self._json(400, {"error": "there is no document in that folder"})
+                return
+            self.server.digests.want(folder=folder)      # he is asked nothing until it is done
+            bus.emit("digest.now", folder=folder)
             print("[upload] A summary report was asked for now")
             self._json(200, {"ok": True})
             return

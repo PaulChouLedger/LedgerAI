@@ -73,22 +73,45 @@ def hours_problem(value) -> str:
     return ""
 
 
-def documents_in(input_dir: Path) -> list[dict]:
+def in_folder(name: str, folder: str) -> bool:
+    """Whether a document's path is in `folder` or a folder under it. "" is every document."""
+    folder = folder or ""
+    if not folder:
+        return True
+    return name.startswith(folder + "/")
+
+
+def documents_in(input_dir: Path, of: str = "") -> list[dict]:
     """The documents as they are in the folder now, by name, size and time: what a summary is
-    made of, and how it is told whether they have changed since."""
+    made of, and how it is told whether they have changed since. A name is the path in the
+    input folder. `of` is a folder, with its folders under it; "" is every document."""
     found = []
-    try:
-        entries = sorted(Path(input_dir).iterdir())
-    except OSError:
-        return found
-    for path in entries:
+    root = Path(input_dir)
+    waiting = [root]
+    while waiting:
+        at = waiting.pop()
         try:
-            if not path.is_file() or path.name.startswith("."):
-                continue
-            seen = path.stat()
+            entries = list(os.scandir(at))
         except OSError:
             continue
-        found.append({"name": path.name, "size": seen.st_size, "time": int(seen.st_mtime)})
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            try:
+                about = entry.stat(follow_symlinks=False)
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                continue
+            if is_dir:
+                waiting.append(Path(entry.path))
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            name = Path(entry.path).relative_to(root).as_posix()
+            if not in_folder(name, of):
+                continue
+            found.append({"name": name, "size": about.st_size, "time": int(about.st_mtime)})
+    found.sort(key=lambda one: one["name"])
     return found
 
 
@@ -161,12 +184,22 @@ class Digests:
         """She asked him aloud of the documents as they are: not again until they change."""
         self._save(ASKED_ALOUD, list(documents_now))
 
-    def want(self, now: Optional[datetime] = None) -> None:
-        """He asked for a new one: nothing is asked of him until it is begun and done (Aura UI)."""
-        self._save(WANTED, {"at": (now or datetime.now()).isoformat(timespec="seconds")})
+    def want(self, now: Optional[datetime] = None, folder: str = "") -> None:
+        """He asked for a new one: nothing is asked of him until it is begun and done (Aura UI).
+        `folder` is the one he asked a report of; "" is every document."""
+        self._save(WANTED, {"at": (now or datetime.now()).isoformat(timespec="seconds"),
+                            "folder": folder or ""})
 
     def wanted(self) -> bool:
         return self._load(WANTED) is not None
+
+    def wanted_folder(self) -> str:
+        """The folder of the summary he asked for, or "" for every document."""
+        kept = self._load(WANTED)
+        if isinstance(kept, dict):
+            folder = kept.get("folder") or ""
+            return folder if isinstance(folder, str) else ""
+        return ""
 
     def unwant(self) -> None:
         with self._lock:
@@ -219,14 +252,17 @@ class Digests:
             os.replace(being_written, self.at / name)
 
     def last_made_of(self) -> Optional[list]:
-        """The documents the newest finished summary was made of, or None when there is none."""
-        ready = next((kept for kept in self.every() if kept.get("state") == READY), None)
+        """The documents the newest finished summary of all of them was made of, or None when there is none.
+        A folder's report is not that: overnight still asks of every document."""
+        ready = next((kept for kept in self.every()
+                      if kept.get("state") == READY and not (kept.get("folder") or "")), None)
         return ready.get("documents") if ready else None
 
     # ----- Write -----
 
-    def begin(self, documents: list[dict], now: Optional[datetime] = None) -> str:
-        """A new summary, of these documents, being written from now. Its id."""
+    def begin(self, documents: list[dict], now: Optional[datetime] = None, folder: str = "") -> str:
+        """A new summary, of these documents, being written from now. Its id.
+        `folder` is the one it is of; "" is every document."""
         now = now or datetime.now()
         with self._lock:
             id = base = now.strftime("%Y-%m-%d_%H%M")
@@ -236,7 +272,7 @@ class Digests:
                 id = f"{base}_{n}"
             (self.at / id).mkdir(parents=True)
             self._write(id, {"state": WRITING, "began": now.isoformat(timespec="minutes"),
-                             "documents": list(documents), "sections": []})
+                             "documents": list(documents), "sections": [], "folder": folder or ""})
         return id
 
     def update(self, id: str, **fields) -> dict:
@@ -288,7 +324,7 @@ def as_row(kept: dict, documents_now: list[dict]) -> dict:
     row = {"id": kept["id"], "state": kept.get("state"), "began": kept.get("began"),
            "made": kept.get("made"), "documents": len(kept.get("documents") or []),
            "changed_since": changed_since(kept, documents_now), "kind": kept.get("kind") or "",
-           "title": kept.get("title") or ""}
+           "title": kept.get("title") or "", "folder": kept.get("folder") or ""}
     if kept.get("state") == READY and not kept.get("seen"):
         row["unread"] = True
     if kept.get("state") == FAILED:
@@ -301,7 +337,8 @@ def as_row(kept: dict, documents_now: list[dict]) -> dict:
 def as_read(kept: dict) -> dict:
     """What the page a summary is read on is given: the sections, as plain text."""
     return {"id": kept["id"], "state": kept.get("state"), "made": kept.get("made"), "kind": kept.get("kind") or "",
-            "title": kept.get("title") or "", "documents": [d.get("name") for d in kept.get("documents") or []],
+            "title": kept.get("title") or "", "folder": kept.get("folder") or "",
+            "documents": [d.get("name") for d in kept.get("documents") or []],
             "sections": [{"title": str(s.get("title", "")), "text": str(s.get("text", ""))}
                          for s in kept.get("sections") or [] if isinstance(s, dict)],
             "left_out": int(kept.get("left_out") or 0)}

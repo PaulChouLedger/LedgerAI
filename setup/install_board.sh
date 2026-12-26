@@ -2439,6 +2439,12 @@ run_check() {
         echo "MISSING  the upload page takes jpg, jpeg, png and webp; a tap brings it"
         missing=1
     fi
+    if grep -q '"/folders/make"' "$SOURCE_DIR/aura/device/upload.py" 2>/dev/null; then
+        echo "ok       the upload page's server takes folders of documents"
+    else
+        echo "MISSING  the upload page's server takes folders of documents; a tap brings it"
+        missing=1
+    fi
     if pkcheck --action-id "$POLKIT_ZONE_ACTION" --process $$ >/dev/null 2>&1; then
         echo "ok       setting the time zone (the Time zone page)"
     else

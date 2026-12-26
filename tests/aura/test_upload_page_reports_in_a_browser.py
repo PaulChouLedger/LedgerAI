@@ -407,7 +407,7 @@ def test_write_a_new_one_asks_her_for_it_and_the_page_says_that_she_will(page, d
     page.tap("#summary-yes")
     page.until("document.getElementById('summary-said').textContent !== ''", "what came of it")
     said = page.says()
-    assert device.said == [("digest.now", {})]
+    assert device.said == [("digest.now", {"folder": ""})]
     assert said["said"] == "Asked for. She begins when nobody has used her for a while."
     assert (said["asks"], said["mark"], said["now"]) == (None, False, False), "asked once: nothing is left to tap for it"
     # She begins: the row says so, and the line has said what it had to.
@@ -424,7 +424,7 @@ def test_write_one_now_asks_her_for_one_whatever_the_hour_and_the_switch(page, d
     page.reports()
     page.tap("#summary-now")
     page.until("document.getElementById('summary-said').textContent !== ''", "what came of it")
-    assert device.said == [("digest.now", {})] and device.settings.values == {}
+    assert device.said == [("digest.now", {"folder": ""})] and device.settings.values == {}
     assert page.says()["said"] == "Asked for. She begins when nobody has used her for a while." and page.says()["now"] is False
 
 

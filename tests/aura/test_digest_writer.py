@@ -7,6 +7,7 @@ sets made for it.
 """
 
 import importlib
+import json
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -310,6 +311,32 @@ def test_she_gives_way_when_spoken_to_and_makes_the_call_again(modules, tmp_path
         w.SETTLES_S = original
     assert digest.Digests(digest.folder(data)).one(id)["state"] == digest.READY
     assert calls.count(w.FINDINGS) == 4, "the call that gave way was made again"
+
+
+def test_a_report_of_one_folder_is_written_of_that_folders_documents(modules, tmp_path):
+    w, digest, bus = modules
+    passages = {
+        "Business/lease.md": ["The lease of the workshop is with Brackenfield."],
+        "Business/tax.md": ["Tax for 2025 is filed."],
+        "home.md": ["The plumber is Dev Okafor."],
+    }
+    data = tmp_path / "data"
+    (data / "input" / "Business").mkdir(parents=True)
+    for name in passages:
+        (data / "input" / name).write_text("x")
+    model = Model(w, plan="KIND: a folder\nTOPIC: the lease | Business/lease.md\n"
+                  "TOPIC: the tax | Business/tax.md\nTOPIC: both | Business/lease.md; Business/tax.md")
+    clock = Clock()
+    d = w.Digester(model, data, settings=Settings(on=False), reading=lambda: False,
+                   documents=lambda folder: Documents(passages), clock=clock,
+                   now=lambda: datetime(2026, 12, 20, 14, 14), listens=True)
+    clock.t += w.QUIET_S + 1
+    bus.emit("digest.now", folder="Business")
+    id = d.look()
+    kept = digest.Digests(digest.folder(data)).one(id)
+    assert kept["folder"] == "Business" and kept["state"] == digest.READY
+    assert [d["name"] for d in kept["documents"]] == ["Business/lease.md", "Business/tax.md"]
+    assert "home.md" not in json.dumps(kept.get("topics"))
 
 
 def test_asked_for_now_with_the_switch_off_goes_on_after_she_is_opened(modules, tmp_path):

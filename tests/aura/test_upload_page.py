@@ -710,7 +710,9 @@ def held_by(ingest):
 def documents(server, password=PASSWORD):
     status, headers, body = request(server, "GET", "/documents", password=password)
     assert status == 200 and headers["Content-Type"] == "application/json"
-    return json.loads(body)["documents"]
+    said = json.loads(body)
+    assert "folders" in said
+    return said["documents"]
 
 
 def test_before_any_document_the_list_is_empty(server, ingest):
@@ -719,9 +721,9 @@ def test_before_any_document_the_list_is_empty(server, ingest):
 
 def test_a_document_is_listed_as_being_read_and_then_as_ready(server, ingest):
     assert request(server, "POST", "/upload?name=notes.txt", body=b"The plumber is Dev Okafor.\n\nThe code is 2749.\n")[0] == 200
-    assert documents(server) == [{"name": "notes.txt"}], "received, and not read yet"
+    assert documents(server) == [{"name": "notes.txt", "path": "notes.txt"}], "received, and not read yet"
     ingest.read()
-    assert documents(server) == [{"name": "notes.txt", "passages": 1}]
+    assert documents(server) == [{"name": "notes.txt", "path": "notes.txt", "passages": 1}]
 
 
 def test_a_document_nothing_can_be_made_of_is_listed_with_the_reason(server, ingest):
@@ -730,19 +732,19 @@ def test_a_document_nothing_can_be_made_of_is_listed_with_the_reason(server, ing
     request(server, "POST", "/upload?name=broken.docx", body=b"this is not a Word file")
     ingest.read()
     assert documents(server) == [
-        {"name": "broken.docx", "error": "it is damaged, or is not a .docx file"},
-        {"name": "empty.txt", "error": "there is no text in it"},
-        {"name": "notes.txt", "passages": 1}]
+        {"name": "broken.docx", "path": "broken.docx", "error": "it is damaged, or is not a .docx file"},
+        {"name": "empty.txt", "path": "empty.txt", "error": "there is no text in it"},
+        {"name": "notes.txt", "path": "notes.txt", "passages": 1}]
 
 
 def test_a_document_sent_again_is_being_read_again_until_the_ingest_has_it(server, ingest):
     request(server, "POST", "/upload?name=notes.txt", body=b"   \n")
     ingest.read()
-    assert documents(server) == [{"name": "notes.txt", "error": "there is no text in it"}]
+    assert documents(server) == [{"name": "notes.txt", "path": "notes.txt", "error": "there is no text in it"}]
     request(server, "POST", "/upload?name=notes.txt", body=b"The plumber is Dev Okafor.\n")
-    assert documents(server) == [{"name": "notes.txt"}], "what was said of the old file is not said of the new one"
+    assert documents(server) == [{"name": "notes.txt", "path": "notes.txt"}], "what was said of the old file is not said of the new one"
     ingest.read()
-    assert documents(server) == [{"name": "notes.txt", "passages": 1}]
+    assert documents(server) == [{"name": "notes.txt", "path": "notes.txt", "passages": 1}]
 
 
 def test_a_deleted_document_is_no_longer_listed(server, ingest, data):
@@ -789,7 +791,7 @@ def test_a_document_is_removed_and_the_ingest_forgets_what_it_said(server, inges
 
     assert remove(server, "Lisbon trip.txt") == (200, {"ok": True, "file": "Lisbon trip.txt"})
     assert files_under(data / "input") == ["notes.txt"]
-    assert documents(server) == [{"name": "notes.txt", "passages": 1}], "gone from the list at once"
+    assert documents(server) == [{"name": "notes.txt", "path": "notes.txt", "passages": 1}], "gone from the list at once"
     assert "[upload] Lisbon trip.txt was removed, from 127.0.0.1\n" in capsys.readouterr().out
     ingest.read()       # the ingest's next look, two seconds later at the most
     assert ingest.passages() == 1 and held_by(ingest) == ["notes.txt"]
@@ -814,7 +816,7 @@ def test_a_document_there_is_not_cannot_be_removed(server, data):
 
 
 @pytest.mark.parametrize("name", [
-    "", "..", "../upload_password.txt", "../input/notes.txt", "input/notes.txt", "/etc/hostname", ".hidden.txt",
+    "", "..", "../upload_password.txt", "../input/notes.txt", "/etc/hostname", ".hidden.txt",
     "notes.txt\x00", "line\nbreak.txt", "x" * 256,
 ])
 def test_nothing_but_a_document_can_be_removed(server, data, tmp_path, name):
@@ -831,7 +833,7 @@ def test_whatever_the_list_shows_can_be_removed(server, ingest, data):
     """A file that was put there another way, of a type the page does not take: it is listed, with the reason."""
     (data / "input" / "program.exe").write_bytes(b"MZ")
     ingest.read()
-    assert documents(server) == [{"name": "program.exe", "error": ".exe is not a kind of file that is read"}]
+    assert documents(server) == [{"name": "program.exe", "path": "program.exe", "error": ".exe is not a kind of file that is read"}]
     assert remove(server, "program.exe")[0] == 200
     assert documents(server) == []
 
@@ -901,11 +903,11 @@ def test_a_document_removed_while_the_ingest_reads_it_is_forgotten_at_the_next_l
 
     monkeypatch.setattr(reader, "read", read_while_it_is_removed)
     ingest.read()       # the look in which it is removed
-    assert documents(server) == [{"name": "other.txt", "passages": 1}], "not listed, whatever the ingest made of it"
+    assert documents(server) == [{"name": "other.txt", "path": "other.txt", "passages": 1}], "not listed, whatever the ingest made of it"
     ingest.read()       # the next, two seconds later
     assert ingest.passages() == 1 and ingest.unreadable() == {} and held_by(ingest) == ["other.txt"]
     ingest.read()
-    assert documents(server) == [{"name": "other.txt", "passages": 1}]
+    assert documents(server) == [{"name": "other.txt", "path": "other.txt", "passages": 1}]
 
 
 def test_the_page_has_a_control_on_each_document_that_asks_before_it_removes(upload):
@@ -1278,7 +1280,7 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
         assert request(made[0], "GET", "/documents", password=None)[0] == 401
         assert request(made[0], "POST", "/upload?name=notes.txt", body=b"hello", password=password)[0] == 200
         assert json.loads(request(made[0], "GET", "/documents", password=password)[2]) == {
-            "documents": [{"name": "notes.txt", "passages": 1}]}
+            "documents": [{"name": "notes.txt", "path": "notes.txt", "passages": 1}], "folders": []}
         assert json.loads(request(made[0], "GET", "/user", password=password)[2]) == {"name": "Elena Marsh"}
         assert files_under(data) == ["input/notes.txt", "upload_cert.pem", "upload_key.pem", "upload_password.txt"]
         log = capsys.readouterr().out

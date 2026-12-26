@@ -256,11 +256,16 @@ class Writer:
         self._said = said
         self.kept: dict = {}                # the summary as far as it is: what a summary that gave way keeps
 
+    def _of_this(self, names) -> list:
+        """The documents of the summary being written: every one, or those of its folder."""
+        folder = (self.kept or {}).get("folder") or ""
+        return sorted(name for name in names if digest.in_folder(name, folder))
+
     def _about(self) -> tuple:
         """What each document is about, as a list for the first call; and the documents' names."""
         files, passages = as_listed(self._documents)
         made = maps.made(self._data_dir, files, passages) if passages else {}
-        names = sorted(files)
+        names = self._of_this(files)
         each = max(200, ABOUT_CHARS // max(1, len(names)))
         lines = []
         for name in names:
@@ -288,7 +293,7 @@ class Writer:
             kept.update(kind=kind, topics=[{"what": what, "documents": documents, "done": False}
                                            for what, documents in topics], findings=[])
             self._said("planned", 10)
-        names = sorted(self._documents.files())
+        names = self._of_this(self._documents.files())
         for n, topic in enumerate(kept["topics"]):
             if topic["done"]:
                 continue
@@ -385,7 +390,7 @@ class Digester:
         bus.on("llm.finished", lambda **_kw: self._somebody(answering=False))
         bus.on("lock.state", self._on_lock)
         bus.on("lock.opened", lambda **_kw: self._on_lock(locked=False))
-        bus.on("digest.now", lambda **_kw: self._store().want())
+        bus.on("digest.now", lambda folder="", **_kw: self._store().want(folder=folder or ""))
         bus.on("digest.not_now", lambda **_kw: self._store().not_now(self._documents_now()))
         bus.on("digest.said", lambda id="", **_kw: self._store().said(id))
         bus.on("digest.asked", lambda **_kw: self._store().asked_aloud(self._documents_now()))
@@ -500,7 +505,6 @@ class Digester:
         if why_not:
             return None
         store = self._store()
-        now_documents = self._documents_now()
         documents = self._documents()
         if not documents.settled():
             return None
@@ -508,23 +512,35 @@ class Digester:
         cut_short = store.writing()
         # Resume a cut-short summary when he has not asked for a new one since (`wanted.json`) and the
         # documents are as they were. A summary asked for now keeps `asked_now` on it after `wanted.json`
-        # is taken away, so that one is resumed too.
-        if cut_short and not self._asked_now and not digest.changed_since(cut_short, now_documents):
-            id = cut_short["id"]
-        else:
+        # is taken away, so that one is resumed too. A folder's report is compared with that folder's
+        # documents; the overnight one, and "asks", with every document.
+        resume = False
+        if cut_short and not self._asked_now:
+            folder = cut_short.get("folder") or ""
+            now_documents = digest.documents_in(self._folder() / "input", folder)
+            if not digest.changed_since(cut_short, now_documents):
+                id = cut_short["id"]
+                resume = True
+            else:
+                store.update(cut_short["id"], state=digest.FAILED, why="the documents changed while it was written")
+                cut_short = None
+        if not resume:
             if cut_short:
                 store.update(cut_short["id"], state=digest.FAILED, why="the documents changed while it was written")
+            folder = store.wanted_folder() if asked_now else ""
+            now_documents = digest.documents_in(self._folder() / "input", folder)
             if not now_documents:
                 store.unwant()
                 return None
             if store.last_made_of() is not None and not asked_now:
-                if store.asks(now_documents):
-                    if self._told_asks_for != now_documents:
-                        self._told_asks_for = now_documents
+                of_all = digest.documents_in(self._folder() / "input")
+                if store.asks(of_all):
+                    if self._told_asks_for != of_all:
+                        self._told_asks_for = of_all
                         bus.emit("digest.asks")
                         print("[digest] The documents changed since the last summary report: he is to be asked")
                 return None
-            id = store.begin(now_documents, self._now())
+            id = store.begin(now_documents, self._now(), folder=folder)
             bus.emit("digest.begin", id=id)
             print(f"[digest] A summary report of {len(now_documents)} document(s) is begun: {id}")
         if asked_now:
