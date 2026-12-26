@@ -442,7 +442,7 @@ class Reader:
     def _read_one(self, one: dict, plan: list, quiet: bool) -> Optional[dict]:
         """Write what is not written yet of one document's map. None when she was told to stop."""
         folder, made, its = self._folder(), one["made"], one["its"]
-        name, conversation = made["file"], one["conversation"]
+        name, conversation = made["file"].rsplit("/", 1)[-1], one["conversation"]      # (its folders are not its)
         kind = "a conversation exported from a messenger" if conversation else "a document"
         began, worked_out = self._clock(), self._takes(one)
         begun_again = left_out = 0

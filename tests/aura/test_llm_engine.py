@@ -3296,6 +3296,27 @@ def test_what_goes_on_judging_keeps_the_document_the_conversation_is_about(rule)
         assert not engine._judges(asked), asked
 
 
+def test_a_document_in_a_folder_is_called_by_its_files_name_and_by_its_path_when_another_has_that_name(rule):
+    """The user, 26 December: documents are filed in folders, which choose what a summary report is of;
+    a spoken question is of every document, wherever it is filed."""
+    files = ["Business/Tax/return.pdf", "Home/lease.pdf", "Work/lease.pdf", "notes.txt"]
+    assert rule.shown_as(files) == {"Business/Tax/return.pdf": "return.pdf"}
+    told = rule.as_shown([{"role": "system", "content": "Be brief."},
+                          {"role": "user", "content": "Business/Tax/return.pdf: Income\nIt is 400.\nWork/lease.pdf: Rent"}], rule.shown_as(files))
+    assert told[0] == {"role": "system", "content": "Be brief."}
+    assert told[1]["content"] == "return.pdf: Income\nIt is 400.\nWork/lease.pdf: Rent"
+    # ... and a folder's words are not words of a document's name
+    assert rule.named_document("Summarize the return.", files) == "Business/Tax/return.pdf"
+    assert rule.named_document("What is in my business documents?", files) is None
+    assert rule.without_its_name("When is the return due?", "Business/Tax/return.pdf") == "When is the due"
+    # ... and what she is given to answer from calls it so
+    engine = engine_with(rule, Model(), [passage("The lease ends in May.", "Home/Repairs/lease.pdf", 0.7)])
+    list(engine.reply("When does the lease end?", []))
+    told = engine._llm.asked[-1][0]
+    assert any("lease.pdf" in message["content"] for message in told)
+    assert not any("Home/" in message["content"] or "Repairs" in message["content"] for message in told)
+
+
 def test_what_was_heard_a_sound_off_of_the_documents_words_is_searched_for_as_they_write_them(rule, capsys, monkeypatch):
     """The Mac with the Orin NX's index, 22 December: "What did I spend in Agust?" and a file's name heard as
     two words were each given another document or nothing."""

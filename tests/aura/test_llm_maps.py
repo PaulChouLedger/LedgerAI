@@ -95,6 +95,29 @@ def test_a_map_is_kept_beside_the_index_and_is_made_when_what_the_whole_is_about
     assert all("paper" not in file.name and file.suffix == ".json" for file in maps.maps_dir(tmp_path).iterdir())
 
 
+def test_the_map_of_a_document_moved_to_a_folder_goes_with_it(tmp_path):
+    """The user, 26 December: documents are moved from one folder to another. Reading a long one through
+    again took the Orin NX fourteen minutes."""
+    files = {"paper.pdf": {"size": 900, "mtime_ns": 5}}
+    made = {**maps.new("paper.pdf", files["paper.pdf"], of("paper.pdf", 14)), "whole": "A paper.", "section": "work"}
+    maps.save(tmp_path, made)
+    moved = {"Work/Papers/paper.pdf": {"size": 900, "mtime_ns": 5}}
+    its = of("Work/Papers/paper.pdf", 14)
+    assert maps.made(tmp_path, moved, its) == {"Work/Papers/paper.pdf": {**made, "file": "Work/Papers/paper.pdf"}}
+    assert [file.name for file in maps.maps_dir(tmp_path).iterdir()] == [maps.map_file(tmp_path, "Work/Papers/paper.pdf").name]
+    assert maps.tidy(tmp_path, moved, its) == 0 and maps.missing(tmp_path, moved, its) == []
+
+
+def test_a_map_is_not_given_to_another_document_of_the_same_size(tmp_path):
+    files = {"paper.pdf": {"size": 900, "mtime_ns": 5}}
+    maps.save(tmp_path, {**maps.new("paper.pdf", files["paper.pdf"], of("paper.pdf", 14)), "whole": "A paper.", "section": "work"})
+    for other in ({"Work/paper.pdf": {"size": 900, "mtime_ns": 6}},     # written at another moment: another file
+                  {"Work/paper.pdf": {"size": 901, "mtime_ns": 5}}):
+        assert maps.made(tmp_path, other, of("Work/paper.pdf", 14)) == {}
+    assert maps.made(tmp_path, {"Work/paper.pdf": {"size": 900, "mtime_ns": 5}}, of("Work/paper.pdf", 15)) == {}, "other passages"
+    assert maps.tidy(tmp_path, {"Work/paper.pdf": {"size": 900, "mtime_ns": 6}}, of("Work/paper.pdf", 14)) == 1
+
+
 def test_a_map_is_of_the_file_as_it_was_read_and_is_removed_when_the_file_changes_or_is_gone(tmp_path):
     its = of("paper.pdf", 14)
     files = {"paper.pdf": {"size": 900, "mtime_ns": 5}}

@@ -120,7 +120,7 @@ def as_written(db: Store, question: str, is_a_word: Optional[Callable[[str], boo
     by_sound: dict = {}         # ... and a word of a file's name by its sound
     for name, of_a_file in [(thing.name, False) for thing in store.things.every(db, found_only=True)
                             if thing.kind != names.ADDRESS] \
-            + [(re.sub(r"\.[^.]*$", "", document.name), True) for document in store.documents.every(db)]:
+            + [(re.sub(r"\.[^.]*$", "", document.name.rsplit("/", 1)[-1]), True) for document in store.documents.every(db)]:
         for word in re.findall(r"[A-Za-z][A-Za-z0-9]*", name):
             if len(word) >= JOINED_FROM and word.isalpha():
                 known.setdefault(word.lower(), word)

@@ -59,6 +59,14 @@ def same_bytes(db: Store, document_id: int, size: int, mtime_ns: int) -> None:
         at.execute("update documents set size = ?, mtime_ns = ? where id = ?", (size, mtime_ns, document_id))
 
 
+def moved(db: Store, document_id: int, name: str, size: int, mtime_ns: int) -> None:
+    """The document's file is now `name`, with the same bytes: moved to another folder or renamed.
+    Everything that was made of it stays with it, and nothing is done again."""
+    with db.writing() as at:
+        at.execute("update documents set name = ?, size = ?, mtime_ns = ? where id = ?", (name, size, mtime_ns, document_id))
+        changed(at)
+
+
 def forget(db: Store, name: str) -> bool:
     """The file `name` is gone: the document and everything made of it. Whether there was one."""
     with db.writing() as at:

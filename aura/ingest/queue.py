@@ -40,17 +40,31 @@ def input_dir(data_dir: Path) -> Path:
 
 
 def files_in(folder: Path) -> dict:
-    """The user's files as they are now: name -> (size, when it was written)."""
+    """The user's files as they are now, in every folder of `folder` and the folders in those:
+    name -> (size, when it was written). A file's name is its path in `folder`
+    ("Business/Tax/return.pdf"). What begins with a dot, file or folder, is not the user's."""
     found = {}
-    for entry in Path(folder).iterdir():
-        if entry.name.startswith("."):
-            continue
-        try:                    # one look at each: a file can be removed between the listing and the look
-            about = entry.stat()
-        except FileNotFoundError:
-            continue
-        if stat.S_ISREG(about.st_mode):
-            found[entry.name] = (about.st_size, about.st_mtime_ns)
+    folders = [Path(folder)]
+    while folders:
+        at = folders.pop()
+        try:
+            entries = list(os.scandir(at))
+        except (FileNotFoundError, NotADirectoryError):
+            if at == Path(folder):
+                raise
+            continue                                    # a folder removed between the listing and the look
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            try:                # one look at each: a file can be removed between the listing and the look
+                about = entry.stat()
+                within = entry.is_dir(follow_symlinks=False)        # (a link to a folder is not walked)
+            except FileNotFoundError:
+                continue
+            if within:
+                folders.append(Path(entry.path))
+            elif stat.S_ISREG(about.st_mode):
+                found[Path(entry.path).relative_to(folder).as_posix()] = (about.st_size, about.st_mtime_ns)
     return found
 
 
@@ -60,10 +74,7 @@ def look(db: Store, folder: Path, seen: Optional[dict] = None) -> dict:
     folder as it is, to be given as `seen` at the next look: with it, a file is taken only when
     it is as it was then, so one that is still being written is left until it is whole."""
     now = files_in(folder)
-    for document in store.documents.every(db):
-        if document.name not in now:
-            store.documents.forget(db, document.name)
-            print(f"[ingest] Document {document.id} is gone, and what was made of it")
+    gone = [document for document in store.documents.every(db) if document.name not in now]
     for name, about in sorted(now.items()):
         known = store.documents.named(db, name)
         if known and (known.size, known.mtime_ns) == about:
@@ -76,8 +87,22 @@ def look(db: Store, folder: Path, seen: Optional[dict] = None) -> dict:
         if known and known.sha256 == sha256:
             store.documents.same_bytes(db, known.id, *about)        # written again with what it had
             continue
+        moved = next((document for document in gone if document.sha256 == sha256), None) if not known else None
+        if moved:
+            gone.remove(moved)
+            store.documents.moved(db, moved.id, name, *about)
+            print(f"[ingest] Document {moved.id} was moved or renamed: what was made of it goes with it")
+            continue
         document = store.documents.add(db, name, sha256, *about)
         print(f"[ingest] Document {document.id} {'is another than it was' if known else 'has arrived'}: {about[0]} bytes")
+    # A document whose file is gone is forgotten; not while a file of its size that is not taken yet may be
+    # it, moved: that is taken at the next look, and what was made of the document goes with it.
+    waiting = {about[0] for name, about in now.items() if store.documents.named(db, name) is None}
+    for document in gone:
+        if document.size in waiting:
+            continue
+        store.documents.forget(db, document.name)
+        print(f"[ingest] Document {document.id} is gone, and what was made of it")
     return now
 
 

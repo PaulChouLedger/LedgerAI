@@ -148,6 +148,77 @@ def test_a_file_that_goes_between_the_listing_and_the_look_is_not_an_error(db, f
     assert store.documents.every(db) == []
 
 
+# --- Folders, and a document moved ------------------------------------------------------------
+
+def test_the_files_in_every_folder_are_taken_each_named_by_its_path(db, folder):
+    """The user, 26 December: documents are filed in folders, in folders with no fixed depth."""
+    (folder / "Business" / "Tax").mkdir(parents=True)
+    (folder / "notes.txt").write_text("one")
+    (folder / "Business" / "lease.txt").write_text("two")
+    (folder / "Business" / "Tax" / "return.txt").write_text("three")
+    (folder / "Business" / ".part").write_text("not his")
+    (folder / ".hidden").mkdir()
+    (folder / ".hidden" / "notes.txt").write_text("not his either")
+    looked(db, folder)
+    assert [document.name for document in store.documents.every(db)] == ["Business/Tax/return.txt", "Business/lease.txt", "notes.txt"]
+
+
+def done(db, folder):
+    seen = looked(db, folder)
+    queue.plan(db, STAGES)
+    stages = Stages()
+    while queue.work(db, stages, STAGES):
+        pass
+    return seen, stages
+
+
+def test_a_document_moved_to_another_folder_keeps_all_that_was_made_of_it(db, folder, capsys):
+    """Reading a long document through took the Orin NX fourteen minutes: a move is not a new document."""
+    (folder / "lease.txt").write_text("The lease ends in May.")
+    seen, stages = done(db, folder)
+    document = store.documents.named(db, "lease.txt")
+    store.passages.put(db, document.id, [Cut("", "The lease ends in May.")])
+    (folder / "Home").mkdir()
+    os.rename(folder / "lease.txt", folder / "Home" / "lease.txt")
+    seen = queue.look(db, folder, seen)
+    assert store.documents.named(db, "lease.txt") is not None, "not forgotten while the file it may be is not taken"
+    queue.look(db, folder, seen)
+    moved = store.documents.named(db, "Home/lease.txt")
+    assert (moved.id, moved.sha256, moved.state) == (document.id, document.sha256, READY)
+    assert store.documents.named(db, "lease.txt") is None
+    assert db.read("select count(*) from passages") == [(1,)]
+    queue.plan(db, STAGES)
+    assert set(states(db).values()) == {DONE}
+    assert queue.work(db, stages, STAGES) is None, "nothing is done again"
+    out = capsys.readouterr().out
+    assert f"Document {document.id} was moved or renamed" in out and "is gone" not in out and "Home" not in out
+
+
+def test_a_folder_renamed_keeps_every_document_in_it(db, folder):
+    (folder / "Business").mkdir()
+    (folder / "Business" / "a.txt").write_text("one")
+    (folder / "Business" / "b.txt").write_text("two two")
+    seen, stages = done(db, folder)
+    before = {document.name: document.id for document in store.documents.every(db)}
+    os.rename(folder / "Business", folder / "Work")
+    queue.look(db, folder, queue.look(db, folder, seen))
+    assert {document.name: document.id for document in store.documents.every(db)} == \
+        {"Work/a.txt": before["Business/a.txt"], "Work/b.txt": before["Business/b.txt"]}
+    queue.plan(db, STAGES)
+    assert queue.work(db, stages, STAGES) is None
+
+
+def test_a_file_gone_and_another_of_its_size_come_is_not_taken_for_it(db, folder):
+    (folder / "notes.txt").write_text("one")
+    seen, _stages = done(db, folder)
+    gone = store.documents.named(db, "notes.txt")
+    (folder / "notes.txt").unlink()
+    (folder / "other.txt").write_text("two")
+    queue.look(db, folder, queue.look(db, folder, seen))
+    [come] = store.documents.every(db)
+    assert come.name == "other.txt" and come.id != gone.id and come.state == NEW
+
+
 # --- The jobs ---------------------------------------------------------------------------------
 
 def test_every_document_gets_a_job_for_every_stage_once(db, folder):

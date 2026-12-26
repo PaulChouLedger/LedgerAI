@@ -246,8 +246,47 @@ def save(data_dir: Path, made: dict) -> None:
     os.replace(beside, file)
 
 
+def carried(data_dir: Path, files: dict, passages: list) -> int:
+    """Give the map of a document that was moved to another folder or renamed to the name it has now:
+    one kept under a name the index no longer has, of a document of the same size, written at the same
+    moment and of as many passages, that has none (a move keeps when a file was written, and the ingest
+    keeps all else that was made of it: ingest/queue.py). Reading a long one through again took the Orin
+    NX fourteen minutes. How many were."""
+    count = wanted(files, passages)
+    kept_as = {map_file(data_dir, name).name for name in count}
+    try:
+        orphans = [file for file in maps_dir(data_dir).iterdir()
+                   if file.suffix == ".json" and file.name != NOTE and file.name not in kept_as]
+    except OSError:
+        return 0
+    if not orphans:
+        return 0
+    lacking = [name for name in count if load(data_dir, name, files[name], count[name]) is None]
+    moved = 0
+    for file in orphans:
+        try:
+            was = json.loads(file.read_text(encoding="utf-8"))
+            if was["made_the_way"] != MADE_THE_WAY or was["file"] in files:
+                continue
+            same = [name for name in lacking if count[name] == was["passages"]
+                    and (files[name].get("size"), files[name].get("mtime_ns")) == (was["size"], was["mtime_ns"])]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if len(same) != 1:
+            continue
+        save(data_dir, {**was, "file": same[0]})
+        lacking.remove(same[0])
+        try:
+            file.unlink()
+        except OSError:
+            pass
+        moved += 1
+    return moved
+
+
 def made(data_dir: Path, files: dict, passages: list) -> dict:
     """The maps that are written to their end, of the documents the index has as they are: name -> map."""
+    carried(data_dir, files, passages)
     found = {}
     for name, count in wanted(files, passages).items():
         one = load(data_dir, name, files[name], count)
@@ -264,6 +303,7 @@ def missing(data_dir: Path, files: dict, passages: list) -> list:
 
 def tidy(data_dir: Path, files: dict, passages: list) -> int:
     """Remove the maps of documents that are gone, have changed or are not to have one. How many."""
+    carried(data_dir, files, passages)
     count = wanted(files, passages)
     keep = {map_file(data_dir, name).name for name in count if load(data_dir, name, files[name], count[name])}
     gone = 0

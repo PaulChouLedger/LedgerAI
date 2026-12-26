@@ -67,6 +67,23 @@ def test_at_once_takes_every_file_that_is_there_whole(tmp_path):
     ingest.close()
 
 
+def test_a_file_in_a_folder_is_read_and_moved_it_is_not_read_again(tmp_path):
+    (tmp_path / "input" / "Home" / "Repairs").mkdir(parents=True)
+    put(tmp_path, "Home/Repairs/notes.txt", PLUMBER)
+    ingest = run.Ingest(tmp_path, Words())
+    ingest.sync()
+    assert states(ingest.db) == {"Home/Repairs/notes.txt": READY}
+    document = store.documents.named(ingest.db, "Home/Repairs/notes.txt")
+    passages = [passage.id for passage in store.passages.of(ingest.db, document.id)]
+    os.rename(tmp_path / "input" / "Home", tmp_path / "input" / "House")
+    ingest.sync()
+    assert states(ingest.db) == {"House/Repairs/notes.txt": READY}
+    moved = store.documents.named(ingest.db, "House/Repairs/notes.txt")
+    assert moved.id == document.id and [passage.id for passage in store.passages.of(ingest.db, moved.id)] == passages
+    assert ingest.work() is False
+    ingest.close()
+
+
 def test_a_file_that_is_removed_is_forgotten_and_one_that_changes_is_read_again(tmp_path):
     put(tmp_path, "notes.txt", PLUMBER)
     put(tmp_path, "garden.txt", "The gardener is Wim Okoro.")

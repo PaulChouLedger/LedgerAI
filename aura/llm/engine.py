@@ -1075,7 +1075,7 @@ def documents_named(said: str, files: list) -> tuple[dict, dict]:
            if before in ("the", "this", "that", "my")}
     named, by_pointing = {}, {}
     for file in files:
-        name = {word for word in words_of(re.sub(r"\.[^.]*$", "", file))
+        name = {word for word in words_of(re.sub(r"\.[^.]*$", "", file.rsplit("/", 1)[-1]))
                 if len(word) >= 3 and word not in THE_ASKINGS_OWN and word not in NOT_A_NAME}
         has = name & asked | {word for word in pointed - name if len(word) >= 5 and word not in THE_ASKINGS_OWN
                               and word not in NOT_A_NAME and any(part.endswith(word) and len(part) >= len(word) + 3 for part in name)}
@@ -1085,13 +1085,33 @@ def documents_named(said: str, files: list) -> tuple[dict, dict]:
     return named, by_pointing
 
 
+def shown_as(files: list) -> dict:
+    """What she is told each of `files` is called, of those filed in a folder ("Business/lease.pdf"):
+    its file's own name, or all of it when another document has that name too, so the two can be told
+    apart. Folders are his way of choosing what a summary report is of; a document is the same one
+    wherever it is filed."""
+    own: dict = {}
+    for file in files:
+        own.setdefault(file.rsplit("/", 1)[-1], []).append(file)
+    return {file: file.rsplit("/", 1)[-1] for file in files if "/" in file and len(own[file.rsplit("/", 1)[-1]]) == 1}
+
+
+def as_shown(messages: list, shown: dict) -> list:
+    """`messages` with each document filed in a folder called as she is told it is (`shown_as`)."""
+    if not shown:
+        return messages
+    called = re.compile("|".join(re.escape(file) for file in sorted(shown, key=len, reverse=True)))
+    return [{**message, "content": called.sub(lambda found: shown[found.group()], message["content"])}
+            if isinstance(message.get("content"), str) else message for message in messages]
+
+
 def without_its_name(said: str, file: str) -> str:
     """`said` without the words, and the two words written as one, that are of `file`'s name: "who the
     CEO is from the white paper" of "Investor Whitepaper v08.pdf" is "who the CEO is from the", which
     its own words are looked up by in that document (the paper's name is in many of its paragraphs)."""
     def stem(word):
         return word[:-1] if len(word) > 3 and word.endswith("s") else word
-    name = {stem(word) for word in re.findall(r"[a-z]+", re.sub(r"\.[^.]*$", "", file).lower()) if len(word) >= 3}
+    name = {stem(word) for word in re.findall(r"[a-z]+", re.sub(r"\.[^.]*$", "", file.rsplit("/", 1)[-1]).lower()) if len(word) >= 3}
     words = re.findall(r"[A-Za-z0-9']+", said)
     kept, at = [], 0
     while at < len(words):
@@ -2622,6 +2642,8 @@ class LLMEngine:
         text, cut, begun = "", False, False         # begun: something of the reply has been given
         first = last = None                         # when the model wrote its first token and its latest
         tokens = 0
+        files = self._search.files() if hasattr(self._search, "files") else []
+        messages = as_shown(messages, shown_as(files))
         with gpu_lock:
             self._put_the_instructions_back()
             chunks = self._llm.create_chat_completion(
