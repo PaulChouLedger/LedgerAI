@@ -291,6 +291,29 @@ class Search:
         return [(page, paragraph, text) for (page, paragraph), text
                 in sorted(first.items(), key=lambda one: (one[0][0] or 0, one[0][1]))]
 
+    def between(self, question: str, found: list[Found], most: int) -> list[Found]:
+        """The pieces of a long paragraph that stand between two pieces of it among `found` and are not
+        among them, `most` at the most between two, each with how close it is to `question`, in the
+        document's order. A long paragraph is cut in pieces, and the one in the middle may be the one
+        that has the answer."""
+        self._current()
+        given = {passage.id for passage in found if passage.id}
+
+        def places(passage: Found) -> set:
+            return {(sentence.page, sentence.paragraph) for sentence in where.sentences(passage)}
+
+        holes: list[Found] = []
+        for file in dict.fromkeys(passage.file for passage in found if passage.id):
+            its = self._of.get(file, [])
+            at = [place for place, passage in enumerate(its) if passage.id in given]
+            for one, other in zip(at, at[1:]):
+                if not 1 < other - one <= most + 1:
+                    continue
+                shared = places(its[one]) & places(its[other])
+                if shared and all(places(its[place]) & shared for place in range(one + 1, other)):
+                    holes += its[one + 1:other]
+        return self._documents.scored(question, holes) if holes else []
+
     def all_of(self, file: str, question: str, at_most: int) -> list[Found]:
         """Every passage of the document `file`, in the document's order, each with how close it
         is to `question`; nothing when it has more than `at_most`, or none. For a question that

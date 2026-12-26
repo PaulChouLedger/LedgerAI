@@ -121,7 +121,28 @@ PASSAGES_BY_WORDS = 4
 # the paper's own chief, for its first two such passages are of founders who are chiefs of other firms as
 # well. 0: as before.
 BY_THE_TITLE = 4
+# ... and such a title in short has the documents' words when one of them writes it out: "Who's the CFO?",
+# asked first, was given nothing of an investor paper that writes "Chief Financial Officer" and never "CFO"
+# (the Mac, 26 December), where "Who's the CEO?" was given its passages, the paper writing "CEO". None: as before.
+TITLES_WRITTEN_OUT = {"CEO": "chief executive officer", "CFO": "chief financial officer", "COO": "chief operating officer",
+                      "CTO": "chief technology officer", "CMO": "chief marketing officer", "CIO": "chief information officer"}
 _TITLE = re.compile(r"\b[Cc]hief\s+(?!of\b|the\b|a\b)([A-Za-z])[a-z]+(?:\s+[Oo]fficer)?\b|\b(C[A-Z]O)s?\b|\b(?!the\b|a\b|an\b|my\b|our\b|its\b|his\b|her\b)([A-Za-z])[a-z]+\s+chief\b")
+# A long paragraph is cut in pieces, and what is found of one may be its first and its third without its
+# second: on the Orin NX on 26 December "Where did he go to school?", asked after "Who's the CFO?", was
+# given the first and the last piece of the CFO's paragraph and not the one between, which alone says where
+# he studied, and she said she did not find it. A piece that stands between two given pieces of its
+# paragraph is given with them, this many at the most between two. 0: not.
+PIECES_BETWEEN = 2
+# What says she missed what was asked or answered it wrongly ("You couldn't find where Bob went to
+# school.", "That's wrong.", "Look again.") goes on from what was asked before, as a question that points
+# back does: on the Orin NX on 26 December that sentence, said after she did not find where the CFO
+# studied, has no word that points back, found nothing by itself, was given nothing, and was answered with
+# a university no document names. None: weighed as anything else.
+SAYS_SHE_MISSED = re.compile(
+    r"\byou\s+(?:could\s*n[o']?t|could not|did\s*n[o']?t|did not|can\s*n[o']?t|can not|failed to|forgot to)\s+"
+    r"(?:find|get|see|answer|tell|say|know|look|read)\b|\byou\s+(?:missed|forgot|got (?:it|that) wrong)\b"
+    r"|\b(?:that'?s|that is|it'?s|it is)\s+(?:wrong|not right|incorrect|not correct)\b"
+    r"|\b(?:look|check|try|search)\s+(?:again|once more)\b", re.IGNORECASE)
 # What asks how a conversation he exported began or ended ("What did they talk about at the start?", "How
 # did the conversation end?") is given this many of its first or last passages, before the others: what is
 # found by meaning is of its middle, and on the Mac with the Orin NX's index all four such questions of the
@@ -1574,7 +1595,8 @@ class LLMEngine:
             with_them = " ".join([*earlier, question])
             together = self._nearest(with_them) or together
         # the conversation's passages first, for a question that points back and says little by itself
-        goes_on = bool(POINTS_BACK.search(A_TIME.sub(" ", question)))
+        goes_on = bool(POINTS_BACK.search(A_TIME.sub(" ", question))
+                       or SAYS_SHE_MISSED is not None and SAYS_SHE_MISSED.search(said) and earlier)
         by_this_much = SUBJECT_LEADS if subject is not None else FOLLOW_UP_LEADS
         leads = (bool(together) and by_this_much is not None and goes_on
                  and (not alone or together[0].score >= alone[0].score + by_this_much))
@@ -1697,6 +1719,17 @@ class LLMEngine:
         begun = self._as_the_others_begin(question, found)
         found += begun
         marks += [" as its other paragraphs begin"] * len(begun)
+        # ... and the pieces of a paragraph that stand between two that are given, each after the first of those
+        between = [] if whole or in_short or nearest_only or not PIECES_BETWEEN or not hasattr(self._search, "between") \
+            else self._search.between(asked, found, PIECES_BETWEEN)
+        for piece in reversed(between):
+            places = {(sentence.page, sentence.paragraph) for sentence in where.sentences(piece)}
+            at = next((place + 1 for place, passage in enumerate(found) if passage.file == piece.file and passage.parts
+                       and places & {(sentence.page, sentence.paragraph) for sentence in where.sentences(passage)}), len(found))
+            found.insert(at, piece)
+            marks.insert(at, "")
+        if between:             # (a count, as below)
+            print(f"[llm_engine] {len(between)} piece(s) of a paragraph that stood between two that were found are given with them")
         # ... and what asks how a conversation began or ended, its first or last passages, before the others
         ends = [] if whole or in_short or nearest_only else self._at_its_ends(said, found)
         if ends:
@@ -1887,6 +1920,9 @@ class LLMEngine:
         # ... nor when it names a document or a thing of them: "In the white paper, who is the CFO?" and "Who is
         # Don Alfa?" were given nothing (the Mac with the Orin NX's index, 22 December), their words being few of the passages'
         if self.named or self._named_document(said):
+            return ""
+        written_out = (TITLES_WRITTEN_OUT or {}).get(a_title(said))
+        if written_out and self._search.has_of_its_words(written_out) >= WEAK_WITH:
             return ""
         return "has none of its words" if self._search.has_of_its_words(text) < WEAK_WITH else ""
 

@@ -191,6 +191,10 @@ class Search:
     def begins(self, file, heading):
         return list(self.paragraphs.get((file, heading), ()))
 
+    def between(self, question, found, most):
+        """The pieces of a paragraph that stand between two found (`pieces_between`): none, unless a test puts some."""
+        return [piece for piece in getattr(self, "pieces_between", ()) if piece not in found]
+
     def has_of_its_words(self, question):
         return self.of_its_words.get(question, 1.0)
 
@@ -1064,14 +1068,63 @@ def test_what_names_a_document_is_given_its_passages_whatever_words_they_have(ru
     engine._search.of_its_words = {said: 0.0}
     assert files(engine.find(said, [])) == ["Investor Whitepaper v08.pdf"]
     assert engine.not_sure == "", "and it is read at once, as what is asked of that document"
-    engine._search.of_its_words = {"Who is the CFO?": 0.0}
+    engine._search.of_its_words = {"Who is the CFO?": 0.0, "chief financial officer": 0.0}
     assert engine.find("Who is the CFO?", []) == [], "what names nothing is weighed as before"
+    # ... but a title in short has the documents' words when one of them writes it out (the Mac, 26 December)
+    engine._search.of_its_words = {"Who is the CFO?": 0.0, "chief financial officer": 1.0}
+    assert files(engine.find("Who is the CFO?", [])) == ["Investor Whitepaper v08.pdf"]
+    engine._search.of_its_words = {"Who is the XYZ?": 0.0}
+    assert engine.find("Who is the XYZ?", []) == [], "and only a title"
+    rule.TITLES_WRITTEN_OUT = None
+    engine._search.of_its_words = {"Who is the CFO?": 0.0}
+    assert engine.find("Who is the CFO?", []) == [], "as before"
+    engine._search.of_its_words = {"Who is the CFO?": 0.0, "chief financial officer": 0.0}
     # ... also what asks her to think with him of it: "Let's think about the ThirdLife guide together. How fast
     # could I reach Gold?" was asked without the guide, and answered with quests the guide does not have
     said = "Let's think about the white paper together. What would make it stronger?"
     engine._search.of_its_words = {}
     assert files(engine.find(said, [])) == ["Investor Whitepaper v08.pdf"]
     assert engine.not_sure == "" and engine.thinks_with
+
+
+def _the_cfos_paragraph():
+    """Three pieces of one long paragraph of an investor paper, and another paragraph; only the middle piece
+    says where he studied (the Orin NX, 26 December)."""
+    from llm.library import Found
+    first = Found("paper.pdf", "Founders", "Bob is the CFO of the firm.", 0.76, parts=((0, 23, 3, 1),), id=91)
+    middle = Found("paper.pdf", "Founders", "Bob studied at Drew University.", 0.55, parts=((0, 23, 3, 2),), id=92)
+    last = Found("paper.pdf", "Founders", "Bob bridges finance and blockchains.", 0.75, parts=((0, 23, 3, 3),), id=93)
+    other = Found("paper.pdf", "Founders", "Paul studied at MIT.", 0.74, parts=((0, 23, 2, 1),), id=90)
+    return first, middle, last, other
+
+
+def test_the_piece_of_a_paragraph_between_two_that_were_found_is_given_after_the_first(rule, capsys):
+    """"Where did he go to school?", asked after "Who's the CFO?", was given the first and the last piece of the
+    CFO's paragraph and not the middle one, and she said she did not find it."""
+    first, middle, last, other = _the_cfos_paragraph()
+    engine = engine_with(rule, Model(), [first, last, other])
+    engine._search.pieces_between = [middle]
+    found = engine.find("Where did Bob study?", [])
+    assert [passage.id for passage in found] == [91, 92, 93, 90]
+    assert "[llm_engine] 1 piece(s) of a paragraph that stood between two that were found are given with them\n" \
+        in capsys.readouterr().out
+    rule.PIECES_BETWEEN = 0
+    assert [passage.id for passage in engine.find("Where did Bob study?", [])] == [91, 93, 90]
+
+
+@pytest.mark.parametrize("said, before", [("You couldn't find where Bob went to school.", []), ("You didn't find it.", [91, 93]),
+                                          ("That's wrong.", [91, 93]), ("Look again.", [])])
+def test_what_says_she_missed_it_goes_on_from_what_was_asked_before(rule, said, before):
+    """On the Orin NX on 26 December "You couldn't find where Bakcarella went to school.", said after she did not
+    find where the CFO studied, found nothing by itself, was given nothing, and was answered with a university
+    no document names."""
+    first, _middle, last, _other = _the_cfos_paragraph()
+    earlier = ["Who's the CFO?", "Where did he go to school?"]
+    engine = engine_with(rule, Model(), {said: [], " ".join([*earlier, said]): [first, last]})
+    assert [passage.id for passage in engine.find(said, earlier)] == [91, 93]
+    rule.SAYS_SHE_MISSED = None
+    assert [passage.id for passage in engine.find(said, earlier)] == before, "as before: \"it\" and \"that\" pointed back already"
+    assert engine.find(said, []) == [], "and it is weighed as before at the start of a conversation"
 
 
 @pytest.mark.parametrize("said", ["Thanks.", "Thank you.", "Not much.", "I have nothing on right now.",

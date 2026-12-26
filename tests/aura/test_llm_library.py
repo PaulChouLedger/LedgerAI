@@ -228,6 +228,37 @@ def test_the_search_says_how_each_paragraph_under_a_heading_begins(data, ingest)
     assert search.begins("northwind.txt", "Wallpaper") == [] and search.begins("other.txt", "The team") == []
 
 
+def test_the_piece_of_a_paragraph_between_two_found_pieces_of_it_is_given_with_them(data, ingest):
+    """A long paragraph is cut in pieces; of its first and its third, the second is what stands between.
+    Not of pieces further apart than asked, and not of two paragraphs."""
+    put(data, "northwind.txt", "The team\n\nAnn Reed is an engineer.\n\nBen Ortiz is a builder of bridges. "
+        + " ".join(f"He built the bridge at mile {mile} in the year {1900 + mile}." for mile in range(1, 121))
+        + "\n\nCara Lund is a lawyer of note.\n")
+    ingest.sync()
+    search = search_of(data)
+    every = search.all_of("northwind.txt", "Where did Ben study?", 100)
+    bens = [passage for passage in every if passage.text.startswith("Ben Ortiz")]
+    assert len(bens) >= 4, "the long paragraph is cut in four pieces or more"
+    between = search.between("Where did Ben study?", [bens[0], bens[2]], 2)
+    assert [passage.id for passage in between] == [bens[1].id]
+    assert between[0].score > 0, "with how close it is to the question"
+    assert [passage.id for passage in search.between("q", [bens[0], bens[3]], 2)] == [bens[1].id, bens[2].id]
+    assert search.between("q", [bens[0], bens[3]], 1) == [], "further apart than asked"
+    assert search.between("q", [bens[0], bens[1]], 2) == [], "nothing stands between"
+
+    cuts = [Cut("Staff", "Eve Hale sells.", parts=((0, 1, 1, 1),)), Cut("Staff", "Finn Roe drives.", parts=((0, 1, 2, 1),)),
+            Cut("Staff", "Gus Lee cooks.", parts=((0, 1, 3, 1),))]
+    db = store.Store(data)
+    document = store.documents.add(db, "staff.pdf", "its bytes", 9, 5)
+    store.passages.put(db, document.id, cuts)
+    store.passages.put_vectors(db, dict(zip([passage.id for passage in store.passages.of(db, document.id)],
+                                            Words()([cut.text for cut in cuts]))))
+    store.documents.note(db, document.id, state=READY)
+    db.close()
+    staff = search_of(data).all_of("staff.pdf", "q", 10)
+    assert search_of(data).between("q", [staff[0], staff[2]], 2) == [], "of two paragraphs, what stands between is of neither"
+
+
 def test_a_paragraph_begins_with_its_whole_first_sentence_where_a_passage_has_it(data):
     """A later piece of a long paragraph begins with the start of its first sentence, cut short: the
     whole sentence is taken from the piece that has it, in whichever order the passages are."""
@@ -621,7 +652,7 @@ def test_it_has_every_call_the_engine_makes_on_the_search():
     engine = (REPO / "aura" / "llm" / "engine.py").read_text()
     called = set(re.findall(r"\b_search\.([a-z_]+)\(", engine))
     assert called == {"ready", "facts_of", "in_short", "their_list", "find", "by_words", "has_of_its_words",
-                      "rare_words_together", "begins", "all_of", "ends_of", "how_many_of", "said_in", "close_to", "days_of",
+                      "rare_words_together", "begins", "between", "all_of", "ends_of", "how_many_of", "said_in", "close_to", "days_of",
                       "named", "of_the_named", "written_as", "of_a_side", "files", "as_written",
                       "put_away", "embed_talk", "recalled", "last_said", "read_then", "forget_talk"}
     for name in called | {"map_of"}:
