@@ -1530,6 +1530,37 @@ def test_locked_what_is_said_once_the_lock_listens_goes_to_it_and_is_not_transcr
     assert "[listener] The recording goes to the lock, and is not transcribed" in capsys.readouterr().out
 
 
+def test_opened_by_the_passcode_while_a_recording_for_the_lock_is_made_her_greeting_is_not_stopped(
+        listener_module, monkeypatch, capsys):
+    """The Orin NX, 26 December, 15:18: the lock asked for a sentence, a quiet recording began while the
+    passcode was typed, the passcode opened her, and her greeting was stopped 24 ms in as a barge-in."""
+    said = frames_between(60, 200)
+    emitted, given = [], []
+    module = listener_module
+    def heard(audio=None, **_kw):
+        given.append(frame_numbers(audio, module.MIC_GAIN))
+
+    module.bus.on("lock.heard", heard)
+    try:
+        run(module, monkeypatch, frames=300, speech=said, emitted=emitted, events=EVENTS,
+            said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True}),
+                             (100, "lock.listen", {"on": False}), (100, "lock.state", {"locked": False})],
+            she_says=[(101, 140, True)])
+    finally:
+        module.bus.off("lock.heard", heard)
+    assert "bargein" not in [name for name, _ in emitted], "her greeting is not stopped"
+    assert given == [], "what was recorded for the lock is nobody's once she is open"
+    assert "She was opened while a recording for the lock was made" in capsys.readouterr().out
+
+
+def test_a_recording_for_the_lock_while_she_stays_locked_still_stops_what_she_says(listener_module, monkeypatch):
+    """Locked, a line of hers that begins over the user is stopped, as before."""
+    emitted = []
+    run(listener_module, monkeypatch, frames=300, speech=frames_between(60, 200), emitted=emitted, events=EVENTS,
+        said_on_the_bus=[LOCKED, (5, "lock.listen", {"on": True})], she_says=[(101, 140, False)])
+    assert [name for name, _ in emitted].count("bargein") == 1
+
+
 def test_with_the_lock_the_wake_phrase_wakes_her_she_asks_and_only_what_is_said_after_that_is_compared(
         listener_module, monkeypatch, tmp_path, capsys):
     """The listener and the lock (aura/boot/lock.py) on one bus, in the order the Orin NX's log had on

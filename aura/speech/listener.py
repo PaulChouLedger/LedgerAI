@@ -1060,7 +1060,8 @@ class Listener:
             held = what if what and self._held(what) else None
             lead = list(self._phrase) if what == "question" else []
             frames, spoke_s, begun, woken = self._record(stream, vad, list(recent), wake_word if follow_up else None,
-                                                         for_whisper=not for_the_lock, held=held, lead=lead)
+                                                         for_whisper=not for_the_lock, held=held, lead=lead,
+                                                         for_the_lock=for_the_lock)
             recent.clear()
             bus.emit("listener.vad", active=False)
             if woken and not self._the_wake_is_his():
@@ -1285,7 +1286,8 @@ class Listener:
                   f"ratio={ratio:.2f}, cnt={self._bargein_frames})")
 
     def _record(self, stream, vad, frames: list, wake_word: Optional[WakeWord] = None, for_whisper: bool = True,
-                held: Optional[str] = None, lead: list = ()) -> tuple[list, float, Optional[concurrent.futures.Future], bool]:
+                held: Optional[str] = None, lead: list = (),
+                for_the_lock: bool = False) -> tuple[list, float, Optional[concurrent.futures.Future], bool]:
         """Add what the microphone hears to `frames` until the speaker has
         been silent for SILENCE_TIMEOUT. Returns the frames (none if the
         microphone was muted meanwhile), how long the sound lasted, in
@@ -1312,6 +1314,17 @@ class Listener:
         while not self._stop.is_set():
             if self._muted:
                 print("[listener] Mute during recording — discarding buffer")
+                frames = []
+                break
+
+            # A recording for the lock, and the lock has let go of her: she was
+            # opened meanwhile, by the passcode typed while the room was
+            # recorded. It is nobody's now, and what she begins to say is her
+            # greeting, which it is not to stop (the Orin NX, 26 December,
+            # 15:18: opened, and nothing said).
+            if for_the_lock and not (self._locked or self._for_the_lock):
+                print("[listener] She was opened while a recording for the lock was made: "
+                      "it is dropped, and what she says is not stopped")
                 frames = []
                 break
 
