@@ -2527,7 +2527,7 @@ def test_the_face_no_longer_says_so_when_the_update_has_ended_however_it_ended(t
 
 @pytest.mark.parametrize("state", ["looking", "ready", "current", "off", "unreachable", "refused", "failed", "something new"])
 def test_a_pack_that_is_only_looked_for_or_only_ready_is_not_on_its_way(told, state):
-    """Ready, it waits for a tap on its row; the settings say "Update ready" there, and the face nothing."""
+    """Ready, it waits for a tap on its row; the settings say "Ready to install" there, and the face nothing."""
     assert told.on("update.status", state=state, commit="abcdef1234567890").face.shows()["fetching"] is False
 
 

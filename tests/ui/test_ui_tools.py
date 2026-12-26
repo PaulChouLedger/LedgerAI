@@ -257,7 +257,9 @@ STATES = {
     "the settings while she speaks": ({"page": "settings", "mode": "speaking", "heard": QUESTION, "answer": ANSWER, "level": 0.7}, SETTINGS),
     "the settings with the microphone muted": ({"page": "settings", "muted": "true"}, SETTINGS),
     "the settings of a device that is locked, on a network, with an update ready": (
-        {"page": "settings", "lock": "true", "network": "Alder Home", "update": "c9ac689e"}, SETTINGS),
+        {"page": "settings", "lock": "true", "network": "Alder Home", "update": "c9ac689e", "updateSays": "Ready to install"}, SETTINGS),
+    "the settings while a pack is put in place": (
+        {"page": "settings", "network": "Alder Home", "update": "c9ac689e", "updateSays": "Installing", "fetching": "true"}, SETTINGS),
     "General": ({"page": "general", "puck": "kitchen"}, GENERAL),
     "General, an update is ready": ({"page": "general", "update": "c9ac689e", "updateSays": "Ready to install"}, GENERAL),
     "General, with the user's name and the update looked for": (
@@ -269,7 +271,7 @@ STATES = {
     "General, restart to finish": (
         {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Restart to finish", "finish": "true"}, GENERAL),
     "the settings, restart to finish": (
-        {"page": "settings", "lock": "true", "network": "Alder Home", "finish": "true"}, SETTINGS),
+        {"page": "settings", "lock": "true", "network": "Alder Home", "updateSays": "Restart to finish", "finish": "true"}, SETTINGS),
     "General, a pack that needs a service visit": (
         {"page": "general", "puck": "kitchen", "user": "Elena Marsh", "updateSays": "Needs a service visit"}, GENERAL),
     "General, a pack that was put back": (

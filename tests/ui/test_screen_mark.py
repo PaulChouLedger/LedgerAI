@@ -60,7 +60,9 @@ def look(name):
                   "above its middle": mark.property("y") + mark.property("height") < control.property("height") / 2,
                   "the controls are seen": bool(row.property("visible")) and row.property("opacity") > 0.99,
                   "colour": [colour.red(), colour.green(), colour.blue()],
-                  "mode": face.property("mode"), "page": face.property("page")}
+                  "mode": face.property("mode"), "page": face.property("page"),
+                  "general says": next(row.findChild(QObject, "detail").property("text") for row in face.findChildren(QObject, "general")
+                                       if row.findChild(QObject, "detail") is not None)}
 
 def step(steps):
     if not steps:
@@ -110,7 +112,7 @@ def seen(tmp_path_factory) -> dict:
 
 
 def test_at_rest_and_with_a_pack_that_is_only_ready_the_control_has_no_light(seen):
-    """Ready, a pack waits for a tap on its row, and the settings say "Update ready" there."""
+    """Ready, a pack waits for a tap on its row, and the settings say "Ready to install" there."""
     for when in ("at rest", "a pack is ready"):
         assert (seen[when]["mark"], seen[when]["light"]) == (False, False), when
         assert not WARM(seen[when]["colour"]), when
@@ -136,6 +138,15 @@ def test_a_tap_on_the_control_opens_the_settings_as_ever_and_the_page_has_no_con
     assert seen["the settings are open"]["page"] == "settings"
     assert not seen["the settings are open"]["the controls are seen"]
     assert seen["about to start again"]["mark"] is True, "to the moment the app is ended for the new start"
+
+
+def test_the_settings_general_row_says_how_the_update_stands_in_the_general_pages_words(seen):
+    """The user, 26 December, at the test puck while a pack was put in place: the row said "Update ready"
+    throughout. It says what General's Update row says, while there is something to do or to wait for."""
+    says = {when: seen[when]["general says"] for when in
+            ("at rest", "a pack is ready", "fetched", "put in place", "about to start again", "it failed")}
+    assert says == {"at rest": "", "a pack is ready": "Ready to install", "fetched": "Downloading 0%",
+                    "put in place": "Installing", "about to start again": "Restarting", "it failed": "Did not install"}
 
 
 def test_the_light_goes_when_the_update_has_ended_however_it_ended(seen):

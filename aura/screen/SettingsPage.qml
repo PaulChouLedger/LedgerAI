@@ -21,6 +21,8 @@ Item {
     property bool radio: true                // the Wi-Fi is switched on
     property string update: ""               // the commit of a pack that is ready, or none
     property bool finish: false              // the last pack holds from the board's next start
+    property string updateSays: ""           // how the update stands, as General's Update row says it
+    property bool fetching: false            // a pack is being fetched or put in place
     property bool lock: false                // she is locked when she starts
     property bool remembers: false           // the app has said what she keeps of what she is told
     property bool keeping: true              // she keeps it (the setting)
@@ -45,7 +47,8 @@ Item {
             objectName: "general"
             backdrop: page.backdrop; icon: "sliders-horizontal"; label: "General"; opens: true
             width: 640; height: page.tall
-            detail: page.update !== "" ? "Update ready" : page.finish ? "Restart to finish" : ""
+            // Of the update, only while there is something to do or to wait for: ready, on its way, or to be finished.
+            detail: page.fetching || page.update !== "" || page.finish ? page.updateSays : ""
             onTapped: page.generalTapped()
         }
         GlassRow {

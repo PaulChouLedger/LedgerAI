@@ -727,6 +727,7 @@ Item {
             enabled: opacity > 0.99
             backdrop: backdrop; network: face.network; looking: face.looking; radio: face.radio
             update: face.update; finish: face.finish; lock: face.lock
+            updateSays: face.updateSays; fetching: face.fetching
             remembers: face.remembers; keeping: face.keeping; told: face.told
             onGeneralTapped: face.generalTapped()
             onWifiTapped: face.wifiTapped()
