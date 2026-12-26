@@ -616,9 +616,11 @@ def test_dark_the_face_is_dark_whichever_way_it_is_turned(tmp_path, mode):
 def test_everything_the_face_shows_is_on_the_dial_that_turns():
     """Under the root there is the black, the dial, the dark of her sleep, the tap that wakes her, the ring's
     grip and the round edge, which are the same whichever way the face is turned; nothing that is drawn for
-    somebody to read may be put beside the dial, where it would stay as it was while the rest went round."""
+    somebody to read may be put beside the dial, where it would stay as it was while the rest went round.
+    What only moves the face's time on (the animations, and the timer that steps it at rest) draws nothing."""
     face = FACE.read_text()
-    under_the_root = [kind for kind in re.findall(r"^    (\w+) \{", face, re.M) if kind not in ("Behavior", "NumberAnimation", "FrameAnimation")]
+    under_the_root = [kind for kind in re.findall(r"^    (\w+) \{", face, re.M)
+                      if kind not in ("Behavior", "NumberAnimation", "FrameAnimation", "Timer")]
     assert under_the_root == ["Rectangle", "Item", "Rectangle", "TapHandler", "Item", "RoundScreen"]
     dial = face[face.index("        id: dial\n"):face.index("    // Asleep, and when she has shut down: dark.")]
     assert "rotation: face.turned" in dial
