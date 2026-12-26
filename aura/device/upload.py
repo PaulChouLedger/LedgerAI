@@ -598,6 +598,12 @@ __HEAD__
   .digests .failed::before { background: var(--warm); -webkit-mask-image: var(--file-refused); mask-image: var(--file-refused); }
   .digests .failed span:first-of-type { color: var(--warm); }
   .digests .writing::before, .digests .stopped::before { opacity: 0.5; }
+  /* Being written: a circle turns before the words, so that a bar that has not moved for minutes is not
+     taken for one that is stuck. Slower, not still, where less movement is asked for. */
+  .digests .turns { display: inline-block; width: 14px; height: 14px; margin: 0 8px -2px 0; box-sizing: border-box;
+                    border: 2px solid var(--rule); border-top-color: var(--ember); border-radius: 50%; animation: turns 0.9s linear infinite; }
+  @keyframes turns { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .digests .turns { animation-duration: 3s; } }
   .digests footer { position: relative; }                                 /* over the link, as the bin is: its answers are tapped */
   /* One of them, to be read: her words, as a page. */
   .back { padding: 13px 20px 13px 14px; }
@@ -1619,6 +1625,12 @@ function drawSummaries() {
       const light = document.createElement('i');      // not opened yet: the tab's light, before the words
       light.className = 'new';
       says.prepend(light);
+    }
+    if (state === 'writing') {
+      const turns = document.createElement('i');
+      turns.className = 'turns';
+      turns.setAttribute('aria-hidden', 'true');
+      says.prepend(turns);
     }
     when.textContent = whenSays(d.made || d.began);
     line.append(name, says, when);

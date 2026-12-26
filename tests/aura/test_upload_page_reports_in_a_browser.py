@@ -314,6 +314,37 @@ def test_the_bar_of_one_being_written_is_a_thin_bar_and_not_a_row_of_the_list(pa
     assert bar == {"tall": 4, "padding": "0px", "mark": "none", "line": "none", "within": True}
 
 
+def test_one_being_written_has_a_circle_that_turns(page, device):
+    """The user, 26 December, 14:10: "add a spinning circle on summary report view as well so that static bar
+    and percentage don't appear as being stuck". A step of the 9B takes minutes, and the bar stands still."""
+    writing = device.store.begin(device.documents(), datetime(2026, 12, 26, 3, 28))
+    device.store.update(writing, step="gather", done=17)
+    page.reports()
+    look = """(() => { const turns = document.querySelector('#digests .turns'); if (!turns) return null;
+      const says = turns.parentElement, style = getComputedStyle(turns), t = turns.getBoundingClientRect(), s = says.getBoundingClientRect();
+      return { first: says.firstChild === turns, words: says.textContent, hidden: turns.getAttribute('aria-hidden'),
+               turns: style.animationName, every: style.animationDuration, wide: turns.offsetWidth, tall: turns.offsetHeight,
+               on_the_line: t.top >= s.top - 1 && t.bottom <= s.bottom + 1 }; })()"""
+    assert page.run(look) == {"first": True, "words": "Being written, 17%", "hidden": "true", "turns": "turns", "every": "0.9s",
+                              "wide": 14, "tall": 14, "on_the_line": True}
+    # Turning: it is not where it was a moment ago.
+    turned = page.run("""new Promise(done => { const turns = document.querySelector('#digests .turns');
+      const at = () => getComputedStyle(turns).transform; const first = at(); setTimeout(() => done(first !== at()), 300); })""")
+    assert turned is True
+    # One that stopped does not turn: that would say it goes on.
+    device.store.update(writing, state="stopped")
+    page.reports()
+    assert page.run(look) is None and page.says()["rows"][0]["says"][0].startswith("Stopped at 17%.")
+    # Less motion asked for: slower, and not still, which would say the very thing it is there to deny.
+    device.store.update(writing, state="writing")
+    page.run("""(() => { const sheet = [...document.styleSheets].find(s => [...s.cssRules].some(r => r.media && r.conditionText
+      && r.conditionText.includes('prefers-reduced-motion') && r.cssText.includes('.turns')));
+      const rule = [...sheet.cssRules].find(r => r.media && r.cssText.includes('.turns'));
+      sheet.insertRule(rule.cssRules[0].cssText, sheet.cssRules.length); })()""")
+    page.reports()
+    assert page.run(look)["every"] == "3s"
+
+
 def test_one_that_stopped_says_when_it_goes_on(page, device):
     stopped = device.store.begin(device.documents(), datetime(2026, 12, 20, 1, 0))
     device.store.update(stopped, state="stopped", step="write", done=62)

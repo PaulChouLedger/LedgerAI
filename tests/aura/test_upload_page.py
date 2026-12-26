@@ -1146,7 +1146,8 @@ def test_the_page_is_made_for_a_phone_first(upload):
     fixed = set(re.findall(r"([^{}]+)\{[^{}]*?(?<![-\w])width: \d+px", phone))
     assert {rule.split("*/")[-1].strip() for rule in fixed} <= {
         ".documents .remove", ".documents .remove::before", ".documents .rename", ".documents .rename::before", ".documents .box",
-        ".tabs i, .digests .new", ".switch", ".switch i", ".reports .locked::before"}, fixed     # a mark, the switch and its knob, an icon
+        ".tabs i, .digests .new", ".digests .turns", ".switch", ".switch i", ".reports .locked::before"}, fixed
+    # a mark, the circle of a report being written, the switch and its knob, an icon
     assert '<button type="button" class="choose lit">Choose files</button>' in page.split('id="drop"')[1].split("</div>")[0]
     assert ".choose { display: block; width: 100%;" in phone, "as wide as the column, for a thumb"
     assert ":hover" not in style
@@ -2600,9 +2601,14 @@ def test_the_page_a_qr_code_opens_is_of_the_grounds_colour_before_it_goes_on(upl
 
 def test_nothing_on_the_pages_moves_by_itself(upload):
     """The ring that turned at the top is gone with the look it was of. What still moves is what a finger
-    moves, and that stops for somebody who asked for less motion."""
-    for page in (upload.page_html(), upload.pair_html("")):
-        assert "animation" not in page and "@keyframes" not in page
+    moves, and that stops for somebody who asked for less motion; and the circle of a summary report being
+    written (the user, 26 December, 14:10: "so that static bar and percentage don't appear as being stuck"),
+    which turns slower for him, not not at all: still, it would say what it is there to deny."""
+    page = upload.page_html()
+    assert re.findall(r"animation[\w-]*: [^;]+;", page) == ["animation: turns 0.9s linear infinite;", "animation-duration: 3s;"]
+    assert page.count("@keyframes") == 1 and "@keyframes turns { to { transform: rotate(360deg); } }" in page
+    assert "@media (prefers-reduced-motion: reduce) { .digests .turns { animation-duration: 3s; } }" in page
+    assert "animation" not in upload.pair_html("") and "@keyframes" not in upload.pair_html("")
     pair = upload.pair_html("")
     assert "transition: left 0.25s var(--settles), opacity 0.25s var(--settles);" in pair
     assert "@media (prefers-reduced-motion: reduce) { label.track b, label.track span { transition: none; } }" in pair
