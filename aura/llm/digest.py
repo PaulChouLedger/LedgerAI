@@ -324,7 +324,8 @@ def as_row(kept: dict, documents_now: list[dict]) -> dict:
     row = {"id": kept["id"], "state": kept.get("state"), "began": kept.get("began"),
            "made": kept.get("made"), "documents": len(kept.get("documents") or []),
            "changed_since": changed_since(kept, documents_now), "kind": kept.get("kind") or "",
-           "title": kept.get("title") or "", "folder": kept.get("folder") or ""}
+           "title": kept.get("title") or "", "folder": kept.get("folder") or "",
+           "asked_now": bool(kept.get("asked_now"))}
     if kept.get("state") == READY and not kept.get("seen"):
         row["unread"] = True
     if kept.get("state") == FAILED:

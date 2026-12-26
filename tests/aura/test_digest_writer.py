@@ -389,6 +389,27 @@ def test_a_summary_that_stopped_goes_on_while_she_is_locked(modules, tmp_path):
     assert store.one(id)["state"] == digest.READY
 
 
+def test_a_stopped_summary_that_goes_on_reads_writing_and_the_log_says_so(modules, tmp_path, capsys):
+    """The user, 26 December, 13:30, on the Reports page: "says stopped but still going?"."""
+    w, digest, bus = modules
+    seen = []
+
+    def model(system, user, max_tokens=0, temperature=0.0, again=False, until=None, thinking=0):
+        seen.append(store.one(id)["state"])
+        return Model(w)(system, user, max_tokens)
+
+    d, clock, heard, data, _model = a_digester(modules, tmp_path, model=model)
+    store = digest.Digests(digest.folder(data))
+    id = store.begin(digest.documents_in(data / "input"))
+    store.update(id, state=digest.STOPPED, asked_now=True, done=17)
+    row = digest.as_row(store.one(id), digest.documents_in(data / "input"))
+    assert row["state"] == digest.STOPPED and row["asked_now"] is True
+    assert d.look() == id
+    assert seen and set(seen) == {digest.WRITING}, "while it is written again, the record says so"
+    assert store.one(id)["state"] == digest.READY
+    assert f"[digest] The summary report {id} goes on, at 17%" in capsys.readouterr().out
+
+
 def test_while_the_lock_is_at_its_page_the_writing_gives_way(modules, tmp_path):
     """The lock's page is up: she speaks, and a voice is compared. The writing waits, as for a conversation."""
     import threading

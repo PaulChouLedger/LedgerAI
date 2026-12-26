@@ -525,6 +525,9 @@ class Digester:
             if not digest.changed_since(cut_short, now_documents):
                 id = cut_short["id"]
                 resume = True
+                if cut_short.get("state") == digest.STOPPED:
+                    store.update(id, state=digest.WRITING)
+                    print(f"[digest] The summary report {id} goes on, at {int(cut_short.get('done') or 0)}%")
             else:
                 store.update(cut_short["id"], state=digest.FAILED, why="the documents changed while it was written")
                 cut_short = None

@@ -320,7 +320,10 @@ def test_one_that_stopped_says_when_it_goes_on(page, device):
     page.reports()
     row = page.says()["rows"][0]
     assert (row["is"], row["bar"], row["link"]) == ("stopped", "62%", "")
-    assert row["says"][0] == "Stopped at 62%. She goes on with it when she can.", "the row does not say whether it was asked for here"
+    assert row["says"][0] == "Stopped at 62%. She goes on with it the next night.", "the overnight one, as the server's row says"
+    device.store.update(stopped, asked_now=True)
+    page.reports()
+    assert page.says()["rows"][0]["says"][0] == "Stopped at 62%. She goes on with it when she is open again."
     # The user, 26 December, 03:34: one he had asked for here said "the next night", and it went on when she
     # was opened (connectivity's 6e5cbd5e). Said as the row has it, when it has it.
     said = page.run("[{asked_now: true}, {asked_now: false}, {folder: 'Business'}, {asked_now: false, folder: 'Business'}]"
