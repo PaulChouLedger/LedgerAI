@@ -279,8 +279,9 @@ Item {
     property real longestWait: 0
     property real lastFrame: 0
     property string waits: ""                // each wait of over 50 ms: "when it ended (ms since 1970):ms "
+    // It also moves the face on: `t` goes with each frame. At rest it goes in steps instead (`calm`, below).
     FrameAnimation {
-        running: face.moving
+        running: face.moving && !face.calm
         onTriggered: {
             const waited = 1000 * frameTime
             if (face.lastFrame > 0 && face.frames > 0) {
@@ -290,7 +291,23 @@ Item {
             }
             face.lastFrame = Date.now()
             face.frames += 1
+            face.t = (face.t + frameTime) % 3600
         }
+    }
+    // At rest, with nothing open, nothing held and nothing read through, all that moves is the ring's colours,
+    // once round in twelve seconds. Drawn at every refresh that is the ring and its glow made anew sixty times
+    // a second to move half a degree: the GPU was at 8 to 11 % on the Orin NX at rest, with the face as it is
+    // (the user, 26 December, against 5 % on a new board). So at rest `t` goes ten times a second, three
+    // degrees of a soft turn at a time, and between the steps nothing on the face changes and nothing is
+    // drawn. Dark, nothing of it is seen, and it does not go at all. A step is a frame, and the time between
+    // two is not a wait.
+    readonly property bool calm: dark || (mode === "rest" && !paged && !reading && !turning && !sure)
+    readonly property int calmSteps: 10                                 // a second
+    onCalmChanged: lastFrame = 0
+    Timer {
+        interval: 1000 / face.calmSteps; repeat: true
+        running: face.moving && face.calm && !face.dark
+        onTriggered: { face.t = (face.t + interval / 1000) % 3600; face.frames += 1 }
     }
 
     readonly property bool booting: mode === "boot"
@@ -386,7 +403,6 @@ Item {
     Behavior on silenced { enabled: face.moving; NumberAnimation { duration: 300 } }
     property real gripped: bezel.held ? 1 : 0                // a finger has the ring, and turns the face with it
     Behavior on gripped { enabled: face.moving; NumberAnimation { duration: 160 } }
-    NumberAnimation on t { running: face.moving; from: 0; to: 3600; duration: 3600000; loops: Animation.Infinite }
     // The ring's pulse: 0 to 1 and back, once in two seconds.
     readonly property real pulse: 0.5 + 0.5 * Math.sin(face.t * Math.PI)
 
@@ -434,6 +450,7 @@ Item {
             Halo {
                 objectName: "ring"
                 anchors.centerIn: parent; size: 1134; turn: face.t * 30
+                visible: opacity > 0                 // muted it is not seen, and is not made anew as it turns
                 sweep: 360 * face.drawnRound
                 thickness: Math.min(28, 5 + 2 * face.wake + face.hearing * (11 + 10 * face.pulse) + face.working * (5 + 3 * face.pulse)
                                         + face.saying * (5 + 16 * face.voice) + (face.starting + face.going) * (5 + 8 * face.voice)
