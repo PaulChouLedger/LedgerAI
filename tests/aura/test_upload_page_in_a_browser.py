@@ -332,14 +332,14 @@ def test_a_web_page_is_chosen_sent_and_read(page, device):
 
 
 def test_what_was_not_taken_is_said_with_the_reason_when_the_lot_is_over(page, device):
-    page.choose(["holiday.jpg", 100], ["notes.txt", 100], ["broken.docx", 100])
+    page.choose(["holiday.gif", 100], ["notes.txt", 100], ["broken.docx", 100])
     page.until_says("Aura is reading them: 1 of 3 done")       # the picture was refused here, at once
     device.read()
     page.until_says("1 of 3 documents is ready")
     said = page.says()
-    assert said["notes"] == ["holiday.jpg: not sent, file type not accepted",
+    assert said["notes"] == ["holiday.gif: not sent, file type not accepted",
                              "broken.docx: cannot be used, it is damaged, or is not a .docx file"]
-    assert said["each"] == [["holiday.jpg", "refused", "Not sent: file type not accepted"],
+    assert said["each"] == [["holiday.gif", "refused", "Not sent: file type not accepted"],
                             ["notes.txt", "ready", "Ready to be asked about"],
                             ["broken.docx", "unusable", "Cannot be used: it is damaged, or is not a .docx file"]]
     assert (said["far"], said["bars"], said["again"]) == (100, [100, 100, 100], None), "over: nothing of it is still to come"

@@ -2433,6 +2433,12 @@ run_check() {
         echo "MISSING  a reset forgets every saved Wi-Fi network; a tap brings it"
         missing=1
     fi
+    if grep -q '".webp"' "$SOURCE_DIR/aura/device/upload.py" 2>/dev/null; then
+        echo "ok       the upload page takes jpg, jpeg, png and webp"
+    else
+        echo "MISSING  the upload page takes jpg, jpeg, png and webp; a tap brings it"
+        missing=1
+    fi
     if pkcheck --action-id "$POLKIT_ZONE_ACTION" --process $$ >/dev/null 2>&1; then
         echo "ok       setting the time zone (the Time zone page)"
     else

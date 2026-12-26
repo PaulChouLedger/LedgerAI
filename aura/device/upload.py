@@ -189,9 +189,11 @@ KEY_FILE = DATA_DIR / "upload_key.pem"
 SESSIONS_FILE = DATA_DIR / "upload_sessions.json"
 CERT_DAYS = 3650                # how long a new certificate is valid
 
-# The file types the ingest reads (FILE_TYPES in ingest/parse/__init__.py; a test keeps the two in step).
-# The page shows this list and the size limit below.
-ALLOWED_SUFFIXES = {".pdf", ".txt", ".md", ".docx", ".xlsx", ".html", ".htm"}
+# The file types the ingest reads: FILE_TYPES, and the image kinds IMAGE_TYPES, in
+# ingest/parse/__init__.py. A test keeps the page, this list and the ingest in step.
+# FILE_TYPES stays the kinds that are not pictures. The page shows this list and the size limit below.
+ALLOWED_SUFFIXES = {".pdf", ".txt", ".md", ".docx", ".xlsx", ".html", ".htm",
+                    ".jpg", ".jpeg", ".png", ".webp"}
 # A web page's other ending is taken as .html is, and the page's line of types says "html" for the two.
 SAID_AS_ANOTHER = {".htm"}
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024

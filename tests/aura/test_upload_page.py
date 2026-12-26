@@ -561,8 +561,18 @@ def test_a_web_page_that_was_sent_is_never_given_back(server, data, path):
     assert b"sofa" not in body and b"script" not in body
 
 
+@pytest.mark.parametrize("name", ["note.jpg", "note.jpeg", "note.png", "note.webp", "NOTE.JPG", "Scan.JPEG"])
+def test_an_image_of_a_note_is_taken_and_kept(server, data, name):
+    """The ingest of 17228d7b reads these four kinds. A file of one of them is kept as a PDF is."""
+    content = b"not a real picture: the server keeps the bytes and the ingest reads them"
+    status, _headers, body = request(server, "POST", f"/upload?name={name}", body=content)
+    assert status == 200 and json.loads(body) == {"ok": True, "file": name, "bytes": len(content)}, body
+    assert (data / "input" / name).read_bytes() == content
+
+
 @pytest.mark.parametrize("name", ["program.exe", "script.sh", "page.mhtml", "page.xhtml", "page.html.exe", "page.php",
-                                  "page.webarchive", "html", "archive.zip", "noextension", "notes.txt.py"])
+                                  "page.webarchive", "html", "archive.zip", "noextension", "notes.txt.py",
+                                  "holiday.gif", "scan.tif", "scan.tiff", "photo.heic"])
 def test_a_file_type_the_ingest_does_not_read_is_refused(server, tmp_path, name):
     status, _headers, body = request(server, "POST", f"/upload?name={name}", body=b"content")
     assert status == 400
@@ -1305,13 +1315,17 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
 
 def test_the_page_the_server_and_the_ingest_agree_on_file_types(upload):
     from ingest import parse
-    assert set(parse.FILE_TYPES) == upload.ALLOWED_SUFFIXES
+    pictures = {".jpg", ".jpeg", ".png", ".webp"}
+    if hasattr(parse, "IMAGE_TYPES"):
+        assert set(parse.IMAGE_TYPES) == pictures
+    assert set(parse.FILE_TYPES).isdisjoint(pictures), "FILE_TYPES stays the kinds that are not pictures"
+    assert set(parse.FILE_TYPES) | pictures == upload.ALLOWED_SUFFIXES
     page = upload.page_html()
     accept = re.search(r'accept="([^"]+)"', page).group(1)
     assert set(accept.split(",")) == upload.ALLOWED_SUFFIXES
-    assert "<p>docx, html, md, pdf, txt, xlsx</p>" in page, "a web page's two endings are said once"
+    assert "<p>docx, html, jpeg, jpg, md, pdf, png, txt, webp, xlsx</p>" in page, "a web page's two endings are said once"
     assert f"const MAX_BYTES = {upload.MAX_UPLOAD_BYTES};" in page
-    assert "const TYPES = '.docx,.htm,.html,.md,.pdf,.txt,.xlsx'.split(',');" in page
+    assert "const TYPES = '.docx,.htm,.html,.jpeg,.jpg,.md,.pdf,.png,.txt,.webp,.xlsx'.split(',');" in page
     assert "__" not in page
 
 

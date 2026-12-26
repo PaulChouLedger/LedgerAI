@@ -438,6 +438,7 @@ class Board:
         (self.repo / "aura" / "device").mkdir(parents=True)
         shutil.copy(REPO / "aura" / "device" / "update_key.pub", self.repo / "aura" / "device" / "update_key.pub")
         shutil.copy(REPO / "aura" / "device" / "wifi.py", self.repo / "aura" / "device" / "wifi.py")
+        shutil.copy(REPO / "aura" / "device" / "upload.py", self.repo / "aura" / "device" / "upload.py")
         (self.repo / "aura" / "screen").mkdir(parents=True)
         shutil.copy(REPO / "aura" / "screen" / "RestorePage.qml", self.repo / "aura" / "screen" / "RestorePage.qml")
         shutil.copytree(REPO / "aura" / "screen" / "AuraKit", self.repo / "aura" / "screen" / "AuraKit")
@@ -1554,6 +1555,7 @@ def test_a_board_installed_before_the_time_zone_page_is_told_which_stage_gives_t
     assert result.returncode == 0 and "ok       setting the time zone (the Time zone page)" in result.stdout
     assert "ok       the Wi-Fi join prefers 5 GHz" in result.stdout
     assert "ok       a reset forgets every saved Wi-Fi network" in result.stdout
+    assert "ok       the upload page takes jpg, jpeg, png and webp" in result.stdout
 
 
 def test_account_is_added_only_to_groups_that_exist(board):
