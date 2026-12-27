@@ -694,6 +694,19 @@ def test_the_set_about_a_car_is_what_its_script_writes(monkeypatch):
         assert entry.get("not_found", False) == (entry["asks"] == "negative")
 
 
+def test_the_many_documents_round_the_car_are_the_same_each_time_and_about_no_vehicle(monkeypatch, tmp_path):
+    """A tree of many made-up documents round the car's folder, for time and memory (make_many.py)."""
+    many = _of_car(monkeypatch, "make_many")
+    first = {path.relative_to(tmp_path / "a").as_posix(): path.read_bytes() for path in many.write(30, tmp_path / "a")}
+    again = {path.relative_to(tmp_path / "b").as_posix(): path.read_bytes() for path in many.write(30, tmp_path / "b")}
+    assert first == again and len(first) == 30
+    assert (tmp_path / "a" / "questions.json").read_bytes() == (CAR / "questions.json").read_bytes()
+    assert (tmp_path / "a" / "documents" / "Kestrel" / "about_the_car.md").exists()
+    assert max(name.count("/") for name in first) >= 3
+    said = b" ".join(first.values()).lower()
+    assert not any(word in said for word in (b"car ", b"engine", b"tyre", b"clutch", b"brake", b"fuse", b"kestrel"))
+
+
 # --- a right answer in other words ---------------------------------------------
 
 def test_three_of_the_households_checks_take_a_right_answer_in_other_words(ask):
