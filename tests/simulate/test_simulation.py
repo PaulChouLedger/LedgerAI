@@ -1354,6 +1354,8 @@ def test_the_words_of_the_passage_are_looked_for_in_what_was_found(sim):
     assert one_question(sim, question={"passage": "Bins"})["checks"][-1]["ok"], "its heading is part of a passage"
     assert not one_question(sim, question={"passage": "collected on Wednesday"})["checks"][-1]["ok"]
     assert not one_question(sim, question={"passage": "Rubbish"}, searches=lambda searches: [])["checks"][-1]["ok"]
+    several = one_question(sim, question={"passage": ["Bins", "collected on Wednesday"]})["checks"][-2:]
+    assert [check["ok"] for check in several] == [True, False], "a question of several passages wants each of them"
 
 
 def test_what_the_model_was_given_is_what_counts_as_found(sim):

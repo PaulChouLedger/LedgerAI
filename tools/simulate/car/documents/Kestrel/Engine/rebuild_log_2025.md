@@ -40,7 +40,7 @@ Inlet and exhaust manifolds went back on with new gaskets, then the distributor,
 
 ## 18 February 2025: Engine in
 
-The engine and the gearbox went back in together. The new engine mounts went in at the same time, since the old ones had sagged by a good few millimetres. The propshaft and the exhaust downpipe were reconnected with new nuts.
+The engine and the gearbox went back in together. The new engine mounts went in at the same time, since the old ones had sagged by a good few millimetres. The propshaft and the exhaust downpipe were reconnected with new nuts, and the antifreeze mix was renewed as it was filled.
 
 ## 20 February 2025: First start
 

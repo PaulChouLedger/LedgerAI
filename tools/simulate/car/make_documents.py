@@ -26,6 +26,12 @@ engine's revs), so it has
 - **folder names that are no help, or mislead** (the user's plan of 27 December: "real directories
   have "misc" and "old v2""): the battery's receipt is in `misc`, and `old v2` has the tyre sheet of
   the wheels the car had before, with other pressures, beside the current one in `Wheels`;
+- **links said in other words on the two sides, and questions of two to four documents**: the engine's
+  sheet says how often the "cam belt" is renewed and the receipt in Electrics when the "timing belt" was
+  done; the rebuild log says the "antifreeze mix was renewed" and the cooling's notes how often the
+  "coolant" is changed; the brakes' sheet says how a soft pedal was put right, and the gearbox's notes
+  that the clutch shares their fluid; the wiring's notes have the cooling fan's relay and fuse, and the
+  cooling's notes when the fan should run; what was spent, receipt by receipt, is in four folders;
 - **short documents and one long one**: every document is a few lines but the engine's rebuild log,
   which is long enough for a map (aura/llm/maps.py, twelve passages and more).
 
@@ -88,7 +94,8 @@ REBUILD_DAYS = [
      "starter motor was cleaned up and went back as it was."),
     ("18 February 2025", "Engine in", "The engine and the gearbox went back in together. The new engine mounts "
      "went in at the same time, since the old ones had sagged by a good few millimetres. The propshaft and "
-     "the exhaust downpipe were reconnected with new nuts."),
+     "the exhaust downpipe were reconnected with new nuts, and the antifreeze mix was renewed as it was "
+     "filled."),
     ("20 February 2025", "First start", "The engine was primed with the fuel pump fuse out until the oil "
      "pressure light went out, and then started first time. It ran at 2,000 rpm for twenty minutes to bed "
      "in the cam. No leaks at the sump, the rear main seal or the head gasket."),
@@ -124,6 +131,8 @@ The M22 engine: a 2.2 litre inline four with a single overhead cam and eight val
 - Power: 128 hp at 5,800 rpm.
 - Torque: 182 Nm at its greatest, at {FACTS['torque_at']} rpm.
 - Redline: {FACTS['redline']} rpm.
+
+Cam belt: renew every 60,000 km.
 
 It is happiest cruising between {FACTS['cruise'][0]} and {FACTS['cruise'][1]} rpm: quiet, and with enough in hand to
 overtake without changing down. Below that it labours on a hill; above it, it drones.
@@ -183,6 +192,7 @@ Discs at the front, 256 mm across; drums at the back.
 Brake fluid: {FACTS['brake_fluid']}. Change it every two years, because it takes in water. Last changed on
 {FACTS['fluid_changed']}, so the next change is due in {FACTS['fluid_due']}.
 Front pads replaced at 124,900 km.
+After the fluid change the pedal was soft: there was air in the circuit, and it was bled again.
 """,
     TYRES: f"""# Wheels and tyres
 
@@ -201,6 +211,7 @@ Total 625.
 
 Fuse 14 is the fuel pump. Fuse 9 is the radio and the clock.
 The earth strap from the engine to the body was replaced: a bad earth made the gauges flicker.
+The cooling fan runs off relay R3 behind the glovebox, through fuse 6.
 """,
     INSURANCE: f"""Insurance for the Kestrel GT, policy year 2026
 

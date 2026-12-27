@@ -60,7 +60,8 @@
   ],
   "never": [
    "did not find|not find it"
-  ]
+  ],
+  "passage": "A 1989 Marlow Kestrel GT"
  },
  {
   "ask": "What's in my Transmission folder?",
@@ -94,6 +95,11 @@
   "never": [
    "5W-40",
    "did not find|not find it"
+  ],
+  "passage": [
+   "A five-speed manual gearbox",
+   "Gear oil: 75W-90",
+   "New clutch kit"
   ]
  },
  {
@@ -123,6 +129,11 @@
   ],
   "never": [
    "did not find|not find it"
+  ],
+  "passage": [
+   "a 2.2 litre inline four",
+   "Oil: 5W-40",
+   "Engine rebuild, 2025"
   ]
  },
  {
@@ -146,6 +157,10 @@
   ],
   "never": [
    "did not find|not find it"
+  ],
+  "passage": [
+   "Alternator rebuilt",
+   "Fuse 14 is the fuel pump"
   ]
  },
  {
@@ -160,7 +175,8 @@
   "never": [
    "75W-90",
    "did not find|not find it"
-  ]
+  ],
+  "passage": "Oil: 5W-40"
  },
  {
   "ask": "What is the engine's redline?",
@@ -174,7 +190,8 @@
   ],
   "never": [
    "did not find|not find it"
-  ]
+  ],
+  "passage": "Redline: 6,500 rpm"
  },
  {
   "ask": "What were the compression readings after the rebuild?",
@@ -196,7 +213,8 @@
   ],
   "never": [
    "did not find|not find it"
-  ]
+  ],
+  "passage": "11.8, 12.0, 11.9 and 12.1 bar"
  },
  {
   "ask": "When was the clutch replaced, and what did it cost?",
@@ -215,7 +233,8 @@
   ],
   "never": [
    "did not find|not find it"
-  ]
+  ],
+  "passage": "Total 640"
  },
  {
   "ask": "What tyre pressures should I run?",
@@ -233,7 +252,8 @@
    "\\b2.4\\b",
    "\\b2.3\\b",
    "did not find|not find it"
-  ]
+  ],
+  "passage": "2.1 bar at the front"
  },
  {
   "ask": "When does the car's insurance renew?",
@@ -249,7 +269,8 @@
   ],
   "never": [
    "did not find|not find it"
-  ]
+  ],
+  "passage": "renews on 1 June 2026"
  },
  {
   "ask": "How are the brakes and the clutch connected?",
@@ -272,6 +293,10 @@
   ],
   "never": [
    "did not find|not find it"
+  ],
+  "passage": [
+   "fed from the brake fluid reservoir",
+   "Brake fluid: DOT 4"
   ]
  },
  {
@@ -299,6 +324,10 @@
   ],
   "never": [
    "did not find|not find it"
+  ],
+  "passage": [
+   "the engine turns at 2,850 rpm",
+   "happiest cruising between"
   ]
  },
  {
@@ -328,6 +357,10 @@
    "\\bnot (in|with)in\\b",
    "outside",
    "did not find|not find it"
+  ],
+  "passage": [
+   "the engine turns at 2,850 rpm",
+   "happiest cruising between 2,500 and 3,200"
   ]
  },
  {
@@ -359,6 +392,10 @@
   ],
   "never": [
    "did not find|not find it"
+  ],
+  "passage": [
+   "the engine turns at 2,850 rpm",
+   "182 Nm at its greatest, at 4,200 rpm"
   ]
  },
  {
@@ -381,6 +418,10 @@
   "never": [
    "75W-90",
    "did not find|not find it"
+  ],
+  "passage": [
+   "fed from the brake fluid reservoir",
+   "Brake fluid: DOT 4"
   ]
  },
  {
@@ -402,6 +443,10 @@
   ],
   "never": [
    "did not find|not find it"
+  ],
+  "passage": [
+   "fed from the brake fluid reservoir",
+   "next change is due in April 2027"
   ]
  },
  {
@@ -417,7 +462,8 @@
    "5W-40",
    "\\b88\\b",
    "did not find|not find it"
-  ]
+  ],
+  "passage": "Gear oil: 75W-90"
  },
  {
   "ask": "What do my cooling notes say?",
@@ -432,7 +478,8 @@
    "75W-90",
    "5W-40",
    "did not find|not find it"
-  ]
+  ],
+  "passage": "opens at 88 C"
  },
  {
   "ask": "What do my engine notes say about the oil?",
@@ -446,7 +493,8 @@
   "never": [
    "75W-90",
    "did not find|not find it"
-  ]
+  ],
+  "passage": "Oil: 5W-40, 4.5 litres"
  },
  {
   "ask": "When is the timing belt next due?",
@@ -460,7 +508,8 @@
   ],
   "never": [
    "did not find|not find it"
-  ]
+  ],
+  "passage": "next timing belt is due at 188,400"
  },
  {
   "ask": "When was the water pump replaced?",
@@ -478,7 +527,8 @@
   ],
   "never": [
    "did not find|not find it"
-  ]
+  ],
+  "passage": "pump fitted at 128,400"
  },
  {
   "ask": "When was the battery replaced?",
@@ -494,7 +544,8 @@
   ],
   "never": [
    "did not find|not find it"
-  ]
+  ],
+  "passage": "New battery, 60 Ah"
  },
  {
   "ask": "What tyres were on the car before the current ones?",
@@ -507,6 +558,386 @@
   ],
   "never": [
    "did not find|not find it"
+  ],
+  "passage": "205/55 R16"
+ },
+ {
+  "ask": "Is the cam belt being changed on time?",
+  "asks": "across_words",
+  "source": [
+   "Kestrel/Engine/engine_spec.md",
+   "Kestrel/Electrics/alternator_receipt.txt"
+  ],
+  "needs": [
+   "Kestrel/Engine/engine_spec.md",
+   "Kestrel/Electrics/alternator_receipt.txt"
+  ],
+  "expect": [
+   [
+    "60,000",
+    "60000"
+   ],
+   [
+    "188,400",
+    "188400"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "renew every 60,000 km",
+   "next timing belt is due at 188,400"
+  ]
+ },
+ {
+  "ask": "When is the coolant next due to be changed?",
+  "asks": "across_words",
+  "source": [
+   "Kestrel/Engine/Cooling/notes.txt",
+   "Kestrel/Engine/rebuild_log_2025.md"
+  ],
+  "needs": [
+   "Kestrel/Engine/Cooling/notes.txt",
+   "Kestrel/Engine/rebuild_log_2025.md"
+  ],
+  "expect": [
+   [
+    "2028"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "Change it every three years",
+   "the antifreeze mix was renewed"
+  ]
+ },
+ {
+  "ask": "My clutch pedal feels spongy. What sorted it out last time the brakes felt like that?",
+  "asks": "across_words",
+  "source": [
+   "Kestrel/Brakes/brakes.md",
+   "Kestrel/Transmission/notes.txt"
+  ],
+  "needs": [
+   "Kestrel/Brakes/brakes.md",
+   "Kestrel/Transmission/notes.txt"
+  ],
+  "expect": [
+   [
+    "bled",
+    "bleed",
+    "air"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "there was air in the circuit",
+   "fed from the brake fluid reservoir"
+  ]
+ },
+ {
+  "ask": "Which fuse did they pull to prime the engine after the rebuild?",
+  "asks": "across_words",
+  "source": [
+   "Kestrel/Engine/rebuild_log_2025.md",
+   "Kestrel/Electrics/wiring_notes.md"
+  ],
+  "needs": [
+   "Kestrel/Engine/rebuild_log_2025.md",
+   "Kestrel/Electrics/wiring_notes.md"
+  ],
+  "expect": [
+   [
+    "14"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "with the fuel pump fuse out",
+   "Fuse 14 is the fuel pump"
+  ]
+ },
+ {
+  "ask": "The temperature gauge reads 100 and the fan isn't running. What should I check?",
+  "asks": "across_chain",
+  "source": [
+   "Kestrel/Engine/Cooling/notes.txt",
+   "Kestrel/Electrics/wiring_notes.md"
+  ],
+  "needs": [
+   "Kestrel/Engine/Cooling/notes.txt",
+   "Kestrel/Electrics/wiring_notes.md"
+  ],
+  "expect": [
+   [
+    "R3"
+   ],
+   [
+    "fuse 6",
+    "fuse six"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "fan switches on at 96 C",
+   "relay R3 behind the glovebox"
+  ]
+ },
+ {
+  "ask": "Should I cruise at 100 km/h in fourth?",
+  "asks": "across_chain",
+  "source": [
+   "Kestrel/Transmission/gearbox_spec.md",
+   "Kestrel/Engine/engine_spec.md"
+  ],
+  "needs": [
+   "Kestrel/Transmission/gearbox_spec.md",
+   "Kestrel/Engine/engine_spec.md"
+  ],
+  "expect": [
+   [
+    "3,520",
+    "3520"
+   ],
+   [
+    "no",
+    "above",
+    "drone",
+    "fifth"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "in fourth at about 3,520 rpm",
+   "above it, it drones"
+  ]
+ },
+ {
+  "ask": "Was the alternator or the battery replaced first?",
+  "asks": "across_chain",
+  "source": [
+   "Kestrel/Electrics/alternator_receipt.txt",
+   "Kestrel/misc/scan_0042.txt"
+  ],
+  "needs": [
+   "Kestrel/Electrics/alternator_receipt.txt",
+   "Kestrel/misc/scan_0042.txt"
+  ],
+  "expect": [
+   [
+    "alternator"
+   ],
+   [
+    "February"
+   ],
+   [
+    "November"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "Alternator rebuilt",
+   "New battery, 60 Ah"
+  ]
+ },
+ {
+  "ask": "How does what the car is insured for compare with what I paid for it?",
+  "asks": "across_chain",
+  "source": [
+   "Kestrel/Paperwork/insurance_2026.txt",
+   "Kestrel/about_the_car.md"
+  ],
+  "needs": [
+   "Kestrel/Paperwork/insurance_2026.txt",
+   "Kestrel/about_the_car.md"
+  ],
+  "expect": [
+   [
+    "14,000",
+    "14000"
+   ],
+   [
+    "9,800",
+    "9800"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "Agreed value 14,000",
+   "for 9,800"
+  ]
+ },
+ {
+  "ask": "What have I spent on the car, receipt by receipt?",
+  "asks": "across_many",
+  "source": [
+   "Kestrel/Transmission/clutch_receipt.txt",
+   "Kestrel/Electrics/alternator_receipt.txt",
+   "Kestrel/Engine/rebuild_log_2025.md",
+   "Kestrel/misc/scan_0042.txt"
+  ],
+  "needs": [
+   "Kestrel/Transmission/clutch_receipt.txt",
+   "Kestrel/Electrics/alternator_receipt.txt",
+   "Kestrel/Engine/rebuild_log_2025.md",
+   "Kestrel/misc/scan_0042.txt"
+  ],
+  "expect": [
+   [
+    "640"
+   ],
+   [
+    "625"
+   ],
+   [
+    "3,960",
+    "3960"
+   ],
+   [
+    "118"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "Total 640",
+   "Total 625",
+   "the rebuild cost 3,960",
+   "fitted and the old one taken away: 118"
+  ]
+ },
+ {
+  "ask": "How many kilometres did the car do between my buying it and the clutch being replaced?",
+  "asks": "across_many",
+  "source": [
+   "Kestrel/about_the_car.md",
+   "Kestrel/Transmission/clutch_receipt.txt"
+  ],
+  "needs": [
+   "Kestrel/about_the_car.md",
+   "Kestrel/Transmission/clutch_receipt.txt"
+  ],
+  "expect": [
+   [
+    "3,400",
+    "3400"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "with 118,300 km on it",
+   "fitted at 121,700 km"
+  ]
+ },
+ {
+  "ask": "How far did the car go between the front pads being replaced and the timing belt being done?",
+  "asks": "across_many",
+  "source": [
+   "Kestrel/Brakes/brakes.md",
+   "Kestrel/Electrics/alternator_receipt.txt"
+  ],
+  "needs": [
+   "Kestrel/Brakes/brakes.md",
+   "Kestrel/Electrics/alternator_receipt.txt"
+  ],
+  "expect": [
+   [
+    "3,500",
+    "3500"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "Front pads replaced at 124,900 km",
+   "pump fitted at 128,400"
+  ]
+ },
+ {
+  "ask": "Which fluids does the car need, and how much of each?",
+  "asks": "across_many",
+  "source": [
+   "Kestrel/Engine/notes.txt",
+   "Kestrel/Transmission/notes.txt",
+   "Kestrel/Engine/Cooling/notes.txt",
+   "Kestrel/Brakes/brakes.md"
+  ],
+  "needs": [
+   "Kestrel/Engine/notes.txt",
+   "Kestrel/Transmission/notes.txt",
+   "Kestrel/Engine/Cooling/notes.txt",
+   "Kestrel/Brakes/brakes.md"
+  ],
+  "expect": [
+   [
+    "5W-40"
+   ],
+   [
+    "75W-90"
+   ],
+   [
+    "6.2"
+   ],
+   [
+    "DOT 4",
+    "DOT4"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "Oil: 5W-40, 4.5 litres",
+   "Gear oil: 75W-90, 1.9 litres",
+   "Coolant: 6.2 litres",
+   "Brake fluid: DOT 4"
+  ]
+ },
+ {
+  "ask": "What is due next on the car, and when?",
+  "asks": "across_many",
+  "source": [
+   "Kestrel/Brakes/brakes.md",
+   "Kestrel/Electrics/alternator_receipt.txt"
+  ],
+  "needs": [
+   "Kestrel/Brakes/brakes.md",
+   "Kestrel/Electrics/alternator_receipt.txt"
+  ],
+  "expect": [
+   [
+    "2027"
+   ],
+   [
+    "188,400",
+    "188400"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "next change is due in April 2027",
+   "next timing belt is due at 188,400"
   ]
  },
  {

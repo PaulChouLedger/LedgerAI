@@ -676,13 +676,21 @@ def test_the_set_about_a_car_is_what_its_script_writes(monkeypatch):
     assert (CAR / "questions.json").read_text() == made.written(), "run tools/simulate/car/make_questions.py"
     kinds = [entry["asks"] for entry in made.QUESTIONS]
     assert {kind: kinds.count(kind) for kind in set(kinds)} == {
-        "whole": 3, "folder": 3, "lookup": 6, "link": 2, "effect": 4, "same_name": 3, "misfiled": 2, "hint": 2, "negative": 3}
+        "whole": 3, "folder": 3, "lookup": 6, "link": 2, "effect": 4, "same_name": 3, "misfiled": 2, "hint": 2,
+        "across_words": 4, "across_chain": 4, "across_many": 5, "negative": 3}
     files = set(made.make.FILES)
     for entry in made.QUESTIONS:
         named = entry.get("needs") or ([entry["source"]] if "source" in entry else [])
         assert set(named) <= files
-        if entry["asks"] in ("link", "effect"):
-            assert len({name.split("/")[1] for name in named}) == 2, "a document of each of two folders"
+        if entry["asks"] in ("link", "effect") or entry["asks"].startswith("across"):
+            assert len({name.rsplit("/", 1)[0] for name in named}) >= 2, "a document of each of two folders or more"
+        # every passage's words are in one of the documents named, and each document named has one of them
+        wanted = [entry["passage"]] if isinstance(entry.get("passage"), str) else entry.get("passage", [])
+        flat = {name: " ".join(made.make.FILES[name].replace(",", "").lower().split()) for name in named}
+        for words in wanted:
+            assert any(" ".join(words.replace(",", "").lower().split()) in text for text in flat.values()), words
+        if wanted and named:
+            assert all(any(" ".join(w.replace(",", "").lower().split()) in flat[name] for w in wanted) for name in named), entry["ask"]
         assert entry.get("not_found", False) == (entry["asks"] == "negative")
 
 

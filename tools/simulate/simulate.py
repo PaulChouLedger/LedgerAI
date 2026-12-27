@@ -69,7 +69,8 @@ and optionally what must come of it:
     "never": ["September"]          none of these is in the answer (regular expressions)
     "not_found": true               the answer says that it was not found in the documents
     "source": "household_notes.txt" a passage from this file was found (a list: from one of these)
-    "passage": "is 750 dollars"     these words, as the document has them, are in a passage that was found
+    "passage": "is 750 dollars"     these words, as the document has them, are in a passage that was found;
+                                    a list: each of them is (a question that needs several passages)
     "where": {"page": 3, "paragraph": 2, "sentence": 1, "words": "the first 500 dollars"}
                                     where in the document the answer is: the sentence there (counted as
                                     aura/ingest/chunk.py counts, and with these words in it, if given) is in
@@ -758,9 +759,9 @@ def checks(question: dict, result: dict, answered: bool = True) -> list[dict]:
         files = question["source"] if isinstance(question["source"], list) else [question["source"]]
         outcome.append({"what": f"a passage from {' or '.join(files)} was found",
                         "ok": any(passage["file"] in files for passage in found)})
-    if "passage" in question:
-        outcome.append({"what": f'a passage with "{question["passage"]}" was found',
-                        "ok": any(plain(question["passage"]) in plain(passage["text"]) for passage in found)})
+    for wanted in ([question["passage"]] if isinstance(question.get("passage"), str) else question.get("passage", [])):
+        outcome.append({"what": f'a passage with "{wanted}" was found',
+                        "ok": any(plain(wanted) in plain(passage["text"]) for passage in found)})
     places = places_of(question)
     if places:
         about = where_it_was(question, result)
