@@ -2122,7 +2122,8 @@ class LLMEngine:
 
     def _conversations(self) -> tuple:
         """The documents that are a conversation he exported."""
-        return tuple(file for file in self._search.files() if chats.is_one(self._search.facts_of(file)))
+        facts = self._search.every_fact()
+        return tuple(file for file in self._search.files() if chats.is_one(facts.get(file, {})))
 
     def _conversations_left_out(self, said: str, subject, aside: bool) -> tuple:
         """The conversations he exported that are left out of what `said` is given (NOT_OF_A_CONVERSATION):
@@ -2131,7 +2132,7 @@ class LLMEngine:
         if not NOT_OF_A_CONVERSATION or OF_A_CONVERSATION.search(said):
             return ()
         files = self._search.files()
-        conversations = tuple(file for file in files if chats.is_one(self._search.facts_of(file)))
+        conversations = self._conversations()
         if not conversations:
             return ()
         named = named_document(said, files) if BY_ITS_NAME else None

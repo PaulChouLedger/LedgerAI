@@ -442,6 +442,25 @@ def test_done_again_it_gives_the_same(db, tmp_path):
     assert (store.things.every(db), store.things.links(db), db.read("select * from mentions order by passage, at")) == before
 
 
+def test_the_passages_words_are_read_once_between_questions_and_again_when_a_passage_comes(db, tmp_path, monkeypatch):
+    """With 5,000 documents, reading every passage for each question was 1.1 s of it (passage_words.py)."""
+    from ingest import passage_words
+    read = []
+    of = store.passages.of
+    monkeypatch.setattr(store.passages, "of", lambda *asked, **how: read.append(asked[1]) or of(*asked, **how))
+    written, known, sentences = passage_words.of(db)
+    assert "accountant" in written and known["accountant"].lower() == "accountant" and any("accountant" in one for one in sentences)
+    passage_words.of(db)
+    named.as_written(db, "What does Maggie wait for?", is_a_word=lambda word: True)
+    assert len(read) == 3, "the passages are as they were: each of the three documents' once"
+    put(tmp_path, "later.txt", "Quillfeather rang on Monday.")
+    ingest = run.Ingest(tmp_path, Words())
+    ingest.sync()
+    ingest.close()
+    read.clear()
+    assert "quillfeather" in passage_words.of(db)[0] and len(read) == 4, "read again, the four documents' passages"
+
+
 def test_no_model_is_asked_and_no_module_is_long():
     for module in (names, entities, named):
         source = inspect.getsource(module)

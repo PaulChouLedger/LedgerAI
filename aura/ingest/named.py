@@ -24,7 +24,7 @@ from __future__ import annotations
 import re
 from typing import Callable, NamedTuple, Optional
 
-from ingest import config, entities, names, store, words
+from ingest import config, entities, names, passage_words, store, words
 from ingest.store import Store
 
 
@@ -154,17 +154,12 @@ def as_written(db: Store, question: str, is_a_word: Optional[Callable[[str], boo
 
 
 def _as_meant(db: Store, question: str, is_a_word: Callable[[str], bool], earlier: list) -> str:
-    written, known, texts = set(), {}, list(earlier)
-    for document in store.documents.every(db):
-        for passage in store.passages.of(db, document.id):
-            texts.append(passage.text)
-            for word in re.findall(r"\b[A-Za-z]{3,}\b", passage.text):
-                written.add(word.lower())
-                known.setdefault(word.lower(), word)
+    written, of_the_passages, sentences = passage_words.of(db)
+    known = dict(of_the_passages)
     for said in earlier:
         for word in re.findall(r"\b[A-Za-z]{3,}\b", said):
             known.setdefault(word.lower(), word)
-    texts = [part for text in texts for part in re.split(r"(?<=[.!?])\s+", text) if part]
+    texts = [part for text in earlier for part in re.split(r"(?<=[.!?])\s+", text) if part] + sentences
     content = [w for w in re.findall(r"[A-Za-z]{3,}", question) if w.lower() not in words.COMMON]
     def meant(word: re.Match) -> str:
         heard, low = word.group(), word.group().lower()

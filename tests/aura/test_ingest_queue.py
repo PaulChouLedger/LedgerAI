@@ -247,6 +247,26 @@ def test_the_stages_of_a_document_are_done_in_their_order_and_the_documents_by_n
     assert queue.work(db, stages, STAGES) is None
 
 
+def test_the_next_job_asks_the_store_as_often_with_many_documents_done_as_with_none(db, folder, monkeypatch):
+    """With thousands of documents dropped, nearly all are done while the last are worked on: the next
+    job is found among those that are not, and every document's jobs are not read for it (a drop of
+    5,000 took 1,074 s on the Mac, most of it here, when they were)."""
+    for number in range(60):
+        (folder / f"done_{number:02d}.txt").write_text(str(number))
+    done(db, folder)
+    (folder / "zz_new.txt").write_text("new")
+    (folder / "aa_failed.txt").write_text("failed")
+    looked(db, folder)
+    queue.plan(db, STAGES)
+    store.documents.note(db, store.documents.named(db, "aa_failed.txt").id, state=ERROR)
+    reads = []
+    real = db.read
+    monkeypatch.setattr(db, "read", lambda *asked: reads.append(asked) or real(*asked))
+    job = queue.next_job(db, {"parse", "embed"}, STAGES)
+    assert len(reads) <= 2, "one question for the documents that are not done, one for the jobs of the first"
+    assert (store.documents.numbered(db, job.document).name, job.stage) == ("zz_new.txt", "parse")
+
+
 def test_a_document_can_be_asked_about_when_the_stage_that_makes_it_found_is_done(db, folder, capsys):
     (folder / "notes.txt").write_text("one")
     looked(db, folder)

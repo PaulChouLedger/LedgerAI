@@ -112,6 +112,13 @@ class Search:
         self._current()
         return self._facts.get(file, {})
 
+    def every_fact(self) -> dict:
+        """What the ingest counted of each document as a whole, where something was: file -> facts_of(file).
+        For what goes through every document: asked file by file, each ask looked whether the documents
+        had changed, 5,000 looks a question with 5,000 documents (over a second on the Mac)."""
+        self._current()
+        return self._facts
+
     def files(self) -> list[str]:
         """The documents' files' names, in their order."""
         self._current()

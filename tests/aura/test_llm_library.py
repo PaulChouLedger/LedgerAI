@@ -433,6 +433,7 @@ def test_the_search_says_what_was_counted_of_a_document_and_writes_it_about_the_
     search = search_of(data)
     assert search.facts_of("messages.html")["messages"] == 5
     assert search.facts_of("notes.txt") == {} and search.facts_of("no such file") == {}
+    assert search.every_fact() == {"messages.html": search.facts_of("messages.html")}, "every document's at one look"
     # one passage of it, and still a passage about it: what is counted of it stands nowhere else
     assert search.how_many_of("messages.html") == 1
     found = {(passage.file, passage.heading): passage.text for passage in search.find("how many messages", 10, 0.0)}
@@ -651,7 +652,7 @@ def test_it_has_every_call_the_engine_makes_on_the_search():
     """The engine's tests stand in for the search by these names (tests/aura/test_llm_engine.py)."""
     engine = (REPO / "aura" / "llm" / "engine.py").read_text()
     called = set(re.findall(r"\b_search\.([a-z_]+)\(", engine))
-    assert called == {"ready", "facts_of", "in_short", "their_list", "find", "by_words", "has_of_its_words",
+    assert called == {"ready", "facts_of", "every_fact", "in_short", "their_list", "find", "by_words", "has_of_its_words",
                       "rare_words_together", "begins", "between", "all_of", "ends_of", "how_many_of", "said_in", "close_to", "days_of",
                       "named", "of_the_named", "written_as", "of_a_side", "files", "as_written",
                       "put_away", "embed_talk", "recalled", "last_said", "read_then", "forget_talk"}

@@ -20,6 +20,16 @@ def of(db: Store, document_id: Optional[int] = None) -> list[Job]:
     return [Job(*row) for row in db.read(f"select {_COLUMNS} from jobs where document = ? order by stage", (document_id,))]
 
 
+def unfinished(db: Store, done: str, failed_document: str) -> list[int]:
+    """The documents with a job that is not `done`, in the order of their names, but those whose state is
+    `failed_document`. One question to the store in place of reading every document's jobs: with
+    thousands of documents, nearly all of them done, that read was most of the ingest's time."""
+    return [row[0] for row in db.read(
+        "select documents.id from documents where documents.state != ? and exists "
+        "(select 1 from jobs where jobs.document = documents.id and jobs.state != ?) order by documents.name",
+        (failed_document, done))]
+
+
 def put(db: Store, job: Job) -> None:
     """Note a job as it is now, in place of what was noted of that stage of that document."""
     with db.writing() as at:

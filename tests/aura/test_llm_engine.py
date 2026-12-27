@@ -119,6 +119,9 @@ class Search:
     def facts_of(self, file):
         return self.counted.get(file, {})
 
+    def every_fact(self):
+        return {file: facts for file, facts in self.counted.items() if facts}
+
     def their_list(self, question):
         return self.the_list
 

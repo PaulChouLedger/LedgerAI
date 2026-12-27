@@ -140,10 +140,8 @@ def next_job(db: Store, mine: set, stages: tuple = config.STAGES) -> Optional[Jo
     nothing has failed for, whose stages before it are done. Documents in the order of their
     names, and of each its earliest stage."""
     order = [stage for stage, _ in stages]
-    for document in store.documents.every(db):
-        if document.state == ERROR:
-            continue
-        noted = {job.stage: job for job in store.jobs.of(db, document.id)}
+    for document_id in store.jobs.unfinished(db, DONE, ERROR):
+        noted = {job.stage: job for job in store.jobs.of(db, document_id)}
         for stage in order:
             job = noted.get(stage)
             if job is None or job.state != DONE:
