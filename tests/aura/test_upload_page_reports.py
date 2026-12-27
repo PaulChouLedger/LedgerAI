@@ -52,7 +52,7 @@ def test_nothing_in_the_script_reads_a_string_as_markup(script):
                 "srcdoc", "eval(", "new Function", "setTimeout('", 'setTimeout("', "javascript:", ".html(", "createHTML"):
         assert way not in script, way
     # What the script makes itself is made by name, and every name is a plain element's.
-    assert set(re.findall(r"createElement\('(\w+)'\)", script)) <= {"div", "b", "span", "i", "p", "button", "footer", "a", "h2", "li", "option", "input"}
+    assert set(re.findall(r"createElement\('(\w+)'\)", script)) <= {"div", "b", "span", "i", "p", "button", "footer", "a", "h2", "li", "option", "input", "details", "summary", "ul"}
     assert not re.findall(r"createElement\((?!')", script), "never an element whose name is given"
     assert not re.findall(r"setAttribute\('(on\w+|href|src|style)'", script)
 

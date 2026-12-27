@@ -771,8 +771,12 @@ def test_the_page_asks_what_became_of_the_documents_and_says_it(upload):
         assert said in page, said
     # asked when the page opens, after each upload, after one was removed and after several were, after a
     # folder was made, renamed or removed and after documents were moved, and again while a document is being read
-    assert page.count("showDocuments();") == 8
-    assert page.count(f"setTimeout(showDocuments, {upload.LISTING_EVERY_MS})") == 2
+    assert page.count("showDocuments();") == 8 - 1 + 2, "after each upload by way of soonDocuments, which asks at once or a while after"
+    assert page.count("soonDocuments();") == 2
+    # Again while one is read, as often as LISTING_EVERY_MS says for every thousand documents listed: with
+    # thousands, the list is long (the lead, 27 December: "prepared for thousands of documents").
+    assert page.count("setTimeout(showDocuments, listingEvery())") == 2
+    assert f"const listingEvery = () => {upload.LISTING_EVERY_MS} * Math.max(1, Math.ceil(listed.length / 1000));" in page
 
 
 # --- removing a document ------------------------------------------------------------
@@ -992,8 +996,10 @@ def test_each_file_is_sent_with_a_request_that_tells_how_much_of_it_has_gone(upl
     assert "const figure = ', ' + Math.round(100 * far(d)) + '%';" in script
     assert "d.state === 'reading' ? (d.told ? 'Being read' + figure : 'Waiting to be read')" in script
     assert "100 * d.part" not in script and "100 * d.read" not in script, "no figure but the bar's"
-    # What is kept in the browser of a lot is the names of what has not gone, and it is taken away again.
-    assert script.count("localStorage.setItem(") == 1 and "localStorage.setItem(UNSENT, JSON.stringify(unsent));" in script
+    # What is kept in the browser of a lot is the paths of what has not gone, and of what has while some has
+    # not (a folder dropped again sends only the rest), and both are taken away again.
+    assert script.count("localStorage.setItem(") == 2 and "localStorage.setItem(UNSENT, JSON.stringify(unsent));" in script
+    assert "localStorage.setItem(SENT, JSON.stringify([...sentBefore]));" in script and "localStorage.removeItem(SENT);" in script
     assert script.count("localStorage.removeItem(UNSENT);") == 3
 
 
@@ -1153,7 +1159,8 @@ def test_the_page_is_made_for_a_phone_first(upload):
     assert ":hover" not in style
     # Dropping is said only where there is a pointer to drop with.
     assert ".drop .drops { display: none;" in style
-    assert "@media (hover: hover) and (pointer: fine) { .drop .drops { display: block; } }" in style
+    assert "@media (hover: hover) and (pointer: fine) { .drop .drops { display: block; } .drop .folders { display: inline-block; } .drop .choose { margin: 5px; } }" in style
+    assert ".drop .folders { display: none; }" in style, "choosing a folder, as dropping, is for a computer"
     # 12 px is a label in capitals, which stand as tall as 16 px of small letters; nothing that is read is under 14.
     sizes = {int(size) for size in re.findall(r"font-size: (\d+)px", style)}
     assert min(sizes) == 12 and re.findall(r"([^{};]+)\{[^{}]*font-size: 12px", style) == ["\n  .label "]

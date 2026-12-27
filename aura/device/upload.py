@@ -422,9 +422,12 @@ __HEAD__
     vertical-align: -0.28em; background: currentColor;
     -webkit-mask: var(--upload) center / contain no-repeat; mask: var(--upload) center / contain no-repeat;
   }
-  /* Dropping is for a computer: said only where there is a pointer to drop with. */
+  /* Dropping is for a computer: said only where there is a pointer to drop with. So is choosing a folder,
+     which a phone mostly cannot. */
   .drop .drops { display: none; font-size: 16px; color: var(--ink); }
-  @media (hover: hover) and (pointer: fine) { .drop .drops { display: block; } }
+  .drop .folders { display: none; }
+  .choose.folders::before { -webkit-mask-image: var(--folder); mask-image: var(--folder); }
+  @media (hover: hover) and (pointer: fine) { .drop .drops { display: block; } .drop .folders { display: inline-block; } .drop .choose { margin: 5px; } }
   .ok { color: var(--ink); }
   /* What was chosen to be sent, under the place it was chosen at: one bar for the lot, which says when
      all of it is done, and one for each file. A bar is as long as the file is on its way to being asked
@@ -442,7 +445,15 @@ __HEAD__
   .batch .notes:empty { display: none; }
   .batch .notes p { color: var(--muted); }
   .batch .again { margin-top: 12px; padding: 13px 22px; }
+  /* A dropped folder, before it is sent: what will go, and what will not, and which. */
+  .batch.plan { padding-bottom: 18px; }
+  .batch.plan .notes { color: var(--muted); }
+  .batch details { margin-top: 8px; }
+  .batch summary { cursor: pointer; color: var(--warm); }
+  .batch details ul { margin: 8px 0 0; padding-left: 18px; max-height: 240px; overflow-y: auto; color: var(--muted); }
+  .documents .more { display: block; margin: 12px auto; padding: 13px 22px; }
   .each { margin-top: 16px; max-height: 312px; overflow-y: auto; border-top: 1px solid var(--rule); }
+  .each:empty { display: none; }
   .each > div { padding: 12px 0; }
   .each > div + div { border-top: 1px solid var(--rule); }
   .each b { font-size: 14px; }
@@ -678,8 +689,14 @@ __HEAD__
 <p>Aura reads each one, and can then be asked about it.</p>
 <div class="drop" id="drop">
   <button type="button" class="choose lit">Choose files</button>
-  <p class="drops">or drop them here</p>
+  <button type="button" class="choose folders" id="choose-folder">Choose a folder</button>
+  <p class="drops">or drop files and folders here</p>
   <p>__TYPES_SHOWN__</p>
+</div>
+<div class="batch plan" id="plan" hidden>
+  <b id="plan-says"></b>
+  <div class="notes" id="plan-notes"></div>
+  <footer class="does"><button type="button" class="lit" id="plan-go">Send</button><button type="button" id="plan-not">Cancel</button></footer>
 </div>
 <div class="batch" id="batch" hidden>
   <b id="all"></b>
@@ -735,6 +752,7 @@ __HEAD__
 </main>
 <input type="file" id="file" multiple
        accept="__TYPES_ACCEPTED__">
+<input type="file" id="folder-file" webkitdirectory multiple>
 <script>
 const drop = document.getElementById('drop');
 const file = document.getElementById('file');
@@ -742,6 +760,9 @@ const list = document.getElementById('documents');
 const TYPES = '__TYPES_ACCEPTED__'.split(',');
 const MAX_BYTES = __MAX_BYTES__;
 const UNSENT = 'aura.unsent';       // where this browser keeps the names of what a lot has not sent yet
+// A path's folder, '' at the top, and its last part.
+const parentOf = path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+const lastOf = path => path.slice(path.lastIndexOf('/') + 1);
 
 // This browser's stay ends by itself: a quarter of an hour after the last thing done here, and two
 // hours after it was let in at the latest. The puck is asked whether it still holds, every half
@@ -767,11 +788,132 @@ drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add(
 drop.addEventListener('dragleave', () => drop.classList.remove('over'));
 drop.addEventListener('drop', e => {
   e.preventDefault(); drop.classList.remove('over');
-  choose([...e.dataTransfer.files]);
+  // What was dropped is only there while the drop is: its entries are taken now, and walked after.
+  const files = [...e.dataTransfer.files], items = [...(e.dataTransfer.items || [])].filter(i => i.kind === 'file');
+  const entries = items.map(i => typeof i.webkitGetAsEntry === 'function' ? i.webkitGetAsEntry() : null);
+  if (!entries.some(entry => entry && entry.isDirectory)) { choose(files); return; }
+  const loose = [];
+  items.forEach((i, at) => { if (!entries[at]) { const f = i.getAsFile(); if (f) loose.push({ rel: f.name, file: f }); } });
+  plan.hidden = false;
+  document.getElementById('plan-says').textContent = 'Looking through what was dropped';
+  document.getElementById('plan-notes').replaceChildren();
+  document.getElementById('plan-go').hidden = true;
+  gather(entries.filter(Boolean)).then(found => offer(loose.concat(found.files), found.dirs, found.unread));
 });
 file.addEventListener('change', () => {
   choose([...file.files]);
   file.value = '';                  // so that the same file chosen again is a choice again
+});
+const folderFile = document.getElementById('folder-file');
+document.getElementById('choose-folder').addEventListener('click', e => { e.stopPropagation(); folderFile.click(); });
+folderFile.addEventListener('change', () => {
+  const files = [...folderFile.files];
+  folderFile.value = '';
+  offer(files.map(f => ({ rel: f.webkitRelativePath || f.name, file: f })), [], 0);
+});
+
+// What dropped folders hold, all the way down: each file with its path in them, and every folder, empty or
+// not. Hidden ones (a name that begins with a dot) are left out quietly, with what is in them. A folder
+// gives at most 100 of its entries at a time (Chrome): it is asked until it gives none. The files are not
+// read here: each is read from the computer when its turn to be sent comes.
+async function gather(entries) {
+  const files = [], dirs = [];
+  let unread = 0;
+  const all = reader => new Promise((done, failed) => {
+    const got = [];
+    const more = () => reader.readEntries(some => { if (!some.length) done(got); else { got.push(...some); more(); } }, failed);
+    more();
+  });
+  const walk = async (entry, at) => {
+    if (entry.name.startsWith('.')) return;
+    const rel = at ? at + '/' + entry.name : entry.name;
+    if (entry.isFile) { files.push({ rel: rel, entry: entry }); return; }
+    if (!entry.isDirectory) return;
+    dirs.push(rel);
+    let inside;
+    try { inside = await all(entry.createReader()); } catch(e) { unread += 1; return; }
+    for (const one of inside) await walk(one, rel);
+  };
+  for (const entry of entries) await walk(entry, '');
+  return { files: files, dirs: dirs, unread: unread };
+}
+
+// Folders and files that were dropped or chosen, put to the user before anything is sent: how many
+// documents in how many folders, and where they go; how many take the place of a document of the same
+// name, as any file sent does; how many are on Aura already from a lot that did not end (sent from this
+// browser, or the same size where the puck says sizes), and are not sent again; and which are left out,
+// and why. `found` is [{ rel, file | entry }], each path from the top of what was dropped.
+const plan = document.getElementById('plan');
+let planned = null;
+function offer(found, dirs, unread) {
+  const hidden = path => path.split('/').some(part => part.startsWith('.'));
+  const into = rel => (here ? here + '/' : '') + rel;
+  const wanted = new Set(dirs.filter(d => !hidden(d)).map(into));
+  const has = new Map(listed.map(d => [pathOf(d), d]));
+  const lot = { files: [], out: [], replaces: 0, had: 0, folders: [], into: here };
+  for (const f of found) {
+    if (hidden(f.rel)) continue;
+    for (let up = parentOf(f.rel); up; up = parentOf(up)) wanted.add(into(up));
+    const path = into(f.rel), size = f.file ? f.file.size : null, there = has.get(path);
+    if (!TYPES.some(t => path.toLowerCase().endsWith(t))) lot.out.push({ path: path, why: 'file type not accepted' });
+    else if (size !== null && size > MAX_BYTES) lot.out.push({ path: path, why: 'larger than ' + (MAX_BYTES / 1048576) + ' MB' });
+    else if (there && (sentBefore.has(path) || (size !== null && typeof there.size === 'number' && there.size === size))) lot.had += 1;
+    else { if (there) lot.replaces += 1; lot.files.push({ path: path, file: f.file || null, entry: f.entry || null }); }
+  }
+  for (let n = 0; n < unread; n++) lot.out.push({ path: '', why: 'a folder could not be read from the computer' });
+  // Each folder after the one it is in, so that it has somewhere to be made.
+  lot.folders = [...wanted].filter(f => !folders.includes(f)).sort((a, b) => a.split('/').length - b.split('/').length || byName(a, b));
+  lot.many = wanted.size;
+  planned = lot;
+  const docs = lot.files.length;
+  document.getElementById('plan-says').textContent =
+      docs ? 'Send ' + many(docs, 'document') + (lot.many ? ' in ' + many(lot.many, 'folder') : '') + ' to ' + folderSays(here) + '?'
+    : lot.folders.length ? 'Make ' + many(lot.folders.length, 'folder') + ' in ' + folderSays(here) + '?'
+    : 'Nothing here is to be sent';
+  const notes = [];
+  const note = words => { const line = document.createElement('p'); line.textContent = words; notes.push(line); };
+  if (lot.replaces) note(lot.replaces === 1 ? '1 takes the place of a document of the same name.' : lot.replaces + ' take the place of documents of the same name.');
+  if (lot.had) note(lot.had === 1 ? '1 is on Aura already, and is not sent again.' : lot.had + ' are on Aura already, and are not sent again.');
+  if (lot.out.length) notes.push(leftOut(lot.out.length === 1 ? '1 is left out' : lot.out.length + ' are left out', lot.out));
+  document.getElementById('plan-notes').replaceChildren(...notes);
+  const go = document.getElementById('plan-go');
+  go.hidden = !(docs || lot.folders.length);
+  go.textContent = docs ? 'Send' : 'Make them';
+  document.getElementById('plan-not').textContent = go.hidden ? 'Close' : 'Cancel';
+  plan.hidden = false;
+}
+// Which were left out and why, folded: there may be hundreds. Up to 200 are listed, and how many more.
+const LISTED_AT_MOST = 200;
+function leftOut(says, out) {
+  const fold = document.createElement('details'), summary = document.createElement('summary'), list = document.createElement('ul');
+  summary.textContent = says;
+  list.append(...out.slice(0, LISTED_AT_MOST).map(o => {
+    const line = document.createElement('li');
+    line.textContent = o.path ? o.path + ': ' + o.why : o.why;
+    return line;
+  }));
+  if (out.length > LISTED_AT_MOST) {
+    const rest = document.createElement('li');
+    rest.textContent = 'and ' + (out.length - LISTED_AT_MOST) + ' more';
+    list.append(rest);
+  }
+  fold.append(summary, list);
+  return fold;
+}
+document.getElementById('plan-not').addEventListener('click', () => { planned = null; plan.hidden = true; });
+document.getElementById('plan-go').addEventListener('click', () => {
+  const lot = planned;
+  planned = null; plan.hidden = true;
+  if (!lot) return;
+  if (!batch.some(d => GOING.includes(d.state))) { batch = []; each.replaceChildren(); }
+  toMake.push(...lot.folders.filter(f => !toMake.includes(f)));
+  for (const f of lot.files) {
+    batch.push({ name: lastOf(f.path), path: f.path, folder: parentOf(f.path), file: f.file, entry: f.entry,
+                 state: 'waiting', part: 0, read: 0, told: false, why: '' });
+  }
+  for (const o of lot.out) batch.push({ name: lastOf(o.path), path: o.path, folder: parentOf(o.path), file: null, state: 'refused', part: 0, read: 0, told: false, why: o.why });
+  showBatch();
+  pump();
 });
 
 // The lot that was chosen to be sent, each file with how far it is:
@@ -786,6 +928,14 @@ file.addEventListener('change', () => {
 // One file is sent at a time. Files chosen while a lot is going join it; chosen after, they are a new lot.
 let batch = [];
 let pumping = false;
+let toMake = [];                // the folders of a dropped folder still to be made, each after the one it is in
+let made = 0;                   // how many of them have been made in this lot
+// What this browser sent of a lot that has not ended, by path: the same folder dropped again does not send
+// it again. Kept while the lot goes, and forgotten when it has ended.
+const SENT = 'aura.sent';
+let sentBefore = new Set();
+try { sentBefore = new Set(JSON.parse(localStorage.getItem(SENT) || '[]').map(String)); } catch(e) {}
+let sentKept = 0;
 const box = document.getElementById('batch');
 const each = document.getElementById('each');
 const sendAgain = document.getElementById('again');
@@ -865,31 +1015,53 @@ function send(f, folder, sent) {
   });
 }
 
+// The puck is not reached: each of the rest would wait for that as well. They stay, to be sent again.
+function lose(why) {
+  for (const w of batch) if (w.state === 'waiting') { w.state = 'lost'; w.why = why; }
+}
+const fileOf = entry => new Promise((done, failed) => entry.file(done, failed));
 async function pump() {
   if (pumping) return;
   pumping = true;
-  for (let d; (d = batch.find(w => w.state === 'waiting')); ) {
+  // The folders first, each after the one it is in. One that is there already is gone on with.
+  while (toMake.length && batch.some(w => w.state === 'waiting')) {
+    showBatch();
+    const answer = await tell('/folders/make', { path: toMake[0] });
+    if (!answer.ok && answer.said === 'connection error') { lose('the connection to Aura was lost'); break; }
+    if (!answer.ok && !answer.said.startsWith('there is already')) {
+      for (const w of batch) if (w.state === 'waiting' && under(w.path, toMake[0])) { w.state = 'refused'; w.why = 'its folder could not be made: ' + answer.said; }
+    }
+    toMake.shift(); made += 1;
+  }
+  if (!toMake.length) soonDocuments();
+  for (let d; !toMake.length && (d = batch.find(w => w.state === 'waiting')); ) {
     d.state = 'sending'; d.part = 0;
     showBatch();
+    if (!d.file && d.entry) {
+      try { d.file = await fileOf(d.entry); } catch(e) { d.state = 'refused'; d.why = 'it could not be read from the computer'; continue; }
+    }
+    if (d.file.size > MAX_BYTES) { d.state = 'refused'; d.why = 'larger than ' + (MAX_BYTES / 1048576) + ' MB'; d.file = null; continue; }
     const answer = await send(d.file, d.folder || '', part => { d.part = part; showBatch(); });
     if (answer.lost) {
-      // The puck is not reached: each of the rest would wait for that as well. They stay, to be sent again.
       d.state = 'lost'; d.why = answer.why;
-      for (const w of batch) if (w.state === 'waiting') { w.state = 'lost'; w.why = 'the connection to Aura was lost'; }
+      lose('the connection to Aura was lost');
     } else if (answer.why !== null) {
       d.state = 'refused'; d.why = answer.why;
     } else {
       d.state = 'reading'; d.read = 0; d.told = false;
       d.since = asked;                          // what the puck says of it is taken from an answer asked for after this
+      d.file = null; d.entry = null;            // it is on the puck: nothing of it is held here any more
+      sentBefore.add(d.path || d.name);
     }
     showBatch();
-    showDocuments();
+    soonDocuments();
   }
   pumping = false;
+  showBatch();
 }
 
 sendAgain.addEventListener('click', () => {
-  for (const d of batch) if (d.state === 'lost' && d.file) { d.state = 'waiting'; d.why = ''; }
+  for (const d of batch) if (d.state === 'lost' && (d.file || d.entry)) { d.state = 'waiting'; d.why = ''; }
   showBatch();
   pump();
 });
@@ -911,19 +1083,33 @@ function wordsOf(d) {
        : 'Not sent: ' + d.why;
 }
 
-// The lot's bar and words, and each file's. A file's row is made once and written on after.
+// The lot's bar and words, and each file's while it has few: up to ROWS_UP_TO files have a row each, made
+// once and written on after; a lot of more (a dropped folder may have thousands) has the one bar and its
+// words, and which were not taken, folded, and is drawn at most ten times a second however often it is asked.
+const ROWS_UP_TO = 30;
+let batchSoon = null;
 function showBatch() {
+  if (batch.length <= ROWS_UP_TO) { clearTimeout(batchSoon); batchSoon = null; showBatchNow(); return; }
+  if (!batchSoon) batchSoon = setTimeout(() => { batchSoon = null; showBatchNow(); }, 100);
+}
+function showBatchNow() {
   const n = batch.length;
   box.hidden = !n;
   if (!n) return;
-  const count = state => batch.filter(d => d.state === state).length;
+  const tally = {};
+  for (const d of batch) tally[d.state] = (tally[d.state] || 0) + 1;
+  const count = state => tally[state] || 0;
   const ready = count('ready'), lost = count('lost'), waiting = count('waiting'), sending = count('sending');
   const done = ready + count('unusable') + count('refused');
   document.getElementById('all-far').style.width = (100 * batch.reduce((sum, d) => sum + far(d), 0) / n) + '%';
   const read = count('through');
   const over = !waiting && !sending && !count('reading') && !read;
+  const rows = n <= ROWS_UP_TO;
+  const left = waiting + sending;
   document.getElementById('all').textContent =
-      waiting || sending ? 'Sending ' + (1 + batch.findIndex(d => d.state === (sending ? 'sending' : 'waiting'))) + ' of ' + n
+      toMake.length && waiting ? 'Making folders: ' + made + ' of ' + (made + toMake.length)
+    : (waiting || sending) && !rows ? 'Sending ' + (n - left - count('refused') + 1) + ' of ' + (n - count('refused')) + ', ' + left + ' left. Keep this page open until they are sent.'
+    : waiting || sending ? 'Sending ' + (1 + batch.findIndex(d => d.state === (sending ? 'sending' : 'waiting'))) + ' of ' + n
     : count('reading') ? (n === 1 ? 'Aura is reading it' : 'Aura is reading them: ' + done + ' of ' + n + ' done')
     : read ? 'Aura is reading ' + (read === 1 ? 'it' : 'them') + ' through: ready '
              + inAbout(Math.max(...batch.filter(d => d.state === 'through').map(d => d.readyIn)))
@@ -932,21 +1118,30 @@ function showBatch() {
     : ready ? ready + ' of ' + n + ' documents ' + (ready === 1 ? 'is' : 'are') + ' ready'
     : n === 1 ? 'The document was not taken' : 'None of the ' + n + ' documents was taken';
   // When it is over: which were not taken, and why, where it is seen without looking through the rows.
+  // Many are folded: there may be hundreds.
   const notes = document.getElementById('notes');
-  notes.replaceChildren(...(over ? batch.filter(d => d.state !== 'ready') : []).map(d => {
-    const line = document.createElement('div');
-    line.textContent = d.name + ': ' + (d.state === 'unusable' ? 'cannot be used, ' : 'not sent, ') + d.why;
-    return line;
-  }));
-  const anew = batch.filter(d => d.state === 'lost' && d.file).length;
+  const unsaid = over ? batch.filter(d => d.state !== 'ready') : [];
+  const said = d => (d.path || d.name) + ': ' + (d.state === 'unusable' ? 'cannot be used, ' : 'not sent, ') + d.why;
+  if (unsaid.length > 8) {
+    notes.replaceChildren(leftOut(unsaid.length + ' were not taken', unsaid.map(d => ({ path: '', why: said(d) }))));
+  } else {
+    notes.replaceChildren(...unsaid.map(d => {
+      const line = document.createElement('div');
+      line.textContent = said(d);
+      return line;
+    }));
+  }
+  const anew = batch.filter(d => d.state === 'lost' && (d.file || d.entry)).length;
   sendAgain.hidden = !(over && anew);
   sendAgain.textContent = anew === 1 ? 'Send it again' : 'Send ' + anew + ' again';
   if (over && lost > anew) {
     const how = document.createElement('p');
-    how.textContent = 'Choose ' + (lost - anew === 1 ? 'it' : 'them') + ' again to send ' + (lost - anew === 1 ? 'it' : 'them') + '.';
+    how.textContent = 'Choose ' + (lost - anew === 1 ? 'it' : 'them') + ' again to send ' + (lost - anew === 1 ? 'it' : 'them') + '.'
+                    + (sentBefore.size ? ' A folder chosen or dropped again sends only what Aura does not have yet.' : '');
     notes.append(how);
   }
-  for (const d of batch) {
+  if (!rows && each.firstChild) { each.replaceChildren(); for (const d of batch) d.row = null; }
+  for (const d of rows ? batch : []) {
     if (!d.row) {
       d.row = document.createElement('div');
       const bar = document.createElement('div');
@@ -962,10 +1157,15 @@ function showBatch() {
   }
   // The names of what has not gone yet are kept in this browser while the lot is going, and no longer:
   // a page that is closed in the middle says, when it is opened again, which were not sent.
-  const unsent = batch.filter(d => d.file && (d.state === 'waiting' || d.state === 'sending' || d.state === 'lost')).map(d => d.name);
+  const unsent = batch.filter(d => (d.file || d.entry) && (d.state === 'waiting' || d.state === 'sending' || d.state === 'lost')).map(d => d.path || d.name);
   try {
     if (unsent.length) localStorage.setItem(UNSENT, JSON.stringify(unsent));
     else localStorage.removeItem(UNSENT);
+  } catch(e) {}
+  // What was sent of it, while some is still to go; forgotten once it has all gone.
+  try {
+    if (!unsent.length && !lost) { if (sentBefore.size || sentKept) { localStorage.removeItem(SENT); sentBefore.clear(); sentKept = 0; } }
+    else if (sentBefore.size !== sentKept) { localStorage.setItem(SENT, JSON.stringify([...sentBefore])); sentKept = sentBefore.size; }
   } catch(e) {}
 }
 
@@ -979,7 +1179,8 @@ try {
   const unsent = JSON.parse(localStorage.getItem(UNSENT) || '[]');
   localStorage.removeItem(UNSENT);
   if (Array.isArray(unsent) && unsent.length) {
-    batch = unsent.map(name => ({ name: String(name), file: null, state: 'lost', part: 0, read: 0, told: false, why: 'the page was closed' }));
+    batch = unsent.map(path => ({ name: lastOf(String(path)), path: String(path), folder: parentOf(String(path)), file: null,
+                                  state: 'lost', part: 0, read: 0, told: false, why: 'the page was closed' }));
     showBatch();
   }
 } catch(e) {}
@@ -1025,8 +1226,6 @@ let folderGoing = null; // and of the one the puck is being asked to remove
 let folderFailed = {};  // path -> why it was not removed
 let moving = false;     // those chosen are given the folder they go to
 let shifting = 0;       // how many the puck is moving now
-const parentOf = path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-const lastOf = path => path.slice(path.lastIndexOf('/') + 1);
 const pathOf = d => String(d.path || d.name);
 const under = (path, folder) => path.startsWith(folder + '/');
 const folderSays = path => path === '' ? 'Files' : path.split('/').join(' / ');
@@ -1036,8 +1235,15 @@ const goesTo = () => ['', ...folders.slice().sort(byName)].filter(f => f !== her
 const drawnOf = () => rowsOf(listed) + JSON.stringify(folders);
 const many = (n, one) => n + ' ' + one + (n === 1 ? '' : 's');
 // What a folder's row says it has: the folders in it, and the documents in it and in those.
+// Counted once for the list as the puck last gave it, not for each row: there may be thousands.
+let tallied = null, talliedFolders = null, docsIn = new Map(), subsIn = new Map();
 function hasSays(path) {
-  const docs = listed.filter(d => under(pathOf(d), path)).length, subs = folders.filter(f => parentOf(f) === path).length;
+  if (tallied !== listed || talliedFolders !== folders) {
+    tallied = listed; talliedFolders = folders; docsIn = new Map(); subsIn = new Map();
+    for (const d of listed) for (let up = parentOf(pathOf(d)); up; up = parentOf(up)) docsIn.set(up, (docsIn.get(up) || 0) + 1);
+    for (const f of folders) subsIn.set(parentOf(f), (subsIn.get(parentOf(f)) || 0) + 1);
+  }
+  const docs = docsIn.get(path) || 0, subs = subsIn.get(path) || 0;
   return [subs ? many(subs, 'folder') : '', docs ? many(docs, 'document') : ''].filter(Boolean).join(' and ') || 'Empty';
 }
 // Why a folder's name is not taken here, before the puck is asked: '' when it may be.
@@ -1046,13 +1252,27 @@ function nameRefused(name) {
        : name.includes('/') || name.includes(String.fromCharCode(92)) ? 'A name has no slash in it.'
        : name.startsWith('.') ? 'A name does not begin with a dot.' : '';
 }
+// A folder's documents are drawn SHOWN_AT_ONCE at a time, with a control under them for as many more.
+const SHOWN_AT_ONCE = 200;
+let shownUpTo = SHOWN_AT_ONCE;
 function openFolder(path) {
+  shownUpTo = SHOWN_AT_ONCE;
   here = path; making = false; renaming = null; named = ''; folderAsking = null; folderFailed = {};
   asking = null; moving = false; sure = false; removed = '';
   draw();
 }
+// While the files of a large lot go, the list is asked for once in a while, not after each: with thousands of
+// documents it is long. A small lot asks after each, as the list is short.
+let lastAsked = 0, askSoon = null;
+const listingEvery = () => __LISTING_EVERY_MS__ * Math.max(1, Math.ceil(listed.length / 1000));
+function soonDocuments() {
+  if (batch.length <= ROWS_UP_TO) { showDocuments(); return; }
+  if (askSoon) return;
+  askSoon = setTimeout(() => { askSoon = null; showDocuments(); }, Math.max(0, lastAsked + listingEvery() - Date.now()));
+}
 async function showDocuments() {
   const mine = ++asked;
+  lastAsked = Date.now();
   clearTimeout(again);
   let found, answer;
   try {
@@ -1063,7 +1283,7 @@ async function showDocuments() {
   }
   if (mine !== asked) return;         // asked again meanwhile: that answer is the newer one
   if (found === null) {
-    again = setTimeout(showDocuments, __LISTING_EVERY_MS__);
+    again = setTimeout(showDocuments, listingEvery());
     return;
   }
   // An answer that is no list (this browser's stay is over, and the puck says so in its place): nothing
@@ -1077,9 +1297,10 @@ async function showDocuments() {
   failed = {};
   // What became of the files of the lot that the puck has: from an answer asked for after it had them.
   const first = firstThrough(found);
+  const byPath = new Map(found.map(l => [pathOf(l), l]));
   for (const d of batch) {
     if (!['reading', 'through', 'ready'].includes(d.state) || mine <= d.since) continue;
-    const has = found.find(l => pathOf(l) === (d.path || d.name));
+    const has = byPath.get(d.path || d.name);
     if (d.state !== 'reading') {
       // One the puck has read: Aura reads it through, which begins some seconds after, or she has.
       if (has && through(has)) { d.state = 'through'; d.first = has === first; d.readyIn = has.ready_in_s; }
@@ -1109,7 +1330,7 @@ async function showDocuments() {
   // changed: Aura begins to read a long document through some seconds after the puck has read it (when
   // nobody has spoken to her for eight), and until then the puck lists it as ready.
   if (found.some(d => (!('error' in d) && !('passages' in d)) || through(d)) || Date.now() < asksOnUntil)
-    again = setTimeout(showDocuments, __LISTING_EVERY_MS__);
+    again = setTimeout(showDocuments, listingEvery());
 }
 
 // The rows, from what the puck last gave. Each has a control that removes
@@ -1247,7 +1468,7 @@ function draw() {
   const rows = [];
   if (making && !picking) rows.push(naming('New folder', makeFolder, () => { making = false; named = ''; draw(); }));
   rows.push(...folders.filter(f => parentOf(f) === here).sort(byName).map(folderRow));
-  rows.push(...shown.map(d => {
+  rows.push(...shown.slice(0, shownUpTo).map(d => {
     const line = document.createElement('div'), name = document.createElement('b'), says = document.createElement('span');
     name.textContent = lastOf(d.name);
     if ('error' in d) { says.textContent = 'Cannot be used: ' + d.error; line.className = 'refused'; }
@@ -1288,6 +1509,10 @@ function draw() {
     }
     return line;
   }));
+  if (shown.length > shownUpTo) {
+    const rest = shown.length - shownUpTo;
+    rows.push(button('Show ' + Math.min(rest, SHOWN_AT_ONCE) + ' more of ' + rest, 'more', () => { shownUpTo += SHOWN_AT_ONCE; draw(); }));
+  }
   list.replaceChildren(...rows);
   if (field && (toName || typing)) { field.focus(); field.setSelectionRange(field.value.length, field.value.length); toName = false; }
   if (!rows.length) {
