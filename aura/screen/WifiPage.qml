@@ -14,6 +14,7 @@
 // holds the internet back until a page is confirmed in a browser (`signIn`) has a lit row over the list,
 // which opens that page on the face (PortalPage.qml): confirmed on a phone, it lets the phone through.
 import QtQuick
+import QtQuick.Shapes
 import LiquidGlass
 import AuraKit
 
@@ -32,9 +33,25 @@ Item {
     property bool signIn: false              // the network the device is on wants its page confirmed
     property string online: ""               // what the app said of the internet there
     property string about: ""                // the network the device is on, while it is shown alone
-    property string joining: ""              // the network that is being joined
+    property string joining: ""              // the network that is being joined: a ring turns beside its words
+    property real turn: 0                    // how far the ring has turned, in degrees
     property string refused: ""              // why the last one was not joined
     property alias typed: keys.text          // what has been typed of the password
+    // Three quarters of a circle that turns while a network is being joined, at the left of the words that say so,
+    // as the Update row has it: a join takes some seconds, and words that stand still read as a face that is stuck.
+    component Turning: Shape {
+        property Item beside
+        visible: page.joining !== ""
+        anchors.right: beside.left; anchors.rightMargin: 14; anchors.verticalCenter: beside.verticalCenter
+        width: 28; height: 28
+        rotation: page.turn
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+            strokeColor: Look.dim; strokeWidth: 4
+            fillColor: "transparent"; capStyle: ShapePath.RoundCap
+            PathAngleArc { centerX: 14; centerY: 14; radiusX: 11; radiusY: 11; startAngle: 0; sweepAngle: 270 }
+        }
+    }
     signal networkTapped(string name)
     signal joinTapped(string password)
     signal nextTapped(string typed)          // a network's name, or an office network's user name, was typed
@@ -81,7 +98,9 @@ Item {
                 onTapped: page.switchTapped(!page.radio)
             }
         }
+        Turning { objectName: "joiningListed"; beside: standing }
         Type {
+            id: standing
             objectName: "standing"
             anchors.horizontalCenter: parent.horizontalCenter; y: 264
             width: Math.min(implicitWidth, 600); elide: Text.ElideRight
@@ -219,7 +238,9 @@ Item {
             text: page.step === "name" ? "Other network" : page.choosing; size: Look.title; weight: Look.strong
             textFormat: Text.PlainText
         }
+        Turning { objectName: "joiningTyped"; beside: asked }
         Type {
+            id: asked
             objectName: "asked"
             anchors.horizontalCenter: parent.horizontalCenter; y: 200
             text: page.joining !== "" ? "Joining" : page.refused !== "" ? page.why

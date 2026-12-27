@@ -1194,6 +1194,7 @@ def take(steps):
             "removes": "remove" in named("remove"), "bins": len(named("bin")),
             "reach_alone": [reach("remove", 60), reach("its name", 0), reach("what became of it", 0)],
             "in_the_folder": sorted(file.name for file in input_dir.iterdir()),
+            "turning": [[name, round(the(name).property("rotation")) % 360] for name in named("joining")],
             "heard": list(heard), "nmcli": asked.read_text().splitlines() if asked.exists() else []}
         heard.clear()
         asked.unlink(missing_ok=True)
@@ -1223,7 +1224,7 @@ def wifi(tmp_path_factory):
         ["tap", "settings"], ["the settings"],
         ["the networks are looked for every", 1], ["tap", "wifi"], ["no networks"],
         ["the street is", *THE_STREET], ["wait", 1500], ["the networks are looked for every", 10], ["the list"],
-        ["joining takes", 3], ["tap", "network AlderGuest"], ["joining the open one"],
+        ["joining takes", 3], ["tap", "network AlderGuest"], ["joining the open one"], ["wait", 250], ["joining, a moment on"],
         ["tap", "network Number 9"], ["tapped while it joins"],
         ["tap", "switch"], ["switched while it joins"],
         ["wait", 2500], ["joined the open one"],
@@ -1234,7 +1235,7 @@ def wifi(tmp_path_factory):
         ["type", "e"], ["typed"],
         ["tap", "key enter"], ["wait", 600], ["refused"],
         ["tap", "key back"], ["tap", "key back"], ["type", "ree-42"], ["put right"],
-        ["joining takes", 3], ["tap", "key enter"], ["joining with the password"],
+        ["joining takes", 3], ["tap", "key enter"], ["joining with the password"], ["wait", 250], ["joining with it, a moment on"],
         ["type", "x"], ["tap", "key enter"], ["typed on while it joins"],
         ["wait", 2500], ["joined with the password"],
         ["joining takes", 0], ["tap", "network Number 9"], ["type", "Ab c"], ["a capital"],
@@ -1338,6 +1339,17 @@ def test_a_tap_on_a_network_without_a_password_joins_it(wifi):
     assert (joined["marks"]["AlderGuest"], joined["marks"]["Alder Home"], joined["dimmed"]) == ("check", "lock", [])
     assert joined["nmcli"] == [LIST_THEM + "no", *LOOKED_AND_KNEW, "networking connectivity check"], \
         "it asks whether the Wi-Fi is on it, looks at the networks again, and asks whether the internet is reached"
+
+
+def test_a_ring_turns_beside_the_words_while_a_network_is_joined_and_goes_when_it_is(wifi):
+    """The user, 27 December, 12:25: "add a spnning circle while wifi waits to join, appears frozen after entering credential"."""
+    for joining, on, joined, ring in (("joining the open one", "joining, a moment on", "joined the open one", "joiningListed"),
+                                      ("joining with the password", "joining with it, a moment on", "joined with the password", "joiningTyped")):
+        (first,), (then,) = wifi[joining]["turning"], wifi[on]["turning"]
+        assert first[0] == then[0] == ring, (joining, wifi[joining]["turning"])
+        assert first[1] != then[1], "it turns"
+        assert wifi[joined]["turning"] == [], "and goes when the network is joined"
+    assert wifi["refused"]["turning"] == [], "or refused"
 
 
 def test_while_a_network_is_joined_a_tap_on_another_does_nothing(wifi):
