@@ -254,6 +254,13 @@ ADVICE_GOES_ON_FOR = 3          # the things said before it that are looked back
 # answered "I did not find it in your documents." and then the advice, or not at all ("How can I sleep
 # better?"). False: weighed as any question.
 ADVICE_IS_THOUGHT_THROUGH = True
+# ... unless it asks what one passage says: this many of its rare words stand in one (`rare_words_together`,
+# RARE_IN, RARE_PASSAGES). Asked without them first, "What tyre pressures should I run?" was answered
+# "30 psi" with the car's tyre sheet at 0.78, and "The temperature gauge reads 100 and the fan isn't
+# running. What should I check?" without the fan's relay and fuse (tools/simulate/car, 27 December). Those
+# had two and three such words in one passage; every plan and remark of the advisor and told sets one at the
+# most on the household's documents, but "I plan to drive ten hours through the night ..." two. None: never.
+ADVICE_OF_THE_DOCUMENTS = 2
 ADVISES = re.compile(
     r"\b(?:should|shall) (?:i|we)\b|\bwhat should (?:i|we)\b|\bwhere should\b|\bwhat (?:can|could|would) (?:i|we) do\b"
     r"|\bwhat would you do\b|\bhelp me (?!find|look|remember|check|read|see)\w+|\bwhere do (?:i|we) (?:begin|start)\b"
@@ -1877,8 +1884,10 @@ class LLMEngine:
         in this conversation."""
         # ... also when nothing was found, so that what she is given then has the note: on the Orin NX on 20 December
         # "Well, let's develop a plan to ..." found nothing close, and was answered in two sentences with no plan
-        self.thinks_with = bool((THINKS_WITH is not None and THINKS_WITH.search(said) and not asks_for_his_own(said)
-                                 or ADVICE_IS_THOUGHT_THROUGH and self.asks_advice) and not whole and not WHOLE.search(said))
+        plans = bool(THINKS_WITH is not None and THINKS_WITH.search(said) and not asks_for_his_own(said))
+        self.thinks_with = bool((plans or ADVICE_IS_THOUGHT_THROUGH and self.asks_advice
+                                 and not self._advice_of_the_documents(said, found))
+                                and not whole and not WHOLE.search(said))
         if self.thinks_with and found and not (self.named or self._named_document(said) or self.of_the_subject):
             return "this asks her to think with him"
         if not found or SURE_FROM is None or own is None or own >= SURE_FROM or leads or whole:
@@ -1892,6 +1901,13 @@ class LLMEngine:
         if RARE_TOGETHER and self._search.rare_words_together(said, RARE_IN, RARE_PASSAGES) >= RARE_TOGETHER:
             return ""
         return f"the nearest, at {own:.2f}, is not close"
+
+    def _advice_of_the_documents(self, said: str, found: list[Found]) -> bool:
+        """Whether `said`, which asks for advice ("What tyre pressures should I run?"), asks what
+        one passage says: ADVICE_OF_THE_DOCUMENTS or more of its rare words stand in one
+        (RARE_IN, RARE_PASSAGES). Then it is weighed as any question, and its passages are read."""
+        return bool(ADVICE_OF_THE_DOCUMENTS and found and self._search.rare_words_together(
+            said, RARE_IN, RARE_PASSAGES) >= ADVICE_OF_THE_DOCUMENTS)
 
     def _nearest(self, text: str) -> list[Found]:
         """The passages closest to `text`: the best PASSAGES_ALWAYS, and those within

@@ -3138,6 +3138,28 @@ def test_the_rare_words_are_asked_for_as_the_values_say(asks_first):
     assert engine.not_sure, "one rare word is in some passage for anything that is said"
 
 
+def test_advice_that_asks_what_one_passage_says_is_read_at_once(asks_first, monkeypatch):
+    """The car's directory, 27 December: "What tyre pressures should I run?" was asked without the tyre
+    sheet first, at 0.78, and answered "30 psi"."""
+    monkeypatch.setattr(asks_first, "ADVICE_IS_THOUGHT_THROUGH", True)
+    monkeypatch.setattr(asks_first, "ADVICE_OF_THE_DOCUMENTS", 2)
+    said = "What tyre pressures should I run?"
+    engine = engine_with(asks_first, Models(("Yes.",)), scored(0.78, 0.77))
+    engine._search.rare_together = {said: 2}
+    engine.find(said, [])
+    assert engine.not_sure == "" and not engine.thinks_with
+    engine._search.rare_together = {said: 1}
+    engine.find(said, [])
+    assert engine.not_sure == "this asks her to think with him", "advice that asks nothing of one passage, as before"
+    engine._search.rare_together = {"Let's make a plan for the tyres.": 3}
+    engine.find("Let's make a plan for the tyres.", [])
+    assert engine.thinks_with, "what asks her for a plan is thought through whatever the passages say"
+    monkeypatch.setattr(asks_first, "ADVICE_OF_THE_DOCUMENTS", None)
+    engine._search.rare_together = {said: 2}
+    engine.find(said, [])
+    assert engine.not_sure == "this asks her to think with him", "None: as before"
+
+
 def test_what_goes_on_with_the_conversation_is_read_at_once(asks_first):
     """ "And the electrician's." says nothing without what was said before it, to the search or to her."""
     before, asked = "What is the plumber's number?", "And the electrician's."
