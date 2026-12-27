@@ -1898,7 +1898,10 @@ class Face:
                 {"name": n["name"], "bars": 3 if n["signal"] >= THREE_BARS else 2 if n["signal"] >= TWO_BARS else 1,
                  "locked": bool(n["locked"]), "joined": bool(n["joined"]), "office": bool(n.get("office"))}
                 for n in said["networks"])
-            self.address, self.radio, self.looking = said.get("address", ""), bool(said.get("on", True)), False
+            self.address, self.radio = said.get("address", ""), bool(said.get("on", True))
+            # A quick answer (`more`) with no networks in it is the ones NetworkManager knows, which may be none while it
+            # listens anew: the page still says that it looks, and not that there are none, until the whole answer.
+            self.looking = bool(said.get("more")) and not self.networks
             self._cable = bool(said.get("cable"))
             self._wifi_said = True      # the first answer, whole or not, says whether one is joined and whether there is a cable
             if self._step_unsure:

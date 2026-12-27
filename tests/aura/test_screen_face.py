@@ -877,6 +877,16 @@ def test_looking_is_said_only_while_no_network_is_known(told):
     assert told.hears().face.shows()["looking"] is False, "there are none"
 
 
+def test_a_quick_answer_with_no_networks_in_it_keeps_the_page_looking_until_the_whole_answer(told):
+    """Aura connectivity's 55c49b7f says the quick answer also when NetworkManager knows no network, with a cable:
+    the page said there were none for the nine seconds of the listening anew (the lead, 17:17)."""
+    told.opens().opens("wifi")
+    assert told.hears(cable=True, more=True).face.shows()["looking"] is True, "still looking"
+    assert told.hears(*STREET, more=True).face.shows()["looking"] is False, "the ones it knows are shown"
+    assert told.hears(more=True).face.shows()["looking"] is True
+    assert told.hears(cable=True).face.shows()["looking"] is False, "the whole answer: there are none"
+
+
 def test_a_network_that_wants_a_password_is_asked_for_it(told):
     told.on_the_wifi_page().face.choose("Alder Home")
     assert told.wifi == {**ON_THE_LIST, "choosing": "Alder Home"} and told.face.asks() == []
