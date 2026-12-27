@@ -92,7 +92,8 @@ class Search:
                 self._under.setdefault((passage.file, passage.heading), []).append(passage)
             self._maps = maps.made(self._data_dir, files, passages)
             self._more = about.passages(passages, files, self._maps) or []
-            texts = [api.as_embedded(one["file"], one["heading"], one["text"]) for one in self._more]
+            texts = [f'{one["file"]}\n{one["text"]}' if one["file"].startswith(about.FOLDER_FILE)
+                     else api.as_embedded(one["file"], one["heading"], one["text"]) for one in self._more]
             new = [text for text in dict.fromkeys(texts) if text not in self._vector_of]
             if new:
                 self._vector_of.update(zip(new, self._documents.embed(new)))
@@ -175,7 +176,9 @@ class Search:
         folders and only push the documents out. When it is the closest of all, the question is
         for that folder ("What's in my Transmission folder?"), and the rest are its documents'
         passages, the best of each document first, each with the folder's score, so that none is
-        left out for scoring under the folder (llm/engine.py, PASSAGE_SCORE_SPAN)."""
+        left out for scoring under the folder (llm/engine.py, PASSAGE_SCORE_SPAN), and the last
+        place is the best passage of another document that was found: a folder leans the search,
+        and shuts nothing out."""
         if not self._current():
             return []
         found = self._documents.by_meaning(question, most, least_score)
@@ -186,12 +189,13 @@ class Search:
         if folder is None or not found or found[0] is not folder:
             return found
         files = tuple(name for name in self._of if name.startswith(folder.file[len(about.FOLDER_FILE):] + "/"))
+        outside = next((one for one in found[1:] if one.file not in files and not one.heading == about.LIST_HEADING), None)
         theirs = self._documents.within(question, files, 4 * most, False)
         best_of_each: dict = {}
         for one in theirs:
             best_of_each.setdefault(one.file, one)
-        spread = [*best_of_each.values(), *(one for one in theirs if one not in best_of_each.values())][:most - 1]
-        return [folder] + [dataclasses.replace(one, score=folder.score) for one in spread]
+        spread = [*best_of_each.values(), *(one for one in theirs if one not in best_of_each.values())][:most - 1 - (outside is not None)]
+        return [folder] + [dataclasses.replace(one, score=folder.score) for one in spread] + [outside] * (outside is not None)
 
     def close_to(self, text: str, found: list[Found]) -> list[float]:
         """How close each of `found` is to `text` for the embedding model, in their order; what

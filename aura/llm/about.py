@@ -119,7 +119,9 @@ def passages(of_the_documents: list[dict], files: dict = None, maps: dict = None
 
 
 # What a folder's passage is found and written under: "the folder Car/Engine", which no document's path
-# begins with. And how long it may be, in characters; after that it says how many more documents there are.
+# begins with. And how long it may be, in characters; after that it says how many more documents there are
+# (its folders have half of it, and then how many more folders there are). A folder's passage is embedded under
+# its whole name, which may have a dot ("Client v1.2"), and not under a file's name without its type.
 FOLDER_FILE = "the folder "
 FOLDER_CHARS = 900
 
@@ -143,8 +145,13 @@ def _folders(by_file: dict[str, list[dict]], counted: dict, maps: dict) -> list[
     made = []
     for folder in sorted(many):
         said = [f"{folder} is a folder of my documents, with {_documents(many[folder])} in it."]
-        if folder in under:
-            said.append("Its folders: " + "; ".join(f"{sub.rsplit('/', 1)[1]} ({_documents(many[sub])})" for sub in sorted(under[folder])) + ".")
+        subs = sorted(under.get(folder, ()))
+        named = [f"{sub.rsplit('/', 1)[1]} ({_documents(many[sub])})" for sub in subs]
+        while len(named) > 1 and len("; ".join(named)) > FOLDER_CHARS // 2:
+            named.pop()
+        if subs:
+            said.append("Its folders: " + "; ".join(named)
+                        + (f"; and {len(subs) - len(named)} more folders." if len(named) < len(subs) else "."))
         its = own.get(folder, [])
         size, shown = sum(map(len, said)), 0
         room = max(TITLE_CHARS, FOLDER_CHARS // max(len(its), 1) - 20)

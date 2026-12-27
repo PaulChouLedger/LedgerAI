@@ -435,10 +435,21 @@ def test_a_question_for_a_folder_is_given_the_folder_and_the_best_passage_of_eac
     found = search_of(data).find("What is in my Transmission folder?", most=6, least_score=0.0)
     assert found[0].file == "the folder Car/Transmission" and found[0].text.startswith(
         "Car/Transmission is a folder of my documents, with 3 documents in it.")
-    assert sorted(one.file for one in found[1:]) == sorted(name for name in CAR if "/Transmission/" in name), \
-        "a passage of each of its documents, and nothing of another folder"
-    assert {one.score for one in found} == {found[0].score}, "each with the folder's score"
+    assert sorted(one.file for one in found[1:4]) == sorted(name for name in CAR if "/Transmission/" in name), \
+        "a passage of each of its documents"
+    assert {one.score for one in found[:4]} == {found[0].score}, "each with the folder's score"
+    assert found[-1].file == "Car/Brakes/brakes.txt" and found[-1].score < found[0].score, \
+        "and the last place is the best of another document: the folder shuts nothing out"
     assert [one.file for one in found].count("the folder Car") == 0, "one folder's passage, not every folder's"
+
+
+def test_a_folders_name_is_embedded_whole(data, ingest):
+    in_folders(data, {"Clients/Client v1.2/terms.txt": "Terms\n\nPayment in thirty days.\n"})
+    ingest.sync()
+    embedder = Words()
+    Search(data, embedder).ready()
+    embedded = [text for texts in embedder.texts for text in texts if text.startswith("the folder Clients/Client v1.2")]
+    assert embedded and embedded[0].startswith("the folder Clients/Client v1.2\nClients/Client v1.2 is a folder")
 
 
 def test_a_folder_is_given_to_the_embedding_model_again_only_when_what_it_says_has_changed(data, ingest):

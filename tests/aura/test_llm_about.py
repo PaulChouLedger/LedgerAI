@@ -288,3 +288,14 @@ def test_a_folder_of_more_documents_than_can_be_read_says_how_many_more(monkeypa
     assert lines[0] == "Bills is a folder of my documents, with 9 documents in it."
     assert lines[1:3] == ["bill_1.txt: Bill 1", "bill_2.txt: Bill 2"] and lines[-1].startswith("And ")
     assert lines[-1] == f"And {9 - (len(lines) - 2)} more documents."
+
+
+def test_a_folder_of_more_folders_than_can_be_read_says_how_many_more(monkeypatch):
+    monkeypatch.setattr(about, "FOLDER_CHARS", 80)
+    many = [passage for number in range(1, 30) for passage in of(f"Years/{2000 + number}/note.txt", 1)]
+    folder = next(passage for passage in about.passages(many) if passage["file"] == "the folder Years")
+    line = folder["text"].splitlines()[1]
+    assert line.startswith("Its folders: 2001 (1 document); 2002 (1 document); ")
+    assert len(line) < 80 and line.endswith(" more folders.")
+    shown = line.count("(1 document)")
+    assert line.endswith(f"; and {29 - shown} more folders.")
