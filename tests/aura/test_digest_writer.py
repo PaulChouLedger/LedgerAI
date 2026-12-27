@@ -662,7 +662,8 @@ def test_a_day_a_scale_or_a_range_is_not_worked_out_as_a_change(modules):
     """The same run: "from 17 February to 18 March" was "up 6%", and "from 50k to 10-12M" "down 80%"."""
     w, _digest, _bus = modules
     for says in ("Messages from 17 February to 18 March.", "Buildings cost from 50k to 10–12M.",
-                 "From the 3rd of May to the 9th of June."):
+                 "From the 3rd of May to the 9th of June.",
+                 "The fleet's revenue ranges from $60,000 to $120,000 a month."):
         assert w.worked_out([{"says": says, "file": ""}]) == [], says
     assert w.worked_out([{"says": "From 1,200 in May to 1,500 in June.", "file": ""}])[0]["figure"] == "25%"
 
@@ -854,6 +855,8 @@ def test_findings_of_a_question_looked_into_in_two_documents_are_given_under_it(
         "- The charge is burglary. (c.md)", f"Looked into in two documents: {asked}",
         "- Paid at 21:32. (r.txt)", "- Seen at 9.15. (s.txt)"]
     assert w.Writer._as_read(findings).count("Looked into") == 0
+    one_answered = [f for f in findings if f["file"] != "s.txt"]
+    assert "Looked into" not in w.Writer._as_read(one_answered, topics), "a question one document answered is not shown"
 
 
 def test_a_section_that_says_a_document_lacks_something_is_without_that_sentence(modules):
@@ -862,6 +865,38 @@ def test_a_section_that_says_a_document_lacks_something_is_without_that_sentence
     w, _digest, _bus = modules
     text = "The paper sets the supply at 1,000. The whitepaper provides no specific value. It lacks a value anchor."
     assert w.checked(text, "supply 1,000") == ("The paper sets the supply at 1,000.", 2)
+
+
+def test_days_late_are_worked_out_by_code(modules):
+    """The 9B on the bakery, 26 December: two invoices paid six weeks late "remain unpaid"."""
+    w, _digest, _bus = modules
+    findings = [{"says": "Invoice 102 for Harlow & Pike Café has a Due date of 2025-01-31 and a Paid date of 2025-03-13.",
+                 "file": "invoices.xlsx"},
+                {"says": "Invoice 104 for Greyfield School has a Due date of 2025-01-31 and a Paid date of 2025-01-24.",
+                 "file": "invoices.xlsx"},
+                {"says": "The rent was due on 1 March 2025 and paid on 4 March 2025.", "file": "lease.md"}]
+    late = w.days_late(findings)
+    assert [d["figure"] for d in late] == ["41", "3"]
+    assert late[0]["says"] == ("Invoice 102 for Harlow & Pike Café was paid on 2025-03-13, 41 days after it was due "
+                               "on 2025-01-31 (worked out).")
+
+
+def test_her_words_for_her_own_work_and_none_are_not_in_a_section(modules):
+    """The 9B, 26 December: "Do the findings leave open the date?", "This section covers a criminal case",
+    "the whitepaper states NONE regarding its value", five things the chat said in "What stands out", and
+    a "Set aside" ending every list of suggestions, of the charge's date and of unpaid invoices."""
+    w, _digest, _bus = modules
+    assert w.only_what_it_is_for("In short", "This section covers a case file. It is long.") == \
+        "These documents cover a case file. It is long."
+    assert w.only_what_it_is_for("Questions for you", "Do the findings leave open the date? Who paid?") == "Who paid?"
+    assert w.only_what_it_is_for("What could not be told", "The findings leave open whether he went.") == \
+        "It is not clear whether he went."
+    assert w.only_what_it_is_for("What the documents show", "The paper states NONE of it. It sets 1,000.") == "It sets 1,000."
+    said = " ".join(f"Don stated on {n} May that he buys {n} things." for n in range(1, 5))
+    assert w.only_what_it_is_for("What stands out", said + " Rent is late.") == \
+        "Don stated on 1 May that he buys 1 things. Don stated on 2 May that he buys 2 things. Rent is late."
+    assert w.only_what_it_is_for("Suggestions", "Set aside the charge date. Chase the recording.") == "Chase the recording."
+    assert w.findings_of("FINDING: The paper states NONE regarding its value. | p.pdf", "", ["p.pdf"]) == []
 
 
 def test_a_section_nothing_is_left_of_is_asked_again_once(modules, tmp_path):

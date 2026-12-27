@@ -143,9 +143,10 @@ SECTIONS = [
                         "two documents about the same matter do not agree on, what was asked for and has not "
                         "come, and what nobody has used, each with what it means where the findings show "
                         "it. Not what a document is or describes, and not a plan or a remark because it "
-                        "was said. Only what the findings show; if nothing does, say so in one sentence."),
+                        "was said: of a conversation, at most two things, each a decision, a cost, a date "
+                        "or a risk. Only what the findings show; if nothing does, say so in one sentence."),
     ("Suggestions", "Give two to four suggestions and nothing else: every sentence is one, begins with what "
-                    "to do (Check, Ask, Confirm, Set aside) and says what in the findings it rests on."),
+                    "to do (Check, Ask, Confirm, Chase) and says what in the findings it rests on."),
     ("What could not be told", "Say in two or three sentences what the findings leave open that their owner "
                                "would want to know about the matters these documents are about."),
     ("Questions for you", "Ask the owner two or three questions that the findings raise, each one sentence "
@@ -202,6 +203,8 @@ def worked_out(findings: list) -> list:
                 continue
             if any(_NO_AMOUNT.match(finding["says"], match.end(n)) for n in (1, 2)):
                 continue
+            if re.search(r"\b(?:rang(?:e|es|ed|ing)|var(?:y|ies|ied|ying))\s+$", finding["says"][:match.start()]):
+                continue                    # "ranges from 60,000 to 120,000" is no change
             a, b = float(_plain(before)), float(_plain(after))
             if a <= 0 or a == b:
                 continue
@@ -211,6 +214,38 @@ def worked_out(findings: list) -> list:
             percent = f"{abs(change)}%"
             out.append({"says": f"From {before} to {after} is {'up' if change > 0 else 'down'} {percent} "
                                 f"(worked out).", "file": finding["file"], "figure": percent})
+    return out
+
+
+_A_DAY = r"(\d{4}-\d{2}-\d{2}|\d{1,2} (?:January|February|March|April|May|June|July|August|September|October|November|December) \d{4})"
+_DUE = re.compile(r"\bdue(?: date)?(?: of| on|:)?\s+" + _A_DAY, re.I)
+_PAID = re.compile(r"\bpaid(?: date)?(?: of| on|:)?\s+" + _A_DAY, re.I)
+
+
+def _day(said: str) -> Optional[datetime]:
+    for form in ("%Y-%m-%d", "%d %B %Y"):
+        try:
+            return datetime.strptime(said, form)
+        except ValueError:
+            pass
+    return None
+
+
+def days_late(findings: list) -> list:
+    """How many days after its due date a thing was paid, worked out by code where a finding gives both
+    days (the 9B, 26 December, wrote of two invoices paid six weeks late that they "remain unpaid")."""
+    out = []
+    for finding in findings:
+        due, paid = _DUE.search(finding["says"]), _PAID.search(finding["says"])
+        if not (due and paid):
+            continue
+        a, b = _day(due.group(1)), _day(paid.group(1))
+        if a is None or b is None or b <= a:
+            continue
+        what = re.split(r"\s+(?:has|had|was|is|with)\s+", finding["says"], maxsplit=1)[0][:80]
+        days = (b - a).days
+        out.append({"says": f"{what} was paid on {paid.group(1)}, {days} days after it was due on {due.group(1)} "
+                            f"(worked out).", "file": finding["file"], "figure": str(days)})
     return out
 
 
@@ -285,7 +320,7 @@ def tidied(text: str) -> str:
     return _LONG_DECIMAL.sub(lambda m: f"{float(m.group(0)):.2f}", text)
 
 
-_TO_DO = re.compile(r"^(?:(?:you|it would be wise to|i suggest you)\s+(?:should|could|may want to|might|need to)?\s*)?(?:check|ask|confirm|set aside|keep|compare|find|make|review|decide|plan|write|call|get|"
+_TO_DO = re.compile(r"^(?:(?:you|it would be wise to|i suggest you)\s+(?:should|could|may want to|might|need to)?\s*)?(?:check|ask|confirm|keep|compare|find|make|review|decide|plan|write|call|get|"
                     r"look|consider|follow|chase|pay|send|update|clarify|verify|agree|list|note|talk|bring|put|"
                     r"track|watch|move|cancel|renew|contact|request|record|budget|reconcile|prepare|book)\b", re.I)
 _OPEN = re.compile(r"\b(?:unclear|not clear|open|unknown|not known|whether|cannot be told|can't be told|"
@@ -293,22 +328,33 @@ _OPEN = re.compile(r"\b(?:unclear|not clear|open|unknown|not known|whether|canno
 
 
 IN_SHORT_MOST = 3
+SAID_MOST = 2
+_SAID = re.compile(r"\b(?:stated|said|wrote|asked|responded|replied|mentioned)\b(?: on [^,.]{3,24}?)? that\b", re.I)
+_ITSELF = re.compile(r"^This (?:section|report|summary) (?:covers|describes|concerns|is about)", re.I)
+_PLAINLY = (re.compile(r"^(?:The )?findings (?:leave open|do not say|do not show|do not tell)\s+(?:the question of\s+)?"
+                       r"(whether|what|how|why|if|when|who|which)\b", re.I), r"It is not clear \1")
 
 
 def only_what_it_is_for(title: str, text: str) -> str:
     """Of the three sections that are one kind of sentence, that kind alone: questions in "Questions for
     you", what to do in "Suggestions", what is open in "What could not be told" (the 9B, 26 December,
     began each with what the sections before it had said in other words). "In short" is short (the
-    9B wrote five sentences of figures there)."""
-    sentences = [s for s in re.split(r"(?<=[.!?])\s+", text) if s]
+    9B wrote five sentences of figures there). Of every section: her own words for her work ("the
+    findings leave open", "This section covers") said plainly, and a sentence with the NONE of a finding
+    left out. "What stands out" has at most two things somebody said (the 9B gave five of the chat)."""
+    sentences = [_PLAINLY[0].sub(_PLAINLY[1], _ITSELF.sub("These documents cover", s))
+                 for s in re.split(r"(?<=[.!?])\s+", text) if s and not re.search(r"\bNONE\b", s)]
+    sentences = [s[:1].upper() + s[1:] for s in sentences if not re.search(r"\bthe findings\b", s, re.I)
+                 or title == "What could not be told"]
     if title == "In short":
         return " ".join(sentences[:IN_SHORT_MOST])
+    if title == "What stands out":
+        said = [n for n, s in enumerate(sentences) if _SAID.search(s)]
+        return " ".join(s for n, s in enumerate(sentences) if n not in said[SAID_MOST:])
     keep = {"Questions for you": lambda s: s.rstrip().endswith("?"),
             "Suggestions": lambda s: bool(_TO_DO.match(s.strip())),
             "What could not be told": lambda s: bool(_OPEN.search(s))}.get(title)
-    if keep is None:
-        return text
-    return " ".join(s for s in sentences if keep(s))
+    return " ".join(s for s in sentences if keep is None or keep(s))
 
 
 def checked(text: str, allowed: str) -> tuple:
@@ -462,7 +508,7 @@ def findings_of(answer: str, given: str, names: list) -> list:
         says, file = says.strip(), file.strip()
         if not file and not says.endswith((".", "!", "?", ")", '"')):
             continue                        # cut off by the token limit
-        if len(says.split()) < 4 or re.match(r"none\b", says, re.I):
+        if len(says.split()) < 4 or re.match(r"none\b", says, re.I) or re.search(r"\bNONE\b", says):
             continue
         if not grounded(says, given) or says_it_lacks(says):
             found.append({"dropped": True})
@@ -550,7 +596,7 @@ class Writer:
                 topic["calls"] = c + 1
             topic["done"] = True
             self._said("gathering", 10 + int(60 * (n + 1) / len(kept["topics"])))
-        worked = worked_out(kept["findings"]) + times_in_order(kept["findings"])
+        worked = worked_out(kept["findings"]) + days_late(kept["findings"]) + times_in_order(kept["findings"])
         kept["worked_out"] = [w["figure"] for w in worked if w.get("figure")]
         findings = self._as_read(kept["findings"] + worked, kept.get("topics") or [])
         about, _names = self._about(SECTION_ABOUT_CHARS)
@@ -615,8 +661,14 @@ class Writer:
         """The findings as a section is given them: a thing at a time, as far as FINDINGS_CHARS; those of
         a question looked into in two documents under that question, so that it is answered (the 9B, 26
         December, given them in a row, said the receipt's 21:32 and the witness's 9.15 and never that
-        the one is against the other)."""
+        the one is against the other). A question only one document answered is not shown: the 9B, given
+        "Is the hardware bought sufficient for the robotaxis?" with the chat's findings alone, guessed."""
         compared = {topic["what"] for topic in topics if len(topic.get("documents") or []) > 1}
+        answered = {}
+        for finding in findings:
+            if finding.get("file"):
+                answered.setdefault(finding.get("topic"), set()).add(finding["file"])
+        compared = {what for what in compared if len(answered.get(what, ())) > 1}
         lines, used, under = [], 0, None
         for finding in findings:
             line = f"- {clocked(finding['says'])}" + (f" ({finding['file']})" if finding.get("file") else "")
