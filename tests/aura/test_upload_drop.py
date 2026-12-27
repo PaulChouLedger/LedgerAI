@@ -97,12 +97,13 @@ def test_a_connection_cut_in_the_middle_of_a_document_leaves_nothing_of_it(serve
 def test_a_document_that_would_leave_too_little_room_is_refused_before_it_is_kept(server, data, upload, monkeypatch,
                                                                                  quick_drops, capfd):
     free = shutil.disk_usage(data).free
-    monkeypatch.setattr(upload, "KEEP_FREE_BYTES", free - 4096)     # room for about 4 KB more, whatever the disk
-    content = b"x" * 64 * 1024
+    # Room for about 4 MB more, whatever the disk: wide enough for what else writes to it meanwhile.
+    monkeypatch.setattr(upload, "KEEP_FREE_BYTES", free - 4 * 1024 ** 2)
+    content = b"x" * 16 * 1024 ** 2
     status, _headers, body = send(server, "", "manual.pdf", content)
     answer = json.loads(body)
     assert status == 507 and answer["room"]["fits"] is False, body
-    assert answer["error"].startswith("There is not room on Aura for 64 KB: it has ") and "Remove some" in answer["error"]
+    assert answer["error"].startswith("There is not room on Aura for 16 MB: it has ") and "Remove some" in answer["error"]
     assert files_under(data / "input") == [] and not list(data.glob(".upload-*"))
     assert send(server, "", "small.txt", b"The brakes.")[0] == 200, "what fits is taken"
     time.sleep(0.6)
