@@ -437,6 +437,38 @@ def test_when_443_opens_a_name_with_no_port_is_sent_there(upload, monkeypatch):
     assert by_port[80].https_port == 443
 
 
+def test_a_port_that_is_taken_is_said_and_the_other_is_opened(upload, server, monkeypatch, capsys):
+    """The lead, 27 December, 15:32: socketserver closes a server whose port cannot be bound from within its
+    own __init__, and server_close used what __init__ had not set yet: AttributeError, not OSError, and the
+    upload page was not started where 443 or 80 is taken."""
+    taken = socket.socket()
+    taken.bind(("127.0.0.1", 0))
+    taken.listen()
+    real, made = upload.UploadServer, []
+
+    def opened(address, *args):
+        made.append(real(("127.0.0.1", taken.getsockname()[1] if address[1] == 443 else 0), *args))
+        return made[-1]
+
+    try:
+        with pytest.raises(OSError):
+            real(("127.0.0.1", taken.getsockname()[1]), PASSWORD, server.input_dir, server.temp_dir, server.tls,
+                 server.listing, server.settings)
+        monkeypatch.setattr(upload, "UploadServer", opened)
+        upload.open_named_ports(types.SimpleNamespace(
+            server_address=("0.0.0.0", 8080), password=PASSWORD, input_dir=server.input_dir, temp_dir=server.temp_dir,
+            tls=server.tls, listing=server.listing, settings=server.settings, pairing=server.pairing,
+            contents=server.contents, drops=server.drops))
+        log = capsys.readouterr().out
+        assert "[upload] Port 443 is not open (" in log and "[upload] Listening on port 80, sent on to https" in log
+        assert len(made) == 1 and made[0].drops is server.drops and made[0].https_port == 8080
+    finally:
+        taken.close()
+        for extra in made:
+            extra.shutdown()
+            extra.server_close()
+
+
 def test_the_board_install_includes_openssl():
     script = (REPO / "setup" / "install_board.sh").read_text()
     packages = re.search(r'^APT_PACKAGES="(.*?)"', script, re.M | re.S).group(1).split()

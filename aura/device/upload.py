@@ -2556,7 +2556,10 @@ class Contents:
         self._lock = threading.Lock()
 
     def note(self, path: str, sha256: str) -> None:
-        about = (self.input_dir / path).stat()
+        try:
+            about = (self.input_dir / path).stat()
+        except OSError:
+            return              # removed as soon as it was kept: there is nothing to know it by
         with self._lock:
             self._known[path] = (about.st_size, about.st_mtime_ns, sha256)
 
@@ -2672,6 +2675,9 @@ class UploadServer(socketserver.ThreadingTCPServer):
 
     def __init__(self, address: tuple[str, int], password: str, input_dir: Path, temp_dir: Path,
                  tls: ssl.SSLContext, listing: Callable[[], list], settings, pairing: Pairing | None = None):
+        # Before the port is bound: one that cannot be has socketserver call server_close, which uses them.
+        self.contents = Contents(input_dir)
+        self.drops = Drops()
         super().__init__(address, _Handler)
         self.password = password
         self.input_dir = input_dir
@@ -2683,8 +2689,6 @@ class UploadServer(socketserver.ThreadingTCPServer):
         self.pairing = pairing or Pairing(temp_dir / SESSIONS_FILE.name)
         # The summary reports she writes of the documents (llm/digest.py), in the data folder.
         self.digests = digest.Digests(digest.folder(temp_dir))
-        self.contents = Contents(input_dir)
-        self.drops = Drops()
 
     # A connection is looked at, and its TLS handshake made, on the
     # connection's own thread (_Handler.setup), so a client that connects

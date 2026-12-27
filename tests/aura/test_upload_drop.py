@@ -140,6 +140,13 @@ def test_which_files_are_on_aura_already_with_the_same_content(server, data, qui
     assert json.loads(body)["same"] == []
 
 
+def test_a_document_removed_as_soon_as_it_was_kept_is_no_fault(upload, data):
+    """Its hash is noted after it was moved in: removed in between, the upload that kept it still answers."""
+    contents = upload.Contents(data / "input")
+    contents.note("gone.txt", "0" * 64)
+    assert contents.of("gone.txt") is None
+
+
 @pytest.mark.parametrize("body", [b"[]", b"not json", json.dumps({"files": {}}).encode(),
                                   json.dumps({"files": [], "bytes": -1}).encode(),
                                   json.dumps({"files": [], "bytes": True}).encode()])
