@@ -375,8 +375,11 @@ class Wifi:
             self._say([], on=False)
             return
         known = self._networks(anew=False)
-        if known:
-            self._say(known, more=True)
+        # Said before listening anew, which took 9.1 s on the Orin NX: the networks it knows, of which the one it
+        # is on is always one, or that there is a cable, with none known. The setup goes on from either at once.
+        devices = self._devices()
+        if known or devices["cable"]:
+            self._say(known or [], more=True, devices=devices)
         heard = self._networks(anew=True)
         self._say(known or [] if heard is None else heard)
 
@@ -396,8 +399,8 @@ class Wifi:
                                  "device", "show", within_s=LIST_S)
         return devices_in(wrote if shown else "")
 
-    def _say(self, networks: list[dict], on: bool = True, more: bool = False) -> None:
-        devices = self._devices()
+    def _say(self, networks: list[dict], on: bool = True, more: bool = False, devices: dict | None = None) -> None:
+        devices = self._devices() if devices is None else devices
         # The hidden network the device is on has no name in the list: it is the one of its profile.
         networks = [{**network, "name": devices["profile"]} if network["name"] == HIDDEN else network
                     for network in networks if network["name"] != HIDDEN or devices["profile"]]

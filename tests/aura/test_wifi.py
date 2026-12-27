@@ -121,7 +121,8 @@ NUMBER_9 = {"name": "Number 9", "signal": 38, "locked": True, "joined": False, *
 LIST = "-t -f ACTIVE,SIGNAL,SECURITY,SSID device wifi list --rescan "
 SHOW = "-t -f GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS device show"
 RADIO = "radio wifi"
-A_LOOK = [RADIO, LIST + "no", LIST + "yes", SHOW]         # what a look asks of nmcli when NetworkManager knew of none
+# What a look asks of nmcli when NetworkManager knew of none: whether there is a cable is asked before it listens anew.
+A_LOOK = [RADIO, LIST + "no", SHOW, LIST + "yes", SHOW]
 
 
 def until(happened, within_s=8.0):
@@ -223,7 +224,24 @@ def test_on_no_network_it_has_no_address_whatever_the_wifi_had_a_moment_ago(app)
 
 
 def test_it_says_when_the_device_is_on_a_network_by_cable(app):
-    assert app.nmcli(devices=ON_A_CABLE).starts().looks().was_said(networks(ALDER_HOME, ALDER_GUEST, NUMBER_9, cable=True))
+    assert app.nmcli(devices=ON_A_CABLE).starts().looks().was_said(networks(cable=True, more=True),
+                                                                   networks(ALDER_HOME, ALDER_GUEST, NUMBER_9, cable=True))
+
+
+def test_a_cable_is_said_at_once_though_networkmanager_knows_no_network(app):
+    """The lead, 27 December, 16:50: with no network known, the only answer came after listening anew, 9.1 s on the
+    Orin NX, and the setup, which goes on at once on a cable, said "Looking for networks" all that while."""
+    app.nmcli(devices=ON_A_CABLE, listening_takes=0.8).starts().looks()
+    assert until(lambda: app.said == [networks(cable=True, more=True)], within_s=0.5), "before it has listened anew"
+    assert app.was_said(networks(cable=True, more=True), networks(ALDER_HOME, ALDER_GUEST, NUMBER_9, cable=True))
+
+
+def test_with_no_network_known_and_no_cable_the_one_answer_is_after_listening(app):
+    """Nothing is to be said before it: the page says that it looks until the networks come."""
+    app.nmcli(listening_takes=0.6).starts().looks()
+    time.sleep(0.3)
+    assert app.said == []
+    assert app.was_said(networks(ALDER_HOME, ALDER_GUEST, NUMBER_9))
 
 
 def test_what_networkmanager_knows_already_is_said_at_once_and_what_it_hears_then_after(app):
