@@ -3,8 +3,10 @@
 // comes down on it and is lifted again inside it.
 //     GlassButton { backdrop: field; icon: "mic-off"; size: 132; lit: true; onTapped: ... }
 // `mark` puts a small light on its upper right, inside the rim: something that is reached through it is
-// under way. It says nothing more, and a tap is the control's as ever.
+// waiting for the user. `busy` puts a small wheel in the light's place, turning by `turn`: something reached
+// through it is under way. Neither says more, and a tap is the control's as ever.
 import QtQuick
+import QtQuick.Shapes
 import LiquidGlass
 
 GlassSurface {
@@ -13,7 +15,9 @@ GlassSurface {
     property string label: ""
     property real size: 132
     property bool lit: false                 // light glass with a dark icon: the thing that is on
-    property bool mark: false                // a small light on it: something behind it is under way
+    property bool mark: false                // a small light on it: something behind it waits for the user
+    property bool busy: false                // a small wheel in its place: something behind it is under way
+    property real turn: 0                    // how far the wheel has turned, in degrees
     property color ink: Look.ink
     signal tapped()
     width: size; height: size; radius: size / 2
@@ -38,6 +42,7 @@ GlassSurface {
         }
     }
     Rectangle {
+        id: mark
         objectName: "mark"
         readonly property real across: Math.round(button.size * 0.17)
         // On the line from the middle to the upper right, its own width inside the edge.
@@ -45,7 +50,30 @@ GlassSurface {
         width: across; height: across; radius: height / 2
         x: button.size / 2 + out - across / 2; y: button.size / 2 - out - across / 2
         color: Look.light
-        visible: button.mark
+        visible: button.mark && !button.busy
+    }
+    // In the light's place, on its middle and a third wider (as small as the light, it read as a "C"):
+    // three quarters of a circle, turning. Still inside the rim.
+    Shape {
+        id: wheelShape
+        objectName: "busy"
+        readonly property real across: Math.round(mark.across * 4 / 3)
+        visible: button.busy
+        x: mark.x + (mark.across - across) / 2; y: mark.y + (mark.across - across) / 2
+        width: across; height: across
+        rotation: button.turn
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+            id: wheel
+            readonly property real stroke: Math.max(2, Math.round(wheelShape.across / 8))
+            strokeColor: Look.light; strokeWidth: stroke
+            fillColor: "transparent"; capStyle: ShapePath.RoundCap
+            PathAngleArc {
+                centerX: wheelShape.across / 2; centerY: wheelShape.across / 2
+                radiusX: (wheelShape.across - wheel.stroke) / 2; radiusY: radiusX
+                startAngle: 0; sweepAngle: 270
+            }
+        }
     }
     TapHandler {
         id: touch

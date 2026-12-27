@@ -301,7 +301,7 @@ Item {
     // degrees of a soft turn at a time, and between the steps nothing on the face changes and nothing is
     // drawn. Dark, nothing of it is seen, and it does not go at all. A step is a frame, and the time between
     // two is not a wait.
-    readonly property bool calm: dark || (mode === "rest" && !paged && !reading && !turning && !sure)
+    readonly property bool calm: dark || (mode === "rest" && !paged && !reading && !turning && !sure && !fetching)
     readonly property int calmSteps: 10                                 // a second
     onCalmChanged: lastFrame = 0
     Timer {
@@ -733,7 +733,8 @@ Item {
             GlassButton {
                 objectName: "settings"; anchors.verticalCenter: parent.verticalCenter
                 backdrop: backdrop; icon: "settings"; size: Look.control
-                mark: face.fetching          // an update is on its way: its row is in there, under General
+                mark: face.update !== ""     // an update is ready to be put in place: its row is in there, under General
+                busy: face.fetching; turn: face.t * 300      // and while it is fetched and put in place, a wheel
                 onTapped: face.settingsTapped()
             }
         }
