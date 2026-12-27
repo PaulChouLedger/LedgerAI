@@ -1,0 +1,6 @@
+Gearbox notes
+
+Gear oil: 75W-90, 1.9 litres. Change it every 60,000 km.
+The clutch is hydraulic. Its master cylinder has no reservoir of its own: it is fed from the brake
+fluid reservoir.
+Second gear crunches a little when cold; it goes once the box is warm.

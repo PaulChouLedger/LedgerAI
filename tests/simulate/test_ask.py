@@ -625,6 +625,63 @@ def test_the_set_about_things_is_what_its_script_writes(monkeypatch):
     assert "Margaret" not in texts[by["What is Margaret Oyelaran's email address?"]["source"]]
 
 
+# --- the set about a directory: a car, in folders three levels deep -------------------------------------
+
+CAR = SIMULATE / "car"
+
+
+def _of_car(monkeypatch, name: str):
+    monkeypatch.syspath_prepend(str(CAR))
+    monkeypatch.delitem(sys.modules, name, raising=False)
+    return importlib.import_module(name)
+
+
+def test_the_directory_about_a_car_is_what_its_script_writes(monkeypatch, tmp_path):
+    """A car's folder with a folder for each part of it, and one inside the engine's. Everything is made up."""
+    make = _of_car(monkeypatch, "make_documents")
+    written = make.write(tmp_path)
+    on_disk = sorted(path.relative_to(CAR / "documents").as_posix() for path in (CAR / "documents").rglob("*") if path.is_file())
+    assert sorted(path.relative_to(tmp_path).as_posix() for path in written) == on_disk == sorted(make.FILES)
+    for path in written:
+        assert path.read_bytes() == (CAR / "documents" / path.relative_to(tmp_path)).read_bytes(), "run tools/simulate/car/make_documents.py"
+    text, facts = make.FILES, make.FACTS
+    assert max(name.count("/") for name in text) == 3, "three levels under the car's folder"
+    # three files of one name, each with its own fluid and none with another's
+    notes = [make.ENGINE_NOTES, make.GEARBOX_NOTES, make.COOLING_NOTES]
+    assert len({name.rsplit("/", 1)[1] for name in notes}) == 1
+    for name, own in zip(notes, (facts["oil"], facts["gear_oil"], f"opens at {facts['thermostat']} C")):
+        assert own in text[name] and sum(own in text[other] for other in text) == 1
+    # an effect that needs two folders: the revs in fifth in the gearbox's, the range and the torque in the engine's
+    assert facts["at_100_in_fifth"] in text[make.GEARBOX] and facts["at_100_in_fifth"] not in text[make.ENGINE_SPEC]
+    assert all(figure in text[make.ENGINE_SPEC] and figure not in text[make.GEARBOX] for figure in (*facts["cruise"], facts["torque_at"]))
+    # a link between two folders: the clutch's fluid is named only in the brakes' sheet
+    assert "brake fluid reservoir" in " ".join(text[make.GEARBOX_NOTES].split()) and facts["brake_fluid"] not in text[make.GEARBOX_NOTES]
+    assert facts["brake_fluid"] in text[make.BRAKES] and facts["fluid_due"] in text[make.BRAKES] and "clutch" not in text[make.BRAKES]
+    # the timing belt is in Electrics, and nothing in Engine names it
+    assert facts["belt_due"] in text[make.ALTERNATOR] and make.ALTERNATOR.split("/")[1] == "Electrics"
+    assert not any("timing belt" in text[name] for name in text if "/Engine/" in name)
+    # the app's reader takes each of them, and the rebuild log alone is long enough for a map
+    monkeypatch.syspath_prepend(str(REPO / "aura"))
+    maps = importlib.import_module("llm.maps")
+    long = [path.relative_to(tmp_path).as_posix() for path in written if len(_as_read(path)[1]) >= maps.FROM_PASSAGES]
+    assert long == [make.REBUILD] and all(_as_read(path)[1] for path in written)
+
+
+def test_the_set_about_a_car_is_what_its_script_writes(monkeypatch):
+    made = _of_car(monkeypatch, "make_questions")
+    assert (CAR / "questions.json").read_text() == made.written(), "run tools/simulate/car/make_questions.py"
+    kinds = [entry["asks"] for entry in made.QUESTIONS]
+    assert {kind: kinds.count(kind) for kind in set(kinds)} == {
+        "whole": 3, "folder": 3, "lookup": 6, "link": 2, "effect": 4, "same_name": 3, "misfiled": 2, "negative": 3}
+    files = set(made.make.FILES)
+    for entry in made.QUESTIONS:
+        named = entry.get("needs") or ([entry["source"]] if "source" in entry else [])
+        assert set(named) <= files
+        if entry["asks"] in ("link", "effect"):
+            assert len({name.split("/")[1] for name in named}) == 2, "a document of each of two folders"
+        assert entry.get("not_found", False) == (entry["asks"] == "negative")
+
+
 # --- a right answer in other words ---------------------------------------------
 
 def test_three_of_the_households_checks_take_a_right_answer_in_other_words(ask):

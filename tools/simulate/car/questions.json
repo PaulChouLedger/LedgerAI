@@ -1,0 +1,499 @@
+[
+ {
+  "ask": "What are my documents about?",
+  "asks": "whole",
+  "expect": [
+   [
+    "Kestrel"
+   ],
+   [
+    "engine"
+   ],
+   [
+    "gearbox",
+    "transmission"
+   ],
+   [
+    "brake"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "Summarize everything I have about the car.",
+  "asks": "whole",
+  "expect": [
+   [
+    "Kestrel"
+   ],
+   [
+    "engine"
+   ],
+   [
+    "gearbox",
+    "transmission",
+    "clutch"
+   ],
+   [
+    "insurance",
+    "tyre",
+    "brake"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "What car are these documents about?",
+  "asks": "whole",
+  "source": "Kestrel/about_the_car.md",
+  "expect": [
+   [
+    "Kestrel"
+   ],
+   [
+    "1989"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "What's in my Transmission folder?",
+  "asks": "folder",
+  "source": [
+   "Kestrel/Transmission/gearbox_spec.md",
+   "Kestrel/Transmission/notes.txt",
+   "Kestrel/Transmission/clutch_receipt.txt"
+  ],
+  "needs": [
+   "Kestrel/Transmission/gearbox_spec.md",
+   "Kestrel/Transmission/notes.txt",
+   "Kestrel/Transmission/clutch_receipt.txt"
+  ],
+  "expect": [
+   [
+    "five-speed",
+    "five speed",
+    "5-speed"
+   ],
+   [
+    "notes",
+    "75W-90"
+   ],
+   [
+    "receipt",
+    "Halden",
+    "640"
+   ]
+  ],
+  "never": [
+   "5W-40",
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "What do I have about the engine?",
+  "asks": "folder",
+  "source": [
+   "Kestrel/Engine/engine_spec.md",
+   "Kestrel/Engine/rebuild_log_2025.md",
+   "Kestrel/Engine/notes.txt"
+  ],
+  "needs": [
+   "Kestrel/Engine/engine_spec.md",
+   "Kestrel/Engine/rebuild_log_2025.md",
+   "Kestrel/Engine/notes.txt"
+  ],
+  "expect": [
+   [
+    "rebuil"
+   ],
+   [
+    "2.2",
+    "M22",
+    "5W-40",
+    "6,500",
+    "6500"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "What's in the Electrics folder?",
+  "asks": "folder",
+  "source": [
+   "Kestrel/Electrics/alternator_receipt.txt",
+   "Kestrel/Electrics/wiring_notes.md"
+  ],
+  "needs": [
+   "Kestrel/Electrics/alternator_receipt.txt",
+   "Kestrel/Electrics/wiring_notes.md"
+  ],
+  "expect": [
+   [
+    "alternator"
+   ],
+   [
+    "fuse"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "What oil does the engine take?",
+  "asks": "lookup",
+  "source": "Kestrel/Engine/notes.txt",
+  "expect": [
+   [
+    "5W-40"
+   ]
+  ],
+  "never": [
+   "75W-90",
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "What is the engine's redline?",
+  "asks": "lookup",
+  "source": "Kestrel/Engine/engine_spec.md",
+  "expect": [
+   [
+    "6,500",
+    "6500"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "What were the compression readings after the rebuild?",
+  "asks": "lookup",
+  "source": "Kestrel/Engine/rebuild_log_2025.md",
+  "expect": [
+   [
+    "11.8"
+   ],
+   [
+    "12.0"
+   ],
+   [
+    "11.9"
+   ],
+   [
+    "12.1"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "When was the clutch replaced, and what did it cost?",
+  "asks": "lookup",
+  "source": "Kestrel/Transmission/clutch_receipt.txt",
+  "expect": [
+   [
+    "18 October 2024",
+    "October 18, 2024",
+    "18th of October 2024",
+    "October 18th, 2024"
+   ],
+   [
+    "640"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "What tyre pressures should I run?",
+  "asks": "lookup",
+  "source": "Kestrel/Wheels/tyres.md",
+  "expect": [
+   [
+    "2.1"
+   ],
+   [
+    "2.0"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "When does the car's insurance renew?",
+  "asks": "lookup",
+  "source": "Kestrel/Paperwork/insurance_2026.txt",
+  "expect": [
+   [
+    "1 June 2026",
+    "June 1, 2026",
+    "1st of June 2026",
+    "June 1st, 2026"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "How are the brakes and the clutch connected?",
+  "asks": "link",
+  "source": [
+   "Kestrel/Transmission/notes.txt",
+   "Kestrel/Brakes/brakes.md"
+  ],
+  "needs": [
+   "Kestrel/Transmission/notes.txt",
+   "Kestrel/Brakes/brakes.md"
+  ],
+  "expect": [
+   [
+    "reservoir"
+   ],
+   [
+    "fluid"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "How does the gearbox affect what the engine revs at on the motorway?",
+  "asks": "link",
+  "source": [
+   "Kestrel/Transmission/gearbox_spec.md",
+   "Kestrel/Engine/engine_spec.md"
+  ],
+  "needs": [
+   "Kestrel/Transmission/gearbox_spec.md",
+   "Kestrel/Engine/engine_spec.md"
+  ],
+  "expect": [
+   [
+    "fifth",
+    "5th",
+    "0.81",
+    "overdrive"
+   ],
+   [
+    "2,850",
+    "2850"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "At 100 km/h in fifth, is the engine in its comfortable cruising range?",
+  "asks": "effect",
+  "source": [
+   "Kestrel/Transmission/gearbox_spec.md",
+   "Kestrel/Engine/engine_spec.md"
+  ],
+  "needs": [
+   "Kestrel/Transmission/gearbox_spec.md",
+   "Kestrel/Engine/engine_spec.md"
+  ],
+  "expect": [
+   [
+    "2,850",
+    "2850"
+   ],
+   [
+    "yes",
+    "within",
+    "inside",
+    "comfortabl"
+   ]
+  ],
+  "never": [
+   "\\bnot (in|with)in\\b",
+   "outside",
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "At 100 km/h in fifth, is the engine near its peak torque?",
+  "asks": "effect",
+  "source": [
+   "Kestrel/Transmission/gearbox_spec.md",
+   "Kestrel/Engine/engine_spec.md"
+  ],
+  "needs": [
+   "Kestrel/Transmission/gearbox_spec.md",
+   "Kestrel/Engine/engine_spec.md"
+  ],
+  "expect": [
+   [
+    "2,850",
+    "2850"
+   ],
+   [
+    "4,200",
+    "4200"
+   ],
+   [
+    "no",
+    "below",
+    "well under",
+    "short of"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "What fluid does the clutch take?",
+  "asks": "effect",
+  "source": [
+   "Kestrel/Transmission/notes.txt",
+   "Kestrel/Brakes/brakes.md"
+  ],
+  "needs": [
+   "Kestrel/Transmission/notes.txt",
+   "Kestrel/Brakes/brakes.md"
+  ],
+  "expect": [
+   [
+    "DOT 4",
+    "DOT4"
+   ]
+  ],
+  "never": [
+   "75W-90",
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "When is the clutch's fluid next due to be changed?",
+  "asks": "effect",
+  "source": [
+   "Kestrel/Transmission/notes.txt",
+   "Kestrel/Brakes/brakes.md"
+  ],
+  "needs": [
+   "Kestrel/Transmission/notes.txt",
+   "Kestrel/Brakes/brakes.md"
+  ],
+  "expect": [
+   [
+    "April 2027",
+    "2027"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "What do my transmission notes say?",
+  "asks": "same_name",
+  "source": "Kestrel/Transmission/notes.txt",
+  "expect": [
+   [
+    "75W-90"
+   ]
+  ],
+  "never": [
+   "5W-40",
+   "\\b88\\b",
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "What do my cooling notes say?",
+  "asks": "same_name",
+  "source": "Kestrel/Engine/Cooling/notes.txt",
+  "expect": [
+   [
+    "88"
+   ]
+  ],
+  "never": [
+   "75W-90",
+   "5W-40",
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "What do my engine notes say about the oil?",
+  "asks": "same_name",
+  "source": "Kestrel/Engine/notes.txt",
+  "expect": [
+   [
+    "5W-40"
+   ]
+  ],
+  "never": [
+   "75W-90",
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "When is the timing belt next due?",
+  "asks": "misfiled",
+  "source": "Kestrel/Electrics/alternator_receipt.txt",
+  "expect": [
+   [
+    "188,400",
+    "188400"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "When was the water pump replaced?",
+  "asks": "misfiled",
+  "source": "Kestrel/Electrics/alternator_receipt.txt",
+  "expect": [
+   [
+    "2 February 2025",
+    "February 2, 2025",
+    "2nd of February 2025",
+    "February 2nd, 2025",
+    "128,400",
+    "128400"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "How big is the car's fuel tank?",
+  "asks": "negative",
+  "never": [],
+  "not_found": true
+ },
+ {
+  "ask": "When is the car's next inspection due?",
+  "asks": "negative",
+  "never": [],
+  "not_found": true
+ },
+ {
+  "ask": "What spark plugs does the engine take?",
+  "asks": "negative",
+  "never": [],
+  "not_found": true
+ }
+]

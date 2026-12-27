@@ -965,15 +965,16 @@ def index_documents(scenario: Path, data: Path, index: Path | None = None) -> di
              + (f"; {left_out} exchange(s) of earlier conversations in it are left out" if left_out else ""))
         return {"index": str(index), "files": len(files), "names": files, "passages": len(passages),
                 "with_their_place": placed, "unreadable": unreadable}
-    (data / "input").mkdir(parents=True)
     documents = scenario / "documents"      # a scenario without the folder is a device nothing was uploaded to
-    for document in sorted(documents.iterdir()) if documents.is_dir() else []:
-        shutil.copy(document, data / "input")
+    if documents.is_dir():                  # with the folders in it, as a directory is uploaded
+        shutil.copytree(documents, data / "input", ignore=shutil.ignore_patterns("__pycache__", ".*"))
+    else:
+        (data / "input").mkdir(parents=True)
 
     began = time.time()
     ingest = Ingest(data)
     ingest.sync()
-    documents = {"files": len(list((data / "input").iterdir())), "passages": ingest.passages(),
+    documents = {"files": sum(path.is_file() for path in (data / "input").rglob("*")), "passages": ingest.passages(),
                  "unreadable": ingest.unreadable(), "index_s": round(time.time() - began, 1)}
     ingest.close()
     tell(f"Documents: {documents['files']} files indexed as {documents['passages']} passages in "

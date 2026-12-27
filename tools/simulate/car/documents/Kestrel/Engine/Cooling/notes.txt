@@ -1,0 +1,5 @@
+Cooling notes
+
+Thermostat: opens at 88 C.
+Coolant: 6.2 litres, half antifreeze and half water. Change it every three years.
+Radiator fan switches on at 96 C.

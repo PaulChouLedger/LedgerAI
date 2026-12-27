@@ -919,6 +919,27 @@ def test_a_scenario_without_documents_is_a_device_nothing_was_uploaded_to(sim, t
     assert list((tmp_path / "data" / "input").iterdir()) == []
 
 
+def test_a_scenario_of_folders_is_copied_with_its_folders_as_a_directory_is_uploaded(sim, tmp_path, monkeypatch):
+    """The ingest names a document by its path in data/input, so a scenario's folders are kept as they are."""
+    (tmp_path / "scenario" / "documents" / "Car" / "Engine").mkdir(parents=True)
+    (tmp_path / "scenario" / "documents" / "Car" / "Engine" / "notes.txt").write_text("Oil: 5W-40.\n")
+    (tmp_path / "scenario" / "documents" / "Car" / ".DS_Store").write_text("")
+    copied = []
+
+    class Ingest:
+        def __init__(self, data):
+            copied.extend(sorted(path.relative_to(data / "input").as_posix() for path in (data / "input").rglob("*") if path.is_file()))
+
+        def sync(self): pass
+        def passages(self): return 1
+        def unreadable(self): return {}
+        def close(self): pass
+    monkeypatch.setitem(sys.modules, "ingest.run", type(sys)("ingest.run"))
+    sys.modules["ingest.run"].Ingest = Ingest
+    about = sim.simulate.index_documents(tmp_path / "scenario", tmp_path / "data")
+    assert copied == ["Car/Engine/notes.txt"] and about["files"] == 1
+
+
 def test_what_the_user_says_is_kept_so_a_machine_without_a_voice_can_say_it(sim, tmp_path, monkeypatch):
     """The Mac's `say` speaks for the user. A board has none: the clips are made on the Mac and taken along."""
     user = sim.user
