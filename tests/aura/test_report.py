@@ -935,6 +935,36 @@ def test_a_report_carries_the_voices_numbers_by_default_and_nothing_of_what_was_
         assert theirs not in voice, theirs
 
 
+def test_what_is_posted_has_whispers_numbers_and_every_line_of_the_log():
+    """The lead, 27 December, 04:05: deliver() struck again what was struck, and the struck [mic] line went
+    (4 on the test puck before, 0 posted; log.txt 197 lines of 200). Struck twice is struck once."""
+    from device.report import voice_numbers
+    noisy = A_QUIET_NIGHT.replace("[listener] heartbeat (playing=False, recording=False)\n" * 400,
+                                  "[listener] Recording started (vad=0.5, rms=0.02)\n"
+                                  "[mic] \"Turn it up.\" (conf=-0.30, nsp=0.02)\n" * 150)
+    voice = voice_numbers(noisy)
+    log = without_what_was_said(noisy)
+    assert without_what_was_said(log) == log and without_what_was_said(voice, last=10 ** 6) == voice
+    sent = []
+    deliver("She stopped.", log, token="123:abc", post=_sent_files(sent), voice=voice)
+    posted = dict(sent)
+    assert posted["log.txt"].decode().count("\n") + 1 == 200 == len(log.splitlines())
+    for name in ("log.txt", "voice.txt"):
+        assert posted[name].decode().count("[mic] (what was said, 11 signs) (conf=-0.30, nsp=0.02)") > 50, name
+        assert b"Turn it up" not in posted[name], name
+
+
+def test_the_near_misses_are_held_to_a_share_so_the_recordings_reach_further_back():
+    from device.report import NEAR_MISSES_MOST, VOICE_LINES, voice_numbers
+    log = ("[listener] Recording started (vad=0.70, rms=0.0400)\n" * 400
+           + "[wake_word] Close to the wake phrase, under the threshold (0.41 < 0.54)\n" * 500)
+    heard = voice_numbers(log).split("lines at most\n", 1)[1].splitlines()
+    assert len(heard) == VOICE_LINES
+    assert sum("Close to the wake phrase" in line for line in heard) == NEAR_MISSES_MOST
+    assert sum("Recording started" in line for line in heard) == VOICE_LINES - NEAR_MISSES_MOST
+    assert heard[-1].startswith("[wake_word] Close"), "the latest near misses are the ones kept"
+
+
 def test_the_settings_in_force_are_read_off_the_modules_the_app_has_loaded():
     import types
     from device.report import in_force
@@ -973,11 +1003,19 @@ def _sent_files(sent):
 
 
 def _his_data(tmp_path):
+    """A data folder as the app writes it: a summary is digests/<id>/digest.json (llm/digest.py), and the maps'
+    folder has the note of how far the reading is beside the maps (llm/maps.py)."""
+    import os
+    from llm import digest, maps
     data = tmp_path / "data"
-    (data / "digests").mkdir(parents=True)
-    (data / "digests" / "digest.json").write_text('{"sections": "Your rent is late."}')
-    (data / "embeddings" / "maps").mkdir(parents=True)
-    (data / "embeddings" / "maps" / "abc.json").write_text('{"whole": "A lease of the flat."}')
+    for at, id in ((1000, "2026-12-25_0300"), (2000, "2026-12-26_0328")):
+        (digest.folder(data) / id).mkdir(parents=True)
+        written = digest.folder(data) / id / digest.FILE
+        written.write_text('{"sections": "Your rent is late."}')
+        os.utime(written, (at, at))
+    maps.maps_dir(data).mkdir(parents=True)
+    (maps.maps_dir(data) / "abc.json").write_text('{"whole": "A lease of the flat."}')
+    maps.note_file(data).write_text('{"abc": {"done": 3, "of": 9}}')
     return data
 
 
@@ -1010,10 +1048,23 @@ def test_the_users_own_goes_only_when_he_turned_it_on_for_that_report(tmp_path, 
         assert ("his conversations, summary reports and maps are attached" in sent[0][1].decode()) == carries
         if carries:
             packed = zipfile.ZipFile(io.BytesIO(dict(sent)[OWN]))
-            assert sorted(packed.namelist()) == ["conversation.log", "digests/digest.json", "embeddings/maps/abc.json"]
+            assert packed.namelist() == ["conversation.log", "digests/2026-12-26_0328/digest.json",
+                                         "digests/2026-12-25_0300/digest.json", "embeddings/maps/abc.json"]
             conversation = packed.read("conversation.log").decode()
             assert "What is the alarm code?" in conversation and "Alder Home" not in conversation
         assert all(b"alarm" not in body for name, body in sent if name != "yours.zip")
+
+
+def test_his_own_is_packed_on_a_board_whose_clock_is_still_in_1970(tmp_path, monkeypatch):
+    """A zip holds no time before 1980: his files are dated 1970 here (_his_data), and so is the clock."""
+    import io
+    import time
+    import zipfile
+    from device.report import own_archive
+    data = _his_data(tmp_path)
+    monkeypatch.setattr(time, "localtime", lambda *_: time.gmtime(5))
+    packed = zipfile.ZipFile(io.BytesIO(own_archive("[speaker] Said 1.3 s", data)))
+    assert len(packed.namelist()) == 4 and packed.read("conversation.log") == b"[speaker] Said 1.3 s"
 
 
 def test_a_report_kept_for_later_keeps_his_choice_and_the_log_of_that_moment(tmp_path, monkeypatch):

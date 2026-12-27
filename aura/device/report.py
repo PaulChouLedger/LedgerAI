@@ -126,11 +126,15 @@ _NOT_IN_THE_LOG = ("HEARD:", "SAID", "[mic]", "Ignoring transcript", "Woken by:"
 _HEARTBEAT = "[listener] heartbeat"
 # Whisper's line of each recording: what it heard, and how sure it was. The numbers go; the words do not.
 _MIC_LINE = re.compile(r"^(?P<before>.*?\[mic\] )\"(?P<said>.*)\" (?P<numbers>\(conf=-?[\d.]+, nsp=[\d.]+\))\s*$")
+# The same line once it was struck: deliver() strikes again what was struck before, and it must stay.
+_MIC_STRUCK = re.compile(r"^.*?\[mic\] \(what was said, \d+ signs\) \(conf=-?[\d.]+, nsp=[\d.]+\)\s*$")
 
 # What a report carries by default for tuning the voice and the microphone (the user, 27 December, 03:26:
 # "Things like speech thresholds detected should be default to further tune voice recognition, mic settings").
 VOICE_FROM_LINES = 10000    # how far back the journal is read for them: past the heartbeats of a quiet day or two
 VOICE_LINES = 400
+NEAR_MISS = "[wake_word] Close to the wake phrase"
+NEAR_MISSES_MOST = 80       # of the VOICE_LINES: 184 of 400 on the test puck, which kept the recordings out
 VOICE_PARTS = ("[wake_word]", "[listener]", "[mic]", "[whisper_engine]", "[lock]", "[volume]", "[alsa_mic]",
                "[boot_mic]", "[enrollment]", "[loudspeaker]", "[chime]")
 # The settings in force, read off the modules the app has loaded: nothing is imported for them.
@@ -150,6 +154,7 @@ OWN_FIELD = "own"
 OWN_LOG_LINES = 3000        # the log as it is on the board, but for the listener's heartbeat
 OWN_MOST_BYTES = 20_000_000     # of the summaries and the maps, before they are packed: Telegram takes 50 MB a file
 OWN_FILE = "yours.zip"
+READING_NOTE = "reading_through.json"   # llm/maps.py's note of how far the reading is: no map, and the dashboard has it
 
 
 def token_in(path: Path, name: str = TOKEN_NAME) -> str:
@@ -329,6 +334,8 @@ def _without_the_zones_name(line: str) -> str:
 def _whispers_numbers(line: str) -> str:
     """Whisper's line of a recording with what it heard struck out and how sure it was kept: what a voice
     is tuned by (27 December). "" for any other line of [mic], which goes as it did: not at all."""
+    if _MIC_STRUCK.match(line):
+        return line
     said = _MIC_LINE.match(line)
     return f"{said['before']}(what was said, {len(said['said'])} signs) {said['numbers']}" if said else ""
 
@@ -420,12 +427,27 @@ def in_force(modules: dict | None = None) -> str:
     return "\n".join(lines)
 
 
+def _near_misses_held(lines: str) -> str:
+    """The last VOICE_LINES of `lines` as they may leave, of which no more than NEAR_MISSES_MOST are the wake
+    word's near misses (its latest), so that the recordings reach further back."""
+    kept, misses = [], 0
+    for line in reversed(without_what_was_said(lines, last=10 ** 6).splitlines()):
+        if NEAR_MISS in line:
+            misses += 1
+            if misses > NEAR_MISSES_MOST:
+                continue
+        kept.append(line)
+        if len(kept) == VOICE_LINES:
+            break
+    return "\n".join(reversed(kept))
+
+
 def voice_numbers(log: str, settings: str = "", tuning: str = "") -> str:
     """What a report carries by default to tune the voice and the microphone by: the settings in force, the
     microphone's tuning at this start, and the lines of the parts that hear, with nothing of what was said."""
     lines = [line for line in _without_heartbeats(log).splitlines()
              if any(part in line for part in VOICE_PARTS) and _HEARTBEAT not in line]
-    heard = without_what_was_said("\n".join(lines), last=VOICE_LINES)
+    heard = _near_misses_held("\n".join(lines))
     parts = [("The settings in force", settings),
              (f"The microphone's tuning at this start ({TUNING_UNIT})", without_what_was_said(tuning, last=80)),
              (f"What the parts that hear wrote, the last {VOICE_LINES} lines at most", heard)]
@@ -450,13 +472,16 @@ def own_archive(log: str, data_dir: Path | None = None) -> bytes:
     import io
     import zipfile
     data_dir = Path(DATA_DIR if data_dir is None else data_dir)
-    files = [data_dir / "digests" / "digest.json"]
-    maps = data_dir / "embeddings" / "maps"
-    if maps.is_dir():
-        files += sorted(maps.glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True)
+    newest_first = lambda paths: sorted(paths, key=lambda path: path.stat().st_mtime, reverse=True)
+    files = newest_first((data_dir / "digests").glob("*/digest.json"))      # llm/digest.py: digests/<id>/digest.json
+    files += newest_first(path for path in (data_dir / "embeddings" / "maps").glob("*.json")
+                          if path.name != READING_NOTE)
     packed, used = io.BytesIO(), len(log.encode())
-    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("conversation.log", _without_the_places(log))
+    # A zip holds no time before 1980, and a board whose clock the network has not set yet may be in 1970.
+    now = zipfile.ZipInfo("conversation.log", max(time.localtime()[:6], (1980, 1, 1, 0, 0, 0)))
+    now.compress_type = zipfile.ZIP_DEFLATED
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as archive:
+        archive.writestr(now, _without_the_places(log))
         for path in files:
             try:
                 size = path.stat().st_size
