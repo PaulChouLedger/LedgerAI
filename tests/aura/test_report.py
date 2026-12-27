@@ -32,6 +32,12 @@ def _what_a_recording_does(*args):
     return namespace["_what_a_recording_does"](*args)
 
 
+@pytest.fixture(autouse=True)
+def no_voice_numbers(monkeypatch):
+    """The voice's numbers are a file of their own, tested by themselves: here no journal is read for them."""
+    monkeypatch.setattr("device.report.recent_voice", lambda: "")
+
+
 @pytest.fixture
 def reporter(tmp_path, monkeypatch):
     monkeypatch.setattr("device.report.recent_log", lambda: "boot ok\nerror: the disk timed out")
@@ -785,7 +791,8 @@ def test_what_nmcli_wrote_in_more_lines_than_one_is_nmclis_to_the_next_line_of_t
     assert log == ("[wifi] Could not join network 1: Error: it failed.\n"
                    "  the connection (a name) was not activated\n"
                    "[speaker] Said 1.3 s, made in 0.41 s\n"
-                   "KeyError: 'Alder Home'"), "what follows another part's line is not nmcli's"
+                   "KeyError: (what was said, 10 signs)"), \
+        "what follows another part's line is not nmcli's, and what an error's own text quotes is struck out"
 
 
 def test_the_lines_that_name_a_network_are_the_ones_the_app_writes():
@@ -897,3 +904,157 @@ def test_the_lines_that_name_a_zone_are_the_time_zones_own():
 def test_the_second_bot_posts_to_a_chat_of_its_own():
     """The user, 24 December: the backup chat is 5454025458, a basic group, which the Bot API knows without -100."""
     assert BACKUP_CHAT_ID == "-5454025458" and BACKUP_CHAT_ID != CHAT_ID
+
+
+# The user, 27 December, 03:26: "Will logs sent by users include their conversations, summary reports, dom mt
+# context maps for debugging? It should not by default, but option to add it should be made available on the form
+# of a toggle for debugging purposes. Things like speech thresholds detected should be default to further tune voice
+# recognition, mic settings etc".
+
+A_QUIET_NIGHT = ("[wake_word] Heard the wake phrase (score 0.81, level 0.34)\n"
+                 "[wake_word] Close to the wake phrase, under the threshold (0.41 < 0.54)\n"
+                 "[listener] Recording started (vad=0.62, rms=0.0310)\n"
+                 "[mic] \"What is the alarm code?\" (conf=-0.21, nsp=0.01)\n"
+                 "[speaker] Saying \"The alarm code is 4471.\", begun 0.52 s after it was asked for\n"
+                 "[lock] Not the voice she learned (score 0.31, 0.50 needed): she stays locked\n"
+                 "[listener] The app's gain took 7% of the recording beyond full scale; Whisper is given it\n"
+                 "[upload] tax return 2025.pdf (9 bytes) → /x/data/input/tax return 2025.pdf\n"
+                 + "[listener] heartbeat (playing=False, recording=False)\n" * 400)
+
+
+def test_a_report_carries_the_voices_numbers_by_default_and_nothing_of_what_was_said():
+    from device.report import voice_numbers
+    voice = voice_numbers(A_QUIET_NIGHT, "speech.wake_word.THRESHOLD = 0.54", "[tune] AGC on\n[tune] AEC on")
+    assert "== The settings in force\nspeech.wake_word.THRESHOLD = 0.54" in voice
+    assert "[tune] AGC on" in voice
+    for numbers in ("score 0.81, level 0.34", "under the threshold (0.41 < 0.54)", "vad=0.62, rms=0.0310",
+                    "[mic] (what was said, 23 signs) (conf=-0.21, nsp=0.01)", "score 0.31, 0.50 needed",
+                    "7% of the recording beyond full scale"):
+        assert numbers in voice, numbers
+    for theirs in ("alarm", "4471", "tax return", "[speaker]", "[upload]", "heartbeat"):
+        assert theirs not in voice, theirs
+
+
+def test_the_settings_in_force_are_read_off_the_modules_the_app_has_loaded():
+    import types
+    from device.report import in_force
+    modules = {"speech.wake_word": types.SimpleNamespace(THRESHOLD=0.54, LOG_FROM=0.2),
+               "speech.listener": types.SimpleNamespace(VAD_START_THRESH=0.45, MIC_CHANNEL=0),
+               "core.config": types.SimpleNamespace(MIC_GAIN=1.0, EMBEDDING_MATCH_THRESHOLD=0.5),
+               "core.state": types.SimpleNamespace(state=types.SimpleNamespace(volume=75))}
+    said = in_force(modules).splitlines()
+    assert "speech.wake_word.THRESHOLD = 0.54" in said and "speech.listener.VAD_START_THRESH = 0.45" in said
+    assert "core.config.MIC_GAIN = 1.0" in said and said[-1] == "volume = 75"
+    assert in_force({}) == "", "a module that is not loaded is not imported for it"
+
+
+def test_the_recent_log_reaches_past_the_heartbeats_of_a_quiet_night(monkeypatch):
+    """On the test puck at 03:27 the last 200 lines were all heartbeats, back to 01:47 (the lead)."""
+    import subprocess
+    import types
+    from device import report
+    asked = []
+
+    def run(command, **_kw):
+        asked.append(command)
+        return types.SimpleNamespace(returncode=0, stdout=A_QUIET_NIGHT)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    log = report.recent_log()
+    assert "score 0.81" in log and log.count("heartbeat") == 1 and log.splitlines()[-1].endswith("recording=False)")
+    assert str(report.LOG_FROM_LINES) in asked[0]
+
+
+def _sent_files(sent):
+    def post(url, fields, filename="", file_bytes=b""):
+        sent.append((filename, file_bytes) if filename else ("", fields["text"].encode()))
+        return {"ok": True}
+    return post
+
+
+def _his_data(tmp_path):
+    data = tmp_path / "data"
+    (data / "digests").mkdir(parents=True)
+    (data / "digests" / "digest.json").write_text('{"sections": "Your rent is late."}')
+    (data / "embeddings" / "maps").mkdir(parents=True)
+    (data / "embeddings" / "maps" / "abc.json").write_text('{"whole": "A lease of the flat."}')
+    return data
+
+
+def _his_own(monkeypatch):
+    monkeypatch.setattr("device.report.recent_log", lambda: "[speaker] Said 1.3 s, made in 0.41 s")
+    monkeypatch.setattr("device.report.recent_voice", lambda: "== The settings in force\nvolume = 75")
+    monkeypatch.setattr("device.report.own_log", lambda: "[mic] \"What is the alarm code?\" (conf=-0.21, nsp=0.01)\n"
+                                                         "[wifi] Joined Alder Home")
+
+
+def test_the_users_own_goes_only_when_he_turned_it_on_for_that_report(tmp_path, monkeypatch):
+    import io
+    import zipfile
+    _his_own(monkeypatch)
+    data = _his_data(tmp_path)
+    for own, carries in ((None, False), (False, False), ("yes", False), (True, True)):
+        sent = []
+        made = Reporter(token="123:abc", queue=tmp_path / "queue", post=_sent_files(sent), data_dir=data)
+        made._on_send(text="She stopped halfway.", handle="", **({} if own is None else {"own": own}))
+        import time
+        for _ in range(100):
+            if len(sent) >= 3 + carries:
+                break
+            time.sleep(0.02)
+        made.close()
+        names = [name for name, _body in sent]
+        OWN = "yours.zip"
+        assert names[:3] == ["", "log.txt", "voice.txt"], own
+        assert (OWN in names) == carries, own
+        assert ("his conversations, summary reports and maps are attached" in sent[0][1].decode()) == carries
+        if carries:
+            packed = zipfile.ZipFile(io.BytesIO(dict(sent)[OWN]))
+            assert sorted(packed.namelist()) == ["conversation.log", "digests/digest.json", "embeddings/maps/abc.json"]
+            conversation = packed.read("conversation.log").decode()
+            assert "What is the alarm code?" in conversation and "Alder Home" not in conversation
+        assert all(b"alarm" not in body for name, body in sent if name != "yours.zip")
+
+
+def test_a_report_kept_for_later_keeps_his_choice_and_the_log_of_that_moment(tmp_path, monkeypatch):
+    import json
+    _his_own(monkeypatch)
+    sent, down = [], {"yes": True}
+
+    def post(url, fields, filename="", file_bytes=b""):
+        if down["yes"]:
+            raise OSError("offline")
+        return _sent_files(sent)(url, fields, filename, file_bytes)
+
+    made = Reporter(token="123:abc", queue=tmp_path / "queue", post=post, data_dir=_his_data(tmp_path))
+    made._send("She stopped halfway.", "", own=True)
+    kept = json.loads(next((tmp_path / "queue").glob("*.json")).read_text())
+    assert kept["own"] is True and "alarm code" in kept["own_log"] and "volume = 75" in kept["voice"]
+    monkeypatch.setattr("device.report.own_log", lambda: "a later log")
+    down["yes"] = False
+    made._flush()
+    made.close()
+    assert [name for name, _body in sent] == ["", "log.txt", "voice.txt", "yours.zip"]
+
+
+def test_the_lines_of_the_update_never_carry_the_users_own(tmp_path):
+    import json
+    made = Reporter(token="", queue=tmp_path, post=lambda *a, **k: {"ok": True})
+    made._keep(INSTALLED, "", "", "", report=False, own=True, own_log="what was said", voice="numbers")
+    made.close()
+    kept = json.loads(next(tmp_path.glob("*.json")).read_text())
+    assert "own" not in kept and "own_log" not in kept and "voice" not in kept
+
+
+def test_a_path_into_his_data_and_an_errors_own_text_are_struck_out_wherever_they_stand():
+    log = without_what_was_said(
+        "[aura] Could not open /home/aura/LedgerAI/data/input/Taxes 2025/return.pdf for reading\n"
+        "Traceback (most recent call last):\n"
+        '  File "/home/aura/LedgerAI/aura/ingest/run.py", line 40, in read\n'
+        "FileNotFoundError: [Errno 2] No such file or directory: 'Taxes 2025/return.pdf'\n"
+        "[ingest] Document 4: parse did not end well (ValueError: 'Dear Elena, your rent'), try 1 of 3\n"
+        "[bus] ERROR in handler for 'digest.ready': 'Elena Marsh'")
+    for theirs in ("Taxes", "return.pdf", "Elena", "rent"):
+        assert theirs not in log, theirs
+    assert '  File "/home/aura/LedgerAI/aura/ingest/run.py", line 40, in read' in log
+    assert "data/input/(a name)" in log and "[ingest] Document 4: parse did not end well" in log

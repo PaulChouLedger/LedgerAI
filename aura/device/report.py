@@ -15,7 +15,8 @@ oldest first. A bot whose token Telegram refuses (401: revoked; 403: put out
 of its chat) owes nothing: what it would have sent is not kept for it.
 A report counts as sent ("report.sent") when either bot sent it.
 
-    listens: "report.send"   text, handle   the words, and who to find in Telegram
+    listens: "report.send"   text, handle, own   the words, who to find in Telegram, and
+                                            whether his own goes with it (true only)
              "update.installed"             a pack is proven and stays: the chat is told
     emits:   "report.sent"                   the chat has them
              "report.saved"                  it could not be sent; it is on disk,
@@ -57,6 +58,31 @@ which is where it names the network ("No network with SSID (a name) found").
 lines of device/zone.py say "(a zone)" for the zone's name, and keep how
 far it is from UTC, which is what a wrong time is found by ("The board's
 time zone is (a zone) now, UTC+1; it was (a zone)").
+
+**Every report carries the voice's numbers, in a file of their own, voice.txt**
+(the user, 27 December, 03:26: "Things like speech thresholds detected should
+be default to further tune voice recognition, mic settings"): the settings in
+force (read off the modules the app has loaded), the microphone's tuning at
+this start, and the lines of the parts that hear from the last 10,000 lines of
+the log, the listener's heartbeat left out: wake word scores and near misses,
+the speech detector and the level of each recording, the lock's score and what
+it needs, Whisper's confidence and no-speech (its line with what it heard
+struck out), the gain beyond full scale, the volume. Nothing of what was said,
+and no sound. The 200 lines of the log are those that are not the heartbeat,
+which had filled them after a quiet stretch.
+
+**Only when the user turns it on for that report** ("own" true on report.send),
+yours.zip goes with it: the log as the board has it, what was said and what she
+answered with it, the last 3,000 lines but for the heartbeat and the names of
+networks and the zone; his summary reports; the maps of his documents, the
+newest first, as far as 20 MB in all. A report kept for later keeps his choice
+and the log of that moment; the update's own lines never carry it. What he told
+her (data/told/) and the documents themselves are never sent.
+
+**An error's own text is struck out as a quotation is**: a line with no part's
+name (but a traceback's line of the app's own code), and the lines of the parts
+whose errors may quote what they were given ([ingest], [bus], ...). A path into
+data/input/, told/, parsed/, digests/ or reports/ is "(a name)" after the folder.
 The token is never printed.
 """
 
@@ -94,8 +120,36 @@ BOTS = ("main", "backup")
 REFUSED_FOR_GOOD = (401, 403)
 PLACEHOLDER = "your_telegram_bot_token"
 LOG_LINES = 200
+LOG_FROM_LINES = 3000       # how far back the journal is read for the 200 lines that are not the listener's heartbeat
 # Lines that are what someone said, or what Aura said back.
 _NOT_IN_THE_LOG = ("HEARD:", "SAID", "[mic]", "Ignoring transcript", "Woken by:")
+_HEARTBEAT = "[listener] heartbeat"
+# Whisper's line of each recording: what it heard, and how sure it was. The numbers go; the words do not.
+_MIC_LINE = re.compile(r"^(?P<before>.*?\[mic\] )\"(?P<said>.*)\" (?P<numbers>\(conf=-?[\d.]+, nsp=[\d.]+\))\s*$")
+
+# What a report carries by default for tuning the voice and the microphone (the user, 27 December, 03:26:
+# "Things like speech thresholds detected should be default to further tune voice recognition, mic settings").
+VOICE_FROM_LINES = 10000    # how far back the journal is read for them: past the heartbeats of a quiet day or two
+VOICE_LINES = 400
+VOICE_PARTS = ("[wake_word]", "[listener]", "[mic]", "[whisper_engine]", "[lock]", "[volume]", "[alsa_mic]",
+               "[boot_mic]", "[enrollment]", "[loudspeaker]", "[chime]")
+# The settings in force, read off the modules the app has loaded: nothing is imported for them.
+IN_FORCE = {
+    "core.config": ("MIC_GAIN", "TTS_VOLUME", "TTS_GAIN", "EMBEDDING_MATCH_THRESHOLD"),
+    "speech.wake_word": ("THRESHOLD", "LOG_FROM"),
+    "speech.listener": ("MIC_CHANNEL", "VAD_START_THRESH", "VAD_CONFIRM_FRAMES", "VAD_SILENCE_THRESH", "SILENCE_TIMEOUT",
+                        "MIN_SPEECH_S", "MIN_RMS_TO_RECORD", "WHISPER_LEVEL", "WHISPER_MAX_NO_SPEECH", "FOLLOW_UP_S",
+                        "BARGEIN_VAD_THRESH", "BARGEIN_RMS_MIN", "BARGEIN_RATIO_MIN", "ECHO_HOLDOFF_S"),
+    "boot.lock": ("NO_TRY_UNDER_S", "NO_TRY_FAINTER_THAN"),
+}
+TUNING_UNIT = "xvf3800-tuning.service"
+
+# What the user's own may add, only when he turns it on for that report (the same words: "It should not by
+# default, but option to add it should be made available on the form of a toggle for debugging purposes").
+OWN_FIELD = "own"
+OWN_LOG_LINES = 3000        # the log as it is on the board, but for the listener's heartbeat
+OWN_MOST_BYTES = 20_000_000     # of the summaries and the maps, before they are packed: Telegram takes 50 MB a file
+OWN_FILE = "yours.zip"
 
 
 def token_in(path: Path, name: str = TOKEN_NAME) -> str:
@@ -117,8 +171,16 @@ def token_in(path: Path, name: str = TOKEN_NAME) -> str:
 # The parts that hear, answer and speak. Whatever one of their lines quotes
 # is what somebody said, or what she said, which is often what a document says.
 QUOTES_WHAT_WAS_SAID = ("[listener]", "[mic]", "[whisper_engine]", "[conversation]", "[llm_client]", "[llm_engine]",
-                        "[speaker]", "[boot]", "[lock]", "[household]", "[enrollment]")
+                        "[speaker]", "[boot]", "[lock]", "[household]", "[enrollment]",
+                        # Parts whose lines end in an error's own text, which may quote what it was given: a
+                        # sentence of a document, or of what was said (27 December).
+                        "[bus]", "[ingest]", "[keeps]", "[told]", "[filler]", "[reads]", "[digest]", "[maps]")
 _QUOTE_MARKS = "\"'"
+# A line of a traceback that names the app's own code, which is sent as it is; any other line with no part's
+# name is an error's own text, or something a library wrote, and what it quotes is struck out.
+_CODES_LINE = re.compile(r'^\s*File "[^"]+\.py", line \d+')
+# A path into what is the user's own on the board, wherever a line has one: what follows it is a name of his.
+_HIS_PATH = re.compile(r"(data/(?:input|told|parsed|digests|reports)/)[^'\"\n]*")
 
 # The lines of the upload page that name a document (device/upload.py), and what is left of each.
 _UPLOAD_LINES = (
@@ -185,6 +247,11 @@ def _without_what_it_quotes(line: str) -> str:
     that was anybody's."""
     if not any(part in line for part in QUOTES_WHAT_WAS_SAID):
         return line
+    return _struck(line)
+
+
+def _struck(line: str) -> str:
+    """`line` from its first quotation mark to its last struck out, and their length left."""
     marks = [at for at, sign in enumerate(line) if sign in _QUOTE_MARKS]
     if len(marks) < 2:
         return line
@@ -259,13 +326,25 @@ def _without_the_zones_name(line: str) -> str:
     return before + mark + _ZONES_NAME.sub(_A_ZONE, said) if mark else line
 
 
-def without_what_was_said(log: str) -> str:
+def _whispers_numbers(line: str) -> str:
+    """Whisper's line of a recording with what it heard struck out and how sure it was kept: what a voice
+    is tuned by (27 December). "" for any other line of [mic], which goes as it did: not at all."""
+    said = _MIC_LINE.match(line)
+    return f"{said['before']}(what was said, {len(said['said'])} signs) {said['numbers']}" if said else ""
+
+
+def without_what_was_said(log: str, last: int = LOG_LINES) -> str:
     """`log` as it may leave the device: without the lines that are what
     anyone said, without what the other lines quote, without the names of
     the user's documents, of the Wi-Fi's networks and of the time zone
-    the board is in, and only the last stretch of what remains."""
+    the board is in, and only the last `last` lines of what remains."""
     kept, networks, nmcli_goes_on = [], {}, False
     for line in log.splitlines():
+        if "[mic]" in line:
+            line = _whispers_numbers(line)
+            if line:
+                kept.append(line)
+            continue
         if any(mark in line for mark in _NOT_IN_THE_LOG):
             continue
         if _WIFI in line:
@@ -278,22 +357,121 @@ def without_what_was_said(log: str) -> str:
             line = _without_quotes(line)        # what nmcli wrote had more than one line: the others are its too
         else:
             nmcli_goes_on = False
-        kept.append(_without_what_it_quotes(_without_the_documents_names(line)))
-    return "\n".join(kept[-LOG_LINES:])
+            if not line.lstrip().startswith("[") and not _CODES_LINE.match(line):
+                line = _struck(line)            # an error's own text, or a library's
+        line = _HIS_PATH.sub(r"\1(a name)", _without_what_it_quotes(_without_the_documents_names(line)))
+        kept.append(line)
+    return "\n".join(kept[-last:])
+
+
+def _without_the_places(log: str) -> str:
+    """`log` with nothing struck out but the names of the Wi-Fi's networks and of the time zone: the log of a
+    report that carries the user's own, at his word."""
+    kept, networks, nmcli_goes_on = [], {}, False
+    for line in log.splitlines():
+        if _WIFI in line:
+            nmcli_goes_on = True
+            line = _without_the_networks_name(line, networks)
+        elif _ZONE in line:
+            nmcli_goes_on = False
+            line = _without_the_zones_name(line)
+        elif nmcli_goes_on and not line.lstrip().startswith("["):
+            line = _without_quotes(line)
+        else:
+            nmcli_goes_on = False
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _without_heartbeats(log: str) -> str:
+    """`log` with the listener's heartbeat once, its last: every 30 s, it filled the 200 lines of a
+    report sent after a quiet stretch, back an hour and a half (the lead, 27 December, 03:27)."""
+    lines = log.splitlines()
+    last = max((n for n, line in enumerate(lines) if _HEARTBEAT in line), default=-1)
+    return "\n".join(line for n, line in enumerate(lines) if _HEARTBEAT not in line or n == last)
+
+
+def _journal(unit: str, lines: int, this_start: bool = False) -> str:
+    """The last `lines` of `unit`'s journal as they were written, or "" when there is none."""
+    try:
+        out = subprocess.run(["journalctl", "-u", unit, "-n", str(lines), "--no-pager", "-o", "cat"]
+                             + (["-b"] if this_start else []), capture_output=True, text=True, timeout=8)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return out.stdout if out.returncode == 0 else ""
+
+
+def in_force(modules: dict | None = None) -> str:
+    """The settings the voice and the microphone are held to now, one a line, read off the modules the app
+    has loaded (none is imported here), and the user's volume."""
+    import sys
+    modules = sys.modules if modules is None else modules
+    lines = []
+    for name, settings in IN_FORCE.items():
+        module = modules.get(name)
+        for setting in settings:
+            value = getattr(module, setting, None) if module is not None else None
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                lines.append(f"{name}.{setting} = {value}")
+    state = modules.get("core.state")
+    volume = getattr(getattr(state, "state", None), "volume", None)
+    if isinstance(volume, int):
+        lines.append(f"volume = {volume}")
+    return "\n".join(lines)
+
+
+def voice_numbers(log: str, settings: str = "", tuning: str = "") -> str:
+    """What a report carries by default to tune the voice and the microphone by: the settings in force, the
+    microphone's tuning at this start, and the lines of the parts that hear, with nothing of what was said."""
+    lines = [line for line in _without_heartbeats(log).splitlines()
+             if any(part in line for part in VOICE_PARTS) and _HEARTBEAT not in line]
+    heard = without_what_was_said("\n".join(lines), last=VOICE_LINES)
+    parts = [("The settings in force", settings),
+             (f"The microphone's tuning at this start ({TUNING_UNIT})", without_what_was_said(tuning, last=80)),
+             (f"What the parts that hear wrote, the last {VOICE_LINES} lines at most", heard)]
+    return "\n\n".join(f"== {title}\n{said.strip() or '(nothing)'}" for title, said in parts)
+
+
+def recent_voice() -> str:
+    return voice_numbers(_journal("aura4.service", VOICE_FROM_LINES), in_force(), _journal(TUNING_UNIT, 80, this_start=True))
+
+
+def own_log() -> str:
+    """The app's log as the board has it, what was said and what she answered with it, but for the
+    listener's heartbeat and the names of networks and the zone: only at the user's word."""
+    lines = _without_heartbeats(_journal("aura4.service", OWN_LOG_LINES * 2)).splitlines()
+    return "\n".join(lines[-OWN_LOG_LINES:])
+
+
+def own_archive(log: str, data_dir: Path | None = None) -> bytes:
+    """The user's own, packed: the log of `log`, his summary reports, and the maps of his documents, the
+    newest first as far as OWN_MOST_BYTES. Read when it is sent, so a report kept for later has them as
+    they are then; its log is the one of when he sent it."""
+    import io
+    import zipfile
+    data_dir = Path(DATA_DIR if data_dir is None else data_dir)
+    files = [data_dir / "digests" / "digest.json"]
+    maps = data_dir / "embeddings" / "maps"
+    if maps.is_dir():
+        files += sorted(maps.glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True)
+    packed, used = io.BytesIO(), len(log.encode())
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("conversation.log", _without_the_places(log))
+        for path in files:
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            if used + size > OWN_MOST_BYTES:
+                continue
+            archive.write(path, path.relative_to(data_dir).as_posix())
+            used += size
+    return packed.getvalue()
 
 
 def recent_log() -> str:
-    """The app's recent log from the board's journal, or "" when there is none."""
-    try:
-        out = subprocess.run(
-            ["journalctl", "-u", "aura4.service", "-n", str(LOG_LINES), "--no-pager", "-o", "cat"],
-            capture_output=True, text=True, timeout=8,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    if out.returncode != 0:
-        return ""
-    return without_what_was_said(out.stdout)
+    """The app's recent log from the board's journal, the heartbeat once, or "" when there is none."""
+    return without_what_was_said(_without_heartbeats(_journal("aura4.service", LOG_FROM_LINES)))
 
 
 INSTALLED = "A new pack was installed, and the device has started from it."
@@ -329,9 +507,10 @@ def log_before_the_pack_was_put_back() -> str:
     return log_of_the_start_that_failed(out.stdout) if out.returncode == 0 else ""
 
 
-def _message(hostname: str, text: str, stamp: str, attached: bool, handle: str = "", report: bool = True) -> str:
-    """What the chat is sent. A report says whether its log came with it; a
-    line of the device's own (`report` False) has no log to speak of."""
+def _message(hostname: str, text: str, stamp: str, attached: bool, handle: str = "", report: bool = True,
+             own: bool = False) -> str:
+    """What the chat is sent. A report says whether its log came with it, and whether the user's own did;
+    a line of the device's own (`report` False) has no log to speak of."""
     lines = [f"Report from {hostname}" if report else f"From {hostname}"]
     if stamp:
         lines.append(stamp.splitlines()[0][:200])
@@ -340,6 +519,8 @@ def _message(hostname: str, text: str, stamp: str, attached: bool, handle: str =
     lines += ["", text.strip()[:3500]]
     if report:
         lines += ["", "The recent log is attached." if attached else "The recent log could not be read."]
+        if own:
+            lines.append(f"At the user's word, his conversations, summary reports and maps are attached ({OWN_FILE}).")
     return "\n".join(lines)[:4096]
 
 
@@ -360,7 +541,7 @@ def _post(url: str, fields: dict, filename: str = "", file_bytes: bytes = b"") -
             body += f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".encode()
         body += (
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{filename}\"\r\n"
-            f"Content-Type: text/plain\r\n\r\n"
+            f"Content-Type: {'application/zip' if filename.endswith('.zip') else 'text/plain'}\r\n\r\n"
         ).encode() + file_bytes + f"\r\n--{boundary}--\r\n".encode()
         request = urllib.request.Request(url, data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
     else:
@@ -371,15 +552,18 @@ def _post(url: str, fields: dict, filename: str = "", file_bytes: bytes = b"") -
 
 def deliver(text: str, log: str, token: str, chat_id: str = CHAT_ID, post=_post,
             hostname: str = "", stamp: str = "", handle: str = "", report: bool = True,
-            refused: list | None = None) -> bool:
-    """Send `text` to `chat_id`, and `log` after it as a file. False when
-    the message does not go: the caller keeps the report and tries again,
-    unless Telegram refused the token for good, whose code is then put in
-    `refused`."""
+            refused: list | None = None, voice: str = "", own_log: str | None = None,
+            data_dir: Path | None = None) -> bool:
+    """Send `text` to `chat_id`, and `log` after it as a file, with the voice's numbers as another, and
+    the user's own as a third when `own_log` is given (he turned it on). False when the message does not
+    go: the caller keeps the report and tries again, unless Telegram refused the token for good, whose
+    code is then put in `refused`."""
     host = hostname or signs_as()
     # Whatever the caller made of the log: a report kept by code of before this was written has its log as it came.
     log = without_what_was_said(log)
-    note = _message(host, text, stamp, bool(log.strip()), handle, report)
+    voice = without_what_was_said(voice, last=10 ** 6) if voice.strip() else ""
+    own = report and own_log is not None
+    note = _message(host, text, stamp, bool(log.strip()), handle, report, own)
     api = f"https://api.telegram.org/bot{token}"
     try:
         sent = post(f"{api}/sendMessage", {"chat_id": chat_id, "text": note})
@@ -393,9 +577,14 @@ def deliver(text: str, log: str, token: str, chat_id: str = CHAT_ID, post=_post,
         return False
     except (OSError, urllib.error.URLError, ValueError, KeyError):
         return False
-    if log.strip():
+    files = [("log.txt", lambda: log.encode() if log.strip() else b""),
+             ("voice.txt", lambda: voice.encode()),
+             (OWN_FILE, lambda: own_archive(own_log, data_dir) if own else b"")]
+    for filename, made in files:
         try:
-            post(f"{api}/sendDocument", {"chat_id": chat_id, "caption": host}, "log.txt", log.encode())
+            body = made()
+            if body:
+                post(f"{api}/sendDocument", {"chat_id": chat_id, "caption": host}, filename, body)
         except (OSError, urllib.error.URLError, ValueError, KeyError):
             pass
     return True
@@ -406,7 +595,8 @@ class Reporter:
 
     def __init__(self, token: str = "", chat_id: str = "", queue: Path = QUEUE, post=_post,
                  put_back: Path = PUT_BACK, failed_log=log_before_the_pack_was_put_back,
-                 backup_token: str = "", backup_chat_id: str = "") -> None:
+                 backup_token: str = "", backup_chat_id: str = "", data_dir: Path | None = None) -> None:
+        self._data_dir = data_dir
         self._token = token
         self._chat_id = chat_id
         self._backup_token = backup_token
@@ -445,7 +635,8 @@ class Reporter:
             token, chat = bots[name]
             if deliver(kept.get("text", ""), kept.get("log", ""), token, chat_id=chat, post=self._post,
                        stamp=kept.get("stamp", ""), handle=kept.get("handle", ""), report=kept.get("report", True),
-                       refused=refused):
+                       refused=refused, voice=kept.get("voice", ""),
+                       own_log=kept.get("own_log") if kept.get(OWN_FIELD) else None, data_dir=self._data_dir):
                 sent.append(name)
             elif refused:
                 print(f"[report] Telegram refuses the {name} bot ({refused[0]}): it is not kept for that bot")
@@ -493,37 +684,44 @@ class Reporter:
             print(f"[report] Only the {next(iter(bots))} bot can send: there is no second one to fall back on")
         self._flush()
 
-    def _on_send(self, text: str = "", handle: str = "", **_kw) -> None:
+    def _on_send(self, text: str = "", handle: str = "", **kw) -> None:
         words = (text or "").strip()
         if not words:
             return
-        threading.Thread(target=self._send, args=(words, handle.strip()), daemon=True, name="report-send").start()
+        own = kw.get(OWN_FIELD) is True             # off when it is missing, or anything but true
+        threading.Thread(target=self._send, args=(words, handle.strip(), own), daemon=True, name="report-send").start()
 
-    def _send(self, words: str, handle: str) -> None:
+    def _send(self, words: str, handle: str, own: bool = False) -> None:
         log = recent_log()
+        more = {"voice": recent_voice()}
+        if own:
+            more.update({OWN_FIELD: True, "own_log": own_log()})
         stamp = _stamp()
         bots = self.bots()
         # Anything kept before goes first, so that each bot sends in order.
         self._flush()
-        sent, still = self._deliver(bots, list(bots), {"text": words, "log": log, "stamp": stamp, "handle": handle})
+        sent, still = self._deliver(bots, list(bots), {"text": words, "log": log, "stamp": stamp, "handle": handle, **more})
         if sent:
-            print(f"[report] Sent ({len(words)} characters) by the {' and the '.join(sent)} bot")
+            print(f"[report] Sent ({len(words)} characters) by the {' and the '.join(sent)} bot"
+                  + (", with the user's own at his word" if own else ""))
             if still:
-                self._keep(words, log, stamp, handle, owed=still)
+                self._keep(words, log, stamp, handle, owed=still, **more)
             bus.emit("report.sent")
             return
-        self._keep(words, log, stamp, handle, owed=still or None)
+        self._keep(words, log, stamp, handle, owed=still or None, **more)
         print("[report] Kept — it will be sent when it can be")
         bus.emit("report.saved")
 
     def _keep(self, words: str, log: str, stamp: str, handle: str, report: bool = True,
-              owed: list | None = None) -> None:
-        """Keep a message for the bots of `owed`; None is every bot that can send when it is sent."""
+              owed: list | None = None, **more) -> None:
+        """Keep a message for the bots of `owed`; None is every bot that can send when it is sent. `more` is
+        the voice's numbers, and the user's choice to send his own with the log of that moment: a report
+        kept for later keeps them. The device's own lines have neither."""
         self._queue.mkdir(parents=True, exist_ok=True)
         # Oldest first by name, also for two that are kept in the same second.
         path = self._queue / f"{time.time():.6f}-{uuid.uuid4().hex[:8]}.json"
         path.write_text(json.dumps({"text": words, "log": log, "stamp": stamp, "handle": handle, "report": report,
-                                    "owed": owed}))
+                                    "owed": owed, **(more if report else {})}))
 
     def _flush(self) -> None:
         """Send what was kept, oldest first, by each bot that owes it. A bot that fails sends nothing more
