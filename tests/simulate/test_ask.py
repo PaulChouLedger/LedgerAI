@@ -705,6 +705,75 @@ def test_the_many_documents_round_the_car_are_the_same_each_time_and_about_no_ve
     assert max(name.count("/") for name in first) >= 3
     said = b" ".join(first.values()).lower()
     assert not any(word in said for word in (b"car ", b"engine", b"tyre", b"clutch", b"brake", b"fuse", b"kestrel"))
+    other = {path.relative_to(tmp_path / "c").as_posix() for path in many.write(30, tmp_path / "c", CLIENTS)}
+    assert other == set(first), "the same documents round another scenario's"
+    assert (tmp_path / "c" / "questions.json").read_bytes() == (CLIENTS / "questions.json").read_bytes()
+    assert not any(word in said for word in (b"invoice", b"matter", b"m-20", b"inv-", b"moorgate", b"harrow", b"okonkwo"))
+
+
+# --- the second directory: a small practice's client folders ---------------------------------------------
+
+CLIENTS = SIMULATE / "clients"
+
+
+def test_the_client_folders_are_what_their_script_writes(monkeypatch, tmp_path):
+    """A folder a client, their invoices and the practice's own papers. Everything is made up."""
+    monkeypatch.syspath_prepend(str(CLIENTS))
+    monkeypatch.delitem(sys.modules, "make_documents", raising=False)
+    make = importlib.import_module("make_documents")
+    written = make.write(tmp_path)
+    on_disk = sorted(path.relative_to(CLIENTS / "documents").as_posix() for path in (CLIENTS / "documents").rglob("*") if path.is_file())
+    assert sorted(path.relative_to(tmp_path).as_posix() for path in written) == on_disk == sorted(make.FILES)
+    for path in written:
+        assert path.read_bytes() == (CLIENTS / "documents" / path.relative_to(tmp_path)).read_bytes(), "run tools/simulate/clients/make_documents.py"
+    text, facts = make.FILES, make.FACTS
+    letters = {"Harrow and Finch": make.HARROW_LETTER, "Moorgate Bakery": make.MOORGATE_LETTER, "Okonkwo Studio": make.OKONKWO_LETTER}
+    notes = {"Harrow and Finch": make.HARROW_NOTES, "Moorgate Bakery": make.MOORGATE_NOTES, "Okonkwo Studio": make.OKONKWO_NOTES}
+    assert len({name.rsplit("/", 1)[1] for name in notes.values()}) == 1 == len({name.rsplit("/", 1)[1] for name in letters.values()})
+    for client, matter in facts["matters"].items():
+        # the matter number is in the client's letter and his matter's folder, and an invoice names it with nothing of him
+        assert matter in text[letters[client]] and any(matter in name for name in text if name.startswith(f"{make.TOP}/{client}/"))
+        invoices = [name for name in text if name.startswith(make.INVOICES + "/INV-") and matter in text[name]]
+        assert invoices and not any(word in text[name] for name in invoices for word in client.split() if word != "and")
+        # each client's notes say the same kinds of things, his own and no other's
+        for field in ("contacts", "deadlines"):
+            assert facts[field][client] in text[notes[client]]
+            assert not any(facts[field][other] in text[notes[client]] for other in facts[field] if other != client)
+    # the payments log names invoices alone; the two unpaid are in no row of it
+    assert not any(client.split()[0] in text[make.PAYMENTS] for client in facts["matters"])
+    assert all(unpaid not in text[make.PAYMENTS] and unpaid in " ".join(text) for unpaid in facts["unpaid"])
+    # sums the questions want, from the documents' own figures
+    amounts = {name: int(text[name].rsplit("Amount: ", 1)[1].split(".")[0].replace(",", "")) for name in text if "/INV-" in name}
+    harrow = facts["matters"]["Harrow and Finch"]
+    assert sum(value for name, value in amounts.items() if harrow in text[name]) == int(facts["invoiced_harrow"].replace(",", ""))
+    assert amounts[make.INV_1204] == int(facts["outstanding_moorgate"])
+    budget = [int(row.split("|")[2].replace(",", "")) for row in text[make.BUDGET].splitlines() if row.startswith("| ") and "Item" not in row]
+    assert sum(budget[:-1]) == budget[-1] == int(facts["budget"].replace(",", "")) != int(facts["asks"].replace(",", ""))
+    # the landlord's email changes one term of the heads of terms, and names them; the old letter has its own fee
+    assert facts["rent_free"][0] in text[make.HEADS] and facts["rent_free"][1] in text[make.LANDLORD] and "heads of terms" in text[make.LANDLORD]
+    assert facts["old_fee"] in text[make.OLD_MOORGATE] and facts["old_fee"] not in text[make.MOORGATE_LETTER]
+    assert all(_as_read(path)[1] for path in written)
+
+
+def test_the_set_about_the_client_folders_is_what_its_script_writes(monkeypatch):
+    monkeypatch.syspath_prepend(str(CLIENTS))
+    monkeypatch.delitem(sys.modules, "make_questions", raising=False)
+    made = importlib.import_module("make_questions")
+    assert (CLIENTS / "questions.json").read_text() == made.written(), "run tools/simulate/clients/make_questions.py"
+    kinds = [entry["asks"] for entry in made.QUESTIONS]
+    assert {kind: kinds.count(kind) for kind in set(kinds)} == {
+        "lookup": 6, "same_kind": 3, "client": 3, "identifier": 6, "reference": 3, "old": 1, "negative": 3}
+    files = set(made.make.FILES)
+    for entry in made.QUESTIONS:
+        named = entry.get("needs") or ([entry["source"]] if "source" in entry else [])
+        assert set(named) <= files
+        wanted = [entry["passage"]] if isinstance(entry.get("passage"), str) else entry.get("passage", [])
+        flat = {name: " ".join(made.make.FILES[name].replace(",", "").lower().split()) for name in named}
+        for words in wanted:
+            assert any(" ".join(words.replace(",", "").lower().split()) in text for text in flat.values()), words
+        if wanted and named:
+            assert all(any(" ".join(w.replace(",", "").lower().split()) in flat[name] for w in wanted) for name in named), entry["ask"]
+        assert entry.get("not_found", False) == (entry["asks"] == "negative")
 
 
 # --- a right answer in other words ---------------------------------------------

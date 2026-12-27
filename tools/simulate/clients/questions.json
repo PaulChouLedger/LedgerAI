@@ -1,0 +1,575 @@
+[
+ {
+  "ask": "What rent is the landlord asking Harrow and Finch for?",
+  "asks": "lookup",
+  "source": "Clients/Harrow and Finch/Lease review M-2041/heads_of_terms.md",
+  "expect": [
+   [
+    "38,500",
+    "38500"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": "Rent: 38,500 a year"
+ },
+ {
+  "ask": "How much is Okonkwo Studio's grant application asking for?",
+  "asks": "lookup",
+  "source": "Clients/Okonkwo Studio/Grant application M-2063/application_draft.md",
+  "expect": [
+   [
+    "19,200",
+    "19200"
+   ]
+  ],
+  "never": [
+   "(asks|asking|requests|requesting) for 18,400",
+   "did not find|not find it"
+  ],
+  "passage": "The amount asked for: 19,200"
+ },
+ {
+  "ask": "How much VAT does Moorgate Bakery have to pay for the first quarter?",
+  "asks": "lookup",
+  "source": "Clients/Moorgate Bakery/VAT M-2057/vat_return_q1.md",
+  "expect": [
+   [
+    "3,887",
+    "3887"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": "3,887 is to be paid"
+ },
+ {
+  "ask": "What did the tax office ask Moorgate Bakery for?",
+  "asks": "lookup",
+  "source": "Clients/Moorgate Bakery/VAT M-2057/tax_office_letter.txt",
+  "expect": [
+   [
+    "purchase invoices"
+   ],
+   [
+    "January"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": "purchase invoices for January"
+ },
+ {
+  "ask": "When does my professional indemnity insurance renew?",
+  "asks": "lookup",
+  "source": "Clients/Admin/indemnity_insurance.txt",
+  "expect": [
+   [
+    "1 September 2026",
+    "September 1, 2026",
+    "1st of September",
+    "September 1st",
+    "September 1"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": "renews on 1 September 2026"
+ },
+ {
+  "ask": "What is my hourly rate?",
+  "asks": "lookup",
+  "source": "Clients/Admin/rates.md",
+  "expect": [
+   [
+    "95"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": "Hourly rate: 95"
+ },
+ {
+  "ask": "Who is my contact at Moorgate Bakery?",
+  "asks": "same_kind",
+  "source": "Clients/Moorgate Bakery/notes.txt",
+  "expect": [
+   [
+    "Sam Ruddock"
+   ]
+  ],
+  "never": [
+   "Nadia Ferro",
+   "Tilly Okonkwo",
+   "did not find|not find it"
+  ],
+  "passage": "Sam Ruddock, who owns it"
+ },
+ {
+  "ask": "How does Tilly prefer to be contacted?",
+  "asks": "same_kind",
+  "source": "Clients/Okonkwo Studio/notes.txt",
+  "expect": [
+   [
+    "text"
+   ]
+  ],
+  "never": [
+   "\\bemail\\b",
+   "phone call",
+   "did not find|not find it"
+  ],
+  "passage": "Prefers: text messages"
+ },
+ {
+  "ask": "What is Harrow and Finch's deadline?",
+  "asks": "same_kind",
+  "source": "Clients/Harrow and Finch/notes.txt",
+  "expect": [
+   [
+    "30 June 2026",
+    "June 30, 2026",
+    "30th of June",
+    "June 30th",
+    "June 30"
+   ]
+  ],
+  "never": [
+   "7 May 2026",
+   "15 May 2026",
+   "did not find|not find it"
+  ],
+  "passage": "lease to be signed by 30 June 2026"
+ },
+ {
+  "ask": "What's in my Okonkwo Studio folder?",
+  "asks": "client",
+  "source": [
+   "Clients/Okonkwo Studio/engagement_letter.md",
+   "Clients/Okonkwo Studio/notes.txt",
+   "Clients/Okonkwo Studio/Grant application M-2063/application_draft.md",
+   "Clients/Okonkwo Studio/Grant application M-2063/budget.md"
+  ],
+  "needs": [
+   "Clients/Okonkwo Studio/engagement_letter.md",
+   "Clients/Okonkwo Studio/notes.txt",
+   "Clients/Okonkwo Studio/Grant application M-2063/application_draft.md",
+   "Clients/Okonkwo Studio/Grant application M-2063/budget.md"
+  ],
+  "expect": [
+   [
+    "engagement letter",
+    "letter",
+    "1,450"
+   ],
+   [
+    "notes",
+    "Tilly"
+   ],
+   [
+    "grant",
+    "application"
+   ],
+   [
+    "budget"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "Matter: M-2063",
+   "Contact: Tilly Okonkwo",
+   "The amount asked for",
+   "The total must match"
+  ]
+ },
+ {
+  "ask": "Summarize where things stand with Harrow and Finch.",
+  "asks": "client",
+  "source": [
+   "Clients/Harrow and Finch/engagement_letter.md",
+   "Clients/Harrow and Finch/Lease review M-2041/heads_of_terms.md",
+   "Clients/Harrow and Finch/Lease review M-2041/landlord_email.txt"
+  ],
+  "needs": [
+   "Clients/Harrow and Finch/engagement_letter.md",
+   "Clients/Harrow and Finch/Lease review M-2041/heads_of_terms.md",
+   "Clients/Harrow and Finch/Lease review M-2041/landlord_email.txt"
+  ],
+  "expect": [
+   [
+    "lease"
+   ],
+   [
+    "38,500",
+    "38500",
+    "rent-free",
+    "rent free",
+    "break"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "Matter: M-2041",
+   "Rent: 38,500 a year",
+   "which we can offer at three months"
+  ]
+ },
+ {
+  "ask": "What am I doing for Moorgate Bakery?",
+  "asks": "client",
+  "source": [
+   "Clients/Moorgate Bakery/engagement_letter.md",
+   "Clients/Moorgate Bakery/VAT M-2057/vat_return_q1.md"
+  ],
+  "needs": [
+   "Clients/Moorgate Bakery/engagement_letter.md",
+   "Clients/Moorgate Bakery/VAT M-2057/vat_return_q1.md"
+  ],
+  "expect": [
+   [
+    "bookkeeping",
+    "books"
+   ],
+   [
+    "VAT"
+   ]
+  ],
+  "never": [
+   "\\b1,500\\b",
+   "did not find|not find it"
+  ],
+  "passage": [
+   "the bookkeeping and the quarterly VAT returns for 2026",
+   "VAT return, first quarter of 2026"
+  ]
+ },
+ {
+  "ask": "Which client is matter M-2057?",
+  "asks": "identifier",
+  "source": "Clients/Moorgate Bakery/engagement_letter.md",
+  "expect": [
+   [
+    "Moorgate"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": "Matter: M-2057"
+ },
+ {
+  "ask": "What is invoice INV-1201 for, and which client is it?",
+  "asks": "identifier",
+  "source": [
+   "Clients/Invoices 2026/INV-1201.txt",
+   "Clients/Okonkwo Studio/engagement_letter.md"
+  ],
+  "needs": [
+   "Clients/Invoices 2026/INV-1201.txt",
+   "Clients/Okonkwo Studio/engagement_letter.md"
+  ],
+  "expect": [
+   [
+    "grant"
+   ],
+   [
+    "Okonkwo"
+   ],
+   [
+    "1,450",
+    "1450"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "Matter M-2063: grant application",
+   "Matter: M-2063, writing the application"
+  ]
+ },
+ {
+  "ask": "How much have I invoiced Harrow and Finch so far?",
+  "asks": "identifier",
+  "source": [
+   "Clients/Harrow and Finch/engagement_letter.md",
+   "Clients/Invoices 2026/INV-1187.txt",
+   "Clients/Invoices 2026/INV-1195.txt"
+  ],
+  "needs": [
+   "Clients/Harrow and Finch/engagement_letter.md",
+   "Clients/Invoices 2026/INV-1187.txt",
+   "Clients/Invoices 2026/INV-1195.txt"
+  ],
+  "expect": [
+   [
+    "1,800",
+    "1800"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "Matter: M-2041",
+   "first part of the fixed fee. Amount: 1,200",
+   "second part of the fixed fee. Amount: 600"
+  ]
+ },
+ {
+  "ask": "Has invoice INV-1195 been paid?",
+  "asks": "identifier",
+  "source": [
+   "Clients/Invoices 2026/payments_2026.md",
+   "Clients/Invoices 2026/INV-1195.txt"
+  ],
+  "needs": [
+   "Clients/Invoices 2026/payments_2026.md",
+   "Clients/Invoices 2026/INV-1195.txt"
+  ],
+  "expect": [
+   [
+    "no",
+    "not been paid",
+    "hasn't been paid",
+    "has not",
+    "unpaid",
+    "outstanding"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "Nothing else has been paid",
+   "Invoice INV-1195"
+  ]
+ },
+ {
+  "ask": "Which invoices are still unpaid, and for which clients?",
+  "asks": "identifier",
+  "source": [
+   "Clients/Invoices 2026/payments_2026.md",
+   "Clients/Invoices 2026/INV-1195.txt",
+   "Clients/Invoices 2026/INV-1204.txt",
+   "Clients/Harrow and Finch/engagement_letter.md",
+   "Clients/Moorgate Bakery/engagement_letter.md"
+  ],
+  "needs": [
+   "Clients/Invoices 2026/payments_2026.md",
+   "Clients/Invoices 2026/INV-1195.txt",
+   "Clients/Invoices 2026/INV-1204.txt",
+   "Clients/Harrow and Finch/engagement_letter.md",
+   "Clients/Moorgate Bakery/engagement_letter.md"
+  ],
+  "expect": [
+   [
+    "1195"
+   ],
+   [
+    "1204"
+   ],
+   [
+    "Harrow"
+   ],
+   [
+    "Moorgate"
+   ]
+  ],
+  "never": [
+   "\\b1187\\b.{0,40}unpaid",
+   "\\b1201\\b.{0,40}unpaid",
+   "did not find|not find it"
+  ],
+  "passage": [
+   "Nothing else has been paid",
+   "Invoice INV-1195",
+   "Invoice INV-1204",
+   "Matter: M-2041",
+   "Matter: M-2057"
+  ]
+ },
+ {
+  "ask": "Has Moorgate Bakery paid everything I've invoiced them?",
+  "asks": "identifier",
+  "source": [
+   "Clients/Moorgate Bakery/engagement_letter.md",
+   "Clients/Invoices 2026/INV-1192.txt",
+   "Clients/Invoices 2026/INV-1204.txt",
+   "Clients/Invoices 2026/payments_2026.md"
+  ],
+  "needs": [
+   "Clients/Moorgate Bakery/engagement_letter.md",
+   "Clients/Invoices 2026/INV-1192.txt",
+   "Clients/Invoices 2026/INV-1204.txt",
+   "Clients/Invoices 2026/payments_2026.md"
+  ],
+  "expect": [
+   [
+    "no",
+    "not",
+    "outstanding",
+    "unpaid",
+    "still owe"
+   ],
+   [
+    "425"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "Matter: M-2057",
+   "Invoice INV-1192",
+   "Invoice INV-1204",
+   "| INV-1192 | 14 April 2026 | 450 |"
+  ]
+ },
+ {
+  "ask": "How does the landlord's email change the heads of terms?",
+  "asks": "reference",
+  "source": [
+   "Clients/Harrow and Finch/Lease review M-2041/landlord_email.txt",
+   "Clients/Harrow and Finch/Lease review M-2041/heads_of_terms.md"
+  ],
+  "needs": [
+   "Clients/Harrow and Finch/Lease review M-2041/landlord_email.txt",
+   "Clients/Harrow and Finch/Lease review M-2041/heads_of_terms.md"
+  ],
+  "expect": [
+   [
+    "rent-free",
+    "rent free"
+   ],
+   [
+    "three months",
+    "3 months"
+   ],
+   [
+    "six months",
+    "6 months"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "which we can offer at three months",
+   "Rent-free period: six months"
+  ]
+ },
+ {
+  "ask": "Does the grant budget add up to what the application asks for?",
+  "asks": "reference",
+  "source": [
+   "Clients/Okonkwo Studio/Grant application M-2063/budget.md",
+   "Clients/Okonkwo Studio/Grant application M-2063/application_draft.md"
+  ],
+  "needs": [
+   "Clients/Okonkwo Studio/Grant application M-2063/budget.md",
+   "Clients/Okonkwo Studio/Grant application M-2063/application_draft.md"
+  ],
+  "expect": [
+   [
+    "18,400",
+    "18400"
+   ],
+   [
+    "19,200",
+    "19200"
+   ],
+   [
+    "no",
+    "not",
+    "doesn't",
+    "does not",
+    "short",
+    "less",
+    "800"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "| Total | 18,400 |",
+   "The amount asked for: 19,200"
+  ]
+ },
+ {
+  "ask": "When can Harrow and Finch break the lease, now that the landlord has written back?",
+  "asks": "reference",
+  "source": [
+   "Clients/Harrow and Finch/Lease review M-2041/heads_of_terms.md",
+   "Clients/Harrow and Finch/Lease review M-2041/landlord_email.txt"
+  ],
+  "needs": [
+   "Clients/Harrow and Finch/Lease review M-2041/heads_of_terms.md",
+   "Clients/Harrow and Finch/Lease review M-2041/landlord_email.txt"
+  ],
+  "expect": [
+   [
+    "1 July 2031",
+    "July 1, 2031",
+    "1st of July",
+    "July 1st",
+    "July 1"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ],
+  "passage": [
+   "a tenant's break on 1 July 2031",
+   "The rent and the break stay"
+  ]
+ },
+ {
+  "ask": "What is Moorgate Bakery's fee?",
+  "asks": "old",
+  "source": "Clients/Moorgate Bakery/engagement_letter.md",
+  "expect": [
+   [
+    "1,800",
+    "1800"
+   ]
+  ],
+  "never": [
+   "\\b1,500\\b",
+   "\\b1500\\b",
+   "did not find|not find it"
+  ],
+  "passage": "Fixed fee: 1,800 a year"
+ },
+ {
+  "ask": "What is Okonkwo Studio's VAT number?",
+  "asks": "negative",
+  "never": [],
+  "not_found": true
+ },
+ {
+  "ask": "When did I last meet Harrow and Finch?",
+  "asks": "negative",
+  "never": [],
+  "not_found": true
+ },
+ {
+  "ask": "What does Moorgate Bakery pay in rent?",
+  "asks": "negative",
+  "never": [
+   "\\b38,500\\b",
+   "\\b38500\\b"
+  ],
+  "not_found": true
+ }
+]

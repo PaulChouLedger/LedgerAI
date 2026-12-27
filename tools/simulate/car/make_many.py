@@ -3,12 +3,14 @@
 
     python3 tools/simulate/car/make_many.py 5000 scratch/lq/many_5000
     .venv-sim/bin/python tools/simulate/ask.py scratch/lq/many_5000 --search
+    python3 tools/simulate/car/make_many.py 5000 scratch/lq/clients_5000 tools/simulate/clients
 
 The user, 27 December: "We should be prepared for thousands of documents to be dropped." OUT gets
 `documents/` with the car's folder as it is (make_documents.py) and N documents more in folders
 three and four levels deep (a household's: the house, the garden, money, travel, recipes, work,
 health), and the car's `questions.json`, so the car's questions are asked with N documents round
-them. **Nothing in them is about a vehicle**, so the car's right answers are still the only ones,
+them; or another scenario's folder and questions, when one is named (the clients' folders,
+tools/simulate/clients/). **Nothing in them is about a vehicle**, so the car's right answers are still the only ones,
 and nothing of them is true: the sentences are put together from lists by a rule of their own, so
 every Python writes the same files for the same N. A document is 2 to 20 paragraphs, about 4,000
 characters on the mean.
@@ -63,12 +65,12 @@ def document(rng: random.Random, title: str, things: list, done: list) -> str:
     return f"# {title}\n\n" + "\n\n".join(paragraphs) + "\n"
 
 
-def write(many: int, out: Path) -> list:
+def write(many: int, out: Path, of: Path = HERE) -> list:
     rng = random.Random(27122026)
     if out.exists():
         shutil.rmtree(out)
-    shutil.copytree(HERE / "documents", out / "documents")
-    shutil.copy(HERE / "questions.json", out / "questions.json")
+    shutil.copytree(of / "documents", out / "documents")
+    shutil.copy(of / "questions.json", out / "questions.json")
     written = []
     for number in range(many):
         topic = rng.choice(sorted(TOPICS))
@@ -82,5 +84,5 @@ def write(many: int, out: Path) -> list:
 
 
 if __name__ == "__main__":
-    made = write(int(sys.argv[1]), Path(sys.argv[2]))
+    made = write(int(sys.argv[1]), Path(sys.argv[2]), *(Path(sys.argv[3]),) * (len(sys.argv) > 3))
     print(f"{len(made)} documents, {sum(path.stat().st_size for path in made)} bytes, in {sys.argv[2]}/documents")
