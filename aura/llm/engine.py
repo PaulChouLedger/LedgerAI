@@ -1089,6 +1089,12 @@ ONE_OF_THEM = re.compile(r"\b(this|that|the|these|those) (paper|white ?paper|gui
 # called; the document whose name has most of the question's words is the one, and a tie names none.
 # False: the best passage's, as until then.
 BY_ITS_NAME = True
+# ... and when that document stands in a folder with others, the best passage of each of those comes after its
+# own: on the car's directory (27 December) "What have I spent on the car, receipt by receipt?", "Which fluids
+# does the car need, and how much of each?" and "What is due next on the car, and when?" named
+# "Kestrel/about_the_car.md", were given its one passage, and were answered that nothing was found, with the
+# receipts and notes in the folder. False: its own passages alone.
+NAMED_IN_A_FOLDER = True
 NOT_A_NAME = frozenset("pdf docx doc xlsx xls csv html htm txt md copy final draft new version scan scanned".split())
 
 
@@ -1873,7 +1879,21 @@ class LLMEngine:
             if passage.file == file and (passage.file, passage.text) not in have:
                 have.add((passage.file, passage.text))
                 of_it.append(passage)
-        return of_it[:PASSAGES]
+        return of_it[:PASSAGES] + self._beside_it(asked, file, of_it[:PASSAGES])
+
+    def _beside_it(self, asked: str, file: str, of_it: list[Found]) -> list[Found]:
+        """Of the other documents in the folder of the named document `file`, the best passage of
+        each for `asked`, closest first, as many as leave the passages at PASSAGES (NAMED_IN_A_FOLDER);
+        nothing of a document at the top. "What have I spent on the car, receipt by receipt?" names
+        "about_the_car.md", and the receipts are the other documents of its folder."""
+        if not NAMED_IN_A_FOLDER or "/" not in file or len(of_it) >= PASSAGES:
+            return []
+        folder = file.rsplit("/", 1)[0] + "/"
+        beside = tuple(other for other in self._search.files() if other.startswith(folder) and other != file)
+        best: dict = {}
+        for passage in self._search.of_a_side(asked, beside, False, of_it, 4 * PASSAGES) if beside else ():
+            best.setdefault(passage.file, passage)
+        return list(best.values())[:PASSAGES - len(of_it)]
 
     def _not_sure(self, said: str, found: list[Found], own: Optional[float], leads: bool, whole: bool,
                   follows: bool) -> str:

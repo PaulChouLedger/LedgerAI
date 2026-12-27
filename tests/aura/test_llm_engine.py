@@ -2524,6 +2524,28 @@ def test_what_names_a_document_by_its_files_name_and_finds_another_first_is_aske
     assert engine.gave[0] == others[0], "switched off: as before"
 
 
+def test_a_named_document_in_a_folder_is_given_with_the_best_passage_of_each_other_document_there(rule, monkeypatch):
+    """The car's directory, 27 December: "What have I spent on the car, receipt by receipt?" named
+    "about_the_car.md", was given its one passage, and was answered that nothing was found."""
+    monkeypatch.setattr(rule, "BY_NAME_ASKED_OF_IT", 4)
+    monkeypatch.setattr(rule, "NAMED_IN_A_FOLDER", True)
+    page, clutch, battery = "Kestrel/about_the_car.md", "Kestrel/Transmission/clutch_receipt.txt", "Kestrel/misc/scan_0042.txt"
+    others = [passage(f"The roof was repaired in {n}.", f"House/Roof/note_{n}.md", 0.7 - n / 100) for n in range(4)]
+    own = passage("A 1989 Marlow Kestrel GT.", page, 0.4)
+    receipts = [passage("New clutch kit fitted: 640.", clutch, 0.5), passage("Clutch cable adjusted.", clutch, 0.45),
+                passage("New battery, 60 Ah: 118.", battery, 0.42)]
+    engine = engine_with(rule, Model(), others)
+    engine._search.documents = {page: "", clutch: "", battery: "", "budget.txt": ""}
+    engine._search.of_sides = {((page,), False): [own], ((clutch, battery), False): receipts}
+    said = "What have I spent on the car, receipt by receipt?"
+    list(engine.reply(said, []))
+    assert engine.gave == [own, receipts[0], receipts[2]], "its own, then the best of each other document of its folder"
+    assert ("What have I spent on receipt by receipt", (clutch, battery), False) in engine._search.asked_sides, "without the name's words"
+    monkeypatch.setattr(rule, "NAMED_IN_A_FOLDER", False)
+    list(engine.reply(said, []))
+    assert engine.gave == [own], "False: its own alone, as before"
+
+
 @pytest.mark.parametrize("said, file, left", [
     ("Do you happen to know who the CEO is from the white paper?", "LedgerAI QC Investor Whitepaper v08.2025.pdf",
      "Do you happen to know who the CEO is from the"),
