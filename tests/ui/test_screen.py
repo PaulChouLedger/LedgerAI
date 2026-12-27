@@ -2361,7 +2361,8 @@ def new_device(tmp_path_factory):
     """A device with no settings yet, started twice: set up at its first start, and not at its second."""
     folder = tmp_path_factory.mktemp("new")
     first = menus(folder, events=[
-        ["the app says", "boot.complete"], ["wait", 1200], ["started"],
+        # On a cable: the setup begins with the names (the Wi-Fi step is tests/aura/test_screen_face.py's).
+        ["the app says", "boot.complete"], ["the app says", "wifi.networks", {"networks": [], "cable": True}], ["wait", 1200], ["started"],
         ["the app says", "listener.state", {"state": "listening"}], ["the app says", "listener.wake"], ["spoken to"],
         ["the app says", "listener.state", {"state": "waiting"}],
         ["type", "kitchen"], ["tap", "key enter"], ["the puck named"],
@@ -2456,7 +2457,7 @@ def test_when_the_setup_is_gone_through_the_face_is_there_and_it_is_kept_that_it
     done = new_device["set up"]
     assert (done["page"], done["setup"], done["mode"]) == ("", False, "rest")
     assert done["kept"] is True
-    assert done["heard"] == [["setup.done"], ["wifi.look"]], "kept, and said so: she listens from then"
+    assert done["heard"] == [["setup.done"]], "kept, and said so: she listens from then; the networks are no step after it"
 
 
 def test_at_her_next_start_she_is_not_set_up_again(new_device):

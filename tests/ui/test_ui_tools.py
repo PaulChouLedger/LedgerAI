@@ -363,6 +363,12 @@ STATES = {
     "the sound page, as loud as she goes, with the microphone muted": ({"page": "sound", "volume": 100, "muted": "true"}, SOUND),
     "the sound page, silent": ({"page": "sound", "volume": 0}, SOUND),
     # The first setup: the name's keys and then the Security page, each with a control that goes on.
+    "the first setup, Wi-Fi": ({"page": "wifi", "setup": "true", "networks": NETWORKS}, {"networks", "next"}),
+    "the first setup, Wi-Fi, a network being joined": ({"page": "wifi", "setup": "true", "networks": NETWORKS, "joining": "AlderGuest"},
+                                                       {"networks"}),       # its control that goes on is dimmed meanwhile
+    "the first setup, Wi-Fi, a password": ({"page": "wifi", "setup": "true", "networks": NETWORKS, "choosing": "Number 9",
+                                            "step": "password", "typed": "plum-tree"}, {"back"}),
+    "the first setup, Wi-Fi, before a network is known": ({"page": "wifi", "setup": "true", "looking": "true"}, {"networks", "next"}),
     "the first setup, the name": ({"page": "general", "naming": "true", "setup": "true"}, {"next"}),
     "the first setup, the user's name": ({"page": "general", "naming": "true", "whose": "user", "setup": "true"}, {"next"}),
     # Then the time zone: the one the board has, to be kept or changed; the list has a way back to it. With

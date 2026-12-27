@@ -331,6 +331,7 @@ def test_the_setup_asks_for_the_zones_as_it_begins(new):
     setup's first page is, asks."""
     started = Face(setup=True)
     started.on("boot.complete")
+    started.on("wifi.networks", networks=[], cable=True)      # on a cable: the setup begins with the names
     assert LOOK in started.asks()
 
 

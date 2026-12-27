@@ -35,6 +35,7 @@ Item {
     property string about: ""                // the network the device is on, while it is shown alone
     property string joining: ""              // the network that is being joined: a ring turns beside its words
     property real turn: 0                    // how far the ring has turned, in degrees
+    property bool setup: false               // the first step of the setup: on from the list, joined or not, and no way back
     property string refused: ""              // why the last one was not joined
     property alias typed: keys.text          // what has been typed of the password
     // Three quarters of a circle that turns while a network is being joined, at the left of the words that say so,
@@ -55,6 +56,7 @@ Item {
     signal networkTapped(string name)
     signal joinTapped(string password)
     signal nextTapped(string typed)          // a network's name, or an office network's user name, was typed
+    signal goOnTapped()                      // in the setup: on to the puck's name
     signal otherTapped()                     // "Other network"
     signal signInTapped()
     signal forgetTapped()
@@ -111,6 +113,7 @@ Item {
                 : page.network !== "" && (page.online === "limited" || page.online === "none") ? "Connected  ·  No internet"
                 : page.network !== "" ? (page.address !== "" ? "Connected  ·  " + page.address : "Connected")
                 : page.looking ? "Looking for networks"
+                : page.setup ? (page.networks.length ? "Join a network, or go on without one" : "No networks found. Go on without one")
                 : page.networks.length ? "Not connected" : "No networks found"
             size: Look.note; color: page.radio && page.refused !== "" && page.joining === "" ? Look.warm : Look.dim
             textFormat: Text.PlainText       // a network's name is what its owner made it: shown as it is, not as markup
@@ -286,8 +289,18 @@ Item {
 
     GlassButton {
         objectName: "back"
+        visible: !page.setup || page.typing || page.about !== ""
         anchors.horizontalCenter: parent.horizontalCenter; y: 768
         backdrop: page.backdrop; icon: "chevron-left"; size: Look.control
         onTapped: page.backTapped()
+    }
+    GlassButton {
+        objectName: "next"
+        visible: page.setup && !page.typing && page.about === ""
+        enabled: page.joining === ""
+        opacity: enabled ? 1 : 0.5
+        anchors.horizontalCenter: parent.horizontalCenter; y: 768
+        backdrop: page.backdrop; icon: "chevron-right"; size: Look.control
+        onTapped: page.goOnTapped()
     }
 }

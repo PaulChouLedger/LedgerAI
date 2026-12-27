@@ -297,9 +297,15 @@ shows as it shows a shutdown's ("reset.tick"), and a tap calls it off
 ("reset.called_off": back to the lock's page, or to the face). When
 everything is erased ("reset.done") the face says so until the app ends.
 
-A new device is set up once, when she has started: the keys for the puck's
-name, the keys for the user's, the time zone, then the Security page. The
-names can be passed over. **A passcode cannot** (the user, 14 December: "passcode must
+A new device is set up once, when she has started: the Wi-Fi page, the keys
+for the puck's name, the keys for the user's, the time zone, then the
+Security page. The Wi-Fi page is the first of them (the user, 27 December,
+12:20: the page that opened by itself after her welcome "breaking up set up
+wizard"): the puck's name is what it is called on the network, and her
+welcome, which ends the setup, then comes after all of it. It is left out
+when the device is on a network or a cable already, or its Wi-Fi is switched
+off, and it can be gone on from without a network; either way the Wi-Fi page
+does not open by itself after her welcome. The names can be passed over. **A passcode cannot** (the user, 14 December: "passcode must
 be set as part of setup wizard"): after three voices that are not hers only
 the passcode opens her, and a device with her voice alone would then be
 shut to its owner. So the Security page begins with the keypad, six digits
@@ -402,6 +408,9 @@ PUCK_NAME = re.compile(r"[a-z][a-z0-9-]{0,22}[a-z0-9]\Z")
 # command, or a reply that failed).
 STAYS_AFTER_AN_ANSWER_S = 8.0
 STAYS_UNANSWERED_S = 3.0
+# How long the setup waits, at its beginning, for the app to say whether the device is on a network: then it
+# begins with the Wi-Fi page, which says that it looks. The app's first answer takes about a second.
+SETUP_WAITS_FOR_WIFI_S = 4.0
 # How long a page stays open with nobody touching it.
 PAGE_STAYS_S = 30.0
 SOUND_STAYS_S = 5.0         # the sound page: it is moved, and left
@@ -695,6 +704,10 @@ class Face:
         self._asks: list = []       # what the face wants of the app: each (the event, what is said with it)
         self._looks_again_at = 0.0  # when the networks are next asked for, if their list is still shown
         self._offers = False        # she has just started: the Wi-Fi page opens if the device is on no network
+        self._cable = False         # the app said there is a cable
+        self._wifi_said = False     # the app has said whether the device is on a network, since she started
+        self._set_up_waits = False  # the setup waits for that, to know whether it begins with the Wi-Fi page,
+        self._set_up_by = 0.0       # until then at the most
         self._page_closes_at = 0.0  # when the page that is open closes, unless it is touched before
         self._loaded: set = set()   # the names of what the app has said is loaded
         self._ran_on_at = now()     # when the ring was last moved on
@@ -791,6 +804,9 @@ class Face:
             self.update_waits = False
             if self.update and self.updating not in UPDATE_BUSY:
                 self._asks.append(("update.apply", {}))
+        if self._set_up_waits and self._now() >= self._set_up_by:
+            self._set_up_waits = False  # the app has not said: the Wi-Fi page, which says that it looks
+            self._begin_the_setup()
         if self.mode == "boot":
             self._run_on()
         elif self.mode == "after" and self._now() >= self._rests_at:
@@ -926,6 +942,8 @@ class Face:
             self._leave_the_keys()
             self.about = self.refused = ""
             self._look()
+        elif self.page == "wifi" and self.setup:
+            return                      # the setup's first step: there is no control that goes back from it
         elif self.page == PORTAL:
             self._check()                       # confirmed, or not: the app looks again
             self.open("wifi")
@@ -1542,13 +1560,33 @@ class Face:
             self._asks.append(("reset.begin", {}))
             self.touched()
 
-    # The first setup: the keys for the puck's name, the keys for the user's, the time zone, the passcode, then
-    # the Security page.
+    # The first setup: the Wi-Fi page, the keys for the puck's name, the keys for the user's, the time zone, the
+    # passcode, then the Security page.
 
     def _set_up(self) -> None:
         self._to_set_up, self.setup = False, True
+        self._offers = False            # the setup has the Wi-Fi page itself, or leaves it out
+        if self._wifi_said:
+            self._begin_the_setup()
+        else:
+            self._set_up_waits, self._set_up_by = True, self._now() + SETUP_WAITS_FOR_WIFI_S
+
+    def _begin_the_setup(self) -> None:
+        """With the Wi-Fi page, when the device is on no network and can join one; else with the puck's name."""
+        if not self.setup:
+            return
+        if self.radio and not self._cable and not any(n["joined"] for n in self.networks):
+            self.open("wifi")
+        else:
+            self._name_the_puck()
+
+    def _name_the_puck(self) -> None:
         self.open("general")
         self.naming, self.whose = True, "puck"
+
+    def in_the_setups_wifi(self) -> bool:
+        """The Wi-Fi page is open as a step of the setup (the settings, and so the page, are not opened in it otherwise)."""
+        return self.setup and self.page in ("wifi", PORTAL)
 
     def go_on(self) -> None:
         """The user tapped the control that goes on, or a name was taken:
@@ -1557,10 +1595,16 @@ class Face:
         time zone is passed over when the app has not said which there are
         (nothing in it sets one), and it is the zone the board has that is
         shown first, to be kept or changed. Not from the Security page of a
-        device that has no passcode yet: there is no control for it there."""
+        device that has no passcode yet: there is no control for it there.
+        From the Wi-Fi page to the puck's name, joined or not, but not while
+        a network is being joined."""
         if not self.setup:
             return
-        if self.page == "general" and self.whose == "puck":
+        if self.in_the_setups_wifi():
+            if self.joining or self.step or self.about or self.page != "wifi":
+                return
+            self._name_the_puck()
+        elif self.page == "general" and self.whose == "puck":
             self.naming, self.whose, self.name_why = True, "user", ""
             self.touched()
         elif self.page == "general" and self._listed:
@@ -1575,8 +1619,7 @@ class Face:
         else:
             self.setup = False
             self._close()
-            self._asks.append(("setup.done", {}))
-            self._asks.append(("wifi.look", {}))       # and now the Wi-Fi page, if she is on no network
+            self._asks.append(("setup.done", {}))       # the Wi-Fi page was a step of it: it does not open by itself after
 
     def choose_document(self, name: str) -> None:
         """The user tapped a document in the list: it is shown alone, with
@@ -1860,6 +1903,12 @@ class Face:
                  "locked": bool(n["locked"]), "joined": bool(n["joined"]), "office": bool(n.get("office"))}
                 for n in said["networks"])
             self.address, self.radio, self.looking = said.get("address", ""), bool(said.get("on", True)), False
+            self._cable = bool(said.get("cable"))
+            if not said.get("more"):
+                self._wifi_said = True
+                if self._set_up_waits:
+                    self._set_up_waits = False
+                    self._begin_the_setup()
             if self.about not in (n["name"] for n in self.networks if n["joined"]):
                 self.about = ""         # the device is no longer on it
             if self.page == PORTAL and not self._online_here():

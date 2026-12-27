@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
 from screen import face as face_module      # noqa: E402
-from screen.face import (BOOT_MARKS, BOOT_USUALLY_S, RESTART_ASKED_FOR_S, WITHOUT, FILES_GO_WITHIN_S, FILES_LOOK_EVERY_S, PAGE_STAYS_S, SOUND_STAYS_S, UNLOCKING_S,    # noqa: E402
+from screen.face import (SETUP_WAITS_FOR_WIFI_S, BOOT_MARKS, BOOT_USUALLY_S, RESTART_ASKED_FOR_S, WITHOUT, FILES_GO_WITHIN_S, FILES_LOOK_EVERY_S, PAGE_STAYS_S, SOUND_STAYS_S, UNLOCKING_S,    # noqa: E402
                          WIFI_LOOKS_EVERY_S, PORTAL_CHECKS_EVERY_S, PORTAL_STAYS_S, Face, clock, day)
 
 QUESTION = "Who is the plumber?"
@@ -3099,6 +3099,7 @@ def test_a_device_that_starts_locked_is_set_up_when_it_has_been_opened():
     new = Told(started=False, setup=True)
     locks(new.on("boot.complete"))
     assert (new.page, new.face.shows()["setup"]) == ("", False)
+    new.hears(cable=True)
     opens_her(new)
     assert new.page == ""
     shown = new.wait(UNLOCKING_S).face.shows()
@@ -3159,7 +3160,7 @@ def test_a_name_that_is_taken_goes_on_to_the_security_page_and_from_there_to_the
     new.face.go_on()
     assert new.face.shows() == {**AT_REST, "puck": "kitchen", "user": "Elena Marsh", "coded": True,
                                 "attempt": 3}, "the face, and the lock has answered three times"
-    assert new.face.asks() == [("setup.done", {}), LOOK]
+    assert new.face.asks() == [("setup.done", {})], "and not the networks: the setup had them, or left them out"
 
 
 NEW = {"lock": False, "unlocks": "voice", "passcode": False, "voice": False}      # what the lock says of a new device
@@ -3296,18 +3297,89 @@ def test_going_on_means_nothing_when_she_is_not_being_set_up(told):
     assert told.page == "general", "a name set in the settings stays on General"
 
 
-def test_the_wifi_page_is_offered_after_the_setup_and_not_over_it():
-    """On no network, the Wi-Fi page opens by itself when she has started: here, when the setup is gone through."""
+# Wi-Fi is the setup's first step (the user, 27 December, 12:20: "reset new board, wifi awkardly asked after
+# app starts following greeting breaking up set up wizard"): her welcome, at "setup.done", comes after it.
+
+def set_up_on(*networks, **more):
+    """A new device that has started, and what the app said of its networks."""
     new = Told(started=False, setup=True)
-    new.on("boot.complete").hears(*STREET)
-    assert new.page == "general"
+    new.on("boot.complete").hears(*networks, **more)
+    return new
+
+
+def through_the_rest(new):
+    """The names passed over, the zone kept if there is one, a passcode, and on to the face."""
     new.face.go_on()
     new.face.go_on()
     new.face.asks()
     with_a_passcode(new)
     new.face.go_on()
-    assert new.page == "" and LOOK in new.face.asks()
-    assert new.hears(*STREET).page == "wifi"
+    return new
+
+
+def test_on_no_network_the_setup_begins_with_the_wifi_page_and_goes_on_from_it_without_one():
+    new = set_up_on(*STREET)
+    shown = new.face.shows()
+    assert (shown["page"], shown["setup"], shown["naming"]) == ("wifi", True, False)
+    new.face.back()
+    assert new.page == "wifi", "there is no way back from the setup's first step"
+    new.face.go_on()
+    shown = new.face.shows()
+    assert (shown["page"], shown["naming"], shown["whose"], shown["setup"]) == ("general", True, "puck", True)
+    through_the_rest(new)
+    assert new.page == "" and new.face.asks() == [("setup.done", {})]
+    assert new.hears(*STREET).page == "", "gone on from without a network: the page does not open by itself after her welcome"
+
+
+def test_the_setups_wifi_page_joins_a_network_as_the_page_does_and_waits_for_the_join_to_go_on():
+    new = set_up_on(*STREET)
+    new.face.asks()
+    new.face.choose("Alder Home")
+    new.face.go_on()
+    assert new.face.shows()["step"] == "password" and new.page == "wifi", "not from the password's keys"
+    new.face.join("plum-tree-42")
+    assert new.face.asks() == [("wifi.join", {"name": "Alder Home", "password": "plum-tree-42"})]
+    new.face.back()
+    assert new.wifi == {**ON_THE_LIST, "joining": "Alder Home"} and new.face.shows()["setup"] is True, "back to the list, in the setup"
+    new.face.go_on()
+    assert new.page == "wifi", "not while it is being joined"
+    new.on("wifi.joined", name="Alder Home")
+    new.face.go_on()
+    assert (new.page, new.face.shows()["whose"]) == ("general", "puck")
+    through_the_rest(new)
+    assert new.face.asks() == [("setup.done", {})]
+
+
+def test_the_wake_phrase_and_a_page_left_untouched_do_not_end_the_setups_wifi_page():
+    new = set_up_on(*STREET)
+    new.on("listener.wake")
+    assert new.wait(PAGE_STAYS_S * 3).page == "wifi" and new.face.shows()["setup"] is True
+
+
+@pytest.mark.parametrize("networks, more", [
+    ((("Alder Home", 82, True, True), *STREET[1:]), {}),       # on a network
+    (STREET, {"cable": True}),                                  # on a cable
+    (STREET, {"on": False}),                                    # its Wi-Fi switched off
+], ids=["on a network", "a cable", "wifi off"])
+def test_the_setup_leaves_the_wifi_page_out_where_there_is_no_network_to_join(networks, more):
+    new = set_up_on(*networks, **more)
+    assert (new.page, new.face.shows()["whose"]) == ("general", "puck")
+    through_the_rest(new)
+    assert new.face.asks() == [("setup.done", {})]
+    assert new.hears(*STREET).page == ""
+
+
+def test_the_setup_waits_for_the_app_to_say_whether_it_is_on_a_network_and_not_for_ever():
+    new = Told(started=False, setup=True)
+    new.on("boot.complete")
+    assert new.page == "" and new.face.shows()["setup"] is True
+    new.hears(*STREET, more=True)
+    assert new.page == "", "the profiles it knows, said first, are not the whole answer"
+    new.hears(cable=True)
+    assert new.page == "general"
+    late = Told(started=False, setup=True)
+    late.on("boot.complete")
+    assert late.wait(SETUP_WAITS_FOR_WIFI_S).page == "wifi", "with nothing said, the page that says that it looks"
 
 
 # --- How often the face is drawn -------------------------------------------------------

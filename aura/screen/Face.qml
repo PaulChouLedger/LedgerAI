@@ -876,10 +876,11 @@ Item {
             enabled: opacity > 0.99
             backdrop: backdrop
             networks: face.networks; network: face.network; address: face.address; looking: face.looking
-            radio: face.radio; choosing: face.choosing; about: face.about; joining: face.joining; refused: face.refused; turn: face.t * 300
+            radio: face.radio; choosing: face.choosing; about: face.about; joining: face.joining; refused: face.refused; turn: face.t * 300; setup: face.setup
             step: face.step; hidden: face.hidden; signIn: face.signIn; online: face.online
             onNetworkTapped: (name) => face.networkTapped(name)
             onJoinTapped: (password) => face.joinTapped(password)
+            onGoOnTapped: face.nextTapped()
             onNextTapped: (typed) => face.wifiNextTapped(typed)
             onOtherTapped: face.otherTapped()
             onSignInTapped: face.signInTapped()
