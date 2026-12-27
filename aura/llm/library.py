@@ -13,14 +13,16 @@ again whenever it has changed, so a document is found from the moment it
 can be asked about, and no longer once it is deleted.
 
 Beside the passages of the documents the search finds those that say what
-the documents are: one that lists them, and one about each long document
-(llm/about.py), written here each time the documents have changed, with
-the map of each document that has one (llm/maps.py). Those are found by
-what they mean and not by their words.
+the documents are: one that lists them, one about each long document and
+one of each folder (llm/about.py), written here each time the documents
+have changed, with the map of each document that has one (llm/maps.py).
+Those are found by what they mean and not by their words, and only what
+of them is new is given to the embedding model.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -73,6 +75,7 @@ class Search:
         self._under: dict = {}                      # (file, heading) -> the passages that stand under it
         self._more: list[dict] = []                 # those that say what the documents are (llm/about.py)
         self._more_vectors = np.zeros((0, 0), np.float32)
+        self._vector_of: dict = {}                  # ... the vector of each, by the text it is embedded as
         self._facts: dict = {}                      # file -> what was counted of it as a whole, where something was
         self._maps: dict = {}                       # file -> its map, where it has one that is written
 
@@ -89,9 +92,12 @@ class Search:
                 self._under.setdefault((passage.file, passage.heading), []).append(passage)
             self._maps = maps.made(self._data_dir, files, passages)
             self._more = about.passages(passages, files, self._maps) or []
-            self._more_vectors = self._documents.embed(
-                [api.as_embedded(one["file"], one["heading"], one["text"]) for one in self._more]) \
-                if self._more else np.zeros((0, 0), np.float32)
+            texts = [api.as_embedded(one["file"], one["heading"], one["text"]) for one in self._more]
+            new = [text for text in dict.fromkeys(texts) if text not in self._vector_of]
+            if new:
+                self._vector_of.update(zip(new, self._documents.embed(new)))
+            self._vector_of = {text: self._vector_of[text] for text in texts}
+            self._more_vectors = np.vstack([self._vector_of[text] for text in texts]) if texts else np.zeros((0, 0), np.float32)
             self._facts = {name: its["facts"] for name, its in files.items() if its.get("facts")}
             self._read_as = now
             print(f"[search] There are {len(self._own)} passages of {len(self._of)} documents"
@@ -163,12 +169,29 @@ class Search:
 
     def find(self, question: str, most: int, least_score: float) -> list[Found]:
         """The `most` passages closest to `question`, closest first, leaving out those that
-        score under `least_score`: the documents' own, and what is written about them."""
+        score under `least_score`: the documents' own, and what is written about them.
+
+        Of the folders' passages only the closest is among them: the others say the same of other
+        folders and only push the documents out. When it is the closest of all, the question is
+        for that folder ("What's in my Transmission folder?"), and the rest are its documents'
+        passages, the best of each document first, each with the folder's score, so that none is
+        left out for scoring under the folder (llm/engine.py, PASSAGE_SCORE_SPAN)."""
         if not self._current():
             return []
         found = self._documents.by_meaning(question, most, least_score)
-        found += [one for one in self._written(question) if one.score >= least_score]
-        return sorted(found, key=lambda one: -one.score)[:most]             # of two alike, a document's own first
+        written = sorted((one for one in self._written(question) if one.score >= least_score), key=lambda one: -one.score)
+        folder = next((one for one in written if one.file.startswith(about.FOLDER_FILE)), None)
+        found += [one for one in written if not one.file.startswith(about.FOLDER_FILE)] + [folder] * (folder is not None)
+        found = sorted(found, key=lambda one: -one.score)[:most]             # of two alike, a document's own first
+        if folder is None or not found or found[0] is not folder:
+            return found
+        files = tuple(name for name in self._of if name.startswith(folder.file[len(about.FOLDER_FILE):] + "/"))
+        theirs = self._documents.within(question, files, 4 * most, False)
+        best_of_each: dict = {}
+        for one in theirs:
+            best_of_each.setdefault(one.file, one)
+        spread = [*best_of_each.values(), *(one for one in theirs if one not in best_of_each.values())][:most - 1]
+        return [folder] + [dataclasses.replace(one, score=folder.score) for one in spread]
 
     def close_to(self, text: str, found: list[Found]) -> list[float]:
         """How close each of `found` is to `text` for the embedding model, in their order; what

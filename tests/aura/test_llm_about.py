@@ -257,3 +257,34 @@ def test_the_list_says_of_a_conversation_what_was_counted_and_then_what_it_is_ab
     assert about.passages(its, files, {"messages.html": {"whole": "They write about a boat."}})[0]["text"].splitlines()[1] == \
         counted + ". They write about a boat."
     assert about.passages(its, files)[0]["text"].splitlines()[1] == counted
+
+
+def test_each_folder_has_a_passage_with_its_folders_and_what_each_of_its_documents_is():
+    written = about.passages(of("Car/about_the_car.md", 1, heading="The car")
+                             + of("Car/Engine/notes.txt", 1, heading="Engine notes")
+                             + of("Car/Engine/spec.md", 1, heading="Engine")
+                             + of("Car/Engine/Cooling/quote.txt", 1, heading="", text="Radiator quote.")
+                             + of("budget.txt", 1, heading="Budget"))
+    folders = {passage["file"]: passage for passage in written if passage["file"].startswith(about.FOLDER_FILE)}
+    assert sorted(folders) == ["the folder Car", "the folder Car/Engine", "the folder Car/Engine/Cooling"], \
+        "a folder each, of every depth, and none for the documents at the top"
+    assert folders["the folder Car"]["text"] == ("Car is a folder of my documents, with 4 documents in it.\n"
+                                                 "Its folders: Engine (3 documents).\n"
+                                                 "about_the_car.md: The car")
+    assert folders["the folder Car/Engine"]["text"] == ("Car/Engine is a folder of my documents, with 3 documents in it.\n"
+                                                        "Its folders: Cooling (1 document).\n"
+                                                        "notes.txt: Engine notes\nspec.md: Engine")
+    assert folders["the folder Car/Engine/Cooling"]["text"] == \
+        "Car/Engine/Cooling is a folder of my documents, with 1 document in it.\nquote.txt: Radiator quote."
+    assert {passage["heading"] for passage in folders.values()} == {about.ABOUT_HEADING}
+    assert all(passage["parts"] == [] for passage in folders.values()), "it stands nowhere in a document"
+
+
+def test_a_folder_of_more_documents_than_can_be_read_says_how_many_more(monkeypatch):
+    monkeypatch.setattr(about, "FOLDER_CHARS", 120)
+    many = [passage for number in range(1, 10) for passage in of(f"Bills/bill_{number}.txt", 1, heading=f"Bill {number}")]
+    folder = next(passage for passage in about.passages(many) if passage["file"] == "the folder Bills")
+    lines = folder["text"].splitlines()
+    assert lines[0] == "Bills is a folder of my documents, with 9 documents in it."
+    assert lines[1:3] == ["bill_1.txt: Bill 1", "bill_2.txt: Bill 2"] and lines[-1].startswith("And ")
+    assert lines[-1] == f"And {9 - (len(lines) - 2)} more documents."

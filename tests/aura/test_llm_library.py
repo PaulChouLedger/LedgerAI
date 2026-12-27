@@ -411,6 +411,52 @@ def test_of_two_that_score_alike_the_documents_own_passage_comes_first(data, ing
     assert [one.heading for one in search.find("anything", 1, 0.0)] == ["Tradespeople"]
 
 
+def in_folders(data, files: dict) -> None:
+    for name, text in files.items():
+        (data / "input" / name).parent.mkdir(parents=True, exist_ok=True)
+        put(data, name, text)
+
+
+CAR = {"Car/Transmission/gearbox.txt": "Gearbox\n\nA five-speed manual gearbox.\n",
+       "Car/Transmission/notes.txt": "Gear oil\n\nGear oil is changed every 60,000 km.\n",
+       "Car/Transmission/clutch.txt": "Receipt\n\nNew clutch kit fitted.\n",
+       "Car/Brakes/brakes.txt": "Brakes\n\nThe front pads were replaced.\n"}
+
+
+def test_a_question_for_a_folder_is_given_the_folder_and_the_best_passage_of_each_of_its_documents(data, ingest, monkeypatch):
+    in_folders(data, CAR)
+    ingest.sync()
+    written = Search._written
+    # (the stand-in for the embedding model counts words, and the folder Car names Transmission too)
+    monkeypatch.setattr(Search, "_written", lambda self, question: [
+        one if not one.file.startswith("the folder ") else
+        library.dataclasses.replace(one, score=0.9 if one.file == "the folder Car/Transmission" else 0.3)
+        for one in written(self, question)])
+    found = search_of(data).find("What is in my Transmission folder?", most=6, least_score=0.0)
+    assert found[0].file == "the folder Car/Transmission" and found[0].text.startswith(
+        "Car/Transmission is a folder of my documents, with 3 documents in it.")
+    assert sorted(one.file for one in found[1:]) == sorted(name for name in CAR if "/Transmission/" in name), \
+        "a passage of each of its documents, and nothing of another folder"
+    assert {one.score for one in found} == {found[0].score}, "each with the folder's score"
+    assert [one.file for one in found].count("the folder Car") == 0, "one folder's passage, not every folder's"
+
+
+def test_a_folder_is_given_to_the_embedding_model_again_only_when_what_it_says_has_changed(data, ingest):
+    in_folders(data, CAR)
+    ingest.sync()
+    embedder = Words()
+    search = Search(data, embedder)
+    search.ready()
+    in_folders(data, {"Car/Brakes/fluid.txt": "Brake fluid\n\nDOT 4, changed every two years.\n"})
+    ingest.sync()
+    embedder.texts.clear()
+    search.ready()
+    again = [text for texts in embedder.texts for text in texts]
+    assert any("Car/Brakes is a folder of my documents, with 2 documents" in text for text in again)
+    assert any("Car is a folder of my documents, with 5 documents" in text for text in again)
+    assert not any("Car/Transmission is a folder" in text for text in again), "nothing of it has changed"
+
+
 # --- What is counted of a document as a whole -------------------------------------------------
 
 def a_conversation(messages: int = 4) -> str:

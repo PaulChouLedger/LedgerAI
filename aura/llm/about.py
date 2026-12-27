@@ -114,7 +114,54 @@ def passages(of_the_documents: list[dict], files: dict = None, maps: dict = None
     counted = {file: (files or {}).get(file, {}).get("facts") or {} for file in by_file}
     return [_list(by_file, counted, maps or {})] + [_about(file, its, counted[file], (maps or {}).get(file))
                                         for file, its in sorted(by_file.items())
-                                        if len(its) >= LONG_FROM_PASSAGES or chats.is_one(counted[file])]
+                                        if len(its) >= LONG_FROM_PASSAGES or chats.is_one(counted[file])] \
+        + _folders(by_file, counted, maps or {})
+
+
+# What a folder's passage is found and written under: "the folder Car/Engine", which no document's path
+# begins with. And how long it may be, in characters; after that it says how many more documents there are.
+FOLDER_FILE = "the folder "
+FOLDER_CHARS = 900
+
+
+def _folders(by_file: dict[str, list[dict]], counted: dict, maps: dict) -> list[dict]:
+    """A passage of each folder the documents are in, at any depth: how many documents are under
+    it, its folders with how many are under each, and its own documents, each with what it is, as
+    the list says it. None of a device whose documents are all at the top."""
+    own: dict[str, list[str]] = {}
+    under: dict[str, set] = {}
+    many: dict[str, int] = {}
+    for file in sorted(by_file):
+        parts = file.split("/")
+        for depth in range(1, len(parts)):
+            folder = "/".join(parts[:depth])
+            many[folder] = many.get(folder, 0) + 1
+            if depth == len(parts) - 1:
+                own.setdefault(folder, []).append(file)
+            else:
+                under.setdefault(folder, set()).add("/".join(parts[:depth + 1]))
+    made = []
+    for folder in sorted(many):
+        said = [f"{folder} is a folder of my documents, with {_documents(many[folder])} in it."]
+        if folder in under:
+            said.append("Its folders: " + "; ".join(f"{sub.rsplit('/', 1)[1]} ({_documents(many[sub])})" for sub in sorted(under[folder])) + ".")
+        its = own.get(folder, [])
+        size, shown = sum(map(len, said)), 0
+        room = max(TITLE_CHARS, FOLDER_CHARS // max(len(its), 1) - 20)
+        for file in its:
+            line = f"{file.rsplit('/', 1)[1]}: {_what_it_is(file, by_file[file], counted.get(file), maps.get(file), room)}"
+            if shown and size + len(line) > FOLDER_CHARS:
+                break
+            said.append(line)
+            size, shown = size + len(line), shown + 1
+        if shown < len(its):
+            said.append(f"And {len(its) - shown} more documents.")
+        made.append({"file": FOLDER_FILE + folder, "heading": ABOUT_HEADING, "text": "\n".join(said), "parts": []})
+    return made
+
+
+def _documents(many: int) -> str:
+    return f"{many} document" + "s" * (many != 1)
 
 
 def _pages(its: list[dict]) -> int:
