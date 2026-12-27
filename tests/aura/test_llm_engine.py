@@ -1525,6 +1525,12 @@ def test_a_reply_begins_with_a_capital_letter(engine_module, reply, expected):
      ["You spent 1154.91 in March, 852.15 in April, and 2731 in May and June,", "which comes to 4738.06."]),
     ("You have spent 1,398 on the car, starting with 118 for a battery in November.",
      ["You have spent 1,398 on the car,", "starting with 118 for a battery in November."]),
+    # "the" or "a" after a comma begins an aside or a clause, and an item of a list when a comma, "and" or
+    # "or" comes within a few words of it
+    ("Your transmission folder contains notes on the gearbox oil, the clutch system, and the gear ratios.",
+     ["Your transmission folder contains notes on the gearbox oil, the clutch system, and the gear ratios."]),
+    ("If pressing reset does not fix it, the boiler may need a professional to look at the burner.",
+     ["If pressing reset does not fix it,", "the boiler may need a professional to look at the burner."]),
     # one part and the rest, however many commas the sentence has
     ("The deductible on the home insurance is 750 dollars, except for storm damage, where it is more, and for subsidence.",
      ["The deductible on the home insurance is 750 dollars,", "except for storm damage, where it is more, and for subsidence."]),

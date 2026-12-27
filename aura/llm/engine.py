@@ -889,9 +889,9 @@ _PART_END = re.compile(r"[,;:](?=\s+[^\W\d])")
 # stands since the comma before is this many words or fewer ("11.9, and 12.1",
 # "852.15 in April, and 2731", "fire, or theft"), and begin another piece when
 # it is more ("you need to renew Jonah's passport, and ask Priya").
-# Of the 822 answers of 28 runs with the 9B, 215 were cut: 157 are cut as
-# before, 8 at a later comma, and 50 given whole, which begin later by 0.8 s
-# in the middle and 2.9 s at the most (worked out at the 48 characters a
+# Of the 822 answers of 28 runs with the 9B, 215 were cut: 155 are cut as
+# before, 16 at a later comma, and 44 given whole; those 60 begin later by
+# 0.8 s in the middle and 2.5 s at the most (worked out at the 48 characters a
 # second the 9B wrote on the Orin NX). Cutting still pays where it is kept:
 # the rest was written before the part had been said in 212 of the 215.
 _AFTER_A_PAUSE = frozenset("""
@@ -902,6 +902,12 @@ _AFTER_A_PAUSE = frozenset("""
     plus according meaning""".split())
 _A_LIST_GOES_ON = ("and", "or")
 LIST_ITEM_WORDS = 3
+# "the" and "a" begin a clause or an aside ("If reset does not work, the burner
+# may be locked"), and an item of a list ("notes on the gearbox oil, the clutch
+# system, and the gear ratios"): it is an item when a comma, "and" or "or" comes
+# within this many words after it. Of the 23 kept cuts at them in the 822
+# answers, 7 were items, and a part is then known four words later.
+_A_LIST_ITEM_BEGINS = ("the", "a", "an")
 _WORD_AFTER = re.compile(r"\s+([^\W\d][\w'-]*)(?=[\s,.;:!?])")
 
 
@@ -942,6 +948,12 @@ def _first_part(text: str) -> Optional[int]:
         if after is None:
             return None                                 # not known until the word after it is whole
         word = after.group(1).lower()
+        if word in _A_LIST_ITEM_BEGINS:
+            ahead = text[after.end(1):sentence].split()
+            if len(ahead) <= LIST_ITEM_WORDS and sentence is None:
+                return None                             # not known until more of it is written
+            if any(one.endswith(",") or one.lower() in _A_LIST_GOES_ON for one in ahead[:LIST_ITEM_WORDS + 1]):
+                continue
         if word.endswith("ing") or word in _AFTER_A_PAUSE or (
                 word in _A_LIST_GOES_ON and len(text[:end.start()].rsplit(",", 1)[-1].split()) > LIST_ITEM_WORDS):
             return end.end()
