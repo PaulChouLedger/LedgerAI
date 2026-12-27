@@ -408,9 +408,8 @@ PUCK_NAME = re.compile(r"[a-z][a-z0-9-]{0,22}[a-z0-9]\Z")
 # command, or a reply that failed).
 STAYS_AFTER_AN_ANSWER_S = 8.0
 STAYS_UNANSWERED_S = 3.0
-# How long the setup waits, at its beginning, for the app to say whether the device is on a network: then it
-# begins with the Wi-Fi page, which says that it looks. The app's first answer takes about a second.
-SETUP_WAITS_FOR_WIFI_S = 4.0
+# The pages the first setup goes through.
+SETUP_PAGES = ("wifi", "portal", "general", "zone", "security")
 # How long a page stays open with nobody touching it.
 PAGE_STAYS_S = 30.0
 SOUND_STAYS_S = 5.0         # the sound page: it is moved, and left
@@ -706,8 +705,7 @@ class Face:
         self._offers = False        # she has just started: the Wi-Fi page opens if the device is on no network
         self._cable = False         # the app said there is a cable
         self._wifi_said = False     # the app has said whether the device is on a network, since she started
-        self._set_up_waits = False  # the setup waits for that, to know whether it begins with the Wi-Fi page,
-        self._set_up_by = 0.0       # until then at the most
+        self._step_unsure = False   # the setup began with the Wi-Fi page before that was said: it goes on if it need not have
         self._page_closes_at = 0.0  # when the page that is open closes, unless it is touched before
         self._loaded: set = set()   # the names of what the app has said is loaded
         self._ran_on_at = now()     # when the ring was last moved on
@@ -804,9 +802,6 @@ class Face:
             self.update_waits = False
             if self.update and self.updating not in UPDATE_BUSY:
                 self._asks.append(("update.apply", {}))
-        if self._set_up_waits and self._now() >= self._set_up_by:
-            self._set_up_waits = False  # the app has not said: the Wi-Fi page, which says that it looks
-            self._begin_the_setup()
         if self.mode == "boot":
             self._run_on()
         elif self.mode == "after" and self._now() >= self._rests_at:
@@ -863,6 +858,8 @@ class Face:
             return
         if page == PORTAL and not (self.portal and self._online_here() == "portal"):
             return
+        if self.setup and page not in SETUP_PAGES:
+            return              # the setup's pages are gone through in their order, and nothing else is opened meanwhile
         if page in PAGES and (self.mode not in NO_PAGES or (page == RESET and self.mode == "locked" and self.asked)):
             self._close()
             self.page = page
@@ -1566,19 +1563,18 @@ class Face:
     def _set_up(self) -> None:
         self._to_set_up, self.setup = False, True
         self._offers = False            # the setup has the Wi-Fi page itself, or leaves it out
-        if self._wifi_said:
-            self._begin_the_setup()
-        else:
-            self._set_up_waits, self._set_up_by = True, self._now() + SETUP_WAITS_FOR_WIFI_S
-
-    def _begin_the_setup(self) -> None:
-        """With the Wi-Fi page, when the device is on no network and can join one; else with the puck's name."""
-        if not self.setup:
-            return
-        if self.radio and not self._cable and not any(n["joined"] for n in self.networks):
-            self.open("wifi")
-        else:
+        # With the Wi-Fi page when the device is on no network and can join one, else with the puck's name. Before
+        # the app has said (its whole answer waits for NetworkManager to listen anew, nine seconds on the Orin NX),
+        # with the Wi-Fi page, which says that it looks, and on from it at the first answer if it was not needed:
+        # there is no moment between her start and the setup's first page, and no control of the face in it.
+        if self._wifi_said and not self._wants_wifi():
             self._name_the_puck()
+        else:
+            self._step_unsure = not self._wifi_said
+            self.open("wifi")
+
+    def _wants_wifi(self) -> bool:
+        return self.radio and not self._cable and not any(n["joined"] for n in self.networks)
 
     def _name_the_puck(self) -> None:
         self.open("general")
@@ -1904,11 +1900,12 @@ class Face:
                 for n in said["networks"])
             self.address, self.radio, self.looking = said.get("address", ""), bool(said.get("on", True)), False
             self._cable = bool(said.get("cable"))
-            if not said.get("more"):
-                self._wifi_said = True
-                if self._set_up_waits:
-                    self._set_up_waits = False
-                    self._begin_the_setup()
+            self._wifi_said = True      # the first answer, whole or not, says whether one is joined and whether there is a cable
+            if self._step_unsure:
+                self._step_unsure = False
+                if (self.in_the_setups_wifi() and self.page == "wifi" and not self.step and not self.joining
+                        and not self.about and not self._wants_wifi()):
+                    self._name_the_puck()       # nothing begun on the page: it was not needed
             if self.about not in (n["name"] for n in self.networks if n["joined"]):
                 self.about = ""         # the device is no longer on it
             if self.page == PORTAL and not self._online_here():

@@ -15,7 +15,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "aura"))
 
 from screen import face as face_module      # noqa: E402
-from screen.face import (SETUP_WAITS_FOR_WIFI_S, BOOT_MARKS, BOOT_USUALLY_S, RESTART_ASKED_FOR_S, WITHOUT, FILES_GO_WITHIN_S, FILES_LOOK_EVERY_S, PAGE_STAYS_S, SOUND_STAYS_S, UNLOCKING_S,    # noqa: E402
+from screen.face import (BOOT_MARKS, BOOT_USUALLY_S, RESTART_ASKED_FOR_S, WITHOUT, FILES_GO_WITHIN_S, FILES_LOOK_EVERY_S, PAGE_STAYS_S, SOUND_STAYS_S, UNLOCKING_S,    # noqa: E402
                          WIFI_LOOKS_EVERY_S, PORTAL_CHECKS_EVERY_S, PORTAL_STAYS_S, Face, clock, day)
 
 QUESTION = "Who is the plumber?"
@@ -3369,17 +3369,40 @@ def test_the_setup_leaves_the_wifi_page_out_where_there_is_no_network_to_join(ne
     assert new.hears(*STREET).page == ""
 
 
-def test_the_setup_waits_for_the_app_to_say_whether_it_is_on_a_network_and_not_for_ever():
+def test_before_the_app_has_said_the_setup_is_on_the_wifi_page_at_once_and_no_control_of_the_face_opens_a_page():
+    """The lead, 16:12: the whole answer waits for NetworkManager to listen anew, 9.1 s on the Orin NX, and the setup
+    waited on the bare face, whose controls could be tapped. Now there is no moment between her start and its first page."""
     new = Told(started=False, setup=True)
     new.on("boot.complete")
-    assert new.page == "" and new.face.shows()["setup"] is True
-    new.hears(*STREET, more=True)
-    assert new.page == "", "the profiles it knows, said first, are not the whole answer"
+    shown = new.face.shows()
+    assert (shown["page"], shown["setup"], shown["looking"]) == ("wifi", True, True), "at once, saying that it looks"
+    for page in ("files", "settings", "sound", "report", "power", "memory"):
+        new.face.open(page)
+        assert new.page == "wifi", page
+    new.wait(PAGE_STAYS_S * 2)
+    assert new.page == "wifi" and new.face.shows()["setup"] is True
+
+
+@pytest.mark.parametrize("more", [True, False], ids=["its first answer", "its whole answer"])
+def test_the_setups_wifi_page_goes_on_at_the_first_answer_that_says_it_is_not_needed(more):
+    on_a_cable = Told(started=False, setup=True)
+    on_a_cable.on("boot.complete").hears(cable=True, more=more)
+    assert (on_a_cable.page, on_a_cable.face.shows()["whose"]) == ("general", "puck")
+    joined = Told(started=False, setup=True)
+    joined.on("boot.complete").hears(("Alder Home", 82, True, True), more=more)
+    assert joined.page == "general"
+    needed = Told(started=False, setup=True)
+    needed.on("boot.complete").hears(*STREET, more=more)
+    assert needed.page == "wifi"
+    assert needed.hears(cable=True).page == "wifi", "decided once: a cable put in afterwards does not take the page away"
+
+
+def test_what_is_begun_on_the_setups_wifi_page_before_the_first_answer_is_not_taken_away_by_it():
+    new = Told(started=False, setup=True)
+    new.on("boot.complete")
+    new.face.other()                    # a network that does not say its name: the one thing there is before a list
     new.hears(cable=True)
-    assert new.page == "general"
-    late = Told(started=False, setup=True)
-    late.on("boot.complete")
-    assert late.wait(SETUP_WAITS_FOR_WIFI_S).page == "wifi", "with nothing said, the page that says that it looks"
+    assert (new.page, new.face.shows()["step"]) == ("wifi", "name")
 
 
 # --- How often the face is drawn -------------------------------------------------------
