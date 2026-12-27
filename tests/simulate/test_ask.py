@@ -660,6 +660,10 @@ def test_the_directory_about_a_car_is_what_its_script_writes(monkeypatch, tmp_pa
     # the timing belt is in Electrics, and nothing in Engine names it
     assert facts["belt_due"] in text[make.ALTERNATOR] and make.ALTERNATOR.split("/")[1] == "Electrics"
     assert not any("timing belt" in text[name] for name in text if "/Engine/" in name)
+    # "misc" and "old v2": the old tyre sheet has its own pressures and none of the current ones
+    assert make.BATTERY.split("/")[1] == "misc" and make.OLD_TYRES.split("/")[1] == "old v2"
+    assert all(old in text[make.OLD_TYRES] and old not in text[make.TYRES] for old in facts["old_pressures"])
+    assert not any(now in text[make.OLD_TYRES] for now in facts["pressures"])
     # the app's reader takes each of them, and the rebuild log alone is long enough for a map
     monkeypatch.syspath_prepend(str(REPO / "aura"))
     maps = importlib.import_module("llm.maps")
@@ -672,7 +676,7 @@ def test_the_set_about_a_car_is_what_its_script_writes(monkeypatch):
     assert (CAR / "questions.json").read_text() == made.written(), "run tools/simulate/car/make_questions.py"
     kinds = [entry["asks"] for entry in made.QUESTIONS]
     assert {kind: kinds.count(kind) for kind in set(kinds)} == {
-        "whole": 3, "folder": 3, "lookup": 6, "link": 2, "effect": 4, "same_name": 3, "misfiled": 2, "negative": 3}
+        "whole": 3, "folder": 3, "lookup": 6, "link": 2, "effect": 4, "same_name": 3, "misfiled": 2, "hint": 2, "negative": 3}
     files = set(made.make.FILES)
     for entry in made.QUESTIONS:
         named = entry.get("needs") or ([entry["source"]] if "source" in entry else [])

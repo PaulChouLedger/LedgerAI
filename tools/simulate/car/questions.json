@@ -230,6 +230,8 @@
    ]
   ],
   "never": [
+   "\\b2.4\\b",
+   "\\b2.3\\b",
    "did not find|not find it"
   ]
  },
@@ -472,6 +474,35 @@
     "February 2nd, 2025",
     "128,400",
     "128400"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "When was the battery replaced?",
+  "asks": "hint",
+  "source": "Kestrel/misc/scan_0042.txt",
+  "expect": [
+   [
+    "3 November 2025",
+    "November 3, 2025",
+    "3rd of November 2025",
+    "November 3rd, 2025"
+   ]
+  ],
+  "never": [
+   "did not find|not find it"
+  ]
+ },
+ {
+  "ask": "What tyres were on the car before the current ones?",
+  "asks": "hint",
+  "source": "Kestrel/old v2/tyres.md",
+  "expect": [
+   [
+    "205/55"
    ]
   ],
   "never": [

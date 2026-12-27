@@ -23,6 +23,9 @@ engine's revs), so it has
   fluids, so an answer from the wrong one says the wrong fluid;
 - **a fact filed in the "wrong" folder**: the timing belt and the water pump were done with the
   alternator, so they are on the alternator's receipt in Electrics, and nowhere in Engine;
+- **folder names that are no help, or mislead** (the user's plan of 27 December: "real directories
+  have "misc" and "old v2""): the battery's receipt is in `misc`, and `old v2` has the tyre sheet of
+  the wheels the car had before, with other pressures, beside the current one in `Wheels`;
 - **short documents and one long one**: every document is a few lines but the engine's rebuild log,
   which is long enough for a map (aura/llm/maps.py, twelve passages and more).
 
@@ -43,6 +46,7 @@ GEARBOX, GEARBOX_NOTES, CLUTCH = (f"{CAR}/Transmission/gearbox_spec.md", f"{CAR}
 BRAKES, TYRES = f"{CAR}/Brakes/brakes.md", f"{CAR}/Wheels/tyres.md"
 ALTERNATOR, WIRING = f"{CAR}/Electrics/alternator_receipt.txt", f"{CAR}/Electrics/wiring_notes.md"
 INSURANCE = f"{CAR}/Paperwork/insurance_2026.txt"
+BATTERY, OLD_TYRES = f"{CAR}/misc/scan_0042.txt", f"{CAR}/old v2/tyres.md"
 
 # The figures the questions are written from (make_questions.py), and the tests hold the documents to.
 FACTS = {
@@ -50,7 +54,7 @@ FACTS = {
     "redline": "6,500", "cruise": ("2,500", "3,200"), "torque_at": "4,200", "at_100_in_fifth": "2,850",
     "thermostat": "88", "clutch_on": "18 October 2024", "clutch_cost": "640", "fluid_changed": "9 April 2025",
     "fluid_due": "April 2027", "belt_due": "188,400", "belt_fitted": "128,400", "pump_on": "2 February 2025",
-    "pressures": ("2.1", "2.0"), "renews": "1 June 2026", "compression": ("11.8", "12.0", "11.9", "12.1"),
+    "pressures": ("2.1", "2.0"), "old_pressures": ("2.4", "2.3"), "battery_on": "3 November 2025", "renews": "1 June 2026", "compression": ("11.8", "12.0", "11.9", "12.1"),
 }
 
 # The rebuild log: an entry a day of the work, so that it is a long document of its own.
@@ -202,6 +206,15 @@ The earth strap from the engine to the body was replaced: a bad earth made the g
 
 Insurer: Graylock Classic. Agreed value 14,000. Premium 412 a year.
 Limited to 5,000 km a year. The policy renews on {FACTS['renews']}.
+""",
+    BATTERY: f"""Receipt: Corran Batteries, {FACTS['battery_on']}
+
+New battery, 60 Ah, 540 A cold cranking, fitted and the old one taken away: 118.
+""",
+    OLD_TYRES: f"""# Wheels and tyres
+
+Tyres: 205/55 R16 on the aftermarket wheels the car came with.
+Pressures: {FACTS['old_pressures'][0]} bar at the front and {FACTS['old_pressures'][1]} bar at the back.
 """,
 }
 

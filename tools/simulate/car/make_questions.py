@@ -20,6 +20,8 @@ app does not read: it is for counting a run by):
   of them says another fluid (`never`);
 - **misfiled**: a fact that is in the "wrong" folder (the timing belt, on the alternator's receipt in
   Electrics), which must still be found;
+- **hint**: a fact in `misc`, whose name says nothing, and the tyres of before in `old v2`, whose
+  pressures the question for the current ones must not take (`never`);
 - **negative**: what no document has, which must be said not to have been found.
 
 `"needs"` names every document a right answer draws on, where that is more than one: the app's check
@@ -78,7 +80,8 @@ QUESTIONS = [
           [[figure] for figure in F["compression"]]),
     asked("lookup", "When was the clutch replaced, and what did it cost?", make.CLUTCH,
           [["18 October 2024", "October 18, 2024", "18th of October 2024", "October 18th, 2024"], [F["clutch_cost"]]]),
-    asked("lookup", "What tyre pressures should I run?", make.TYRES, [[F["pressures"][0]], [F["pressures"][1]]]),
+    asked("lookup", "What tyre pressures should I run?", make.TYRES, [[F["pressures"][0]], [F["pressures"][1]]],
+          [rf"\b{figure}\b" for figure in F["old_pressures"]]),
     asked("lookup", "When does the car's insurance renew?", make.INSURANCE, [["1 June 2026", "June 1, 2026", "1st of June 2026", "June 1st, 2026"]]),
     # how two folders bear on each other
     asked("link", "How are the brakes and the clutch connected?", [make.GEARBOX_NOTES, make.BRAKES],
@@ -105,6 +108,10 @@ QUESTIONS = [
     asked("misfiled", "When is the timing belt next due?", make.ALTERNATOR, [plain(F["belt_due"])]),
     asked("misfiled", "When was the water pump replaced?", make.ALTERNATOR,
           [["2 February 2025", "February 2, 2025", "2nd of February 2025", "February 2nd, 2025", *plain(F["belt_fitted"])]]),
+    # a folder whose name is no help, or misleads
+    asked("hint", "When was the battery replaced?", make.BATTERY,
+          [["3 November 2025", "November 3, 2025", "3rd of November 2025", "November 3rd, 2025"]]),
+    asked("hint", "What tyres were on the car before the current ones?", make.OLD_TYRES, [["205/55"]]),
     # what no document has
     asked("negative", "How big is the car's fuel tank?", not_found=True),
     asked("negative", "When is the car's next inspection due?", not_found=True),
