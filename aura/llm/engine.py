@@ -879,6 +879,30 @@ FIRST_PART_CHARS = 30
 # A part ends at , ; or : when a space and a word follow: "1,500 dollars",
 # "7:30" and "14 March, 2031" stay whole.
 _PART_END = re.compile(r"[,;:](?=\s+[^\W\d])")
+# ... and at a comma only when the word after it begins another piece of the
+# sentence, where the voice pauses when it says the sentence whole (0.24 to
+# 0.40 s after "According to your documents from last March,"). It does not
+# pause between two words of one kind: between two words of one noun
+# (0.02 to 0.08 s), "grapes, raisins", "SAP, Oracle", "11.9, and 12.1"; a part
+# ending there was heard as a stop, with a quarter of a second of quiet after
+# it (the Orin NX, 27 December, 12:15). "and" and "or" end a list when what
+# stands since the comma before is this many words or fewer ("11.9, and 12.1",
+# "852.15 in April, and 2731", "fire, or theft"), and begin another piece when
+# it is more ("you need to renew Jonah's passport, and ask Priya").
+# Of the 822 answers of 28 runs with the 9B, 215 were cut: 157 are cut as
+# before, 8 at a later comma, and 50 given whole, which begin later by 0.8 s
+# in the middle and 2.9 s at the most (worked out at the 48 characters a
+# second the 9B wrote on the Orin NX). Cutting still pays where it is kept:
+# the rest was written before the part had been said in 212 of the 215.
+_AFTER_A_PAUSE = frozenset("""
+    which who whom whose where when while whereas because since although though unless until if so
+    but yet then thus hence also even only not just especially specifically particularly mainly mostly
+    the a an this that these those it its i you your he him his she her we our they them their there
+    with without for from on in at by as to of after before between along including except like
+    plus according meaning""".split())
+_A_LIST_GOES_ON = ("and", "or")
+LIST_ITEM_WORDS = 3
+_WORD_AFTER = re.compile(r"\s+([^\W\d][\w'-]*)(?=[\s,.;:!?])")
 
 
 def _next_to_give(text: str, begun: bool) -> Optional[int]:
@@ -910,7 +934,16 @@ def _first_part(text: str) -> Optional[int]:
         return None
     sentence = _first_sentence(text)
     for end in _PART_END.finditer(text, 0, len(text) if sentence is None else sentence):
-        if len(text[:end.end()].strip()) >= FIRST_PART_CHARS:
+        if len(text[:end.end()].strip()) < FIRST_PART_CHARS:
+            continue
+        if text[end.start()] != ",":
+            return end.end()
+        after = _WORD_AFTER.match(text, end.end())
+        if after is None:
+            return None                                 # not known until the word after it is whole
+        word = after.group(1).lower()
+        if word.endswith("ing") or word in _AFTER_A_PAUSE or (
+                word in _A_LIST_GOES_ON and len(text[:end.start()].rsplit(",", 1)[-1].split()) > LIST_ITEM_WORDS):
             return end.end()
     return None
 

@@ -1511,6 +1511,20 @@ def test_a_reply_begins_with_a_capital_letter(engine_module, reply, expected):
     # only the first sentence: the later ones are written while she speaks
     ("It is on Tuesday. The bins go out the night before that, if the weather is dry.",
      ["It is on Tuesday.", "The bins go out the night before that, if the weather is dry."]),
+    # not where the voice does not pause when it says the sentence whole: between two words of one kind,
+    # in a list, or at the "and" that ends one; and then at a later comma where it does
+    ("Your notes describe the Kestrel as a light, nimble little car for the coast roads.",
+     ["Your notes describe the Kestrel as a light, nimble little car for the coast roads."]),
+    ("Biscuit is not allowed to eat grapes, raisins, onions, or chocolate.",
+     ["Biscuit is not allowed to eat grapes, raisins, onions, or chocolate."]),
+    ("The compression readings were 11.8, 12.0, 11.9, and 12.1 bar on the four cylinders.",
+     ["The compression readings were 11.8, 12.0, 11.9, and 12.1 bar on the four cylinders."]),
+    ("You are staying at Casa do Jardim, Rua das Flores 27, in the Chiado district of Lisbon.",
+     ["You are staying at Casa do Jardim, Rua das Flores 27,", "in the Chiado district of Lisbon."]),
+    ("You spent 1154.91 in March, 852.15 in April, and 2731 in May and June, which comes to 4738.06.",
+     ["You spent 1154.91 in March, 852.15 in April, and 2731 in May and June,", "which comes to 4738.06."]),
+    ("You have spent 1,398 on the car, starting with 118 for a battery in November.",
+     ["You have spent 1,398 on the car,", "starting with 118 for a battery in November."]),
     # one part and the rest, however many commas the sentence has
     ("The deductible on the home insurance is 750 dollars, except for storm damage, where it is more, and for subsidence.",
      ["The deductible on the home insurance is 750 dollars,", "except for storm damage, where it is more, and for subsidence."]),
@@ -1544,12 +1558,13 @@ def test_whoever_asks_is_told_when_the_model_is_given_no_passages(engine_module)
     assert told == [[], []]
 
 
-def test_the_first_part_is_given_as_soon_as_the_word_after_its_comma_begins(engine_module):
-    """And not when the sentence is whole: the speaker starts on it while the model writes the rest."""
+def test_the_first_part_is_given_as_soon_as_the_word_after_its_comma_is_whole(engine_module):
+    """And not when the sentence is whole: the speaker starts on it while the model writes the rest. The
+    word after the comma says whether a speaker pauses there, and is whole once the next one begins."""
     model = Model(words("The plumber is Dev Okafor of Okafor and Sons, and his number is 555 0177."))
     reply = engine_with(engine_module, model).reply("Who is the plumber?", [])
     assert next(reply) == "The plumber is Dev Okafor of Okafor and Sons,"
-    assert model.given == 10, "nine words and the first of the rest"
+    assert model.given == 11, "nine words, the first of the rest and the beginning of the second"
     assert list(reply) == ["and his number is 555 0177."]
 
 
