@@ -25,11 +25,24 @@ from simulate import REPO, tell
 import digest_score
 
 
-def run(scenario: Path, out: Path, maps: bool) -> dict:
+def begun_from(earlier: Path, redo: str) -> dict:
+    """What an earlier run's digest.json had, kept as far as the step `redo`: the plan is kept for
+    "findings", and the plan and the findings for "sections"."""
+    kept = json.loads(earlier.read_text())
+    keep = {"state": "writing", "kind": kept.get("kind"), "topics": kept.get("topics") or []}
+    if redo == "findings":
+        keep["topics"] = [{**topic, "done": False} for topic in keep["topics"]]
+        keep["findings"] = []
+    else:
+        keep["findings"] = kept.get("findings") or []
+    return keep
+
+
+def run(scenario: Path, out: Path, maps: bool, index: Path = None, begun: dict = None) -> dict:
     data = out / "data"
     simulate.use_data_folder(data)
     report: dict = {"scenario": str(scenario)}
-    report["documents"] = simulate.index_documents(scenario, data)
+    report["documents"] = simulate.index_documents(scenario, data, index)
     from llm.engine import llm_engine
     began = time.time()
     if not llm_engine.load():
@@ -49,7 +62,7 @@ def run(scenario: Path, out: Path, maps: bool) -> dict:
     writer = Writer(asked, api.Documents(data), data,
                     lambda step, done: tell(f"  {step}: {done} %"))
     began = time.time()
-    kept = writer.write({"state": digest.WRITING})
+    kept = writer.write(begun or {"state": digest.WRITING})
     kept["took_s"] = round(time.time() - began, 1)
     return kept
 
@@ -61,13 +74,21 @@ def main() -> int:
     parser.add_argument("--set", action="append", default=[], metavar="MODULE.NAME=VALUE",
                         help="for this run, give a constant of the app this value (JSON): llm.digest_writer.THINKS_TOKENS=0")
     parser.add_argument("--out", type=Path, help="folder for the output (must not exist)")
+    parser.add_argument("--index", type=Path, metavar="FILE",
+                        help="write of what an ingest made (an earlier run's data/embeddings/ingest.db, its maps beside it)")
+    parser.add_argument("--from", dest="earlier", type=Path, metavar="DIGEST",
+                        help="an earlier run's digest.json: its plan (and findings) are kept, and --redo is written again")
+    parser.add_argument("--redo", choices=("findings", "sections"), default="sections",
+                        help="with --from, the step written again and every one after it (sections: the passages "
+                             "the findings came from are not there, so a figure must be in a finding)")
     arguments = parser.parse_args()
     out = (arguments.out or REPO / "scratch" / "digest" / time.strftime("%Y%m%d-%H%M%S")).resolve()
     out.mkdir(parents=True)
     tell(f"Output: {out}\nTimes are this machine's, not the board's.\n")
     with simulate.app_output_in(out):
         simulate.set_constants(arguments.set)
-        kept = run(arguments.scenario.resolve(), out, arguments.maps)
+        kept = run(arguments.scenario.resolve(), out, arguments.maps, arguments.index and arguments.index.resolve(),
+                   arguments.earlier and begun_from(arguments.earlier, arguments.redo))
     simulate.the_model_is_let_go()
     (out / "digest.json").write_text(json.dumps(kept, indent=2) + "\n")
     if kept.get("state") != "ready":

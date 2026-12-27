@@ -111,9 +111,10 @@ def test_a_summary_is_planned_gathered_worked_out_written_and_checked(modules, t
     assert [s["title"] for s in kept["sections"]] == [title for title, _how in w.SECTIONS]
     first = kept["sections"][0]["text"]
     assert "up 12%" in first and "7,450" not in first
-    assert kept["left_out"] == len(w.SECTIONS), "one sentence of each section had a figure of nothing"
+    asked_again = (len(w.SECTIONS) - 1) * (w.SECTION_TRIES - 1)    # a section nothing is left of is asked again
+    assert kept["left_out"] == len(w.SECTIONS) + asked_again, "one sentence of each answer had a figure of nothing"
     assert [s["text"] for s in kept["sections"][1:]] == [""] * (len(w.SECTIONS) - 1), "the same again is said once"
-    assert kept["drafted"] == 2 * (len(w.SECTIONS) - 1)
+    assert kept["drafted"] == 2 * (len(w.SECTIONS) - 1) * w.SECTION_TRIES
     assert "given" not in kept, "what she was given of the documents is not kept"
     assert said[-1] == ("writing", 100) and [d for _s, d in said] == sorted(d for _s, d in said)
     assert model.asked.count(w.WHAT_THEY_ARE) == 1 and model.asked.count(w.FINDINGS) == 3
@@ -604,6 +605,68 @@ def test_her_drafting_and_what_was_said_already_are_left_out_of_a_section(module
     assert w.undrafted(plain, "") == (plain, 0)
 
 
+def test_a_workbooks_float_tail_is_written_as_two_decimals_and_a_fragment_is_no_finding(modules):
+    """The same run: "a Subtotal (excl. tax) of 3714.099999999999", and a finding "biomed_27 stated a"."""
+    w, _digest, _bus = modules
+    assert w.tidied("A subtotal of 3714.099999999999 and tax of 306.42, in 2026.") == \
+        "A subtotal of 3714.10 and tax of 306.42, in 2026."
+    assert w.findings_of("FINDING: Kim stated a | a.md\nFINDING: Kim paid the rent late. | a.md", "", ["a.md"]) == \
+        [{"says": "Kim paid the rent late.", "file": "a.md"}]
+
+
+def test_a_section_is_given_what_each_document_is_about(modules, tmp_path):
+    w, digest, _bus = modules
+    writer, model, _said = a_writer(modules, tmp_path)
+    asked = []
+    writer._asked = lambda system, user, tokens: asked.append(user) or model(system, user, tokens)
+    writer.write({"state": digest.WRITING})
+    sections = [user for user in asked if user.startswith("[")]
+    assert len(sections) == len(w.SECTIONS) + (len(w.SECTIONS) - 1) * (w.SECTION_TRIES - 1)
+    assert all("What each document is about:\n- " in user and "Findings:\n" in user for user in sections)
+
+
+def test_each_document_is_looked_into_on_its_own_beside_a_few_comparisons(modules):
+    """The 9B on the user's four documents, 26 December, set every document beside another of a
+    different matter (a game's guide and a hardware invoice) and looked into none alone."""
+    w, _digest, _bus = modules
+    names = ["guide.pdf", "invoice.xlsx", "chat.html", "paper.pdf"]
+    answer = ("KIND: a startup's papers\n"
+              "MATTER: a game | guide.pdf\nMATTER: hardware bought | invoice.xlsx\n"
+              "MATTER: the company and its plans | chat.html; paper.pdf\n"
+              "OWN: guide.pdf | What does a plot cost?\nOWN: invoice.xlsx | What was bought, and for how much?\n"
+              "OWN: chat.html | What did they decide?\n"
+              + "".join(f"TOPIC: Thing {n}? | guide.pdf; invoice.xlsx\n" for n in range(6)))
+    assert w.matters_of(answer, names) == [("a game", ["guide.pdf"]), ("hardware bought", ["invoice.xlsx"]),
+                                           ("the company and its plans", ["chat.html", "paper.pdf"])]
+    kind, topics = w.topics_of(answer, names)
+    assert kind == "a startup's papers"
+    assert topics[:4] == [("What did they decide?", ["chat.html"]), (w._OF_ITS_OWN.format(name="paper.pdf"), ["paper.pdf"]),
+                          ("What does a plot cost?", ["guide.pdf"]), ("What was bought, and for how much?", ["invoice.xlsx"])], \
+        "a document with no line of its own is given one; those no comparison names come first"
+    assert [what for what, _documents in topics[4:]] == [f"Thing {n}?" for n in range(w.COMPARED_MOST)]
+
+
+def test_of_many_documents_those_no_comparison_names_are_looked_into_first(modules):
+    w, _digest, _bus = modules
+    names = [f"d{n}.md" for n in range(12)]
+    answer = "KIND: x\n" + "".join(f"OWN: d{n}.md | Own {n}?\n" for n in range(12)) + \
+             "".join(f"TOPIC: Thing {n}? | d{n}.md; d{n + 1}.md\n" for n in range(6))
+    _kind, topics = w.topics_of(answer, names)
+    assert len(topics) == w.TOPICS_MOST
+    compared = topics[-w.COMPARED_MOST:]
+    assert [what for what, _documents in compared] == [f"Thing {n}?" for n in range(w.COMPARED_MOST)]
+    assert [documents[0] for _what, documents in topics[:-w.COMPARED_MOST]] == [f"d{n}.md" for n in range(5, 11)]
+
+
+def test_a_day_a_scale_or_a_range_is_not_worked_out_as_a_change(modules):
+    """The same run: "from 17 February to 18 March" was "up 6%", and "from 50k to 10-12M" "down 80%"."""
+    w, _digest, _bus = modules
+    for says in ("Messages from 17 February to 18 March.", "Buildings cost from 50k to 10–12M.",
+                 "From the 3rd of May to the 9th of June."):
+        assert w.worked_out([{"says": says, "file": ""}]) == [], says
+    assert w.worked_out([{"says": "From 1,200 in May to 1,500 in June.", "file": ""}])[0]["figure"] == "25%"
+
+
 def test_a_finding_that_says_none_is_not_a_finding(modules):
     w, _digest, _bus = modules
     answer = ("FINDING: NONE regarding whether the totals align with the budgets. | a.md\nFINDING: None. | a.md\n"
@@ -616,7 +679,8 @@ def test_what_she_is_asked_does_not_set_documents_of_other_matters_against_each_
     totals a discrepancy."""
     w, _digest, _bus = modules
     assert "Not one thing a document" not in w.WHAT_THEY_ARE
-    assert "Never set a document against one about another matter" in w.WHAT_THEY_ARE
+    assert "never set a document against one about another matter" in w.WHAT_THEY_ARE
+    assert "\nMATTER: " in w.WHAT_THEY_ARE and "\nOWN: " in w.WHAT_THEY_ARE, "the lines topics_of reads"
     assert "different totals in them are not a disagreement" in w.FINDINGS
     assert "not one message after another" in w.FINDINGS
     how = dict(w.SECTIONS)
@@ -667,3 +731,168 @@ def test_importing_the_writer_writes_nothing_whatever_is_said_on_the_bus(modules
     w.digester.listen()
     bus.emit("digest.now")
     assert (tmp_path / "data" / "digests" / "wanted.json").exists(), "started, it does hear"
+
+
+def test_a_plan_written_under_headings_is_read(modules):
+    """The 9B's plan for the bakery, 26 December: "OWN:" alone on a line and a document a line under
+    it, and MATTER lines with ; where | was asked for. Read as it was, she could not tell what to look into."""
+    w, _digest, _bus = modules
+    names = ["annual_figures.md", "bank_2025.xlsx", "lease_summary.txt", "loan_agreement.md", "trade_invoices_2025.md"]
+    answer = """KIND: A bakery's financial records and business contracts.
+
+MATTER:
+Annual Profitability & Budgeting; annual_figures.md
+Fixed Costs & Debt; lease_summary.txt; loan_agreement.md
+
+OWN:
+annual_figures.md | What is the profit growth between 2024 and 2025?
+**trade_invoices_2025.md** | Are all invoices paid within the thirty-day terms, and which customers are late?
+
+TOPIC:
+1. Is the loan repayment schedule affecting the monthly bank balance more than expected? | loan_agreement.md; bank_2025.xlsx
+- 2025 and 2026 figures: do they agree? | annual_figures.md"""
+    assert w.matters_of(answer, names) == [("Annual Profitability & Budgeting", ["annual_figures.md"]),
+                                           ("Fixed Costs & Debt", ["lease_summary.txt", "loan_agreement.md"])]
+    kind, topics = w.topics_of(answer, names)
+    assert kind == "A bakery's financial records and business contracts"
+    assert ("What is the profit growth between 2024 and 2025?", ["annual_figures.md"]) in topics
+    assert ("Are all invoices paid within the thirty-day terms, and which customers are late?", ["trade_invoices_2025.md"]) in topics
+    assert ("Is the loan repayment schedule affecting the monthly bank balance more than expected?",
+            ["loan_agreement.md", "bank_2025.xlsx"]) in topics
+    assert {documents[0] for _what, documents in topics if len(documents) == 1} == set(names), "each looked into alone"
+
+
+def test_a_documents_own_thing_is_given_its_maps_parts_and_other_things_the_passages(modules, tmp_path):
+    """The user, 26 December, 21:08: "ingestion context map being used correctly when generating summary
+    reports?" It was not: the plan read each map's whole, and a conversation's own thing was given the
+    messages a search found, so the report said single messages and not what happened month by month."""
+    w, digest, _bus = modules
+    writer, _model, _said = a_writer(modules, tmp_path)
+    month = "They agreed to buy the boat and split the berth. " * 9
+    writer._made = {"chat.html": {"file": "chat.html", "parts": [{"called": f"month {n}", "about": f"{month}({n})"}
+                                                                  for n in range(12)] + [{"called": "last", "about": None}]}}
+    calls = writer._given({"what": "What was decided?", "documents": ["chat.html"], "own": True})
+    assert len(calls) > 1 and all(len(given) <= w.CALL_CHARS + 2 for given in calls), "as many calls as the parts need"
+    joined = "".join(calls)
+    assert [joined.index(f"[chat.html, month {n}]") for n in range(12)] == sorted(joined.index(f"[chat.html, month {n}]")
+                                                                                 for n in range(12)), "in their order"
+    assert "[chat.html, last]" not in joined, "a part with nothing said of it is left out"
+    assert writer._given({"what": "who pays late", "documents": ["invoices.md"], "own": True}) == \
+        writer._given({"what": "who pays late", "documents": ["invoices.md"]}), "a document with no map: its passages"
+    assert writer._given({"what": "What was decided?", "documents": ["chat.html"]}) == [], "not its own: searched"
+
+
+def test_a_thing_of_several_calls_goes_on_from_the_call_it_gave_way_at(modules, tmp_path):
+    w, digest, _bus = modules
+    asked, stop = [], {"at": 2}
+
+    def model(system, user, tokens):
+        if system == w.FINDINGS:
+            asked.append(user)
+            if len(asked) == stop["at"]:
+                return None
+            return f"FINDING: In {user.split('[chat.html, ')[1].split(']')[0]} they agreed on the boat. | chat.html"
+        return Model(w)(system, user, tokens)
+
+    writer, _m, _said = a_writer(modules, tmp_path, ask=model)
+    writer._made = {"chat.html": {"file": "chat.html", "parts": [{"called": f"month {n}", "about": "x " * 1800}
+                                                                  for n in range(3)]}}
+    kept = {"state": digest.WRITING, "kind": "k", "topics": [{"what": "What was decided?", "documents": ["chat.html"],
+                                                               "own": True, "done": False}], "findings": []}
+    assert writer.write(kept) is None
+    stop["at"] = 0
+    done = writer.write(writer.kept)
+    months = [f["says"] for f in done["findings"]]
+    assert months == [f"In month {n} they agreed on the boat." for n in range(3)], "none twice, none left out"
+
+
+def test_documents_named_in_brackets_or_without_their_ending_are_read(modules):
+    """The 9B's plan for the trial papers, 26 December: "TOPIC: Does the cinema receipt time conflict with
+    the time witnesses saw the suspect? (receipt_fenwick_lane_cinema; statement_colin_ashby)". Read as it
+    was, the thing was given all seven documents, and the witnesses' times were lost among them."""
+    w, _digest, _bus = modules
+    names = ["receipt_fenwick_lane_cinema.txt", "statement_colin_ashby.txt", "statement_rosa_delgado.txt",
+             "charge_sheet.md", "police_report.md"]
+    answer = ("KIND: a man's papers before a trial\n"
+              "OWN: charge_sheet | What is he charged with?\nOWN: police_report.md | Who saw what?\n"
+              "TOPIC: Does the receipt's time conflict with the witnesses? (receipt_fenwick_lane_cinema; statement_colin_ashby)\n"
+              "TOPIC: Do the witnesses agree on the time? | statement_colin_ashby.txt, statement_rosa_delgado\n")
+    _kind, topics = w.topics_of(answer, names)
+    assert ("Does the receipt's time conflict with the witnesses?",
+            ["receipt_fenwick_lane_cinema.txt", "statement_colin_ashby.txt"]) in topics
+    assert ("Do the witnesses agree on the time?", ["statement_colin_ashby.txt", "statement_rosa_delgado.txt"]) in topics
+    assert ("What is he charged with?", ["charge_sheet.md"]) in topics
+    assert w._named("statement", {n.lower(): n for n in names}) == [], "a word is not a document"
+
+
+def test_suggestions_questions_and_what_is_open_are_that_and_nothing_else(modules):
+    """The 9B on the user's four documents, 26 December: "Suggestions" began with three sentences of what
+    the paper says, and "What could not be told" with five."""
+    w, _digest, _bus = modules
+    said = "The total supply is 1,000 tokens. Check the invoice's grand total against the order. Ask who signs."
+    assert w.only_what_it_is_for("Suggestions", said) == "Check the invoice's grand total against the order. Ask who signs."
+    assert w.only_what_it_is_for("Suggestions", "You should confirm the date. You are rich.") == "You should confirm the date."
+    said = "The game runs on a 20-minute tick. It remains unclear whether the raise will be met. Nobody knows when it opens."
+    assert w.only_what_it_is_for("What could not be told", said) == "It remains unclear whether the raise will be met."
+    assert w.only_what_it_is_for("Questions for you", "He paid 14.70. Did he go? Was it him?") == "Did he go? Was it him?"
+    assert w.only_what_it_is_for("What the documents show", said) == said
+    assert w.only_what_it_is_for("In short", said) == said
+    assert w.only_what_it_is_for("In short", said + " It costs 300k. It ends in May.") == said
+
+
+def test_findings_of_a_question_looked_into_in_two_documents_are_given_under_it(modules):
+    """The 9B on the case, 26 December: given the receipt's 21:32 and the witness's 9.15 in a row, it said
+    both and never that the one is against the other."""
+    w, _digest, _bus = modules
+    asked = "Does the receipt's time conflict with the sighting?"
+    topics = [{"what": "What is the charge?", "documents": ["c.md"]},
+              {"what": asked, "documents": ["r.txt", "s.txt"]}]
+    findings = [{"says": "The charge is burglary.", "file": "c.md", "topic": "What is the charge?"},
+                {"says": "Paid at 21:32.", "file": "r.txt", "topic": asked},
+                {"says": "Seen at 9.15.", "file": "s.txt", "topic": asked}]
+    assert w.Writer._as_read(findings, topics).splitlines() == [
+        "- The charge is burglary. (c.md)", f"Looked into in two documents: {asked}",
+        "- Paid at 21:32. (r.txt)", "- Seen at 9.15. (s.txt)"]
+    assert w.Writer._as_read(findings).count("Looked into") == 0
+
+
+def test_a_section_that_says_a_document_lacks_something_is_without_that_sentence(modules):
+    """The 9B on the user's four documents, 26 December: "the whitepaper provides no specific proposed
+    value", of a paper she had been given a few passages of."""
+    w, _digest, _bus = modules
+    text = "The paper sets the supply at 1,000. The whitepaper provides no specific value. It lacks a value anchor."
+    assert w.checked(text, "supply 1,000") == ("The paper sets the supply at 1,000.", 2)
+
+
+def test_a_section_nothing_is_left_of_is_asked_again_once(modules, tmp_path):
+    """The 9B on the bakery, 26 December: the last two sections were drafting and nothing else."""
+    w, digest, _bus = modules
+    writer, model, _said = a_writer(modules, tmp_path)
+    answers = {}
+
+    def drafts_first(system, user, tokens):
+        if not user.startswith("["):
+            return model(system, user, tokens)
+        answers[system] = answers.get(system, 0) + 1
+        return "Wait, let me draft this." if answers[system] == 1 else f"Ask whether {len(answers)} things are open?"
+
+    writer._asked = drafts_first
+    kept = writer.write({"state": digest.WRITING})
+    assert all(s["text"] for s in kept["sections"])
+    assert set(answers.values()) == {2}
+
+
+def test_a_time_of_the_twelve_hours_is_given_with_its_twenty_four(modules):
+    """The 9B on the case, 26 December: "21:32 occurs before the sightings at 9.15 and 10.05 in the evening"."""
+    w, _digest, _bus = modules
+    assert w.clocked("Seen at about 9.15 in the evening, paid at 21:32.") == \
+        "Seen at about 9.15 in the evening (21:15), paid at 21:32."
+    assert w.clocked("Opens at 8:30 am and shuts at 5.45 pm.") == "Opens at 8:30 am (08:30) and shuts at 5.45 pm (17:45)."
+    assert w.clocked("It cost 9.15 in all.") == "It cost 9.15 in all."
+    assert w.clocked("Back at 8:30 p.m. on Friday.") == "Back at 8:30 p.m. (20:30) on Friday."
+
+
+def test_a_finding_cut_off_at_the_token_limit_is_no_finding(modules):
+    w, _digest, _bus = modules
+    answer = "FINDING: Kim paid the rent late in May. | a.md\nFINDING: messages.html details a financial arrangement where Don agrees"
+    assert [f["says"] for f in w.findings_of(answer, "", ["a.md"])] == ["Kim paid the rent late in May."]

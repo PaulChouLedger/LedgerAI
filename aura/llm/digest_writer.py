@@ -66,15 +66,17 @@ LOOKS_EVERY_S = 60.0
 GIVES_WAY_LOOKS_EVERY_S = 0.2
 SETTLES_S = 1.0             # after the last word, before the model is asked again
 
-TOPICS_MOST = 8
+TOPICS_MOST = 10
 TOPICS_LEAST = 3
 PASSAGES_A_TOPIC = 10       # the passages a thing to find out is given, closest first
 CALL_CHARS = 5000           # the most of the documents one call is given: about two thousand tokens
 ABOUT_CHARS = 4500          # the most of what the documents are about the first call is given
-FINDINGS_CHARS = 4500       # the most of the findings a section is written from
+SECTION_ABOUT_CHARS = 1800  # ... and a section, beside the findings: a section has the context's room to share
+FINDINGS_CHARS = 5500       # the most of the findings a section is written from
 BEFORE_CHARS = 2000         # the most of the sections already written a section is given, the last of them
-PLAN_TOKENS = 320
+PLAN_TOKENS = 640           # a MATTER line a matter and an OWN line a document, before the TOPIC lines
 FINDING_TOKENS = 300
+SECTION_TRIES = 2             # a section nothing is left of is asked again once (the 9B, 26 December: two of six were drafting alone)
 SECTION_TOKENS = 480          # six sentences and room to end the last: at 320 a section was cut off mid-sentence
 # She thinks before each call, as far as this many tokens: nobody waits by night, and the 9B
 # reasons better so (the user, 20 December). Thinking is not done greedily (Qwen's advice).
@@ -82,19 +84,26 @@ THINKS_TOKENS = 2048
 THINKS_TEMPERATURE = 0.6
 
 WHAT_THEY_ARE = (
-    "You are given the list of a person's documents, each with what it is about. First write one line "
-    "beginning KIND: and say in a few words what this set of documents is (for example: a small business's "
-    "accounts, a person's papers before a trial, a household's papers). Then write five to eight lines, "
-    "each beginning TOPIC:, each a thing worth finding out from these documents for their owner, then | "
-    "and the names of the documents that bear on it, separated by ;. Look for what their owner would want "
-    "to be told and might not see: what is paid twice, what is late, costs that rose, months in which more "
-    "went out than came in, growth from one year to the next, one payment that falls due before the money "
-    "for it comes in, what a conversation decided or left open. Documents may be about different matters "
-    "that have nothing to do with each other: then look into each on its own, and name two documents for "
-    "one thing only where both are about the same matter (an invoice and the order it bills, two years of "
-    "the same accounts). Never set a document against one about another matter. Write each as a question "
-    "to look into (\"Do the payroll's months add up to the year's wages?\"), not as what you expect the "
-    "answer to be: you have not read the documents yet. Write nothing else.")
+    "You are given the list of a person's documents, each with what it is about. Write, in this order "
+    "and nothing else:\n"
+    "KIND: what this set of documents is, in a few words (for example: a small business's accounts, a "
+    "person's papers before a trial, a household's papers).\n"
+    "MATTER: a few words for one matter the documents are about | its documents, separated by ;. One line "
+    "a matter, every document in one of them. Documents are of one matter only where they are about the "
+    "same affair (the same business's accounts, the same case, the same purchase), not where they only "
+    "share a person or a word.\n"
+    "OWN: a document's name | one thing to find out from that document alone, from what it is about: what "
+    "it is for and what in it matters most, what a conversation decided, planned or left open. One line "
+    "for every document.\n"
+    "TOPIC: a thing worth finding out | the documents that bear on it, separated by ;. Up to six lines. "
+    "Look for what their owner would want to be told and might not see: what is paid twice, what is late, "
+    "costs that rose, months in which more went out than came in, growth from one year to the next, one "
+    "payment that falls due before the money for it comes in, two documents about the same thing that do "
+    "not agree. Name two documents for one thing only where both are of the same MATTER (an invoice and "
+    "the order it bills, two years of the same accounts, two witnesses of the same night); never set a "
+    "document against one about another matter.\n"
+    "Write each thing as a question to look into (\"Do the payroll's months add up to the year's "
+    "wages?\"), not as what you expect the answer to be: you have not read the documents yet.")
 FINDINGS = (
     "You are given passages of a person's documents and one thing to find out. Write what the passages say "
     "that bears on it, one finding a line, each beginning FINDING:, then the finding in one sentence with "
@@ -103,28 +112,44 @@ FINDINGS = (
     "something rose or fell, or that the same thing is there twice. Write only what the passages say. "
     "The passages are a few parts of each document, not the whole of it: never write that a document "
     "does not have, name or mention something. Sheets of one workbook, or separate orders or invoices, "
-    "each have their own total: different totals in them are not a disagreement. Of a conversation, say "
+    "each have their own total: different totals in them are not a disagreement. A finding is of one "
+    "document: never put two documents in one finding. Of a conversation, say "
     "what was planned, decided or asked, not one message after another. Name who says or saw a thing as "
     "the passage names them. If they say nothing of it, write NONE.")
 A_SECTION = (
-    "You write one section of a written summary report of a person's documents, for that person, from the "
-    "findings below and nothing else. Plain sentences, no headings, no markdown, no more than six "
-    "sentences. Use no figure that is not in the findings. Where the findings give times in the order of "
-    "the clock, say before and after only as that order does. Never say a document lacks something: "
-    "the findings are of a few passages of it. Name who said or saw a thing as its finding does. "
-    "Documents about different matters are not compared, and their figures are not set against each "
-    "other. The sections already written follow the findings: say nothing they say again. {how}")
+    "You write one section of a written summary report of a person's documents, for that person, from "
+    "the matters the documents are about, what each document is about and the findings below, and nothing "
+    "else. Plain sentences: no headings, no markdown, no lists, no more than six sentences. Say what a "
+    "thing means rather than which document states it, and name a document only where it helps. A thing "
+    "that somebody in the documents said or did is theirs: name them as the findings do, and never write "
+    "it as the owner's (\"you\"). Use no figure that is not in the findings or in what a document is "
+    "about, and write each in digits as they do (21k, 1,412, 4020.52), never in words. Where the findings give times in the order of the clock, say before and after only as that "
+    "order does. Never say a document lacks something: the findings are of a few passages of it. "
+    "Documents of different matters are not compared, and their figures are not set against each other. "
+    "Where a question was looked into in two documents, its findings are under it: where they give a "
+    "different date, time, name or figure for the same thing, say so and what it means; where they do "
+    "not plainly answer the question, say nothing of it. Never guess what a document may mean for "
+    "another (\"may not be sufficient\", \"may support\"). "
+    "The sections already written follow the findings: say nothing they say again. {how}")
 SECTIONS = [
-    ("In short", "Say in three or four sentences what matters most in these findings for their owner."),
-    ("What the documents show", "Say what the findings show, each figure with the document it is from. "
-                                "Of a conversation, say what it was about and what came of it."),
-    ("What stands out", "Say what stands out: what is late, paid twice, rising or falling, a loss, or what two "
-                        "documents about the same matter do not agree on. Only what the findings show; if "
-                        "nothing does, say so in one sentence."),
-    ("Suggestions", "Give two to four suggestions, each tied to a finding, and say which finding."),
-    ("What could not be told", "Say what the findings leave open that their owner would want to know about "
-                               "the matters these documents are about, in two or three sentences."),
-    ("Questions for you", "Ask the owner two or three questions that the findings raise."),
+    ("In short", "Say in two or three sentences what these documents are, each in a few words, and the one "
+                 "or two things in them that matter most for their owner. The sections after this one give "
+                 "the details and the figures."),
+    ("What the documents show", "Say what each document shows that matters, a few sentences of each, its "
+                                "figures with it. Of a conversation, say what it was about, what was "
+                                "decided or planned and what came of it, not single messages."),
+    ("What stands out", "Say only what needs the owner's attention: what is late, paid twice, rising or "
+                        "falling, a loss, a risk, a cost that grows, a promise or a date that is close, or what "
+                        "two documents about the same matter do not agree on, what was asked for and has not "
+                        "come, and what nobody has used, each with what it means where the findings show "
+                        "it. Not what a document is or describes, and not a plan or a remark because it "
+                        "was said. Only what the findings show; if nothing does, say so in one sentence."),
+    ("Suggestions", "Give two to four suggestions and nothing else: every sentence is one, begins with what "
+                    "to do (Check, Ask, Confirm, Set aside) and says what in the findings it rests on."),
+    ("What could not be told", "Say in two or three sentences what the findings leave open that their owner "
+                               "would want to know about the matters these documents are about."),
+    ("Questions for you", "Ask the owner two or three questions that the findings raise, each one sentence "
+                          "ending in a question mark, and nothing else."),
 ]
 
 _NUMBER = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d+)(\s*%)?")
@@ -161,13 +186,21 @@ def grounded(sentence: str, source: str) -> bool:
     return all(figure in there for figure in figures(sentence))
 
 
+_NO_AMOUNT = re.compile(r"\s*(?:k\b|m\b|bn\b|million|thousand|billion|[–-]\s*\d|(?:st|nd|rd|th)?\s*(?:of\s+)?"
+                        r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b)", re.I)
+
+
 def worked_out(findings: list) -> list:
-    """What code works out of the findings: a change from one figure to another, in percent.
-    (the finding it is of, the sentence, the percentage as it is written)"""
+    """What code works out of the findings: a change from one figure to another, in percent. Not of
+    a day ("from 17 February to 18 March"), a scale ("from 50k to 10-12M") or a range: those are
+    no amounts to set side by side. (the finding it is of, the sentence, the percentage as written)"""
     out = []
     for finding in findings:
-        for before, after in _FROM_TO.findall(finding["says"]):
+        for match in _FROM_TO.finditer(finding["says"]):
+            before, after = match.group(1), match.group(2)
             if all(re.fullmatch(r"(19|20)\d\d", number) for number in (before, after)):
+                continue
+            if any(_NO_AMOUNT.match(finding["says"], match.end(n)) for n in (1, 2)):
                 continue
             a, b = float(_plain(before)), float(_plain(after))
             if a <= 0 or a == b:
@@ -181,7 +214,7 @@ def worked_out(findings: list) -> list:
     return out
 
 
-_CLOCK = re.compile(r"(?<![\d.,:])(?:([01]?\d|2[0-3]):([0-5]\d)(?!\d)|(1[0-2]|0?[1-9])[.:]([0-5]\d)\s*"
+_CLOCK = re.compile(r"(?<![\d.,:])(?:([01]?\d|2[0-3]):([0-5]\d)(?!\d|\s*(?:[ap]\.?m\b|[ap]\.m\.|in the |at night))|(1[0-2]|0?[1-9])[.:]([0-5]\d)\s*"
                     r"(a\.?m\.?|p\.?m\.?|in the (?:morning|afternoon|evening)|at night))", re.I)
 
 
@@ -204,6 +237,20 @@ def times_in_order(findings: list) -> list:
     ordered = "; ".join(f"{at} ({label})" for _minutes, at, label in sorted(times))
     return [{"says": f"The times of day in the findings, in the order of the clock (worked out): {ordered}.",
              "file": ""}]
+
+
+def clocked(text: str) -> str:
+    """A time of the twelve hours with its twenty-four beside it: "9.15 in the evening (21:15)" (the 9B,
+    26 December, had 21:32 come before 9.15 in the evening)."""
+    def with_it(match):
+        if match.group(1) is not None:
+            return match.group(0)
+        hour = int(match.group(3)) % 12 + (0 if match.group(5).lower().startswith(("a", "in the morning")) else 12)
+        said, stop = match.group(0), ""
+        if said.endswith(".") and "." not in match.group(5)[:-1]:
+            said, stop = said[:-1], "."           # "pm." at a sentence's end: the stop is the sentence's
+        return f"{said} ({hour:02d}:{match.group(4)}){stop}"
+    return _CLOCK.sub(with_it, text)
 
 
 _DRAFTING = re.compile(r"^(?:wait\b|let me\b|let's\b|let us\b|i need\b|i should\b|i must\b|i will\b|i'll\b|okay\b|"
@@ -230,38 +277,171 @@ def undrafted(text: str, written: str) -> tuple:
     return " ".join(kept), len(sentences) - len(kept)
 
 
+_LONG_DECIMAL = re.compile(r"(?<![\w.])(\d+)\.(\d{5,})(?!\d)")
+
+
+def tidied(text: str) -> str:
+    """A figure a workbook's sum gave with a float's tail (3714.099999999999) as two decimals (3714.10)."""
+    return _LONG_DECIMAL.sub(lambda m: f"{float(m.group(0)):.2f}", text)
+
+
+_TO_DO = re.compile(r"^(?:(?:you|it would be wise to|i suggest you)\s+(?:should|could|may want to|might|need to)?\s*)?(?:check|ask|confirm|set aside|keep|compare|find|make|review|decide|plan|write|call|get|"
+                    r"look|consider|follow|chase|pay|send|update|clarify|verify|agree|list|note|talk|bring|put|"
+                    r"track|watch|move|cancel|renew|contact|request|record|budget|reconcile|prepare|book)\b", re.I)
+_OPEN = re.compile(r"\b(?:unclear|not clear|open|unknown|not known|whether|cannot be told|can't be told|"
+                   r"remains to be|not yet|has not|have not|no word|uncertain)\b", re.I)
+
+
+IN_SHORT_MOST = 3
+
+
+def only_what_it_is_for(title: str, text: str) -> str:
+    """Of the three sections that are one kind of sentence, that kind alone: questions in "Questions for
+    you", what to do in "Suggestions", what is open in "What could not be told" (the 9B, 26 December,
+    began each with what the sections before it had said in other words). "In short" is short (the
+    9B wrote five sentences of figures there)."""
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", text) if s]
+    if title == "In short":
+        return " ".join(sentences[:IN_SHORT_MOST])
+    keep = {"Questions for you": lambda s: s.rstrip().endswith("?"),
+            "Suggestions": lambda s: bool(_TO_DO.match(s.strip())),
+            "What could not be told": lambda s: bool(_OPEN.search(s))}.get(title)
+    if keep is None:
+        return text
+    return " ".join(s for s in sentences if keep(s))
+
+
 def checked(text: str, allowed: str) -> tuple:
-    """The section with every sentence whose figure is not in `allowed` left out; and how many were."""
+    """The section with every sentence whose figure is not in `allowed`, or that says a document lacks
+    something, left out; and how many were."""
     sentences = re.split(r"(?<=[.!?])\s+", text.strip())
     if sentences and not sentences[-1].rstrip().endswith((".", "!", "?")):
         sentences = sentences[:-1]      # cut off by the token limit: not shown half
-    kept = [s for s in sentences if s and grounded(s, allowed)]
+    kept = [s for s in sentences if s and grounded(s, allowed) and not says_it_lacks(s)]
     return " ".join(kept), sum(1 for s in sentences if s) - len(kept)
 
 
 # ----- What the model is asked, and what is made of its answers -----
 
-def topics_of(answer: str, names: list) -> tuple:
-    """(the kind of set, [(thing to find out, [documents])]) of the first call's answer. A document
-    it names that is not one of `names` is left out; a thing with none is given every document."""
-    kind, topics = "", []
-    lower = {name.lower(): name for name in names}
+_MARK = re.compile(r"^(?:[-*•]+|\d{1,2}[.)])\s+")
+_HEAD = re.compile(r"(KIND|MATTER|OWN|TOPIC)S?\s*:\s*(.*)$", re.I)
+
+
+def plan_lines(answer: str) -> list:
+    """[(KIND, MATTER, OWN or TOPIC, what follows)] of the first call's answer: a line that begins
+    with its word, or a line under a heading of that word alone (the 9B, 26 December, wrote "OWN:" and
+    then a line a document). Markdown and list marks are taken off."""
+    lines, under = [], None
     for line in answer.splitlines():
-        line = line.strip().lstrip("-*0123456789. ").strip()
-        if line.upper().startswith("KIND:") and not kind:
-            kind = line[5:].strip().rstrip(".")[:80]
-        elif line.upper().startswith("TOPIC:"):
-            what, _, documents = line[6:].partition("|")
-            what = what.strip().rstrip(".")
-            named = [lower[d.strip().lower()] for d in documents.split(";") if d.strip().lower() in lower]
-            if what and len(topics) < TOPICS_MOST:
-                topics.append((what, named or list(names)))
-    return kind, topics
+        line = _MARK.sub("", line.replace("**", "").strip().strip("#").strip())
+        if not line:
+            continue
+        head = _HEAD.match(line)
+        if head:
+            under, line = head.group(1).upper(), head.group(2).strip()
+            if not line:
+                continue
+        elif under in (None, "KIND"):
+            continue
+        lines.append((under, line))
+    return lines
+
+
+def _split(rest: str, lower: dict) -> tuple:
+    """(the words, [documents]) of "words | documents", or of "words; document; document" (the 9B wrote
+    a MATTER line so), or of "document | words" (an OWN line), as far as names are named."""
+    left, bar, right = rest.partition("|")
+    if not bar:
+        bracket = re.search(r"\(([^()]*)\)\s*\.?$", rest)
+        if bracket and _named(bracket.group(1), lower):
+            return rest[:bracket.start()].strip(), _named(bracket.group(1), lower)
+    if bar:
+        if _named(left, lower) and not _named(right, lower):
+            return right.strip(), _named(left, lower)
+        return left.strip(), _named(right, lower)
+    parts = [part.strip() for part in rest.split(";")]
+    documents = [part for part in parts if _named(part, lower)]
+    return ("; ".join(part for part in parts if part not in documents),
+            list(dict.fromkeys(name for part in documents for name in _named(part, lower))))
+
+
+def matters_of(answer: str, names: list) -> list:
+    """[(the matter, [its documents])] of the first call's answer: its MATTER lines, each document in
+    the first that names it."""
+    lower = {name.lower(): name for name in names}
+    matters, placed = [], set()
+    for head, rest in plan_lines(answer):
+        if head == "MATTER":
+            what, documents = _split(rest, lower)
+            named = [name for name in documents if name not in placed]
+            if what and named:
+                matters.append((what.rstrip(".")[:80], named))
+                placed.update(named)
+    return matters
+
+
+_OF_ITS_OWN = "What {name} is for, and what in it matters most to its owner"
+
+
+def _named(documents: str, lower: dict) -> list:
+    """The documents of `lower` a list separated by ; names: by name, or by name without its ending
+    (the 9B wrote "(cctv_request; statement_rosa_delgado)")."""
+    stems = {name.rsplit(".", 1)[0]: whole for name, whole in lower.items() if "." in name}
+    found = []
+    for d in re.split(r"[;,]", documents):
+        d = d.strip().strip("()[]*`'\" ").lower()
+        if d in lower:
+            found.append(lower[d])
+        elif d in stems:
+            found.append(stems[d])
+    return list(dict.fromkeys(found))
+
+
+COMPARED_MOST = 4            # of TOPICS_MOST, the TOPIC lines beside a thing of each document
+
+
+def topics_of(answer: str, names: list) -> tuple:
+    """(the kind of set, [(thing to find out, [documents])]) of the first call's answer: its OWN lines
+    (a thing of one document) and its TOPIC lines (a thing of the documents it names; one that names
+    none is given every document). A document it names that is not one of `names` is left out.
+
+    Every document is looked into on its own, as far as TOPICS_MOST leaves room beside COMPARED_MOST
+    of the TOPIC lines (the 9B, 26 December, set every one of four documents beside another and looked
+    into none alone); those no kept TOPIC names first. A document with no OWN line is given one."""
+    kind, own, topics = "", {}, []
+    lower = {name.lower(): name for name in names}
+    for head, rest in plan_lines(answer):
+        if head == "KIND" and not kind:
+            kind = rest.rstrip(".")[:80]
+        elif head == "OWN":
+            what, documents = _split(rest, lower)
+            if documents and what and documents[0] not in own:
+                own[documents[0]] = what.rstrip(".")
+        elif head == "TOPIC":
+            what, documents = _split(rest, lower)
+            if what:
+                topics.append((what.rstrip("."), documents or list(names)))
+    if len(topics) + len(own) < TOPICS_LEAST:
+        return kind, topics[:TOPICS_MOST]
+    rest = []
+    for what, documents in topics:          # a TOPIC of one document is that document's own, when it has none
+        if len(documents) == 1 and documents[0] not in own:
+            own[documents[0]] = what
+        else:
+            rest.append((what, documents))
+    alone = min(len(names), TOPICS_MOST - min(len(rest), COMPARED_MOST))
+    compared = rest[:min(COMPARED_MOST, TOPICS_MOST - alone)]
+    named = {name for _what, documents in compared for name in documents}
+    order = list(own) + [name for name in names if name not in own]
+    first = [name for name in order if name not in named] + [name for name in order if name in named]
+    each = [(own.get(name) or _OF_ITS_OWN.format(name=name), [name]) for name in first[:alone]]
+    return kind, each + compared
 
 
 _LACKS = re.compile(r"\b(?:do(?:es)?|did)\s+not\s+(?:explicitly\s+|specifically\s+)?(?:have|list|name|mention|"
-                    r"include|contain|state|say|give|describe|identify|show|link|connect|tie|refer|reference|cover|specify|detail)\b|\bno\s+mentions?\b|\bnot\s+mentioned\b|"
-                    r"\bcontains?\s+no\b|\bmakes?\s+no\s+mention\b|\bnowhere\b", re.I)
+                    r"include|contain|state|say|give|describe|identify|show|link|connect|tie|refer|reference|cover|specify|detail)\b|"
+                    r"\bno\s+mentions?\b|\bnot\s+mentioned\b|\b(?:contains?|provides?|gives?|offers?|includes?|states?)\s+no\b|"
+                    r"\blacks?\s+(?:a|an|any)\b|\bmakes?\s+no\s+mention\b|\bnowhere\b", re.I)
 
 
 def says_it_lacks(finding: str) -> bool:
@@ -280,7 +460,9 @@ def findings_of(answer: str, given: str, names: list) -> list:
             continue
         says, _, file = line[8:].partition("|")
         says, file = says.strip(), file.strip()
-        if not says or re.match(r"none\b", says, re.I):
+        if not file and not says.endswith((".", "!", "?", ")", '"')):
+            continue                        # cut off by the token limit
+        if len(says.split()) < 4 or re.match(r"none\b", says, re.I):
             continue
         if not grounded(says, given) or says_it_lacks(says):
             found.append({"dropped": True})
@@ -300,25 +482,28 @@ class Writer:
         self._data_dir = Path(data_dir)
         self._said = said
         self.kept: dict = {}                # the summary as far as it is: what a summary that gave way keeps
+        self._made: Optional[dict] = None   # the maps of the documents, as _about found them
 
     def _of_this(self, names) -> list:
         """The documents of the summary being written: every one, or those of its folder."""
         folder = (self.kept or {}).get("folder") or ""
         return sorted(name for name in names if digest.in_folder(name, folder))
 
-    def _about(self) -> tuple:
-        """What each document is about, as a list for the first call; and the documents' names."""
+    def _about(self, chars: int = ABOUT_CHARS) -> tuple:
+        """What each document is about, as a list for the first call (a section is given less of it);
+        and the documents' names."""
         files, passages = as_listed(self._documents)
-        made = maps.made(self._data_dir, files, passages) if passages else {}
+        made = self._made = maps.made(self._data_dir, files, passages) if passages else {}
         names = self._of_this(files)
-        each = max(200, ABOUT_CHARS // max(1, len(names)))
-        lines = []
+        each = max(200, chars // max(1, len(names)))
+        lines, self._each = [], {}
         for name in names:
             if name in made and made[name].get("whole"):
                 about = made[name]["whole"]
             else:
                 about = " ".join(p["text"] for p in passages if p["file"] == name)
-            lines.append(f"- {name}: {' '.join(about.split())[:each]}")
+            self._each[name] = " ".join(about.split())[:ABOUT_CHARS]
+            lines.append(f"- {name}: {self._each[name][:each]}")
         return "\n".join(lines), names
 
     def write(self, kept: dict) -> Optional[dict]:
@@ -335,21 +520,26 @@ class Writer:
             kind, topics = topics_of(answer, names)
             if len(topics) < TOPICS_LEAST:
                 return {**kept, "state": digest.FAILED, "why": "she could not tell what to look into"}
-            kept.update(kind=kind, topics=[{"what": what, "documents": documents, "done": False}
-                                           for what, documents in topics], findings=[])
+            matters = [{"what": what, "documents": documents} for what, documents in matters_of(answer, names)]
+            planned = []
+            alone = set()
+            for what, documents in topics:
+                topic = {"what": what, "documents": documents, "done": False}
+                if len(documents) == 1 and documents[0] not in alone:
+                    topic["own"] = True             # the document's own thing: given its map, where it has one
+                    alone.add(documents[0])
+                if what == _OF_ITS_OWN.format(name=documents[0]) and self._each.get(documents[0]):
+                    topic["query"] = self._each[documents[0]][:600]     # searched by what the document is about
+                planned.append(topic)
+            kept.update(kind=kind, matters=matters, topics=planned, findings=[])
             self._said("planned", 10)
         names = self._of_this(self._documents.files())
         for n, topic in enumerate(kept["topics"]):
             if topic["done"]:
                 continue
-            found = self._documents.within(topic["what"], tuple(topic["documents"]), PASSAGES_A_TOPIC)
-            given, pieces = "", []
-            for passage in found:
-                piece = f"[{passage.file}] {passage.text}"
-                if len(given) + len(piece) > CALL_CHARS:
-                    break
-                given += piece + "\n\n"
-            if given:
+            for c, given in enumerate(self._given(topic)):
+                if c < int(topic.get("calls") or 0):
+                    continue                        # made before she gave way
                 answer = self._asked(FINDINGS, f"Thing to find out: {topic['what']}\n\n{given}", FINDING_TOKENS)
                 if answer is None:
                     return None
@@ -357,37 +547,82 @@ class Writer:
                 kept["findings"] += [{**finding, "topic": topic["what"]} for finding in of_it if not finding.get("dropped")]
                 kept["dropped"] = int(kept.get("dropped") or 0) + sum(1 for finding in of_it if finding.get("dropped"))
                 kept.setdefault("given", []).append(given)
+                topic["calls"] = c + 1
             topic["done"] = True
             self._said("gathering", 10 + int(60 * (n + 1) / len(kept["topics"])))
         worked = worked_out(kept["findings"]) + times_in_order(kept["findings"])
         kept["worked_out"] = [w["figure"] for w in worked if w.get("figure")]
-        findings = self._as_read(kept["findings"] + worked)
-        allowed = findings + "\n" + "\n".join(kept.get("given") or [])
+        findings = self._as_read(kept["findings"] + worked, kept.get("topics") or [])
+        about, _names = self._about(SECTION_ABOUT_CHARS)
+        matters = "".join(f"- {m['what']}: {'; '.join(m['documents'])}\n" for m in kept.get("matters") or [])
+        matters = f"The matters these documents are about:\n{matters}\n" if len(kept.get("matters") or []) > 1 else ""
+        allowed = findings + "\n" + about + "\n" + "\n".join(kept.get("given") or [])
         sections = list(kept.get("sections") or [])
         for n, (title, how) in enumerate(SECTIONS):
             if n < len(sections):
                 continue
             before = "\n\n".join(f"{done['title']}: {done['text']}" for done in sections)[-BEFORE_CHARS:] or "(none yet)"
-            answer = self._asked(A_SECTION.format(how=how), f"[{kept.get('kind') or 'documents'}]\n\nFindings:\n{findings}"
-                                 f"\n\nSections already written:\n{before}", SECTION_TOKENS)
-            if answer is None:
-                return None
-            text, out = checked(answer.replace("**", ""), allowed)
-            text, drafted = undrafted(text, " ".join(done["text"] for done in sections))
-            kept["left_out"] = int(kept.get("left_out") or 0) + out
-            kept["drafted"] = int(kept.get("drafted") or 0) + drafted
+            text = ""
+            for _ in range(SECTION_TRIES):
+                answer = self._asked(A_SECTION.format(how=how), f"[{kept.get('kind') or 'documents'}]\n\n{matters}What each document is about:\n{about}"
+                                     f"\n\nFindings:\n{findings}"
+                                     f"\n\nSections already written:\n{before}", SECTION_TOKENS)
+                if answer is None:
+                    return None
+                text, out = checked(answer.replace("**", ""), allowed)
+                text, drafted = undrafted(text, " ".join(done["text"] for done in sections))
+                text = only_what_it_is_for(title, tidied(text))
+                kept["left_out"] = int(kept.get("left_out") or 0) + out
+                kept["drafted"] = int(kept.get("drafted") or 0) + drafted
+                if text:
+                    break
             sections.append({"title": title, "text": text})
             kept["sections"] = sections
             self._said("writing", 70 + int(30 * (n + 1) / len(SECTIONS)))
         kept.pop("given", None)
         return {**kept, "state": digest.READY}
 
+    def _given(self, topic: dict) -> list:
+        """What a thing is looked into in, a call each: a document's own thing, of a document that has a
+        map, is given the map's parts in the document's order, as many calls as they need (a conversation
+        month by month, not the messages a search finds; 26 December); any other, the passages closest
+        to it, as far as CALL_CHARS."""
+        if topic.get("own"):
+            if self._made is None:
+                self._about()
+            made = (self._made or {}).get(topic["documents"][0]) or {}
+            parts = [f"[{made['file']}, {part.get('called') or 'part'}] {' '.join(part['about'].split())}"
+                     for part in made.get("parts") or () if part.get("about")]
+            if parts:
+                calls, given = [], ""
+                for piece in parts:
+                    if given and len(given) + len(piece) > CALL_CHARS:
+                        calls.append(given)
+                        given = ""
+                    given += piece[:CALL_CHARS] + "\n\n"
+                return calls + [given]
+        found = self._documents.within(topic.get("query") or topic["what"], tuple(topic["documents"]), PASSAGES_A_TOPIC)
+        given = ""
+        for passage in found:
+            piece = f"[{passage.file}] {passage.text}"
+            if len(given) + len(piece) > CALL_CHARS:
+                break
+            given += piece + "\n\n"
+        return [given] if given else []
+
     @staticmethod
-    def _as_read(findings: list) -> str:
-        """The findings as a section is given them: a thing at a time, as far as FINDINGS_CHARS."""
-        lines, used = [], 0
+    def _as_read(findings: list, topics: list = ()) -> str:
+        """The findings as a section is given them: a thing at a time, as far as FINDINGS_CHARS; those of
+        a question looked into in two documents under that question, so that it is answered (the 9B, 26
+        December, given them in a row, said the receipt's 21:32 and the witness's 9.15 and never that
+        the one is against the other)."""
+        compared = {topic["what"] for topic in topics if len(topic.get("documents") or []) > 1}
+        lines, used, under = [], 0, None
         for finding in findings:
-            line = f"- {finding['says']}" + (f" ({finding['file']})" if finding.get("file") else "")
+            line = f"- {clocked(finding['says'])}" + (f" ({finding['file']})" if finding.get("file") else "")
+            if finding.get("topic") in compared and finding["topic"] != under:
+                under = finding["topic"]
+                line = f"Looked into in two documents: {under}\n{line}"
             if used + len(line) > FINDINGS_CHARS:
                 break
             lines.append(line)
