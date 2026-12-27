@@ -558,14 +558,15 @@ def _whys_written_in(tree) -> list:
 def test_the_lines_that_name_a_document_are_the_ones_the_app_writes():
     """What is struck out is found by the lines' own shapes: when one changes, this fails, not the user's privacy."""
     upload = (REPO / "aura" / "device" / "upload.py").read_text()
-    for line in ('print(f"[upload] {name} ({length} bytes) → {self.server.input_dir / name}")',
-                 'print(f"[upload] {name} was removed, from {self.client_address[0]}")',
+    for line in ('print(f"[upload] {name} was removed, from {self.client_address[0]}")',
                  'print(f"[upload] {name} was not removed at the screen: {problem}" if problem',
                  'else f"[upload] {name} was removed at the screen")'):
         assert line in upload
-    # No other line the upload page prints has a document's name in it.
+    # No other line the upload page prints has a document's name in it. An upload has none since 27 December:
+    # a drop is one line, of counts (device/upload.py, Drops); the shape of the line before stays in report.py
+    # for a journal that still has lines of before the update.
     named = [line.strip() for line in upload.splitlines() if "[upload]" in line and "{name}" in line]
-    assert len(named) == 4, "a new line with a document's name in it: add its shape to report.py"
+    assert len(named) == 3, "a new line with a document's name in it: add its shape to report.py"
     engine = (REPO / "aura" / "llm" / "engine.py").read_text()
     assert 'print("[llm_engine] Passages: " + (", ".join(' in engine
     assert "f\"{passage.file} {f'({where.span(passage)}) ' if passage.parts else ''}{passage.score:.2f}{mark}\"" in engine

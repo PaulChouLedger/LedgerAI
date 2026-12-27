@@ -120,6 +120,8 @@ up its own password box, and "/" sends it to /pair.
     /p/KEY      what the QR code says: lets the first browser in, once
     /login      the browser's own box for the password
     /upload, /remove, /documents, /user     what the page uses
+    /check      which of the files a browser is about to send are here with the same
+                content, and whether the rest fit (_Handler._check)
     /leave      ends this browser's stay ("Sign out" on the page)
     /stay       whether the browser that asks is let in, and for how many
                 seconds more if nothing is done; needs nothing, and is not
@@ -222,6 +224,16 @@ PLAIN_HEAD_BYTES = 8192         # the most that is read of a request that came w
 HOST_GIVEN = re.compile(r"[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?")
 PATH_GIVEN = re.compile(r"/[!-~]{0,1024}")
 COPY_CHUNK_BYTES = 1024 * 1024
+# The room an upload must leave on the disk: an update makes a new environment beside the old one (3.8 GB on
+# the Orin NX, 27 December) and may bring models (7 GB there), and the ingest writes what it makes of each
+# document. A document that would leave less is refused before its bytes are kept, and so is a drop, asked.
+KEEP_FREE_BYTES = 16 * 1024 ** 3
+# What a browser may ask at once of which of its files are on Aura already (POST /check).
+MAX_CHECK_BYTES = 4 * 1024 * 1024
+MAX_CHECK_FILES = 20000
+# Uploads from one phone or computer with less than this between them are one drop, and the log has one line
+# for it when it is over: a line a file pushed everything else out of what a report sends (27 December).
+DROP_ENDS_S = 60.0
 
 # A generated password: four groups of four, without the look-alikes l/1, o/0, i.
 PASSWORD_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
@@ -2464,10 +2476,11 @@ def remove_document(input_dir: Path, name: object) -> str | None:
     return None
 
 
-def walk_input(input_dir: Path) -> tuple[list[str], list[str]]:
+def walk_input(input_dir: Path, sizes: dict | None = None) -> tuple[list[str], list[str]]:
     """Every document's path and every folder's path under the input folder.
     Empty folders are included. A name that begins with a dot is skipped, and
-    a link to a folder is not walked."""
+    a link to a folder is not walked. `sizes`, when it is given, gets each
+    document's size in bytes by its path."""
     files: list[str] = []
     folders: list[str] = []
     root = Path(input_dir)
@@ -2492,6 +2505,8 @@ def walk_input(input_dir: Path) -> tuple[list[str], list[str]]:
                 waiting.append(Path(entry.path))
             elif stat.S_ISREG(about.st_mode):
                 files.append(rel)
+                if sizes is not None:
+                    sizes[rel] = about.st_size
     return sorted(files), sorted(folders)
 
 
@@ -2500,14 +2515,126 @@ def listed_of(listing: list, input_dir: Path) -> tuple[list[dict], list[str]]:
     the ingest has said of it when it has. A file the ingest has not seen
     yet (in a folder, until the ingest walks folders) is listed by its path."""
     by_name = {one.get("name"): one for one in listing if isinstance(one, dict)}
-    files, folders = walk_input(input_dir)
+    sizes: dict = {}
+    files, folders = walk_input(input_dir, sizes)
     documents = []
     for path in files:
         row = dict(by_name.get(path) or {"name": path})
         row["name"] = path
         row["path"] = path
+        row["size"] = sizes[path]
         documents.append(row)
     return documents, folders
+
+
+def spoken_bytes(count: int) -> str:
+    """`count` bytes as the page and the log say it: "640 KB", "3.2 GB"."""
+    for unit, size in (("GB", 1024 ** 3), ("MB", 1024 ** 2), ("KB", 1024)):
+        if count >= size:
+            return f"{count / size:.1f} {unit}".replace(".0 ", " ")
+    return f"{count} bytes"
+
+
+def room(folder: Path, adding: int) -> dict:
+    """Whether `adding` bytes more leave the disk of `folder` KEEP_FREE_BYTES, as POST /check and a refused
+    upload say it: {"fits", "free_bytes", "kept_free_bytes", "error"}, "error" in words the page shows."""
+    free = shutil.disk_usage(folder).free
+    fits = free - adding >= KEEP_FREE_BYTES
+    left = max(0, free - KEEP_FREE_BYTES)
+    return {"fits": fits, "free_bytes": free, "kept_free_bytes": KEEP_FREE_BYTES,
+            "error": None if fits else (f"There is not room on Aura for {spoken_bytes(adding)}: it has "
+                                        f"{spoken_bytes(left)} left for documents. Remove some documents first.")}
+
+
+class Contents:
+    """The SHA-256 of each document by its path, worked out when it was uploaded or first asked of, and
+    again when its size or time of writing changed since."""
+
+    def __init__(self, input_dir: Path) -> None:
+        self.input_dir = Path(input_dir)
+        self._known: dict[str, tuple[int, int, str]] = {}
+        self._lock = threading.Lock()
+
+    def note(self, path: str, sha256: str) -> None:
+        about = (self.input_dir / path).stat()
+        with self._lock:
+            self._known[path] = (about.st_size, about.st_mtime_ns, sha256)
+
+    def of(self, path: str) -> str | None:
+        """The SHA-256 of the document at `path`, or None when there is none."""
+        where = inside(self.input_dir, path)
+        try:
+            about = where.stat() if where is not None else None
+        except OSError:
+            return None
+        if about is None or not stat.S_ISREG(about.st_mode):
+            return None
+        with self._lock:
+            known = self._known.get(path)
+        if known and known[:2] == (about.st_size, about.st_mtime_ns):
+            return known[2]
+        made = hashlib.sha256()
+        try:
+            with open(where, "rb") as f:
+                while chunk := f.read(COPY_CHUNK_BYTES):
+                    made.update(chunk)
+        except OSError:
+            return None
+        with self._lock:
+            self._known[path] = (about.st_size, about.st_mtime_ns, made.hexdigest())
+        return made.hexdigest()
+
+
+class Drops:
+    """What came from each phone or computer, one line in the log for each drop when it is over: the
+    uploads from one address with less than DROP_ENDS_S between them."""
+
+    def __init__(self) -> None:
+        self._open: dict[str, dict] = {}
+        self._lock = threading.Lock()
+
+    def came(self, peer: str, folder: str, length: int) -> None:
+        with self._lock:
+            drop = self._going_on(peer)
+            drop["documents"] += 1
+            drop["bytes"] += length
+            drop["folders"].add(folder)
+
+    def refused(self, peer: str, why: str) -> None:
+        with self._lock:
+            drop = self._going_on(peer)
+            drop["refused"][why] = drop["refused"].get(why, 0) + 1
+
+    def _going_on(self, peer: str) -> dict:
+        """The drop from `peer`, begun now if there is none, and over DROP_ENDS_S from now. Under the lock."""
+        drop = self._open.get(peer)
+        if drop is None:
+            drop = self._open[peer] = {"began": time.monotonic(), "documents": 0, "bytes": 0,
+                                       "folders": set(), "refused": {}, "timer": None}
+        if drop["timer"] is not None:
+            drop["timer"].cancel()
+        drop["timer"] = threading.Timer(DROP_ENDS_S, self.over, (peer,))
+        drop["timer"].daemon = True
+        drop["timer"].start()
+        drop["last"] = time.monotonic()
+        return drop
+
+    def over(self, peer: str) -> None:
+        with self._lock:
+            drop = self._open.pop(peer, None)
+        if drop is None:
+            return
+        drop["timer"].cancel()
+        took = drop["last"] - drop["began"]
+        line = (f"[upload] {drop['documents']} document(s), {spoken_bytes(drop['bytes'])}, came from {peer} "
+                f"in {took:.0f} s, into {len(drop['folders'])} folder(s)")
+        if drop["refused"]:
+            line += "; refused: " + ", ".join(f"{n} {why}" for why, n in sorted(drop["refused"].items()))
+        print(line)
+
+    def all_over(self) -> None:
+        for peer in list(self._open):
+            self.over(peer)
 
 
 def free_name(folder: Path, name: str) -> str:
@@ -2556,10 +2683,17 @@ class UploadServer(socketserver.ThreadingTCPServer):
         self.pairing = pairing or Pairing(temp_dir / SESSIONS_FILE.name)
         # The summary reports she writes of the documents (llm/digest.py), in the data folder.
         self.digests = digest.Digests(digest.folder(temp_dir))
+        self.contents = Contents(input_dir)
+        self.drops = Drops()
 
     # A connection is looked at, and its TLS handshake made, on the
     # connection's own thread (_Handler.setup), so a client that connects
     # and then says nothing does not hold up the others.
+
+    def server_close(self):
+        """A drop that is still open is over: its line is written now, and no timer outlives the server."""
+        super().server_close()
+        self.drops.all_over()
 
     def handle_error(self, request, client_address):
         """One line for a connection that failed; the full report for a fault in this code."""
@@ -2747,38 +2881,50 @@ class _Handler(BaseHTTPRequestHandler):
         if url.path.startswith("/digests/"):
             self._digest_asked(url.path, parse_qs(url.query).get("id", [""])[0])
             return
+        if url.path == "/check":
+            self._check()
+            return
         if url.path != "/upload":
             self._json(404, {"error": "not found"})
             return
+        self._upload(parse_qs(url.query))
 
-        query = parse_qs(url.query)
+    def _upload(self, query: dict) -> None:
+        """Keep the request's body as the document `name` in `folder`. What came is counted in the drop it is
+        part of, and the log has a line for the drop, with no document's name in it."""
         name = query.get("name", [""])[0]
         problem = name_problem(name)
         if problem:
-            self._json(400, {"error": problem})
+            self._refuse(400, problem)
             return
         folder = query.get("folder", [""])[0]
         dest_dir = inside(self.server.input_dir, folder, empty_ok=True)
         if dest_dir is None or (folder and not dest_dir.is_dir()):
-            self._json(400 if dest_dir is None else 404,
-                       {"error": "bad folder" if dest_dir is None else "there is no such folder"})
+            self._refuse(400 if dest_dir is None else 404, "bad folder" if dest_dir is None else "there is no such folder")
             return
 
         length_text = self.headers.get("Content-Length", "")
         if not length_text.isdigit():
-            self._json(411, {"error": "length required"})
+            self._refuse(411, "length required")
             return
         length = int(length_text)
         if length == 0:
-            self._json(400, {"error": "empty file"})
+            self._refuse(400, "empty file")
             return
         if length > MAX_UPLOAD_BYTES:
-            self._json(413, {"error": f"larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB"})
+            self._refuse(413, f"larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
+            return
+        fits = room(self.server.temp_dir, length)
+        if not fits["fits"]:
+            # Read and thrown away, so the browser is told why and not that the connection broke as it sent.
+            self._skip(length)
+            self._refuse(507, fits["error"], room=fits)
             return
 
         # The body is the file. It is written next to the input folder and
         # moved in when complete, so the ingest service never sees part of one.
         descriptor, temp_name = tempfile.mkstemp(prefix=TEMP_PREFIX, dir=self.server.temp_dir)
+        made = hashlib.sha256()
         try:
             with os.fdopen(descriptor, "wb") as out:
                 remaining = length
@@ -2787,14 +2933,65 @@ class _Handler(BaseHTTPRequestHandler):
                     if not chunk:
                         raise ConnectionError("the upload stopped before the end of the file")
                     out.write(chunk)
+                    made.update(chunk)
                     remaining -= len(chunk)
             os.replace(temp_name, dest_dir / name)
         except BaseException:
             os.unlink(temp_name)
             raise
         kept = f"{folder}/{name}" if folder else name
-        print(f"[upload] {name} ({length} bytes) → {self.server.input_dir / name}")
-        self._json(200, {"ok": True, "file": kept, "bytes": length})
+        self.server.contents.note(kept, made.hexdigest())
+        self.server.drops.came(self._peer(), folder, length)
+        self._json(200, {"ok": True, "file": kept, "bytes": length, "sha256": made.hexdigest()})
+
+    def _refuse(self, code: int, why: str, **more) -> None:
+        self.server.drops.refused(self._peer(), "not room" if code == 507 else why)
+        self._json(code, {"error": why, **more})
+
+    def _skip(self, length: int) -> None:
+        while length:
+            chunk = self.rfile.read(min(COPY_CHUNK_BYTES, length))
+            if not chunk:
+                return
+            length -= len(chunk)
+
+    def _check(self) -> None:
+        """Which of the files a browser is about to send are on Aura already with the same content, and
+        whether the rest fit:
+
+            {"files": [{"path": "Car/Engine/torque.pdf", "size": 48213, "sha256": "9f2c..."}, ...],
+             "bytes": 734003200}
+         -> {"same": ["Car/Engine/torque.pdf"],
+             "room": {"fits": true, "free_bytes": ..., "kept_free_bytes": ..., "error": null}}
+
+        "bytes" is all that would be sent; what is found the same is taken off it before the room is
+        looked at. A file whose path or size is not Aura's is not hashed here."""
+        given, problem = self._read_json(MAX_CHECK_BYTES)
+        if problem:
+            self._json(*problem)
+            return
+        files, total = given.get("files", []), given.get("bytes", 0)
+        if (not isinstance(files, list) or len(files) > MAX_CHECK_FILES
+                or not isinstance(total, int) or isinstance(total, bool) or total < 0):
+            self._json(400, {"error": "bad check"})
+            return
+        same, saved = [], 0
+        for one in files:
+            if not isinstance(one, dict):
+                continue
+            path, size, sha256 = one.get("path"), one.get("size"), one.get("sha256")
+            if not (isinstance(path, str) and isinstance(size, int) and isinstance(sha256, str)):
+                continue
+            where = inside(self.server.input_dir, path)
+            try:
+                if where is None or where.stat().st_size != size:
+                    continue
+            except OSError:
+                continue
+            if self.server.contents.of(path) == sha256.lower():
+                same.append(path)
+                saved += size
+        self._json(200, {"same": same, "room": room(self.server.temp_dir, max(0, total - saved))})
 
     def _remove(self, name: str) -> None:
         """Take the document of that name off the device."""
@@ -3455,6 +3652,7 @@ def open_named_ports(server: UploadServer) -> None:
         try:
             extra = UploadServer(("0.0.0.0", named), server.password, server.input_dir, server.temp_dir,
                                  server.tls, server.listing, server.settings, server.pairing)
+            extra.contents, extra.drops = server.contents, server.drops
         except OSError as error:
             print(f"[upload] Port {named} is not open ({error}); a name with no port does not reach the page there")
             continue

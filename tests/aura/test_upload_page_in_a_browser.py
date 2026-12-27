@@ -190,7 +190,9 @@ TAP = "document.querySelector(%s).click()"
 def upload():
     sys.path.insert(0, str(REPO / "aura"))
     from device import upload as module
+    kept_free, module.KEEP_FREE_BYTES = module.KEEP_FREE_BYTES, 0     # the machine's disk is not what is tested here
     yield module
+    module.KEEP_FREE_BYTES = kept_free
     sys.path.remove(str(REPO / "aura"))
 
 

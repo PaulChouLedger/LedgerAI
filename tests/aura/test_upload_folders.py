@@ -22,6 +22,7 @@ def upload(monkeypatch):
     monkeypatch.syspath_prepend(str(REPO / "aura"))
     from device import upload as module
     monkeypatch.setattr(module, "FAILED_LOGIN_DELAY_S", 0.0)
+    monkeypatch.setattr(module, "KEEP_FREE_BYTES", 0)   # the machine's disk is not what is tested here
     return module
 
 

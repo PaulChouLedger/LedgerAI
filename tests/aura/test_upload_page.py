@@ -19,6 +19,7 @@ there is one.
 import ast
 import base64
 import contextlib
+import hashlib
 import http.client
 import json
 import os
@@ -46,6 +47,8 @@ def upload(monkeypatch):
     from device import upload as module
 
     monkeypatch.setattr(module, "FAILED_LOGIN_DELAY_S", 0.0)
+    # The room a document must leave on the disk is the machine's: a test of it says how much it is.
+    monkeypatch.setattr(module, "KEEP_FREE_BYTES", 0)
     # How the server tells which phone or computer asks, before any test has one stand for another.
     monkeypatch.setattr(module, "peer_as_it_is", module._Handler._peer, raising=False)
     return module
@@ -428,7 +431,7 @@ def test_when_443_opens_a_name_with_no_port_is_sent_there(upload, monkeypatch):
     monkeypatch.setattr(upload, "UploadServer", Opened)
     upload.open_named_ports(types.SimpleNamespace(
         server_address=("0.0.0.0", 8080), password="p", input_dir=None, temp_dir=None,
-        tls=None, listing=None, settings=None, pairing=None))
+        tls=None, listing=None, settings=None, pairing=None, contents=None, drops=None))
     by_port = {server.server_address[1]: server for server in made}
     assert by_port[443].https_port == 443
     assert by_port[80].https_port == 443
@@ -510,7 +513,8 @@ def test_a_document_arrives_byte_for_byte(server, tmp_path):
     content = bytes(range(256)) * 40 + b"\r\n--boundary\r\n\n\r\x00" + os.urandom(300_000)
     status, _headers, body = request(server, "POST", "/upload?name=Annual%20report%202026.PDF", body=content)
     assert status == 200, body
-    assert json.loads(body) == {"ok": True, "file": "Annual report 2026.PDF", "bytes": len(content)}
+    assert json.loads(body) == {"ok": True, "file": "Annual report 2026.PDF", "bytes": len(content),
+                                  "sha256": hashlib.sha256(content).hexdigest()}
     assert files_under(tmp_path) == ["data/input/Annual report 2026.PDF"]
     assert (tmp_path / "data" / "input" / "Annual report 2026.PDF").read_bytes() == content
 
@@ -545,7 +549,8 @@ def test_a_web_page_is_taken_by_either_ending(server, data, name):
     content = b"<!doctype html><html><head><script>fetch('/remove')</script></head><body><p>The sofa is due 3 March.</p></body></html>"
     status, _headers, body = request(server, "POST", f"/upload?name={name}", body=content)
     kept = name.replace("%20", " ")
-    assert status == 200 and json.loads(body) == {"ok": True, "file": kept, "bytes": len(content)}, body
+    assert status == 200 and json.loads(body) == {"ok": True, "file": kept, "bytes": len(content),
+                                                  "sha256": hashlib.sha256(content).hexdigest()}, body
     assert (data / "input" / kept).read_bytes() == content, "as it was sent: what is read of it is the ingest's"
 
 
@@ -566,7 +571,8 @@ def test_an_image_of_a_note_is_taken_and_kept(server, data, name):
     """The ingest of 17228d7b reads these four kinds. A file of one of them is kept as a PDF is."""
     content = b"not a real picture: the server keeps the bytes and the ingest reads them"
     status, _headers, body = request(server, "POST", f"/upload?name={name}", body=content)
-    assert status == 200 and json.loads(body) == {"ok": True, "file": name, "bytes": len(content)}, body
+    assert status == 200 and json.loads(body) == {"ok": True, "file": name, "bytes": len(content),
+                                                  "sha256": hashlib.sha256(content).hexdigest()}, body
     assert (data / "input" / name).read_bytes() == content
 
 
@@ -712,6 +718,8 @@ def documents(server, password=PASSWORD):
     assert status == 200 and headers["Content-Type"] == "application/json"
     said = json.loads(body)
     assert "folders" in said
+    for document in said["documents"]:     # each has its size, which the page tells a file it has already by
+        assert document.pop("size") == (server.input_dir / document["path"]).stat().st_size, document
     return said["documents"]
 
 
@@ -1288,7 +1296,7 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
         assert request(made[0], "GET", "/documents", password=None)[0] == 401
         assert request(made[0], "POST", "/upload?name=notes.txt", body=b"hello", password=password)[0] == 200
         assert json.loads(request(made[0], "GET", "/documents", password=password)[2]) == {
-            "documents": [{"name": "notes.txt", "path": "notes.txt", "passages": 1}], "folders": []}
+            "documents": [{"name": "notes.txt", "path": "notes.txt", "passages": 1, "size": 5}], "folders": []}
         assert json.loads(request(made[0], "GET", "/user", password=password)[2]) == {"name": "Elena Marsh"}
         assert files_under(data) == ["input/notes.txt", "upload_cert.pem", "upload_key.pem", "upload_password.txt"]
         log = capsys.readouterr().out
