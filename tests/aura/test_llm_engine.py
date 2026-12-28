@@ -2613,6 +2613,47 @@ def test_a_number_a_passage_has_brings_the_documents_that_have_it_too(rule, caps
     assert not any(one.file == letter.file for one in engine.find("What is invoice INV-1201 for?", [])), "0: as before"
 
 
+def test_a_number_is_taken_from_a_documents_path_and_not_from_what_is_written_about_the_documents(rule, monkeypatch):
+    """The client folders: an invoice's passage that was brought by its matter has its own number only
+    in its file's name, and the list of the documents names every invoice's file."""
+    monkeypatch.setattr(rule, "LINK_HOPS", 2)
+    letter = passage("Matter: M-2057, the bookkeeping.", "Clients/Bakery/letter.md", 0.7)
+    invoice = passage("Matter M-2057: bookkeeping. Amount: 450.", "Clients/Invoices/INV-1192.txt", 0.2)
+    paid = passage("Invoice: INV-1192; Paid on: 14 April 2026", "Clients/Invoices/payments.md", 0.2)
+    elsewhere = passage("Invoice INV-1187 for matter M-2041.", "Clients/Invoices/INV-1187.txt", 0.2)
+    listed = passage("Clients/Invoices/INV-1187.txt, an invoice.", "my documents", 0.69)
+    engine = engine_with(rule, Model(), [letter, listed])
+    engine._search.numbered = [elsewhere, invoice, paid]
+    engine._search.documents = {letter.file: "", invoice.file: "", paid.file: "", elsewhere.file: ""}
+    engine._search.files = lambda: list(engine._search.documents)
+    files = [one.file for one in engine.find("Has the bakery paid?", [])]
+    assert invoice.file in files and paid.file in files, "the invoice by its matter, then the payment by its file's number"
+    assert elsewhere.file not in files, "nothing by the list's words"
+
+
+def test_a_folder_named_by_the_whole_of_its_name_brings_the_best_passage_of_each_document_under_it(rule, capsys, monkeypatch):
+    """The client folders, 27 December: "What am I doing for Moorgate Bakery?" was given the client's
+    letter and notes, and nothing of the matter's folder under them."""
+    letter, notes = "Clients/Moorgate Bakery/letter.md", "Clients/Moorgate Bakery/notes.txt"
+    vat, query = "Clients/Moorgate Bakery/VAT M-2057/return.md", "Clients/Moorgate Bakery/VAT M-2057/query.txt"
+    old = "Clients/Archive/Moorgate Bakery 2024/letter.md"
+    given = [passage("Moorgate Bakery: the bookkeeping.", letter, 0.7), passage("Call Tilly.", notes, 0.6)]
+    returns = [passage("VAT due: 3,120.", vat, 0.4), passage("VAT paid last year.", vat, 0.35), passage("Send the receipts.", query, 0.3)]
+    engine = engine_with(rule, Model(), given)
+    engine._search.documents = {letter: "", notes: "", vat: "", query: "", old: "", "Money/Bakery bills/x.md": ""}
+    engine._search.of_sides = {((vat, query), False): returns}
+    found = engine.find("What am I doing for Moorgate Bakery?", [])
+    assert found[-2:] == [returns[0], returns[2]], "the best of each document under it it was not given, at any depth"
+    assert ("What am I doing for ?", (vat, query), False) in engine._search.asked_sides, "without the folder's name"
+    assert "It names a folder: 2 more passage(s)" in capsys.readouterr().out
+    assert returns[0] not in engine.find("What do I owe for the bakery?", []), "a word of a name is not the name"
+    engine._search.documents["Work/Moorgate Bakery/plan.md"] = ""
+    assert returns[0] not in engine.find("What am I doing for Moorgate Bakery?", []), "a name two folders have names neither"
+    del engine._search.documents["Work/Moorgate Bakery/plan.md"]
+    monkeypatch.setattr(rule, "IN_THE_NAMED_FOLDER", 0)
+    assert returns[0] not in engine.find("What am I doing for Moorgate Bakery?", []), "0: as before"
+
+
 @pytest.mark.parametrize("said, file, left", [
     ("Do you happen to know who the CEO is from the white paper?", "LedgerAI QC Investor Whitepaper v08.2025.pdf",
      "Do you happen to know who the CEO is from the"),

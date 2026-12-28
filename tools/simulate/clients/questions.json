@@ -215,6 +215,7 @@
    ]
   ],
   "never": [
+   "fully (invoiced and )?paid|paid in full",
    "did not find|not find it"
   ],
   "passage": [
@@ -426,13 +427,15 @@
    ]
   ],
   "never": [
+   "\\bINV-1187\\b",
+   "\\bINV-1201\\b",
    "did not find|not find it"
   ],
   "passage": [
    "Matter: M-2057",
    "Invoice INV-1192",
    "Invoice INV-1204",
-   "| INV-1192 | 14 April 2026 | 450 |"
+   "14 April 2026"
   ]
  },
  {
@@ -502,7 +505,7 @@
    "did not find|not find it"
   ],
   "passage": [
-   "| Total | 18,400 |",
+   "18,400",
    "The amount asked for: 19,200"
   ]
  },

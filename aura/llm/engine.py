@@ -1155,6 +1155,12 @@ BY_NAME_EACH = 3
 IDENTIFIER = re.compile(r"\b[A-Z]{1,6}-\d{2,}(?:-\d+)*\b")
 LINK_HOPS = 2
 LINKED = 4
+# A folder named by the whole of its name, of two words or more ("Harrow and Finch", "Moorgate Bakery"; one
+# word, "Money", "Engine", is said of too much else), brings the best passage of each document under it, at
+# any depth, that was not given: on the client folders (27 December) "Summarize where things stand with
+# Harrow and Finch." and "What am I doing for Moorgate Bakery?" were given the client's letter and notes and
+# nothing of the matter's folder under them. At most this many; None: not so.
+IN_THE_NAMED_FOLDER = 4
 NOT_A_NAME = frozenset("pdf docx doc xlsx xls csv html htm txt md copy final draft new version scan scanned".split())
 
 
@@ -1783,6 +1789,10 @@ class LLMEngine:
         of_each = [] if in_short or nearest_only or of_the_named else self._of_each_named(said, asked, found)
         found += of_each
         marks += [""] * len(of_each)
+        # ... and of each document under a folder it names by the whole of its name, the best
+        in_folder = [] if in_short or nearest_only else self._in_the_named_folder(said, asked, found)
+        found += in_folder
+        marks += [""] * len(in_folder)
         # ... and of each other document that has a number it or what it was given has ("M-2057", "INV-1204"), the best
         linked = [] if in_short or nearest_only else self._linked(said, found)
         found += linked
@@ -1957,8 +1967,12 @@ class LLMEngine:
         if not LINKED:
             return []
         files = {passage.file for passage in found}
+        documents = set(self._search.files())
         seen: set = set()
-        sources = [(said, found[0].score if found else 0.0)] + [(passage.text, passage.score) for passage in found]
+        # (with the file's path, "Invoices 2026/INV-1192.txt", whose number its passage may not have; not what is
+        # written about the documents: the list names every invoice's file)
+        sources = [(said, found[0].score if found else 0.0)] + [(f"{passage.file}\n{passage.text}", passage.score)
+                                                                 for passage in found if passage.file in documents]
         linked: list[Found] = []
         for _ in range(LINK_HOPS):
             more = []
@@ -1972,7 +1986,7 @@ class LLMEngine:
                             files.add(passage.file)
                             more.append(dataclasses.replace(passage, score=score))
             linked += more
-            sources = [(passage.text, passage.score) for passage in more]
+            sources = [(f"{passage.file}\n{passage.text}", passage.score) for passage in more]
         if linked:          # (a count: the numbers are the user's own)
             print(f"[llm_engine] {len(linked)} passage(s) of other documents that have a number it or its passages have")
         return linked
@@ -1995,6 +2009,34 @@ class LLMEngine:
                 more += self._search.of_a_side(without_its_name(asked, file) or asked, (file,), False, found + more, 1)
         if more:            # (a count: a file's name is the user's own)
             print(f"[llm_engine] It names {len(named)} documents by their files' names: {len(more)} more passage(s), the best of each")
+        return more
+
+    def _in_the_named_folder(self, said: str, asked: str, found: list[Found]) -> list[Found]:
+        """Of the documents under the folder `said` names by the whole of its name (IN_THE_NAMED_FOLDER),
+        the best passage of each that `found` has nothing of, closest first. Of two folders named, the
+        longer name; a name that two folders have names neither."""
+        if not IN_THE_NAMED_FOLDER:
+            return []
+        files = self._search.files()
+        folders = {file.rsplit("/", depth)[0] for file in files for depth in range(1, file.count("/") + 1)}
+        by_name: dict = {}
+        for folder in folders:
+            by_name.setdefault(folder.rsplit("/", 1)[-1].lower(), []).append(folder)
+        named = [name for name, theirs in by_name.items() if len(theirs) == 1 and len(name.split()) > 1
+                 and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", said.lower())]
+        if not named:
+            return []
+        name = max(named, key=len)
+        folder = by_name[name][0] + "/"
+        have = {passage.file for passage in found}
+        under = tuple(file for file in files if file.startswith(folder) and file not in have)
+        best: dict = {}
+        sought = re.sub(rf"(?i)(?<!\w){re.escape(name)}(?!\w)", "", asked).strip() or asked
+        for passage in self._search.of_a_side(sought, under, False, found, 4 * IN_THE_NAMED_FOLDER) if under else ():
+            best.setdefault(passage.file, passage)
+        more = list(best.values())[:IN_THE_NAMED_FOLDER]
+        if more:            # (a count: a folder's name is the user's own)
+            print(f"[llm_engine] It names a folder: {len(more)} more passage(s), the best of each document under it")
         return more
 
     def _beside_it(self, asked: str, file: str, of_it: list[Found]) -> list[Found]:
