@@ -25,6 +25,9 @@ A_DATE = {
     # (seconds since the board started) would take for "just now".
     "aura/dialog/household.py": (4, "when somebody was last greeted"),
     "aura/ingest/store/jobs.py": (1, "when a job was last noted; nothing waits by it"),
+    # A file's time of writing is the wall clock's, so the age of an upload's part is too: a day is not
+    # measured to the minute, and a clock put right moves it by minutes.
+    "aura/device/upload.py": (1, "how old a part of an upload that did not end is"),
 }
 
 
