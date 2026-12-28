@@ -80,6 +80,14 @@ NOT_THINKING = {"enable_thinking": False, "thinking": False, "reasoning": False,
 # question's, as until 17 December; that is also what is done when the state
 # cannot be kept.
 KEEP_THE_INSTRUCTIONS = True
+# The state after the conversation so far is kept too, as the instructions' is, and a reply reads on
+# from it: what was asked and answered before is read once, and a question reads only itself and
+# the last exchange. For that the time, his name and the limits stand at the head of the last
+# message and not after the instructions, where they made everything after them new at every
+# question (28 December; asked so, the measure's three sets of conversations gave 133 of 141 right
+# answers where they gave 134). A second state of 53 MB and 33 KB a token of the conversation
+# (the 9B on the Mac). False: a reply reads on from the instructions, and the turns with it.
+KEEP_THE_CONVERSATION = True
 
 # How the model is loaded. Every layer on the GPU.
 N_GPU_LAYERS = -1
@@ -1441,11 +1449,12 @@ def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: 
     user's documents, or "" when nothing was found; `of_himself` is what the
     user told her of himself that bears on a question about himself, or "".
 
-    The system message is the instructions, then the time and, when the app
+    The system message is the instructions alone. The time and, when the app
     has their name, who the user is, and then the limits the user has told
-    her of that what he says touches, when there are any (llm/told.py: last,
-    so that what stands before them is read once and not at every question).
-    What the search found goes in the last
+    her of that what he says touches, when there are any (llm/told.py), stand
+    in brackets at the head of the last message, after the turns: what
+    stands before them is the same from one question to the next, and is read
+    once (KEEP_THE_CONVERSATION). What the search found goes in the last
     message, with what the user said; the "qwen" chat
     format the model is loaded with drops every system message but the first.
     The order within that message was measured on the example documents:
@@ -1486,8 +1495,8 @@ def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: 
             else f"{NO_PASSAGES}\n\n{prompt}" if NO_PASSAGES and (NOTE_FOR is None or re.search(NOTE_FOR, prompt, re.IGNORECASE)
                                                              and not (TELLS and TELLS.match(prompt)))
             else prompt)
-    system = f"{INSTRUCTIONS}\n\n{now}\n\n{limits}" if limits else f"{INSTRUCTIONS}\n\n{now}"
-    return [{"role": "system", "content": system}, *turn_history, {"role": "user", "content": said}]
+    head = f"{now}\n\n{limits}" if limits else now
+    return [{"role": "system", "content": INSTRUCTIONS}, *turn_history, {"role": "user", "content": f"({head})\n\n{said}"}]
 
 
 def _name_the_sequence(llm) -> None:
@@ -1601,6 +1610,8 @@ class LLMEngine:
         # (KEEP_THE_INSTRUCTIONS).
         self._formatter = None
         self._kept = None
+        # The state after the conversation so far, as _kept (KEEP_THE_CONVERSATION), or None.
+        self._turns = None
 
     @property
     def loaded(self) -> bool:
@@ -2508,7 +2519,7 @@ class LLMEngine:
         everything went well then ends as one that failed."""
         with gpu_lock:
             llm, self._llm, self._loaded = self._llm, None, False
-            self._kept = self._formatter = None
+            self._kept = self._formatter = self._turns = None
             if llm is not None and hasattr(llm, "close"):
                 llm.close()
 
@@ -2590,7 +2601,7 @@ class LLMEngine:
             if given is not None:
                 given([])
             for sentence in self._writes(_build_messages("", shown, prompt, thinks=self.thinks_with, first_without=True), abort_event, timing, asked,
-                                         she_does_not_know):
+                                         she_does_not_know, keeps=len(shown) == len(turn_history)):
                 if not answers:
                     answers = True
                     timing["first_without"] = "answered"
@@ -2721,6 +2732,7 @@ class LLMEngine:
         their vectors at once (when she is put to sleep or the power is to go; otherwise that is
         done when the next answer has been written, so that nobody waits for it). Whatever goes
         wrong, nothing is said of it but in the log, and nothing of what was said is written there."""
+        self._let_the_turns_go()
         with self._talk_lock:
             exchanges, self._talk = self._talk, []
         if not exchanges or self._search is None or RECALLED is None or not keeps_what_is_said():
@@ -2753,6 +2765,7 @@ class LLMEngine:
         """The user had her forget `what`, or, with none, everything: the conversation that is
         going on is not put away, and of those that were, the exchanges that speak of it are
         forgotten (every one). How many went."""
+        self._let_the_turns_go()
         with self._talk_lock:
             self._talk = []
         if self._search is None or RECALLED is None:
@@ -2896,18 +2909,19 @@ class LLMEngine:
         return found
 
     def _writes(self, messages: list, abort_event: Optional[threading.Event], timing: dict, asked: float,
-                gives_up: Optional[Callable[[str], bool]] = None) -> Iterator[str]:
+                gives_up: Optional[Callable[[str], bool]] = None, keeps: bool = True) -> Iterator[str]:
         """What the model writes for `messages`, one sentence at a time (a long first sentence in two
         parts), and how it went in `timing`, counted from `asked`. Until something of it has been
         given, `gives_up` is asked after every token with all that is written so far: when it
-        says yes the model is stopped, and nothing is given."""
+        says yes the model is stopped, and nothing is given. `keeps`: the turns in `messages` are
+        the conversation as it is, and the state after them is kept (not when some are left out)."""
         text, cut, begun = "", False, False         # begun: something of the reply has been given
         first = last = None                         # when the model wrote its first token and its latest
         tokens = 0
         files = self._search.files() if hasattr(self._search, "files") else []
         messages = as_shown(messages, shown_as(files))
         with gpu_lock:
-            self._put_the_instructions_back()
+            self._put_the_conversation_back(messages, keeps)
             chunks = self._llm.create_chat_completion(
                 messages=messages,
                 max_tokens=MAX_TOKENS,
@@ -3114,6 +3128,58 @@ class LLMEngine:
         llm.input_ids[:len(tokens)] = tokens
         llm.n_tokens = len(tokens)
         llm._requires_eval = True       # llama-cpp-python 0.3.38: the last token's logits are not there to answer from
+
+    def _put_the_conversation_back(self, messages: list, keeps: bool) -> None:
+        """Before a reply, under the GPU's lock: the model is as it was when it had read the
+        conversation so far (the prompt up to its last message), read on from the state kept
+        after the turns before or, when the prompt does not begin with them, after her
+        instructions; with `keeps`, that state is kept for the next reply. Without turns, or
+        when anything does not match, it is _put_the_instructions_back."""
+        if self._kept is None or not KEEP_THE_CONVERSATION or len(messages) < 3:
+            self._put_the_instructions_back()
+            return
+        began = time.monotonic()
+        llm = self._llm
+        try:
+            import ctypes
+            import llama_cpp
+            made = self._formatter(messages=messages)
+            bos = not made.added_special
+            whole = llm.tokenize(made.prompt.encode("utf-8"), add_bos=bos, special=True)
+            upto = made.prompt[:made.prompt.rindex(messages[-1]["content"])]
+            tokens = llm.tokenize(upto.encode("utf-8"), add_bos=bos, special=True)[:-1]
+            if whole[:len(tokens)] != tokens:
+                raise ValueError("the prompt's tokens do not begin with those of the conversation")
+            base = next((kept for kept in (self._turns, self._kept)
+                         if kept is not None and tokens[:len(kept[0])] == kept[0]), None)
+            if base is None:
+                raise ValueError("the conversation does not begin with her instructions")
+            known, state, size = base
+            after = "after the turns before" if base is self._turns else "after her instructions"
+            if int(llama_cpp.llama_state_set_data(llm._ctx.ctx, state, size)) != size:
+                raise RuntimeError("llama.cpp did not take the kept state")
+            llm.input_ids[:len(known)] = known
+            llm.n_tokens = len(known)
+            if len(tokens) > len(known):
+                llm.eval(tokens[len(known):])
+            if keeps and len(tokens) > len(known):
+                room = int(llama_cpp.llama_state_get_size(llm._ctx.ctx))
+                state = (ctypes.c_uint8 * room)()
+                size = int(llama_cpp.llama_state_get_data(llm._ctx.ctx, state, room))
+                self._turns = (tokens, state, size) if 0 < size <= room else None
+            llm._requires_eval = True
+            print(f"[llm_engine] The conversation so far is {len(tokens)} tokens, of which "
+                  f"{len(tokens) - len(known)} were read now, from the state {after}, "
+                  f"in {time.monotonic() - began:.2f} s")
+        except Exception as e:
+            self._turns = None
+            print(f"[llm_engine] The conversation is read with the prompt: {type(e).__name__}: {e}")
+            self._put_the_instructions_back()
+
+    def _let_the_turns_go(self) -> None:
+        """The conversation is over or forgotten: the state after it is not kept. Not under the
+        GPU's lock, which a reply holds while it is written."""
+        self._turns = None
 
     def instructions_again(self) -> None:
         """The caller's prompts in a row are over (chat_direct with `again` false)."""
