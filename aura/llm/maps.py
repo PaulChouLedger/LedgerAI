@@ -54,7 +54,7 @@ MADE_THE_WAY = 1
 # A document has a map from this many passages on: as it has a passage about itself (llm/about.py).
 FROM_PASSAGES = 12
 # How much of a document is one part, in characters: what the model reads at once, with its
-# instructions and what it writes, in a window of 4,096 tokens (llm/engine.py). Text is three
+# instructions and what it writes, in a window of 4,096 tokens (llm/engine.py; 8,192 since 28 December, and a part is as it was). Text is three
 # characters a token and a table of figures two, so 6,000 is 2,000 to 3,000 tokens.
 PART_CHARS = 6000
 # A part may begin up to this many passages before or after where the even cut falls, to begin where

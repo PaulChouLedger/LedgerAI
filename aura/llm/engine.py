@@ -84,8 +84,12 @@ KEEP_THE_INSTRUCTIONS = True
 # How the model is loaded. Every layer on the GPU.
 N_GPU_LAYERS = -1
 # The tokens the model sees at once: instructions, passages, earlier turns and
-# the reply.
-N_CTX = 4096
+# the reply. 8,192 since 28 December (the user chose it), for a longer
+# conversation: on the Mac with the 9B the cache of its 8 attention layers is
+# 256 MiB where it was 128, and the working buffers 16 MiB more; a prompt is
+# read as fast at either (2,245 tokens in 11.4 s and 11.9 s). Its recurrent
+# layers' state is 50 MiB at both.
+N_CTX = 8192
 
 # How it answers.
 # The most a reply may be, in tokens. A reply that reaches it is cut, and the
@@ -1059,8 +1063,9 @@ START_BROAD = ("[I am asking for an overview: start broad. Say which parts or ti
 #   is about, and scores 0.75 for "Summarize my conversation with ...".
 # - "Tell me about ..." and "What do you know about ..." are for the whole only when what they find
 #   first is what is written about a document (TELLS_OF_IT): "Tell me about the plumber." is not.
-# - MAP_CHARS: the notes of that conversation are 14,163 characters and the window is of 4,096 tokens, of
-#   which her instructions are 750, the conversation so far up to 760 and her answer 150. 0: never.
+# - MAP_CHARS: the notes of that conversation are 14,163 characters and the window was of 4,096 tokens, of
+#   which her instructions are 750, the conversation so far up to 760 and her answer 150 (8,192 since
+#   28 December, and MAP_CHARS is as it was). 0: never.
 THE_WHOLE_OF_IT = re.compile(OVERVIEW.pattern + r"|\bwhat\b[^.?!]*\babout( (in|during|over|last|this)\b[^.?!]{0,40})?\W*$"
                              r"|\b(main|key) (points|topics|matters|events|things)\b|\bhighlights\b|\bgist\b", re.IGNORECASE)
 ALL_OF_THEM = re.compile(r"\b(documents|files|papers|everything|all of (it|them))\b", re.IGNORECASE)

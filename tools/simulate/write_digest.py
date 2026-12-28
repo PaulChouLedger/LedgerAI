@@ -38,10 +38,12 @@ def begun_from(earlier: Path, redo: str) -> dict:
     return keep
 
 
-def run(scenario: Path, out: Path, maps: bool, index: Path = None, begun: dict = None) -> dict:
+def run(scenario: Path, out: Path, maps: bool, index: Path = None, begun: dict = None, settings: list = ()) -> dict:
     data = out / "data"
     simulate.use_data_folder(data)
-    report: dict = {"scenario": str(scenario)}
+    report: dict = {"scenario": str(scenario), "set": simulate.set_constants(list(settings))}
+    if report["set"]:
+        tell("Set for this run: " + ", ".join(f"{name} = {value!r}" for name, value in report["set"].items()))
     report["documents"] = simulate.index_documents(scenario, data, index)
     from llm.engine import llm_engine
     began = time.time()
@@ -86,9 +88,8 @@ def main() -> int:
     out.mkdir(parents=True)
     tell(f"Output: {out}\nTimes are this machine's, not the board's.\n")
     with simulate.app_output_in(out):
-        simulate.set_constants(arguments.set)
         kept = run(arguments.scenario.resolve(), out, arguments.maps, arguments.index and arguments.index.resolve(),
-                   arguments.earlier and begun_from(arguments.earlier, arguments.redo))
+                   arguments.earlier and begun_from(arguments.earlier, arguments.redo), arguments.set)
     simulate.the_model_is_let_go()
     (out / "digest.json").write_text(json.dumps(kept, indent=2) + "\n")
     if kept.get("state") != "ready":

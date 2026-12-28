@@ -6,7 +6,8 @@ general sense of what they are about and builds the summary accordingly
 focusing on relevant topics." No question is asked: what she looks into comes
 from what the documents are about. The summaries are kept by llm/digest.py.
 
-One model and a window of 4,096 tokens, so no call sees more than about two
+One model and a window of 4,096 tokens (8,192 since 28 December; the steps
+are cut as they were for 4,096), so no call sees more than about two
 thousand tokens of the documents, and the work is cut so that the model is
 asked narrow things of small pieces, and code does what code can:
 
