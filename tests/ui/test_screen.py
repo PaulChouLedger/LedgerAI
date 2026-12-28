@@ -1209,8 +1209,9 @@ STREET = ["Alder Home", "AlderGuest", "Number 9", "Bakery", "Corner Shop", "Gard
 LIST_THEM = "-t -f ACTIVE,SIGNAL,SECURITY,SSID device wifi list --rescan "
 SHOW_THE_DEVICES = "-t -f GENERAL.TYPE,GENERAL.STATE,GENERAL.CONNECTION,IP4.ADDRESS device show"
 # What a look asks of nmcli: whether the Wi-Fi is on, what NetworkManager knows, what it hears, and the devices.
-LOOKED = ["radio wifi", LIST_THEM + "no", LIST_THEM + "yes", SHOW_THE_DEVICES]
-LOOKED_AND_KNEW = ["radio wifi", LIST_THEM + "no", SHOW_THE_DEVICES, LIST_THEM + "yes", SHOW_THE_DEVICES]     # of some before
+# The devices are asked for before the listening anew too, known networks or not: a cable is said at once (device/wifi.py).
+LOOKED = ["radio wifi", LIST_THEM + "no", SHOW_THE_DEVICES, LIST_THEM + "yes", SHOW_THE_DEVICES]
+LOOKED_AND_KNEW = LOOKED            # of some before: the same asking, and their answer said first
 SIGNS_TYPED = "\"`|~?\\"
 
 
@@ -1422,7 +1423,7 @@ def test_started_on_no_network_the_wifi_page_is_there_with_the_networks(offered)
 def test_started_on_a_network_by_cable_the_face_is_there(wifi):
     started = wifi["started"]
     assert (started["page"], started["mode"], started["heard"]) == ("", "rest", [["wifi.look"]])
-    assert started["nmcli"] == ["radio wifi", LIST_THEM + "no", LIST_THEM + "yes", SHOW_THE_DEVICES]
+    assert started["nmcli"] == LOOKED
 
 
 def test_a_tap_on_a_network_with_a_lock_asks_for_its_password(wifi):
