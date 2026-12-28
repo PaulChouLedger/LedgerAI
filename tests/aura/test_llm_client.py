@@ -249,16 +249,36 @@ def test_a_follow_up_after_a_summary_keeps_to_its_document_however_the_name_was_
     assert thread.subject.questions == [said, "Who is the CEO?", "Does it say who the CEO is?"]
 
 
-def test_the_model_is_shown_the_last_few_turns_only(llm):
+def test_the_model_is_shown_the_last_turns_and_the_oldest_go_ten_at_a_time(llm):
+    """So that what is kept of the conversation as read (llm/engine.py, KEEP_THE_CONVERSATION) is the
+    beginning of the next prompt for ten questions in a row, and not read whole at every one."""
     module = sys.modules["llm.client"]
-    for number in range(module.MAX_TURNS + 2):
+    assert (module.MAX_TURNS, module.DROP_TURNS) == (20, 10)
+    shown_at = []
+    for number in range(module.MAX_TURNS + module.DROP_TURNS + 2):
         llm.replies(f"Question {number}.", [f"Answer {number}."])
         llm.client.stream_chat(f"Question {number}.")
-    _question, history = llm.engine.asked[-1]
-    shown = [turn["content"] for turn in history]
-    assert len(shown) == 2 * module.MAX_TURNS
-    assert shown[:2] == ["Question 1.", "Answer 1."], "the oldest turn is no longer shown"
-    assert shown[-2:] == [f"Question {module.MAX_TURNS}.", f"Answer {module.MAX_TURNS}."]
+        shown_at.append([turn["content"] for turn in llm.engine.asked[-1][1]])
+    assert len(shown_at[module.MAX_TURNS]) == 2 * module.MAX_TURNS, "twenty turns are shown"
+    assert shown_at[module.MAX_TURNS][:2] == ["Question 0.", "Answer 0."]
+    after = shown_at[module.MAX_TURNS + 1]
+    assert len(after) == 2 * (module.MAX_TURNS + 1 - module.DROP_TURNS), "the oldest ten go at once"
+    assert after[:2] == [f"Question {module.DROP_TURNS}.", f"Answer {module.DROP_TURNS}."]
+    between = shown_at[module.MAX_TURNS + 1:module.MAX_TURNS + module.DROP_TURNS + 1]
+    for one, then in zip(between, between[1:]):
+        assert then[:len(one)] == one, "each prompt begins with the turns of the one before"
+    assert shown_at[module.MAX_TURNS + module.DROP_TURNS + 1][:1] == [f"Question {2 * module.DROP_TURNS}."], "and ten go again"
+
+
+def test_with_one_dropped_at_a_time_the_last_few_turns_are_shown_as_before(llm, monkeypatch):
+    module = sys.modules["llm.client"]
+    monkeypatch.setattr(module, "MAX_TURNS", 4)
+    monkeypatch.setattr(module, "DROP_TURNS", 1)
+    for number in range(6):
+        llm.replies(f"Question {number}.", [f"Answer {number}."])
+        llm.client.stream_chat(f"Question {number}.")
+    shown = [turn["content"] for turn in llm.engine.asked[-1][1]]
+    assert len(shown) == 8 and shown[:2] == ["Question 1.", "Answer 1."] and shown[-2:] == ["Question 4.", "Answer 4."]
 
 
 def test_a_question_asked_soon_after_the_last_reply_belongs_to_the_conversation(llm):

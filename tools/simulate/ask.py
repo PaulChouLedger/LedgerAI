@@ -281,6 +281,7 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
     from core.bus import bus
     from core.state import state
     from llm.client import LLMClient
+    from llm import client as the_client
     import llm.engine as engine_module
     from llm.engine import llm_engine
     from llm.engine import LLMEngine
@@ -376,6 +377,9 @@ def run(scenario: Path, asked: list[tuple[str, dict, bool]], out: Path, answered
             llm_engine.gave = [] if llm_engine.not_sure else found
         finished_at = time.time()
         earlier.append(question["ask"])
+        # ... and the search is given as many of them as the client keeps turns (llm/client.py)
+        if len(earlier) > the_client.MAX_TURNS:
+            earlier = earlier[-max(the_client.MAX_TURNS + 1 - the_client.DROP_TURNS, 1):]
 
         result: dict = {"number": number, "asked": question["ask"], "user": name, "asked_at": asked_at,
                         "passages": None}

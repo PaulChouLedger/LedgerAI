@@ -52,8 +52,14 @@ from llm.keeps import Keeper
 from llm.reads import reader
 
 # The turns the model is shown of the conversation so far. Each is a question
-# and its reply.
-MAX_TURNS = 4
+# and its reply. 20 since 28 December, where they were 4 (the user chose it, for a
+# longer conversation). When there are more, the oldest DROP_TURNS go at once and
+# not one at a time, so that what is kept of the conversation as read
+# (llm/engine.py, KEEP_THE_CONVERSATION) is the beginning of the next prompt for
+# that many questions in a row: a turn dropped at every question would have it
+# read whole again every time.
+MAX_TURNS = 20
+DROP_TURNS = 10
 
 # A conversation is over when this many seconds have passed since its last
 # reply. What is asked after that begins a new one: the model is not shown
@@ -295,6 +301,7 @@ class LLMClient:
         # it: the conversation's thread knows it so, and drops its subject for a question
         # it does not find among the turns before.
         if said:
-            self._turn_history = [*self._turn_history, (text, " ".join(said))][-MAX_TURNS:]
+            turns = [*self._turn_history, (text, " ".join(said))]
+            self._turn_history = turns[-max(MAX_TURNS + 1 - DROP_TURNS, 1):] if len(turns) > MAX_TURNS else turns
             self._last_reply_at = time.monotonic()
         return bool(said)
