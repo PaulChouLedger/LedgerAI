@@ -23,6 +23,7 @@ of them is new is given to the embedding model.
 from __future__ import annotations
 
 import dataclasses
+import re
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -196,6 +197,14 @@ class Search:
             best_of_each.setdefault(one.file, one)
         spread = [*best_of_each.values(), *(one for one in theirs if one not in best_of_each.values())][:most - 1 - (outside is not None)]
         return [folder] + [dataclasses.replace(one, score=folder.score) for one in spread] + [outside] * (outside is not None)
+
+    def having(self, token: str, most: int) -> list[Found]:
+        """The first `most` of the documents' passages that have `token` as it is written, standing
+        alone ("M-2057", and not "M-20571"), in the order of the files' names and of each file. For
+        a matter or an invoice number, which ties documents that say nothing else alike."""
+        self._current()
+        alone = re.compile(rf"(?<![\w-]){re.escape(token)}(?![\w-])")
+        return [passage for passage in self._own if token in passage.text and alone.search(passage.text)][:most]
 
     def close_to(self, text: str, found: list[Found]) -> list[float]:
         """How close each of `found` is to `text` for the embedding model, in their order; what

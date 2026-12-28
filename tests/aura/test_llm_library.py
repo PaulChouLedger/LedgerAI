@@ -75,6 +75,18 @@ def test_no_more_passages_than_asked_for_and_none_under_the_score(data, ingest):
     assert search.find("zebra", most=3, least_score=0.1) == []
 
 
+def test_the_passages_that_have_a_number_are_those_that_have_it_whole(data, ingest):
+    """For following a number from one document to another (llm/engine.py, _linked)."""
+    put(data, "invoice.txt", "Invoice\n\nInvoice INV-1201, for matter M-2063.\n")
+    put(data, "letter.txt", "Engagement\n\nMatter M-2063: the grant application.\n")
+    put(data, "other.txt", "Others\n\nMatter M-20634 and matter M-2063-2 are other matters.\n")
+    ingest.sync()
+    search = search_of(data)
+    assert sorted(passage.file for passage in search.having("M-2063", 5)) == ["invoice.txt", "letter.txt"]
+    assert [passage.file for passage in search.having("M-2063-2", 5)] == ["other.txt"]
+    assert len(search.having("M-2063", 1)) == 1 and search.having("INV-9999", 5) == []
+
+
 def test_before_there_is_a_document_nothing_is_found(data):
     search = search_of(data)
     assert search.find("plumber", most=3, least_score=0.0) == []
@@ -710,7 +722,7 @@ def test_it_has_every_call_the_engine_makes_on_the_search():
     engine = (REPO / "aura" / "llm" / "engine.py").read_text()
     called = set(re.findall(r"\b_search\.([a-z_]+)\(", engine))
     assert called == {"ready", "facts_of", "every_fact", "in_short", "their_list", "find", "by_words", "has_of_its_words",
-                      "rare_words_together", "begins", "between", "all_of", "ends_of", "how_many_of", "said_in", "close_to", "days_of",
+                      "rare_words_together", "begins", "between", "all_of", "ends_of", "how_many_of", "said_in", "close_to", "having", "days_of",
                       "named", "of_the_named", "written_as", "of_a_side", "files", "as_written",
                       "put_away", "embed_talk", "recalled", "last_said", "read_then", "forget_talk"}
     for name in called | {"map_of"}:

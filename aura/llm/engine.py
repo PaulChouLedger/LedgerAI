@@ -1140,6 +1140,21 @@ BY_ITS_NAME = True
 # "Kestrel/about_the_car.md", were given its one passage, and were answered that nothing was found, with the
 # receipts and notes in the folder. False: its own passages alone.
 NAMED_IN_A_FOLDER = True
+# ... and when it names two documents or more by their files' names, so that neither is the one, the best
+# passage of each is given beside what was found: on the client folders (27 December) "Does the grant budget
+# add up to what the application asks for?" was given the application and not the budget, and was answered
+# that the budget was not to be seen, and once that it matched. At most this many; None: not so.
+BY_NAME_EACH = 3
+# A number that ties documents together and nothing else does: a matter number in an engagement letter and
+# on its invoices, an invoice number on the invoice and in the payments log. On the client folders (27
+# December) "Has Moorgate Bakery paid everything I've invoiced them?" was given the letter, which has the
+# matter number, and none of the invoices, which have nothing else of the client, and "What is invoice
+# INV-1201 for, and which client is it?" was answered that the client was not found. Letters, then a dash,
+# then digits. The documents that have one the question or a passage it was given has bring their first
+# passage that has it, and those then bring theirs: LINK_HOPS steps, LINKED passages at the most; None: not so.
+IDENTIFIER = re.compile(r"\b[A-Z]{1,6}-\d{2,}(?:-\d+)*\b")
+LINK_HOPS = 2
+LINKED = 4
 NOT_A_NAME = frozenset("pdf docx doc xlsx xls csv html htm txt md copy final draft new version scan scanned".split())
 
 
@@ -1764,6 +1779,14 @@ class LLMEngine:
                 of_the_sides += self._search.of_a_side(sought, files, outside, found + of_the_sides, SIDE_PASSAGES)
         found += of_the_sides
         marks += [""] * len(of_the_sides)
+        # ... and of each document it names by its file's name, when it names more than one, the best of each
+        of_each = [] if in_short or nearest_only or of_the_named else self._of_each_named(said, asked, found)
+        found += of_each
+        marks += [""] * len(of_each)
+        # ... and of each other document that has a number it or what it was given has ("M-2057", "INV-1204"), the best
+        linked = [] if in_short or nearest_only else self._linked(said, found)
+        found += linked
+        marks += [" by its words"] * len(linked)
         # ... and, of what asks after the user's own, the best of the documents that name him
         his_own = [] if whole or in_short or nearest_only or sides or not found else self._of_his_own(said, asked, found)
         found += his_own
@@ -1925,6 +1948,54 @@ class LLMEngine:
                 have.add((passage.file, passage.text))
                 of_it.append(passage)
         return of_it[:PASSAGES] + self._beside_it(asked, file, of_it[:PASSAGES])
+
+    def _linked(self, said: str, found: list[Found]) -> list[Found]:
+        """Of the documents that have a number that `said` or one of `found` has (IDENTIFIER: a matter, an
+        invoice, a policy number), and are not among `found`, the first passage of each that has it, with
+        the score of what had it first; then the same of what those have, LINK_HOPS times in all, and
+        LINKED at the most."""
+        if not LINKED:
+            return []
+        files = {passage.file for passage in found}
+        seen: set = set()
+        sources = [(said, found[0].score if found else 0.0)] + [(passage.text, passage.score) for passage in found]
+        linked: list[Found] = []
+        for _ in range(LINK_HOPS):
+            more = []
+            for text, score in sources:
+                for number in IDENTIFIER.findall(text):
+                    if number in seen:
+                        continue
+                    seen.add(number)
+                    for passage in self._search.having(number, 4 * LINKED):
+                        if passage.file not in files and len(linked) + len(more) < LINKED:
+                            files.add(passage.file)
+                            more.append(dataclasses.replace(passage, score=score))
+            linked += more
+            sources = [(passage.text, passage.score) for passage in more]
+        if linked:          # (a count: the numbers are the user's own)
+            print(f"[llm_engine] {len(linked)} passage(s) of other documents that have a number it or its passages have")
+        return linked
+
+    def _of_each_named(self, said: str, asked: str, found: list[Found]) -> list[Found]:
+        """The best passage of each document `said` names by its file's name, of those it was not given,
+        where it names two to BY_NAME_EACH ("Does the grant budget add up to what the application asks
+        for?" names budget.md and application_draft.md). A name that several files have ("notes.txt" in
+        three folders) names none of them here."""
+        if not BY_NAME_EACH:
+            return []
+        files = self._search.files()
+        names = [file.rsplit("/", 1)[-1] for file in files]
+        named = [file for file in documents_named(said, files)[0] if names.count(file.rsplit("/", 1)[-1]) == 1]
+        if not 1 < len(named) <= BY_NAME_EACH:
+            return []
+        have, more = {passage.file for passage in found}, []
+        for file in named:
+            if file not in have:
+                more += self._search.of_a_side(without_its_name(asked, file) or asked, (file,), False, found + more, 1)
+        if more:            # (a count: a file's name is the user's own)
+            print(f"[llm_engine] It names {len(named)} documents by their files' names: {len(more)} more passage(s), the best of each")
+        return more
 
     def _beside_it(self, asked: str, file: str, of_it: list[Found]) -> list[Found]:
         """Of the other documents in the folder of the named document `file`, the best passage of

@@ -179,6 +179,10 @@ class Search:
     def close_to(self, text, found):
         return list(self.close.get(text, [passage.score for passage in found]))
 
+    def having(self, token, most):
+        """The passages that have a number (`having`): of those a test puts in `numbered`, none otherwise."""
+        return [one for one in getattr(self, "numbered", ()) if token in one.text][:most]
+
     def files(self):
         """The documents' names: those with a map, those given whole, and those of what is found."""
         found = self.found if isinstance(self.found, list) else [one for many in self.found.values() for one in many]
@@ -2565,6 +2569,48 @@ def test_a_named_document_in_a_folder_is_given_with_the_best_passage_of_each_oth
     monkeypatch.setattr(rule, "NAMED_IN_A_FOLDER", False)
     list(engine.reply(said, []))
     assert engine.gave == [own], "False: its own alone, as before"
+
+
+def test_what_names_two_documents_by_their_files_names_is_given_the_best_passage_of_each(rule, capsys, monkeypatch):
+    """The client folders, 27 December: "Does the grant budget add up to what the application asks for?"
+    was given the whole of the application and nothing of the budget beside it."""
+    budget, draft = "Clients/Studio/Grant/budget.md", "Clients/Studio/Grant/application_draft.md"
+    others = [passage(f"The roof was repaired in {n}.", f"House/note_{n}.md", 0.7 - n / 100) for n in range(4)]
+    asks = passage("The amount asked for: 19,200.", draft, 0.6)
+    total = passage("Total: 18,400.", budget, 0.4)
+    engine = engine_with(rule, Model(), [asks, *others])
+    engine._search.documents = {budget: "", draft: "", "Clients/Bakery/notes.txt": "", "Clients/Firm/notes.txt": ""}
+    engine._search.of_sides = {((budget,), False): [total]}
+    assert total in engine.find("Does the grant budget add up to what the application asks for?", [])
+    assert "It names 2 documents by their files' names: 1 more passage(s)" in capsys.readouterr().out
+    assert total not in engine.find("What does the notes say about the budget?", []), \
+        "a name that two files have names neither of them"
+    monkeypatch.setattr(rule, "BY_NAME_EACH", 0)
+    assert total not in engine.find("Does the grant budget add up to what the application asks for?", []), "0: as before"
+
+
+def test_a_number_a_passage_has_brings_the_documents_that_have_it_too(rule, capsys, monkeypatch):
+    """The client folders, 27 December: "What is invoice INV-1201 for, and which client is it?" found the
+    invoice, which names its matter, M-2063, and not the engagement letter of that matter, which says
+    whose it is. A number is followed from what is said and from what is found, LINK_HOPS times."""
+    invoice = passage("Invoice INV-1201. Matter M-2063. Fixed fee: 1,450.", "Clients/Invoices/INV-1201.txt", 0.62)
+    letter = passage("Engagement for matter M-2063, the grant application. Client: the studio.", "Clients/Studio/letter.md", 0.3)
+    payment = passage("Paid against INV-1201 on 3 March.", "Clients/payments.md", 0.2)
+    others = [passage(f"The roof was repaired in {n}.", f"House/note_{n}.md", 0.5 - n / 100) for n in range(3)]
+    engine = engine_with(rule, Model(), [invoice, *others])
+    engine._search.numbered = [invoice, letter, payment]
+    found = engine.find("What is invoice INV-1201 for, and which client is it?", [])
+    assert any(one.file == letter.file for one in found), "by the matter the invoice has"
+    assert any(one.file == payment.file for one in found), "by the invoice's own number"
+    assert [one.score for one in found if one.file == letter.file] == [0.62], "as close as what had the number"
+    assert "2 passage(s) of other documents that have a number it or its passages have" in capsys.readouterr().out
+    monkeypatch.setattr(rule, "LINK_HOPS", 1)
+    engine._search.numbered = [letter, passage("The studio's deadline is 30 June, for M-2063.", "Clients/Studio/x.md", 0.1)]
+    engine._search.found = [passage("Matter M-2063 was opened in January.", "Clients/opened.md", 0.6), *others]
+    assert {one.file for one in engine.find("When was the matter opened?", [])} >= {letter.file, "Clients/Studio/x.md"}
+    monkeypatch.setattr(rule, "LINKED", 0)
+    engine._search.found = [invoice, *others]
+    assert not any(one.file == letter.file for one in engine.find("What is invoice INV-1201 for?", [])), "0: as before"
 
 
 @pytest.mark.parametrize("said, file, left", [
