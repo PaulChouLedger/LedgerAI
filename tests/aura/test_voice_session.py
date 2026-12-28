@@ -117,7 +117,7 @@ def test_the_rooms_own_talk_is_asked_for_after_what_is_said_to_her_where_they_wo
     assert [step["seconds"] for step in tool.plan("short", room_s=90, things=False)] == [90.0, 90.0]
     assert [step["who"] for step in tool.plan("full", who="h", things=False)] == ["h"], "talk of the two takes the two"
     more = tool.plan("short", also_at_mic_gain=1.0)
-    assert more[57:59] == pieces and all(step["mic_gain"] == 1.0 for step in more[59:]), "before the gain is changed"
+    assert more[-2:] == pieces and all(step["mic_gain"] is None for step in more[-2:]), "at the gain it had"
 
 
 def test_it_is_asked_place_by_place_and_at_each_her_owner_first(tool):
@@ -153,10 +153,17 @@ def test_one_of_the_two_alone_and_the_phrase_again_at_another_gain_of_the_microp
     assert {step["who"] for step in alone} == {"h"} and len(alone) == 34, "33 things to say, and his talk in the room"
     assert {step["who"] for step in tool.plan("short", who="o")} == {"o"}
     more = tool.plan("short", also_at_mic_gain=1.0)
-    extra = more[59:]
-    assert more[:59] == tool.plan("short") and len(extra) == 10
-    assert all(step["who"] == "h" and step["what"] == "w" and step["mic_gain"] == 1.0 for step in extra)
-    assert [step["range"] for step in extra] == ["1"] * 5 + ["2"] * 5, "close by against across the room"
+    extra = [step for step in more if step["mic_gain"] is not None]
+    assert [step for step in more if step["mic_gain"] is None and step["what"] != "t"] == tool.plan("short")
+    assert all(step["who"] == "h" and step["mic_gain"] == 1.0 for step in extra)
+    assert [step["what"] for step in extra] == (["w"] * 4 + ["t"] * 5) * 2
+    assert [step["range"] for step in extra] == ["1"] * 9 + ["2"] * 9, "close by against across the room"
+    assert list(dict.fromkeys(tool.place(step) for step in more))[:3] == [("h", "1", None), ("h", "1", 1.0), ("o", "1", None)], \
+        "the other gain straight after, at the same place"
+    for where in "12":
+        for gain in (None, 1.0):
+            assert [step["words"] for step in more if step["what"] == "t" and step["range"] == where and step["mic_gain"] == gain] \
+                == list(tool.WORDS["t"]), "the same sentences at each gain and place"
     assert tool.plan("short", who="o", also_at_mic_gain=1.0) == tool.plan("short", who="o"), "that is her owner's to say"
     assert "the microphone's own gain at 1" in "\n".join(tool.the_plan_said(more))
 
@@ -338,7 +345,7 @@ def a_row(speech_s=1.0, **more):
     return row
 
 
-SPEECH = {"w": 0.7, "q": 2.5, "n": 0.4, "s": 1.2, "l": 3.0, "k": 1.5}
+SPEECH = {"w": 0.7, "q": 2.5, "n": 0.4, "s": 1.2, "l": 3.0, "k": 1.5, "t": 2.5}
 
 
 class Session:
@@ -553,8 +560,8 @@ def test_what_is_written_is_numbers_and_no_sound_no_voice_and_no_word(tool, tmp_
     assert tool.table(again) == tool.table(rows), "the table of a session's file on any machine"
     assert tool.table(tool.read([path, path]))[0].startswith("6 tries"), "and of several together"
     source = TOOL.read_text()
-    assert "write(now, OUT_DIR, stamp)" in source and 'OUT_DIR = REPO / "scratch" / "sound" / "voice_session"' in source
-    assert "scratch/" in (REPO / ".gitignore").read_text()
+    assert "write(now, OUT_DIR, stamp)" in source and 'OUT_DIR = Path.home() / "voice_kept" / "numbers"' in source, \
+        "outside the tree, which the next update replaces"
 
 
 def test_a_kept_try_is_named_as_the_measuring_tool_names_its_own(tool):
@@ -922,3 +929,26 @@ def test_kept_sound_is_gone_through_again_with_how_loud_it_was_whether_the_sessi
     assert 'if was["what"] not in (NEAR, RECORDED)' in again, "what a piece held is made anew from its sound"
     assert "wave.open(str(found[-1]), \"rb\")" in again and "writeframes" not in again and "write(" not in again, \
         "kept sound is read, and nothing is written"
+
+
+def test_which_line_was_asked_for_is_kept_as_its_number_and_the_gains_are_held_side_by_side(tool, tmp_path):
+    """27 December: the session is to gather what sets the microphone's gain for Whisper as well."""
+    steps = [step for step in tool.plan("short", also_at_mic_gain=1.0, room_s=0) if step["what"] == "t"]
+    rows = Session(tool, steps).rows
+    assert [row["line"] for row in rows] == list(range(5)) * 4
+    for row in rows:
+        row["mic_gain"] = row["_step"]["mic_gain"] or 2.0
+    table = "\n".join(tool.table(tool.read([tool.write(rows, tmp_path, "x")])))
+    part = table[table.index("THE MICROPHONE'S OWN GAIN"):]
+    assert part.count("gain   2") == 2 and part.count("gain   1") == 2
+
+
+def test_a_questions_own_share_at_full_scale_and_the_channel_before_the_gain(tool):
+    voice = np.concatenate([quiet(1.0), sound(0.8), sound(1.5, 1.0), quiet(1.0)])
+    wake = [0.0] * (len(voice) // STEP)
+    wake[int(1.8 * RATE) // STEP] = 0.9
+    row = found(tool, voice, "q", wake=wake, begins=RATE)
+    assert row["mic_rail_pct"] < row["rec_rail_pct"] and row["rec_peak"] == 1.0, "the phrase's, and the question's"
+    given = np.stack([as_given(voice), np.full(len(voice), 1000, np.int16)], axis=1)
+    assert tool.before_the_gain(given, RATE)["before_rail_pct"] == 0.0
+    assert tool.before_the_gain(given[:, :1]) == {}

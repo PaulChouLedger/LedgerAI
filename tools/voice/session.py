@@ -12,7 +12,7 @@ which he carries with him (what is to be said is shown there, and it beeps when 
 
   ssh -t jetson-nx
   sudo systemctl stop aura4.service
-  cd LedgerAI && ~/aura-env/bin/python tools/voice/session.py --keep ~/voice_kept/session
+  cd LedgerAI && ~/aura-env-*/bin/python tools/voice/session.py --keep ~/voice_kept/session --also-at-mic-gain 1
   sudo systemctl start aura4.service
 
   --short   57 things to say and two minutes of the room's own talk, about twelve minutes for the two
@@ -22,10 +22,11 @@ which he carries with him (what is to be said is shown there, and it beeps when 
   --room 0  without the room's part (nine minutes, twenty); --room 90 has each piece of it 90 s long
   --room-alone   the room's part and nothing to say: three or four minutes
   --who h   her owner alone (o: the other person alone), for a session made in two visits
-  --also-at-mic-gain 1   ten more sayings of the phrase by her owner with the microphone's own gain at
-            this (it is held at 2, and cannot be put under 1): whether a phrase said close by, which
-            reaches the wake word at the microphone's full scale, scores higher when it does not. What
-            the gain was is put back at the end.
+  --also-at-mic-gain 1   for setting the microphone's own gain (it is held at 2, and cannot be put under
+            1). At arm's length and across the room her owner says five sentences to be written down,
+            and straight after, with the gain at this, the phrase four times and the same five
+            sentences. What the gain was is put back after each such part. tools/voice/written.py
+            then says how many of their words were written wrong, from the kept sound.
   --plan    say what the session will ask, and end: nothing is listened to (on any machine)
 
 At each change of place or of person it waits for Enter. In between nothing is typed: say what is shown,
@@ -61,8 +62,8 @@ recording whose loudest frame is under it is nobody speaking to her); of the phr
 1.4 s the lock is given, and the wake word's level. For a question they are of what follows the phrase,
 which is the recording the listener's line is of.
 
-What it writes, in scratch/sound/voice_session/ on the board (not in git): a line a try, with numbers
-only, and the table, both anew after every try, so a session that is ended in any way has left what it
+What it writes, in ~/voice_kept/numbers/ on the board, outside the tree, which an update replaces: a line a try, with numbers
+only (which of the tool's lines was asked for is its number in the tool's list), and the table, both anew after every try, so a session that is ended in any way has left what it
 had. No word that was said is written anywhere: what is said is the tool's own lines. The voice this
 board learned is read and never written.
 
@@ -72,17 +73,17 @@ whole (`..._058_hr2_mic2.wav`: a minute of what two people said to each other). 
 voice and people's talk: they stay on the board and are deleted there when the tuning is done. Kept sound is gone through again, with
 another gain of the app's or another number for the wake word, and nobody at the puck:
 
-  ~/aura-env/bin/python tools/voice/session.py --again scratch/sound/voice_session/session_....csv --keep ~/voice_kept/session
+  ~/aura-env-*/bin/python tools/voice/session.py --again ~/voice_kept/numbers/session_....csv --keep ~/voice_kept/session
 
 A folder of tries kept before there was a session (measure_on_board.py --keep: `..._07_hl1_mic2.wav`)
 is gone through the same way, who said what and where read off each file's name and where the
 listener's recording would have begun found again with the speech detector:
 
-  ~/aura-env/bin/python tools/voice/session.py --again ~/voice_kept
+  ~/aura-env-*/bin/python tools/voice/session.py --again ~/voice_kept
 
 The table of one session or of several together, on any machine:
 
-  python3 tools/voice/session.py --table scratch/sound/voice_session/session_*.csv
+  python3 tools/voice/session.py --table ~/voice_kept/numbers/session_*.csv
 """
 from __future__ import annotations
 
@@ -110,7 +111,7 @@ from measure_on_board import (BEGINS_AT, BEGINS_FRAMES, ENDS_AFTER_S, KEPT_BEFOR
                               MIC_GAIN_SETTING, PERIOD, RATE, SILENT_UNDER, THE_LISTENERS_BEFORE_S,
                               _mic_gain, _microphone, _wake_scores, levels, like)
 
-OUT_DIR = REPO / "scratch" / "sound" / "voice_session"
+OUT_DIR = Path.home() / "voice_kept" / "numbers"     # an update replaces the tree, and what was written in it
 STEP = 1280                         # the wake word's: 80 ms (speech/wake_word.py, FRAME_SAMPLES)
 LEVEL_STEPS = 20                    # and the level in its line is the loudest sample of this many (LEVEL_FRAMES)
 PHRASE_FRAMES = 44                  # the listener's: what the lock is given of the wake phrase, 1.4 s
@@ -129,14 +130,16 @@ NO_TRY_FAINTER_THAN = 0.06                          # and one whose loudest fram
 WHO = {"h": "HER OWNER", "o": "THE OTHER PERSON", "m": "A LOUDSPEAKER"}     # m: only in tries kept by measure_on_board.py
 WHOSE = {"h": "his", "o": "the other's", "m": "a loudspeaker's"}
 WHAT = {"w": "the wake phrase alone", "q": "the phrase and a question", "n": "a reply of one word",
-        "s": "a short sentence", "l": "a long sentence", "k": "a sentence, as to her lock's page"}
+        "s": "a short sentence", "l": "a long sentence", "k": "a sentence, as to her lock's page",
+        "t": "a sentence to be written down"}
 PHRASED = ("w", "q")                # what begins with the wake phrase
 RANGE = {"1": "at arm's length", "2": "across the room", "3": "far"}
 WHERE = {"1": "half a metre to a metre from the puck",
          "2": "three or four metres from it",
          "3": "the far end of the room or the next room's door: as far as you would still speak to her"}
 HINT = {"w": "the phrase and nothing after it", "q": "in one breath, as you would ask her",
-        "n": "", "s": "", "l": "", "k": "as you would say it to open her"}
+        "n": "", "s": "", "l": "", "k": "as you would say it to open her",
+        "t": "at your usual speed and loudness, as you would ask her: not slowly"}
 WORDS = {
     "w": ("Hey Aura.",),
     "q": ("Hey Aura, what time is it?",
@@ -154,9 +157,15 @@ WORDS = {
     "k": ("It's me. Open up, please.",
           "Good morning Aura, it's me again, you can open up now.",
           "Aura, it's me. Let me in."),
+    # No figures and no names, which can be written two ways. The same five at each gain.
+    "t": ("What do you know about the game we played last weekend?",
+          "How much did I spend on groceries and fuel last month?",
+          "When does my car insurance renew and what will it cost?",
+          "Can you remind me which documents I sent you this morning?",
+          "Tell me what the plumber said about fixing the kitchen sink."),
 }
 # How much speech the lock's model has to find in a try for it to be what was asked for (seconds).
-FITS = {"w": (0.25, 1.6), "q": (1.2, None), "n": (0.15, 1.3), "s": (0.5, 3.0), "l": (1.8, None), "k": (0.8, None)}
+FITS = {"w": (0.25, 1.6), "q": (1.2, None), "n": (0.15, 1.3), "s": (0.5, 3.0), "l": (1.8, None), "k": (0.8, None), "t": (1.2, None)}
 ASKS_AT_MOST = 3                    # a thing that does not fit is asked for this often, and then left out
 
 # The room's part: nobody speaks to her. A piece is a minute of talk; in the lines it leaves, what is
@@ -186,7 +195,7 @@ PLANS = {
              ("h", "3"): {"w": 8, "q": 4, "s": 2, "l": 3},
              ("o", "3"): {"w": 6, "q": 3, "l": 2}},
 }
-AT_ANOTHER_GAIN = {("h", "1"): {"w": 5}, ("h", "2"): {"w": 5}}
+AT_ANOTHER_GAIN = {("h", "1"): {"w": 4, "t": 5}, ("h", "2"): {"w": 4, "t": 5}}
 SECONDS_A_TRY, SECONDS_A_PLACE = 8.0, 20.0
 WAITS_S = 20.0                      # with nobody speaking, what is to be said is shown again
 
@@ -196,30 +205,34 @@ WAITS_S = 20.0                      # with nobody speaking, what is to be said i
 def plan(kind: str = "short", who: str = "ho", also_at_mic_gain: float | None = None, room_s: float = ROOM_S,
          things: bool = True) -> list:
     """What the session asks, in its order: place by place, at each her owner and then the other; then
-    the room's own talk, a piece of `room_s` seconds for each who talks (none at 0); and at the end her
-    owner's phrase again with the microphone's own gain at another, when that is wanted. Without `things`
-    it is the room's part alone."""
+    the room's own talk, a piece of `room_s` seconds for each who talks (none at 0). With
+    `also_at_mic_gain` her owner ends each of his places with the sentences to be written down, and says
+    the phrase and the same sentences there again at that gain. Without `things` it is the room's part alone."""
     steps, said = [], collections.Counter()
 
-    def block(of: dict, mic_gain=None) -> None:
-        for (speaker, where), counts in of.items():
-            if speaker not in who:
-                continue
-            for what, count in counts.items():
-                for _ in range(count):
-                    words = WORDS[what][said[what] % len(WORDS[what])]
-                    said[what] += 1
-                    steps.append({"who": speaker, "what": what, "range": where, "words": words, "mic_gain": mic_gain})
+    def one(speaker: str, where: str, counts: dict, mic_gain=None) -> None:
+        for what, count in counts.items():
+            if what == "t":
+                said[what] = 0          # the same sentences at each gain and place
+            for _ in range(count):
+                line = said[what] % len(WORDS[what])
+                said[what] += 1
+                steps.append({"who": speaker, "what": what, "range": where, "words": WORDS[what][line], "line": line,
+                              "mic_gain": mic_gain})
 
     if things:
-        block(PLANS[kind])
+        for (speaker, where), counts in PLANS[kind].items():
+            if speaker not in who:
+                continue
+            other = AT_ANOTHER_GAIN.get((speaker, where)) if also_at_mic_gain is not None else None
+            one(speaker, where, {**counts, "t": other["t"]} if other else counts)
+            if other:
+                one(speaker, where, other, also_at_mic_gain)
     if room_s:
         for talks, where in ROOMS[kind]:
             if all(speaker in who for speaker in ("ho" if talks == "b" else talks)):
                 steps.append({"who": talks, "what": ROOM, "range": where, "words": TALK[talks], "mic_gain": None,
                               "seconds": float(room_s)})
-    if things and also_at_mic_gain is not None:
-        block(AT_ANOTHER_GAIN, also_at_mic_gain)
     return steps
 
 
@@ -351,7 +364,18 @@ def figures(voice: np.ndarray, begins: int, given: np.ndarray, wake_scores, what
             row["speech_s"], row["score"] = told(voice[heard.start:])
     row["voiced_s"], row["voice_rms"], row["loudest"], _ = how_loud(voice, said, reads_from, len(voice) // PERIOD)
     row.update(levels(given[heard], gain))      # of the phrase where there is one: that is what the wake word scored
+    recording = levels(given[heard.stop if what == "q" and len(wake_scores) else begins:], gain)
+    row["rec_peak"], row["rec_rail_pct"] = recording["mic_peak"], recording["mic_rail_pct"]
     return row
+
+
+def before_the_gain(given: np.ndarray, begins: int = 0) -> dict:
+    """The microphone's second channel, which its gain does not touch: whether the sound was at full
+    scale before that gain."""
+    if given.ndim < 2 or given.shape[1] < 2:
+        return {}
+    found = levels(given[begins:, 1], 1.0)
+    return {"before_peak": found["mic_peak"], "before_rail_pct": found["mic_rail_pct"]}
 
 
 def room_events(wake_scores, wake_needs: float = WAKE_NEEDS) -> list:
@@ -616,7 +640,8 @@ def run(steps: list, take, say=print, wait=lambda step: True, keep=lambda row, s
                 say(f"     {unfit}. Once more.")
             continue
         taken += 1
-        row.update(n=taken, t=now(), who=step["who"], what=step["what"], range=step["range"], _step=step)
+        row.update(n=taken, t=now(), who=step["who"], what=step["what"], range=step["range"], line=step.get("line"),
+                   _step=step)
         rows.append(row)
         for event in row.get("_events", ()):
             event.update({field: row[field] for field in ("n", "t", "who", "range", "mic_gain", "app_gain") if field in row})
@@ -827,7 +852,7 @@ def table(rows: list) -> list:
     everything, rows = rows, [row for row in rows if row["what"] in WHAT]       # the room's own talk has its own part
     pieces = [row for row in everything if row["what"] == ROOM]
     gains = collections.Counter(row.get("mic_gain") for row in rows or pieces)
-    usual = gains.most_common(1)[0][0] if gains else None
+    usual = (rows or pieces)[0].get("mic_gain") if gains else None     # what the session began at
     lines = [f"{len(rows)} tries: " + ", ".join(
         f"{sum(1 for row in rows if row['who'] == who and row['range'] == where)} of {WHOSE[who]} {RANGE[where]}"
         for where in RANGE for who in WHO if any(row["who"] == who and row["range"] == where for row in rows))
@@ -901,12 +926,33 @@ def table(rows: list) -> list:
     of_the_room = [row for row in everything if row["what"] in (ROOM, NEAR, RECORDED) and row.get("mic_gain") == usual]
     lines.extend(the_rooms_part(of_the_room))
     lines.extend(how_loud_it_reached_her(at_the_usual + of_the_room))
+    lines.extend(at_each_gain(rows))
+    return lines
+
+
+def at_each_gain(rows: list) -> list:
+    """The table's part for the microphone's own gain: the same sentences at each gain, by where."""
+    of = [row for row in rows if row["what"] == "t"]
+    if not of:
+        return []
+    lines = ["\nTHE MICROPHONE'S OWN GAIN: the same sentences at each gain (tools/voice/written.py says how they were written)"]
+    for where in RANGE:
+        for gain in dict.fromkeys(row.get("mic_gain") for row in of if row["range"] == where):
+            here = [row for row in of if row["range"] == where and row.get("mic_gain") == gain]
+            text = f"   {RANGE[where]:16} gain {'?' if gain is None else format(gain, 'g'):>3}   n {len(here):2}" + _loud(here)
+            for name, column in (("loudest sample", "rec_peak"), ("% at its full scale", "rec_rail_pct"),
+                                 ("% before the gain", "before_rail_pct"), ("the lock", "score")):
+                values = [row[column] for row in here if row.get(column) is not None]
+                if values:
+                    text += f"   {name} {_spread(values)}"
+            lines.append(text)
     return lines
 
 
 FIELDS = ["n", "t", "who", "what", "range", "sound_s", "begins", "speech_s", "score", "wake_score", "wake_level", "woke",
           "phrase_speech_s", "phrase_score", "mic_gain", "app_gain", "mic_peak", "mic_rms", "mic_rail_pct", "app_cut_pct",
-          "voiced_s", "voice_rms", "loudest", "phrase_rms", "phrase_loudest", "rest_rms", "at_s"]
+          "voiced_s", "voice_rms", "loudest", "phrase_rms", "phrase_loudest", "rest_rms", "at_s",
+          "line", "rec_peak", "rec_rail_pct", "before_peak", "before_rail_pct", "lost"]
 WORDS_OF_A_LINE = ("who", "what", "range", "t")
 
 
@@ -1074,6 +1120,7 @@ def _again(options) -> int:
             begins = int(was["begins"]) if was.get("begins") is not None else begins_in(said)
             row = figures(voice, begins, given[:, 0], _wake_scores(wake, voice), was["what"], speech_of, embed,
                           profiles, gain, wake_needs, said)
+            row.update(before_the_gain(given, begins), line=was.get("line"))
         row.update({field: was[field] for field in ("n", "t", "who", "what", "range", "mic_gain")}, app_gain=gain)
         rows.append(row)
         for event in row.get("_events", ()):
@@ -1095,7 +1142,8 @@ def main() -> int:
     parser.add_argument("--room-alone", action="store_true", help="the room's own talk and nothing to say")
     parser.add_argument("--who", choices=("ho", "h", "o"), default="ho", help="both (ho), her owner alone (h) or the other person alone (o)")
     parser.add_argument("--also-at-mic-gain", metavar="N", type=float,
-                        help=f"at the end, her owner's phrase ten times more with the microphone's own gain ({MIC_GAIN_SETTING}) at this")
+                        help=f"her owner says five sentences at each of two places, and the phrase and those sentences again with the "
+                             f"microphone's own gain ({MIC_GAIN_SETTING}) at this")
     parser.add_argument("--keep", metavar="DIR", type=Path,
                         help="keep each try's sound in this folder, on the board, as the microphone gave it")
     parser.add_argument("--app-gain", metavar="N", type=float, help="the app's gain, in place of MIC_GAIN")
@@ -1127,7 +1175,12 @@ def main() -> int:
     speech_of, embed, profiles, detector, wake = models
     from core.config import MIC_GAIN
     stream = _microphone()
-    read_a_period = lambda: stream.read(PERIOD)[0]          # noqa: E731
+    lost = [0]
+
+    def read_a_period():
+        frames, overflowed = stream.read(PERIOD)
+        lost[0] += bool(overflowed)
+        return frames
     app_gain = options.app_gain if options.app_gain is not None else MIC_GAIN
     mic_gain_was = _mic_gain()
     mic_gain = [mic_gain_was]
@@ -1166,6 +1219,7 @@ def main() -> int:
 
     def take(step: dict):
         _settled(read_a_period)
+        lost[0] = 0
         if step["what"] == ROOM:
             got = "again"
             while got == "again":           # typed while it listened: this piece, from its beginning
@@ -1186,7 +1240,8 @@ def main() -> int:
             voice, begins, given, said = got
             row = figures(voice, begins, given[:, 0], _wake_scores(wake, voice), step["what"], speech_of, embed, profiles,
                           app_gain, said=said)
-        row.update(mic_gain=mic_gain[0], app_gain=app_gain)
+            row.update(before_the_gain(given, begins))
+        row.update(mic_gain=mic_gain[0], app_gain=app_gain, lost=lost[0])
         return row, given
 
     def keep(row: dict, given: np.ndarray) -> None:
