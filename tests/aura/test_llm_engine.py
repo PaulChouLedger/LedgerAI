@@ -263,9 +263,11 @@ def ask_with_head(module, question, found, history=()):
 
 
 def without_its_head(messages):
+    """"" for a last message that has no head (no time and no limits)."""
     *before, last = messages
+    if not last["content"].startswith("("):
+        return "", messages
     head, _, said = last["content"].partition(")\n\n")
-    assert head.startswith("("), "the last message begins with its head"
     return head[1:], [*before, {**last, "content": said}]
 
 
@@ -281,12 +283,12 @@ def passage(text, file="home_insurance.txt", score=0.6, heading=""):
 
 # ── What the model is given ──────────────────────────────────────────────────
 
-def test_the_system_message_is_the_instructions_and_the_time_heads_the_last_message(engine_module, monkeypatch):
+def test_the_system_message_is_the_instructions_and_the_day_and_the_time_heads_the_last_message(engine_module, monkeypatch):
     monkeypatch.setattr(engine_module, "_now", lambda: "Today is Thursday 10 December 2026. The time is 3:42 PM.")
     head, messages = ask_with_head(engine_module, "What is the deductible on my home insurance?", [passage(PASSAGE)])
     assert [message["role"] for message in messages] == ["system", "user"]
-    assert messages[0]["content"] == engine_module.INSTRUCTIONS
-    assert head == "Today is Thursday 10 December 2026. The time is 3:42 PM."
+    assert messages[0]["content"] == engine_module.INSTRUCTIONS + "\n\nToday is Thursday 10 December 2026."
+    assert head == "The time is 3:42 PM."
     assert messages[1]["content"].startswith("What is the deductible on my home insurance?\n\n")
 
 
@@ -294,11 +296,11 @@ def test_every_prompt_starts_with_the_same_words_so_the_model_reads_them_once(en
     """llama.cpp keeps what it has read of the last prompt and reads on from
     where the next one differs. Nothing that changes may come before the
     instructions, inside them, or between them and the turns before."""
-    times = iter(["Today is Thursday. The time is 3:42 PM.", "Today is Friday. The time is 9:05 AM."])
+    times = iter(["Today is Thursday. The time is 3:42 PM.", "Today is Thursday. The time is 3:44 PM."])
     monkeypatch.setattr(engine_module, "_now", lambda: next(times))
     first_head, first = ask_with_head(engine_module, "What is the deductible?", [passage(PASSAGE)])
     second_head, second = ask_with_head(engine_module, "Hello.", [], history=HISTORY)
-    assert first[0] == second[0] == {"role": "system", "content": engine_module.INSTRUCTIONS}
+    assert first[0] == second[0] == {"role": "system", "content": engine_module.INSTRUCTIONS + "\n\nToday is Thursday."}
     assert second[1:-1] == HISTORY and first_head != second_head
     assert PASSAGE not in first[0]["content"], "the passages are not in the system message"
     assert "{" not in engine_module.INSTRUCTIONS, "nothing is filled in"
@@ -308,7 +310,7 @@ def test_without_a_name_the_model_is_told_nothing_of_the_user(engine_module, mon
     monkeypatch.setattr(engine_module, "_now", lambda: "Today is Thursday 10 December 2026. The time is 3:42 PM.")
     assert engine_module.state.active_user_name is None
     head, messages = ask_with_head(engine_module, "When does my passport expire?", [passage(PASSAGE)])
-    assert head == "Today is Thursday 10 December 2026. The time is 3:42 PM."
+    assert messages[0]["content"].endswith("\n\nToday is Thursday 10 December 2026.") and head == "The time is 3:42 PM."
     assert messages[1]["content"].startswith("When does my passport expire?\n\n")
 
 
@@ -318,8 +320,8 @@ def test_the_model_is_told_who_the_user_is_after_the_time(engine_module, monkeyp
     monkeypatch.setattr(engine_module, "_now", lambda: "Today is Thursday 10 December 2026. The time is 3:42 PM.")
     monkeypatch.setitem(engine_module.state._data, "active_user_name", "Elena Marsh")
     head, (system, *history, user) = ask_with_head(engine_module, said, [passage(PASSAGE, score=0.7)], history=HISTORY)
-    assert system["content"] == engine_module.INSTRUCTIONS
-    assert head == "Today is Thursday 10 December 2026. The time is 3:42 PM. The user is Elena Marsh."
+    assert system["content"] == engine_module.INSTRUCTIONS + "\n\nToday is Thursday 10 December 2026. The user is Elena Marsh."
+    assert head == "The time is 3:42 PM."
     assert history == HISTORY, "the turns before are as they were said"
     assert user["content"].startswith(f"{said}\n\n[Found in my documents")
     assert "Elena" not in user["content"], "what the user said is as they said it"
@@ -328,7 +330,7 @@ def test_the_model_is_told_who_the_user_is_after_the_time(engine_module, monkeyp
 def test_the_user_is_named_when_nothing_was_found_too(engine_module, monkeypatch):
     monkeypatch.setitem(engine_module.state._data, "active_user_name", "Elena Marsh")
     head, (system, user) = ask_with_head(engine_module, "Who am I?", [])
-    assert head.endswith(" The user is Elena Marsh.")
+    assert system["content"].endswith(" The user is Elena Marsh.")
     assert user["content"] == engine_module.NO_PASSAGES + "\n\nWho am I?"
 
 
@@ -438,7 +440,7 @@ def test_with_nothing_told_the_prompt_is_what_it_was(engine_module, monkeypatch)
     monkeypatch.setattr(engine_module, "_now", lambda: "Today is Thursday.")
     for question, found in (("What do I do for a living?", []), ("What is the deductible?", [passage(PASSAGE)])):
         head, messages = ask_with_head(engine_module, question, found)
-        assert (messages[0]["content"], head) == (engine_module.INSTRUCTIONS, "Today is Thursday.")
+        assert (messages[0]["content"], head) == (engine_module.INSTRUCTIONS + "\n\nToday is Thursday.", "")
         assert "told you" not in messages[-1]["content"]
 
 
@@ -449,7 +451,7 @@ def test_a_limit_that_is_touched_comes_after_the_time_at_the_head_of_the_last_me
     for question, found in (("I'm thinking of making bacon sandwiches for lunch. Good idea?", []),
                             ("Is pork in the deductible?", [passage(PASSAGE)])):
         system, = ask_with_head(engine_module, question, found)[:1]
-        assert system == "Today is Thursday.\n\n" + engine_module.told.limits_text(question)
+        assert system == engine_module.told.limits_text(question)
         assert "- The user does not eat pork. (told on 2 December 2026)" in system
         assert "nurse" not in system and "Porto" not in system, "a limit, and nothing else of him"
 
@@ -463,7 +465,7 @@ def test_what_touches_no_limit_is_given_none(engine_module, monkeypatch, questio
     monkeypatch.setattr(engine_module, "_now", lambda: "Today is Thursday.")
     told_a_few_things(engine_module)
     head, messages = ask_with_head(engine_module, question, [])
-    assert (messages[0]["content"], head) == (engine_module.INSTRUCTIONS, "Today is Thursday.")
+    assert (messages[0]["content"], head) == (engine_module.INSTRUCTIONS + "\n\nToday is Thursday.", "")
 
 
 def test_a_question_about_himself_is_given_what_he_told_her_after_it_and_asked_again(engine_module):
@@ -1433,7 +1435,8 @@ def test_the_model_is_told_the_date_and_time_in_the_words_it_should_say(engine_m
     monkeypatch.setattr(engine_module, "time", types.SimpleNamespace(localtime=lambda: at, strftime=time.strftime,
                                                                      monotonic=time.monotonic))
     assert engine_module._now() == said
-    assert ask_with_head(engine_module, "What time is it?", [])[0] == said
+    head, messages = ask_with_head(engine_module, "What time is it?", [])
+    assert f"{messages[0]['content'].rsplit(chr(10), 1)[-1]} {head}" == said
 
 
 def test_the_settings_at_the_top_of_the_file_are_the_ones_the_model_gets(engine_module, monkeypatch):

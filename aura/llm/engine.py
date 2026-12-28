@@ -82,10 +82,10 @@ NOT_THINKING = {"enable_thinking": False, "thinking": False, "reasoning": False,
 KEEP_THE_INSTRUCTIONS = True
 # The state after the conversation so far is kept too, as the instructions' is, and a reply reads on
 # from it: what was asked and answered before is read once, and a question reads only itself and
-# the last exchange. For that the time, his name and the limits stand at the head of the last
-# message and not after the instructions, where they made everything after them new at every
-# question (28 December; asked so, the measure's three sets of conversations gave 133 of 141 right
-# answers where they gave 134). A second state of 53 MB and 33 KB a token of the conversation
+# the last exchange. For that the time and the limits stand at the head of the last message and
+# not after the instructions, where they made everything after them new at every question; the
+# day and his name stay there (28 December: the day next to the question had "the train" taken
+# for today's, `_build_messages`). A second state of 53 MB and 33 KB a token of the conversation
 # (the 9B on the Mac). False: a reply reads on from the instructions, and the turns with it.
 KEEP_THE_CONVERSATION = True
 
@@ -1449,12 +1449,15 @@ def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: 
     user's documents, or "" when nothing was found; `of_himself` is what the
     user told her of himself that bears on a question about himself, or "".
 
-    The system message is the instructions alone. The time and, when the app
-    has their name, who the user is, and then the limits the user has told
-    her of that what he says touches, when there are any (llm/told.py), stand
-    in brackets at the head of the last message, after the turns: what
-    stands before them is the same from one question to the next, and is read
-    once (KEEP_THE_CONVERSATION). What the search found goes in the last
+    The system message is the instructions, then the day and, when the app
+    has their name, who the user is. The time, and then the limits the user
+    has told her of that what he says touches, when there are any
+    (llm/told.py), stand in brackets at the head of the last message, after
+    the turns: what stands before them is the same from one question to the
+    next, and is read once (KEEP_THE_CONVERSATION). The day is not there:
+    next to the question, "What time does the train to Edinburgh leave?" was
+    answered that the only train was in October, "not for today" (three runs
+    of three, 28 December). What the search found goes in the last
     message, with what the user said; the "qwen" chat
     format the model is loaded with drops every system message but the first.
     The order within that message was measured on the example documents:
@@ -1481,9 +1484,10 @@ def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: 
     - What asks her to think something new with him (`thinks`, THINKS_WITH)
       has THINKS_NOTE in place of the note, and THINKS_AID after the passages.
     """
-    now, name = _now(), state.active_user_name
+    day, _, clock = _now().partition(" The time is ")
+    name = state.active_user_name
     if name:
-        now = f"{now} {USER.format(name=name)}"
+        day = f"{day} {USER.format(name=name)}"
     limits = "" if ends_the_conversation(prompt) else told.limits_text(prompt)
     given = "\n\n".join(part for part in (of_himself, passages, THINKS_AID if thinks and passages else "") if part)
     said = (f"{prompt}\n\n{given}\n\n{QUESTION_AGAIN.format(question=again or with_its_times_named(prompt))}" if given
@@ -1495,8 +1499,9 @@ def _build_messages(passages: str, turn_history: list, prompt: str, of_himself: 
             else f"{NO_PASSAGES}\n\n{prompt}" if NO_PASSAGES and (NOTE_FOR is None or re.search(NOTE_FOR, prompt, re.IGNORECASE)
                                                              and not (TELLS and TELLS.match(prompt)))
             else prompt)
-    head = f"{now}\n\n{limits}" if limits else now
-    return [{"role": "system", "content": INSTRUCTIONS}, *turn_history, {"role": "user", "content": f"({head})\n\n{said}"}]
+    head = "\n\n".join(part for part in (clock and f"The time is {clock}", limits) if part)
+    return [{"role": "system", "content": f"{INSTRUCTIONS}\n\n{day}"}, *turn_history,
+            {"role": "user", "content": f"({head})\n\n{said}" if head else said}]
 
 
 def _name_the_sequence(llm) -> None:

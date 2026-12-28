@@ -68,8 +68,9 @@ def test_the_turns_are_read_once_and_a_reply_reads_on_from_them(engine, llama, c
 def test_the_time_does_not_come_between_the_instructions_and_the_turns(engine_module, engine, llama):
     list(engine.reply("When?", FIRST))
     [*_, (messages, _settings)] = model(llama).asked
-    assert messages[0] == {"role": "system", "content": engine_module.INSTRUCTIONS}
-    assert messages[1:3] == FIRST and messages[-1]["content"].startswith(f"({engine_module._now()}")
+    day, _, clock = engine_module._now().partition(" The time is ")
+    assert messages[0] == {"role": "system", "content": f"{engine_module.INSTRUCTIONS}\n\n{day}"}
+    assert messages[1:3] == FIRST and messages[-1]["content"].startswith(f"(The time is {clock})")
 
 
 def test_another_conversation_is_read_on_from_her_instructions(engine, llama):
