@@ -1970,8 +1970,12 @@ class LLMEngine:
     def _advice_of_the_documents(self, said: str, found: list[Found]) -> bool:
         """Whether `said`, which asks for advice ("What tyre pressures should I run?"), asks what
         one passage says: ADVICE_OF_THE_DOCUMENTS or more of its rare words stand in one
-        (RARE_IN, RARE_PASSAGES). Then it is weighed as any question, and its passages are read."""
-        return bool(ADVICE_OF_THE_DOCUMENTS and found and self._search.rare_words_together(
+        (RARE_IN, RARE_PASSAGES), and the best of `found` is one the search is sure of (SURE_FROM).
+        Then it is weighed as any question, and its passages are read. Among 5,000 notes of a
+        household, "Well, let's start a new plan." had two such words in one (best 0.58), and the
+        car's three had 0.67 to 0.78."""
+        return bool(ADVICE_OF_THE_DOCUMENTS and found and (SURE_FROM is None or max(one.score for one in found) >= SURE_FROM)
+                    and self._search.rare_words_together(
             said, RARE_IN, RARE_PASSAGES) >= ADVICE_OF_THE_DOCUMENTS)
 
     def _nearest(self, text: str) -> list[Found]:

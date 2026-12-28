@@ -3194,6 +3194,10 @@ def test_advice_that_asks_what_one_passage_says_is_read_at_once(asks_first, monk
     engine._search.rare_together = {said: 1}
     engine.find(said, [])
     assert engine.not_sure == "this asks her to think with him", "advice that asks nothing of one passage, as before"
+    unsure = engine_with(asks_first, Models(("Yes.",)), scored(0.58, 0.57))
+    unsure._search.rare_together = {said: 2}
+    unsure.find(said, [])
+    assert unsure.thinks_with, "not when the search is not sure of the passage (5,000 notes that say \"plan\")"
     engine._search.rare_together = {"Let's make a plan for the tyres.": 3}
     engine.find("Let's make a plan for the tyres.", [])
     assert engine.thinks_with, "what asks her for a plan is thought through whatever the passages say"
