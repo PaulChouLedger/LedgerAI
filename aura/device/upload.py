@@ -122,6 +122,9 @@ up its own password box, and "/" sends it to /pair.
     /upload, /remove, /documents, /user     what the page uses
     /check      which of the files a browser is about to send are here with the same
                 content, and whether the rest fit (_Handler._check)
+    /upload/kept  how much Aura has of a file whose upload did not end (?sha256=);
+                /upload with sha256= and from= sends the rest (_Handler._upload_part)
+    /reading/go_on  the reading through that was left until she is asleep begins now
     /leave      ends this browser's stay ("Sign out" on the page)
     /stay       whether the browser that asks is let in, and for how many
                 seconds more if nothing is done; needs nothing, and is not
@@ -241,6 +244,11 @@ PASSWORD_GROUPS = 4
 PASSWORD_GROUP_LENGTH = 4
 
 TEMP_PREFIX = ".upload-"        # unfinished uploads, in data/ next to input/
+# An upload sent with its SHA-256 is written to a part of this name, which a cut connection leaves, so that it
+# goes on from where it stopped. A part is kept a day after it was last written to, and a reset takes it.
+PART_PREFIX = TEMP_PREFIX + "part-"
+PART_KEPT_S = 24 * 3600
+SHA256_GIVEN = re.compile(r"[0-9a-f]{64}")
 
 # How often the page asks what became of the documents while one of them is
 # still being read, in milliseconds. The ingest looks every two seconds.
@@ -2588,6 +2596,38 @@ class Contents:
         return made.hexdigest()
 
 
+class Parts:
+    """The parts of uploads that did not end (PART_PREFIX), one being written at a time for each file. A part
+    not written to for PART_KEPT_S is removed when the next is begun, and when the app starts."""
+
+    def __init__(self, temp_dir: Path) -> None:
+        self.temp_dir = Path(temp_dir)
+        self._busy: set[str] = set()
+        self._lock = threading.Lock()
+
+    def take(self, sha256: str) -> bool:
+        """Whether the part of `sha256` may be written now: False while another upload writes it."""
+        with self._lock:
+            if sha256 in self._busy:
+                return False
+            self._busy.add(sha256)
+            self.sweep(but=self._busy)
+        return True
+
+    def give_back(self, sha256: str) -> None:
+        with self._lock:
+            self._busy.discard(sha256)
+
+    def sweep(self, but: set = frozenset()) -> None:
+        old = time.time() - PART_KEPT_S
+        for part in self.temp_dir.glob(PART_PREFIX + "*"):
+            try:
+                if part.name[len(PART_PREFIX):] not in but and part.stat().st_mtime < old:
+                    part.unlink()
+            except OSError:
+                pass
+
+
 class Drops:
     """What came from each phone or computer, one line in the log for each drop when it is over: the
     uploads from one address with less than DROP_ENDS_S between them."""
@@ -2678,6 +2718,7 @@ class UploadServer(socketserver.ThreadingTCPServer):
         # Before the port is bound: one that cannot be has socketserver call server_close, which uses them.
         self.contents = Contents(input_dir)
         self.drops = Drops()
+        self.parts = Parts(temp_dir)
         super().__init__(address, _Handler)
         self.password = password
         self.input_dir = input_dir
@@ -2849,6 +2890,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/user":
             self._json(200, {"name": self.server.settings.active_user_name or ""})
             return
+        if path == "/upload/kept":
+            self._part_kept(parse_qs(urlsplit(self.path).query).get("sha256", [""])[0])
+            return
         if path == "/digests":
             self._json(200, self._digests(), NOT_KEPT)
             return
@@ -2888,6 +2932,9 @@ class _Handler(BaseHTTPRequestHandler):
         if url.path == "/check":
             self._check()
             return
+        if url.path == "/reading/go_on":
+            self._go_on_reading()
+            return
         if url.path != "/upload":
             self._json(404, {"error": "not found"})
             return
@@ -2907,15 +2954,21 @@ class _Handler(BaseHTTPRequestHandler):
             self._refuse(400 if dest_dir is None else 404, "bad folder" if dest_dir is None else "there is no such folder")
             return
 
+        sha256 = query.get("sha256", [""])[0].lower()
+        from_text = query.get("from", ["0"])[0]
+        if (sha256 and not SHA256_GIVEN.fullmatch(sha256)) or not from_text.isdigit() or (int(from_text) and not sha256):
+            self._refuse(400, "bad part")
+            return
+        start = int(from_text)
         length_text = self.headers.get("Content-Length", "")
         if not length_text.isdigit():
             self._refuse(411, "length required")
             return
         length = int(length_text)
-        if length == 0:
+        if length == 0 and not start:
             self._refuse(400, "empty file")
             return
-        if length > MAX_UPLOAD_BYTES:
+        if start + length > MAX_UPLOAD_BYTES:
             self._refuse(413, f"larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
             return
         fits = room(self.server.temp_dir, length)
@@ -2924,6 +2977,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._skip(length)
             self._refuse(507, fits["error"], room=fits)
             return
+        kept = f"{folder}/{name}" if folder else name
+        if sha256:
+            self._upload_part(dest_dir / name, kept, folder, sha256, start, length)
+            return
 
         # The body is the file. It is written next to the input folder and
         # moved in when complete, so the ingest service never sees part of one.
@@ -2931,22 +2988,76 @@ class _Handler(BaseHTTPRequestHandler):
         made = hashlib.sha256()
         try:
             with os.fdopen(descriptor, "wb") as out:
-                remaining = length
-                while remaining:
-                    chunk = self.rfile.read(min(COPY_CHUNK_BYTES, remaining))
-                    if not chunk:
-                        raise ConnectionError("the upload stopped before the end of the file")
-                    out.write(chunk)
-                    made.update(chunk)
-                    remaining -= len(chunk)
+                self._copy(out, length, made)
             os.replace(temp_name, dest_dir / name)
         except BaseException:
             os.unlink(temp_name)
             raise
-        kept = f"{folder}/{name}" if folder else name
-        self.server.contents.note(kept, made.hexdigest())
+        self._kept(kept, folder, length, made.hexdigest())
+
+    def _upload_part(self, dest: Path, kept: str, folder: str, sha256: str, start: int, length: int) -> None:
+        """An upload sent with the SHA-256 of the whole file: written to its part, which a cut connection
+        leaves, and moved in when the whole file is there and is the file the SHA-256 is of. `start` is where
+        this body begins in the file, and must be where what Aura has of it ends (GET /upload/kept)."""
+        part = self.server.temp_dir / f"{PART_PREFIX}{sha256}"
+        if not self.server.parts.take(sha256):
+            self._skip(length)
+            self._refuse(409, "it is being sent already")
+            return
+        try:
+            have = part.stat().st_size if part.exists() else 0
+            if start and start != have:
+                self._skip(length)
+                self._refuse(409, "Aura has another part of it", bytes=have)
+                return
+            made = hashlib.sha256()
+            if start:
+                with open(part, "rb") as before:
+                    while chunk := before.read(COPY_CHUNK_BYTES):
+                        made.update(chunk)
+            with open(part, "ab" if start else "wb", buffering=0) as out:
+                self._copy(out, length, made)
+            if made.hexdigest() != sha256:
+                part.unlink()
+                self._refuse(422, "What arrived is not that file: send it again from the start.")
+                return
+            os.replace(part, dest)
+        finally:
+            self.server.parts.give_back(sha256)
+        self._kept(kept, folder, start + length, sha256)
+
+    def _copy(self, out, length: int, made) -> None:
+        while length:
+            chunk = self.rfile.read1(min(COPY_CHUNK_BYTES, length))     # what came, so a cut keeps all of it
+            if not chunk:
+                raise ConnectionError("the upload stopped before the end of the file")
+            out.write(chunk)
+            made.update(chunk)
+            length -= len(chunk)
+
+    def _kept(self, kept: str, folder: str, length: int, sha256: str) -> None:
+        self.server.contents.note(kept, sha256)
         self.server.drops.came(self._peer(), folder, length)
-        self._json(200, {"ok": True, "file": kept, "bytes": length, "sha256": made.hexdigest()})
+        self._json(200, {"ok": True, "file": kept, "bytes": length, "sha256": sha256})
+
+    def _part_kept(self, sha256: str) -> None:
+        """How much of the file of that SHA-256 Aura has from an upload that did not end: {"bytes": N}."""
+        sha256 = sha256.lower()
+        if not SHA256_GIVEN.fullmatch(sha256):
+            self._json(400, {"error": "bad part"})
+            return
+        part = self.server.temp_dir / f"{PART_PREFIX}{sha256}"
+        self._json(200, {"bytes": part.stat().st_size if part.exists() else 0})
+
+    def _go_on_reading(self) -> None:
+        """The reading through of the documents she was told to leave until she is asleep begins again now
+        (llm/reads.py, Aura Latency/quality's). Locked: 423, as the folders are."""
+        if self.server.pairing.locked:
+            self._json(423, {"error": "locked"})
+            return
+        bus.emit("reading.go_on")
+        print("[upload] The reading that was put off was asked to go on")
+        self._json(200, {"ok": True})
 
     def _refuse(self, code: int, why: str, **more) -> None:
         self.server.drops.refused(self._peer(), "not room" if code == 507 else why)
@@ -3497,9 +3608,12 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, input_dir: Pa
         let_in      what was let in since the page was opened: "phone",
                     "computer" or ""
         paired      how many phones and computers are let in, in all
-        documents   the documents there are, as `listing` gives them
+        documents   the documents there are, as `listing` gives them: a
+                    document in a folder is named by its path ("Car/Engine/torque.pdf")
+        folders     every folder's path, empty ones too, as GET /documents
+                    gives them ("Car", "Car/Engine"), sorted
         locked      she is locked: there is nothing to be let in with, and
-                    the documents are not told
+                    the documents and folders are not told
 
     **While she is locked** ("lock.state" with `locked`, from boot/lock.py)
     nobody is let in: the page may be opened and there is still no key and
@@ -3539,6 +3653,7 @@ def tell_the_screen(listing: Callable[[], list], pairing: Pairing, input_dir: Pa
             shown, locked = pairing.shown(), pairing.locked
             bus.emit("files.listed", link=link, name=name() if link else "",
                      documents=[] if locked else listing(),
+                     folders=[] if locked else walk_input(input_dir)[1],
                      qr=qr_for(link + KEY_PATH + shown["key"]) if link and shown["key"] and not locked else [],
                      code="" if locked else shown["code"], let_in=shown["let_in"], paired=shown["paired"],
                      locked=locked)
@@ -3616,9 +3731,11 @@ def start(listing: Callable[[], list], settings) -> None:
     settings (core.state), which keep the user's name."""
     password = load_or_create_password(PASSWORD_FILE)
     INPUT_DIR.mkdir(parents=True, exist_ok=True)
-    # Parts of uploads that a restart cut short.
+    # Parts of uploads that a restart cut short; one sent with its SHA-256 is kept to go on with, for a day.
     for leftover in DATA_DIR.glob(TEMP_PREFIX + "*"):
-        leftover.unlink()
+        if not leftover.name.startswith(PART_PREFIX):
+            leftover.unlink()
+    Parts(DATA_DIR).sweep()
     pairing = Pairing(SESSIONS_FILE)
     called = getattr(settings, "puck_name", None) or ""
     server = UploadServer(("0.0.0.0", PORT), password, INPUT_DIR, DATA_DIR,
@@ -3656,7 +3773,7 @@ def open_named_ports(server: UploadServer) -> None:
         try:
             extra = UploadServer(("0.0.0.0", named), server.password, server.input_dir, server.temp_dir,
                                  server.tls, server.listing, server.settings, server.pairing)
-            extra.contents, extra.drops = server.contents, server.drops
+            extra.contents, extra.drops, extra.parts = server.contents, server.drops, server.parts
         except OSError as error:
             print(f"[upload] Port {named} is not open ({error}); a name with no port does not reach the page there")
             continue

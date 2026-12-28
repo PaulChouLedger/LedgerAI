@@ -431,7 +431,7 @@ def test_when_443_opens_a_name_with_no_port_is_sent_there(upload, monkeypatch):
     monkeypatch.setattr(upload, "UploadServer", Opened)
     upload.open_named_ports(types.SimpleNamespace(
         server_address=("0.0.0.0", 8080), password="p", input_dir=None, temp_dir=None,
-        tls=None, listing=None, settings=None, pairing=None, contents=None, drops=None))
+        tls=None, listing=None, settings=None, pairing=None, contents=None, drops=None, parts=None))
     by_port = {server.server_address[1]: server for server in made}
     assert by_port[443].https_port == 443
     assert by_port[80].https_port == 443
@@ -458,7 +458,7 @@ def test_a_port_that_is_taken_is_said_and_the_other_is_opened(upload, server, mo
         upload.open_named_ports(types.SimpleNamespace(
             server_address=("0.0.0.0", 8080), password=PASSWORD, input_dir=server.input_dir, temp_dir=server.temp_dir,
             tls=server.tls, listing=server.listing, settings=server.settings, pairing=server.pairing,
-            contents=server.contents, drops=server.drops))
+            contents=server.contents, drops=server.drops, parts=server.parts))
         log = capsys.readouterr().out
         assert "[upload] Port 443 is not open (" in log and "[upload] Listening on port 80, sent on to https" in log
         assert len(made) == 1 and made[0].drops is server.drops and made[0].https_port == 8080
@@ -1284,6 +1284,10 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
     data = tmp_path / "data"
     data.mkdir()
     (data / ".upload-abc123").write_bytes(b"part of a file from before a restart")
+    young, old = data / f".upload-part-{'a' * 64}", data / f".upload-part-{'b' * 64}"
+    young.write_bytes(b"the first half of a file whose upload can go on")
+    old.write_bytes(b"the first half of a file nobody came back for")
+    os.utime(old, (time.time() - upload.PART_KEPT_S - 60,) * 2)
     monkeypatch.setattr(upload, "DATA_DIR", data)
     monkeypatch.setattr(upload, "INPUT_DIR", data / "input")
     monkeypatch.setattr(upload, "PASSWORD_FILE", data / "upload_password.txt")
@@ -1323,6 +1327,8 @@ def test_start_serves_with_the_devices_password_and_clears_cut_off_uploads(uploa
 
     upload.start(lambda: [{"name": "notes.txt", "passages": 1}], types.SimpleNamespace(active_user_name="Elena Marsh"))
     try:
+        assert young.exists() and not old.exists(), "a part of a day or less is kept for the upload to go on"
+        young.unlink()
         made[0].certificate = data / "upload_cert.pem"
         password = (data / "upload_password.txt").read_text().strip()
         assert request(made[0], "GET", "/documents", password=None)[0] == 401
@@ -1441,9 +1447,11 @@ def asks_again(screen):
 def test_the_screen_is_told_the_address_to_open_and_the_documents_and_not_the_password(screen, data, monkeypatch):
     monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
     (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    (data / "input" / "Car" / "Old manuals").mkdir(parents=True)      # folders, empty ones too, as the page has them
     screen.bus.emit("files.look")
     assert answered(screen) == {"link": "https://192.168.1.20:8080", "name": "",
                                 "documents": [{"name": "notes.txt"}],       # as the upload page lists them
+                                "folders": ["Car", "Car/Old manuals"],
                                 "qr": [], "code": "", "let_in": "", "paired": 0, "locked": False}, \
         "nothing to be let in with: the page is not open"
 
@@ -1452,7 +1460,7 @@ def test_on_no_network_the_screen_is_given_no_address(screen, monkeypatch):
     monkeypatch.setattr(screen.upload, "own_address", lambda: "")
     screen.announced[0] = "aura-k7m2.local"     # as it may still be said for a moment after the network went
     screen.bus.emit("files.look")
-    assert answered(screen) == {"link": "", "name": "", "documents": [],
+    assert answered(screen) == {"link": "", "name": "", "documents": [], "folders": [],
                                 "qr": [], "code": "", "let_in": "", "paired": 0, "locked": False}
 
 
@@ -1525,10 +1533,11 @@ OPENED = {**LOCKED, "locked": False}
 def test_locked_the_screen_is_told_at_once_that_there_is_nothing_to_be_let_in_with_and_no_documents(screen, data, monkeypatch):
     monkeypatch.setattr(screen.upload, "own_address", lambda: "192.168.1.20")
     (data / "input" / "notes.txt").write_text("The plumber is Dev Okafor.")
+    (data / "input" / "Car").mkdir()
     screen.bus.emit("files.opened")
-    assert answered(screen)["code"] and screen.said[0]["qr"] and screen.said[0]["documents"]
+    assert answered(screen)["code"] and screen.said[0]["qr"] and screen.said[0]["documents"] and screen.said[0]["folders"]
     screen.bus.emit("lock.state", **LOCKED)             # nobody asked: the page that is up loses its code now
-    assert answered(screen, times=2) == {"link": "https://192.168.1.20:8080", "name": "", "documents": [],
+    assert answered(screen, times=2) == {"link": "https://192.168.1.20:8080", "name": "", "documents": [], "folders": [],
                                          "qr": [], "code": "", "let_in": "", "paired": 0, "locked": True}
     assert screen.pairing.shown()["key"] == "" and screen.pairing.shown()["code"] == ""
 
