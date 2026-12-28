@@ -181,7 +181,11 @@ class Search:
 
     def having(self, token, most):
         """The passages that have a number (`having`): of those a test puts in `numbered`, none otherwise."""
-        return [one for one in getattr(self, "numbered", ()) if token in one.text][:most]
+        first = {}
+        for one in getattr(self, "numbered", ()):
+            if token in f"{one.file} {one.heading} {one.text}":
+                first.setdefault(one.file, one)
+        return list(first.values())[:most]
 
     def files(self):
         """The documents' names: those with a map, those given whole, and those of what is found."""
@@ -2585,6 +2589,12 @@ def test_what_names_two_documents_by_their_files_names_is_given_the_best_passage
     assert "It names 2 documents by their files' names: 1 more passage(s)" in capsys.readouterr().out
     assert total not in engine.find("What does the notes say about the budget?", []), \
         "a name that two files have names neither of them"
+    from ingest.named import Named
+    engine._search.names = [Named("Okonkwo Studio", "Okonkwo Studio", False, (), (1,), ("Clients/Studio/x.md",))]
+    engine._search.of_names = [passage("Okonkwo Studio is a client.", "Clients/Studio/x.md", 0.3)]
+    assert total in engine.find("Does the grant budget add up to what the application asks for?", []), \
+        "also when the passages of something it names were added"
+    engine._search.names, engine._search.of_names = [], []
     monkeypatch.setattr(rule, "BY_NAME_EACH", 0)
     assert total not in engine.find("Does the grant budget add up to what the application asks for?", []), "0: as before"
 
@@ -2650,6 +2660,13 @@ def test_a_folder_named_by_the_whole_of_its_name_brings_the_best_passage_of_each
     engine._search.documents["Work/Moorgate Bakery/plan.md"] = ""
     assert returns[0] not in engine.find("What am I doing for Moorgate Bakery?", []), "a name two folders have names neither"
     del engine._search.documents["Work/Moorgate Bakery/plan.md"]
+    # a folder's name written otherwise than it is said
+    firm = "Clients/Harrow_&_Finch/lease.md"
+    lease = passage("The lease runs ten years.", firm, 0.4)
+    engine._search.documents[firm] = ""
+    engine._search.of_sides[((firm,), False)] = [lease]
+    assert lease in engine.find("Where do things stand with Harrow and Finch?", [])
+    assert ("Where do things stand with ?", (firm,), False) in engine._search.asked_sides, "without the name, as it was said"
     monkeypatch.setattr(rule, "IN_THE_NAMED_FOLDER", 0)
     assert returns[0] not in engine.find("What am I doing for Moorgate Bakery?", []), "0: as before"
 

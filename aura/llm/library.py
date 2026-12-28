@@ -51,6 +51,16 @@ def as_listed(documents: api.Documents) -> tuple[dict, list]:
     return files, passages
 
 
+SPEAKS_OF_A_FOLDER = re.compile(r"\b(folders?|director(y|ies))\b", re.IGNORECASE)
+# A word with a hyphen in it, standing alone: "M-2057", "INV-1204-2" (not "M-2057" in "M-20571" or "XM-2057").
+HYPHENED = re.compile(r"(?<![\w-])\w+(?:-\w+)+(?![\w-])")
+
+
+def _as_said(name: str) -> str:
+    """A folder's name, or a question, as it is said: "Harrow_&_Finch" is "harrow and finch"."""
+    return " ".join(re.sub(r"[_\-]+", " ", name.replace("&", " and ")).lower().split())
+
+
 def listing(data_dir: Path) -> list[dict]:
     """Every one of the user's files with what was made of it (`ingest.api.listing`), and of one
     that is being read through for its map, or is going to be, how far that is and in how many
@@ -72,6 +82,7 @@ class Search:
         self._documents = api.Documents(data_dir, embedder)     # (the embedding model, unless another is given)
         self._read_as: Optional[tuple] = None       # what the documents and their maps were like when they were read
         self._own: list[Found] = []                 # the documents' passages, in the order of the files' names
+        self._hyphened: dict = {}                   # what has a hyphen ("M-2057") -> file -> its first passage that has it
         self._of: dict = {}                         # file -> its passages, in its order
         self._under: dict = {}                      # (file, heading) -> the passages that stand under it
         self._more: list[dict] = []                 # those that say what the documents are (llm/about.py)
@@ -87,10 +98,13 @@ class Search:
         if now != self._read_as:
             files, passages = as_listed(self._documents)
             self._own = self._documents.every()
-            self._of, self._under = {}, {}
+            self._of, self._under, hyphened = {}, {}, {}
             for passage in self._own:
                 self._of.setdefault(passage.file, []).append(passage)
                 self._under.setdefault((passage.file, passage.heading), []).append(passage)
+                for one in {*HYPHENED.findall(passage.text), *HYPHENED.findall(passage.heading), *HYPHENED.findall(passage.file)}:
+                    hyphened.setdefault(one, {}).setdefault(passage.file, passage)
+            self._hyphened = hyphened
             self._maps = maps.made(self._data_dir, files, passages)
             self._more = about.passages(passages, files, self._maps) or []
             texts = [f'{one["file"]}\n{one["text"]}' if one["file"].startswith(about.FOLDER_FILE)
@@ -183,15 +197,28 @@ class Search:
         if not self._current():
             return []
         found = self._documents.by_meaning(question, most, least_score)
-        written = sorted((one for one in self._written(question) if one.score >= least_score), key=lambda one: -one.score)
+        every = self._written(question)
+        written = sorted((one for one in every if one.score >= least_score), key=lambda one: -one.score)
         folder = next((one for one in written if one.file.startswith(about.FOLDER_FILE)), None)
         found += [one for one in written if not one.file.startswith(about.FOLDER_FILE)] + [folder] * (folder is not None)
         found = sorted(found, key=lambda one: -one.score)[:most]             # of two alike, a document's own first
         if folder is None or not found or found[0] is not folder:
             return found
+        # "What's in my Kestrel folder?" is led by "the folder Kestrel/Brakes", whose passage has its
+        # parent's name in its path: of the folders it names by their own names, the longest name leads,
+        # when it speaks of a folder ("Which invoices are unpaid, and for which clients?" names "Clients")
+        said = _as_said(question) if SPEAKS_OF_A_FOLDER.search(question) else ""
+        names = {one.file: _as_said(one.file[len(about.FOLDER_FILE):].rsplit("/", 1)[-1])
+                 for one in every if one.file.startswith(about.FOLDER_FILE)}
+        named = [one for one in every if one.file in names
+                 and re.search(rf"(?<!\w){re.escape(names[one.file])}(?!\w)", said)]
+        if named and folder.file not in {one.file for one in named}:
+            folder = dataclasses.replace(max(named, key=lambda one: len(names[one.file])), score=folder.score)
         files = tuple(name for name in self._of if name.startswith(folder.file[len(about.FOLDER_FILE):] + "/"))
         outside = next((one for one in found[1:] if one.file not in files and not one.heading == about.LIST_HEADING), None)
-        theirs = self._documents.within(question, files, 4 * most, False)
+        # (a folder that holds every document: `within` tells nothing apart then, and the closest are its own)
+        theirs = self._documents.within(question, files, 4 * most, False) or \
+            [one for one in self._documents.by_meaning(question, 4 * most, least_score) if one.file in files]
         best_of_each: dict = {}
         for one in theirs:
             best_of_each.setdefault(one.file, one)
@@ -199,12 +226,24 @@ class Search:
         return [folder] + [dataclasses.replace(one, score=folder.score) for one in spread] + [outside] * (outside is not None)
 
     def having(self, token: str, most: int) -> list[Found]:
-        """The first `most` of the documents' passages that have `token` as it is written, standing
-        alone ("M-2057", and not "M-20571"), in the order of the files' names and of each file. For
-        a matter or an invoice number, which ties documents that say nothing else alike."""
+        """Of `most` documents at the most, the first passage that has `token` as it is written,
+        standing alone ("M-2057", and not "M-20571"), in its text, its heading or its file's path, in
+        the order of the files' names: one a document, so that a log with the number in every row
+        leaves room for the others. For a matter or an invoice number, which ties documents that say
+        nothing else alike. What has a hyphen is looked up in what was made of it as the documents
+        were read (a scan of 24,000 passages took 12 ms a number on the Mac, and the index 0.3 s)."""
         self._current()
+        if HYPHENED.fullmatch(token):
+            return list(self._hyphened.get(token, {}).values())[:most]
         alone = re.compile(rf"(?<![\w-]){re.escape(token)}(?![\w-])")
-        return [passage for passage in self._own if token in passage.text and alone.search(passage.text)][:most]
+        first: dict = {}
+        for passage in self._own:
+            if passage.file not in first and any(token in where and alone.search(where)
+                                                 for where in (passage.text, passage.heading, passage.file)):
+                first[passage.file] = passage
+                if len(first) == most:
+                    break
+        return list(first.values())
 
     def close_to(self, text: str, found: list[Found]) -> list[float]:
         """How close each of `found` is to `text` for the embedding model, in their order; what

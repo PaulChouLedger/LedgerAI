@@ -455,6 +455,41 @@ def test_a_question_for_a_folder_is_given_the_folder_and_the_best_passage_of_eac
     assert [one.file for one in found].count("the folder Car") == 0, "one folder's passage, not every folder's"
 
 
+def test_a_folder_named_by_its_name_leads_over_a_closer_folder_whose_path_has_that_name(data, ingest, monkeypatch):
+    """The lead, 28 December: on the car's index "What's in my Kestrel folder?" was led by "the folder
+    Kestrel/Brakes", and Kestrel holds every document, which `within` tells nothing apart of."""
+    in_folders(data, CAR)
+    ingest.sync()
+    written = Search._written
+    monkeypatch.setattr(Search, "_written", lambda self, question: [
+        one if not one.file.startswith("the folder ") else
+        library.dataclasses.replace(one, score=0.9 if one.file == "the folder Car/Brakes" else 0.3)
+        for one in written(self, question)])
+    found = search_of(data).find("What's in my car folder?", most=6, least_score=0.0)
+    assert found[0].file == "the folder Car" and found[0].score == 0.9, "the folder it names, as close as the one that led"
+    assert len({one.file for one in found[1:]}) == len(found) - 1 >= 4, "the best passage of each of its documents"
+    assert all(one.file.startswith("Car/") for one in found[1:])
+    found = search_of(data).find("What's in my Transmission folder?", most=6, least_score=0.0)
+    assert found[0].file == "the folder Car/Transmission"
+    found = search_of(data).find("Which pads were replaced on the car?", most=6, least_score=0.0)
+    assert found[0].file == "the folder Car/Brakes", \
+        "a name that is said as a word, and not of a folder (\"for which clients?\" and the folder Clients), leads nothing"
+
+
+def test_the_passages_that_have_a_number_are_one_a_document_in_its_text_heading_or_path(data, ingest):
+    """The lead, 28 December: a log with the number in every row filled what was asked for, and a
+    number only in a heading or in a file's name was not seen."""
+    put(data, "payments.txt", "".join(f"Row {n}\n\nPaid against INV-1192, part {n}.\n\n" for n in range(20)))
+    put(data, "INV-1192.txt", "Invoice\n\nFor matter M-2057. Amount: 450.\n")
+    put(data, "letter.txt", "Matter M-2057\n\nThe bookkeeping for the year.\n")
+    ingest.sync()
+    search = search_of(data)
+    assert sorted(one.file for one in search.having("INV-1192", 8)) == ["INV-1192.txt", "payments.txt"], \
+        "one passage of the log, and the invoice by its file's name"
+    assert sorted(one.file for one in search.having("M-2057", 8)) == ["INV-1192.txt", "letter.txt"], "and by a heading"
+    assert len(search.having("INV-1192", 1)) == 1
+
+
 def test_a_folders_name_is_embedded_whole(data, ingest):
     in_folders(data, {"Clients/Client v1.2/terms.txt": "Terms\n\nPayment in thirty days.\n"})
     ingest.sync()

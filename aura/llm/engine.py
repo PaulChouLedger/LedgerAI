@@ -1164,6 +1164,12 @@ IN_THE_NAMED_FOLDER = 4
 NOT_A_NAME = frozenset("pdf docx doc xlsx xls csv html htm txt md copy final draft new version scan scanned".split())
 
 
+def as_said(name: str) -> str:
+    """A folder's name, or what is said, as it is said: "Harrow_&_Finch" and "harrow-and-finch" are
+    "harrow and finch"."""
+    return " ".join(re.sub(r"[_\-]+", " ", name.replace("&", " and ")).lower().split())
+
+
 def named_document(said: str, files: list) -> Optional[str]:
     """The one of `files` that `said` names by the words of its name, or None. A word after "the",
     "this", "that" or "my" that ends one of the name's ("the paper" of "Whitepaper") names it too; of
@@ -1786,7 +1792,7 @@ class LLMEngine:
         found += of_the_sides
         marks += [""] * len(of_the_sides)
         # ... and of each document it names by its file's name, when it names more than one, the best of each
-        of_each = [] if in_short or nearest_only or of_the_named else self._of_each_named(said, asked, found)
+        of_each = [] if in_short or nearest_only else self._of_each_named(said, asked, found)
         found += of_each
         marks += [""] * len(of_each)
         # ... and of each document under a folder it names by the whole of its name, the best
@@ -1971,7 +1977,7 @@ class LLMEngine:
         seen: set = set()
         # (with the file's path, "Invoices 2026/INV-1192.txt", whose number its passage may not have; not what is
         # written about the documents: the list names every invoice's file)
-        sources = [(said, found[0].score if found else 0.0)] + [(f"{passage.file}\n{passage.text}", passage.score)
+        sources = [(said, found[0].score if found else 0.0)] + [(f"{passage.file}\n{passage.heading}\n{passage.text}", passage.score)
                                                                  for passage in found if passage.file in documents]
         linked: list[Found] = []
         for _ in range(LINK_HOPS):
@@ -1981,12 +1987,12 @@ class LLMEngine:
                     if number in seen:
                         continue
                     seen.add(number)
-                    for passage in self._search.having(number, 4 * LINKED):
+                    for passage in self._search.having(number, len(files) + LINKED):
                         if passage.file not in files and len(linked) + len(more) < LINKED:
                             files.add(passage.file)
                             more.append(dataclasses.replace(passage, score=score))
             linked += more
-            sources = [(f"{passage.file}\n{passage.text}", passage.score) for passage in more]
+            sources = [(f"{passage.file}\n{passage.heading}\n{passage.text}", passage.score) for passage in more]
         if linked:          # (a count: the numbers are the user's own)
             print(f"[llm_engine] {len(linked)} passage(s) of other documents that have a number it or its passages have")
         return linked
@@ -2021,9 +2027,10 @@ class LLMEngine:
         folders = {file.rsplit("/", depth)[0] for file in files for depth in range(1, file.count("/") + 1)}
         by_name: dict = {}
         for folder in folders:
-            by_name.setdefault(folder.rsplit("/", 1)[-1].lower(), []).append(folder)
+            by_name.setdefault(as_said(folder.rsplit("/", 1)[-1]), []).append(folder)
+        said = as_said(said)
         named = [name for name, theirs in by_name.items() if len(theirs) == 1 and len(name.split()) > 1
-                 and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", said.lower())]
+                 and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", said)]
         if not named:
             return []
         name = max(named, key=len)
@@ -2031,7 +2038,8 @@ class LLMEngine:
         have = {passage.file for passage in found}
         under = tuple(file for file in files if file.startswith(folder) and file not in have)
         best: dict = {}
-        sought = re.sub(rf"(?i)(?<!\w){re.escape(name)}(?!\w)", "", asked).strip() or asked
+        written = r"[\s_-]*".join("(?:and|&)" if word == "and" else re.escape(word) for word in name.split())
+        sought = re.sub(rf"(?i)(?<!\w){written}(?!\w)", "", asked).strip() or asked
         for passage in self._search.of_a_side(sought, under, False, found, 4 * IN_THE_NAMED_FOLDER) if under else ():
             best.setdefault(passage.file, passage)
         more = list(best.values())[:IN_THE_NAMED_FOLDER]
