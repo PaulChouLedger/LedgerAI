@@ -202,6 +202,53 @@ def test_the_next_question_is_given_the_turns_before_it(llm):
         {"role": "assistant", "content": "On Tuesday. Bins go out by seven."}])
 
 
+def rewrites(llm, question, written, sentences):
+    """A reply to `question`, which the engine searched for as `written` (a name heard a sound off of
+    the documents' own, ingest/named.py), or as it was when `written` is the same."""
+    def tokens(cancelled):
+        llm.engine.as_heard = [("heard", "written")] if written != question else []
+        llm.engine.as_written = written
+        yield from sentences
+    llm.engine.replies[question] = tokens
+
+
+def test_the_question_is_kept_in_the_history_as_he_said_it_and_not_as_the_documents_write_it(llm):
+    rewrites(llm, "Summarize the investor white paper.", "Summarize the investor Whitepaper.", ["It is about a device."])
+    llm.replies("Who is the CEO?", ["It does not say."])
+    llm.client.stream_chat("Summarize the investor white paper.")
+    llm.client.stream_chat("Who is the CEO?")
+    assert llm.engine.asked[1][1][0] == {"role": "user", "content": "Summarize the investor white paper."}
+
+
+@pytest.mark.parametrize("said, written", [
+    ("Summarize the investor white paper.", "Summarize the investor Whitepaper."),
+    ("Summarize the investor Whitepaper.", "Summarize the investor Whitepaper.")])
+def test_a_follow_up_after_a_summary_keeps_to_its_document_however_the_name_was_heard(llm, said, written):
+    """The thread (ingest/memory/thread.py) knows a question as the engine was asked it, and goes on
+    from it only while the turns before have it: until 29 December the history had the question as
+    the documents write it, the thread dropped the document after the first answer, and the follow-ups
+    of a summary of the white paper were given the passages of a conversation."""
+    thread = importlib.import_module("ingest.memory.thread").Thread()
+    found = importlib.import_module("ingest.records").Found
+    paper = found("paper.pdf", "", "It is about a device.", 0.8, id=7)
+    replying = llm.engine.reply
+
+    def reply(prompt, turn_history, abort_event, given=None):
+        thread.keep_to([turn["content"] for turn in turn_history if turn["role"] == "user"])
+        yield from replying(prompt, turn_history, abort_event, given)
+        thread.read(prompt, [paper])
+
+    llm.engine.reply = reply
+    rewrites(llm, said, written, ["It is about a device."])
+    llm.replies("Who is the CEO?", ["It does not say."])
+    llm.replies("Does it say who the CEO is?", ["It does not."])
+    llm.client.stream_chat(said)
+    llm.client.stream_chat("Who is the CEO?")
+    llm.client.stream_chat("Does it say who the CEO is?")
+    assert thread.subject is not None and thread.subject.files == ("paper.pdf",)
+    assert thread.subject.questions == [said, "Who is the CEO?", "Does it say who the CEO is?"]
+
+
 def test_the_model_is_shown_the_last_few_turns_only(llm):
     module = sys.modules["llm.client"]
     for number in range(module.MAX_TURNS + 2):

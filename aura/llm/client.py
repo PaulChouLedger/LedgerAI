@@ -291,9 +291,10 @@ class LLMClient:
                 too_late.set()
 
         # The turn as the user heard it: a reply that was cut short is kept
-        # as far as it got.
+        # as far as it got. The question is kept as he said it, not as the documents write
+        # it: the conversation's thread knows it so, and drops its subject for a question
+        # it does not find among the turns before.
         if said:
-            heard = llm_engine.as_written if getattr(llm_engine, "as_heard", None) else text
-            self._turn_history = [*self._turn_history, (heard or text, " ".join(said))][-MAX_TURNS:]
+            self._turn_history = [*self._turn_history, (text, " ".join(said))][-MAX_TURNS:]
             self._last_reply_at = time.monotonic()
         return bool(said)
