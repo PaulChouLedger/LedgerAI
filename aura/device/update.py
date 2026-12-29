@@ -81,6 +81,7 @@ script writes its checksum to data/update_put_back, and the group is told
 look for an update, which a Wi-Fi that was down does to a good pack too.
 
     listens: "update.look"             settings opened: is there a newer pack
+             "sleep.wake"              she woke: the same look, so the home screen's badge is right
              "update.apply"            the user tapped Update
     emits:   "update.status"  state    where the update stands, for the screen:
                  "off"           this puck has no address to look at
@@ -152,6 +153,9 @@ FORGIVEN_TIMES = 3
 PUT_BACK_WHY = "it did not start here and was put back"
 # After a start from a pack, when the update file is asked for again until it has been read: seconds after the start.
 PROVE_AT_S = (60, 120, 240, 480, 780)
+# While the app runs, the update file is asked for again this often, so the home screen's badge shows a pack
+# published since the start without Settings being opened (the user, 29 December: it did not, after a wake).
+LOOK_EVERY_S = 3600
 # What a pack does not carry, and what has to move with the tree that runs.
 KEPT = (".env", "data", "models")
 # What runs from the tree beside the app, in a unit of its own that a pack does not end.
@@ -547,9 +551,10 @@ def start_again_what_runs_another_tree(root: Path, units: tuple[str, ...] = RUN_
 
 
 class Updater:
-    """Looks for a pack when Settings opens, puts it in place when the user
-    taps, and after a start from a pack proves that it can still look. At
-    its start it also has what runs beside the app run from this tree."""
+    """Looks for a pack at its start, every hour, when she wakes and when
+    Settings opens, puts it in place when the user taps, and after a start
+    from a pack proves that it can still look. At its start it also has
+    what runs beside the app run from this tree."""
 
     def __init__(self, root: Path = WORKSPACE_ROOT, url_file: Path = URL_FILE,
                  fetch: Callable[[str, int], bytes] | None = None,
@@ -561,8 +566,11 @@ class Updater:
                  prepare: Callable[[Path, Path], str] | None = None,
                  tidy: Callable[[Path], object] | None = None,
                  apply_file: Path = APPLY_FILE, restart_note: Path = RESTART_NOTE, staged: Path = STAGED,
-                 promote_timer: Path = PROMOTE_TIMER) -> None:
+                 promote_timer: Path = PROMOTE_TIMER, every: float = LOOK_EVERY_S) -> None:
         self._root = root
+        self._every = every
+        self._closed = threading.Event()
+        self._looking = threading.Lock()
         self._staged = staged
         self._promote_timer = promote_timer
         self._prepare = prepare or _prepare
@@ -582,19 +590,24 @@ class Updater:
         self._busy = threading.Lock()       # held while a pack is put in place
         self._proving = threading.Lock()
         bus.on("update.look", self._on_look)
+        bus.on("sleep.wake", self._on_look)
         bus.on("update.apply", self._on_apply)
 
     def close(self) -> None:
+        self._closed.set()
         bus.off("update.look", self._on_look)
+        bus.off("sleep.wake", self._on_look)
         bus.off("update.apply", self._on_apply)
 
     def start(self) -> None:
-        """Look once. After a start from a pack that is not proven yet, look
-        again until the update file has been read: the guard gives it a
-        quarter of an hour. And what runs beside the app from another tree
-        is started again; on a thread, since systemd is asked."""
+        """Look once, and then every LOOK_EVERY_S. After a start from a pack
+        that is not proven yet, look again until the update file has been
+        read: the guard gives it a quarter of an hour. And what runs beside
+        the app from another tree is started again; on a thread, since
+        systemd is asked."""
         threading.Thread(target=self._beside, args=(self._root,), daemon=True, name="update-beside").start()
         self._on_look()
+        threading.Thread(target=self._look_every, daemon=True, name="update-every").start()
         if (self._root / PENDING).exists():
             threading.Thread(target=self._look_until_proven, daemon=True, name="update-prove").start()
 
@@ -631,6 +644,10 @@ class Updater:
         print(f"[update] The pack {commit[:8]} stays: it started, and {how}")
         bus.emit("update.installed", commit=commit)
         threading.Thread(target=self._tidy, args=(self._root,), daemon=True, name="update-tidy").start()
+
+    def _look_every(self) -> None:
+        while not self._closed.wait(self._every):
+            self._look()
 
     def _on_look(self, **_kw) -> None:
         threading.Thread(target=self._look, daemon=True, name="update").start()
@@ -749,6 +766,10 @@ class Updater:
             return ""
 
     def _look(self) -> None:
+        with self._looking:                 # one after the other: the screen is told the last one's answer last
+            self._look_once()
+
+    def _look_once(self) -> None:
         if self._busy.locked():
             return                          # a pack is being put in place: the screen is told of that
         try:

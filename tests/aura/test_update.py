@@ -878,6 +878,38 @@ def test_a_pack_proven_meanwhile_by_a_look_from_the_settings_is_not_asked_for_ag
     assert waits == [60] and puck.states() == ["looking", "update.installed", "current", "update.ready"], "the one look"
 
 
+def waited_for(puck, state, times):
+    for _ in range(200):
+        if puck.states().count(state) >= times:
+            return True
+        threading.Event().wait(0.02)
+    return False
+
+
+def test_a_pack_published_since_the_start_is_found_by_the_hourly_look(puck):
+    """The user, 29 December: the home screen's badge did not show after a wake, and did once Settings was
+    opened. The puck looked once at its start and then only when Settings opened."""
+    assert update.LOOK_EVERY_S == 3600
+    updater = Updater(root=puck.root, url_file=puck.url, fetch=puck.published.fetch, key=puck.updater._key,
+                      every=0.05)
+    try:
+        updater.start()
+        assert waited_for(puck, "ready", 3), "at the start, and again at each turn of the hour"
+        assert ("update.ready", NEW) in puck.heard, "the badge"
+    finally:
+        updater.close()
+    threading.Event().wait(0.2)
+    looked = puck.states().count("looking")
+    threading.Event().wait(0.3)
+    assert puck.states().count("looking") == looked, "closed, it looks no more"
+
+
+def test_she_looks_for_a_pack_when_she_wakes(puck):
+    bus.emit("sleep.wake")
+    assert waited_for(puck, "update.ready", 1)
+    assert ("update.ready", NEW) in puck.heard and "ready" in puck.states()
+
+
 def test_only_a_start_from_a_pack_goes_on_asking(puck):
     waits = []
     updater = Updater(root=puck.root, url_file=puck.url, fetch=puck.published.fetch, key=puck.updater._key,
