@@ -91,7 +91,8 @@ QUIET_BEFORE_S = 8.0
 # ... and goes on this long after she has said her line to somebody who spoke to her meanwhile.
 SETTLES_S = 1.0
 # While the ingest still has files to read, the reading waits, so that what it says of how long
-# is of all of them; but not for ever, for an ingest that does not run.
+# is of all of them; but not for ever, for an ingest that does not run: it begins when the ingest
+# has got no further with any file for this long.
 WAITS_FOR_THE_INGEST_S = 180.0
 # While the reading gives way to somebody, it looks this often whether they are done.
 GIVES_WAY_LOOKS_EVERY_S = 0.2
@@ -229,7 +230,8 @@ class Reader:
         self._documents_of: Optional[Path] = None
         self._listed: list = []
         self._at_work_s = self._worked_out_s = 0.0  # of this reading: how long the model was at it, and how long was worked out for that
-        self._pending_since: Optional[float] = None
+        self._pending_since: Optional[float] = None     # since when the ingest has got no further
+        self._ingest_was: Optional[tuple] = None        # how far it was then
         self._not_before: Optional[float] = None    # a reading failed: none is begun before this
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -338,19 +340,30 @@ class Reader:
             return []
         now = self._clock()
         if unread:
-            # The ingest has files still to read: wait for them, so that the time is said of them all.
-            self._pending_since = self._pending_since if self._pending_since is not None else now
+            # The ingest has files still to read: wait for them, so that the time is said of them all,
+            # for as long as it gets on with them.
+            at = tuple(tuple(sorted(one.items())) for one in documents.listing())
+            if at != self._ingest_was:
+                self._ingest_was, self._pending_since = at, now
             if now - self._pending_since < WAITS_FOR_THE_INGEST_S:
                 return []
+            print(f"[reads] The ingest has got no further for {WAITS_FOR_THE_INGEST_S:.0f} s with "
+                  f"{sum(len(one) == 1 or 'progress' in one for one in documents.listing())} file(s) left: "
+                  f"the reading begins without them")
         else:
-            self._pending_since = None
-        by_file: dict = {}
-        for passage in passages:
-            by_file.setdefault(passage["file"], []).append(passage)
+            self._pending_since = self._ingest_was = None
         self._listed_as = seen
-        self._listed = [(name, files[name], by_file[name], chats.is_one(files[name].get("facts")),
-                         files[name].get("facts") or {}) for name in names]
+        self._listed = _as_waiting(names, files, passages)
         return self._listed
+
+    def _more(self, plan: list) -> list:
+        """What waits now that the reading `plan` does not have: a document the ingest has finished
+        since the reading began."""
+        documents = self._documents_in(self._folder())
+        files, passages = as_listed(documents)
+        planned = {one["made"]["file"] for one in plan}
+        return _as_waiting([name for name in maps.missing(self._folder(), files, passages) if name not in planned],
+                           files, passages)
 
     def _documents_in(self, folder: Path) -> api.Documents:
         """The documents of the data folder `folder`, as the ingest has them (ingest/api.py)."""
@@ -385,10 +398,7 @@ class Reader:
         read to its end {"parts", "chars", "took_s", "worked_out_s", "begun_again", "left_out", "section"}."""
         folder = self._folder()
         quiet = self._later                 # asleep, after she was told to stop: nothing is said of it
-        plan = []
-        for name, about, its, conversation, counted in waits:
-            made = maps.load(folder, name, about, len(its)) or maps.new(name, about, its, conversation)
-            plan.append({"made": made, "its": its, "conversation": conversation, "counted": counted})
+        plan = _planned(folder, waits)
         began = self._clock()
         self._at_work_s = self._worked_out_s = 0.0
         self.documents = len(plan)
@@ -404,12 +414,21 @@ class Reader:
         self.last = []
         stopped, failed = False, None
         try:
-            for one in plan:
-                took = self._read_one(one, plan, quiet)
+            number = 0
+            while number < len(plan):
+                took = self._read_one(plan[number], plan, quiet)
                 if took is None:
                     stopped = True
                     break
                 self.last.append(took)
+                number += 1
+                more = _planned(folder, self._more(plan))
+                if more:
+                    plan += more
+                    self.documents = len(plan)
+                    print(f"[reads] {len(more)} more document(s) to read through, "
+                          f"{sum(len(one['made']['parts']) for one in more)} parts, finished by the ingest meanwhile")
+                    self._say_how_far(plan, quiet)
         except Exception as error:          # the disk, a map that cannot be written
             stopped, failed = True, error
         finally:
@@ -558,6 +577,23 @@ class Reader:
         bus.emit("reading.progress", documents=len(plan), parts=sum(len(one["made"]["parts"]) for one in plan),
                  done=sum(part["about"] is not None for one in plan for part in one["made"]["parts"]),
                  left_s=self.left_s, quiet=quiet)
+
+
+def _as_waiting(names: list, files: dict, passages: list) -> list:
+    """Of each document `names`: (name, its file's size and time, its passages, whether it is a
+    conversation, what was counted of it)."""
+    by_file: dict = {}
+    for passage in passages:
+        by_file.setdefault(passage["file"], []).append(passage)
+    return [(name, files[name], by_file[name], chats.is_one(files[name].get("facts")), files[name].get("facts") or {})
+            for name in names]
+
+
+def _planned(folder: Path, waits: list) -> list:
+    """Of each document of `waits`: its map as far as it is made, its passages, and what it is."""
+    return [{"made": maps.load(folder, name, about, len(its)) or maps.new(name, about, its, conversation),
+             "its": its, "conversation": conversation, "counted": counted}
+            for name, about, its, conversation, counted in waits]
 
 
 def _on_a_board(chars: float, writes_tokens: float) -> float:

@@ -202,6 +202,44 @@ def test_the_reading_waits_for_the_ingest_to_have_read_every_file_but_not_for_ev
     assert she.reader.look() and list(she.device.maps()) == ["paper.pdf"]
 
 
+def test_the_reading_waits_for_as_long_as_the_ingest_gets_on_with_the_files(she, capsys):
+    # As the test puck's upload of 29 December: the ingest took longer than the wait over its files.
+    she.device.has("paper.pdf", 14)
+    for number in range(4):
+        she.device.has(f"long{number}.pdf", 14, unread=True)
+    for number in range(4):
+        assert not she.reader.look()
+        she.clock.now += reads.WAITS_FOR_THE_INGEST_S - 30
+        assert not she.reader.look() and she.model.asked == []
+        she.device.has(f"long{number}.pdf", 14, as_it_is=True)          # the ingest has got one further
+    assert she.reader.look()
+    assert she.of("reading.begin")[0]["documents"] == 5 and len(she.device.maps()) == 5
+    assert "got no further" not in capsys.readouterr().out
+
+
+def test_an_ingest_that_gets_no_further_is_waited_for_only_so_long_and_the_log_says_so(she, capsys):
+    she.device.has("paper.pdf", 14).has("stuck.pdf", 14, unread=True)
+    assert not she.reader.look()
+    she.clock.now += reads.WAITS_FOR_THE_INGEST_S + 1
+    assert she.reader.look() and list(she.device.maps()) == ["paper.pdf"]
+    assert ("[reads] The ingest has got no further for 180 s with 1 file(s) left: the reading begins without them"
+            in capsys.readouterr().out)
+
+
+def test_a_document_the_ingest_finishes_while_she_reads_is_read_and_counted_in_the_same_reading(she, capsys):
+    she.device.has("paper.pdf", 14)
+    writes = she.model.writes
+    she.model.writes = lambda what, user, until: (she.device.has("later.pdf", 14) if not she.device.maps() and
+                                                  len(she.model.asked) == 1 else None, writes(what, user, until))[1]
+    assert she.reader.look()
+    assert sorted(she.device.maps()) == ["later.pdf", "paper.pdf"]
+    assert she.of("reading.begin")[0]["documents"] == 1
+    grown = [progress for progress in she.of("reading.progress") if progress["documents"] == 2]
+    assert grown and grown[0]["left_s"] > 0, "the time left is said again with the new document in it"
+    assert [end["documents"] for end in she.of("reading.end")] == [2]
+    assert "[reads] 1 more document(s) to read through, 1 parts, finished by the ingest meanwhile" in capsys.readouterr().out
+
+
 def test_the_tools_that_ask_sets_of_questions_switch_the_reading_off(she, monkeypatch):
     she.device.has("paper.pdf", 14)
     monkeypatch.setattr(reads, "READS_THROUGH", False)
