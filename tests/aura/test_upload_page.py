@@ -1006,9 +1006,11 @@ def test_each_file_is_sent_with_a_request_that_tells_how_much_of_it_has_gone(upl
     page = upload.page_html()
     script = page[page.index("<script>"):]
     assert "const x = new XMLHttpRequest();" in script
-    assert "x.open('POST', location.origin + '/upload?name=' + encodeURIComponent(f.name) + (folder ? '&folder=' + encodeURIComponent(folder) : ''));" in script
-    assert "x.upload.addEventListener('progress', e => { if (e.lengthComputable && e.total) sent(e.loaded / e.total); });" in script
-    assert script.count("/upload") == 1 and "x.send(f);" in script
+    assert ("x.open('POST', location.origin + '/upload?name=' + encodeURIComponent(f.name) + (folder ? '&folder=' + encodeURIComponent(folder) : '')\n"
+            "                   + (sha256 ? '&sha256=' + sha256 : '') + (from ? '&from=' + from : ''));") in script
+    assert "x.upload.addEventListener('progress', e => { if (e.lengthComputable && e.total) sent((from + e.loaded) / f.size); });" in script
+    assert script.count("/upload?") == 1 and "x.send(from ? f.slice(from) : f);" in script
+    assert script.count("/upload/kept?sha256=") == 1, "and how much of a file that was cut short the puck has"
     lot = page.split('<div class="batch" id="batch" hidden>')[1].split("</section>")[0]
     for held in ('<b id="all"></b>', '<div class="bar"><i id="all-far"></i></div>',
                  '<div class="notes" id="notes"></div>', '<div class="each" id="each"></div>'):
@@ -1026,7 +1028,8 @@ def test_each_file_is_sent_with_a_request_that_tells_how_much_of_it_has_gone(upl
     assert "const SENT_IS = 0.3, READ_IS_SHORT_OF_READY = 0.97;" in script
     assert "d.state === 'reading' ? Math.min(READ_IS_SHORT_OF_READY, SENT_IS + (1 - SENT_IS) * d.read)" in script
     assert "d.row.children[2].firstChild.style.width = (100 * far(d)) + '%';" in script
-    assert "document.getElementById('all-far').style.width = (100 * batch.reduce((sum, d) => sum + far(d), 0) / n) + '%';" in script
+    assert "const allFar = rows ? batch.reduce((sum, d) => sum + far(d), 0) / n" in script, "a lot with rows: as far as its files are"
+    assert "document.getElementById('all-far').style.width = (100 * Math.min(1, allFar)) + '%';" in script
     assert "d.read = Math.max(d.read, Math.min(1, has.progress)); d.told = true;" in script, "what the puck says, and never back"
     assert "all-sent" not in page and ".reading .bar" not in page, "nothing is full, or dimmed, for having arrived"
     assert script.count("JSON.stringify(listed)") == 0 and script.count("rowsOf(listed)") == 1 and script.count("drawnOf()") == 2, \
@@ -1036,10 +1039,12 @@ def test_each_file_is_sent_with_a_request_that_tells_how_much_of_it_has_gone(upl
     assert "const figure = ', ' + Math.round(100 * far(d)) + '%';" in script
     assert "d.state === 'reading' ? (d.told ? 'Being read' + figure : 'Waiting to be read')" in script
     assert "100 * d.part" not in script and "100 * d.read" not in script, "no figure but the bar's"
-    # What is kept in the browser of a lot is the paths of what has not gone, and of what has while some has
-    # not (a folder dropped again sends only the rest), and both are taken away again.
+    # What is kept in the browser of a lot is the paths of what has not gone, and the SHA-256 of each file whose
+    # sending was cut short (it goes on from there), and both are taken away again. What has gone is told by
+    # content, by the puck (POST /check), and not by what the browser remembers of paths ('aura.sent').
     assert script.count("localStorage.setItem(") == 2 and "localStorage.setItem(UNSENT, JSON.stringify(unsent));" in script
-    assert "localStorage.setItem(SENT, JSON.stringify([...sentBefore]));" in script and "localStorage.removeItem(SENT);" in script
+    assert "localStorage.setItem(CUT, JSON.stringify(cut));" in script and "localStorage.removeItem(CUT);" in script
+    assert "sentBefore" not in script
     assert script.count("localStorage.removeItem(UNSENT);") == 3
 
 

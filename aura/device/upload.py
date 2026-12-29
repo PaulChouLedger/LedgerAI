@@ -491,6 +491,17 @@ __HEAD__
     margin-bottom: 14px; padding: 14px 20px; font-size: 14px; line-height: 1.4;
     color: var(--ink); background: var(--ember-glow); border: 1px solid var(--ember); border-radius: var(--round);
   }
+  /* Documents she was told to read through later, while she is asleep: how many, and a control that has
+     her begin now. And how long what the puck is doing with all of them will still take (`estimate`). */
+  .later, .estimate {
+    margin-bottom: 14px; padding: 14px 20px; font-size: 14px; line-height: 1.4;
+    color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: var(--round);
+  }
+  .later p, .estimate p { margin: 0; }
+  .estimate p + p { margin-top: 6px; }
+  .later button { margin-top: 12px; padding: 13px 22px; }
+  .batch .left { margin: 8px 0 0; font-size: 14px; color: var(--muted); }
+  .batch.plan .notes .err { color: var(--warm); }
   /* Beside "Files": what chooses several of them, and removes those. It asks first, here. */
   .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 48px; font-size: 14px; color: var(--muted); }
   /* On a phone what it says has a line to itself, over what is tapped. */
@@ -721,6 +732,7 @@ __HEAD__
 <div class="batch" id="batch" hidden>
   <b id="all"></b>
   <div class="bar"><i id="all-far"></i></div>
+  <p class="left" id="left" hidden></p>
   <div class="notes" id="notes"></div>
   <button type="button" class="again" id="again" hidden></button>
   <div class="each" id="each"></div>
@@ -728,6 +740,8 @@ __HEAD__
 </section>
 <section class="have">
 <p class="reads" id="reads" hidden></p>
+<div class="later" id="later" hidden><p id="later-says"></p><button type="button" id="later-go">Read them now</button></div>
+<div class="estimate" id="estimate" hidden></div>
 <nav class="path" id="path" aria-label="The folders over this one" hidden></nav>
 <div class="head"><h2 id="here">Files</h2><div class="tools" id="tools"></div></div>
 <div class="documents" id="documents"></div>
@@ -860,47 +874,115 @@ async function gather(entries) {
 
 // Folders and files that were dropped or chosen, put to the user before anything is sent: how many
 // documents in how many folders, and where they go; how many take the place of a document of the same
-// name, as any file sent does; how many are on Aura already from a lot that did not end (sent from this
-// browser, or the same size where the puck says sizes), and are not sent again; and which are left out,
-// and why. `found` is [{ rel, file | entry }], each path from the top of what was dropped.
+// name, as any file sent does; how many are on Aura already with the same content, and are not sent again;
+// whether the rest fit on the puck; and which are left out, and why. `found` is [{ rel, file | entry }],
+// each path from the top of what was dropped.
+//
+// What is the same is told by content and not by size (the same size is not the same document): the page
+// hashes the files whose path and size are a document's, and only those, and asks the puck (`POST /check`),
+// which compares them with its own and says whether everything else fits. Hashing is the browser's own
+// (`crypto.subtle`), off the page's thread, one file at a time, so thousands do not hold the page up.
 const plan = document.getElementById('plan');
 let planned = null;
-function offer(found, dirs, unread) {
+let offering = 0;               // which offer is the newest: one that was cancelled or followed stops
+const AT_ONCE = 500;            // files of a dropped folder asked of the computer together, for their size
+async function offer(found, dirs, unread) {
+  const mine = ++offering;
   const hidden = path => path.split('/').some(part => part.startsWith('.'));
   const into = rel => (here ? here + '/' : '') + rel;
   const wanted = new Set(dirs.filter(d => !hidden(d)).map(into));
   const has = new Map(listed.map(d => [pathOf(d), d]));
-  const lot = { files: [], out: [], replaces: 0, had: 0, folders: [], into: here };
+  const lot = { files: [], out: [], replaces: 0, had: 0, folders: [], into: here, room: null };
+  let candidates = [];
   for (const f of found) {
     if (hidden(f.rel)) continue;
     for (let up = parentOf(f.rel); up; up = parentOf(up)) wanted.add(into(up));
-    const path = into(f.rel), size = f.file ? f.file.size : null, there = has.get(path);
+    const path = into(f.rel);
     if (!TYPES.some(t => path.toLowerCase().endsWith(t))) lot.out.push({ path: path, why: 'file type not accepted' });
-    else if (size !== null && size > MAX_BYTES) lot.out.push({ path: path, why: 'larger than ' + (MAX_BYTES / 1048576) + ' MB' });
-    else if (there && (sentBefore.has(path) || (size !== null && typeof there.size === 'number' && there.size === size))) lot.had += 1;
-    else { if (there) lot.replaces += 1; lot.files.push({ path: path, file: f.file || null, entry: f.entry || null }); }
+    else candidates.push({ path: path, file: f.file || null, entry: f.entry || null, there: has.get(path) || null });
   }
   for (let n = 0; n < unread; n++) lot.out.push({ path: '', why: 'a folder could not be read from the computer' });
   // Each folder after the one it is in, so that it has somewhere to be made.
   lot.folders = [...wanted].filter(f => !folders.includes(f)).sort((a, b) => a.split('/').length - b.split('/').length || byName(a, b));
   lot.many = wanted.size;
   planned = lot;
+  showPlan(lot, candidates.length ? 'Looking at what Aura has already' : '');
+  // How large each is: what a dropped folder holds is asked of the computer, many at a time.
+  for (let at = 0; at < candidates.length; at += AT_ONCE) {
+    await Promise.all(candidates.slice(at, at + AT_ONCE).map(async f => {
+      if (!f.file && f.entry) { try { f.file = await fileOf(f.entry); } catch(e) { f.unread = true; } }
+    }));
+    if (mine !== offering) return;
+  }
+  for (const f of candidates) {
+    if (f.unread || !f.file) lot.out.push({ path: f.path, why: 'it could not be read from the computer' });
+    else if (f.file.size > MAX_BYTES) lot.out.push({ path: f.path, why: 'larger than ' + (MAX_BYTES / 1048576) + ' MB' });
+    else lot.files.push(f);
+  }
+  const alike = lot.files.filter(f => alikeOnAura(f.there, f.file.size));
+  for (let n = 0; n < alike.length; n++) {
+    showPlan(lot, 'Comparing ' + (n + 1) + ' of ' + alike.length + ' with what Aura has');
+    alike[n].sha256 = await hashOf(alike[n].file);
+    alike[n].checked = true;
+    if (mine !== offering) return;
+  }
+  const checked = await checkWith(alike.filter(f => f.sha256), lot.files.reduce((sum, f) => sum + f.file.size, 0));
+  if (mine !== offering) return;
+  const same = new Set(checked.same);
+  lot.had = lot.files.filter(f => same.has(f.path)).length;
+  lot.files = lot.files.filter(f => !same.has(f.path));
+  lot.replaces = lot.files.filter(f => f.there).length;
+  lot.room = checked.room;
+  showPlan(lot, '');
+}
+// The plan as it stands. `busy`: what the page is doing before it can say; nothing can be sent meanwhile.
+function showPlan(lot, busy) {
   const docs = lot.files.length;
-  document.getElementById('plan-says').textContent =
-      docs ? 'Send ' + many(docs, 'document') + (lot.many ? ' in ' + many(lot.many, 'folder') : '') + ' to ' + folderSays(here) + '?'
-    : lot.folders.length ? 'Make ' + many(lot.folders.length, 'folder') + ' in ' + folderSays(here) + '?'
+  const full = lot.room && lot.room.fits === false && docs > 0;
+  document.getElementById('plan-says').textContent = busy ? busy
+    : docs ? 'Send ' + many(docs, 'document') + (lot.many ? ' in ' + many(lot.many, 'folder') : '') + ' to ' + folderSays(lot.into) + '?'
+    : lot.folders.length ? 'Make ' + many(lot.folders.length, 'folder') + ' in ' + folderSays(lot.into) + '?'
     : 'Nothing here is to be sent';
   const notes = [];
-  const note = words => { const line = document.createElement('p'); line.textContent = words; notes.push(line); };
-  if (lot.replaces) note(lot.replaces === 1 ? '1 takes the place of a document of the same name.' : lot.replaces + ' take the place of documents of the same name.');
-  if (lot.had) note(lot.had === 1 ? '1 is on Aura already, and is not sent again.' : lot.had + ' are on Aura already, and are not sent again.');
+  const note = (words, warm) => { const line = document.createElement('p'); line.textContent = words; if (warm) line.className = 'err'; notes.push(line); };
+  if (!busy) {
+    if (full) note(lot.room.error || 'There is not room for them on Aura.', true);
+    if (lot.replaces) note(lot.replaces === 1 ? '1 takes the place of a document of the same name.' : lot.replaces + ' take the place of documents of the same name.');
+    if (lot.had) note(lot.had === 1 ? '1 is on Aura already, and is not sent again.' : lot.had + ' are on Aura already, and are not sent again.');
+  }
   if (lot.out.length) notes.push(leftOut(lot.out.length === 1 ? '1 is left out' : lot.out.length + ' are left out', lot.out));
   document.getElementById('plan-notes').replaceChildren(...notes);
   const go = document.getElementById('plan-go');
-  go.hidden = !(docs || lot.folders.length);
+  go.hidden = !!busy || full || !(docs || lot.folders.length);
   go.textContent = docs ? 'Send' : 'Make them';
-  document.getElementById('plan-not').textContent = go.hidden ? 'Close' : 'Cancel';
+  document.getElementById('plan-not').textContent = go.hidden && !busy ? 'Close' : 'Cancel';
   plan.hidden = false;
+}
+// Whether a file of this size might be the document at its path: the same size, or a puck that does not say.
+const alikeOnAura = (there, size) => !!there && (typeof there.size !== 'number' || there.size === size);
+// A file's SHA-256, in hex; '' where the browser cannot work it out (it is then sent as before, whole).
+async function hashOf(file) {
+  try {
+    const made = new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
+    return Array.from(made, b => b.toString(16).padStart(2, '0')).join('');
+  } catch(e) {
+    return '';
+  }
+}
+// Which of these files the puck has with the same content, and whether `bytes`, less those, fit: asked in
+// pieces the puck takes (at most 20,000 files and 4 MB a request), the room with the last. A puck that does
+// not answer says nothing is the same and nothing of the room.
+const CHECK_FILES_AT_MOST = 5000;
+async function checkWith(files, bytes) {
+  const same = [];
+  for (let at = 0; at < files.length; at += CHECK_FILES_AT_MOST) {
+    const answer = await tell('/check', { files: files.slice(at, at + CHECK_FILES_AT_MOST).map(f => ({ path: f.path, size: f.file.size, sha256: f.sha256 })), bytes: 0 });
+    if (!answer.ok || !Array.isArray(answer.said.same)) return { same: [], room: null };
+    same.push(...answer.said.same.map(String));
+  }
+  const saved = files.filter(f => same.includes(f.path)).reduce((sum, f) => sum + f.file.size, 0);
+  const room = await tell('/check', { files: [], bytes: Math.max(0, bytes - saved) });
+  return { same: same, room: room.ok && room.said.room && typeof room.said.room === 'object' ? room.said.room : null };
 }
 // Which were left out and why, folded: there may be hundreds. Up to 200 are listed, and how many more.
 const LISTED_AT_MOST = 200;
@@ -920,7 +1002,7 @@ function leftOut(says, out) {
   fold.append(summary, list);
   return fold;
 }
-document.getElementById('plan-not').addEventListener('click', () => { planned = null; plan.hidden = true; });
+document.getElementById('plan-not').addEventListener('click', () => { planned = null; offering += 1; plan.hidden = true; });
 document.getElementById('plan-go').addEventListener('click', () => {
   const lot = planned;
   planned = null; plan.hidden = true;
@@ -929,7 +1011,7 @@ document.getElementById('plan-go').addEventListener('click', () => {
   toMake.push(...lot.folders.filter(f => !toMake.includes(f)));
   for (const f of lot.files) {
     batch.push({ name: lastOf(f.path), path: f.path, folder: parentOf(f.path), file: f.file, entry: f.entry,
-                 state: 'waiting', part: 0, read: 0, told: false, why: '' });
+                 sha256: f.sha256 || '', checked: !!f.checked, state: 'waiting', part: 0, read: 0, told: false, why: '' });
   }
   for (const o of lot.out) batch.push({ name: lastOf(o.path), path: o.path, folder: parentOf(o.path), file: null, state: 'refused', part: 0, read: 0, told: false, why: o.why });
   showBatch();
@@ -950,12 +1032,30 @@ let batch = [];
 let pumping = false;
 let toMake = [];                // the folders of a dropped folder still to be made, each after the one it is in
 let made = 0;                   // how many of them have been made in this lot
-// What this browser sent of a lot that has not ended, by path: the same folder dropped again does not send
-// it again. Kept while the lot goes, and forgotten when it has ended.
-const SENT = 'aura.sent';
-let sentBefore = new Set();
-try { sentBefore = new Set(JSON.parse(localStorage.getItem(SENT) || '[]').map(String)); } catch(e) {}
-let sentKept = 0;
+// Files whose sending was cut short, by their SHA-256: the puck keeps what came of each for a day, and the
+// file sent again, from this page or after it was closed and the file chosen again, goes on from there
+// (`GET /upload/kept`). Until 29 December the browser kept the paths it had sent of a lot instead
+// ('aura.sent'), and a folder dropped again skipped those by path and size.
+const CUT = 'aura.cut', CUT_KEPT_AT_MOST = 500;
+let cut = [];
+try { cut = JSON.parse(localStorage.getItem(CUT) || '[]').filter(one => typeof one === 'string'); localStorage.removeItem('aura.sent'); } catch(e) {}
+function noteCut(sha256, isCut) {
+  if (!sha256) return;
+  cut = cut.filter(one => one !== sha256);
+  if (isCut) cut = [...cut, sha256].slice(-CUT_KEPT_AT_MOST);
+  try { if (cut.length) localStorage.setItem(CUT, JSON.stringify(cut)); else localStorage.removeItem(CUT); } catch(e) {}
+}
+// How much of that file the puck has from an upload that did not end: 0 when nothing, or it cannot say.
+async function keptOf(sha256) {
+  try {
+    const answer = await (await fetch(location.origin + '/upload/kept?sha256=' + sha256)).json();
+    return typeof answer.bytes === 'number' && answer.bytes > 0 ? answer.bytes : 0;
+  } catch(e) {
+    return 0;
+  }
+}
+// How long sending the lot will still take, from how fast it has gone since it began going (`sendingSince`).
+let sendingSince = 0, sentSince = 0;
 const box = document.getElementById('batch');
 const each = document.getElementById('each');
 const sendAgain = document.getElementById('again');
@@ -1013,25 +1113,31 @@ function choose(files) {
   pump();
 }
 
-// One file to the puck. `sent` is told how much of it has gone, which fetch cannot tell.
-// Gives { why }: null when the puck has it, else why not; `lost` when the puck was not reached.
-function send(f, folder, sent) {
+// One file to the puck. `sent` is told how much of it has gone, which fetch cannot tell. With its SHA-256
+// the puck keeps what arrives even when the connection is cut, and `from` sends the rest of it.
+// Gives { why }: null when the puck has it, else why not; `lost` when the puck was not reached; `room` when
+// the puck has no room for it; `again`, where to send it from, when the puck cannot go on from `from`.
+function send(f, folder, sent, sha256, from) {
+  from = sha256 && from > 0 ? from : 0;
   return new Promise(done => {
     const x = new XMLHttpRequest();
-    x.open('POST', location.origin + '/upload?name=' + encodeURIComponent(f.name) + (folder ? '&folder=' + encodeURIComponent(folder) : ''));
-    x.upload.addEventListener('progress', e => { if (e.lengthComputable && e.total) sent(e.loaded / e.total); });
+    x.open('POST', location.origin + '/upload?name=' + encodeURIComponent(f.name) + (folder ? '&folder=' + encodeURIComponent(folder) : '')
+                   + (sha256 ? '&sha256=' + sha256 : '') + (from ? '&from=' + from : ''));
+    x.upload.addEventListener('progress', e => { if (e.lengthComputable && e.total) sent((from + e.loaded) / f.size); });
     x.addEventListener('load', () => {
-      let why = null;
+      let why = null, said = {};
       if (x.status !== 200) {
-        try { why = JSON.parse(x.responseText).error; } catch(e) {}
+        try { said = JSON.parse(x.responseText) || {}; why = said.error; } catch(e) {}
         why = why || 'refused';
       }
-      done({ why: why, lost: false });
+      done({ why: why, lost: false, room: x.status === 507,
+             again: x.status === 409 && typeof said.bytes === 'number' ? (said.bytes < f.size ? said.bytes : 0)
+                  : x.status === 422 && sha256 ? 0 : undefined });
     });
     for (const ended of ['error', 'abort', 'timeout']) {
       x.addEventListener(ended, () => done({ why: 'the connection to Aura was lost', lost: true }));
     }
-    x.send(f);
+    x.send(from ? f.slice(from) : f);
   });
 }
 
@@ -1061,27 +1167,78 @@ async function pump() {
       try { d.file = await fileOf(d.entry); } catch(e) { d.state = 'refused'; d.why = 'it could not be read from the computer'; continue; }
     }
     if (d.file.size > MAX_BYTES) { d.state = 'refused'; d.why = 'larger than ' + (MAX_BYTES / 1048576) + ' MB'; d.file = null; continue; }
-    const answer = await send(d.file, d.folder || '', part => { d.part = part; showBatch(); });
+    d.size = d.file.size;
+    if (!d.sha256) d.sha256 = await hashOf(d.file);
+    // One whose path and size are a document's, and that no plan has compared: the puck is asked first.
+    if (d.sha256 && !d.checked && alikeOnAura(onAura(d.path || d.name), d.size)) {
+      d.checked = true;
+      const asks = await tell('/check', { files: [{ path: d.path || d.name, size: d.size, sha256: d.sha256 }], bytes: 0 });
+      if (asks.ok && Array.isArray(asks.said.same) && asks.said.same.length) {
+        d.state = 'reading'; d.read = 0; d.told = false; d.since = asked; d.had = true; d.file = null; d.entry = null;
+        showBatch();
+        continue;
+      }
+    }
+    let from = cut.includes(d.sha256) ? await keptOf(d.sha256) : 0;
+    if (from >= d.size) from = 0;
+    if (!sendingSince) { sendingSince = Date.now(); sentSince = sentOf(); }
+    const sent = part => { d.part = part; showBatch(); };
+    let answer = await send(d.file, d.folder || '', sent, d.sha256, from);
+    if (answer.again !== undefined) answer = await send(d.file, d.folder || '', sent, d.sha256, answer.again);    // once
     if (answer.lost) {
       d.state = 'lost'; d.why = answer.why;
+      if (d.part > 0) noteCut(d.sha256, true);
       lose('the connection to Aura was lost');
+    } else if (answer.room) {
+      // Nothing more fits: the rest are not sent, and say why in the puck's words.
+      d.state = 'refused'; d.why = answer.why;
+      for (const w of batch) if (w.state === 'waiting') { w.state = 'refused'; w.why = answer.why; w.file = null; w.entry = null; }
     } else if (answer.why !== null) {
       d.state = 'refused'; d.why = answer.why;
     } else {
       d.state = 'reading'; d.read = 0; d.told = false;
       d.since = asked;                          // what the puck says of it is taken from an answer asked for after this
       d.file = null; d.entry = null;            // it is on the puck: nothing of it is held here any more
-      sentBefore.add(d.path || d.name);
+      noteCut(d.sha256, false);
     }
     showBatch();
     soonDocuments();
   }
   pumping = false;
+  sendingSince = 0;
   showBatch();
+}
+// The document the puck last listed at that path, or none.
+let onAuraOf = null, onAuraBy = new Map();
+function onAura(path) {
+  if (onAuraOf !== listed) { onAuraOf = listed; onAuraBy = new Map(listed.map(d => [pathOf(d), d])); }
+  return onAuraBy.get(path) || null;
+}
+// How much of the lot has gone to the puck, in bytes: what was sent of each, and of the one going.
+function sentOf() {
+  return batch.reduce((sum, d) => sum + (d.had || !d.size ? 0
+    : d.state === 'sending' ? d.part * d.size
+    : ['reading', 'through', 'ready', 'unusable'].includes(d.state) ? d.size : 0), 0);
+}
+// How long a thing will still take, rounded as it is said: "under a minute", "about 4 minutes", "about 1 hour
+// 20 minutes", "about 5 hours", "about 2 days".
+function leftSays(seconds) {
+  if (seconds < 50) return 'under a minute';
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  if (minutes < 60) return minutes === 1 ? 'about a minute' : 'about ' + minutes + ' minutes';
+  const hours = seconds / 3600;
+  if (hours < 3) {
+    const whole = Math.floor(hours), tens = Math.round((minutes - whole * 60) / 10) * 10;
+    return tens === 60 ? 'about ' + (whole + 1) + ' hours'
+         : 'about ' + (whole === 1 ? '1 hour' : whole + ' hours') + (tens ? ' ' + tens + ' minutes' : '');
+  }
+  if (hours < 36) return 'about ' + Math.round(hours) + ' hours';
+  const days = Math.round(hours / 24);
+  return days === 1 ? 'about a day' : 'about ' + days + ' days';
 }
 
 sendAgain.addEventListener('click', () => {
-  for (const d of batch) if (d.state === 'lost' && (d.file || d.entry)) { d.state = 'waiting'; d.why = ''; }
+  for (const d of batch) if (d.state === 'lost' && (d.file || d.entry)) { d.state = 'waiting'; d.why = ''; d.part = 0; }
   showBatch();
   pump();
 });
@@ -1121,11 +1278,25 @@ function showBatchNow() {
   const count = state => tally[state] || 0;
   const ready = count('ready'), lost = count('lost'), waiting = count('waiting'), sending = count('sending');
   const done = ready + count('unusable') + count('refused');
-  document.getElementById('all-far').style.width = (100 * batch.reduce((sum, d) => sum + far(d), 0) / n) + '%';
   const read = count('through');
   const over = !waiting && !sending && !count('reading') && !read;
   const rows = n <= ROWS_UP_TO;
   const left = waiting + sending;
+  // A lot with a row for each has a bar as long as its files are on their way; a large one, the bar its
+  // words count: so many sent of so many, and then so many read (until 29 December the large one's bar was
+  // the rows' too, and stood at 12 % over "Sending 241 of 600": sent is three tenths of a file's way).
+  const going = batch.find(d => d.state === 'sending');
+  const allFar = rows ? batch.reduce((sum, d) => sum + far(d), 0) / n
+    : waiting || sending ? (n - left - count('refused') + (going ? going.part : 0)) / Math.max(1, n - count('refused'))
+    : count('reading') ? done / n
+    : batch.reduce((sum, d) => sum + far(d), 0) / n;
+  document.getElementById('all-far').style.width = (100 * Math.min(1, allFar)) + '%';
+  // How long the sending will still take, from how fast it has gone: said once it has gone for a while.
+  const toSend = batch.reduce((sum, d) => sum + (d.state === 'waiting' || d.state === 'sending' ? (d.size || (d.file ? d.file.size : 0)) * (1 - (d.state === 'sending' ? d.part : 0)) : 0), 0);
+  const gone = sentOf() - sentSince, took = (Date.now() - sendingSince) / 1000;
+  const leftLine = document.getElementById('left');
+  leftLine.hidden = !(sendingSince && (waiting || sending) && took >= 3 && gone > 0 && toSend > 0);
+  leftLine.textContent = leftLine.hidden ? '' : leftSays(toSend / (gone / took)) + ' left to send';
   document.getElementById('all').textContent =
       toMake.length && waiting ? 'Making folders: ' + made + ' of ' + (made + toMake.length)
     : (waiting || sending) && !rows ? 'Sending ' + (n - left - count('refused') + 1) + ' of ' + (n - count('refused')) + ', ' + left + ' left. Keep this page open until they are sent.'
@@ -1153,11 +1324,11 @@ function showBatchNow() {
   }
   const anew = batch.filter(d => d.state === 'lost' && (d.file || d.entry)).length;
   sendAgain.hidden = !(over && anew);
-  sendAgain.textContent = anew === 1 ? 'Send it again' : 'Send ' + anew + ' again';
+  sendAgain.textContent = anew === 1 ? 'Continue sending' : 'Continue sending the ' + anew + ' left';
   if (over && lost > anew) {
     const how = document.createElement('p');
     how.textContent = 'Choose ' + (lost - anew === 1 ? 'it' : 'them') + ' again to send ' + (lost - anew === 1 ? 'it' : 'them') + '.'
-                    + (sentBefore.size ? ' A folder chosen or dropped again sends only what Aura does not have yet.' : '');
+                    + ' What Aura has already is not sent again, and a file that was cut short goes on where it stopped.';
     notes.append(how);
   }
   if (!rows && each.firstChild) { each.replaceChildren(); for (const d of batch) d.row = null; }
@@ -1181,11 +1352,6 @@ function showBatchNow() {
   try {
     if (unsent.length) localStorage.setItem(UNSENT, JSON.stringify(unsent));
     else localStorage.removeItem(UNSENT);
-  } catch(e) {}
-  // What was sent of it, while some is still to go; forgotten once it has all gone.
-  try {
-    if (!unsent.length && !lost) { if (sentBefore.size || sentKept) { localStorage.removeItem(SENT); sentBefore.clear(); sentKept = 0; } }
-    else if (sentBefore.size !== sentKept) { localStorage.setItem(SENT, JSON.stringify([...sentBefore])); sentKept = sentBefore.size; }
   } catch(e) {}
 }
 
@@ -1342,6 +1508,8 @@ async function showDocuments() {
   says.hidden = !reads.length;
   says.textContent = !reads.length ? '' : 'Aura is reading ' + (reads.length === 1 ? 'a document' : reads.length + ' documents')
       + ' through and answers nothing meanwhile. She is ready ' + inAbout(Math.max(...reads.map(d => d.ready_in_s))) + '.';
+  showLater(found);
+  const works = showEstimate(answer.estimate);
   const anew = drawnOf() !== drawn;
   if (anew) asksOnUntil = Date.now() + __ASKS_ON_MS__;
   if (said || anew) draw();
@@ -1349,8 +1517,59 @@ async function showDocuments() {
   // Asked again while a file is still to be read, or is read through; and for a while after anything
   // changed: Aura begins to read a long document through some seconds after the puck has read it (when
   // nobody has spoken to her for eight), and until then the puck lists it as ready.
-  if (found.some(d => (!('error' in d) && !('passages' in d)) || through(d)) || Date.now() < asksOnUntil)
+  if (found.some(d => (!('error' in d) && !('passages' in d)) || through(d)) || works || Date.now() < asksOnUntil)
     again = setTimeout(showDocuments, listingEvery());
+}
+
+// Documents she was told to read through later (on the puck, "Read them later"): she reads them while she is
+// asleep, and they say nothing of it, as she answers meanwhile (`ready_in_s` is none). The control has her
+// begin now (`POST /reading/go_on`); she then answers nothing until she has read them, which is said.
+const putOff = d => 'passages' in d && typeof d.read_through === 'number' && d.read_through < 1 && d.ready_in_s === null;
+let laterSaid = '';             // what the puck answered the control, until the documents are no longer put off
+function showLater(documents) {
+  const waiting = documents.filter(putOff).length;
+  if (!waiting) laterSaid = '';
+  document.getElementById('later').hidden = !waiting;
+  document.getElementById('later-says').textContent = laterSaid || (waiting === 1 ? '1 document is' : waiting + ' documents are')
+      + ' left to be read through while Aura is asleep. Read now, she answers nothing until she has read '
+      + (waiting === 1 ? 'it' : 'them') + '.';
+  document.getElementById('later-go').hidden = !!laterSaid;
+}
+document.getElementById('later-go').addEventListener('click', async () => {
+  document.getElementById('later-go').disabled = true;
+  const answer = await tell('/reading/go_on');
+  document.getElementById('later-go').disabled = false;
+  laterSaid = answer.ok ? 'Aura begins reading them through now.'
+            : answer.said === 'Aura is locked' ? 'Aura is locked. Open her on the puck, then try again.'
+            : answer.said === 'connection error' ? '' : 'Aura did not begin: ' + answer.said + '.';
+  if (!answer.ok && !laterSaid) laterSaid = 'Aura could not be reached. Try again.';
+  if (!answer.ok) setTimeout(() => { laterSaid = ''; showLater(listed); }, 6000);
+  showLater(listed);
+  setTimeout(showDocuments, 0);
+});
+
+// How long what the puck does with all the documents will still take, as it says (`estimate`): until all
+// can be asked about, and until all are summarised. Each with how many are done of how many, how long is
+// left, that it is still being worked out, or that it is paused and why. Gives whether anything waits.
+function showEstimate(estimate) {
+  const lines = [];
+  const line = (what, one) => {
+    if (!one || typeof one !== 'object') return;
+    const done = Math.max(0, Number(one.done) || 0), waiting = Math.max(0, Number(one.waiting) || 0);
+    if (!waiting) return;
+    const left = typeof one.left_s === 'number' && one.left_s >= 0 ? leftSays(one.left_s) : '';
+    const why = one.paused === 'conversation' ? 'while Aura is spoken to' : one.paused === 'summary_report' ? 'while Aura writes a summary report' : '';
+    lines.push(what + ': ' + done.toLocaleString('en-US') + ' of ' + (done + waiting).toLocaleString('en-US') + ', '
+             + (one.paused ? 'paused ' + (why || 'for now') + (left ? ', then ' + left + ' left' : '')
+                : left ? left + ' left' : 'working out how long'));
+  };
+  if (estimate && typeof estimate === 'object') {
+    line('Ready to be asked about', estimate.askable);
+    line('Summaries written', estimate.summaries);
+  }
+  document.getElementById('estimate').hidden = !lines.length;
+  document.getElementById('estimate').replaceChildren(...lines.map(words => { const p = document.createElement('p'); p.textContent = words; return p; }));
+  return lines.length > 0;
 }
 
 // The rows, from what the puck last gave. Each has a control that removes

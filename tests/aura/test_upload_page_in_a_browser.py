@@ -512,7 +512,7 @@ def test_when_aura_is_not_reached_the_rest_is_kept_and_sent_again_at_a_tap(page,
     said = page.says()
     assert said["each"] == [["one.txt", "lost", "Not sent: the connection to Aura was lost"],
                             ["two.txt", "lost", "Not sent: the connection to Aura was lost"]]
-    assert said["again"] == "Send 2 again" and (said["far"], said["bars"]) == (0, [0, 0])
+    assert said["again"] == "Continue sending the 2 left" and (said["far"], said["bars"]) == (0, [0, 0])
     assert list(device.input.iterdir()) == []
     page.network()
     page.tap("#again")
@@ -532,7 +532,8 @@ def test_a_page_closed_in_the_middle_says_once_what_had_not_been_sent(page, devi
     said = page.says()
     assert said["lot"] == "None of the 2 documents was sent" and said["again"] is None, "the files went with the page"
     assert said["each"] == [[name, "lost", "Not sent: the page was closed"] for name in ("one.txt", "two.txt")]
-    assert said["notes"][-1] == "Choose them again to send them."
+    assert said["notes"][-1] == ("Choose them again to send them. What Aura has already is not sent again, "
+                                 "and a file that was cut short goes on where it stopped.")
     page.open()
     assert page.says()["lot"] is None, "said once"
 

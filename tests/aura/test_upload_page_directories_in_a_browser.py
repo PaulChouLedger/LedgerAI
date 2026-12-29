@@ -132,7 +132,7 @@ def test_a_lost_connection_goes_on_with_the_rest_and_the_folder_dropped_again_se
     page.run(FAKES)
     # The connection goes after two files.
     page.run("""window.realSend = send; window.sends = 0;
-      send = (f, folder, sent) => ++window.sends > 2 ? Promise.resolve({ why: 'the connection to Aura was lost', lost: true }) : realSend(f, folder, sent);""")
+      send = (...given) => ++window.sends > 2 ? Promise.resolve({ why: 'the connection to Aura was lost', lost: true }) : realSend(...given);""")
     tree = {"Trip": {f"day {n}.txt": f"Day {n} of the trip.\n" for n in range(1, 6)}}
     dropped(page, tree)
     page.run("document.getElementById('plan-go').click()")
@@ -140,9 +140,9 @@ def test_a_lost_connection_goes_on_with_the_rest_and_the_folder_dropped_again_se
     device.read()
     page.run("showDocuments()")
     page.until("!document.getElementById('again').hidden", "what was not sent, once the two are read")
-    assert page.run(LOT)["again"] == "Send 3 again"
+    assert page.run(LOT)["again"] == "Continue sending the 3 left"
     assert len(list((device.input / "Trip").iterdir())) == 2
-    assert json.loads(page.run("localStorage.getItem('aura.sent')")) == ["Trip/day 1.txt", "Trip/day 2.txt"]
+    assert page.run("localStorage.getItem('aura.sent')") is None, "what went is told by content, by the puck"
     # The same folder dropped again, as after the page was closed: only what the puck does not have goes.
     page.run("send = realSend; showDocuments()")
     page.until("listed.length === 2", "the two that went, listed")
@@ -152,7 +152,6 @@ def test_a_lost_connection_goes_on_with_the_rest_and_the_folder_dropped_again_se
     page.run("document.getElementById('plan-go').click()")
     page.until("document.getElementById('all').textContent.startsWith('Aura is reading')", "the rest sent")
     assert len(list((device.input / "Trip").iterdir())) == 5
-    page.until("localStorage.getItem('aura.sent') === null", "forgotten once all of it has gone")
 
 
 def test_five_thousand_dropped_are_planned_quickly_and_a_folder_of_thousands_draws_two_hundred_rows(page, device):
