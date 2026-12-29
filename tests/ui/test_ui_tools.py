@@ -188,6 +188,9 @@ GOING = json.dumps([{"name": "car_insurance.pdf", "state": "going", "says": "Bei
                     {"name": "holiday_photos.pdf", "state": "going", "says": "Being removed"}])
 KEPT = json.dumps([{"name": "jury_summons.pdf", "state": "reading", "says": "Being read"},
                    {"name": "holiday_photos.pdf", "state": "kept", "says": "Could not be removed"}])
+IN_A_FOLDER = json.dumps([{"name": "Home/Bills", "label": "Bills", "state": "folder", "says": "2 documents"},
+                          {"name": "Home/Old", "label": "Old", "state": "folder", "says": "Empty"},
+                          {"name": "Home/lease.pdf", "label": "lease.pdf", "state": "ready", "says": "Ready to be asked about"}])
 MANY_DOCUMENTS = json.dumps([{"name": f"receipt_{n:04}.pdf", "state": "ready", "says": "Ready to be asked about"} for n in range(888)])
 # She reads a document through and answers nothing meanwhile (aura/llm/reads.py): what the face is told then.
 READS = {"reading": "true", "readSays": "Reading your document", "readyIn": "Ready in about 4 minutes",
@@ -468,6 +471,13 @@ STATES = {
     "the files page with a phone let in": (
         {"page": "files", "files": "documents", "where": "192.168.1.20", "connected": "phone", "paired": 2, "documents": DOCUMENTS},
         {"documents", "select", "forget", "connect", "back"}),
+    # A folder open: its folders first, then its documents; the line over the list names it.
+    "the documents of a folder": (
+        {"page": "files", "files": "documents", "where": "192.168.1.20", "paired": 2, "within": "Home", "documents": IN_A_FOLDER},
+        {"documents", "select", "forget", "connect", "back"}),
+    "an empty folder": (
+        {"page": "files", "files": "documents", "where": "192.168.1.20", "within": "Home/Old", "documents": "[]"},
+        {"documents", "connect", "back"}),
     # "Select" alone under the list: nothing is let in, so there is nothing to forget beside it.
     "the documents with nothing let in": (
         {"page": "files", "files": "documents", "documents": DOCUMENTS}, {"documents", "select", "connect", "back"}),

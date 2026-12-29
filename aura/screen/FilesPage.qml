@@ -19,6 +19,11 @@
 // where it is. While they go, their rows say "Being removed"; one that could not be removed stays and says so.
 // Each row also ends in a bin, which is a shorter way to the same: a tap on it begins the choosing with that
 // document chosen.
+//
+// The documents are in the folders they were sent in, as the upload page has them: the list is of one folder
+// (`within`), its folders first, each saying what is in it, then its documents, each by its own name. A tap on
+// a folder opens it, the line over the list names it, and the way back goes up one. A folder is not chosen
+// and not removed here; what is chosen is chosen in the folder that is open.
 import QtQuick
 import LiquidGlass
 import AuraKit
@@ -35,7 +40,8 @@ Item {
     property string connected: ""            // what was let in since the page was opened: "phone", "computer" or ""
     property int paired: 0                   // how many phones and computers are let in, in all
     property string network: ""              // the Wi-Fi network the device is on
-    property var documents: []               // each its name, its state ("ready", "reading", "through" or "refused") and what is said of it
+    property var documents: []               // the open folder's rows: its folders ("folder"), then its documents, each its name, label, state and what is said of it
+    property string within: ""               // the folder that is open, by its path; "" for the top
     property string removing: ""             // the document that is shown alone, with the control that removes it
     property bool picking: false             // the documents are being chosen, to be removed together
     property var picked: []                  // the names of the ones that are chosen
@@ -52,7 +58,7 @@ Item {
     signal computerTapped()
     signal documentsTapped()                 // where a phone or a computer is let in: list the documents
     signal forgetTapped()                    // forget every phone and computer that was let in
-    signal documentTapped(string name)       // a document in the list
+    signal documentTapped(string name)       // a document in the list, or a folder: it opens
     signal removeTapped()                    // remove the document that is shown alone, or the ones that were chosen
     signal selectTapped()                    // "Select", under the list: the documents are chosen from now on
     signal pickTapped(string name)           // the bin at the end of a row: the same, with that document chosen
@@ -62,11 +68,11 @@ Item {
     readonly property bool connecting: view === "connect"
     readonly property bool alone: !connecting && removing !== ""
     readonly property bool asking: !connecting && !alone && many
-    // How many documents can be chosen: all but the ones that are on their way out.
+    // How many documents can be chosen here: all but the folders and the ones that are on their way out.
     readonly property int choosable: {
         let count = 0
         for (let i = 0; i < documents.length; i++)
-            if (documents[i].state !== "going")
+            if (documents[i].state !== "going" && documents[i].state !== "folder")
                 count++
         return count
     }
@@ -80,12 +86,14 @@ Item {
     // The list begins at its top each time the page is opened, and stays where the finger left it while its
     // rows change (WifiPage.qml does the same, and says why).
     onVisibleChanged: if (visible) list.positionViewAtBeginning()
+    onWithinChanged: list.positionViewAtBeginning()
     onDocumentsChanged: {
         for (let i = 0; i < documents.length; i++) {
+            const each = Object.assign({ "label": documents[i].name.split("/").pop() }, documents[i])
             if (i < rows.count)
-                rows.set(i, documents[i])
+                rows.set(i, each)
             else
-                rows.append(documents[i])
+                rows.append(each)
         }
         if (rows.count > documents.length)
             rows.remove(documents.length, rows.count - documents.length)
@@ -432,7 +440,9 @@ Item {
         Type {
             objectName: "connected"
             anchors.horizontalCenter: parent.horizontalCenter; y: 204
+            width: Math.min(implicitWidth, 620); elide: Text.ElideLeft; textFormat: Text.PlainText
             text: page.says !== "" ? page.says
+                : page.within !== "" ? page.within.split("/").join(" / ")
                 : page.connected === "phone" ? "A phone is connected"
                 : page.connected === "computer" ? "A computer is connected"
                 : page.summary ? "A summary report is ready to read"
@@ -440,7 +450,7 @@ Item {
                 : page.paired === 1 ? "1 phone or computer can send documents"
                 : page.paired + " phones and computers can send documents"
             size: Look.note
-            color: page.says !== "" || page.connected !== "" ? Look.ink : page.summary ? Look.light : Look.dim
+            color: page.says !== "" || page.within !== "" || page.connected !== "" ? Look.ink : page.summary ? Look.light : Look.dim
         }
         GlassSurface {
             objectName: "documents"
@@ -451,7 +461,7 @@ Item {
                 objectName: "none"
                 visible: page.documents.length === 0
                 anchors.centerIn: parent
-                text: "No documents yet"; size: Look.body; color: Look.dim
+                text: page.within !== "" ? "This folder is empty" : "No documents yet"; size: Look.body; color: Look.dim
             }
             ListView {
                 id: list
@@ -465,17 +475,19 @@ Item {
                     id: row
                     required property int index
                     required property string name
+                    required property string label
                     required property string state
                     required property string says
-                    objectName: "document " + name
+                    objectName: (folder ? "folder " : "document ") + name
                     readonly property bool chosen: page.picked.indexOf(name) >= 0
                     readonly property bool going: state === "going"
+                    readonly property bool folder: state === "folder"
                     width: list.width; height: 104    // three and most of the fourth are seen: there are more
-                    opacity: going ? 0.4 : touch.pressed || picking.pressed ? 0.5 : 1
+                    opacity: going || folder && page.picking ? 0.4 : touch.pressed || picking.pressed ? 0.5 : 1
                     // While the documents are chosen, a circle where the document's mark is: filled for one that is.
                     Rectangle {
                         objectName: row.chosen ? "chosen" : "not chosen"
-                        visible: page.picking
+                        visible: page.picking && !row.folder
                         x: 40; anchors.verticalCenter: parent.verticalCenter
                         width: Look.icon; height: Look.icon; radius: height / 2
                         color: row.chosen ? Look.light : "transparent"
@@ -484,9 +496,9 @@ Item {
                     }
                     Icon {
                         objectName: "mark"
-                        visible: !page.picking
+                        visible: !page.picking || row.folder
                         x: 40; anchors.verticalCenter: parent.verticalCenter
-                        name: row.state === "refused" ? "file-x" : "file-text"; size: Look.icon
+                        name: row.folder ? "folder" : row.state === "refused" ? "file-x" : "file-text"; size: Look.icon
                         color: row.state === "refused" ? Look.warm : Look.ink
                         opacity: row.state === "reading" ? 0.5 : 1
                     }
@@ -494,7 +506,7 @@ Item {
                     Type {
                         x: 112; y: 14
                         width: parent.width - x - 112; elide: Text.ElideMiddle
-                        text: row.name; size: Look.body; weight: Look.strong; textFormat: Text.PlainText
+                        text: row.label; size: Look.body; weight: Look.strong; textFormat: Text.PlainText
                     }
                     Type {
                         objectName: "says"
@@ -510,10 +522,10 @@ Item {
                     // A tap on the row shows the document alone, with the control that removes it; while the
                     // documents are chosen it chooses this one, or lets it go, and then the whole row takes it.
                     Item {
-                        width: parent.width - (page.picking ? 0 : bin.width); height: parent.height
+                        width: parent.width - (bin.visible ? bin.width : 0); height: parent.height
                         TapHandler {
                             id: touch
-                            enabled: !row.going
+                            enabled: !row.going && !(row.folder && page.picking)
                             gesturePolicy: TapHandler.ReleaseWithinBounds
                             longPressThreshold: 0           // held as long as it likes, it is still a tap (Qt drops one held 0.8 s)
                             onTapped: page.documentTapped(row.name)
@@ -524,7 +536,7 @@ Item {
                     Item {
                         id: bin
                         objectName: "choose " + row.name
-                        visible: !page.picking && !row.going
+                        visible: !page.picking && !row.going && !row.folder
                         anchors.right: parent.right
                         width: 112; height: parent.height
                         Icon {
@@ -626,7 +638,7 @@ Item {
             objectName: "its name"
             anchors.horizontalCenter: parent.horizontalCenter; y: 196
             width: Math.min(implicitWidth, 560); elide: Text.ElideMiddle
-            text: page.removing; size: Look.title; weight: Look.strong; textFormat: Text.PlainText
+            text: page.removing.split("/").pop(); size: Look.title; weight: Look.strong; textFormat: Text.PlainText
         }
         Type {
             objectName: "what became of it"

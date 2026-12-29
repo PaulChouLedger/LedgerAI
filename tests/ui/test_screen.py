@@ -204,7 +204,7 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "step": "", "hidden": False, "online": "", "signIn": False, "portal": "",
                                "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
                                "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck",
-                               "documents": [], "report": "", "words": "", "handle": "", "begun": False, "update": "", "updateSays": "", "fetching": False, "finish": False, "asleepAfter": "15 minutes", "summary": False,
+                               "documents": [], "within": "", "report": "", "words": "", "handle": "", "begun": False, "update": "", "updateSays": "", "fetching": False, "finish": False, "asleepAfter": "15 minutes", "summary": False,
                                "removing": "", "following": False, "clock": result["clock"][0], "day": result["clock"][1],
                                "picking": False, "picked": [], "many": False, "filesSay": "",
                                "late": False, "sure": False, "trouble": "", "troubleSays": "",

@@ -124,7 +124,7 @@ def starting():
 NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking": False, "choosing": "", "about": "",
            "joining": "", "refused": "", "step": "", "hidden": False, "online": "", "signIn": False, "portal": "", "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
            "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck", "updateSays": "", "fetching": False, "finish": False, "asleepAfter": "15 minutes", "summary": False,
-           "documents": [], "report": "", "words": "",
+           "documents": [], "within": "", "report": "", "words": "",
            "handle": "", "begun": False, "update": "", "removing": "", "following": False,
            "picking": False, "picked": [], "many": False, "filesSay": "",
            "late": False, "sure": False, "trouble": "", "troubleSays": "",
@@ -1432,10 +1432,10 @@ def test_where_the_device_has_a_name_on_the_network_it_is_what_a_computer_is_giv
 def test_the_documents_are_listed_as_the_app_has_them(told):
     shown = told.opens("files").on("files.listed", **LETS_IN).face.shows()
     assert shown["documents"] == [
-        {"name": "car_insurance.pdf", "state": "ready", "says": "Ready to be asked about"},
-        {"name": "holiday_photos.pdf", "state": "refused", "says": "Cannot be used: there is no text in it"},
-        {"name": "jury_summons.pdf", "state": "reading", "says": "Waiting to be read"},
-        {"name": "empty.txt", "state": "ready", "says": "Ready to be asked about"}], "in the app's order: by name"
+        {"name": "car_insurance.pdf", "label": "car_insurance.pdf", "state": "ready", "says": "Ready to be asked about"},
+        {"name": "holiday_photos.pdf", "label": "holiday_photos.pdf", "state": "refused", "says": "Cannot be used: there is no text in it"},
+        {"name": "jury_summons.pdf", "label": "jury_summons.pdf", "state": "reading", "says": "Waiting to be read"},
+        {"name": "empty.txt", "label": "empty.txt", "state": "ready", "says": "Ready to be asked about"}], "in the app's order: by name"
 
 
 def test_a_document_is_being_read_when_the_app_says_how_far_and_waits_to_be_read_until_then(told):
@@ -1972,13 +1972,112 @@ def test_one_removed_by_a_tap_on_its_row_goes_as_it_did_and_the_page_says_nothin
 
 
 def test_a_documents_name_goes_to_the_app_as_it_is(told):
-    name = "Mum's letters (2) & <b>notes</b>.pdf"
+    name = "Mum's letters (2) & <b>notes<b>.pdf"         # a "/" is between folders: no file's own name has one
     told.opens("files").on("files.listed", **{**LISTED, "documents": [{"name": name, "passages": 2}]})
     told.face.list_documents()
     told.face.asks()
     told.face.choose_document(name)
     told.face.remove_document()
     assert told.face.asks() == [("files.remove", {"name": name})]
+
+
+# --- The documents in their folders -------------------------------------------------------
+# The puck's files page has the folders the upload page has (files.listed's "folders", which has the empty ones too):
+# a folder opens at a tap, and the way back goes up one. The names are made up.
+
+FOLDERED = {**LISTED,
+            "documents": [{"name": "Home/Bills/water.pdf", "passages": 3}, {"name": "Home/lease.pdf", "passages": 9},
+                          {"name": "Home/Bills/power.pdf"}, {"name": "notes.txt", "passages": 1},
+                          {"name": "Work/plan.docx", "error": "there is no text in it"}],
+            "folders": ["Home", "Home/Bills", "Home/Old", "Work"]}
+
+
+def in_folders(told):
+    told.opens("files").on("files.listed", **FOLDERED)
+    told.face.list_documents()
+    told.face.asks()
+    return told
+
+
+def test_the_files_page_lists_its_folders_first_and_says_what_is_in_each(told):
+    shown = in_folders(told).face.shows()
+    assert shown["within"] == "" and shown["documents"] == [
+        {"name": "Home", "label": "Home", "state": "folder", "says": "2 folders and 3 documents"},
+        {"name": "Work", "label": "Work", "state": "folder", "says": "1 document"},
+        {"name": "notes.txt", "label": "notes.txt", "state": "ready", "says": "Ready to be asked about"}], \
+        "the documents in folders are in their folders' rows, counted with the ones in the folders under them"
+
+
+def test_a_folder_opens_at_a_tap_and_the_way_back_goes_up_one_folder_at_a_time(told):
+    in_folders(told).face.choose_document("Home")
+    assert told.face.shows()["within"] == "Home" and rows(told) == [
+        ("Home/Bills", "folder", "2 documents"), ("Home/Old", "folder", "Empty"),
+        ("Home/lease.pdf", "ready", "Ready to be asked about")]
+    assert [row["label"] for row in told.face.shows()["documents"]] == ["Bills", "Old", "lease.pdf"]
+    told.face.choose_document("Home/Bills")
+    assert told.face.shows()["within"] == "Home/Bills" and [row[0] for row in rows(told)] == ["Home/Bills/water.pdf", "Home/Bills/power.pdf"]
+    told.face.back()
+    assert told.face.shows()["within"] == "Home"
+    told.face.back()
+    assert told.face.shows()["within"] == "" and told.face.page == "files"
+    told.face.back()
+    assert told.face.page != "files"
+    assert told.opens("files").on("files.listed", **FOLDERED).face.shows()["within"] == "", "the page opens at the top again"
+
+
+def test_a_folder_that_is_not_in_the_open_one_is_not_opened(told):
+    in_folders(told).face.choose_document("Home/Bills")
+    assert told.face.shows()["within"] == "" and told.face.shows()["removing"] == ""
+
+
+def test_a_document_in_a_folder_is_shown_alone_and_removed_by_its_whole_path(told):
+    in_folders(told).face.choose_document("Home")
+    told.face.choose_document("Home/lease.pdf")
+    assert told.face.shows()["removing"] == "Home/lease.pdf"
+    told.face.back()
+    assert told.face.shows()["removing"] == "" and told.face.shows()["within"] == "Home", "from the document to its folder"
+    told.face.choose_document("Home/lease.pdf")
+    told.face.remove_document()
+    assert told.face.asks() == [("files.remove", {"name": "Home/lease.pdf"})] and told.face.shows()["within"] == "Home"
+
+
+def test_what_is_chosen_is_chosen_in_the_open_folder_and_a_folder_is_not(told):
+    in_folders(told).face.choose_document("Home")
+    told.face.choose_document("Home/Bills")
+    told.face.pick_documents()
+    told.face.choose_document("Home/Bills")     # nothing is opened, and a folder is not chosen
+    assert told.face.shows()["within"] == "Home/Bills" and chosen(told)["picked"] == []
+    told.face.choose_all()
+    assert chosen(told)["picked"] == ["Home/Bills/water.pdf", "Home/Bills/power.pdf"]
+    assert chosen(told)["filesSay"] == "2 of 2 selected", "of the documents in the folder"
+    told.face.choose_all()
+    assert chosen(told)["picked"] == []
+
+
+def test_while_documents_are_chosen_the_way_back_stops_the_choosing_before_it_goes_up(told):
+    in_folders(told).face.choose_document("Home")
+    told.face.pick_documents()
+    told.face.back()
+    assert chosen(told)["picking"] is False and told.face.shows()["within"] == "Home"
+    told.face.choose_document("Home/Old")
+    told.face.pick_documents()
+    assert chosen(told)["picking"] is False, "an empty folder has nothing to choose"
+
+
+def test_the_page_goes_up_from_a_folder_that_was_removed_in_a_browser(told):
+    in_folders(told).face.choose_document("Home")
+    told.face.choose_document("Home/Bills")
+    told.on("files.listed", **{**FOLDERED, "documents": [{"name": "notes.txt", "passages": 1}], "folders": ["Home", "Work"]})
+    assert told.face.shows()["within"] == "Home" and rows(told) == []
+    told.on("files.listed", **{**FOLDERED, "documents": [], "folders": []})
+    assert told.face.shows()["within"] == "" and rows(told) == []
+
+
+def test_without_the_folders_from_the_app_the_documents_names_still_say_them(told):
+    """An app of before files.listed had "folders" lists the documents alone, each by its path."""
+    in_folders(told).on("files.listed", **{**LISTED, "documents": FOLDERED["documents"]})
+    assert [row[0] for row in rows(told)] == ["Home", "Work", "notes.txt"]
+    assert told.face.shows()["documents"][0]["says"] == "1 folder and 3 documents", "the empty folder is not known"
 
 
 def test_the_files_page_closes_as_the_settings_do_and_what_it_showed_lets_nothing_in(told):

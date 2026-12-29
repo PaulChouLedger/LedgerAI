@@ -190,10 +190,15 @@ screen.py hands it the events and the taps and sets what it says on the face.
     connected   what was let in since the page was opened: "phone",
                 "computer" or ""
     paired      how many phones and computers are let in, in all
-    documents   the documents on the device: each its "name", its "state"
-                ("ready" to be asked about, "reading", "through": she reads
-                it through, or it waits for that, or "refused": nothing
-                could be made of it) and what the page "says" of it
+    documents   the rows of the folder that is open: its folders ("state"
+                "folder", and what is in it), then its documents, each its
+                "name" (the whole path), the "label" its row shows, its
+                "state" ("ready" to be asked about, "reading", "through":
+                she reads it through, or it waits for that, or "refused":
+                nothing could be made of it) and what the page "says" of it
+    within      the folder the files page has open, by its path; "" for the
+                top. A tap on a folder's row opens it, and the way back goes
+                up one
     removing    the name of the document the page shows alone, with the
                 control that removes it; or ""
     picking     the documents are being chosen, to be removed together
@@ -623,6 +628,9 @@ class Face:
         self.connected = ""
         self.paired = 0
         self.documents: list = []
+        self.folders: list = []     # every folder of the documents, by its path, empty ones too
+        self.within = ""            # the folder the files page has open: "" for the documents' own top
+        self._in_folder: dict = {}  # of each folder: its folders and the documents in it and in those
         self.removing = ""          # the document the files page shows alone, to be removed
         self.picking = False        # the documents are being chosen, to be removed together
         self.picked: list = []      # the ones that are chosen, by name
@@ -749,7 +757,7 @@ class Face:
                 "thingTold": told_on(self._thing().get("when", "")), "thingLimit": bool(self._thing().get("limit")),
                 "everything": self.everything, "toldSays": self._says_of_what_is_kept(), "toldWhy": self.told_why,
                 "connected": self.connected, "paired": self.paired, "documents": self._rows(),
-                "removing": self.removing,
+                "within": self.within, "removing": self.removing,
                 "picking": self.picking, "picked": list(self.picked), "many": self.many,
                 "filesSay": self._says_of_the_documents(),
                 "reading": self.reading, "readSays": reading(self._read_documents) if self.reading else "",
@@ -948,6 +956,8 @@ class Face:
             self.removing, self.many = "", False        # to the list; what was chosen there is still chosen
         elif self.page == "files" and self.picking:
             self.picking, self.picked = False, []       # nothing is removed
+        elif self.page == "files" and self.files == "documents" and self.within:
+            self.within = _parent(self.within)          # to the folder it is in
         elif self.page == "report" and self.report == "typing":
             if self.words:
                 self.report = "ready"
@@ -1621,6 +1631,10 @@ class Face:
         """The user tapped a document in the list: it is shown alone, with
         the control that removes it. Nothing is removed by one tap. While
         the documents are being chosen the tap chooses it, or lets it go."""
+        if self._can_be_opened(name):
+            self.within = name
+            self.touched()
+            return
         if not self._can_be_chosen(name):
             return
         if not self.picking:
@@ -1637,7 +1651,7 @@ class Face:
         removed or the way back is taken. None is chosen yet. What the page
         said of the last ones that were removed is read by now."""
         if (self.page == "files" and self.files == "documents" and not self.removing and not self.many
-                and not self.picking and any(document["name"] not in self.going for document in self.documents)):
+                and not self.picking and any(document["name"] not in self.going for document in self._here())):
             self.picking, self.picked = True, []
             self.kept, self._asked_for = [], 0
             self.touched()
@@ -1653,7 +1667,7 @@ class Face:
         """The user tapped the control that chooses every document, which
         lets every one go when all are chosen."""
         if self.page == "files" and self.picking and not self.removing and not self.many:
-            every = [document["name"] for document in self.documents if document["name"] not in self.going]
+            every = [document["name"] for document in self._here() if document["name"] not in self.going]
             self.picked = [] if len(self.picked) == len(every) else every
             self.touched()
 
@@ -1694,20 +1708,63 @@ class Face:
         """A document of the list, while the list is what the page shows,
         and not one that is on its way out."""
         return (self.page == "files" and self.files == "documents" and not self.removing and not self.many
-                and name not in self.going and any(document["name"] == name for document in self.documents))
+                and name not in self.going and any(document["name"] == name for document in self._here()))
+
+    def _can_be_opened(self, name: str) -> bool:
+        """A folder of the list, while the list is what the page shows and
+        nothing is being chosen: a folder is not chosen, and is not removed
+        here (it is on the upload page)."""
+        return (self.page == "files" and self.files == "documents" and not self.removing and not self.many
+                and not self.picking and name in self._in_folder and _parent(name) == self.within)
+
+    def _here(self) -> list:
+        """The documents that are in the folder the page has open, and not
+        in a folder of it."""
+        return [document for document in self.documents if _parent(document["name"]) == self.within]
 
     def _as_listed(self, names: list) -> list:
         return [document["name"] for document in self.documents if document["name"] in names]
 
     def _rows(self) -> list:
-        """The documents as the page lists them: one that is being removed
-        says so in place of what became of it, and so does one that could
-        not be."""
-        if not (self.going or self.kept):
-            return self.documents
-        return [{**document, "state": "going", "says": "Being removed"} if document["name"] in self.going
-                else {**document, "state": "kept", "says": "Could not be removed"} if document["name"] in self.kept
-                else document for document in self.documents]
+        """The rows of the folder the page has open, as the upload page has
+        them: its folders first, each by its own name and saying what is in
+        it, then its documents, each by its own name. A document that is
+        being removed says so in place of what became of it, and so does
+        one that could not be. A row's "name" is the whole path, which is
+        what a tap on it says; "label" is what the row shows."""
+        folders = [{"name": folder, "label": _last(folder), "state": "folder", "says": self._has(folder)}
+                   for folder in sorted((folder for folder in self._in_folder if _parent(folder) == self.within),
+                                        key=lambda folder: (_last(folder).casefold(), folder))]
+        return folders + [{**document, "label": _last(document["name"]),
+                           **({"state": "going", "says": "Being removed"} if document["name"] in self.going
+                              else {"state": "kept", "says": "Could not be removed"} if document["name"] in self.kept
+                              else {})} for document in self._here()]
+
+    def _has(self, folder: str) -> str:
+        """What a folder's row says it has, in the upload page's words."""
+        subs, documents = self._in_folder.get(folder, (0, 0))
+        return " and ".join(said for said in (_so_many_of(subs, "folder"), _so_many_of(documents, "document")) if said) or "Empty"
+
+    def _list_folders(self, given) -> None:
+        """The folders the app listed, and those the documents' names say,
+        which a listing without folders (an app of before them) has too.
+        The page goes up from a folder that is no longer there."""
+        folders = {folder for folder in given if isinstance(folder, str) and folder.strip("/")} if isinstance(given, list) else set()
+        for document in self.documents:
+            folders.update(_folders_over(document["name"]))
+        for folder in list(folders):
+            folders.update(_folders_over(folder))
+        self.folders = sorted(folders)
+        tally = {folder: [0, 0] for folder in folders}
+        for folder in folders:
+            if _parent(folder) in tally:
+                tally[_parent(folder)][0] += 1
+        for document in self.documents:
+            for folder in _folders_over(document["name"]):
+                tally[folder][1] += 1
+        self._in_folder = {folder: tuple(counts) for folder, counts in tally.items()}
+        while self.within and self.within not in self._in_folder:
+            self.within = _parent(self.within)
 
     def _says_of_the_documents(self) -> str:
         """What the page says over the list, where it otherwise says what
@@ -1716,7 +1773,7 @@ class Face:
         are chosen again. With none of those to say, while she reads
         documents through: about when she is ready, as the face says it."""
         if self.picking:
-            return f"{len(self.picked)} of {len(self.documents)} selected" if self.picked else "Tap the ones to remove"
+            return f"{len(self.picked)} of {len(self._here())} selected" if self.picked else "Tap the ones to remove"
         if self.going:
             return f"Removing {_so_many(self._asked_for)}"
         if not self._asked_for:
@@ -1827,7 +1884,7 @@ class Face:
         self.page = self.about = self.refused = ""
         self._leave_the_keys()
         self.looking = False
-        self.removing = ""
+        self.removing = self.within = ""
         # Documents that were asked to be removed go all the same; the page is no longer there to say so.
         self.picking, self.picked, self.many, self.going, self.kept, self._asked_for = False, [], False, [], [], 0
 
@@ -1925,6 +1982,7 @@ class Face:
             self.paired = int(said.get("paired", 0))
             first = read_first(said["documents"])
             self.documents = [as_the_page_says(document, first == document.get("name")) for document in said["documents"]]
+            self._list_folders(said.get("folders"))
             if not any(document["name"] == self.removing for document in self.documents):
                 self.removing = ""      # it is gone already: removed in a browser
             # The same for the ones that are chosen; and the ones asked to be removed are gone when they are not listed.
@@ -2235,6 +2293,28 @@ def in_order(networks) -> list:
     by their bars, then by name. By bars and not by strength, which changes
     a little each time it is measured: the list would never stand still."""
     return sorted(networks, key=lambda n: (not n["joined"], -n["bars"], n["name"].lower()))
+
+
+def _parent(path: str) -> str:
+    """The folder a document or a folder is in, by its path: "" for the top."""
+    return path.rpartition("/")[0]
+
+
+def _last(path: str) -> str:
+    return path.rpartition("/")[2]
+
+
+def _folders_over(path: str) -> list:
+    """Every folder a path is in, the nearest first."""
+    over, up = [], _parent(path)
+    while up:
+        over.append(up)
+        up = _parent(up)
+    return over
+
+
+def _so_many_of(count: int, one: str) -> str:
+    return "" if not count else f"{count} {one}" + ("" if count == 1 else "s")
 
 
 def as_the_page_says(document: dict, first: bool = True) -> dict:

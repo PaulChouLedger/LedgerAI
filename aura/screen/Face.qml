@@ -157,6 +157,7 @@ Item {
     property string connected: ""
     property int paired: 0
     property var documents: []
+    property string within: ""               // the folder the files page has open; "" for the top
     property string removing: ""             // the document the files page shows alone, to be removed
     property bool picking: false             // the documents are being chosen, to be removed together
     property var picked: []                  // the names of the ones that are chosen
@@ -903,7 +904,7 @@ Item {
             backdrop: backdrop; view: face.files; way: face.way; where: face.where; qr: face.qr; code: face.code
             reveal: face.room
             connected: face.connected; paired: face.paired; network: face.network; documents: face.documents
-            removing: face.removing; summary: face.summary
+            within: face.within; removing: face.removing; summary: face.summary
             picking: face.picking; picked: face.picked; many: face.many; says: face.filesSay
             onSelectTapped: face.selectTapped()
             onPickTapped: (name) => face.pickTapped(name)
