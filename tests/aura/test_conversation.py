@@ -1539,6 +1539,40 @@ def test_asleep_locked_or_muted_she_does_not_say_that_documents_wait_to_be_read(
     assert app.speaker.said == said
 
 
+def test_opened_by_the_lock_while_she_reads_she_answers_and_reads_on_until_the_reading_ends(reading, capsys):
+    app = reading
+    app.says("lock.state", locked=True)
+    assert app.minutes_pass(15).asleep()
+    app.says("lock.state", locked=False)
+    app.says("lock.opened", greeting="Welcome back, Elena.")
+    assert app.speaker.said == ["Welcome back, Elena. I'm still reading your document, and I'll be done in about 7 minutes. "
+                                "Ask me anything meanwhile."]
+    app.she_has_said_it()
+    app.speaker.said.clear()
+    app.hears("Who is the plumber?")
+    assert app.asked_the_llm() == ["Who is the plumber?"] and app.speaker.said == []
+    assert "[conversation] Spoken to while she reads, after the lock opened her: she answers" in capsys.readouterr().out
+    app.hears("Stop reading.")
+    assert app.llm.reader.told_later == 1, "told to stop, she stops as before"
+    # A reading that begins after this one ended is one she answers nothing during, as before.
+    app.says("reading.end", documents=1, stopped=False, quiet=False, took_s=300.0)
+    app.llm.reader.reading = True
+    app.says("reading.begin", documents=1, parts=4, left_s=400.0, quiet=False)
+    app.speaker.said.clear()
+    app.hears("What time is it?")
+    assert app.speaker.said == ["I'm still reading your document. I'll be ready in about 7 minutes."]
+
+
+def test_the_starts_lock_opened_while_she_reads_does_not_have_her_answer_meanwhile(reading):
+    app = reading
+    app.says("lock.state", locked=True)
+    app.says("lock.state", locked=False)
+    app.says("lock.opened", first=True, greeting="")
+    app.speaker.said.clear()
+    app.hears("Who is the plumber?")
+    assert app.speaker.said == ["I'm still reading your document. I'll be ready in about 7 minutes."]
+
+
 @pytest.mark.parametrize("how", [{"stopped": True}, {"quiet": True}, {"documents": 0}])
 def test_nothing_is_said_of_a_reading_that_was_stopped_or_made_while_she_slept_after_she_was_told_to_stop(reading, how):
     app = reading

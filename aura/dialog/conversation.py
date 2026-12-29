@@ -253,6 +253,7 @@ class Conversation:
         # (the tests of this module, the simulation).
         self._in_setup = bool(getattr(state, "_loaded", False) and state.get("setup_done") is False)
         self._greets_with = ""          # what she says as she wakes, when the lock has opened her: its greeting
+        self._answers_while_reading = False     # opened by the lock while she reads: she answers, and reads on between
         self._summary = None            # boot/summary.py, from aura.py: None, and no summary line is said
         self._marks = None              # (event, values, turn): said when her summary line has been said to its end
         self._asked_in = None           # the turn in which she asked whether a new summary is wanted
@@ -368,7 +369,11 @@ class Conversation:
             opened_with, self._greets_with = self._greets_with, ""
             greeting = opened_with or AWAKE
             reader = self._reader()
-            if reader is not None:
+            if reader is not None and self._answers_while_reading:
+                # Opened by the lock while she reads: the lock's greeting, how long the reading still
+                # takes, and that she answers meanwhile.
+                greeting = " ".join(filter(None, (opened_with, reads.answers_meanwhile(reader.documents, reader.left_s))))
+            elif reader is not None:
                 # She reads, and what he says next would not be answered: she says so in place of the
                 # greeting, and listens as after it ("Read it later."). A summary's line waits.
                 greeting = reads.says(reader.documents, reader.left_s)
@@ -416,6 +421,7 @@ class Conversation:
     def _on_reading(self, documents: int = 1, left_s: float = 0.0, quiet: bool = False, **_kw) -> None:
         """A reading has begun: she says so, and how long it will take. (It begins when she has
         neither spoken nor been spoken to for a while, so there is nothing of hers to end.)"""
+        self._answers_while_reading = False
         if quiet:
             return
         self._something_else()
@@ -426,6 +432,7 @@ class Conversation:
 
     def _on_read(self, documents: int = 0, stopped: bool = False, quiet: bool = False, **_kw) -> None:
         """The reading is over: she says so, unless she was told to stop, which she has answered."""
+        self._answers_while_reading = False
         if quiet or stopped or not documents or not self._may_speak_of_it():
             return
         self._something_else()
@@ -491,6 +498,9 @@ class Conversation:
             # Opened after she slept, she greets with the lock's line, which
             # has the user's name; the start's lock is followed by the welcome.
             self._greets_with = "" if first else str(greeting or "")
+            # Opened while she reads (the user, 29 December: she answers, and the reading goes on
+            # between); until the reading ends.
+            self._answers_while_reading = self._answers_while_reading or (not first and self._reader() is not None)
             if first:
                 # The start's lock: the welcome follows (aura.py), as at any
                 # start, also when she fell asleep waiting to be opened.
@@ -704,9 +714,11 @@ class Conversation:
             self._go_to_sleep()
             return
         reader = self._reader()
-        if reader is not None:
+        if reader is not None and (not self._answers_while_reading or reads.asks_to_stop(text)):
             self._while_she_reads(text, intent, reader)
             return
+        if reader is not None:
+            print("[conversation] Spoken to while she reads, after the lock opened her: she answers, and reads on after")
         if intent == "quiet":
             # Stop the answer being worked out and the one being spoken. The
             # silence is the reply; with nothing to stop, say it was heard.

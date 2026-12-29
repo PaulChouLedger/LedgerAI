@@ -171,6 +171,12 @@ def says(documents: int, left_s: float, begins: bool = False) -> str:
     return f"{doing} I'll be ready {in_about(left_s)}."
 
 
+def answers_meanwhile(documents: int, left_s: float) -> str:
+    """What she says when the lock has opened her while she reads: she answers, and reads on between."""
+    what = "your document" if documents == 1 else "your documents"
+    return f"I'm still reading {what}, and I'll be done {in_about(left_s)}. Ask me anything meanwhile."
+
+
 def will_read() -> str:
     """What she says when documents wait to be read through and the ingest is still taking files in."""
     return ("I'm taking in your documents. When they're all in, I'll read them through "
