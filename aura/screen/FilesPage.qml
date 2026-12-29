@@ -24,6 +24,10 @@
 // (`within`), its folders first, each saying what is in it, then its documents, each by its own name. A tap on
 // a folder opens it, the line over the list names it, and the way back goes up one. A folder is not chosen
 // and not removed here; what is chosen is chosen in the folder that is open.
+//
+// Documents she was told to read through later ("Read them later" on the face) are read while she is asleep.
+// While there are any, the top of the list begins with a row that says how many, and a tap on it has her read
+// them now (`putOff`, `readNow`), as "Read them now" on the upload page does.
 import QtQuick
 import LiquidGlass
 import AuraKit
@@ -42,6 +46,9 @@ Item {
     property string network: ""              // the Wi-Fi network the device is on
     property var documents: []               // the open folder's rows: its folders ("folder"), then its documents, each its name, label, state and what is said of it
     property string within: ""               // the folder that is open, by its path; "" for the top
+    property int putOff: 0                   // documents left to be read through while she is asleep
+    property bool readNow: false             // she was asked to read them now
+    readonly property bool later: putOff > 0 && within === "" && !picking
     property string removing: ""             // the document that is shown alone, with the control that removes it
     property bool picking: false             // the documents are being chosen, to be removed together
     property var picked: []                  // the names of the ones that are chosen
@@ -64,6 +71,7 @@ Item {
     signal pickTapped(string name)           // the bin at the end of a row: the same, with that document chosen
     signal allTapped()                       // choose every document, or none
     signal chosenTapped()                    // the control that removes the chosen ones: the page asks first
+    signal readNowTapped()                   // the row at the top of the list: read the documents that were left for later now
     signal touched()                         // the list was moved: the page is in use
     readonly property bool connecting: view === "connect"
     readonly property bool alone: !connecting && removing !== ""
@@ -471,6 +479,43 @@ Item {
                 boundsBehavior: Flickable.StopAtBounds
                 model: rows
                 onMovementStarted: page.touched()
+                // The documents left until she is asleep: how many, and a tap has her read them now.
+                header: Item {
+                    objectName: "later"
+                    width: list.width; height: page.later ? 104 : 0
+                    visible: page.later
+                    opacity: now.pressed ? 0.5 : 1
+                    Icon {
+                        x: 40; anchors.verticalCenter: parent.verticalCenter
+                        name: "timer"; size: Look.icon; color: Look.light
+                    }
+                    Type {
+                        objectName: "later says"
+                        x: 112; y: 14
+                        width: parent.width - x - 44; elide: Text.ElideRight
+                        text: page.readNow ? "Aura was asked to read them"
+                            : "Read " + page.putOff + (page.putOff === 1 ? " document now" : " documents now")
+                        size: Look.body; weight: Look.strong; color: Look.light
+                    }
+                    Type {
+                        objectName: "later why"
+                        x: 112; y: 56
+                        width: parent.width - x - 44; elide: Text.ElideRight
+                        text: page.readNow ? "She answers nothing while she reads" : "Left for when Aura sleeps"
+                        size: Look.note; color: Look.dim
+                    }
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        x: 112; width: parent.width - x - 44; height: 1; color: Look.line
+                    }
+                    TapHandler {
+                        id: now
+                        enabled: page.later && !page.readNow
+                        gesturePolicy: TapHandler.ReleaseWithinBounds
+                        longPressThreshold: 0           // held as long as it likes, it is still a tap (Qt drops one held 0.8 s)
+                        onTapped: page.readNowTapped()
+                    }
+                }
                 delegate: Item {
                     id: row
                     required property int index

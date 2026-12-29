@@ -158,6 +158,8 @@ Item {
     property int paired: 0
     property var documents: []
     property string within: ""               // the folder the files page has open; "" for the top
+    property int putOff: 0                   // documents left to be read through while she is asleep
+    property bool readNow: false             // she was asked to read those now
     property string removing: ""             // the document the files page shows alone, to be removed
     property bool picking: false             // the documents are being chosen, to be removed together
     property var picked: []                  // the names of the ones that are chosen
@@ -245,6 +247,7 @@ Item {
     signal userNamed(string name)            // the name that was typed
     signal zoneTapped()                      // on General: the time zone
     signal ownerOnlyTapped()                 // on General: the switch that holds her to her owner's voice
+    signal readNowTapped()                   // the files page: read the documents that were left until she is asleep now
     signal readLaterTapped()                 // at rest, while she reads documents through: stop, and read them later
     signal placeTapped(string name)          // on its page: a region, or a place, in the list
     signal seekTapped()                      // the control that looks for a place by its name
@@ -907,7 +910,7 @@ Item {
             backdrop: backdrop; view: face.files; way: face.way; where: face.where; qr: face.qr; code: face.code
             reveal: face.room
             connected: face.connected; paired: face.paired; network: face.network; documents: face.documents
-            within: face.within; removing: face.removing; summary: face.summary
+            within: face.within; putOff: face.putOff; readNow: face.readNow; removing: face.removing; summary: face.summary
             picking: face.picking; picked: face.picked; many: face.many; says: face.filesSay
             onSelectTapped: face.selectTapped()
             onPickTapped: (name) => face.pickTapped(name)
@@ -921,6 +924,7 @@ Item {
             onDocumentTapped: (name) => face.documentTapped(name)
             onRemoveTapped: face.removeTapped()
             onBackTapped: face.backTapped()
+            onReadNowTapped: face.readNowTapped()
             onTouched: face.touched()
         }
     }

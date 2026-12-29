@@ -124,7 +124,7 @@ def starting():
 NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking": False, "choosing": "", "about": "",
            "joining": "", "refused": "", "step": "", "hidden": False, "online": "", "signIn": False, "portal": "", "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
            "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck", "updateSays": "", "fetching": False, "finish": False, "asleepAfter": "15 minutes", "summary": False,
-           "documents": [], "within": "", "report": "", "words": "",
+           "documents": [], "within": "", "putOff": 0, "readNow": False, "report": "", "words": "",
            "handle": "", "own": False, "begun": False, "update": "", "removing": "", "following": False,
            "picking": False, "picked": [], "many": False, "filesSay": "",
            "late": False, "sure": False, "trouble": "", "troubleSays": "",
@@ -2078,6 +2078,62 @@ def test_without_the_folders_from_the_app_the_documents_names_still_say_them(tol
     in_folders(told).on("files.listed", **{**LISTED, "documents": FOLDERED["documents"]})
     assert [row[0] for row in rows(told)] == ["Home", "Work", "notes.txt"]
     assert told.face.shows()["documents"][0]["says"] == "1 folder and 3 documents", "the empty folder is not known"
+
+
+# --- Documents left until she is asleep, read now --------------------------------------------
+# "Read them later" leaves the reading through until she is asleep; the files page's list begins with a row
+# that has her read them now, as the upload page's "Read them now" does (the user, 29 December: "continue
+# control on the puck too").
+
+PUT_OFF = {**LISTED, "documents": [{"name": "boat_messages.html", "passages": 40, "read_through": 0.4, "ready_in_s": None},
+                                   {"name": "Home/minutes.md", "passages": 9, "read_through": 0.0, "ready_in_s": None},
+                                   {"name": "notes.txt", "passages": 1},
+                                   {"name": "letter.md", "passages": 3, "read_through": 0.2, "ready_in_s": 120}],
+           "folders": ["Home"]}
+
+
+def test_the_documents_left_for_later_are_counted_and_the_row_asks_her_to_read_them_now(told):
+    told.opens("files").on("files.listed", **PUT_OFF)
+    told.face.list_documents()
+    told.face.asks()
+    shown = told.face.shows()
+    assert shown["putOff"] == 2 and shown["readNow"] is False, "not one she reads through now, nor one read whole"
+    told.face.read_put_off_now()
+    assert told.face.asks() == [("reading.go_on", {})] and told.face.shows()["readNow"] is True
+    told.face.read_put_off_now()
+    assert told.face.asks() == [], "once"
+    told.on("files.listed", **{**PUT_OFF, "documents": PUT_OFF["documents"][2:]})
+    assert told.face.shows()["putOff"] == 0 and told.face.shows()["readNow"] is False
+
+
+def test_read_now_is_asked_again_when_the_page_is_opened_anew(told):
+    told.opens("files").on("files.listed", **PUT_OFF)
+    told.face.list_documents()
+    told.face.read_put_off_now()
+    told.face.back()
+    told.opens("files").on("files.listed", **PUT_OFF)
+    told.face.list_documents()
+    told.face.asks()
+    assert told.face.shows()["readNow"] is False
+    told.face.read_put_off_now()
+    assert told.face.asks() == [("reading.go_on", {})]
+
+
+def test_read_now_is_not_asked_from_a_folder_while_choosing_or_with_none_left_for_later(told):
+    told.opens("files").on("files.listed", **PUT_OFF)
+    told.face.list_documents()
+    told.face.choose_document("Home")
+    told.face.asks()
+    told.face.read_put_off_now()
+    assert told.face.asks() == []
+    told.face.back()
+    told.face.pick_documents()
+    told.face.read_put_off_now()
+    assert told.face.asks() == []
+    told.face.back()
+    told.on("files.listed", **LISTED)
+    told.face.read_put_off_now()
+    assert told.face.asks() == []
 
 
 def test_the_files_page_closes_as_the_settings_do_and_what_it_showed_lets_nothing_in(told):

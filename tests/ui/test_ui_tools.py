@@ -477,6 +477,10 @@ STATES = {
     "the documents of a folder": (
         {"page": "files", "files": "documents", "where": "192.168.1.20", "paired": 2, "within": "Home", "documents": IN_A_FOLDER},
         {"documents", "select", "forget", "connect", "back"}),
+    # Documents left until she is asleep: the list begins with a row that has her read them now.
+    "the documents, some left for later": (
+        {"page": "files", "files": "documents", "where": "192.168.1.20", "paired": 2, "putOff": 12, "documents": DOCUMENTS},
+        {"documents", "select", "forget", "connect", "back"}),
     "an empty folder": (
         {"page": "files", "files": "documents", "where": "192.168.1.20", "within": "Home/Old", "documents": "[]"},
         {"documents", "connect", "back"}),

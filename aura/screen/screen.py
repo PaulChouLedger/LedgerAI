@@ -337,6 +337,7 @@ class Screen(QObject):
         self._root.zoneTapped.connect(lambda: self._turn(self._face.open_zone))
         self._root.ownerOnlyTapped.connect(lambda: self._turn(self._face.answer_her_owner_only))
         self._root.readLaterTapped.connect(lambda: self._turn(self._face.read_later))
+        self._root.readNowTapped.connect(lambda: self._turn(self._face.read_put_off_now))
         self._root.placeTapped.connect(lambda name: self._turn(lambda: self._face.choose_place(name)))
         self._root.seekTapped.connect(lambda: self._turn(self._face.seek_place))
         self._root.placeTyped.connect(lambda text: self._turn(lambda: self._face.type_place(text)))

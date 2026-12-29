@@ -44,9 +44,13 @@ for name in json.loads(sys.argv[4]):
 for name in json.loads(sys.argv[5]):
     (input_dir / name).mkdir(parents=True, exist_ok=True)
 
+LATER = json.loads(sys.argv[6]) if len(sys.argv) > 6 else []    # left to be read through while she is asleep
+asked_now = []
+bus.on("reading.go_on", lambda **_: asked_now.append(True))
+
 def listing():
-    return [{"name": path.relative_to(input_dir).as_posix(), "passages": 3}
-            for path in sorted(input_dir.rglob("*")) if path.is_file()]
+    return [{"name": name, "passages": 3, **({"read_through": 0.3, "ready_in_s": None} if name in LATER and not asked_now else {})}
+            for name in (path.relative_to(input_dir).as_posix() for path in sorted(input_dir.rglob("*")) if path.is_file())]
 
 app = QGuiApplication([])
 app.setQuitOnLastWindowClosed(False)
@@ -95,7 +99,8 @@ def look(name):
     result[name] = {
         "page": face.property("page"), "within": face.property("within"), "picking": face.property("picking"),
         "picked": picked(), "removing": face.property("removing"),
-        "over the list": words("connected"), "none": words("none"), "its name": words("its name"),
+        "over the list": words("connected"), "later": words("later says"), "later why": words("later why"),
+        "put off": face.property("putOff"), "asked now": len(asked_now), "none": words("none"), "its name": words("its name"),
         "rows": [[row.objectName(), row.property("label"), row.property("state"), row.property("says")]
                  for row in sorted(listed, key=lambda row: row.property("y"))],
         "marks": len(named("mark")), "chosen": len(named("chosen")), "not chosen": len(named("not chosen")),
@@ -220,3 +225,35 @@ def test_the_way_back_goes_up_to_the_top_and_then_leaves_the_page(seen):
     assert top["within"] == "" and top["page"] == "files" and not top["picking"]
     assert top["over the list"] != "Home"
     assert seen["the page left"]["page"] == ""
+
+
+# ----------------------------------------------------------------- documents left until she is asleep
+@pytest.fixture(scope="module")
+def later(tmp_path_factory) -> dict:
+    steps = [["boot.complete"], ["wait", 600],
+             ["tap", "files"], ["wait", 800], ["tap", "list"], ["wait", 800], ["look", "left for later"],
+             ["tap", "folder Home", 0.5], ["look", "in a folder"], ["tap", "back"],
+             ["tap", "select"], ["look", "while choosing"], ["tap", "back"],
+             ["tap", "later", 0.5], ["look", "tapped"],
+             ["wait", 2500], ["look", "read"]]
+    done = subprocess.run([str(PYTHON), "-B", "-c", RUN, str(REPO / "aura"), json.dumps(steps),
+                           str(tmp_path_factory.mktemp("later")), json.dumps(DOCUMENTS), json.dumps([]),
+                           json.dumps(["Home/lease.pdf", "notes.txt"])],
+                          capture_output=True, text=True, timeout=180, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+def test_the_list_begins_with_a_row_that_reads_the_documents_left_for_later_now(later):
+    first = later["left for later"]
+    assert first["put off"] == 2 and first["later"] == "Read 2 documents now" and first["later why"] == "Left for when Aura sleeps"
+    assert first["rows"][0][0] == "folder Home", "the folders and documents follow it as before"
+    assert later["in a folder"]["later"] is None and later["while choosing"]["later"] is None, "at the top, and not while choosing"
+
+
+def test_a_tap_on_it_asks_her_and_it_says_so_until_they_are_read(later):
+    tapped = later["tapped"]
+    assert tapped["asked now"] == 1 and tapped["later"] == "Aura was asked to read them"
+    assert tapped["later why"] == "She answers nothing while she reads" and tapped["removing"] == ""
+    read = later["read"]
+    assert read["put off"] == 0 and read["later"] is None and read["asked now"] == 1

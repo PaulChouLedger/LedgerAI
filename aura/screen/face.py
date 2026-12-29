@@ -202,6 +202,10 @@ screen.py hands it the events and the taps and sets what it says on the face.
     within      the folder the files page has open, by its path; "" for the
                 top. A tap on a folder's row opens it, and the way back goes
                 up one
+    putOff      how many documents she was told to read through later ("Read
+                them later"), which she reads while she is asleep; the top
+                of the list has a row that has her read them now
+    readNow     that row was tapped, and they are still put off
     removing    the name of the document the page shows alone, with the
                 control that removes it; or ""
     picking     the documents are being chosen, to be removed together
@@ -634,6 +638,8 @@ class Face:
         self.folders: list = []     # every folder of the documents, by its path, empty ones too
         self.within = ""            # the folder the files page has open: "" for the documents' own top
         self._in_folder: dict = {}  # of each folder: its folders and the documents in it and in those
+        self.put_off = 0            # documents whose reading through was left until she is asleep
+        self.read_now = False       # she was asked to read those now ("reading.go_on"), and they are still put off
         self.removing = ""          # the document the files page shows alone, to be removed
         self.picking = False        # the documents are being chosen, to be removed together
         self.picked: list = []      # the ones that are chosen, by name
@@ -761,7 +767,7 @@ class Face:
                 "thingTold": told_on(self._thing().get("when", "")), "thingLimit": bool(self._thing().get("limit")),
                 "everything": self.everything, "toldSays": self._says_of_what_is_kept(), "toldWhy": self.told_why,
                 "connected": self.connected, "paired": self.paired, "documents": self._rows(),
-                "within": self.within, "removing": self.removing,
+                "within": self.within, "putOff": self.put_off, "readNow": self.read_now, "removing": self.removing,
                 "picking": self.picking, "picked": list(self.picked), "many": self.many,
                 "filesSay": self._says_of_the_documents(),
                 "reading": self.reading, "readSays": reading(self._read_documents) if self.reading else "",
@@ -1714,6 +1720,18 @@ class Face:
         return (self.page == "files" and self.files == "documents" and not self.removing and not self.many
                 and name not in self.going and any(document["name"] == name for document in self._here()))
 
+    def read_put_off_now(self) -> None:
+        """The user tapped the row at the top of the list that says how many
+        documents were left to be read through while she is asleep: she is
+        asked to read them now ("reading.go_on", as the upload page's "Read
+        them now" asks; what comes of it is llm/reads.py's). Once, until they
+        are no longer put off or the page is opened anew."""
+        if (self.page == "files" and self.files == "documents" and self.put_off and not self.read_now
+                and not self.within and not self.picking and not self.removing and not self.many):
+            self.read_now = True
+            self._asks.append(("reading.go_on", {}))
+            self.touched()
+
     def _can_be_opened(self, name: str) -> bool:
         """A folder of the list, while the list is what the page shows and
         nothing is being chosen: a folder is not chosen, and is not removed
@@ -1898,6 +1916,7 @@ class Face:
         self._leave_the_keys()
         self.looking = False
         self.removing = self.within = ""
+        self.read_now = False
         # Documents that were asked to be removed go all the same; the page is no longer there to say so.
         self.picking, self.picked, self.many, self.going, self.kept, self._asked_for = False, [], False, [], [], 0
 
@@ -1996,6 +2015,8 @@ class Face:
             first = read_first(said["documents"])
             self.documents = [as_the_page_says(document, first == document.get("name")) for document in said["documents"]]
             self._list_folders(said.get("folders"))
+            self.put_off = sum(1 for document in said["documents"] if put_off(document))
+            self.read_now = self.read_now and bool(self.put_off)
             if not any(document["name"] == self.removing for document in self.documents):
                 self.removing = ""      # it is gone already: removed in a browser
             # The same for the ones that are chosen; and the ones asked to be removed are gone when they are not listed.
@@ -2355,6 +2376,14 @@ def as_the_page_says(document: dict, first: bool = True) -> dict:
     if "passages" in document:
         return {"name": document["name"], "state": "ready", "says": "Ready to be asked about"}
     return {"name": document["name"], "state": "reading", "says": "Being read" if "progress" in document else "Waiting to be read"}
+
+
+def put_off(document: dict) -> bool:
+    """Whether a document the app lists was read, and its reading through left
+    until she is asleep (she was told to stop: "ready_in_s" is None), as the
+    upload page tells it (`putOff` there)."""
+    return ("passages" in document and isinstance(document.get("read_through"), (int, float))
+            and document["read_through"] < 1 and document.get("ready_in_s", 0) is None)
 
 
 def read_through(document: dict) -> bool:
