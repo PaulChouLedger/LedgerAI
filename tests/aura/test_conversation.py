@@ -1517,6 +1517,28 @@ def test_when_the_reading_is_over_she_says_so_and_answers_again(reading):
     assert app.asked_the_llm() == ["Who is the plumber?"]
 
 
+def test_while_the_ingest_still_takes_files_in_she_says_she_will_read_them_and_does_not_listen_for_a_reply(app, capsys):
+    app.speaker_speaks().says("reading.waits", documents=3)
+    assert app.speaker.said == ["I'm taking in your documents. When they're all in, I'll read them through "
+                                "and tell you how long it will take."]
+    app.she_has_said_it()
+    assert app.listens_on == [], "nobody asked: the room's talk is not taken for a reply"
+    assert "[conversation] Documents wait to be read through while the ingest takes files in: she says so" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("state", ["asleep", "locked", "muted"])
+def test_asleep_locked_or_muted_she_does_not_say_that_documents_wait_to_be_read(app, state):
+    if state == "asleep":
+        app.says("sleep.ask")
+    elif state == "locked":
+        app.says("lock.state", locked=True)
+    else:
+        app.mute(True)
+    said = list(app.speaker.said)
+    app.says("reading.waits", documents=3)
+    assert app.speaker.said == said
+
+
 @pytest.mark.parametrize("how", [{"stopped": True}, {"quiet": True}, {"documents": 0}])
 def test_nothing_is_said_of_a_reading_that_was_stopped_or_made_while_she_slept_after_she_was_told_to_stop(reading, how):
     app = reading

@@ -24,7 +24,9 @@ has said her line.
 **How long** is worked out before it begins and said on the bus, and
 again after each part, by how long the parts so far have taken:
 
-    emits:   "reading.begin"     documents=int, parts=int, left_s=float, quiet=bool
+    emits:   "reading.waits"     documents=int    once, when documents wait to be read through and
+                                 the ingest still has files to take in: how long is not known yet
+             "reading.begin"     documents=int, parts=int, left_s=float, quiet=bool
              "reading.progress"  documents=int, parts=int, done=int, left_s=float, quiet=bool
              "reading.end"       documents=int (read to their end), stopped=bool, quiet=bool, took_s=float
     listens: "reading.stop"      he had her stop (the screen): the rest is read when she is asleep
@@ -35,7 +37,9 @@ again after each part, by how long the parts so far have taken:
              "sleep.begin", "sleep.wake"
 
 and noted for whoever lists the documents (`llm.maps.note`): of each
-document that waits, how far it is and in how many seconds it will be done.
+document that waits, how far it is and in how many seconds it will be done;
+while the reading waits for the ingest, of each one that waits already,
+that it is "estimating" and no seconds yet.
 
 **Told to stop** ("Stop reading.", or the screen), she answers again at
 once. What is written is kept, a document that was half read goes on where
@@ -167,6 +171,12 @@ def says(documents: int, left_s: float, begins: bool = False) -> str:
     return f"{doing} I'll be ready {in_about(left_s)}."
 
 
+def will_read() -> str:
+    """What she says when documents wait to be read through and the ingest is still taking files in."""
+    return ("I'm taking in your documents. When they're all in, I'll read them through "
+            "and tell you how long it will take.")
+
+
 def has_read(documents: int) -> str:
     """What she says when it is over."""
     return "I've read your document." if documents == 1 else "I've read your documents."
@@ -232,6 +242,8 @@ class Reader:
         self._at_work_s = self._worked_out_s = 0.0  # of this reading: how long the model was at it, and how long was worked out for that
         self._pending_since: Optional[float] = None     # since when the ingest has got no further
         self._ingest_was: Optional[tuple] = None        # how far it was then
+        self._estimating: tuple = ()                    # the documents noted as waiting for the ingest
+        self._said_it_waits = False                     # "reading.waits" was said of this wait
         self._not_before: Optional[float] = None    # a reading failed: none is begun before this
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -335,6 +347,7 @@ class Reader:
             return []                   # (the folder has changed by it: listed at the next look)
         names = maps.missing(folder, files, passages)
         if not names:
+            self._estimates(())
             self._listed_as, self._listed = seen, []
             self._later, self._stopped_with = False, set()
             return []
@@ -346,6 +359,7 @@ class Reader:
             if at != self._ingest_was:
                 self._ingest_was, self._pending_since = at, now
             if now - self._pending_since < WAITS_FOR_THE_INGEST_S:
+                self._estimates(tuple(names))
                 return []
             print(f"[reads] The ingest has got no further for {WAITS_FOR_THE_INGEST_S:.0f} s with "
                   f"{sum(len(one) == 1 or 'progress' in one for one in documents.listing())} file(s) left: "
@@ -355,6 +369,17 @@ class Reader:
         self._listed_as = seen
         self._listed = _as_waiting(names, files, passages)
         return self._listed
+
+    def _estimates(self, names: tuple) -> None:
+        """Note the documents `names` as waiting for the ingest, with no time yet; () when none does."""
+        if names == self._estimating:
+            return
+        if names or self._estimating:
+            maps.note(self._folder(), {name: {"read_through": 0.0, "ready_in_s": None, "estimating": True}
+                                       for name in names} or None)
+        self._estimating = names
+        if not names:
+            self._said_it_waits = False
 
     def _more(self, plan: list) -> list:
         """What waits now that the reading `plan` does not have: a document the ingest has finished
@@ -382,6 +407,11 @@ class Reader:
             return False
         waits = self.waiting()
         if not waits:
+            if self._estimating and not self._said_it_waits and not self._later:
+                self._said_it_waits = True
+                print(f"[reads] {len(self._estimating)} document(s) wait to be read through, and the ingest "
+                      f"is still taking files in: how long is said when it is through")
+                bus.emit("reading.waits", documents=len(self._estimating))
             return False
         if self._later and not self._asleep:
             # Told to stop, she reads on when she is asleep; a document that came since is read now.
@@ -399,6 +429,7 @@ class Reader:
         folder = self._folder()
         quiet = self._later                 # asleep, after she was told to stop: nothing is said of it
         plan = _planned(folder, waits)
+        self._estimating, self._said_it_waits = (), False     # the note is written anew below
         began = self._clock()
         self._at_work_s = self._worked_out_s = 0.0
         self.documents = len(plan)

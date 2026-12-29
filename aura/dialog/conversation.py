@@ -65,6 +65,8 @@ dialog does not reach into boot. The reading's line comes first.
                                  the lock's `greeting` (it has the user's name), unless it was the
                                  start's lock (`first`), after which the welcome is said as at any start
              "tts.started", "tts.finished"   she speaks
+             "reading.waits"     documents=int    documents wait to be read through while the ingest still
+                                 takes files in: she says she will read them, and how long when it is known
              "reading.begin"     documents=int, left_s=float, quiet=bool    she reads documents through, and
                                  answers nothing until "reading.end" (stopped=bool, quiet=bool); `quiet`:
                                  while she is asleep, and nothing is said of it
@@ -261,6 +263,7 @@ class Conversation:
         bus.on("listener.wake", self._on_wake_phrase)
         bus.on("sleep.wake", self._on_wake)
         bus.on("sleep.ask", self._on_sleep_asked)
+        bus.on("reading.waits", self._on_reading_waits)
         bus.on("reading.begin", self._on_reading)
         bus.on("reading.end", self._on_read)
         bus.on("setup.done", self._on_setup_done)
@@ -400,6 +403,15 @@ class Conversation:
     def _may_speak_of_it(self) -> bool:
         with self._lock:
             return not (self._asleep or self._locked or self._muted)
+
+    def _on_reading_waits(self, documents: int = 1, **_kw) -> None:
+        """Documents wait to be read through, and the ingest is still taking files in: she says she
+        will read them when they are all in. (Said at a quiet moment, as a reading begins.)"""
+        if not self._may_speak_of_it():
+            return
+        self._something_else()
+        print("[conversation] Documents wait to be read through while the ingest takes files in: she says so")
+        self._speaker.enqueue(reads.will_read())
 
     def _on_reading(self, documents: int = 1, left_s: float = 0.0, quiet: bool = False, **_kw) -> None:
         """A reading has begun: she says so, and how long it will take. (It begins when she has

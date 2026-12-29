@@ -134,7 +134,7 @@ def she(tmp_path, monkeypatch):
                                          one.while_she_waits(), False)[-1]
     one.clock.now += 60                # nobody has spoken to her for a minute
     listeners = {name: (lambda name: lambda **values: one.events.append((name, values)))(name)
-                 for name in ("reading.begin", "reading.progress", "reading.end")}
+                 for name in ("reading.waits", "reading.begin", "reading.progress", "reading.end")}
     for name, listener in listeners.items():
         bus.on(name, listener)
     yield one
@@ -215,6 +215,31 @@ def test_the_reading_waits_for_as_long_as_the_ingest_gets_on_with_the_files(she,
     assert she.reader.look()
     assert she.of("reading.begin")[0]["documents"] == 5 and len(she.device.maps()) == 5
     assert "got no further" not in capsys.readouterr().out
+
+
+def test_while_it_waits_for_the_ingest_it_says_so_once_and_notes_estimating_then_the_time(she, capsys):
+    she.device.has("paper.pdf", 14).has("more.pdf", 14, unread=True)
+    assert not she.reader.look() and not she.reader.look()
+    assert she.of("reading.waits") == [{"documents": 1}], "once, however often it looks"
+    assert maps.noted(she.device.folder) == {"paper.pdf": {"read_through": 0.0, "ready_in_s": None, "estimating": True}}
+    assert ("[reads] 1 document(s) wait to be read through, and the ingest is still taking files in: "
+            "how long is said when it is through") in capsys.readouterr().out
+    she.device.has("more.pdf", 14, as_it_is=True)
+    noted = []
+    writes = she.model.writes
+    she.model.writes = lambda *asked: (noted.append(maps.noted(she.device.folder)), writes(*asked))[1]
+    assert she.reader.look()
+    assert set(noted[0]) == {"paper.pdf", "more.pdf"} and all(
+        isinstance(one["ready_in_s"], int) and "estimating" not in one for one in noted[0].values())
+    assert she.of("reading.waits") == [{"documents": 1}] and maps.noted(she.device.folder) == {}
+
+
+def test_documents_that_wait_for_an_ingest_that_finishes_none_of_them_long_leave_no_note(she):
+    she.device.has("paper.pdf", 14).has("short.txt", 2, unread=True)
+    assert not she.reader.look() and maps.noted(she.device.folder)
+    she.device.without("paper.pdf")
+    she.device.has("short.txt", 2, as_it_is=True)
+    assert not she.reader.look() and maps.noted(she.device.folder) == {}
 
 
 def test_an_ingest_that_gets_no_further_is_waited_for_only_so_long_and_the_log_says_so(she, capsys):

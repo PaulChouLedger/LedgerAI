@@ -86,9 +86,14 @@ def listing(data_dir: Path) -> list[dict]:
         {"name": "paper.pdf", "passages": 61, "read_through": 0.25, "ready_in_s": 140}
 
     "ready_in_s" is None while she reads it asleep, after she was told to stop. While the two are
-    there she answers nothing, unless "ready_in_s" is None."""
+    there she answers nothing, unless "ready_in_s" is None. While the reading waits for the ingest
+    to take in the rest of the files, how long is not known yet:
+
+        {"name": "paper.pdf", "passages": 61, "read_through": 0.0, "ready_in_s": None, "estimating": True}
+    """
     through = maps.noted(data_dir)
-    return [{**one, **({key: through[one["name"]].get(key) for key in ("read_through", "ready_in_s")}
+    return [{**one, **({key: through[one["name"]][key] for key in ("read_through", "ready_in_s", "estimating")
+                        if key in through[one["name"]]}
                        if "passages" in one and one["name"] in through else {})}
             for one in api.listing(data_dir)]
 

@@ -670,6 +670,9 @@ def test_the_listing_is_the_ingests_with_how_far_a_reading_through_is(data, inge
     maps.note(data, {"handbook.txt": {"read_through": 0.5, "ready_in_s": None}})
     assert listing(data)[0] == {"name": "handbook.txt", "passages": 14, "read_through": 0.5, "ready_in_s": None}, \
         "she reads it asleep: nobody waits for it"
+    maps.note(data, {"handbook.txt": {"read_through": 0.0, "ready_in_s": None, "estimating": True}})
+    assert listing(data)[0] == {"name": "handbook.txt", "passages": 14, "read_through": 0.0, "ready_in_s": None,
+                                "estimating": True}, "it waits for the ingest to take in the rest: how long is not known yet"
     maps.note(data, None)
     assert listing(data)[:2] == plain
 
