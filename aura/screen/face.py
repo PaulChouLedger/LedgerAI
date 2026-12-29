@@ -68,6 +68,9 @@ screen.py hands it the events and the taps and sets what it says on the face.
     words       those words, as they were heard or typed, or why a handle was
                 not taken
     handle      the Telegram name that goes with the report
+    own         the user's own goes with it too: his recent conversations,
+                the summary reports and the maps of his documents. Off each
+                time the page opens and after a report is sent
     update      the commit of a pack that is ready to be put in place, or ""
     updateSays  where the update stands, as the General page's row says it
                 ("Up to date" only when the app has looked and found nothing
@@ -644,6 +647,7 @@ class Face:
         self._ended_itself = False  # what was said is with Whisper because the recording ended, not by "Done"
         self.words = ""             # what was said, for the user to send or say again
         self.handle = ""            # the Telegram name that goes with it
+        self.own = False            # and his own goes with it: off until it is switched on, for that report only
         self.kept_handle = handle   # the one typed for the first report: later reports go with it, and ask for none
         self.asleep_after = asleep_after    # minutes with nothing happening before she sleeps (and is locked)
         self.summary = False        # a summary report is ready, and has not been opened on the upload page yet
@@ -766,7 +770,7 @@ class Face:
                 "readLater": ("Read it later" if self._read_documents == 1 else "Read them later") if self.reading else "",
                 "readEnding": self.read_ending,
                 "summary": self.summary,
-                "report": self.report, "words": self.words, "handle": self.handle, "begun": self.begun,
+                "report": self.report, "words": self.words, "handle": self.handle, "own": self.own, "begun": self.begun,
                 "update": self.update[:8], "fetching": self.updating in UPDATE_BUSY, "finish": self.updating == UPDATE_FINISH,
                 "asleepAfter": asleep_after_says(self.asleep_after),
                 "updateSays": UPDATE_WAITS if self.update_waits and self.update else
@@ -1836,8 +1840,16 @@ class Face:
     def send_report(self) -> None:
         """The user tapped Send: the words, as they stand, go with the log and the handle."""
         if self.page == "report" and self.report == "ready" and self.words and self.handle:
-            self._asks.append(("report.send", {"text": self.words, "handle": self.handle}))
-            self.report = "sending"
+            self._asks.append(("report.send", {"text": self.words, "handle": self.handle, **({"own": True} if self.own else {})}))
+            self.report, self.own = "sending", False
+            self.touched()
+
+    def send_own(self, on: bool) -> None:
+        """The user switched whether his own goes with the report: his
+        recent conversations, the summary reports and the maps of his
+        documents. For debugging; off unless he says so."""
+        if self.page == "report" and self.report == "ready":
+            self.own = bool(on)
             self.touched()
 
     def apply_update(self) -> None:
@@ -1881,6 +1893,7 @@ class Face:
         self.folder, self.thing, self.everything, self.told_why, self.things = "", 0, False, "", []
         self._forgetting = []
         self.report = self.words = self.handle = ""
+        self.own = False
         self.page = self.about = self.refused = ""
         self._leave_the_keys()
         self.looking = False

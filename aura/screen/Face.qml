@@ -176,6 +176,7 @@ Item {
     property string report: ""
     property string words: ""
     property string handle: ""               // the Telegram name that goes with a report
+    property bool own: false                 // and his conversations, summary reports and maps go with it
     property bool begun: false               // while a report is listened for: something has been said
     property alias written: reporting.typed  // what has been typed of the handle or of the report; the page's own
     property string update: ""               // the commit of a pack that is ready, or none
@@ -221,6 +222,7 @@ Item {
     signal typeTapped()                      // the report is to be typed, or what was heard put right
     signal wordsTyped(string words)          // and the words that were typed
     signal sendTapped()
+    signal ownTapped(bool on)                // on the report page: whether his own goes with the report
     signal againTapped()
     signal doneTapped()                      // on the report page: what was said so far is the report
     signal updateTapped()
@@ -862,7 +864,8 @@ Item {
             visible: opacity > 0.01; opacity: face.page === "report" ? face.paging : 0
             enabled: opacity > 0.99
             backdrop: backdrop; phase: face.report; words: face.words; handle: face.handle; muted: face.muted
-            begun: face.begun
+            begun: face.begun; own: face.own
+            onOwnTapped: (on) => face.ownTapped(on)
             onDoneTapped: face.doneTapped()
             onHandleTapped: (handle) => face.handleTapped(handle)
             onTypeTapped: face.typeTapped()

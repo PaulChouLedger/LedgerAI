@@ -10,6 +10,11 @@
 // has been said, and has a row that ends it, "Done". It stands where Send will stand, and cannot be tapped
 // for Send by a finger that taps twice: between the two the words are with Whisper, and the page has no rows.
 //
+// Under the rows, while there are words to send, a switch: whether the user's own goes with the report, his
+// recent conversations, the summary reports and the maps of his documents. It is for debugging, and off each
+// time the page opens and after each report (the user, 27 December: not by default, "but option to add it
+// should be made available on the form of a toggle for debugging purposes").
+//
 // Every piece of glass has its place in numbers. The two rows this page had at first stood in a Column,
 // which is nothing wide until a row in it is shown and is then moved to the middle: the rows went with it
 // without being told, and bent the backdrop 360 to their right (tools/ui/look.py now says so).
@@ -28,11 +33,13 @@ Item {
     property string words: ""                // what was heard or typed; while the handle is typed, why it was not taken
     property string handle: ""               // the Telegram handle, once it has been taken
     property bool muted: false               // the microphone is off: nothing will be heard
+    property bool own: false                 // his conversations, summary reports and maps go with the report
     property alias typed: keys.text          // what has been typed, of the handle or of the words
     signal handleTapped(string handle)       // Next, with the handle as it was typed
     signal typeTapped()                      // the keys are wanted for the words
     signal wordsTyped(string words)          // Done, with the words as they were typed
     signal sendTapped()
+    signal ownTapped(bool on)                // the switch: whether his own goes too
     signal againTapped()                     // say it, or say it again
     signal doneTapped()                      // while it listens: that was all of it
     signal backTapped()
@@ -221,6 +228,32 @@ Item {
         backdrop: page.backdrop; icon: "keyboard"
         label: page.phase === "listening" ? "Type it instead" : page.phase === "ready" ? "Edit" : "Type"
         onTapped: page.typeTapped()
+    }
+    // The switch and what it sends, the whole of it tapped. Inside the ring at its corners.
+    Item {
+        objectName: "own"
+        visible: page.phase === "ready"
+        x: 200; y: 720; width: 680; height: 92
+        opacity: ownTouch.pressed ? 0.5 : 1
+        Type {
+            objectName: "ownSays"
+            x: 0; width: 520; anchors.verticalCenter: parent.verticalCenter
+            wrapMode: Text.WordWrap
+            text: "Add my conversations, summary reports and document summaries"
+            size: Look.note; color: page.own ? Look.ink : Look.dim
+        }
+        Toggle {
+            objectName: "ownSwitch"
+            enabled: false                   // the whole line is what is tapped
+            anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+            on: page.own
+        }
+        TapHandler {
+            id: ownTouch
+            gesturePolicy: TapHandler.ReleaseWithinBounds
+            longPressThreshold: 0           // held as long as it likes, it is still a tap (Qt drops one held 0.8 s)
+            onTapped: page.ownTapped(!page.own)
+        }
     }
     GlassButton {
         objectName: "back"

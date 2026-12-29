@@ -125,7 +125,7 @@ NO_WIFI = {"networks": [], "network": "", "address": "", "radio": True, "looking
            "joining": "", "refused": "", "step": "", "hidden": False, "online": "", "signIn": False, "portal": "", "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
            "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck", "updateSays": "", "fetching": False, "finish": False, "asleepAfter": "15 minutes", "summary": False,
            "documents": [], "within": "", "report": "", "words": "",
-           "handle": "", "begun": False, "update": "", "removing": "", "following": False,
+           "handle": "", "own": False, "begun": False, "update": "", "removing": "", "following": False,
            "picking": False, "picked": [], "many": False, "filesSay": "",
            "late": False, "sure": False, "trouble": "", "troubleSays": "",
            # The time zone, of which the app has said nothing (test_screen_zone.py has the rest).
@@ -2146,6 +2146,45 @@ def test_the_date_as_the_face_shows_it():
 
 
 # --- A report -----------------------------------------------------------------------------
+
+def ready_to_send(told):
+    told.opens("report").face.use_handle("@Elena_Marsh")
+    told.on("report.heard", text="She stopped halfway.")
+    told.face.asks()
+    return told
+
+
+def test_his_own_goes_with_a_report_only_when_the_switch_is_on(told):
+    """The user, 27 December: conversations, summary reports and maps do not go by default, "but option to add
+    it should be made available on the form of a toggle for debugging purposes"."""
+    ready_to_send(told)
+    assert told.face.shows()["own"] is False
+    told.face.send_own(True)
+    assert told.face.shows()["own"] is True
+    told.face.send_report()
+    assert told.face.asks() == [("report.send", {"text": "She stopped halfway.", "handle": "Elena_Marsh", "own": True})]
+    assert told.face.shows()["own"] is False, "off again after the report is sent"
+
+
+def test_the_switch_is_off_each_time_the_page_opens(told):
+    ready_to_send(told).face.send_own(True)
+    told.face.back()
+    told.face.back()
+    ready_to_send(told)
+    assert told.face.shows()["own"] is False
+    told.face.send_report()
+    assert told.face.asks() == [("report.send", {"text": "She stopped halfway.", "handle": "Elena_Marsh"})]
+
+
+def test_the_switch_is_switched_only_while_there_are_words_to_send(told):
+    told.opens("report").face.use_handle("@Elena_Marsh")
+    told.face.send_own(True)
+    assert told.face.shows()["report"] == "listening" and told.face.shows()["own"] is False
+    told.on("report.heard", text="She stopped halfway.")
+    told.face.send_own(True)
+    told.face.send_own(False)
+    assert told.face.shows()["own"] is False
+
 
 def test_a_report_asks_for_a_handle_and_then_listens(told):
     told.opens("report")

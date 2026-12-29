@@ -428,6 +428,8 @@ STATES = {
     "a report being written down": ({"page": "report", "report": "noting", "handle": "Elena_Marsh"}, {"back"}),
     "a report, listening with the microphone muted": ({"page": "report", "report": "listening", "muted": "true"}, {"type", "back"}),
     "a report, the words read back": ({"page": "report", "handle": "Elena_Marsh", "words": HEARD, "report": "ready"}, {"send", "again", "type", "back"}),
+    "a report with his own switched on to go with it": (
+        {"page": "report", "handle": "Elena_Marsh", "words": HEARD, "report": "ready", "own": "true"}, {"send", "again", "type", "back"}),
     "a report being typed": ({"page": "report", "handle": "Elena_Marsh", "words": HEARD, "report": "typing"}, {"back"}),
     "a report being typed from nothing": ({"page": "report", "handle": "Elena_Marsh", "report": "typing"}, {"back"}),
     "a report nothing was heard for": ({"page": "report", "report": "missed"}, {"again", "type", "back"}),

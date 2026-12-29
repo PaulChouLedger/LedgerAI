@@ -99,7 +99,8 @@ the window is painted black, so the picture is not seen as the window goes.
                                            were taken in the microphone's place
              "report.done"                 "Done" was tapped while a report was being said: what was said
                                            so far is the report
-             "report.send"   text, handle  the words to send, with the handle and the recent log
+             "report.send"   text, handle, own   the words to send, with the handle and the recent log;
+                                           own: true when his conversations, summary reports and maps go too
              "user.named"    name          the user's name was typed, in the setup or on General ("" takes it away)
              "zone.look"                   the settings, General or the time zone's page opened: which zone is
                                            the board in, and which are there to choose from
@@ -313,6 +314,7 @@ class Screen(QObject):
         self._root.typeTapped.connect(lambda: self._turn(self._face.type_report))
         self._root.wordsTyped.connect(lambda words: self._turn(lambda: self._face.use_words(words)))
         self._root.sendTapped.connect(lambda: self._turn(self._face.send_report))
+        self._root.ownTapped.connect(lambda on: self._turn(lambda: self._face.send_own(on)))
         self._root.againTapped.connect(lambda: self._turn(self._face.again))
         self._root.doneTapped.connect(lambda: self._turn(self._face.finish_report))
         self._root.updateTapped.connect(lambda: self._turn(self._face.apply_update))

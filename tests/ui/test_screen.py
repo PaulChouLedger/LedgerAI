@@ -204,7 +204,7 @@ def test_what_the_app_does_is_on_the_face_step_by_step(result):
                                "step": "", "hidden": False, "online": "", "signIn": False, "portal": "",
                                "files": "", "way": "", "where": "", "qr": [], "code": "", "connected": "", "paired": 0,
                                "puck": "", "naming": False, "nameWhy": "", "user": "", "whose": "puck",
-                               "documents": [], "within": "", "report": "", "words": "", "handle": "", "begun": False, "update": "", "updateSays": "", "fetching": False, "finish": False, "asleepAfter": "15 minutes", "summary": False,
+                               "documents": [], "within": "", "report": "", "words": "", "handle": "", "own": False, "begun": False, "update": "", "updateSays": "", "fetching": False, "finish": False, "asleepAfter": "15 minutes", "summary": False,
                                "removing": "", "following": False, "clock": result["clock"][0], "day": result["clock"][1],
                                "picking": False, "picked": [], "many": False, "filesSay": "",
                                "late": False, "sure": False, "trouble": "", "troubleSays": "",
@@ -1830,6 +1830,7 @@ def report(tmp_path_factory):
         ["the app says", "listener.state", {"state": "listening"}],
         ["the app says", "listener.wake"], ["the wake phrase"],
         ["the app says", "listener.state", {"state": "waiting"}],
+        ["tap", "own"], ["tap", "own"], ["tap", "own"],      # on, off and on again: his own goes too
         ["tap", "send"], ["sending"],
         ["the app says", "report.sent"], ["sent"],
         ["tap", "again"], ["another"],
@@ -1918,7 +1919,7 @@ def test_the_wake_phrase_does_not_take_a_report_that_is_ready_to_send(report):
 
 def test_send_sends_the_words_with_the_handle_once_and_says_when_they_are_sent(report):
     sending, sent = report["sending"], report["sent"]
-    assert sending["heard"] == [["report.send", "She stopped halfway.", "Elena_Marsh"]]
+    assert sending["heard"] == [["report.send", "She stopped halfway.", "Elena_Marsh", True]], "with the switch on"
     assert (sending["report"], sending["note"], sending["glass"]) == ("sending", "Sending", ["back"])
     assert (sent["report"], sent["over"], sent["glass"]) == ("sent", "Sent, thank you", ["again", "back"])
     assert sent["labels"] == {"again": "Report another"}
