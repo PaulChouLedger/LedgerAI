@@ -163,7 +163,7 @@ def test_the_files_page_says_it_where_it_asks_how_files_are_sent_and_over_the_do
     over = page.split('objectName: "connected"')[1].split("GlassSurface")[0]
     # What was just let in, and what came of removing, are said first: they answer what the user just did.
     assert over.index('page.connected === "computer"') < over.index('page.summary ? "A summary report is ready to read"') < over.index("page.paired === 0")
-    assert 'page.says !== "" || page.connected !== "" ? Look.ink : page.summary ? Look.light : Look.dim' in over
+    assert 'page.says !== "" || page.within !== "" || page.connected !== "" ? Look.ink : page.summary ? Look.light : Look.dim' in over
 
 
 def test_the_screen_writes_nothing_of_it_in_the_log():
